@@ -1,7 +1,11 @@
 name: CI
 
 on:
+  # Editing a pull request, which includes changing its base branch, runs CI again, so a retargeted
+  # pull request is tested against its new base. Title and description edits rerun it too: skipping
+  # the jobs then would replace a failed CI result with a skipped one, and skipped counts as passing.
   pull_request:
+    types: [opened, synchronize, reopened, edited]
     branches: [development, staging, main]
   push:
     branches: [development, staging, main]

@@ -5,6 +5,10 @@ name: Branch flow
 # into main from staging or a hotfix/* branch, all in this repository. The staging and main ruleset
 # requires it. Editing a pull request, which includes changing its base branch, runs it again, so a
 # result for one base branch never stands for another.
+#
+# Like CI, it runs the pull request's own copy of this file, so a pull request that edits the file
+# can change the result; the required approval is what catches that. pull_request_target would run
+# the default branch's copy instead, but GitHub blocks that event by default in public repositories.
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize]

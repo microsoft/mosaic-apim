@@ -321,8 +321,9 @@ python -m unittest discover -s infra\federal-demo\tests -v
 ```
 
 [CI](../.github/workflows/ci.yml) runs these checks on every pull request into `development`,
-`staging` or `main`, and every push to them. It additionally runs the MCP fixture
-servers/deployment kit's isolated pinned-dependency tests
+`staging` or `main`, and every push to them. Editing a pull request, which includes changing its
+base branch, runs CI again, so a retargeted pull request is tested against its new base. CI
+additionally runs the MCP fixture servers/deployment kit's isolated pinned-dependency tests
 and an M-protected Docker smoke check; their commands live in the
 [MCP fixture guide](../e2e/mcp-servers/README.md). The E2E browser checks use mocked traffic and
 temporary contexts, not live fixtures or persona profiles; CI installs Chromium's Linux system
@@ -398,7 +399,9 @@ reach them only through pull requests.
 [`Branch flow`](../.github/workflows/branch-flow.yml) fails a pull request into `staging` unless it
 comes from this repository's `development`, and one into `main` unless it comes from `staging` or
 a `hotfix/*` branch. Editing a pull request, which includes changing its base branch, runs it
-again.
+again. Like CI, it runs the pull request's own copy of its workflow, so the required approval is
+what catches a pull request that edits it. GitHub blocks `pull_request_target`, which would run the
+default branch's copy instead, by default in public repositories.
 
 CodeQL scans the default branch on every push and weekly, and also scans pull requests into it
 opened from branches in this repository. It doesn't gate merging, because it doesn't scan pull
