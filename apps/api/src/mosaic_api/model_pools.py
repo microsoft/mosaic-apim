@@ -298,6 +298,10 @@ class PoolSafeguard(MosaicModel):
         return self
 
 
+def _first_tier(value: int) -> bool:
+    return value == 1
+
+
 class PoolMember(MosaicModel):
     """One deployment on one registered model endpoint that serves a pool model.
 
@@ -312,8 +316,8 @@ class PoolMember(MosaicModel):
     drained: bool = False
     backend_name: str
     # Fallback pools only: the tier the member serves, from 1, which is tried first. Every other
-    # pool keeps each member in tier 1.
-    tier: int = Field(default=1, ge=1, le=MAX_ATTEMPTS)
+    # pool keeps each member in tier 1, which isn't stored, so their records are unchanged.
+    tier: int = Field(default=1, ge=1, le=MAX_ATTEMPTS, exclude_if=_first_tier)
 
 
 class PoolTierModel(MosaicModel):

@@ -769,6 +769,11 @@ def unpublish_digest(pool: ModelPool) -> str:
     return _digest(payload)
 
 
+def _tier_model_name(model: PoolModel, tier: int) -> str | None:
+    found = model.tier_model(tier)
+    return found.model_name if found else None
+
+
 def intent_digest(pool: ModelPool) -> str:
     """What the administrator asked the gateway to run.
 
@@ -797,8 +802,13 @@ def intent_digest(pool: ModelPool) -> str:
                         member.drained,
                         member.backend_name,
                         # Only a fallback pool's members have tiers, so other pools' digests are
-                        # unchanged.
-                        *([member.tier] if is_fallback(pool.pool_type) else []),
+                        # unchanged. A tier's model is named in the policy's response headers, so
+                        # it's part of the intent too.
+                        *(
+                            [member.tier, _tier_model_name(model, member.tier)]
+                            if is_fallback(pool.pool_type)
+                            else []
+                        ),
                     ]
                     for member in model.members
                 ],

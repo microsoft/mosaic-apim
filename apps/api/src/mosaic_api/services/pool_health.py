@@ -85,11 +85,10 @@ def _overflow(pool_type: ModelPoolType, view: PoolMemberView) -> bool:
 
     if view.drained:
         return False
-    if pool_type == ModelPoolType.LINEAR:
+    if pool_type in (ModelPoolType.LINEAR, ModelPoolType.FALLBACK):
+        # Both try their members in order, whatever their credentials: a fallback chain tier by
+        # tier, so a later tier, like a later member, answers only once those before it couldn't.
         return (view.order or 0) > 1
-    if pool_type == ModelPoolType.FALLBACK:
-        # A later tier answers only once every member of the tiers before it couldn't.
-        return view.tier > 1 or view.api_key
     if pool_type == ModelPoolType.PREFERENTIAL:
         return view.api_key or view.priority == 2
     # A breaker pool balances across its backend pool, and tries a keyed member only after it.

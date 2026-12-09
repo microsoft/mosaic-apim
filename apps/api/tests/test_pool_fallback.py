@@ -19,6 +19,7 @@ from mosaic_api.integrations.pool_policy import (
 from mosaic_api.model_pools import (
     BreakerPreset,
     ModelPoolType,
+    PoolMember,
     PoolMemberView,
     PoolModelSpec,
     circuit_breaker,
@@ -526,7 +527,7 @@ async def test_a_member_whose_tier_model_changes_blocks_the_plan(estate: Estate)
     assert "gpt-4o-mini on aoai-east now serves gpt-35-turbo, not gpt-4o-mini." in detail.problems
 
 
-def test_a_later_tier_is_overflow_in_the_pools_health() -> None:
+def test_overflow_in_a_fallback_chain_follows_the_order_requests_try_members() -> None:
     def view(tier: int, **extra: Any) -> PoolMemberView:
         return PoolMemberView(
             model_endpoint_id="ep",
@@ -537,7 +538,9 @@ def test_a_later_tier_is_overflow_in_the_pools_health() -> None:
         )
 
     assert not _overflow(ModelPoolType.FALLBACK, view(1, order=1))
-    assert not _overflow(ModelPoolType.FALLBACK, view(1, order=2))
+    # A key doesn't move a member: the chain tries keyed and identity members in one order.
+    assert not _overflow(ModelPoolType.FALLBACK, view(1, order=1, api_key=True))
+    assert _overflow(ModelPoolType.FALLBACK, view(1, order=2))
     assert _overflow(ModelPoolType.FALLBACK, view(2, order=3))
     assert not _overflow(ModelPoolType.FALLBACK, view(2, order=3, drained=True))
 
@@ -610,3 +613,17 @@ def test_only_a_chain_names_the_serving_model() -> None:
     chained_retry = ET.fromstring(chained.api_policy_xml).find("backend/retry")
     assert chained_retry is not None and "Backend pool" not in chained_retry.get("condition", "")
     assert not chained.unrecognized_elements
+
+
+def test_a_route_with_several_targets_makes_exactly_their_attempts() -> None:
+    target = PoolTarget("a", "m", served_model="m", tier=1)
+    PoolRoute(model_id="m", public_name="m", targets=(target, target), attempts=2)
+    with pytest.raises(ValueError, match="makes exactly their attempts"):
+        PoolRoute(model_id="m", public_name="m", targets=(target, target), attempts=3)
+
+
+def test_a_first_tier_member_stores_no_tier() -> None:
+    member = PoolMember(model_endpoint_id="ep", deployment_name="d", backend_name="b")
+    assert "tier" not in member.model_dump(mode="json", by_alias=True)
+    later = member.model_copy(update={"tier": 2})
+    assert later.model_dump(mode="json", by_alias=True)["tier"] == 2

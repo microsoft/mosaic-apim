@@ -274,16 +274,16 @@ class PoolRoute:
         tiers = [target.tier or 0 for target in self.targets]
         if tiers != sorted(tiers):
             raise ValueError("A fallback route tries its tiers in order")
+        if len(self.targets) > 1 and self.attempts != sum(
+            target.attempts for target in self.targets
+        ):
+            raise ValueError("A route with several targets makes exactly their attempts")
 
     @property
     def chained(self) -> bool:
         """Whether the route is a fallback chain, whose response names the model that served it."""
 
         return any(target.served_model is not None for target in self.targets)
-        if len(self.targets) > 1 and self.attempts != sum(
-            target.attempts for target in self.targets
-        ):
-            raise ValueError("A route with several targets makes exactly their attempts")
 
 
 def body_routed(shape: str) -> bool:
