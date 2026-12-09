@@ -1,0 +1,58 @@
+name: Branch flow
+
+# Changes move from a feature branch into development, then by promotion into staging and main. This
+# check fails a pull request that skips a stage: one into staging must come from development, and one
+# into main from staging or a hotfix/* branch, all in this repository. The staging and main ruleset
+# requires it. Editing a pull request, which includes changing its base branch, runs it again, so a
+# result for one base branch never stands for another.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Branch flow
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the pull request's source branch
+        env:
+          BASE_BRANCH: ${{ github.base_ref }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          echo "Pull request from ${HEAD_REPO:-a deleted repository}:$HEAD_BRANCH into $BASE_BRANCH."
+          from_here=false
+          [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ] && from_here=true
+
+          case "$BASE_BRANCH" in
+            staging)
+              if [ "$from_here" = true ] && [ "$HEAD_BRANCH" = development ]; then
+                echo "A promotion from development into staging."
+                exit 0
+              fi
+              echo "::error::Pull requests into staging must come from this repository's development branch. Change this pull request's base branch to development."
+              exit 1
+              ;;
+            main)
+              if [ "$from_here" = true ] && [ "$HEAD_BRANCH" = staging ]; then
+                echo "A promotion from staging into main."
+                exit 0
+              fi
+              if [ "$from_here" = true ] && [[ "$HEAD_BRANCH" == hotfix/* ]]; then
+                echo "A hotfix into main. Bring the same fix into development next."
+                exit 0
+              fi
+              echo "::error::Pull requests into main must come from this repository's staging branch or a hotfix/* branch. Change this pull request's base branch to development."
+              exit 1
+              ;;
+            *)
+              echo "Pull requests into $BASE_BRANCH can come from any branch."
+              ;;
+          esac
