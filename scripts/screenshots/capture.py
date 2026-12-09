@@ -663,6 +663,12 @@ def wait_for_list(name: str) -> Action:
     return act
 
 
+def choose_fallback_chain(page: Page) -> None:
+    """Choose the fallback pool type on the pool editor's Routing step."""
+
+    page.get_by_role("radio", name=re.compile(r"^Fallback chain")).check()
+
+
 def preview_cost_center_creation(page: Page) -> None:
     fill_textbox("Name", "Responsible AI evaluation")(page)
     fill_textbox("Code", "RAI-620")(page)
@@ -1188,6 +1194,29 @@ SHOTS: list[Shot] = [
             wait_for_text("Name callers send"),
         ),
         height=1200,
+    ),
+    Shot(
+        "console-pool-fallback",
+        "console",
+        "/pools?tab=suggestions",
+        "dark",
+        "Suggested pools",
+        # The same never-saved editor as console-pool-editor, as a fallback chain: Claude Haiku 4.5
+        # first, then Claude Sonnet 4.5 when every Haiku deployment is throttled or failing.
+        actions=(
+            click_button("Anthropic"),
+            click_button("Create pool for Anthropic on Contoso AI Gateway"),
+            wait_for_text("Create a model pool"),
+            click_tab("2. Routing"),
+            choose_fallback_chain,
+            click_tab("3. Models"),
+            wait_for_text("Name callers send"),
+            select_option("Fall back to", "claude-sonnet-4-5"),
+            click_button("Add fallback model"),
+            wait_for_text("Tier 2 · claude-sonnet-4-5"),
+        ),
+        # Tall enough to show both tiers and the Fall back to control below them.
+        height=1720,
     ),
     Shot(
         "console-endpoint-pools",

@@ -2,6 +2,11 @@
 
 **Status:** Accepted
 
+**Fallback amendment:** [ADR 0032](0032-cross-model-fallback-pools.md) adds a fallback pool
+type, whose pool models chain different models of one vendor and API shape in tiers. Each member is
+a target of its own, with a circuit breaker where the gateway has them, and each response names the
+model that served it.
+
 **Cost-center amendment:** [ADR 0030](0030-entra-backed-cost-centers.md) requires a verified
 exclusive Entra group for each custom center and applies Automatic, Request-only, or Not available
 to each exact pool model, including its pool scope. Automatic uses a stable group JWT grant,
@@ -198,6 +203,7 @@ Administrators choose a type, and MOSAIC derives the targets from it.
 | **Breaker** | One backend pool over every member, all at the same priority, round-robin or weighted. Every member has a circuit breaker. | Requests spread across members. A member that answers 429 is taken out for its `Retry-After`, and the request is retried on another member. |
 | **Preferential** | One backend pool with two priority groups: provisioned members at priority 1, pay-as-you-go members at priority 2. Every member has a circuit breaker. | Provisioned capacity takes all traffic while any provisioned member's breaker is closed. A provisioned member that answers 429 is skipped for its `Retry-After`, and the overflow spreads over the pay-as-you-go members. Traffic returns to provisioned capacity when the breaker closes. |
 | **Linear** | One target per member, in the order the administrator sets. No circuit breakers. | Every request starts at the first member and moves down the list on each cascading failure. Nothing is taken out, so the next request starts at the top again. |
+| **Fallback** ([ADR 0032](0032-cross-model-fallback-pools.md)) | One target per member, tier by tier. Each tier serves a different model. Members reached with the gateway's identity have circuit breakers. | Every request starts at tier 1 and moves to the next member, then the next tier, on each cascading failure. A tripped member is skipped until its breaker closes. |
 
 **Breaker and preferential pools use API Management's own balancing, priority groups, and
 breakers.** Priority groups are API Management's documented way to prefer some backends and fall

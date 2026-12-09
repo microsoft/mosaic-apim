@@ -461,6 +461,7 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-pool-access` | Console | Anthropic Claude detail, **Access and connection** section with both navigation rails compact | Light | Who can call a pool |
 | `console-pool-health` | Console | Anthropic Claude detail, **Health** section for the last 24 hours with both navigation rails compact | Dark | Pool health |
 | `console-pool-editor` | Console | `/pools?tab=suggestions`, **Create pool** on the Claude Haiku 4.5 suggestion, **3. Models** step, never saved | Light | Create a pool |
+| `console-pool-fallback` | Console | `/pools?tab=suggestions`, **Create pool** on the Claude Haiku 4.5 suggestion as a **Fallback chain**, **3. Models** step with Claude Sonnet 4.5 added as tier 2, never saved | Dark | Fallback chain |
 | `console-endpoint-pools` | Console | `/models?tab=endpoints`, Contoso AI Foundry selected, scrolled to **Used by pools** dependencies | Dark | Pools on an endpoint |
 | `console-mcps` | Console | `/mcps`, selected published server with its model-calling identity | Light | MCP servers |
 | `console-identity` | Console | `/identity?tab=agents`, selected agent detail beside the list | Dark | Identity |

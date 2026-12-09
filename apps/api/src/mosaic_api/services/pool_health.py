@@ -87,6 +87,9 @@ def _overflow(pool_type: ModelPoolType, view: PoolMemberView) -> bool:
         return False
     if pool_type == ModelPoolType.LINEAR:
         return (view.order or 0) > 1
+    if pool_type == ModelPoolType.FALLBACK:
+        # A later tier answers only once every member of the tiers before it couldn't.
+        return view.tier > 1 or view.api_key
     if pool_type == ModelPoolType.PREFERENTIAL:
         return view.api_key or view.priority == 2
     # A breaker pool balances across its backend pool, and tries a keyed member only after it.
@@ -369,10 +372,15 @@ class PoolHealthService:
                             region=view.region,
                             drained=view.drained,
                             api_key=view.api_key,
+                            tier=view.tier,
                             overflow=overflow,
                             # A member reached with an API key isn't in the backend pool, so it
-                            # has no breaker.
-                            tripped_minutes=0 if breakers and not view.api_key else None,
+                            # has no breaker. A fallback chain's members may each have their own.
+                            tripped_minutes=(
+                                0
+                                if (breakers and not view.api_key) or view.circuit_breaker
+                                else None
+                            ),
                         ),
                     )
                 )

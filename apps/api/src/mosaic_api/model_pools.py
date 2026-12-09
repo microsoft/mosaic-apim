@@ -75,6 +75,11 @@ class ModelPoolType(StrEnum):
     # One target per member, in the administrator's order, and no breakers. Every request starts
     # at the top and moves down the list on each cascading failure.
     LINEAR = "linear"
+    # An ordered chain of tiers, each serving a different model through the same API (ADR 0032).
+    # Every member is a target of its own, tried in tier order and then in the administrator's
+    # order within a tier. Each member reached with the gateway's identity has a circuit breaker,
+    # where the gateway's tier has them, so a throttled tier is skipped until it recovers.
+    FALLBACK = "fallback"
 
 
 class BreakerPreset(StrEnum):
@@ -154,7 +159,19 @@ def breaker_trip_rule(preset: BreakerPreset | str) -> tuple[int, bool]:
 def uses_backend_pools(pool_type: ModelPoolType | str) -> bool:
     """Whether a pool model's members sit behind one balancing backend pool."""
 
-    return ModelPoolType(pool_type) != ModelPoolType.LINEAR
+    return ModelPoolType(pool_type) not in {ModelPoolType.LINEAR, ModelPoolType.FALLBACK}
+
+
+def is_fallback(pool_type: ModelPoolType | str) -> bool:
+    """Whether a pool's models are chains of tiers that may serve different models (ADR 0032)."""
+
+    return ModelPoolType(pool_type) == ModelPoolType.FALLBACK
+
+
+def tries_in_order(pool_type: ModelPoolType | str) -> bool:
+    """Whether every member is a target of its own, tried once per request in a set order."""
+
+    return not uses_backend_pools(pool_type)
 
 
 def member_priority(pool_type: ModelPoolType | str, capacity_type: CapacityType | str) -> int:
@@ -294,6 +311,21 @@ class PoolMember(MosaicModel):
     weight: int = Field(default=1, ge=1, le=100)
     drained: bool = False
     backend_name: str
+    # Fallback pools only: the tier the member serves, from 1, which is tried first. Every other
+    # pool keeps each member in tier 1.
+    tier: int = Field(default=1, ge=1, le=MAX_ATTEMPTS)
+
+
+class PoolTierModel(MosaicModel):
+    """The model one tier of a fallback pool model serves, read from inventory when it's saved."""
+
+    tier: int = Field(ge=1, le=MAX_ATTEMPTS)
+    model_name: str
+    expected_version: str | None = None
+
+
+def _no_tiers(value: list[PoolTierModel]) -> bool:
+    return not value
 
 
 class PoolModel(MosaicModel):
@@ -314,9 +346,27 @@ class PoolModel(MosaicModel):
     listed: bool = True
     backend_pool_name: str
     members: list[PoolMember] = Field(default_factory=list)
+    # Fallback pools only: the model each tier serves, in tier order. ``model_name`` and
+    # ``expected_version`` above are tier 1's. Left out of other pools' documents.
+    tier_models: list[PoolTierModel] = Field(default_factory=list, exclude_if=_no_tiers)
 
     def active_members(self) -> list[PoolMember]:
         return [member for member in self.members if not member.drained]
+
+    def tier_model(self, tier: int) -> PoolTierModel | None:
+        """The model a tier serves. A pool that isn't a fallback chain has only tier 1."""
+
+        found = next((item for item in self.tier_models if item.tier == tier), None)
+        if found is not None or tier != 1 or self.model_name is None:
+            return found
+        return PoolTierModel(
+            tier=1, model_name=self.model_name, expected_version=self.expected_version
+        )
+
+    def tiers(self) -> list[int]:
+        """The tiers the model's members are in, in the order requests try them."""
+
+        return sorted({member.tier for member in self.members})
 
 
 class ModelPool(Entity):
@@ -544,6 +594,8 @@ class PoolMemberSpec(MosaicModel):
     deployment_name: str = Field(min_length=1, max_length=64)
     weight: int = Field(default=1, ge=1, le=100)
     drained: bool = False
+    # Fallback pools only. Each tier serves one model, and requests try tier 1 first.
+    tier: int = Field(default=1, ge=1, le=MAX_ATTEMPTS)
 
 
 class PoolModelSpec(MosaicModel):
@@ -656,11 +708,15 @@ class PoolMemberView(MosaicModel):
     backend_name: str
     weight: int = 1
     drained: bool = False
-    # Linear pools: the member's position, from 1. Backend pools: its priority group, or for a
-    # member reached with an API key, which no backend pool can hold, its position among those
-    # tried after the backend pool.
+    # Linear and fallback pools: the member's position, from 1. Backend pools: its priority group,
+    # or for a member reached with an API key, which no backend pool can hold, its position among
+    # those tried after the backend pool.
     order: int | None = None
     priority: int | None = None
+    # Fallback pools: the tier the member serves. Every other pool's members are in tier 1.
+    tier: int = 1
+    # Whether the member's backend has a circuit breaker of its own.
+    circuit_breaker: bool = False
     region: str | None = None
     environment: str | None = None
     model_name: str | None = None
@@ -742,6 +798,8 @@ class PoolModelView(MosaicModel):
     listed: bool = True
     backend_pool_name: str | None = None
     capacity: Literal["provisioned", "payAsYouGo", "provisionedWithOverflow", "unknown"] = "unknown"
+    # Fallback pools: the model each tier serves, in the order requests try them.
+    tier_models: list[PoolTierModel] = Field(default_factory=list)
     members: list[PoolMemberView] = Field(default_factory=list)
 
 
@@ -859,8 +917,11 @@ class PoolMemberHealth(MosaicModel):
     region: str | None = None
     drained: bool = False
     api_key: bool = False
+    # Fallback pools: the tier the member serves.
+    tier: int = 1
     # Whether the member takes requests only once others can't: a later member of a linear pool,
-    # a pay-as-you-go member of a preferential pool, or one reached with an API key.
+    # a pay-as-you-go member of a preferential pool, a later tier of a fallback pool, or one
+    # reached with an API key.
     overflow: bool = False
     attempts: int = 0
     succeeded: int = 0

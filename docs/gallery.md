@@ -305,6 +305,14 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       limits before saving it.</p>
     </td>
     <td width="50%" valign="top">
+      <img src="images/screenshots/console-pool-fallback.png" alt="The pool editor's Models step for a fallback chain, with Claude Haiku 4.5's deployments in tier 1, Claude Sonnet 4.5's in tier 2, and a Fall back to control below them">
+      <p><b>Fallback chain.</b> A fallback pool tries one model's deployments first, then each later
+      tier's model when every tier before it is throttled or failing. An administrator adds, orders,
+      and removes the models in the chain, and each response names the model that answered.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
       <img src="images/screenshots/console-endpoint-pools.png" alt="A selected endpoint's Used by pools card listing two Claude pools, their gateways, deployment dependencies, and publication state">
       <p><b>Pools on an endpoint.</b> The selected endpoint lists every pool that uses it and the
       deployments each pool depends on. Before removing an endpoint or a

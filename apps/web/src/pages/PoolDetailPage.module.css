@@ -307,3 +307,11 @@
   padding-block: 16px;
   border-top: 1px solid var(--mosaic-border-soft);
 }
+
+/* A fallback chain's tier heading, above the deployments that serve that tier's model. */
+.tierRow th {
+  padding-top: 10px;
+  text-align: left;
+  font-weight: 600;
+  background: var(--mosaic-surface-subtle);
+}
