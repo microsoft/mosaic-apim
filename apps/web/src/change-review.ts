@@ -1,5 +1,6 @@
 import type { Entitlement, McpPublication, ModelAccessSettings, ModelPool, Principal, PublishPlan, ReviewChange } from './types'
 import { useEffect, useRef, useState } from 'react'
+import { triesInOrder } from './pools'
 
 type Values = Record<string, string>
 export interface EditContext {
@@ -113,7 +114,8 @@ export function poolReviewValues(pool: ModelPool, keyedEndpointIds: ReadonlySet<
       value(result, `${key}/deployment`, member.deploymentName)
       value(result, `${key}/weight`, member.weight)
       value(result, `${key}/drained`, member.drained)
-      if (!member.drained && (pool.poolType === 'linear' || keyedEndpointIds.has(member.modelEndpointId))) {
+      if (pool.poolType === 'fallback') value(result, `${key}/tier`, member.tier ?? 1)
+      if (!member.drained && (triesInOrder(pool.poolType) || keyedEndpointIds.has(member.modelEndpointId))) {
         value(result, `${key}/order`, ++order)
       }
     })

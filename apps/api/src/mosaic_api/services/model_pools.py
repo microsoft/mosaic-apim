@@ -16,9 +16,9 @@ back only the access both the last applied and the reviewed snapshot allow.
 import asyncio
 import hashlib
 import json
-from collections.abc import Callable, Coroutine, Iterable
+from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 
 import structlog
@@ -134,19 +134,22 @@ from mosaic_api.model_pools import (
     PoolReference,
     PoolSuggestion,
     PoolSuggestionModel,
+    PoolTierModel,
     backend_pool_name,
     capacity_badge,
     circuit_breaker,
     default_pool_api_name,
     default_pool_api_path,
+    is_fallback,
     member_backend_name,
     member_priority,
     model_pool_id,
     pool_model_id,
+    tries_in_order,
     uses_backend_pools,
 )
 from mosaic_api.observed import ObservedApi, ObservedModelDeployment
-from mosaic_api.pricing import EndpointPricing, deployment_facts
+from mosaic_api.pricing import EndpointPricing, Pricer, deployment_facts, deployment_key
 from mosaic_api.repositories import (
     CostCenterRepository,
     DirectoryRepository,
@@ -638,6 +641,29 @@ def _pool_type_problem(gateway: Gateway, pool_type: ModelPoolType | str) -> str 
     return None
 
 
+def _has_breakers(gateway: Gateway) -> bool:
+    """Whether the gateway's tier offers circuit breakers. Consumption doesn't."""
+
+    return gateway_tier(gateway.capabilities.sku_name) != GatewayTier.CONSUMPTION
+
+
+def _member_breaker(pool: ModelPool, gateway: Gateway, *, keyed: bool) -> bool:
+    """Whether a member's backend carries a circuit breaker.
+
+    A backend pool's members do, because API Management skips a tripped one. A fallback chain's
+    members reached with the gateway's identity do too, where the gateway's tier has breakers: a
+    tripped member answers 503 at once, so requests move straight to the next one until its
+    Retry-After passes. A member reached with a key is tried once, after the backend pool, and a
+    linear pool's members are tried in order with nothing taken out of rotation.
+    """
+
+    if keyed:
+        return False
+    if uses_backend_pools(pool.pool_type):
+        return True
+    return is_fallback(pool.pool_type) and _has_breakers(gateway)
+
+
 def _regions(deployments: Iterable[PoolCandidateDeployment]) -> list[str]:
     return sorted({item.region for item in deployments if item.region}, key=str.casefold)
 
@@ -743,6 +769,11 @@ def unpublish_digest(pool: ModelPool) -> str:
     return _digest(payload)
 
 
+def _tier_model_name(model: PoolModel, tier: int) -> str | None:
+    found = model.tier_model(tier)
+    return found.model_name if found else None
+
+
 def intent_digest(pool: ModelPool) -> str:
     """What the administrator asked the gateway to run.
 
@@ -770,6 +801,14 @@ def intent_digest(pool: ModelPool) -> str:
                         member.weight,
                         member.drained,
                         member.backend_name,
+                        # Only a fallback pool's members have tiers, so other pools' digests are
+                        # unchanged. A tier's model is named in the policy's response headers, so
+                        # it's part of the intent too.
+                        *(
+                            [member.tier, _tier_model_name(model, member.tier)]
+                            if is_fallback(pool.pool_type)
+                            else []
+                        ),
                     ]
                     for member in model.members
                 ],
@@ -800,7 +839,9 @@ def _routes(pool: ModelPool, keyed: frozenset[str] = frozenset()) -> list[PoolRo
     ``keyed`` names the backends of the members the gateway reaches with an API key. A backend
     pool can't hold one, because API Management sets no credential per member (ADR 0024), so a
     breaker or preferential pool tries each of them once, in order, after its backend pool's
-    attempts. A linear pool tries every member once, in order, whatever reaches it.
+    attempts. A linear pool tries every member once, in order, whatever reaches it. A fallback
+    pool does too, tier by tier, and each of its targets names the model its tier serves, so the
+    response can say which model answered (ADR 0032).
     """
 
     routes: list[PoolRoute] = []
@@ -808,10 +849,28 @@ def _routes(pool: ModelPool, keyed: frozenset[str] = frozenset()) -> list[PoolRo
         active = model.active_members()
         if not active:
             continue
-        if uses_backend_pools(pool.pool_type):
+        targets: list[PoolTarget]
+        if is_fallback(pool.pool_type):
+            ordered = sorted(active, key=lambda member: member.tier)
+            targets = [
+                PoolTarget(
+                    member.backend_name,
+                    member.deployment_name,
+                    key_named_value=(
+                        backend_key_name(member.backend_name)
+                        if member.backend_name in keyed
+                        else None
+                    ),
+                    served_model=_served_model(model, member.tier),
+                    tier=member.tier,
+                )
+                for member in ordered
+            ]
+            attempts = len(ordered)
+        elif uses_backend_pools(pool.pool_type):
             identity = [member for member in active if member.backend_name not in keyed]
             keys = [member for member in active if member.backend_name in keyed]
-            targets: list[PoolTarget] = []
+            targets = []
             attempts = 0
             if identity:
                 balanced = max(1, min(pool.max_retries + 1, len(identity)))
@@ -861,6 +920,251 @@ def _routes(pool: ModelPool, keyed: frozenset[str] = frozenset()) -> list[PoolRo
             )
         )
     return routes
+
+
+# What an Azure deployment's capabilities say about how much a model takes in and gives back.
+_TOKEN_LIMITS: tuple[tuple[str, str], ...] = (
+    ("maxContextToken", "context tokens"),
+    ("maxOutputToken", "output tokens"),
+)
+
+
+def _capability_number(value: str | None) -> int | None:
+    try:
+        return int(value) if value is not None else None
+    except ValueError:
+        return None
+
+
+def _true_capabilities(capabilities: dict[str, str]) -> set[str]:
+    return {key for key, value in capabilities.items() if str(value).casefold() == "true"}
+
+
+def _reported_by_all(members: list[_Member]) -> set[str]:
+    """The capabilities every member's deployment reports as true."""
+
+    found: set[str] | None = None
+    for item in members:
+        if item.deployment is None:
+            continue
+        flags = _true_capabilities(item.deployment.capabilities)
+        found = flags if found is None else found & flags
+    return found or set()
+
+
+def _per_million(value: float) -> str:
+    return f"{value:,.4f}".rstrip("0").rstrip(".")
+
+
+def _chain_warnings(
+    model: PoolModel, members: list[_Member], pricer: Pricer | None, *, today: date
+) -> list[str]:
+    """What an administrator should know before a fallback chain answers with another model.
+
+    Each later tier is compared with tier 1, which callers expect: a smaller context window or
+    output, a feature tier 1 reports that the later tier doesn't, and a higher price per token.
+    Inventory's capabilities and the price list are what MOSAIC has, so a tier it can't read is
+    named rather than passed as compatible (ADR 0032).
+    """
+
+    tiers: dict[int, list[_Member]] = {}
+    for item in members:
+        if not item.member.drained and item.deployment is not None:
+            tiers.setdefault(item.member.tier, []).append(item)
+    numbers = sorted(model.tiers())
+    if len(numbers) < 2:
+        return []
+    names = {tier: _served_model(model, tier) for tier in numbers}
+    warnings = [
+        f"{model.public_name} falls back from {' to '.join(names[tier] for tier in numbers)}. "
+        "Callers who send it may be answered by any of these models, and each response's "
+        "x-mosaic-served-model header names the one that answered."
+    ]
+    for tier in numbers:
+        if not tiers.get(tier):
+            warnings.append(
+                f"Tier {tier} of {model.public_name} ({names[tier]}) has no active deployments, "
+                "so requests skip it."
+            )
+    first = tiers.get(numbers[0], [])
+    if not first:
+        return warnings
+    base = first[0].deployment
+    assert base is not None
+    base_name = names[numbers[0]]
+    base_true = _reported_by_all(first)
+    base_rate = _token_rate(pricer, first, today)
+    for tier in numbers[1:]:
+        later = tiers.get(tier, [])
+        if not later:
+            continue
+        name = names[tier]
+        unread = [
+            item.label
+            for item in [*first, *later]
+            if item.deployment and not item.deployment.capabilities
+        ]
+        if unread:
+            warnings.append(
+                f"MOSAIC can't compare what {base_name} and {name} in {model.public_name} support, "
+                f"because it hasn't read the capabilities of {', '.join(sorted(set(unread)))}. "
+                "Check their context windows, tools, vision, and JSON modes before relying on "
+                "the chain."
+            )
+        else:
+            for key, noun in _TOKEN_LIMITS:
+                ours = min(
+                    (
+                        number
+                        for item in first
+                        if item.deployment
+                        and (number := _capability_number(item.deployment.capabilities.get(key)))
+                        is not None
+                    ),
+                    default=None,
+                )
+                theirs = min(
+                    (
+                        number
+                        for item in later
+                        if item.deployment
+                        and (number := _capability_number(item.deployment.capabilities.get(key)))
+                        is not None
+                    ),
+                    default=None,
+                )
+                if ours is not None and theirs is not None and theirs < ours:
+                    warnings.append(
+                        f"Tier {tier} of {model.public_name}, {name}, takes up to {theirs:,} "
+                        f"{noun}, fewer than {base_name}'s {ours:,}, so a request {base_name} "
+                        f"accepts can fail on {name}."
+                    )
+            missing = base_true - _reported_by_all(later)
+            if missing:
+                warnings.append(
+                    f"Tier {tier} of {model.public_name}, {name}, doesn't report "
+                    f"{', '.join(sorted(missing))}, which {base_name} does, so a request that "
+                    f"uses {'it' if len(missing) == 1 else 'them'} can fail on {name}."
+                )
+        rate = _token_rate(pricer, later, today)
+        if (
+            base_rate is not None
+            and rate is not None
+            and (rate[0] > base_rate[0] or rate[1] > base_rate[1])
+        ):
+            warnings.append(
+                f"Tier {tier} of {model.public_name}, {name}, costs more per token than "
+                f"{base_name}: {_per_million(rate[0])} in and {_per_million(rate[1])} out per "
+                f"million tokens, against {_per_million(base_rate[0])} and "
+                f"{_per_million(base_rate[1])}. Calls it serves are priced at its rate, so "
+                "spend and cost center budgets rise faster while it answers."
+            )
+    return warnings
+
+
+def _token_rate(
+    pricer: Pricer | None, members: list[_Member], today: date
+) -> tuple[float, float] | None:
+    """The highest token price among a tier's members, in and out, or None when any is unpriced.
+
+    Provisioned capacity is paid for whether it's used or not, so it has no price per token and a
+    tier with any is left out of the comparison.
+    """
+
+    if pricer is None:
+        return None
+    highest: tuple[float, float] | None = None
+    for item in members:
+        rate = pricer.rate(
+            deployment_key(item.member.model_endpoint_id, item.member.deployment_name), today
+        )
+        entry = rate.entry
+        if rate.kind != "tokens" or entry is None or entry.input_per_million is None:
+            return None
+        current = (entry.input_per_million, entry.output_per_million or 0.0)
+        highest = (
+            current
+            if highest is None
+            else (
+                max(highest[0], current[0]),
+                max(highest[1], current[1]),
+            )
+        )
+    return highest
+
+
+def _tier_models(
+    public_name: str,
+    tier_names: dict[int, dict[str, str]],
+    tier_versions: dict[int, set[str]],
+    formats: dict[str, str],
+    spec: PoolModelSpec,
+) -> list[PoolTierModel]:
+    """The model each tier serves, or a ValidationError an administrator can act on.
+
+    Every pool's tier 1 holds one model from one vendor, in one version unless mixed versions are
+    allowed. A fallback pool's later tiers each hold one other model from the same vendor, and its
+    tiers run from 1 with none skipped (ADR 0032).
+    """
+
+    tiers = sorted(tier_names)
+    chained = len(tiers) > 1
+    if len(formats) > 1:
+        served = "models" if chained else "the same model"
+        raise ValidationError(
+            f"Every deployment of {public_name} must serve {served} from the same vendor.",
+            details={
+                "models": sorted(name for names in tier_names.values() for name in names.values()),
+                "formats": sorted(formats.values()),
+            },
+        )
+    if tiers != list(range(1, len(tiers) + 1)):
+        raise ValidationError(
+            f"The tiers of {public_name} must run from 1 with none skipped.",
+            details={"tiers": tiers},
+        )
+    seen: dict[str, int] = {}
+    result: list[PoolTierModel] = []
+    for tier in tiers:
+        names = tier_names[tier]
+        where = f"tier {tier} of {public_name}" if chained else public_name
+        if len(names) > 1:
+            raise ValidationError(
+                f"Every deployment of {where} must serve the same model from the same vendor."
+                + (" Put each model in a tier of its own." if chained else ""),
+                details={"models": sorted(names.values()), "tier": tier},
+            )
+        name = next(iter(names.values()))
+        if (earlier := seen.get(name.casefold())) is not None:
+            raise ValidationError(
+                f"Tiers {earlier} and {tier} of {public_name} both serve {name}. Each tier serves "
+                "a different model, so put its deployments in one tier.",
+                details={"model": name, "tiers": [earlier, tier]},
+            )
+        seen[name.casefold()] = tier
+        versions = tier_versions.get(tier, set())
+        if len(versions) > 1 and not spec.allow_mixed_versions:
+            raise ValidationError(
+                f"The deployments of {where} serve different versions "
+                f"({', '.join(sorted(versions))}). Choose deployments of one version, or "
+                "allow mixed versions for this model.",
+                details={"versions": sorted(versions), "tier": tier},
+            )
+        result.append(
+            PoolTierModel(
+                tier=tier,
+                model_name=name,
+                expected_version=next(iter(versions)) if len(versions) == 1 else None,
+            )
+        )
+    return result
+
+
+def _served_model(model: PoolModel, tier: int) -> str:
+    """The model a fallback tier serves, as the response names it."""
+
+    found = model.tier_model(tier)
+    return found.model_name if found is not None else (model.model_name or model.public_name)
 
 
 def _render(pool: ModelPool, shape: str, keyed: frozenset[str]) -> PublicationPolicy:
@@ -1012,13 +1316,24 @@ def _live_display_name(live: dict[str, Any]) -> str | None:
 
 
 def _check_linear(pool: ModelPool) -> None:
-    if pool.pool_type != ModelPoolType.LINEAR:
-        return
+    """Refuse what the pool's type can't route: too many attempts, or tiers outside a chain."""
+
+    fallback = is_fallback(pool.pool_type)
     for model in pool.models:
+        if not fallback and any(member.tier != 1 for member in model.members):
+            raise ValidationError(
+                f"Only a fallback pool chains models in tiers, and {model.public_name} has "
+                "deployments in later tiers. Keep the fallback type, or move every deployment "
+                "into tier 1.",
+                details={"modelId": model.id},
+            )
+        if not tries_in_order(pool.pool_type):
+            continue
         active = len(model.active_members())
         if active > MAX_ATTEMPTS:
+            kind = "fallback" if fallback else "linear"
             raise ValidationError(
-                f"A linear pool tries at most {MAX_ATTEMPTS} deployments of one model, and "
+                f"A {kind} pool tries at most {MAX_ATTEMPTS} deployments of one model, and "
                 f"{model.public_name} has {active} active. Drain some, or use a breaker pool.",
                 details={"modelId": model.id, "active": active},
             )
@@ -1093,7 +1408,9 @@ def _desired(
                         # A member reached with a key is tried once, after the backend pool, so
                         # a tripped breaker would only end the attempts left to the others.
                         "circuitBreaker": (
-                            circuit_breaker(pool.breaker_preset) if breakers and not keyed else None
+                            circuit_breaker(pool.breaker_preset)
+                            if _member_breaker(pool, gateway, keyed=keyed)
+                            else None
                         ),
                     },
                 )
@@ -1245,6 +1562,9 @@ class ModelPoolService:
         # Where a declared deployment's type, capacity, and region come from, since an API key
         # can't read them. Without it, a declared deployment's capacity is unknown.
         self._pricing = pricing_repository
+        # Prices deployments, so a fallback pool's plan can warn that a later tier costs more.
+        # Set once the pricing service exists; without it, plans say nothing about price.
+        self._pricer_factory: Callable[[str, Iterable[str]], Awaitable[Pricer]] | None = None
         self._active: set[str] = set()
         self._tasks: set[asyncio.Task[None]] = set()
         self._task_failures: list[BaseException] = []
@@ -1910,6 +2230,26 @@ class ModelPoolService:
             region=endpoint.capabilities.location,
         )
 
+    def use_pricer(self, factory: Callable[[str, Iterable[str]], Awaitable[Pricer]]) -> None:
+        """Price fallback tiers with ``factory``, such as the pricing service's ``pricer``."""
+
+        self._pricer_factory = factory
+
+    async def _fallback_pricer(self, actor: Actor, pool: ModelPool) -> Pricer | None:
+        """A pricer for the pool's members, or None when MOSAIC can't price them now.
+
+        Price is only a warning in a fallback pool's plan, so a price list that can't be read
+        never stops one.
+        """
+
+        if self._pricer_factory is None:
+            return None
+        try:
+            return await self._pricer_factory(actor.tenant_id, sorted(pool.member_endpoint_ids()))
+        except Exception:
+            logger.warning("pool_fallback_pricing_unread", pool_id=pool.id, exc_info=True)
+            return None
+
     async def _with_models(
         self, actor: Actor, pool: ModelPool, gateway: Gateway, specs: list[PoolModelSpec]
     ) -> ModelPool:
@@ -1918,6 +2258,7 @@ class ModelPoolService:
         inventory = await self._inventory(
             actor, (member.model_endpoint_id for spec in specs for member in spec.members)
         )
+        fallback = is_fallback(pool.pool_type)
         previous = {model.id: model for model in pool.models}
         models: list[PoolModel] = []
         shapes: set[ApiShape] = set()
@@ -1932,10 +2273,20 @@ class ModelPoolService:
                 )
             model_id = pool_model_id(pool.id, public_name)
             members: list[PoolMember] = []
-            names: dict[str, str] = {}
+            # The model and versions each tier's deployments serve. Only a fallback pool has
+            # more than tier 1.
+            tier_names: dict[int, dict[str, str]] = {}
+            tier_versions: dict[int, set[str]] = {}
             formats: dict[str, str] = {}
-            versions: set[str] = set()
             for member_spec in spec.members:
+                if not fallback and member_spec.tier != 1:
+                    raise ValidationError(
+                        f"Only a fallback pool chains models in tiers, and {public_name} has "
+                        "deployments in later tiers. Choose the fallback type, or move every "
+                        "deployment into tier 1.",
+                        details={"tier": member_spec.tier},
+                    )
+                tier = member_spec.tier
                 entry = inventory.get(member_spec.model_endpoint_id)
                 if entry is None:
                     raise ValidationError(
@@ -1980,12 +2331,15 @@ class ModelPoolService:
                     reason = fit.unpublishable_reason or "MOSAIC has no API it can serve it with."
                     raise ValidationError(f"{label} can't be pooled: {reason}", details=details)
                 shapes.add(fit.api_shape)
-                names.setdefault(deployment.model_name.casefold(), deployment.model_name)
+                tier_names.setdefault(tier, {}).setdefault(
+                    deployment.model_name.casefold(), deployment.model_name
+                )
                 model_format = deployment.model_format or ""
                 # A declared deployment of a model MOSAIC doesn't recognise has no vendor, which
                 # isn't a different one.
                 if model_format or deployment.deployment_name.casefold() not in entry.declared:
                     formats.setdefault(model_format.casefold(), model_format)
+                versions = tier_versions.setdefault(tier, set())
                 if deployment.model_version:
                     versions.add(deployment.model_version)
                 members.append(
@@ -1997,24 +2351,13 @@ class ModelPoolService:
                         backend_name=member_backend_name(
                             pool.api_name, model_id, endpoint.id, deployment.deployment_name
                         ),
+                        tier=tier,
                     )
                 )
-            if len(names) > 1 or len(formats) > 1:
-                raise ValidationError(
-                    f"Every deployment of {public_name} must serve the same model from the same "
-                    "vendor.",
-                    details={
-                        "models": sorted(names.values()),
-                        "formats": sorted(formats.values()),
-                    },
-                )
-            if len(versions) > 1 and not spec.allow_mixed_versions:
-                raise ValidationError(
-                    f"The deployments of {public_name} serve different versions "
-                    f"({', '.join(sorted(versions))}). Choose deployments of one version, or "
-                    "allow mixed versions for this model.",
-                    details={"versions": sorted(versions)},
-                )
+            tier_models = _tier_models(public_name, tier_names, tier_versions, formats, spec)
+            # Requests try tier 1 first, then each later tier, keeping the administrator's order
+            # within a tier.
+            members.sort(key=lambda member: member.tier)
             vendor = next(iter(formats.values()), "")
             if vendor:
                 vendors.setdefault(vendor.casefold(), vendor)
@@ -2026,13 +2369,14 @@ class ModelPoolService:
                     display_name=spec.display_name
                     or (earlier.display_name if earlier else public_name),
                     summary=earlier.summary if earlier else None,
-                    model_name=next(iter(names.values())),
+                    model_name=tier_models[0].model_name,
                     model_format=vendor or None,
-                    expected_version=next(iter(versions)) if len(versions) == 1 else None,
+                    expected_version=tier_models[0].expected_version,
                     allow_mixed_versions=spec.allow_mixed_versions,
                     listed=spec.listed,
                     backend_pool_name=backend_pool_name(pool.api_name, model_id, public_name),
                     members=members,
+                    tier_models=tier_models if fallback else [],
                 )
             )
         if len(shapes) > 1:
@@ -2093,6 +2437,14 @@ class ModelPoolService:
             problems.append(problem)
         if not pool.models:
             problems.append("Add at least one model to the pool.")
+        pricer: Pricer | None = None
+        if is_fallback(pool.pool_type):
+            if not _has_breakers(gateway):
+                warnings.append(
+                    f"{gateway.name}'s tier has no circuit breakers, so every request starts at "
+                    "tier 1 and waits for it to answer, even while it's throttled."
+                )
+            pricer = await self._fallback_pricer(actor, pool)
         members: list[_Member] = []
         shapes: set[ApiShape] = set()
         vendors: dict[str, str] = {}
@@ -2108,9 +2460,10 @@ class ModelPoolService:
                     f"{model.public_name} has no active deployments. Undrain one, or remove the "
                     "model."
                 )
-            elif pool.pool_type == ModelPoolType.LINEAR and len(active) > MAX_ATTEMPTS:
+            elif tries_in_order(pool.pool_type) and len(active) > MAX_ATTEMPTS:
+                kind = "fallback" if is_fallback(pool.pool_type) else "linear"
                 problems.append(
-                    f"A linear pool tries at most {MAX_ATTEMPTS} deployments of one model, and "
+                    f"A {kind} pool tries at most {MAX_ATTEMPTS} deployments of one model, and "
                     f"{model.public_name} has {len(active)} active."
                 )
             elif backend_pools and identity > MAX_BACKEND_POOL_MEMBERS:
@@ -2147,7 +2500,7 @@ class ModelPoolService:
                 position: int | None = None
                 if not member.drained:
                     order += 1
-                    if pool.pool_type == ModelPoolType.LINEAR:
+                    if tries_in_order(pool.pool_type):
                         position = order
                     elif _reached_with_key(inventory, member):
                         # Tried once each after the backend pool, in the pool's order.
@@ -2190,6 +2543,8 @@ class ModelPoolService:
                     )
             members.extend(current)
             self._check_model(pool, model, current, problems, warnings)
+            if is_fallback(pool.pool_type):
+                warnings.extend(_chain_warnings(model, current, pricer, today=utc_now().date()))
         if (
             keyed_gateway
             and gateway.capabilities.identity_observed
@@ -2332,23 +2687,36 @@ class ModelPoolService:
             for item in members
             if item.deployment is not None and not item.member.drained
         ]
-        versions = {item.model_version for item in deployments if item.model_version}
-        if len(versions) > 1 and not model.allow_mixed_versions:
-            problems.append(
-                f"The deployments of {model.public_name} now serve different versions "
-                f"({', '.join(sorted(versions))}). Align them, or allow mixed versions for this "
-                "model."
-            )
-        elif (
-            model.expected_version is not None
-            and versions
-            and versions != {model.expected_version}
-            and not model.allow_mixed_versions
-        ):
-            warnings.append(
-                f"{model.public_name} was added at version {model.expected_version} and its "
-                f"deployments now serve {', '.join(sorted(versions))}."
-            )
+        tiers = model.tiers()
+        for tier in tiers:
+            where = model.public_name if len(tiers) == 1 else f"tier {tier} of {model.public_name}"
+            versions = {
+                item.deployment.model_version
+                for item in members
+                if item.deployment is not None
+                and not item.member.drained
+                and item.member.tier == tier
+                and item.deployment.model_version
+            }
+            tier_model = model.tier_model(tier)
+            expected = tier_model.expected_version if tier_model is not None else None
+            if len(versions) > 1 and not model.allow_mixed_versions:
+                problems.append(
+                    f"The deployments of {where} now serve different versions "
+                    f"({', '.join(sorted(versions))}). Align them, or allow mixed versions for "
+                    "this model."
+                )
+            elif (
+                expected is not None
+                and versions
+                and versions != {expected}
+                and not model.allow_mixed_versions
+            ):
+                lead = where if len(tiers) == 1 else f"Tier {tier} of {model.public_name}"
+                warnings.append(
+                    f"{lead} was added at version {expected} and its "
+                    f"deployments now serve {', '.join(sorted(versions))}."
+                )
         scopes = {
             item.processing_scope
             for item in deployments
@@ -2457,16 +2825,18 @@ class ModelPoolService:
                 # A declared deployment of a model MOSAIC doesn't recognise has no vendor to
                 # compare.
                 compare_format = not declared or deployment.model_format is not None
-                if (model.model_name or "").casefold() != (
-                    deployment.model_name or ""
-                ).casefold() or (
+                tier_model = model.tier_model(member.tier)
+                expected = (
+                    tier_model.model_name if tier_model is not None else model.model_name
+                ) or ""
+                if expected.casefold() != (deployment.model_name or "").casefold() or (
                     compare_format
                     and (model.model_format or "").casefold()
                     != (deployment.model_format or "").casefold()
                 ):
                     problems.append(
                         f"{label} now serves {deployment.model_name or 'an unknown model'}, not "
-                        f"{model.model_name or model.public_name}."
+                        f"{expected or model.public_name}."
                     )
                 if deployment.model_name:
                     fit = _fit(entry, deployment, gateway)
@@ -2504,6 +2874,8 @@ class ModelPoolService:
             weight=member.weight,
             drained=member.drained,
             order=order,
+            tier=member.tier,
+            circuit_breaker=_member_breaker(pool, gateway, keyed=keyed),
             priority=(
                 member_priority(pool.pool_type, deployment.capacity_type)
                 if deployment is not None
@@ -2605,6 +2977,15 @@ class ModelPoolService:
                         model.backend_pool_name if uses_backend_pools(pool.pool_type) else None
                     ),
                     capacity=capacity_badge(views),
+                    tier_models=(
+                        [
+                            item
+                            for tier in model.tiers()
+                            if (item := model.tier_model(tier)) is not None
+                        ]
+                        if is_fallback(pool.pool_type)
+                        else []
+                    ),
                     members=views,
                 )
             )

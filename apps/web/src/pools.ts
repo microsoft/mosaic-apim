@@ -26,12 +26,18 @@ import type {
   QuotaPeriod,
 } from './types'
 
-export const POOL_TYPES: ModelPoolType[] = ['breaker', 'preferential', 'linear']
+export const POOL_TYPES: ModelPoolType[] = ['breaker', 'preferential', 'linear', 'fallback']
 
 export const POOL_TYPE_LABELS: Record<ModelPoolType, string> = {
   breaker: 'Breaker',
   preferential: 'Preferential',
   linear: 'Linear',
+  fallback: 'Fallback chain',
+}
+
+/** Whether every member is a target of its own, tried once per request in a set order. */
+export function triesInOrder(poolType: ModelPoolType): boolean {
+  return poolType === 'linear' || poolType === 'fallback'
 }
 
 export const POOL_TYPE_DESCRIPTIONS: Record<ModelPoolType, string> = {
@@ -41,6 +47,8 @@ export const POOL_TYPE_DESCRIPTIONS: Record<ModelPoolType, string> = {
     'Sends requests to provisioned members first. When they throttle, the overflow spreads across pay-as-you-go members until they recover.',
   linear:
     'Tries members in the order you set. Every request starts with the first member and moves down the list when one throttles or is unavailable.',
+  fallback:
+    'Chains different models in tiers, such as a frontier model and then a smaller one. Requests try tier 1 first and fall back tier by tier. Each response names the model that answered.',
 }
 
 export const BREAKER_PRESETS: BreakerPreset[] = ['throttling', 'throttlingAndErrors']
@@ -284,7 +292,7 @@ export function suggestedWeights(
   poolType: ModelPoolType,
 ): number[] {
   const weights = deployments.map(() => 1)
-  if (poolType === 'linear') return weights
+  if (triesInOrder(poolType)) return weights
   const groups = new Map<string, number[]>()
   deployments.forEach((deployment, index) => {
     if (deployment.apiKey) return
@@ -316,6 +324,13 @@ export interface DraftPoolMember {
   deploymentName: string
   weight: number
   drained: boolean
+  /** Fallback pools: the tier the deployment serves, from 1. Left out, it's tier 1. */
+  tier?: number
+}
+
+/** The tier a member serves: 1 unless a fallback chain put it later. */
+export function tierOf(member: { tier?: number | null }): number {
+  return member.tier ?? 1
 }
 
 /** A pool model as the console edits it, before it becomes a spec the API accepts. */
@@ -329,6 +344,24 @@ export interface DraftPoolModel {
   listed: boolean
   allowMixedVersions: boolean
   members: DraftPoolMember[]
+  /**
+   * Fallback pools: the candidate key of the model each later tier serves, so tier 2's is first.
+   * Tier 1 serves this draft's own model.
+   */
+  fallbackKeys: string[]
+}
+
+/** The candidate key of the model each tier of a draft serves, tier 1 first. */
+export function tierKeys(draft: Pick<DraftPoolModel, 'candidateKey' | 'fallbackKeys'>): string[] {
+  return [draft.candidateKey, ...draft.fallbackKeys]
+}
+
+/** Members in the order requests try them: tier by tier, keeping their order within a tier. */
+export function byTier<T extends { tier?: number }>(members: T[]): T[] {
+  return members
+    .map((member, index) => ({ member, index }))
+    .sort((left, right) => tierOf(left.member) - tierOf(right.member) || left.index - right.index)
+    .map(({ member }) => member)
 }
 
 export function memberKey(modelEndpointId: string, deploymentName: string): string {
@@ -430,7 +463,7 @@ export function memberPositions(poolType: ModelPoolType, members: PositionedMemb
   const afterBackendPool = groups.length ? Math.max(...groups) : 0
   return members.map((member) => {
     const position =
-      poolType === 'linear'
+      triesInOrder(poolType)
         ? member.order
         : member.apiKey
           ? member.order && afterBackendPool + member.order
@@ -454,7 +487,7 @@ export function memberShares(
   poolType: ModelPoolType,
   members: (Pick<PoolMemberView, 'weight' | 'drained' | 'priority'> & Partial<Pick<PoolMemberView, 'apiKey'>>)[],
 ): (number | null)[] {
-  if (poolType === 'linear') return members.map(() => null)
+  if (triesInOrder(poolType)) return members.map(() => null)
   const weighted = (member: (typeof members)[number]) => !member.drained && !member.apiKey
   const totals = new Map<number, number>()
   for (const member of members) {
@@ -507,6 +540,7 @@ export function keyedRouting(models: { members: Pick<PoolMemberView, 'drained' |
  * after the backend pool's.
  */
 export function describeRetries(poolType: ModelPoolType, maxRetries: number, keyed: KeyedRouting = 'none'): string {
+  if (poolType === 'fallback') return 'Every active deployment, tier by tier, until one answers'
   if (poolType === 'linear' || keyed === 'only') return 'Every active deployment, in order, until one answers'
   if (keyed === 'afterBackendPool') {
     const then = 'then one attempt on each deployment reached with an API key'
@@ -561,6 +595,7 @@ export function draftFromCandidate(model: PoolCandidateModel, poolType: ModelPoo
     deploymentName: deployment.deploymentName,
     weight: weights[index],
     drained: false,
+    tier: 1,
   }))
   return {
     candidateKey: candidateKey(model),
@@ -572,6 +607,48 @@ export function draftFromCandidate(model: PoolCandidateModel, poolType: ModelPoo
     listed: true,
     allowMixedVersions: false,
     members,
+    fallbackKeys: [],
+  }
+}
+
+/** A draft with another model's eligible deployments chained after its last tier. */
+export function withFallback(draft: DraftPoolModel, model: PoolCandidateModel): DraftPoolModel {
+  const tier = draft.fallbackKeys.length + 2
+  const taken = new Set(draft.members.map((member) => memberKey(member.modelEndpointId, member.deploymentName)))
+  const added = model.deployments
+    .filter((deployment) => deployment.eligible && !taken.has(memberKey(deployment.modelEndpointId, deployment.deploymentName)))
+    .map((deployment) => ({
+      modelEndpointId: deployment.modelEndpointId,
+      deploymentName: deployment.deploymentName,
+      weight: 1,
+      drained: false,
+      tier,
+    }))
+  return { ...draft, fallbackKeys: [...draft.fallbackKeys, candidateKey(model)], members: [...draft.members, ...added] }
+}
+
+/** A draft without one of its later tiers, whose deployments go with it. */
+export function withoutTier(draft: DraftPoolModel, tier: number): DraftPoolModel {
+  if (tier <= 1) return draft
+  return {
+    ...draft,
+    fallbackKeys: draft.fallbackKeys.filter((_, index) => index + 2 !== tier),
+    members: draft.members
+      .filter((member) => tierOf(member) !== tier)
+      .map((member) => (tierOf(member) > tier ? { ...member, tier: tierOf(member) - 1 } : member)),
+  }
+}
+
+/** A draft with two of its later tiers swapped, so requests try them the other way round. */
+export function withTiersSwapped(draft: DraftPoolModel, left: number, right: number): DraftPoolModel {
+  if (left < 2 || right < 2 || left === right) return draft
+  const keys = [...draft.fallbackKeys]
+  ;[keys[left - 2], keys[right - 2]] = [keys[right - 2], keys[left - 2]]
+  const swap = (tier: number) => (tier === left ? right : tier === right ? left : tier)
+  return {
+    ...draft,
+    fallbackKeys: keys,
+    members: byTier(draft.members.map((member) => ({ ...member, tier: swap(tierOf(member)) }))),
   }
 }
 
@@ -636,6 +713,8 @@ export function poolPrefill(
 
 /** An existing pool's models, ready to edit. */
 export function draftsFromPool(pool: ModelPool): DraftPoolModel[] {
+  const family = (modelName: string) =>
+    candidateKey({ modelName, modelFormat: pool.vendor ?? null, apiShape: pool.apiShape ?? null })
   return pool.models.map((model) => ({
     candidateKey: candidateKey({
       modelName: model.modelName ?? model.publicName,
@@ -654,21 +733,32 @@ export function draftsFromPool(pool: ModelPool): DraftPoolModel[] {
       deploymentName: member.deploymentName,
       weight: member.weight,
       drained: member.drained,
+      tier: member.tier ?? 1,
     })),
+    fallbackKeys: (model.tierModels ?? [])
+      .filter((item) => item.tier > 1)
+      .sort((left, right) => left.tier - right.tier)
+      .map((item) => family(item.modelName)),
   }))
 }
 
-export function specsFromDrafts(drafts: DraftPoolModel[]): PoolModelSpec[] {
+/**
+ * The drafts as the API takes them. Only a fallback pool's members carry their tier; any other
+ * pool's are all in tier 1.
+ */
+export function specsFromDrafts(drafts: DraftPoolModel[], poolType?: ModelPoolType): PoolModelSpec[] {
+  const tiered = poolType === 'fallback' || (poolType === undefined && drafts.some((draft) => draft.fallbackKeys.length > 0))
   return drafts.map((draft) => ({
     publicName: draft.publicName.trim(),
     displayName: draft.displayName.trim() || draft.publicName.trim(),
     listed: draft.listed,
     allowMixedVersions: draft.allowMixedVersions,
-    members: draft.members.map((member) => ({
+    members: (tiered ? byTier(draft.members) : draft.members).map((member) => ({
       modelEndpointId: member.modelEndpointId,
       deploymentName: member.deploymentName,
       weight: member.weight,
       drained: member.drained,
+      ...(tiered ? { tier: tierOf(member) } : {}),
     })),
   }))
 }
@@ -685,7 +775,7 @@ export function specsWithMemberDrained(
   drained: boolean,
 ): PoolModelSpec[] {
   const target = memberKey(modelEndpointId, deploymentName)
-  const specs = specsFromDrafts(draftsFromPool(pool))
+  const specs = specsFromDrafts(draftsFromPool(pool), pool.poolType)
   return pool.models.map((model, index) => {
     const spec = specs[index]
     if (model.id !== modelId) return spec
@@ -763,22 +853,44 @@ export function checkDrafts(
         )
       }
     }
-    const versions = new Set(
-      draft.members.map((member) => lookup(member)?.modelVersion).filter((version): version is string => Boolean(version)),
-    )
-    if (versions.size > 1 && !draft.allowMixedVersions) {
+    const tiers = [...new Set(draft.members.map(tierOf))].sort((left, right) => left - right)
+    const chained = tiers.length > 1 || draft.fallbackKeys.length > 0
+    if (chained && poolType !== 'fallback') {
       problems.push(
-        `${label}: the deployments serve different versions (${[...versions].sort().join(', ')}). Choose deployments of one version, or allow mixed versions.`,
+        `${label}: only a fallback chain serves other models in later tiers. Remove its fallback models, or choose ${POOL_TYPE_LABELS.fallback}.`,
       )
     }
-    if (poolType === 'linear' && active.length > MAX_LINEAR_MEMBERS) {
+    for (const tier of tiers) {
+      const where = tiers.length > 1 ? `tier ${tier}` : 'the deployments'
+      const versions = new Set(
+        draft.members
+          .filter((member) => tierOf(member) === tier)
+          .map((member) => lookup(member)?.modelVersion)
+          .filter((version): version is string => Boolean(version)),
+      )
+      if (versions.size > 1 && !draft.allowMixedVersions) {
+        problems.push(
+          `${label}: ${where} ${tiers.length > 1 ? 'serves' : 'serve'} different versions (${[...versions].sort().join(', ')}). Choose deployments of one version, or allow mixed versions.`,
+        )
+      }
+      if (
+        poolType === 'fallback' &&
+        tiers.length > 1 &&
+        draft.members.some((member) => tierOf(member) === tier) &&
+        !active.some((member) => tierOf(member) === tier)
+      ) {
+        cautions.push(`${label}: every deployment in tier ${tier} is drained, so requests skip it.`)
+      }
+    }
+    if (triesInOrder(poolType) && active.length > MAX_LINEAR_MEMBERS) {
+      const kind = poolType === 'fallback' ? 'fallback chain' : 'linear pool'
       problems.push(
-        `${label}: a linear pool tries at most ${MAX_LINEAR_MEMBERS} deployments per request, and ${active.length} are active. Drain or remove ${active.length - MAX_LINEAR_MEMBERS}, or use a breaker pool.`,
+        `${label}: a ${kind} tries at most ${MAX_LINEAR_MEMBERS} deployments per request, and ${active.length} are active. Drain or remove ${active.length - MAX_LINEAR_MEMBERS}${poolType === 'fallback' ? '' : ', or use a breaker pool'}.`,
       )
     }
     // A breaker or preferential pool tries each member reached with an API key once, as its own
     // target after the backend pool, so only the backend pool's members share a deployment name.
-    const keyed = poolType === 'linear' ? [] : active.filter((member) => lookup(member)?.apiKey)
+    const keyed = triesInOrder(poolType) ? [] : active.filter((member) => lookup(member)?.apiKey)
     const pooled = active.filter((member) => !keyed.includes(member))
     const balanced = pooled.length ? Math.max(1, Math.min(maxRetries + 1, pooled.length)) : 0
     if (keyed.length && balanced + keyed.length > MAX_POOL_ATTEMPTS) {
@@ -790,7 +902,7 @@ export function checkDrafts(
       )
     }
     const names = new Set(pooled.map((member) => member.deploymentName.toLowerCase()))
-    if (poolType !== 'linear' && names.size > 1 && draft.apiShape !== null && draft.apiShape !== 'azureOpenAi') {
+    if (!triesInOrder(poolType) && names.size > 1 && draft.apiShape !== null && draft.apiShape !== 'azureOpenAi') {
       cautions.push(
         `${label}: callers name the model in the request body, so every active deployment in a ${POOL_TYPE_LABELS[poolType].toLowerCase()} pool must share one deployment name. Rename them, or use a linear pool.`,
       )

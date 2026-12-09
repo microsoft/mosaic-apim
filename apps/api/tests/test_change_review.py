@@ -271,7 +271,7 @@ def test_pool_description_changes_and_clearing_show_the_applied_api_value(
     ) == (expected)
 
 
-@pytest.mark.parametrize("pool_type", ["breaker", "preferential", "linear"])
+@pytest.mark.parametrize("pool_type", ["breaker", "preferential", "linear", "fallback"])
 def test_pool_attempt_order_ignores_drained_members_and_tracks_key_fallbacks(
     pool_type: str,
 ) -> None:
@@ -286,8 +286,9 @@ def test_pool_attempt_order_ignores_drained_members_and_tracks_key_fallbacks(
     fields = {field.key: field.value for field in target.applied_review.fields}
     assert "models/chat/members/drained/order" not in fields
     assert fields["models/chat/members/east/order"] == "1"
-    assert fields["models/chat/members/west/order"] == ("3" if pool_type == "linear" else "2")
-    if pool_type != "linear":
+    in_order = pool_type in ("linear", "fallback")
+    assert fields["models/chat/members/west/order"] == ("3" if in_order else "2")
+    if not in_order:
         assert "models/chat/members/identity/order" not in fields
     target.models[0].members.reverse()
     changes = build_review(target, plan(target="pool"), None, keyed_backends=keyed).changes
@@ -295,6 +296,31 @@ def test_pool_attempt_order_ignores_drained_members_and_tracks_key_fallbacks(
         "models/chat/members/east/order",
         "models/chat/members/west/order",
     ]
+
+
+def test_a_fallback_chain_reviews_each_members_tier() -> None:
+    target = pool().model_copy(update={"pool_type": "fallback"})
+    target.last_applied_at = NOW
+    east, west = target.models[0].members
+    west.tier = 2
+    target.applied_review = review_snapshot(target, None)
+    fields = {field.key: field.value for field in target.applied_review.fields}
+    assert fields["models/chat/members/east/tier"] == "1"
+    assert fields["models/chat/members/west/tier"] == "2"
+    east.tier, west.tier = 2, 1
+    target.models[0].members = [west, east]
+    changes = build_review(target, plan(target="pool"), None).changes
+    assert {change.key for change in changes} == {
+        "models/chat/members/east/tier",
+        "models/chat/members/west/tier",
+        "models/chat/members/east/order",
+        "models/chat/members/west/order",
+    }
+
+
+def test_other_pools_review_no_tiers() -> None:
+    fields = {field.key for field in review_snapshot(pool(), None).fields}
+    assert not any(key.endswith("/tier") for key in fields)
 
 
 def test_pool_removal_and_weight_changes_are_keyed_by_member() -> None:

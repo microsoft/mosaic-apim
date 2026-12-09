@@ -15,6 +15,12 @@ authorizes every call against grants on the pool's models, exactly as a governed
 does, and then applies each grant's limits, its cost center's pooled quota on the model, and the
 pool's safeguard, in that order.
 
+A fallback pool (ADR 0032) chains tiers that serve different models through the same API. Each
+member is a target of its own, tried in tier order, and every attempt rewrites the request's model
+for its member. A member's own circuit breaker answers 503 at once while it's tripped, so the
+request moves straight on to the next member. The response says which model served it, in
+``x-mosaic-served-model`` and ``x-mosaic-model-tier``, and names no deployment or region.
+
 A pool with a member reached with an API key (phase 3) removes every credential a caller sent,
 acquires the gateway's managed identity token into a variable, and has each attempt send its own
 member's credential: that token, or the member's key from a Key Vault-backed named value. A key
@@ -128,6 +134,11 @@ BALANCED_VARIABLE = "mosaic-pool-balanced-attempts"
 TOKEN_VARIABLE = "mosaic-pool-identity-token"
 # The backend an attempt is sent to, which its attempt trace records.
 BACKEND_VARIABLE = "mosaic-pool-backend"
+# Fallback pools: the model and tier an attempt is sent to, which the response names.
+SERVED_MODEL_VARIABLE = "mosaic-pool-served-model"
+TIER_VARIABLE = "mosaic-pool-tier"
+SERVED_MODEL_HEADER = "x-mosaic-served-model"
+MODEL_TIER_HEADER = "x-mosaic-model-tier"
 # Readers split the message on spaces into key=value pairs and ignore keys they don't know.
 # Only a change that breaks those readers bumps the version.
 ATTEMPT_TRACE_PREFIX = "mosaic-attempt v=1"
@@ -224,12 +235,20 @@ class PoolTarget:
     attempts: int = 1
     balanced: bool = False
     key_named_value: str | None = None
+    # Fallback pools only: the model the target's tier serves, and the tier, which the response
+    # names when the target answers.
+    served_model: str | None = None
+    tier: int | None = None
 
     def __post_init__(self) -> None:
         if self.attempts < 1 or (self.attempts > 1 and not self.balanced):
             raise ValueError("Only a backend pool target takes more than one attempt")
         if self.balanced and self.key_named_value:
             raise ValueError("A backend pool's members are reached with the gateway's identity")
+        if (self.served_model is None) != (self.tier is None):
+            raise ValueError("A fallback target names both its model and its tier")
+        if self.served_model is not None and self.balanced:
+            raise ValueError("A fallback pool's members are each a target of their own")
 
 
 @dataclass(frozen=True)
@@ -249,10 +268,22 @@ class PoolRoute:
     def __post_init__(self) -> None:
         if any(target.balanced for target in self.targets[1:]):
             raise ValueError("Only a route's first target can be a backend pool")
+        chained = {target.served_model is not None for target in self.targets}
+        if len(chained) > 1:
+            raise ValueError("Every target of a fallback route names the model it serves")
+        tiers = [target.tier or 0 for target in self.targets]
+        if tiers != sorted(tiers):
+            raise ValueError("A fallback route tries its tiers in order")
         if len(self.targets) > 1 and self.attempts != sum(
             target.attempts for target in self.targets
         ):
             raise ValueError("A route with several targets makes exactly their attempts")
+
+    @property
+    def chained(self) -> bool:
+        """Whether the route is a fallback chain, whose response names the model that served it."""
+
+        return any(target.served_model is not None for target in self.targets)
 
 
 def body_routed(shape: str) -> bool:
@@ -473,8 +504,35 @@ def _append_rewrites(
 def _target(parent: ET.Element, target: PoolTarget, *, rewrite: bool) -> None:
     ET.SubElement(parent, "set-backend-service", {"backend-id": target.backend_name})
     ET.SubElement(parent, "set-variable", {"name": BACKEND_VARIABLE, "value": target.backend_name})
+    if target.served_model is not None:
+        ET.SubElement(
+            parent,
+            "set-variable",
+            {"name": SERVED_MODEL_VARIABLE, "value": f"@({_literal(target.served_model)})"},
+        )
+        ET.SubElement(parent, "set-variable", {"name": TIER_VARIABLE, "value": f"@({target.tier})"})
     if rewrite:
         ET.SubElement(parent, "set-body").text = _rewrite_model(target.deployment_name)
+
+
+def _chained(routes: Sequence[PoolRoute]) -> bool:
+    return any(route.chained for route in routes)
+
+
+def _name_serving_model(parent: ET.Element) -> None:
+    """Tell the caller which model, and which tier of the chain, answered (ADR 0032).
+
+    Only the model is named, never the deployment, endpoint, or region that served it.
+    """
+
+    model = ET.SubElement(
+        parent, "set-header", {"name": SERVED_MODEL_HEADER, "exists-action": "override"}
+    )
+    ET.SubElement(model, "value").text = f"@({_string_variable(SERVED_MODEL_VARIABLE)})"
+    tier = ET.SubElement(
+        parent, "set-header", {"name": MODEL_TIER_HEADER, "exists-action": "override"}
+    )
+    ET.SubElement(tier, "value").text = f"@({_int_variable(TIER_VARIABLE, 1)}.ToString())"
 
 
 def _attempt_trace(parent: ET.Element) -> None:
@@ -616,9 +674,14 @@ def _api_policy(
     balanced = _int_variable(BALANCED_VARIABLE, 0)
     # Whether a route's backend pool hands its remaining attempts on to the targets after it.
     spills = any(_balanced_attempts(route) for route in routes)
-    exhausted = f"!({_POOL_EXHAUSTED})"
+    chained = _chained(routes)
+    exhausted = f"!({_POOL_EXHAUSTED}) && "
     if spills:
-        exhausted = f"(!({_POOL_EXHAUSTED}) || {attempt_number} <= {balanced})"
+        exhausted = f"(!({_POOL_EXHAUSTED}) || {attempt_number} <= {balanced}) && "
+    elif chained:
+        # A fallback chain has no backend pool. A member whose breaker is open answers 503 itself,
+        # and the request moves on to the next member as it would after any cascading failure.
+        exhausted = ""
     if most > 1:
         container = ET.SubElement(
             backend,
@@ -626,7 +689,7 @@ def _api_policy(
             {
                 "condition": (
                     f"@(context.Response != null && ({_status_condition(statuses)}) && "
-                    f"{exhausted} && "
+                    f"{exhausted}"
                     f"{attempt_number} < {_int_variable(ATTEMPTS_VARIABLE, 1)})"
                 ),
                 "count": str(most - 1),
@@ -698,12 +761,11 @@ def _api_policy(
     for header in MEMBER_RESPONSE_HEADERS:
         ET.SubElement(outbound, "set-header", {"name": header, "exists-action": "delete"})
     # A member's error names its deployment, region, or tier. Retry-After survives.
-    failed = ET.SubElement(
-        ET.SubElement(outbound, "choose"),
-        "when",
-        {"condition": f"@({_status_condition(statuses)})"},
-    )
+    answered = ET.SubElement(outbound, "choose")
+    failed = ET.SubElement(answered, "when", {"condition": f"@({_status_condition(statuses)})"})
     _json_response(failed, UNAVAILABLE_BODY)
+    if chained:
+        _name_serving_model(ET.SubElement(answered, "otherwise"))
     ET.SubElement(ET.SubElement(policies, "on-error"), "base")
     return policies
 

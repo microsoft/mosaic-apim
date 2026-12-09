@@ -802,6 +802,8 @@ def create_app(
             scheduled_workers_always_on=app_settings.scheduled_workers_always_on,
             retail_prices=RetailPricesAdapter(feature_http_client),
         )
+        # A fallback pool's plan warns when a later tier costs more per token.
+        model_pool_service.use_pricer(pricing_service.pricer)
         billing_pricing_scheduler = BillingPricingScheduler(
             pricing_repository,
             gateway_repository,

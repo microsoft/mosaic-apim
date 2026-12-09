@@ -2119,9 +2119,10 @@ export interface PoolAccessSnapshot {
 /**
  * How a pool model spreads requests over its members (ADR 0024). A breaker pool balances by weight
  * and skips a member that throttles; a preferential pool sends everything to provisioned members
- * first; a linear pool tries members in order.
+ * first; a linear pool tries members in order. A fallback pool chains tiers that each serve a
+ * different model through the same API, tried in order (ADR 0032).
  */
-export type ModelPoolType = 'breaker' | 'preferential' | 'linear'
+export type ModelPoolType = 'breaker' | 'preferential' | 'linear' | 'fallback'
 
 /** Which failures move a request on to another member and trip that member's breaker. */
 export type BreakerPreset = 'throttling' | 'throttlingAndErrors'
@@ -2147,6 +2148,15 @@ export interface PoolMember {
   weight: number
   drained: boolean
   backendName: string
+  /** Fallback pools: the tier the member serves, from 1. Every other pool keeps members in tier 1. */
+  tier?: number
+}
+
+/** The model one tier of a fallback pool model serves. */
+export interface PoolTierModel {
+  tier: number
+  modelName: string
+  expectedVersion?: string | null
 }
 
 export interface PoolModel {
@@ -2161,6 +2171,8 @@ export interface PoolModel {
   listed: boolean
   backendPoolName: string
   members: PoolMember[]
+  /** Fallback pools: the model each tier serves, in tier order. Tier 1's is `modelName`. */
+  tierModels?: PoolTierModel[]
 }
 
 /** One vendor's deployments, on many endpoints, served through one API on one gateway. */
@@ -2214,6 +2226,8 @@ export interface PoolMemberSpec {
   deploymentName: string
   weight?: number
   drained?: boolean
+  /** Fallback pools only. Each tier serves one model, and requests try tier 1 first. */
+  tier?: number
 }
 
 export interface PoolModelSpec {
@@ -2272,6 +2286,10 @@ export interface PoolMemberView {
   order?: number | null
   /** Breaker and preferential pools: the priority group, where 1 is tried first. */
   priority?: number | null
+  /** Fallback pools: the tier the member serves. */
+  tier?: number
+  /** Whether the member's backend has a circuit breaker of its own. */
+  circuitBreaker?: boolean
   region?: string | null
   environment?: string | null
   modelName?: string | null
@@ -2306,6 +2324,8 @@ export interface PoolModelView {
   listed: boolean
   backendPoolName?: string | null
   capacity: PoolCapacityBadge
+  /** Fallback pools: the model each tier serves, in the order requests try them. */
+  tierModels?: PoolTierModel[]
   members: PoolMemberView[]
 }
 
@@ -2335,9 +2355,12 @@ export interface PoolMemberHealth {
   region?: string | null
   drained: boolean
   apiKey: boolean
+  /** Fallback pools: the tier the member serves. */
+  tier?: number
   /**
    * Whether it takes requests only once others can't: a later member of a linear pool, a
-   * pay-as-you-go member of a preferential pool, or one reached with an API key.
+   * pay-as-you-go member of a preferential pool, a later tier of a fallback pool, or one reached
+   * with an API key.
    */
   overflow: boolean
   attempts: number
