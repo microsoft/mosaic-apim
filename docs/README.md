@@ -19,7 +19,7 @@ to understand the boundaries, then follow the guide for the task you need to per
 
 | Task | Guide |
 | --- | --- |
-| Run locally, contribute, and run quality checks | [Development](development.md) |
+| Run locally, contribute, and run quality checks | [Contributing](../CONTRIBUTING.md) and [development](development.md) |
 | Provision the reference Azure deployment | [Deployment](deployment.md) |
 | Deploy public hosting without azd | [Standalone Terraform](../infra/terraform/README.md) |
 | Design administrator-owned private endpoints, VNet/subnets and DNS | [Private-network reference](private-networking.md) |
