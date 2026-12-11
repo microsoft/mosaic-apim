@@ -7,9 +7,8 @@ changelog:
       - ignore-for-release
   categories:
     - title: Dependency updates
-      authors:
-        - dependabot
-        - dependabot[bot]
+      labels:
+        - dependencies
     - title: Changes
       labels:
         - "*"

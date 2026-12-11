@@ -20,6 +20,9 @@ concurrency:
 jobs:
   draft:
     name: Draft release
+    # A manual run can be started on any branch, and publishing the draft would tag that branch's
+    # commit. Only main holds promoted code.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
