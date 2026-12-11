@@ -1,4 +1,4 @@
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS builder
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS builder
 ARG PIP_INDEX_URL=https://pypi.org/simple
 WORKDIR /workspace
 COPY apps/api/requirements.lock apps/api/requirements.lock
@@ -11,7 +11,7 @@ RUN python -m venv /workspace/.venv \
     && /workspace/.venv/bin/pip install --index-url "${PIP_INDEX_URL}" \
       --no-cache-dir --no-deps ./apps/api
 
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS runtime
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS runtime
 ENV PATH="/workspace/.venv/bin:${PATH}" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
