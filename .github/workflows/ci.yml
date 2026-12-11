@@ -1,10 +1,14 @@
 name: CI
 
 on:
+  # Editing a pull request, which includes changing its base branch, runs CI again, so a retargeted
+  # pull request is tested against its new base. Title and description edits rerun it too: skipping
+  # the jobs then would replace a failed CI result with a skipped one, and skipped counts as passing.
   pull_request:
-    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+    branches: [development, staging, main]
   push:
-    branches: [main]
+    branches: [development, staging, main]
   workflow_dispatch:
 
 permissions:
@@ -242,8 +246,8 @@ jobs:
       - run: terraform validate -no-color
       - run: terraform test -var-file=example.tfvars -no-color
 
-  # The main branch ruleset requires only this check, so jobs can be added or renamed without
-  # changing the ruleset. It runs even when a job fails or is cancelled, and fails unless every job
+  # The branch rulesets require only this check from this workflow, so jobs can be added or renamed
+  # without changing them. It runs even when a job fails or is cancelled, and fails unless every job
   # succeeded, because a required check that is skipped counts as passing.
   result:
     name: CI result

@@ -31,9 +31,12 @@ and the [azd reference](https://learn.microsoft.com/azure/developer/azure-develo
 before using them. A CLI accepting a command is not evidence that the deployment has succeeded.
 
 Choose an explicit source commit approved for your environment and review its changes and
-applicable [quality checks](development.md#quality-checks). This repository does not document a
-supported-version/downgrade matrix or an automatic release channel. Do not invent a tag name,
-follow a moving `latest` tag, or assume every commit on `main` is compatible with your state.
+applicable [quality checks](development.md#quality-checks). Take it from `main` or a
+[release](https://github.com/microsoft/mosaic-apim/releases): `main` only receives changes that
+have been through `staging`, while `development`, the default branch, holds unreleased work. This
+repository does not document a supported-version/downgrade matrix or an automatic release channel.
+Do not invent a tag name, follow a moving `latest` tag, or assume every commit on `main` is
+compatible with your state.
 
 | What changes | Update boundary |
 | --- | --- |

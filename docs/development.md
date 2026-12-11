@@ -7,7 +7,7 @@
 - [Local runtime assets](#local-runtime-assets)
 - [Cost-center development and old MVP data](#cost-center-development-and-old-mvp-data)
 - [Quality checks](#quality-checks)
-- [Merging into `main`](#merging-into-main)
+- [Branches and merging](#branches-and-merging)
 
 ## Prerequisites
 
@@ -320,8 +320,10 @@ az bicep build --file infra\federal-demo\inference-only.bicep
 python -m unittest discover -s infra\federal-demo\tests -v
 ```
 
-[CI](../.github/workflows/ci.yml) runs these checks on every pull request to `main` and every push to
-it. It additionally runs the MCP fixture servers/deployment kit's isolated pinned-dependency tests
+[CI](../.github/workflows/ci.yml) runs these checks on every pull request into `development`,
+`staging` or `main`, and every push to them. Editing a pull request, which includes changing its
+base branch, runs CI again, so a retargeted pull request is tested against its new base. CI
+additionally runs the MCP fixture servers/deployment kit's isolated pinned-dependency tests
 and an M-protected Docker smoke check; their commands live in the
 [MCP fixture guide](../e2e/mcp-servers/README.md). The E2E browser checks use mocked traffic and
 temporary contexts, not live fixtures or persona profiles; CI installs Chromium's Linux system
@@ -352,19 +354,55 @@ not speech from NVDA or Narrator. Report any unperformed screen-reader spot chec
 Keep failed/debug captures out of Git; documentation images still come only from the official
 [fictional redacted capture](screenshots.md).
 
-## Merging into `main`
+<a id="merging-into-main"></a>
 
-Changes reach `main` only through a pull request. Two rulesets protect the branch:
+## Branches and merging
 
-- **Protect main** applies to everyone, administrators included. A pull request must pass the
-  `CI result` check and the Microsoft CLA check (`license/cla`), be up to date with `main`, and
-  have every review conversation resolved. It merges by squash or rebase, so the history stays
-  linear. Nobody can force-push to `main` or delete it. Copilot reviews each new pull request.
-- **Require review on main** adds one approval from someone with write access other than the last
-  person to push. A new push dismisses earlier approvals. [Code owners](../.github/CODEOWNERS) are
-  asked to review each pull request. Repository administrators can bypass this ruleset, and only
-  this one, when merging a pull request. That lets a sole maintainer merge their own work, and
-  GitHub records each bypass.
+Changes move through three long-lived branches. [CONTRIBUTING.md](../CONTRIBUTING.md) walks a
+contributor through it.
 
-CodeQL scans `main` on every push and weekly, and also scans pull requests opened from branches in
-this repository. It doesn't gate merging, because it doesn't scan pull requests from forks.
+```text
+feature branch → development → staging → main
+```
+
+- **`development`** is the default branch. Every change starts from it and returns to it through a
+  pull request, merged by squash so it lands as one commit.
+- **`staging`** takes promotions from `development`. A maintainer deploys it to a test estate and
+  runs the [live verification](verification.md) before promoting it further.
+- **`main`** takes promotions from `staging`, and hotfixes. It holds released code, and releases
+  are tagged from it.
+
+A promotion is a pull request from `development` into `staging`, or from `staging` into `main`,
+merged with a merge commit. Squashing or rebasing would give the promoted commits new SHAs, and the
+branches would drift apart until promotions conflicted. With merge commits,
+`git log --first-parent main` lists one entry per promotion. A hotfix branches from `main` as
+`hotfix/<topic>` and merges into `main`; a second pull request then brings the fix into
+`development`.
+
+Three rulesets protect the branches. Nobody can force-push to them or delete them, and changes
+reach them only through pull requests.
+
+- **Protect development** applies to everyone, administrators included. A pull request must pass
+  `CI result` and the Microsoft CLA check (`license/cla`), be up to date with `development`, and
+  have every review conversation resolved. It merges by squash, so the history stays linear.
+  Copilot reviews each new pull request.
+- **Protect staging and main** applies to everyone, administrators included. A pull request must
+  pass `CI result`, `license/cla` and `Branch flow`, and have every review conversation resolved.
+  It merges with a merge commit. It doesn't have to be up to date: the merge commit a promotion
+  adds never reaches `development`, so that rule would block every later promotion. CI tests the
+  pull request's merge result instead.
+- **Require review** adds one approval on all three branches, from someone with write access. A new
+  push dismisses earlier approvals. [Code owners](../.github/CODEOWNERS) are asked to review each
+  pull request. Repository administrators can bypass this ruleset, and only this one, when merging
+  a pull request. That lets a sole maintainer merge their own work, and GitHub records each bypass.
+
+[`Branch flow`](../.github/workflows/branch-flow.yml) fails a pull request into `staging` unless it
+comes from this repository's `development`, and one into `main` unless it comes from `staging` or
+a `hotfix/*` branch. Editing a pull request, which includes changing its base branch, runs it
+again. Like CI, it runs the pull request's own copy of its workflow, so the required approval is
+what catches a pull request that edits it. GitHub blocks `pull_request_target`, which would run the
+default branch's copy instead, by default in public repositories.
+
+CodeQL scans the default branch on every push and weekly, and also scans pull requests into it
+opened from branches in this repository. It doesn't gate merging, because it doesn't scan pull
+requests from forks.
