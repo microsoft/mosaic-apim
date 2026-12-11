@@ -379,6 +379,14 @@ branches would drift apart until promotions conflicted. With merge commits,
 `hotfix/<topic>` and merges into `main`; a second pull request then brings the fix into
 `development`.
 
+Each push to `main` prepares a draft release, through the
+[Draft release](../.github/workflows/draft-release.yml) workflow. When no draft exists, it creates
+one for the next version: a minor version after a promotion, and a patch version after a hotfix.
+Its notes are generated from the pull requests merged since the latest release and grouped by
+[`release.yml`](../.github/release.yml). When a draft already exists, the workflow leaves its notes
+alone and moves its target to the new commit. A maintainer edits the notes and publishes the
+draft, which creates the tag.
+
 Three rulesets protect the branches. Nobody can force-push to them or delete them, and changes
 reach them only through pull requests.
 
