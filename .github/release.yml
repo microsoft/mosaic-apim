@@ -1,0 +1,15 @@
+# Groups the notes GitHub generates for a release, which the Draft release workflow uses for a new
+# draft. Label a pull request ignore-for-release to leave it out, such as a promotion whose changes
+# are already listed.
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+  categories:
+    - title: Dependency updates
+      authors:
+        - dependabot
+        - dependabot[bot]
+    - title: Changes
+      labels:
+        - "*"

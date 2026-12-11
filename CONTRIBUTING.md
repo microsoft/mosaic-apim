@@ -84,7 +84,8 @@ It merges by squash, so it lands on `development` as one commit, however many yo
 Maintainers promote `development` to `staging` in batches. They deploy `staging` to a test estate
 and run the [live verification](docs/verification.md), then promote `staging` to `main`. Each
 promotion is a pull request merged with a merge commit, so the three branches share one history.
-Releases are tagged from `main`.
+Releases are tagged from `main`: each push to it prepares a draft release, which a maintainer
+edits and publishes.
 
 To deploy MOSAIC, use `main` or a [release](https://github.com/microsoft/mosaic-apim/releases),
 not `development`.
