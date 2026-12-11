@@ -142,7 +142,9 @@ az acr repository show `
 A configured tag and its **current** registry digest do not prove which digest a running instance
 last pulled. Reconcile them with the last successful deployment/artifact record. Preserve a
 retained reference whose digest you can verify again before rollback. A moved tag or deleted image
-is not an exact rollback; rebuilding an old commit can also pick up changed base images.
+is not an exact rollback. Rebuilding an old commit isn't one either. Commits from before the
+Dockerfiles pinned their base images by digest can pick up changed base images, and the web and
+portal images upgrade an Alpine package at build time.
 
 Compare host settings through your protected configuration-management process. Do not dump
 `azd env get-values`, all app settings, tokens, or credential-bearing output into this guide,
