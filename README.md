@@ -230,7 +230,7 @@ links below lead to the relevant guide.
 | Topic | Guide |
 | --- | --- |
 | <a id="what-is-implemented"></a><a id="roadmap"></a><a id="azure-government-from-a-commercial-deployment"></a>Capabilities and direction | [Inventory and roadmap](docs/overview.md) |
-| <a id="prerequisites"></a><a id="local-development"></a><a id="merging-into-main"></a>Local setup and contribution | [Development](docs/development.md) |
+| <a id="prerequisites"></a><a id="local-development"></a><a id="merging-into-main"></a>Local setup and contribution | [Contributing](CONTRIBUTING.md) and [development](docs/development.md) |
 | <a id="deploy-with-azd"></a>Azure provisioning and configuration | [Deployment](docs/deployment.md) |
 | Public deployment without azd | [Standalone Terraform](infra/terraform/README.md) |
 | Administrator-managed private endpoints, VNet ranges and DNS | [Private-network architecture and setup](docs/private-networking.md) |
@@ -247,8 +247,9 @@ links below lead to the relevant guide.
 
 ## Quality checks
 
-[Development and quality checks](docs/development.md#quality-checks) contains the validation commands
-and contribution rules; [CI](.github/workflows/ci.yml) defines the required checks.
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how changes move from `development` through `staging`
+to `main`. [Development and quality checks](docs/development.md#quality-checks) contains the
+validation commands, and [CI](.github/workflows/ci.yml) defines the required checks.
 Infrastructure checks include Terraform formatting/validation and mocked-provider deployment
 tests, alongside Bicep compilation. Neither is evidence of a live Azure deployment.
 
