@@ -1,4 +1,4 @@
-FROM python:3.13.16-slim-bookworm@sha256:5024f48ba9441d4b13a95d3945abc6365538e3a31109833367a1923523c6efed AS builder
+FROM python:3.15.3-slim-bookworm@sha256:703fe652e2a2e47adbeaad9e7513221004a80f013c7c2e01a5ddccf2854c43cc AS builder
 ARG PIP_INDEX_URL=https://pypi.org/simple
 WORKDIR /app
 COPY requirements.txt .
@@ -6,7 +6,7 @@ RUN python -m venv /app/.venv \
     && /app/.venv/bin/pip install --index-url "${PIP_INDEX_URL}" --no-cache-dir \
       --require-hashes --only-binary=:all: -r requirements.txt
 
-FROM python:3.13.16-slim-bookworm@sha256:5024f48ba9441d4b13a95d3945abc6365538e3a31109833367a1923523c6efed AS runtime
+FROM python:3.15.3-slim-bookworm@sha256:703fe652e2a2e47adbeaad9e7513221004a80f013c7c2e01a5ddccf2854c43cc AS runtime
 ENV PATH="/app/.venv/bin:${PATH}" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
