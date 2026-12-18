@@ -648,12 +648,25 @@ async def test_project_registration_targets_parent_account_for_every_write(estat
 
 
 @pytest.mark.parametrize("fine_tune_first", [False, True])
-async def test_base_catalogue_uses_base_sku_metadata_and_quota(estate, fine_tune_first) -> None:
+@pytest.mark.parametrize(
+    ("model_format", "meter_prefix", "fine_tune_suffix"),
+    [
+        ("OpenAI", "OpenAI", "-finetune"),
+        # Foundry models from other publishers use AIServices meters (issue 230).
+        ("Meta", "AIServices", "-Finetune"),
+        ("Mistral AI", "AIServices", "-finetune"),
+    ],
+)
+async def test_base_catalogue_uses_base_sku_metadata_and_quota(
+    estate, fine_tune_first, model_format, meter_prefix, fine_tune_suffix
+) -> None:
     fake, _, _, _, service, endpoint = estate
     await enable(estate)
+    fake.models[0]["format"] = model_format
+    reference = {"modelFormat": model_format, "modelName": "gpt-4o", "modelVersion": "2024-11-20"}
     base = fake.models[0]["skus"][0]
-    base_usage = "OpenAI.GlobalStandard.gpt-4o"
-    fine_tune_usage = f"{base_usage}-finetune"
+    base_usage = f"{meter_prefix}.GlobalStandard.gpt-4o"
+    fine_tune_usage = f"{base_usage}{fine_tune_suffix}"
     base.update(usageName=base_usage, deprecationDate="2090-01-01T00:00:00Z")
     fine_tune = {
         "name": "globalstandard",
@@ -675,12 +688,63 @@ async def test_base_catalogue_uses_base_sku_metadata_and_quota(estate, fine_tune
     assert sku.capacity.maximum == 100
     assert sku.capacity.default == 10
     assert sku.deprecation_date == base["deprecationDate"]
-    plan = await service.plan(ACTOR, endpoint.id, configuration())
+    assert catalogue.models[0].ambiguous_skus == []
+    plan = await service.plan(ACTOR, endpoint.id, configuration(model=reference))
     assert plan.checks.quota.usage_name == base_usage
 
     fake.usages.pop(0)
     with pytest.raises(ConflictError, match="verifiable quota mapping"):
-        await service.plan(ACTOR, endpoint.id, configuration())
+        await service.plan(ACTOR, endpoint.id, configuration(model=reference))
+    assert not fake.writes
+
+
+async def test_exact_repeated_sku_rows_collapse_to_one_choice(estate) -> None:
+    fake, _, _, _, service, endpoint = estate
+    await enable(estate)
+    fake.models[0]["format"] = "Meta"
+    fake.models[0]["skus"].append(deepcopy(fake.models[0]["skus"][0]))
+
+    catalogue = await service.catalogue(ACTOR, endpoint.id)
+    model = catalogue.models[0]
+    assert [sku.name for sku in model.skus].count("GlobalStandard") == 1
+    assert model.ambiguous_skus == []
+    reference = {"modelFormat": "Meta", "modelName": "gpt-4o", "modelVersion": "2024-11-20"}
+    plan = await service.plan(ACTOR, endpoint.id, configuration(model=reference))
+    assert plan.checks.quota.usage_name == "quota-GlobalStandard"
+
+
+@pytest.mark.parametrize(
+    "case", ["unrelated-meters", "different-limits", "sourced-model-pair", "three-rows"]
+)
+async def test_conflicting_sku_rows_leave_out_only_that_type(estate, case) -> None:
+    fake, _, _, _, service, endpoint = estate
+    await enable(estate)
+    model = fake.models[0]
+    sku = model["skus"][0]
+    sku["usageName"] = "AIServices.GlobalStandard.gpt-4o"
+    if case == "unrelated-meters":
+        model["skus"].append({**sku, "usageName": f"{sku['usageName']}-other"})
+    elif case == "different-limits":
+        model["skus"].append({**sku, "capacity": {**sku["capacity"], "maximum": 50}})
+    elif case == "sourced-model-pair":
+        model["skus"].append({**sku, "usageName": f"{sku['usageName']}-finetune"})
+        model["sourceAccount"] = AI_RESOURCE_ID
+    else:
+        model["skus"].append({**sku, "usageName": f"{sku['usageName']}-finetune"})
+        model["skus"].append({**sku, "usageName": f"{sku['usageName']}-other"})
+    fake.models.append(
+        {**deepcopy(fake.models[0]), "name": "other-model", "skus": [deepcopy(sku)]}
+    )
+    fake.models[1].pop("sourceAccount", None)
+
+    catalogue = await service.catalogue(ACTOR, endpoint.id)
+    by_name = {item.model_name: item for item in catalogue.models}
+    affected = by_name["gpt-4o"]
+    assert affected.ambiguous_skus == ["GlobalStandard"]
+    assert [item.name for item in affected.skus] == ["ProvisionedManaged", "GlobalBatch"]
+    assert [item.name for item in by_name["other-model"].skus] == ["GlobalStandard"]
+    with pytest.raises(ValidationError, match="unavailable"):
+        await service.plan(ACTOR, endpoint.id, configuration(model=affected.reference()))
     assert not fake.writes
 
 
@@ -692,9 +756,6 @@ async def test_base_catalogue_uses_base_sku_metadata_and_quota(estate, fine_tune
         "zero-step",
         "reversed-bounds",
         "invalid-choices",
-        "duplicate-sku",
-        "unrelated-sku-meters",
-        "duplicate-sourced-model-sku",
         "duplicate-model",
     ],
 )
@@ -713,15 +774,6 @@ async def test_ambiguous_or_malformed_catalogue_cannot_be_reviewed(estate, case)
         capacity.update(minimum=100, maximum=1)
     elif case == "invalid-choices":
         capacity["allowedValues"] = [True, 10]
-    elif case == "duplicate-sku":
-        model["skus"].append(deepcopy(model["skus"][0]))
-    elif case in {"unrelated-sku-meters", "duplicate-sourced-model-sku"}:
-        sku = model["skus"][0]
-        sku["usageName"] = "OpenAI.GlobalStandard.gpt-4o"
-        suffix = "-other" if case == "unrelated-sku-meters" else "-finetune"
-        model["skus"].append({**sku, "usageName": f"{sku['usageName']}{suffix}"})
-        if case == "duplicate-sourced-model-sku":
-            model["sourceAccount"] = AI_RESOURCE_ID
     else:
         fake.models.append(deepcopy(model))
     with pytest.raises(UpstreamError):
