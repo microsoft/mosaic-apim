@@ -1,0 +1,44 @@
+# Which identity needs which access: each arrow is a separate identity and permission check.
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/identity-access.yaml --out docs/images/diagrams --theme both
+name: identity-access
+title: >-
+  Which identity needs which access: the MOSAIC API reads Microsoft Graph, manages Azure AI resources and stores backend
+  secrets; APIM reads backend keys and Entra signing keys; runtime callers get tokens from Entra.
+canvas: {width: 2000, height: 1080, icon_size: 92}
+
+nodes:
+  - {id: api, x: 260, y: 330, size: 110, icon: app-service, title: MOSAIC API,
+     caption: "Managed identity"}
+  - {id: apim, x: 260, y: 624, size: 100, icon: apim, title: APIM gateway,
+     caption: "Gateway identity"}
+  - {id: caller, x: 260, y: 874, icon: users, title: Runtime caller,
+     caption: "Application, agent or person"}
+  - {id: graph, x: 1440, y: 150, icon: entra-id, label: right, title: Microsoft Graph,
+     caption: "Directory lookups; group edits\nonly with separate consent"}
+  - {id: arm, x: 1440, y: 345, icon: foundry, label: right, title: Azure AI resources,
+     caption: "Through Azure Resource Manager"}
+  - {id: vault, x: 1440, y: 610, icon: key-vault, label: right, title: Backend Key Vault,
+     caption: "MOSAIC stores secret URIs,\nnever secret values"}
+  - {id: entra, x: 1440, y: 860, icon: entra-id, label: right, title: Microsoft Entra ID,
+     caption: "Runtime tokens, public\nmetadata and signing keys"}
+
+labels:
+  - {x: 30, y: 1050, size: 21, color: muted,
+     text: "Each arrow is a separate identity and permission check, not one tenant-wide grant. The dashed arrow needs optional, separately consented permissions."}
+
+edges:
+  # Every line has its own lane: lines leave the API at different heights and turn at different x,
+  # so no vertical segment crosses another line. The Azure AI resources line runs straight.
+  - {from: api.e, from_offset: -45, to: graph.w, to_offset: -14, mid: 620,
+     label: Read-only lookup baseline, label_at: [760, 122], label_align: left}
+  - {from: api.e, from_offset: -20, to: graph.w, to_offset: 14, mid: 680, style: dashed,
+     label: "Optional explicit consent: group creation and member edits", label_at: [760, 196], label_align: left}
+  - {from: api.e, from_offset: 15, to: arm.w,
+     label: Inventory and separately reviewed deployment creation, label_at: [760, 331], label_align: left}
+  - {from: api.e, from_offset: 40, to: vault.w, to_offset: -14, mid: 720,
+     label: Backend-secret storage and checks, label_at: [760, 582], label_align: left}
+  - {from: apim.e, to: vault.w, to_offset: 14, label: Read backend key, label_at: [760, 656], label_align: left}
+  - {from: apim.e, from_offset: 24, to: entra.w, to_offset: -14, mid: 620,
+     label: Public metadata and signing keys, label_at: [760, 832], label_align: left}
+  - {from: caller.e, to: entra.w, to_offset: 14, label: Acquire runtime token, label_at: [760, 906], label_align: left}

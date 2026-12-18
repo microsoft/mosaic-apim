@@ -1,0 +1,34 @@
+# Sequence: runtime call with an Entra security-group grant.
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/sequence-runtime-group-grant.yaml --out docs/images/diagrams --theme both
+name: sequence-runtime-group-grant
+title: >-
+  Runtime call with an Entra security-group grant: the caller gets a token from Entra, and APIM validates it, checks
+  scope, grant, group claim, blocked center and limits on its own, then forwards to the model or refuses.
+canvas: {width: 2000}
+
+sequence:
+  x: 220
+  x_end: 1800
+  numbered: true
+  participants:
+    - {id: caller, icon: users, title: Person or application}
+    - {id: entra, icon: entra-id, title: Microsoft Entra ID}
+    - {id: apim, icon: apim, title: APIM gateway}
+    - {id: model, icon: foundry, title: Model backend}
+  messages:
+    - {from: caller, to: entra, text: Request a token for the runtime audience, align: start}
+    - {from: entra, to: caller, reply: true, text: "Signed token: invocation permission and group IDs", align: start}
+    - {from: caller, to: apim, text: Runtime token and optional cost-center selector, align: start}
+    - {from: apim, to: apim, text: "Validate issuer, signature,\naudience, tenant and time"}
+    - {note: "Uses Entra's public metadata and signing keys, not Graph membership reads", over: [entra, apim]}
+    - {from: apim, to: apim, text: "Check scope or app role\nand select the applied grant"}
+    - {from: apim, to: apim, text: "Require the custom-center group claim,\neven for an individual token grant"}
+    - {from: apim, to: apim, text: "Check the blocked center and\nnative request and token limits"}
+    - {alt: "[Authorized and within limits]"}
+    - {from: apim, to: model, text: Forward with the backend identity or key, align: start}
+    - {from: model, to: apim, reply: true, text: Model response, align: start}
+    - {from: apim, to: caller, reply: true, text: Response with remaining-limit headers, align: start}
+    - {else: "[Invalid, unauthorized, blocked or limited]"}
+    - {from: apim, to: caller, reply: true, text: Refused without forwarding to the model, align: start}
+    - {end: true}

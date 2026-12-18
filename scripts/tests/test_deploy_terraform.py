@@ -1,15 +1,15 @@
 import argparse
-import json
 import os
 import tempfile
 import unittest
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest import mock
 
 from scripts import deploy_terraform as deploy
 from scripts import mosaic_entra
-from scripts.architecture import private_networking
+
+# The optional co-located APIM subnet in the fictional private-network diagrams.
+APIM_SUBNET = "10.42.0.64/26"
 
 
 class TerraformDeploymentTests(unittest.TestCase):
@@ -177,27 +177,15 @@ class TerraformDeploymentTests(unittest.TestCase):
         self.assertIn("infra/terraform", ignore)
         self.assertIn("**/*.tfstate", ignore)
 
-    def test_editable_diagram_and_render_stay_in_sync(self) -> None:
-        directory = private_networking.DESTINATION
-        for include_apim in (False, True):
-            with self.subTest(include_apim=include_apim):
-                scene, svg = private_networking.generate(include_apim=include_apim)
-                name = "mosaic-private-networking" + ("-with-apim" if include_apim else "")
-                self.assertEqual(deploy.read_json(directory / f"{name}.excalidraw"), scene)
-                self.assertEqual((directory / f"{name}.svg").read_text(encoding="utf-8"), svg)
-                ET.fromstring(svg)
-
     def test_primary_private_network_does_not_reserve_optional_gateway_capacity(self) -> None:
-        scene, svg = private_networking.generate()
-        optional_scene, optional_svg = private_networking.generate(include_apim=True)
-        for content in (json.dumps(scene), svg):
-            self.assertNotIn(private_networking.APIM_SUBNET, content)
-            self.assertNotIn("privatelink.azure-api.net", content)
-            self.assertNotIn("privatelink.openai.azure.com", content)
-        for content in (json.dumps(optional_scene), optional_svg):
-            self.assertIn(private_networking.APIM_SUBNET, content)
-            self.assertIn("privatelink.azure-api.net", content)
-
+        diagrams = deploy.ROOT / "docs" / "diagrams"
+        primary = (diagrams / "private-networking.yaml").read_text(encoding="utf-8")
+        optional = (diagrams / "private-networking-with-apim.yaml").read_text(encoding="utf-8")
+        self.assertNotIn(APIM_SUBNET, primary)
+        self.assertNotIn("privatelink.azure-api.net", primary)
+        self.assertNotIn("privatelink.openai.azure.com", primary)
+        self.assertIn(APIM_SUBNET, optional)
+        self.assertIn("privatelink.azure-api.net", optional)
 
 if __name__ == "__main__":
     unittest.main()

@@ -279,7 +279,7 @@ Run from the repository root after installing the application dependencies:
 
 ```powershell
 uv run ruff check apps/api e2e/mcp-servers
-uv run ruff check scripts/deploy_terraform.py scripts/architecture scripts/tests/test_deploy_terraform.py
+uv run ruff check scripts/deploy_terraform.py scripts/tests/test_deploy_terraform.py
 uv run mypy apps/api/src
 uv run pytest apps/api/tests
 

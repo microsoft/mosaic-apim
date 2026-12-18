@@ -16,16 +16,10 @@ feedback**. Moving through one does not automatically complete the others.
 
 ## Onboard and publish a model
 
-```mermaid
-flowchart TD
-    Register["Register gateway and model endpoint"] --> Observe["Verify access and sync inventory"]
-    Observe --> Ready["Check cloud, environment, API shape, and runtime readiness"]
-    Ready --> Intent["Save publication intent"]
-    Intent --> Plan["Generate deterministic plan and review impact"]
-    Plan --> Apply["Explicit apply on a gateway in manage mode"]
-    Apply --> Result["Record per-step results and applied resources"]
-    Result --> Access["Configure grants and apply access changes"]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/workflow-onboard-publish-dark.png">
+  <img src="images/diagrams/workflow-onboard-publish.png" width="100%" alt="Onboard and publish a model in eight steps. Observe and save intent, with no gateway change: 1 register the gateway and model endpoint, 2 verify access and sync the inventory, 3 check cloud, environment, API shape and runtime readiness, 4 save publication intent. Review and apply: 5 generate a deterministic plan and review its impact, 6 apply explicitly on a gateway in manage mode, 7 record per-step results and applied resources, 8 configure grants and apply access changes.">
+</picture>
 
 MOSAIC needs control-plane permission to observe or change resources; the gateway separately needs
 a network path and suitable credential/identity permissions to call the backend. A successful
@@ -42,27 +36,10 @@ See [gateways](gateways.md), [model endpoints](model-endpoints.md), and [model p
 This is the custom-center workflow. General is exempt from the mandatory group; Government
 offerings are not available in the new workflow.
 
-```mermaid
-flowchart TD
-    Request["Optional portal center request:<br/>name, purpose, optional group ID"] --> Admin["Administrator chooses group setup<br/>and explicitly opts in to any requester addition"]
-    Admin --> Save["Save center before external creation"]
-    Save --> Choice{"Group setup choice"}
-    Choice -->|"Attach existing"| Warn["Acknowledge real-group changes<br/>may affect other applications"]
-    Warn --> Verify["Verify eligible group identity/type<br/>and exclusive center binding"]
-    Choice -->|"Create with MOSAIC"| Consent{"Optional creation consent<br/>available to API identity?"}
-    Consent -->|"No"| Incomplete["Keep center setup-required<br/>with setup or recovery guidance"]
-    Choice -->|"Finish setup later"| Incomplete
-    Consent -->|"Yes"| Create["Persist operation; create assigned<br/>security group with API as owner"]
-    Create --> Outcome{"Directory outcome"}
-    Outcome -->|"Verified created identity"| Verify
-    Outcome -->|"Denied or failed"| Incomplete
-    Outcome -->|"Unknown / timeout"| Unknown["Retain uncertain operation;<br/>reconcile identity, do not blindly create again"]
-    Unknown --> Verify
-    Verify -->|"Unsupported or conflicting"| Incomplete
-    Verify -->|"Verified binding"| Members["Read paginated Entra members<br/>(Graph beta listing: preview);<br/>direct edits only with consent"]
-    Members --> Modes["Choose exact-resource modes and limits"]
-    Modes --> Apply["Review/apply resource gateway plans;<br/>track each result separately"]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/workflow-cost-center-setup-dark.png">
+  <img src="images/diagrams/workflow-cost-center-setup.png" width="100%" alt="Set up an Entra-backed cost center. An optional portal request goes to an administrator, who chooses group setup and opts in to any requester addition; the center is saved before any external creation. Group setup choice: attach existing (acknowledge that real-group changes may affect other applications, then verify), create with MOSAIC (if creation consent is available, persist the operation and create an assigned security group with the API as owner; a verified identity goes to verification, an unknown or timeout outcome is retained and reconciled without blind re-creation), or finish setup later. Verification checks group identity, type and exclusive center binding; a verified binding leads to reading Entra members, choosing exact-resource modes and limits, and reviewing and applying gateway plans. No consent, denied or failed creation, finishing later, or an unsupported or conflicting group leaves the center setup-required with guidance.">
+</picture>
 
 An approved center request links to one saved center even when setup is incomplete. It does not
 silently add the requester, create resource grants, or prove gateway readiness. A verified group
@@ -80,30 +57,10 @@ See [center setup and recovery](cost-centers.md#set-up-cost-centers) and
 Automatic is a resource mode, **not scheduled approval of personal requests**. It requires
 caller-side Entra token support on the exact publication; a backend API key does not prevent it.
 
-```mermaid
-sequenceDiagram
-    actor Admin as Administrator
-    participant API as MOSAIC API
-    participant Graph as Microsoft Graph
-    participant Entra as Microsoft Entra ID
-    participant Gateway as APIM
-    actor Member
-    Admin->>API: Set exact resource to Automatic<br/>under verified center
-    API->>API: Save one managed center-group grant
-    Admin->>API: Review and explicitly apply plan
-    API->>Gateway: Install stable group grant and limits
-    Note over API,Gateway: Resource configuration needs apply.<br/>Membership lists are not policy identity
-    Admin->>API: Add direct member with optional consent
-    API->>Graph: Add relationship to verified bound group
-    Graph-->>API: Directory result
-    API-->>Admin: Directory updated.<br/>Propagation/token refresh pending
-    Note over API,Gateway: Member addition creates no per-user Automatic<br/>grant and makes zero APIM management writes
-    Member->>Entra: Acquire runtime token after propagation
-    Entra-->>Member: Invocation permission and center group claim
-    Member->>Gateway: JWT and optional authorized center selector
-    Gateway->>Gateway: Validate token and require center group<br/>and applied exact-resource grant
-    Gateway-->>Member: Authorized result or explicit refusal
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/sequence-inherit-automatic-dark.png">
+  <img src="images/diagrams/sequence-inherit-automatic.png" width="100%" alt="Sequence for inheriting Automatic access, between the administrator, MOSAIC API, Microsoft Graph, Microsoft Entra ID, the APIM gateway and a member. 1 the administrator sets the exact resource to Automatic under a verified center; 2 the API saves one managed center-group grant; 3 the administrator reviews and applies the plan; 4 the API installs the stable group grant and limits on APIM. Resource configuration needs an apply, and membership lists are not policy identity. 5 the administrator adds a direct member with optional consent; 6 the API adds the relationship to the verified bound group in Graph; 7 Graph returns the directory result; 8 the API reports the directory updated with token refresh pending. Adding a member creates no per-user Automatic grant and makes zero APIM management writes. 9 the member acquires a runtime token after propagation; 10 Entra returns the invocation permission and center group claim; 11 the member calls APIM with the JWT and optional center selector; 12 APIM validates the token and requires the center group and applied grant; 13 APIM returns an authorized result or an explicit refusal.">
+</picture>
 
 The sequence shows a successful directory write, not a guarantee of immediate claims. Failed or
 unknown operations remain visible. Inherited access gives no group key or automatically generated
@@ -113,32 +70,10 @@ See [resource modes](cost-centers.md#resource-access-modes) and [keys](cost-cent
 
 ## Request access and make it effective
 
-```mermaid
-sequenceDiagram
-    actor Person
-    participant Portal as End-user portal
-    participant API as MOSAIC API
-    participant State as Cosmos
-    actor Admin as Administrator
-    participant Gateway as APIM
-    Person->>Portal: Choose exact Request-only offering<br/>and eligible cost center
-    Portal->>API: Resolve applicable versioned questions
-    API-->>Portal: Applicable fields and opaque context revision
-    Person->>Portal: Answer and explicitly review, if configured
-    Portal->>API: Submit request with reviewed revision and answers
-    API->>API: Verify center setup, membership,<br/>resource mode and availability
-    API->>API: Reject stale schema or invalid answers
-    API->>State: Save request and immutable evidence<br/>with a conditional schema-head guard
-    Admin->>API: Review recorded evidence and grant limits;<br/>explicitly confirm approval
-    API->>API: Recheck current eligibility and mode
-    API->>State: Save linked individual grant intent
-    Note over State,Gateway: Approval alone<br/>changes no gateway policy
-    Admin->>API: Review plan and explicitly apply
-    API->>Gateway: Write reviewed authorization<br/>and limits
-    API->>State: Record result<br/>and trusted binding
-    Person->>Portal: Open applied<br/>connection details
-    Person->>Gateway: Call with membership-bearing runtime token<br/>or separately allowed individual key
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/sequence-request-access-dark.png">
+  <img src="images/diagrams/sequence-request-access.png" width="100%" alt="Sequence for requesting access and making it effective, between a person, the end-user portal, MOSAIC API, Cosmos DB, an administrator and the APIM gateway. 1 the person chooses an exact Request-only offering and eligible center; 2 the portal resolves the applicable versioned questions; 3 the API returns the fields and an opaque context revision; 4 the person answers and reviews, if configured; 5 the portal submits with the reviewed revision and answers; 6 the API verifies center setup, membership, resource mode and availability; 7 rejects a stale schema or invalid answers; 8 saves the request and immutable evidence in Cosmos DB. 9 the administrator reviews evidence and grant limits and confirms approval; 10 the API rechecks eligibility and mode; 11 saves linked individual grant intent. Approval alone changes no gateway policy. 12 the administrator reviews the plan and applies it; 13 the API writes reviewed authorization and limits to APIM; 14 records the result and trusted binding. 15 the person opens the applied connection details; 16 calls APIM with a membership-bearing runtime token or a separately allowed individual key.">
+</picture>
 
 A scheduled approval policy can replace the manual resource approval step only for existing
 no-form requests, not the gateway apply. Phase-1 form-bearing requests explicitly require a person;
@@ -170,28 +105,10 @@ See [grants](access.md), [approvals](approvals-and-notifications.md), and
 
 This is the commercial token path. No directory lookup occurs during the inference call.
 
-```mermaid
-sequenceDiagram
-    actor Caller as Person or application
-    participant Entra as Microsoft Entra ID
-    participant Gateway as APIM
-    participant Model as Model backend
-    Caller->>Entra: Request token<br/>for runtime audience
-    Entra-->>Caller: Signed token: invocation<br/>permission and group IDs
-    Caller->>Gateway: Runtime token and optional<br/>cost-center selector
-    Gateway->>Gateway: Validate issuer, signature,<br/>audience, tenant, and time
-    Note over Gateway,Entra: Public metadata and signing keys,<br/>not Graph membership reads
-    Gateway->>Gateway: Check scope or app role<br/>and select applied grant
-    Gateway->>Gateway: Require custom-center group claim,<br/>including for an individual token grant
-    Gateway->>Gateway: Check blocked center<br/>and native request/token limits
-    alt Authorized and within limits
-        Gateway->>Model: Forward using backend identity or key
-        Model-->>Gateway: Model response
-        Gateway-->>Caller: Response with applicable<br/>remaining-limit headers
-    else Invalid, unauthorized, blocked, or limited
-        Gateway-->>Caller: Refuse without forwarding to model
-    end
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/sequence-runtime-group-grant-dark.png">
+  <img src="images/diagrams/sequence-runtime-group-grant.png" width="100%" alt="Sequence for a runtime call with an Entra security-group grant, between the person or application, Microsoft Entra ID, the APIM gateway and the model backend. 1 the caller requests a token for the runtime audience; 2 Entra returns a signed token with the invocation permission and group IDs; 3 the caller sends the token and an optional cost-center selector to APIM. APIM then, on its own: 4 validates issuer, signature, audience, tenant and time, using Entra's public metadata and signing keys rather than Graph membership reads; 5 checks scope or app role and selects the applied grant; 6 requires the custom-center group claim, even for an individual token grant; 7 checks the blocked center and native request and token limits. If authorized and within limits: 8 forwards to the model with the backend identity or key, 9 receives the response, 10 returns it with remaining-limit headers. Otherwise: 11 refuses without forwarding to the model.">
+</picture>
 
 The backend credential is separate from the caller's token. APIM compares group **object IDs**
 from the validated JWT; it does not ask MOSAIC or Graph to resolve names or membership.
@@ -208,34 +125,10 @@ See [identity boundaries](architecture.md#which-identity-needs-which-access) and
 
 ## Remove a member and finish credential revocation
 
-```mermaid
-sequenceDiagram
-    actor Admin as Administrator
-    participant API as MOSAIC API
-    participant Graph as Microsoft Graph
-    participant Entra as Microsoft Entra ID
-    participant Gateway as APIM
-    actor Caller
-    Admin->>API: Remove a direct center-group member
-    API->>Graph: Delete membership relationship only (/$ref)
-    alt Directory updated
-        Graph-->>API: Relationship removed
-        API-->>Admin: Directory updated.<br/>Propagation and key follow-up remain
-        Note over Entra,Gateway: Already-issued JWT claims survive until exp.<br/>Human tokens usually total 60-90 minutes.<br/>Managed-identity caching can be around 24 hours
-        Caller->>Entra: Acquire token after propagation/cache refresh
-        Entra-->>Caller: Token without center group claim
-        Caller->>Gateway: Present refreshed runtime token
-        Gateway->>Gateway: Deny custom-center JWT access,<br/>even with an individual token grant
-        API->>API: Identify affected individual grants/keys.<br/>Retain incomplete rechecks
-        API-->>Admin: Review individual-key revocation pending
-        Admin->>API: Recheck eligibility and review revoke/apply
-        API->>Gateway: Apply affected individual grant/key changes
-        Note over API,Gateway: Membership removal itself neither rebuilds<br/>the Automatic grant nor revokes an existing key
-    else Denied, throttled, failed, or unknown
-        Graph-->>API: Actual failure or uncertain result
-        API-->>Admin: Not confirmed removed.<br/>Retain operation and recovery guidance
-    end
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/sequence-remove-member-dark.png">
+  <img src="images/diagrams/sequence-remove-member.png" width="100%" alt="Sequence for removing a member and finishing credential revocation, between the administrator, MOSAIC API, Microsoft Graph, Microsoft Entra ID, the APIM gateway and a caller. 1 the administrator removes a direct center-group member; 2 the API deletes only the membership relationship in Graph. If the directory is updated: 3 Graph confirms the relationship removed; 4 the API reports the directory updated with propagation and key follow-up remaining. Issued tokens keep their claims until they expire, usually 60 to 90 minutes for people and about 24 hours with managed-identity caching. 5 the caller acquires a token after propagation or cache refresh; 6 Entra returns a token without the center group claim; 7 the caller presents it to APIM; 8 APIM denies custom-center JWT access, even with an individual grant. 9 the API identifies affected individual grants and keys and retains incomplete rechecks; 10 reports individual-key revocation pending review; 11 the administrator rechecks eligibility and reviews the revoke and apply; 12 the API applies the affected grant and key changes to APIM. Removing a member neither rebuilds the Automatic grant nor revokes an existing key. If the removal is denied, throttled, failed or unknown: 13 Graph returns the failure or uncertain result; 14 the API reports it not confirmed removed and keeps the operation and recovery guidance.">
+</picture>
 
 The relevant delay after removal is the token's **remaining** lifetime, plus directory/cache
 behavior, not a universal 90-minute window. There is no immediate
@@ -249,18 +142,10 @@ See [removal and credentials](cost-centers.md#removing-a-member).
 
 ## Usage, pricing, and dollar-budget feedback
 
-```mermaid
-flowchart TB
-    Calls["APIM handles calls<br/>and native limits"] --> Logs["Log Analytics ingestion<br/>Gateway and LLM logs"]
-    Logs -->|"Roll up every 15 minutes<br/>by default"| Rollups[("Cosmos<br/>Daily and monthly usage")]
-    Prices["Sourced prices<br/>with effective dates"] --> Cost["Price measured usage"]
-    Rollups --> Cost
-    Cost --> Views["Dashboard, analytics,<br/>and portal"]
-    Cost --> Judge["Background dollar-budget<br/>evaluation"]
-    Judge --> Notify["Configured alerts"]
-    Judge -->|"Blocking cost-center budget"| Block["Audited blocked-list update<br/>on managed gateways"]
-    Block --> Calls
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/workflow-usage-budgets-dark.png">
+  <img src="images/diagrams/workflow-usage-budgets.png" width="100%" alt="Usage, pricing and dollar-budget feedback: 1 APIM handles calls and native limits, 2 Log Analytics ingests gateway and LLM logs, 3 usage rolls up into daily and monthly Cosmos DB rollups every 15 minutes by default, 4 measured usage is priced with sourced, dated prices and feeds the dashboard, analytics and portal, 5 a background job checks dollar budgets and sends configured alerts, 6 a cost-center budget set to block triggers an audited blocked-list update on managed gateways, so callers in a blocked center are refused. Blocking trails usage by 15 to 30 minutes and can overshoot.">
+</picture>
 
 The remaining-quota response header comes from APIM's native counter, **not this pipeline**.
 The pipeline supplies reporting, price estimates, forecasts, and dollar-budget decisions.
@@ -276,18 +161,10 @@ and [notification readiness](approvals-and-notifications.md).
 
 ## Route a model through a pool
 
-```mermaid
-flowchart TD
-    Call["Call pool API with model name"] --> Grant["Authorize exact pool model and cost center"]
-    Grant --> Mode{"Configured pool mode"}
-    Mode -->|Breaker| Weighted["Weighted native APIM backends and breakers"]
-    Mode -->|Preferential| Priority["Provisioned first, pay-as-you-go overflow"]
-    Mode -->|Linear| Ordered["First member on each request, then ordered failover"]
-    Weighted --> Target["Eligible backend attempt"]
-    Priority --> Target
-    Ordered --> Target
-    Target --> Response["Return result and record attempt telemetry"]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/workflow-pool-routing-dark.png">
+  <img src="images/diagrams/workflow-pool-routing.png" width="100%" alt="Route a model through a pool: 1 the caller calls the pool API with the model name, 2 APIM authorizes the exact pool model and cost center, then the configured pool mode chooses how: A breaker uses weighted native APIM backends and circuit breakers, B preferential uses provisioned capacity first with pay-as-you-go overflow, C linear tries the first member on each request then fails over in order. 3 an eligible backend is attempted, and 4 the result returns to the caller with attempt telemetry recorded.">
+</picture>
 
 The caller sees the pool's model name and base URL, not its deployment topology. Pools do not
 relax cloud, environment, API-shape, or readiness checks, and their models retain separate grants
