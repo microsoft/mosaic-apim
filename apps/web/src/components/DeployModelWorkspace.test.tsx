@@ -135,6 +135,19 @@ describe('Azure model deployment workspace', () => {
     expect(api.planModelDeployment).not.toHaveBeenCalled()
   })
 
+  it('names deployment types left out because Azure listed them with conflicting details', async () => {
+    const user = userEvent.setup()
+    api.getDeployableModels.mockResolvedValue({
+      ...catalogue, models: [{ ...catalogue.models[0], ambiguousSkus: ['Standard'] }],
+    })
+    renderWorkspace(true)
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Model and exact version' }),
+      screen.getByRole('option', { name: /gpt-4o · 2024-11-20/ }))
+    expect(await screen.findByText(/Azure lists Standard more than once/)).toBeVisible()
+    expect(screen.getByRole('option', { name: 'GlobalStandard' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'Standard' })).not.toBeInTheDocument()
+  })
+
   it('blocks quota that cannot be verified and validates capacity bounds', async () => {
     const user = userEvent.setup()
     api.getDeployableModels.mockResolvedValue({

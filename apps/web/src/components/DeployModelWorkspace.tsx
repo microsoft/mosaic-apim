@@ -334,7 +334,10 @@ export function DeployModelWorkspace({ endpoint, onClose }: {
                 {catalogue.data.models.length ? 'Try a different model name or version.' : 'Check model availability for this account and region in Azure, then refresh the catalogue.'}
               </EmptyState></div>}
               {model?.lifecycleStatus && <Text className={styles.wide}>{model.lifecycleStatus}{model.deprecationInference ? ` · Inference deprecation: ${model.deprecationInference}` : ''}</Text>}
-              {model && !model.skus.length && <Text className={styles.wide}>
+              {model?.ambiguousSkus?.length ? <Text className={styles.wide}>
+                Azure lists {model.ambiguousSkus.join(', ')} more than once for this model version, with conflicting limits or quota. MOSAIC leaves {model.ambiguousSkus.length === 1 ? 'it' : 'them'} out rather than guess. To use {model.ambiguousSkus.length === 1 ? 'it' : 'them'}, create the deployment in Azure AI Foundry, then sync models.
+              </Text> : null}
+              {model && !model.skus.length && !model.ambiguousSkus?.length && <Text className={styles.wide}>
                 Azure advertises no deployment types for this model version on this account. Choose another version or check its availability in Azure.
               </Text>}
               <Field label="Deployment type" required>

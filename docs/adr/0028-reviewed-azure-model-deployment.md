@@ -30,8 +30,11 @@ account. It uses Azure-advertised SKUs rather than a hardcoded list. Validate Az
 bounds, increments and allowed values, lifecycle/deprecation, existing RAI policy selection,
 version-upgrade behavior, and live name availability. Match subscription quota by the SKU's
 `usageName`; do not guess quota identifiers or multiply all capacity by 1,000 TPM. When Azure
-returns the same SKU for an OpenAI base model and its paired `-finetune` meter, use the base SKU
-row without merging the two. Other duplicate SKU rows remain ambiguous. Invalid,
+returns the same SKU name more than once for one model, collapse rows that are identical. When an
+unsourced base model's two rows are its `OpenAI.` or `AIServices.` meter and that meter's paired
+`-finetune` meter, use the base SKU row without merging the two. Any other duplicate SKU name is
+ambiguous: leave it out of that model's choices and name it in the catalogue, without failing
+the rest of the catalogue or letting an administrator pick a row (issue 230). Invalid,
 ambiguous, missing, unreadable, blocked, or insufficient quota blocks apply. For provisioned SKUs,
 also verify physical capacity for the selected model, version, SKU, and account region.
 Unverifiable required reads fail closed; truncated catalogues are errors, not successful empty

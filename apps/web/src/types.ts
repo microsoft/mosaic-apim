@@ -1669,6 +1669,8 @@ export interface DeployableModel extends DeploymentModelRef {
   deprecationInference?: string | null
   capabilities: Record<string, string>
   skus: DeploymentSku[]
+  /** Deployment types Azure listed more than once with conflicting details; left out of skus. */
+  ambiguousSkus?: string[]
 }
 
 export interface DeploymentTarget {
