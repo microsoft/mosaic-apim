@@ -64,7 +64,7 @@ Provider detection alone does not imply support for publishing, token metering, 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/diagrams/architecture-trust-boundaries-dark.png">
-  <img src="docs/images/diagrams/architecture-trust-boundaries.png" width="100%" alt="MOSAIC architecture: the administrator console and end-user portal call the MOSAIC API, which stores state in Cosmos DB, reads Microsoft Graph, and applies reviewed plans to the APIM gateway. Applications and agents call APIM, which reaches model endpoints and MCP servers. APIM sends resource logs to Log Analytics; background jobs roll usage into Cosmos DB and update APIM's budget blocked list.">
+  <img src="docs/images/diagrams/architecture-trust-boundaries.png" width="100%" alt="MOSAIC architecture: the administrator console and end-user portal call the MOSAIC API, which stores state in Cosmos DB, reads Microsoft Graph, and applies reviewed plans to the APIM gateway. Applications and agents call APIM, which reaches model endpoints and MCP servers. Asynchronously, APIM sends resource logs to Log Analytics, and background jobs query them every 15 minutes, roll usage into Cosmos DB and update APIM's budget blocked list.">
 </picture>
 
 Three paths have different timing and responsibilities: **configuration changes** are reviewed

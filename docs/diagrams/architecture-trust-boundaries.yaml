@@ -39,7 +39,7 @@ labels:
   - {x: 30, y: 1200, size: 21, color: muted,
      text: "There is no inference-time callback: a model call never queries MOSAIC, Cosmos DB, Graph or Log Analytics for authorization."}
   - {x: 30, y: 1232, size: 21, color: muted,
-     text: "Solid arrows are synchronous calls. Blue dashed arrows are asynchronous feedback."}
+     text: "Solid arrows are synchronous calls. Blue dashed arrows are asynchronous: log delivery, the 15-minute rollup and budget feedback."}
 
 edges:
   - {from: console.e, to: api.w, mid: 370}
@@ -51,8 +51,8 @@ edges:
   - {from: caller.s, to: apim.n, label: "Runtime token\nor allowed key", label_at: [1218, 400], label_align: left}
   - {from: apim.s, to: model.n, mid: 790}
   - {from: apim.s, to: mcp.n, mid: 790, label: "Backend identity or key", label_at: [1218, 770], label_align: left}
-  - {from: apim.e, from_offset: -20, to: logs.w, mid: 1470, label: Resource logs, label_at: [1368, 526]}
-  - {from: logs.s, to: jobs.n}
+  - {from: apim.e, from_offset: -20, to: logs.w, mid: 1470, style: feedback, label: Resource logs, label_at: [1368, 526]}
+  - {from: logs.s, to: jobs.n, style: feedback, label: "Queried every\n15 minutes", label_at: [1748, 520], label_align: left}
   - {from: jobs.w, to: apim.e, to_offset: 20, mid: 1470, style: feedback,
      label: "Audited budget\nblocked-list update", label_at: [1590, 640]}
   - {from: jobs.s, to: cosmos.s, via: [[1730, 1160], [510, 1160]], style: feedback, label: Retained usage}
