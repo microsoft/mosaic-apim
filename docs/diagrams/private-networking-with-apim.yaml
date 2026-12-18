@@ -1,6 +1,7 @@
 # Private networking reference with an optional co-located APIM.
 # Fictional, illustrative addresses. Administrator-owned design: the supported deployments stay public.
-# Rendered with the local architecture-diagrams kit:
+# Rendered with the architecture-diagrams kit (private; ask its owner for access):
+# https://github.com/paullizer/architecture-diagrams
 #   python <kit>/render.py docs/diagrams/private-networking-with-apim.yaml --out docs/images/diagrams --theme both
 name: private-networking-with-apim
 title: "Administrator-managed private networking with an optional co-located APIM: an illustrative 10.42.0.0/24 VNet with 3 subnets, 10 service private endpoints and their DNS zones. The supported Bicep and Terraform deployments do not create this topology."

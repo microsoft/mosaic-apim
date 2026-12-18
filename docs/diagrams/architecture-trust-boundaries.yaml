@@ -1,5 +1,6 @@
 # MOSAIC architecture and trust boundaries.
-# Rendered with the local architecture-diagrams kit:
+# Rendered with the architecture-diagrams kit (private; ask its owner for access):
+# https://github.com/paullizer/architecture-diagrams
 #   python <kit>/render.py docs/diagrams/architecture-trust-boundaries.yaml --out docs/images/diagrams --theme both
 name: architecture-trust-boundaries
 title: >-

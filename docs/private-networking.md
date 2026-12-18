@@ -248,7 +248,13 @@ never let two states/templates own the same resource. Review plans before every 
 MOSAIC supplies no supported private-provision/update/migration automation in this change.
 
 These fictional diagrams are drawn from `docs/diagrams/private-networking.yaml` and
-`docs/diagrams/private-networking-with-apim.yaml`.
+`docs/diagrams/private-networking-with-apim.yaml` with the
+[architecture-diagrams kit](https://github.com/paullizer/architecture-diagrams), a private repository; ask its
+owner for access. After editing a spec, regenerate both themes from the repository root:
+
+```powershell
+python <kit>\render.py docs\diagrams\private-networking.yaml --out docs\images\diagrams --theme both
+```
 
 ## Azure configuration references
 

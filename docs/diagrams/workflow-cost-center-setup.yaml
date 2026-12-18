@@ -1,5 +1,6 @@
 # Workflow: set up an Entra-backed cost center.
-# Rendered with the local architecture-diagrams kit:
+# Rendered with the architecture-diagrams kit (private; ask its owner for access):
+# https://github.com/paullizer/architecture-diagrams
 #   python <kit>/render.py docs/diagrams/workflow-cost-center-setup.yaml --out docs/images/diagrams --theme both
 name: workflow-cost-center-setup
 title: >-

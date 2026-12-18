@@ -1,5 +1,6 @@
 # Sequence: runtime call with an Entra security-group grant.
-# Rendered with the local architecture-diagrams kit:
+# Rendered with the architecture-diagrams kit (private; ask its owner for access):
+# https://github.com/paullizer/architecture-diagrams
 #   python <kit>/render.py docs/diagrams/sequence-runtime-group-grant.yaml --out docs/images/diagrams --theme both
 name: sequence-runtime-group-grant
 title: >-

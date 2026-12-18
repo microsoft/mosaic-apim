@@ -1,5 +1,6 @@
 # Usage analytics: how a call becomes a total on the dashboard.
-# Rendered with the local architecture-diagrams kit:
+# Rendered with the architecture-diagrams kit (private; ask its owner for access):
+# https://github.com/paullizer/architecture-diagrams
 #   python <kit>/render.py docs/diagrams/usage-analytics-pipeline.yaml --out docs/images/diagrams --theme both
 name: usage-analytics-pipeline
 title: >-

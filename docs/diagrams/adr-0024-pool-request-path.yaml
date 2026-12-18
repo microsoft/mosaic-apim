@@ -1,5 +1,6 @@
 # ADR 0024: the request path through a model pool's API.
-# Rendered with the local architecture-diagrams kit:
+# Rendered with the architecture-diagrams kit (private; ask its owner for access):
+# https://github.com/paullizer/architecture-diagrams
 #   python <kit>/render.py docs/diagrams/adr-0024-pool-request-path.yaml --out docs/images/diagrams --theme both
 name: adr-0024-pool-request-path
 title: >-

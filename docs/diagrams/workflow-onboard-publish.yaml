@@ -1,5 +1,6 @@
 # Workflow: onboard and publish a model.
-# Rendered with the local architecture-diagrams kit:
+# Rendered with the architecture-diagrams kit (private; ask its owner for access):
+# https://github.com/paullizer/architecture-diagrams
 #   python <kit>/render.py docs/diagrams/workflow-onboard-publish.yaml --out docs/images/diagrams --theme both
 name: workflow-onboard-publish
 title: >-

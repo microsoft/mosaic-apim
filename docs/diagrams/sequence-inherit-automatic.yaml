@@ -1,5 +1,6 @@
 # Sequence: inherit Automatic access through a verified center group.
-# Rendered with the local architecture-diagrams kit:
+# Rendered with the architecture-diagrams kit (private; ask its owner for access):
+# https://github.com/paullizer/architecture-diagrams
 #   python <kit>/render.py docs/diagrams/sequence-inherit-automatic.yaml --out docs/images/diagrams --theme both
 name: sequence-inherit-automatic
 title: >-
