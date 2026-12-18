@@ -454,18 +454,10 @@ On the way out, it removes headers that identify a member:
 
 Token metrics carry Pool and Model dimensions, instead of Publication and Deployment.
 
-```mermaid
-flowchart LR
-    Client["Client: pool URL, key or token, model name"] --> Inbound
-    subgraph Gateway["The pool's API on the gateway"]
-        Inbound["Inbound: authenticate, resolve model, authorize, limits"] --> Backend["Backend: retry over the targets"]
-        Backend --> Outbound["Outbound: remove member headers"]
-    end
-    Backend --> Pool[("Backend pool with circuit breakers")]
-    Pool -->|priority 1| PTU["Provisioned member"]
-    Pool -->|priority 2| PAYG1["Pay-as-you-go member, region A"]
-    Pool -->|priority 2| PAYG2["Pay-as-you-go member, region B"]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/diagrams/adr-0024-pool-request-path-dark.png">
+  <img src="../images/diagrams/adr-0024-pool-request-path.png" width="100%" alt="A pool's request path: 1 the client calls with the pool URL, a key or token, and the model name; 2 the pool's API on the gateway runs inbound (authenticate, resolve the model, authorize, apply limits), backend (retry over the targets) and outbound (remove member headers) steps; 3 the backend pool with circuit breakers sends to the provisioned member at priority 1 and to pay-as-you-go members in regions A and B at priority 2.">
+</picture>
 
 ### Unpublishing a pool
 

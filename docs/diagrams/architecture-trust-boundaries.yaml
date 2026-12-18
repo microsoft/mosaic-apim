@@ -1,0 +1,58 @@
+# MOSAIC architecture and trust boundaries.
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/architecture-trust-boundaries.yaml --out docs/images/diagrams --theme both
+name: architecture-trust-boundaries
+title: >-
+  MOSAIC architecture and trust boundaries: the control plane applies reviewed configuration to APIM,
+  APIM authorizes runtime calls on its own, and usage feedback flows back asynchronously.
+canvas: {width: 2000, height: 1290, icon_size: 92}
+
+groups:
+  - {x: 30, y: 40, w: 880, h: 1080, title: MOSAIC control plane, subtitle: "Configuration is reviewed, then applied"}
+  - {x: 950, y: 40, w: 500, h: 1080, title: Runtime data plane, subtitle: "Authorization happens in APIM"}
+  - {x: 1490, y: 40, w: 480, h: 1080, title: Asynchronous feedback, subtitle: "Reporting and dollar budgets"}
+
+nodes:
+  - {id: console, x: 180, y: 250, icon: app-service, title: Administrator console,
+     caption: "React app\nAdmin role only"}
+  - {id: portal, x: 180, y: 590, icon: app-service, title: End-user portal,
+     caption: "React app\nThe caller's own access"}
+  - {id: api, x: 510, y: 420, size: 110, icon: app-service, title: MOSAIC API,
+     caption: "FastAPI on a Linux Web App"}
+  - {id: graph, x: 760, y: 250, icon: entra-id, title: Microsoft Graph,
+     caption: "Authoritative Entra\nmembership"}
+  - {id: cosmos, x: 510, y: 880, icon: cosmos, title: Azure Cosmos DB,
+     caption: "Intent, inventory, audit,\napplied state and rollups"}
+  - {id: caller, x: 1200, y: 250, icon: users, title: Application or agent,
+     caption: "Runtime caller"}
+  - {id: apim, x: 1200, y: 560, size: 110, icon: apim, title: APIM gateway,
+     caption: "Validates the token, checks\ngrants and limits"}
+  - {id: model, x: 1085, y: 900, icon: foundry, title: Model endpoint,
+     caption: "Azure, Bedrock\nor Vertex"}
+  - {id: mcp, x: 1315, y: 900, size: 82, icon: "text:MCP", title: MCP server}
+  - {id: logs, x: 1730, y: 330, icon: log-analytics, title: Log Analytics,
+     caption: "Gateway and LLM logs"}
+  - {id: jobs, x: 1730, y: 700, icon: app-service, title: Background jobs,
+     caption: "Run in the API: usage\nrollups every 15 minutes,\nbudget checks"}
+
+labels:
+  - {x: 30, y: 1200, size: 21, color: muted,
+     text: "There is no inference-time callback: a model call never queries MOSAIC, Cosmos DB, Graph or Log Analytics for authorization."}
+  - {x: 30, y: 1232, size: 21, color: muted,
+     text: "Solid arrows are synchronous calls. Blue dashed arrows are asynchronous: log delivery, the 15-minute rollup and budget feedback."}
+
+edges:
+  - {from: console.e, to: api.w, mid: 370}
+  - {from: portal.e, to: api.w, mid: 370}
+  - {from: api.n, to: graph.w, label: "Directory reads; optional\nconsented group edits"}
+  - {from: api.s, to: cosmos.n}
+  - {from: api.e, to: apim.w, mid: 930, label: "Reviewed plan and\nexplicit apply",
+     label_at: [740, 456]}
+  - {from: caller.s, to: apim.n, label: "Runtime token\nor allowed key", label_at: [1218, 400], label_align: left}
+  - {from: apim.s, to: model.n, mid: 790}
+  - {from: apim.s, to: mcp.n, mid: 790, label: "Backend identity or key", label_at: [1218, 770], label_align: left}
+  - {from: apim.e, from_offset: -20, to: logs.w, mid: 1470, style: feedback, label: Resource logs, label_at: [1368, 526]}
+  - {from: logs.s, to: jobs.n, style: feedback, label: "Queried every\n15 minutes", label_at: [1748, 520], label_align: left}
+  - {from: jobs.w, to: apim.e, to_offset: 20, mid: 1470, style: feedback,
+     label: "Audited budget\nblocked-list update", label_at: [1590, 640]}
+  - {from: jobs.s, to: cosmos.s, via: [[1730, 1160], [510, 1160]], style: feedback, label: Retained usage}

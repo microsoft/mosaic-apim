@@ -62,18 +62,10 @@ Provider detection alone does not imply support for publishing, token metering, 
 
 ## Architecture and trust boundaries
 
-```mermaid
-flowchart LR
-    Admin["Administrator console"] --> API["MOSAIC API"]
-    Portal["End-user portal"] --> API
-    API --> State[("Cosmos: intent, inventory, audit, rollups")]
-    API -->|"Directory reads; optional consented<br/>group creation and member edits"| Graph["Microsoft Graph / Entra groups"]
-    API -->|"Reviewed plan and explicit apply"| APIM["APIM gateway"]
-    Client["Application or agent"] -->|"Runtime token or allowed key"| APIM
-    APIM --> Backend["Model endpoint or MCP server"]
-    APIM -->|"Resource logs"| Logs["Log Analytics"]
-    Logs -->|"Background rollup"| API
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/diagrams/architecture-trust-boundaries-dark.png">
+  <img src="docs/images/diagrams/architecture-trust-boundaries.png" width="100%" alt="MOSAIC architecture: the administrator console and end-user portal call the MOSAIC API, which stores state in Cosmos DB, reads Microsoft Graph, and applies reviewed plans to the APIM gateway. Applications and agents call APIM, which reaches model endpoints and MCP servers. Asynchronously, APIM sends resource logs to Log Analytics, and background jobs query them every 15 minutes, roll usage into Cosmos DB and update APIM's budget blocked list.">
+</picture>
 
 Three paths have different timing and responsibilities: **configuration changes** are reviewed
 and applied, **runtime authorization and limits** execute in APIM, and **reporting and dollar-budget

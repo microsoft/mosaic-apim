@@ -36,7 +36,7 @@ jobs:
       - name: Lint
         run: >-
           uv run --no-sync ruff check apps/api e2e/mcp-servers
-          scripts/deploy_terraform.py scripts/architecture scripts/tests/test_deploy_terraform.py
+          scripts/deploy_terraform.py scripts/tests/test_deploy_terraform.py
       - name: Type-check
         run: uv run --no-sync mypy apps/api/src
       - name: Test the API

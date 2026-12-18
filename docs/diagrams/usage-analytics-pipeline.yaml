@@ -1,0 +1,25 @@
+# Usage analytics: how a call becomes a total on the dashboard.
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/usage-analytics-pipeline.yaml --out docs/images/diagrams --theme both
+name: usage-analytics-pipeline
+title: >-
+  Usage analytics: APIM logs each call with MOSAIC's trace and tokens to Log Analytics; a rollup job queries it every
+  15 minutes and writes totals to Cosmos DB, which feed the portal and the console.
+canvas: {width: 2000, height: 880, icon_size: 92}
+
+nodes:
+  - {id: caller, x: 160, y: 200, icon: users, badge: 1, title: Caller, caption: "Person, agent\nor application"}
+  - {id: apim, x: 600, y: 200, icon: apim, badge: 2, title: API Management, caption: Gateway}
+  - {id: logs, x: 1100, y: 200, icon: log-analytics, badge: 3, title: Log Analytics, caption: Workspace}
+  - {id: job, x: 1100, y: 600, icon: container-app, badge: 4, title: MOSAIC rollup job, caption: Runs in the API}
+  - {id: rollups, x: 1500, y: 600, icon: cosmos, badge: 5, title: Usage rollups, caption: In Cosmos DB}
+  - {id: portal, x: 1850, y: 400, icon: app-service, title: Portal, caption: "Usage & cost"}
+  - {id: console, x: 1850, y: 700, icon: dashboard, title: Console, caption: "Dashboard and\nAnalytics"}
+
+edges:
+  - {from: caller.e, to: apim.w, label: Key or Entra token}
+  - {from: apim.e, to: logs.w, label: "Each call, with MOSAIC's\ntrace and its tokens"}
+  - {from: job.n, to: logs.s, label: Query every 15 minutes, label_at: [1120, 440], label_align: left}
+  - {from: job.e, to: rollups.w, label: Totals}
+  - {from: rollups.e, from_offset: -16, to: portal.w, mid: 1680}
+  - {from: rollups.e, from_offset: 16, to: console.w, mid: 1680}
