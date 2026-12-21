@@ -1,0 +1,81 @@
+# Private networking reference, MOSAIC-only hosting.
+# Fictional, illustrative addresses. Administrator-owned design: the supported deployments stay public.
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/private-networking.yaml --out docs/images/diagrams --theme both
+name: private-networking
+title: "Administrator-managed private networking, MOSAIC-only hosting: an illustrative 10.42.0.0/24 VNet with 2 subnets, 8 service private endpoints and their DNS zones. The supported Bicep and Terraform deployments do not create this topology."
+canvas: {width: 2000, height: 1814, icon_size: 64}
+
+groups:
+  - {id: vnet, x: 580, y: 130, w: 600, h: 1484, title: "MOSAIC VNet  10.42.0.0/24", subtitle: "Illustrative ranges; size for your scale and region"}
+  - {id: integ, x: 610, y: 250, w: 540, h: 190, style: green, title: "App integration", subtitle: "10.42.0.0/26"}
+  - {id: pe, x: 610, y: 490, w: 540, h: 1094, style: gray, title: "Private endpoint subnet", subtitle: "10.42.0.128/25: endpoint NICs only"}
+
+boxes:
+  - {id: clients, x: 40, y: 130, w: 430, h: 190, style: accent, heading: "Administrators, portal users,\nruntime clients, deployment runners",
+     text: "Private reachability and DNS over\nVPN, ExpressRoute or peering,\nrun by administrators", size: 19}
+  - {id: logs, x: 1250, y: 130, w: 710, h: 80, style: chip, size: 19,
+     text: "APIM and resource logs use Azure platform delivery,\nseparate from client Azure Monitor ingestion and query"}
+  - {id: public, x: 1250, y: 230, w: 710, h: 210, size: 19, heading: Required public and Azure service endpoints,
+     text: "Entra ID, Microsoft Graph and Azure Resource Manager\nExisting APIMs can stay in their own networks\nBuild and package sources, optional integrations\nNot an air-gapped architecture"}
+  - {id: integtext, x: 640, y: 345, w: 480, h: 70, style: chip, size: 18, text: "Microsoft.Web/serverFarms delegation for the API,\nconsole and portal. Outbound, not Private Link."}
+  - {id: dns0, x: 40, y: 620, w: 480, h: 84, style: chip, size: 18, align: left, text: "privatelink.azurewebsites.net\nInclude the console SCM record"}
+  - {id: ep0, x: 650, y: 620, w: 460, h: 84, size: 19, heading: "Administrator console", text: "Private endpoint: sites"}
+  - {id: dns1, x: 40, y: 730, w: 480, h: 84, style: chip, size: 18, align: left, text: "privatelink.azurewebsites.net\nInclude the portal SCM record"}
+  - {id: ep1, x: 650, y: 730, w: 460, h: 84, size: 19, heading: "End-user portal", text: "Private endpoint: sites"}
+  - {id: dns2, x: 40, y: 840, w: 480, h: 84, style: chip, size: 18, align: left, text: "privatelink.azurewebsites.net\nInclude the API SCM record"}
+  - {id: ep2, x: 650, y: 840, w: 460, h: 84, size: 19, heading: "MOSAIC API", text: "Private endpoint: sites"}
+  - {id: dns3, x: 40, y: 950, w: 480, h: 84, style: chip, size: 18, align: left, text: "privatelink.azurecr.io\nRegistry and regional data records"}
+  - {id: ep3, x: 650, y: 950, w: 460, h: 84, size: 19, heading: "Container registry", text: "Private endpoint: registry"}
+  - {id: dns4, x: 40, y: 1060, w: 480, h: 84, style: chip, size: 18, align: left, text: "privatelink.documents.azure.com"}
+  - {id: ep4, x: 650, y: 1060, w: 460, h: 84, size: 19, heading: "Governance and usage", text: "Private endpoint: Sql"}
+  - {id: dns5, x: 40, y: 1170, w: 480, h: 84, style: chip, size: 18, align: left, text: "privatelink.vaultcore.azure.net"}
+  - {id: ep5, x: 650, y: 1170, w: 460, h: 84, size: 19, heading: "Backend secrets", text: "Private endpoint: vault"}
+  - {id: dns6, x: 40, y: 1280, w: 480, h: 84, style: chip, size: 18, align: left, text: "privatelink.vaultcore.azure.net"}
+  - {id: ep6, x: 650, y: 1280, w: 460, h: 84, size: 19, heading: "Management credentials", text: "Private endpoint: vault"}
+  - {id: dns7, x: 40, y: 1390, w: 480, h: 164, style: chip, size: 18, align: left, text: "privatelink.monitor.azure.com\nprivatelink.oms.opinsights.azure.com\nprivatelink.ods.opinsights.azure.com\nprivatelink.agentsvc.azure-automation.net\nprivatelink.blob.core.windows.net"}
+  - {id: ep7, x: 650, y: 1390, w: 460, h: 164, size: 19, heading: "Observability scope", text: "Private endpoint: azuremonitor"}
+
+nodes:
+  - {id: svc0, x: 1290, y: 662, icon: app-services, label: right, title: "Web App: console", title_size: 22}
+  - {id: svc1, x: 1290, y: 772, icon: app-services, label: right, title: "Web App: portal", title_size: 22}
+  - {id: svc2, x: 1290, y: 882, icon: app-services, label: right, title: "Web App: FastAPI API", title_size: 22}
+  - {id: svc3, x: 1290, y: 992, icon: container-registries, label: right, title: "Azure Container Registry", title_size: 22, caption: "Premium required for Private Link", caption_size: 18}
+  - {id: svc4, x: 1290, y: 1102, icon: cosmos, label: right, title: "Azure Cosmos DB for NoSQL", title_size: 22}
+  - {id: svc5, x: 1290, y: 1212, icon: key-vaults, label: right, title: "Backend Key Vault", title_size: 22, caption: "API and gateway roles as configured", caption_size: 18}
+  - {id: svc6, x: 1290, y: 1322, icon: key-vaults, label: right, title: "Management Key Vault", title_size: 22, caption: "API only: no gateway secret access", caption_size: 18}
+  - {id: svc7, x: 1290, y: 1472, icon: monitor, label: right, title: "Azure Monitor Private Link Scope", title_size: 22, caption: "Linked Application Insights and\nLog Analytics workspace", caption_size: 18}
+
+labels:
+  - {x: 40, y: 500, size: 24, text: Private DNS zones and records}
+  - {x: 40, y: 534, size: 18, color: muted, text: "Linked to the VNet; corporate DNS needs forwarding."}
+  - {x: 40, y: 560, size: 18, color: muted, text: "Zones are linked resources, not subnets."}
+  - {x: 1250, y: 500, size: 24, text: "Azure services, outside the VNet"}
+  - {x: 40, y: 1684, size: 20, color: muted, text: "Private Link does not replace identity or RBAC. No local APIM subnet, endpoint or DNS zone is required."}
+  - {x: 40, y: 1718, size: 20, color: muted, text: "MOSAIC-only hosting reserves no APIM address space. Add gateway subnets, endpoints and DNS only if your design needs them."}
+  - {x: 40, y: 1752, size: 20, color: muted, text: "Each row maps a DNS zone to a private endpoint to a service; none adds a hop at inference time. Addresses are fictional."}
+
+legends:
+  - {x: 40, y: 1784, items: [{color: accent, label: DNS mapping (dashed), width: 300}, {color: green, label: Outbound VNet integration, width: 340},
+      {color: line, label: Private endpoint to service, width: 330}, {color: gray_line, label: Management and identity (dashed), width: 400}]}
+
+edges:
+  - {from: clients.e, to: [580, 225], label: "Private\nclient path", label_at: [525, 182]}
+  - {from: [880, 440], to: [880, 490], style: green}
+  - {from: dns0.e, to: ep0.w, style: feedback}
+  - {from: ep0.e, to: svc0.w}
+  - {from: dns1.e, to: ep1.w, style: feedback}
+  - {from: ep1.e, to: svc1.w}
+  - {from: dns2.e, to: ep2.w, style: feedback}
+  - {from: ep2.e, to: svc2.w}
+  - {from: dns3.e, to: ep3.w, style: feedback}
+  - {from: ep3.e, to: svc3.w}
+  - {from: dns4.e, to: ep4.w, style: feedback}
+  - {from: ep4.e, to: svc4.w}
+  - {from: dns5.e, to: ep5.w, style: feedback}
+  - {from: ep5.e, to: svc5.w}
+  - {from: dns6.e, to: ep6.w, style: feedback}
+  - {from: ep6.e, to: svc6.w}
+  - {from: dns7.e, to: ep7.w, style: feedback}
+  - {from: ep7.e, to: svc7.w}
+  - {from: [1905, 600], to: [1905, 440], style: muted, label: "Management\nand identity", label_at: [1888, 530], label_align: right, label_color: muted}

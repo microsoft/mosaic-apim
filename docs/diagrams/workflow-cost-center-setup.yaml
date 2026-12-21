@@ -1,0 +1,48 @@
+# Workflow: set up an Entra-backed cost center.
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/workflow-cost-center-setup.yaml --out docs/images/diagrams --theme both
+name: workflow-cost-center-setup
+title: >-
+  Set up an Entra-backed cost center: attach an existing group, create one with MOSAIC, or finish later. Every path
+  that cannot verify an exclusive group binding leaves the center setup-required.
+canvas: {width: 2000, height: 1640}
+
+boxes:
+  - {id: req, x: 60, y: 60, w: 330, h: 100, text: "Optional portal request:\nname, purpose, group ID"}
+  - {id: admin, x: 440, y: 60, w: 370, h: 100, text: "Administrator chooses group setup;\nopts in to any requester addition"}
+  - {id: save, x: 850, y: 60, w: 300, h: 100, text: "Save the center before\nany external creation"}
+  - {id: warn, x: 1260, y: 310, w: 380, h: 100, text: "Acknowledge that real-group changes\nmay affect other applications"}
+  - {id: create, x: 790, y: 820, w: 420, h: 100, text: "Persist the operation; create an assigned\nsecurity group with the API as owner"}
+  - {id: unknown, x: 820, y: 1190, w: 360, h: 120, text: "Retain the uncertain operation;\nreconcile the identity; never\nblindly create again"}
+  - {id: verify, x: 1280, y: 1030, w: 340, h: 100, text: "Verify the group identity, type\nand exclusive center binding"}
+  - {id: members, x: 1660, y: 1190, w: 320, size: 20, h: 120, text: "Read paginated Entra members\n(Graph beta listing: preview);\ndirect edits only with consent"}
+  - {id: modes, x: 1660, y: 1360, w: 320, h: 90, text: "Choose exact-resource\nmodes and limits"}
+  - {id: apply, x: 1660, y: 1500, w: 320, size: 20, h: 100, text: "Review and apply resource gateway\nplans; track each result separately"}
+  - {id: setup, x: 60, y: 1380, w: 1520, h: 90, style: chip, size: 23,
+     text: "Center stays setup-required, with setup or recovery guidance"}
+
+diamonds:
+  - {id: choice, x: 1000, y: 360, w: 240, h: 160, text: "Group setup\nchoice"}
+  - {id: consent, x: 1000, y: 640, w: 290, h: 210, text: "Creation consent\navailable to the\nAPI identity?"}
+  - {id: outcome, x: 1000, y: 1080, w: 240, h: 160, text: "Directory\noutcome"}
+
+edges:
+  - {from: req.e, to: admin.w}
+  - {from: admin.e, to: save.w}
+  - {from: save.s, to: choice.n}
+  - {from: choice.e, to: warn.w, label: Attach existing, label_at: [1190, 344]}
+  - {from: choice.s, to: consent.n, label: Create with MOSAIC, label_at: [1016, 470], label_align: left}
+  - {from: choice.w, to: setup.n, to_offset: -610, label: Finish setup later, label_at: [520, 346]}
+  - {from: consent.w, to: setup.n, to_offset: -510, label: "No", label_at: [560, 626]}
+  - {from: consent.s, to: create.n, label: "Yes", label_at: [1016, 790], label_align: left}
+  - {from: create.s, to: outcome.n}
+  - {from: outcome.w, to: setup.n, to_offset: -410, label: Denied or failed, label_at: [610, 1066]}
+  - {from: outcome.e, to: verify.w, label: Verified}
+  - {from: outcome.s, to: unknown.n, label: Unknown or timeout, label_at: [1016, 1176], label_align: left}
+  - {from: unknown.e, to: verify.s, to_offset: -50}
+  - {from: warn.s, to: verify.n}
+  - {from: verify.s, from_offset: 80, to: setup.n, to_offset: 710,
+     label: Unsupported or conflicting, label_at: [1516, 1352], label_align: right}
+  - {from: verify.e, to: members.n, label: Verified binding}
+  - {from: members.s, to: modes.n}
+  - {from: modes.s, to: apply.n}

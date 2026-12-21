@@ -1,0 +1,61 @@
+name: Draft release
+
+# Every push to main, whether a promotion from staging or a hotfix, prepares a draft release for a
+# maintainer to edit and publish. When no draft exists, this creates one for the next version, with
+# notes GitHub generates from the pull requests merged since the latest release: a minor version
+# after a promotion, and a patch version after a hotfix. When a draft already exists, its notes are
+# left as they are, since a maintainer may be writing them, and only its target moves to the new
+# commit, so publishing it tags what main holds now. Publishing stays a manual step.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    name: Draft release
+    # A manual run can be started on any branch, and publishing the draft would tag that branch's
+    # commit. Only main holds promoted code.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Create or update the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          draft=$(gh api "repos/$GH_REPO/releases?per_page=100" \
+            --jq '[.[] | select(.draft)] | first | .tag_name // empty')
+          if [ -n "$draft" ]; then
+            gh release edit "$draft" --target "$GITHUB_SHA"
+            echo "Draft release $draft already exists. It now targets $GITHUB_SHA; its notes are unchanged." \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>/dev/null || true)
+          head_branch=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA/pulls" \
+            --jq '[.[] | select(.base.ref == "main")] | first | .head.ref // empty')
+          if ! [[ "$latest" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            next=v0.1.0
+          elif [[ "$head_branch" == hotfix/* ]]; then
+            next="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+          else
+            next="v${BASH_REMATCH[1]}.$((BASH_REMATCH[2] + 1)).0"
+          fi
+
+          args=(--draft --target "$GITHUB_SHA" --title "MOSAIC $next" --generate-notes)
+          [ -n "$latest" ] && args+=(--notes-start-tag "$latest")
+          gh release create "$next" "${args[@]}"
+          echo "Created draft release $next from ${head_branch:-a direct push}, after ${latest:-no earlier release}." \
+            | tee -a "$GITHUB_STEP_SUMMARY"

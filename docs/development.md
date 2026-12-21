@@ -279,7 +279,7 @@ Run from the repository root after installing the application dependencies:
 
 ```powershell
 uv run ruff check apps/api e2e/mcp-servers
-uv run ruff check scripts/deploy_terraform.py scripts/architecture scripts/tests/test_deploy_terraform.py
+uv run ruff check scripts/deploy_terraform.py scripts/tests/test_deploy_terraform.py
 uv run mypy apps/api/src
 uv run pytest apps/api/tests
 
@@ -378,6 +378,14 @@ branches would drift apart until promotions conflicted. With merge commits,
 `git log --first-parent main` lists one entry per promotion. A hotfix branches from `main` as
 `hotfix/<topic>` and merges into `main`; a second pull request then brings the fix into
 `development`.
+
+Each push to `main` prepares a draft release, through the
+[Draft release](../.github/workflows/draft-release.yml) workflow. When no draft exists, it creates
+one for the next version: a minor version after a promotion, and a patch version after a hotfix.
+Its notes are generated from the pull requests merged since the latest release and grouped by
+[`release.yml`](../.github/release.yml). When a draft already exists, the workflow leaves its notes
+alone and moves its target to the new commit. A maintainer edits the notes and publishes the
+draft, which creates the tag.
 
 Three rulesets protect the branches. Nobody can force-push to them or delete them, and changes
 reach them only through pull requests.

@@ -106,9 +106,13 @@ reported separately.
 
 Pay-as-you-go, provisioned throughput, batch, and other account-advertised SKUs use Azure's own
 capacity limits and quota `usageName` mapping, not a universal tokens-per-minute conversion.
-When Azure lists the same SKU for an OpenAI base model and its corresponding fine-tuning variant,
-MOSAIC uses the base-model row's limits and quota. It never substitutes fine-tuning quota for
-missing base-model quota.
+Azure sometimes lists the same deployment type more than once for a model. When the copies are
+identical, MOSAIC shows the type once. When they are a base model and its fine-tuning variant,
+for an Azure OpenAI model or a Foundry model from another publisher, MOSAIC uses the base-model
+row's limits and quota. It never substitutes fine-tuning quota for missing base-model quota.
+When the copies disagree in any other way, MOSAIC leaves that one deployment type out for that
+model version and says so in Deploy model; every other model and type stays available. To use a
+type that was left out, create the deployment in Azure AI Foundry, then sync models.
 Provisioned capacity can be billable while idle. Quota checks reserve nothing and are not a price
 quote. Partner-model Marketplace agreements and other prerequisites must already be satisfied in
 Azure; MOSAIC reports Azure's refusal instead of accepting terms or buying capacity.

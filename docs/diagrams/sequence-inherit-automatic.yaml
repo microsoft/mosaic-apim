@@ -1,0 +1,36 @@
+# Sequence: inherit Automatic access through a verified center group.
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/sequence-inherit-automatic.yaml --out docs/images/diagrams --theme both
+name: sequence-inherit-automatic
+title: >-
+  Inherit Automatic access: one managed center-group grant is applied once; adding a member is a directory change
+  only, and the member's next token carries the group claim APIM requires.
+canvas: {width: 2000}
+
+sequence:
+  x: 170
+  x_end: 1830
+  numbered: true
+  participants:
+    - {id: admin, icon: users, title: Administrator}
+    - {id: api, icon: container-app, title: MOSAIC API}
+    - {id: graph, icon: entra-id, title: Microsoft Graph}
+    - {id: entra, icon: entra-id, title: Microsoft Entra ID}
+    - {id: apim, icon: apim, title: APIM gateway}
+    - {id: member, icon: users, title: Member}
+  messages:
+    - {from: admin, to: api, text: "Set the resource to Automatic\nunder a verified center", align: start}
+    - {from: api, to: api, text: Save one managed center-group grant}
+    - {from: admin, to: api, text: "Review and explicitly\napply the plan", align: start}
+    - {from: api, to: apim, text: Install the stable group grant and limits, align: start}
+    - {note: "Resource configuration needs an apply. Membership lists are not policy identity.", over: [api, apim]}
+    - {from: admin, to: api, text: "Add a direct member\nwith optional consent", align: start}
+    - {from: api, to: graph, text: "Add relationship to the\nverified bound group", align: start}
+    - {from: graph, to: api, reply: true, text: Directory result, align: start}
+    - {from: api, to: admin, reply: true, text: "Directory updated;\ntoken refresh pending", align: start}
+    - {note: "Adding a member creates no per-user Automatic grant and makes zero APIM management writes", over: [api, apim]}
+    - {from: member, to: entra, text: Acquire a runtime token after propagation, align: start}
+    - {from: entra, to: member, reply: true, text: Invocation permission and center group claim, align: start}
+    - {from: member, to: apim, text: "JWT and optional\ncenter selector", align: start}
+    - {from: apim, to: apim, text: "Validate the token; require the\ncenter group and applied grant", side: left}
+    - {from: apim, to: member, reply: true, text: "Authorized result\nor explicit refusal", align: start}
