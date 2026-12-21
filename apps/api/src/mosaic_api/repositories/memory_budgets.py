@@ -12,7 +12,9 @@ from mosaic_api.budgets import (
 )
 from mosaic_api.domain import AuditEvent, utc_now
 from mosaic_api.errors import ConflictError
+from mosaic_api.role_budgets import RoleBudgets, RoleBudgetState, role_budget_state_id
 
+ROLES_CHANGED = "The roles changed; reload them and try again"
 BUDGET_CHANGED = "The budget changed; reload it and try again"
 EMAIL_CHANGED = "The email settings changed; reload them and try again"
 
@@ -27,6 +29,8 @@ class InMemoryBudgetRepository:
         self.budgets: dict[tuple[str, str], Budget] = {}
         self.email: dict[str, EmailSettings] = {}
         self.states: dict[tuple[str, str], BudgetState] = {}
+        self.role_budgets: dict[tuple[str, str], RoleBudgets] = {}
+        self.role_states: dict[tuple[str, str], RoleBudgetState] = {}
         self.gates: dict[tuple[str, str], GateState] = {}
         self.audit_events: dict[str, AuditEvent] = {}
         self.notification_outboxes: dict[tuple[str, str], BudgetNotificationOutbox] = {}
@@ -194,6 +198,77 @@ class InMemoryBudgetRepository:
         if current is None or (etag is not None and current.etag != etag):
             return False
         del self.states[key]
+        return True
+
+    async def list_role_budgets(self, tenant_id: str) -> list[RoleBudgets]:
+        return [
+            item.model_copy(deep=True)
+            for (tenant, _), item in sorted(self.role_budgets.items())
+            if tenant == tenant_id
+        ]
+
+    async def get_role_budgets(self, tenant_id: str, cost_center_id: str) -> RoleBudgets | None:
+        item = self.role_budgets.get((tenant_id, cost_center_id))
+        return None if item is None else item.model_copy(deep=True)
+
+    async def save_role_budgets(self, budgets: RoleBudgets, audit_event: AuditEvent) -> RoleBudgets:
+        key = (budgets.tenant_id, budgets.cost_center_id)
+        current = self.role_budgets.get(key)
+        if (current.etag if current is not None else None) != budgets.etag:
+            raise ConflictError(ROLES_CHANGED)
+        stored = budgets.model_copy(update={"etag": uuid4().hex}, deep=True)
+        self.role_budgets[key] = stored
+        self.audit_events[audit_event.id] = audit_event
+        return stored.model_copy(deep=True)
+
+    async def delete_role_budgets(self, budgets: RoleBudgets, audit_event: AuditEvent) -> None:
+        key = (budgets.tenant_id, budgets.cost_center_id)
+        current = self.role_budgets.get(key)
+        if current is None or current.etag != budgets.etag:
+            raise ConflictError(ROLES_CHANGED)
+        del self.role_budgets[key]
+        self.audit_events[audit_event.id] = audit_event
+
+    async def list_role_budget_states(self, tenant_id: str) -> list[RoleBudgetState]:
+        return [
+            item.model_copy(deep=True)
+            for (tenant, _), item in sorted(self.role_states.items())
+            if tenant == tenant_id
+        ]
+
+    async def update_role_budget_state(
+        self,
+        tenant_id: str,
+        cost_center_id: str,
+        change: Callable[[RoleBudgetState], RoleBudgetState],
+    ) -> RoleBudgetState:
+        key = (tenant_id, cost_center_id)
+        identity = {
+            "id": role_budget_state_id(tenant_id, cost_center_id),
+            "tenant_id": tenant_id,
+            "cost_center_id": cost_center_id,
+        }
+        current = self.role_states.get(key) or RoleBudgetState.model_validate(identity)
+        stored = change(current.model_copy(deep=True)).model_copy(
+            update={**identity, "updated_at": utc_now(), "etag": uuid4().hex}, deep=True
+        )
+        self.role_states[key] = stored
+        return stored.model_copy(deep=True)
+
+    async def get_role_budget_state(
+        self, tenant_id: str, cost_center_id: str
+    ) -> RoleBudgetState | None:
+        item = self.role_states.get((tenant_id, cost_center_id))
+        return None if item is None else item.model_copy(deep=True)
+
+    async def delete_role_budget_state(
+        self, tenant_id: str, cost_center_id: str, *, etag: str | None = None
+    ) -> bool:
+        key = (tenant_id, cost_center_id)
+        current = self.role_states.get(key)
+        if current is None or (etag is not None and current.etag != etag):
+            return False
+        del self.role_states[key]
         return True
 
     async def list_gate_states(self, tenant_id: str) -> list[GateState]:

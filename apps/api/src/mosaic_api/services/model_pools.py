@@ -23,7 +23,6 @@ from typing import Any, Literal
 
 import structlog
 
-from mosaic_api.budgets import BLOCKED_COST_CENTERS_NAMED_VALUE
 from mosaic_api.deployment_capacity import CapacityType, ProcessingScope, classify_bedrock_model
 from mosaic_api.domain import (
     ApimResourceId,
@@ -164,7 +163,12 @@ from mosaic_api.services.automatic_keys import (
     reconcile_initial_keys,
     verify_key_runtime,
 )
-from mosaic_api.services.budget_gate import BlockedListGate, ensure_blocked_list, is_blocked_list
+from mosaic_api.services.budget_gate import (
+    BlockedListGate,
+    ensure_blocked_list,
+    gate_plan_steps,
+    is_blocked_list,
+)
 from mosaic_api.services.change_review import build_review, review_snapshot
 from mosaic_api.services.cost_centers import load_book
 from mosaic_api.services.directory import Actor
@@ -3432,10 +3436,7 @@ class ModelPoolService:
 
         steps: list[PublishPlanStep] = [
             # First of all: every governed policy reads the gateway's blocked list (ADR 0023).
-            BlockedListGate.plan_step(
-                resource,
-                exists=await client.get_named_value(BLOCKED_COST_CENTERS_NAMED_VALUE) is not None,
-            )
+            *await gate_plan_steps(client, resource)
         ]
         base: dict[tuple[PublishedResourceKind, str], PublishPlanStep] = {}
         for item in desired:

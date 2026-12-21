@@ -4,17 +4,22 @@ A budget sets a cost center's monthly AI spending target. MOSAIC emails its owne
 at 80% and 100% of it, and, if the cost center chooses, updates the gateway to refuse calls after
 priced usage reaches it. This is delayed feedback, not a hard financial cap: blocking normally
 trails usage by 15-30 minutes and can overshoot. An organization budget covers everything and only warns.
-[ADR 0023](adr/0023-budgets-and-notifications.md) records the design.
+
+Beneath its shared budget, a cost center can also give each person a budget of their own
+[by role](#budgets-by-role). [ADR 0023](adr/0023-budgets-and-notifications.md) and
+[ADR 0033](adr/0033-role-budgets.md) record the design.
 
 Personal request/status messages, configurable notification channels, and daily/weekly/monthly
 usage summaries are described in [Approvals and notifications](approvals-and-notifications.md).
-Those summary periods do not add new budget enforcement periods: dollar budgets below remain
-monthly UTC budgets. Shared budget spend is never described as one person's private allowance.
+Those summary periods do not add new budget enforcement periods: a cost center's shared budget is
+a monthly UTC budget. Its spend is never described as one person's private allowance; that's what a
+role's budget is.
 
 - [What a budget holds](#what-a-budget-holds)
 - [Set up email](#set-up-email)
 - [Set a budget](#set-a-budget)
 - [What counts against a budget](#what-counts-against-a-budget)
+- [Budgets by role](#budgets-by-role)
 - [When MOSAIC checks budgets](#when-mosaic-checks-budgets)
 - [Emails](#emails)
 - [Blocking](#blocking)
@@ -84,13 +89,53 @@ and `budget.deleted`.
 - The forecast is this month's spend so far, times the days in the month, over the days elapsed,
   labelled projected. It shows once a day of figures exists.
 
+## Budgets by role
+
+A cost center, General included, can define roles, such as Daily user at $50 a month, Power user at
+$80, and Engineer at $100. Each person who holds a role gets those amounts to themselves. Roles are
+optional, and the cost center's shared budget still covers everyone together: whichever is reached
+first applies.
+
+Open the cost center under **Cost centers**, then **Budget**, and use **Budgets by role**.
+
+| Field | What it is |
+| --- | --- |
+| Who has it | Entra groups or people. The default role is everyone else in the cost center. |
+| Each person's budget | One to six amounts, in US dollars or tokens, per day, week, or month. Reaching any one uses the budget up. |
+| When a person reaches their budget | **Let their calls continue, and show a warning**, or **Block only that person** under this cost center until the budget resets. |
+
+- A person has the first role, from the top, that names them or a group they belong to. Someone no
+  role covers has no budget of their own, and the page says how many there are.
+- Days, weeks, and months are UTC, and weeks start on Monday.
+- Someone charged to two cost centers has a separate budget in each.
+- A person's use is what Analytics shows for them under the cost center, priced as the Cost tab
+  prices it. A key's calls count for the person its grant names. Applications and agents have no role
+  budget, and an agent's calls on someone's behalf count for the agent's grant. An
+  agent's own user account counts as a person, as it does in Analytics.
+- MOSAIC reads group membership from Microsoft Graph and remembers it for 30 minutes, so a change of
+  group takes up to that long to count. Saving the roles reads it again.
+- Tokens MOSAIC can't price don't count toward a dollar budget. The page and the portal then show the
+  spend as *at least* that much, marked **Not fully priced** rather than on track.
+- MOSAIC looks up callers it has no record of in Microsoft Graph, up to 5,000 at each check, busiest
+  first, and remembers them for a day. In a very large estate the first checks may not reach everyone,
+  and the page counts those it couldn't identify.
+- When MOSAIC can't read someone's groups or price their use, a block they already have stays, and no
+  new one starts.
+- MOSAIC sends no email about a person's own budget. The portal shows it to them.
+
+The page lists the people who have used the cost center, nearest their budgets first. Changes are
+audited as `roleBudgets.created`, `roleBudgets.updated`, and `roleBudgets.deleted`, and blocks as
+`budget.personBlocked` and `budget.personUnblocked`. Removing the roles, or deleting the cost center,
+records an unblock, with the reason, for each person who was blocked.
+
 ## When MOSAIC checks budgets
 
 A background job in the API judges every budget:
 - every 15 minutes, and after each rollup of the gateways' logs;
 - every 5 minutes for a budget that has spent 90% or more and still has a threshold or a block to
   come;
-- at the start of each UTC month, which starts every budget afresh;
+- at the start of each UTC month, which starts every budget afresh, and of each UTC day while any
+  cost center has roles;
 - when an administrator saves a budget, or calls `POST /budgets/check`, at most once a minute.
 
 It runs only where usage comes from the gateways' logs (`MOSAIC_USAGE_SOURCE` `rollups`) and
@@ -176,6 +221,23 @@ limits stay as they are.
 
 Publications applied before budgets existed don't check the list until they're applied again.
 
+### Blocking one person
+
+A person whose role's budget is used up is refused only for calls charged to that cost center. Their
+calls under another cost center, and everyone else's, still work.
+
+- Each managed gateway holds `mosaic-blocked-people-1` to `mosaic-blocked-people-4`. They list keys,
+  the first 12 hex digits of a SHA-256 over the cost center's key and the person's object ID, so no
+  identity is stored there. MOSAIC creates and writes them as it does the cost centers' list, audited
+  as `gateway.blockedPeopleUpdated`. Don't edit or delete them.
+- The refusal is `403 Forbidden` with `r=person-budget`. If a list isn't one MOSAIC wrote, every
+  governed call on the gateway is refused with `503` and `r=person-budget-list`.
+- The block lifts when the day, week, or month ends, or when an administrator raises the amount,
+  gives the person another role, turns blocking off, or removes the roles.
+
+**Publications applied before role budgets existed don't check these lists.** Apply each one again
+before relying on a role to block.
+
 ## What people see
 
 - **Dashboard:** a **Budgets** card with the organization's budget and each cost center's
@@ -184,7 +246,10 @@ Publications applied before budgets existed don't check the list until they're a
 - **Cost centers:** a badge on each cost center near or past its budget.
 - **Portal:** when a cost center someone holds an enabled grant under has reached 80%, passed
   100%, or is blocked, **My access** and **Usage & cost** show a banner with its share of its budget
-  and what happens at 100%. It never shows anyone's own use.
+  and what happens at 100%. The banner never shows anyone's own use.
+- **Portal, a person's own budget:** **Usage & cost** shows someone with a role what they've used of
+  each amount and when it resets, and **My access** shows it from 80%. No one else in the portal
+  sees it.
 
 ## Settings
 
@@ -205,6 +270,7 @@ Administrators (`Admin`):
 | POST | `/budgets/check` | Check every budget now; 429 within a minute of the last check, 409 while another runs |
 | GET, PUT, DELETE | `/budgets/organization` | The organization's budget; 422 for `"action": "block"` |
 | GET, PUT, DELETE | `/cost-centers/{id}/budget` | A cost center's budget: `amount`, `thresholds`, `recipients`, `notifyOwners`, `action` |
+| GET, PUT, DELETE | `/cost-centers/{id}/role-budgets` | A cost center's `roles` and `action`, and where each person stands |
 | GET, PUT | `/settings/email` | Graph mailbox settings, configuration revision, budget-email switch, migration/readiness state, and last explicit test |
 | GET | `/settings/email/checks` | Read-only runtime identity and configuration checks; never sends email or grants access |
 | POST | `/settings/email/test` | Explicitly send a test email: `{"to": "..."}`; reports provider acceptance or failure, not proof of recipient delivery |
@@ -214,12 +280,17 @@ People (`User`), for themselves only:
 | Method | Route under `/api/v1` | Result |
 | --- | --- | --- |
 | GET | `/me/budgets` | Their cost centers whose budgets are at 80%, past 100%, or blocked, with each one's share of its budget |
+| GET | `/me/role-budgets` | Their own role, amounts, use, and reset dates in each of their cost centers |
 
 ## Limits of the design
 
 - Budgets are as current as the rollups, and a block lands after the spend that triggers it.
 - The list holds 315 blocked cost centers. Past that, the newest blocks don't fit, the gateways
-  still allow their calls, and the Dashboard's budget overview says how many.
+  still allow their calls, and the Dashboard's budget overview says how many. The four lists of people
+  hold about 1,260 between them, across every cost center, and the cost center's page says how many
+  don't fit.
+- A daily budget is overshot by the largest share, because blocking takes as long as it does for a
+  month's.
 - Budgets use the same USD approved billing-derived/manual/public rates as the Cost tab, not an
   invoice. Billing-derived rates can reflect negotiated discounts and attributable commitments;
   taxes, one-off credits and FX are excluded. Publishing/backdating rates can raise or lower spend

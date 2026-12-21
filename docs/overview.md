@@ -157,7 +157,9 @@ applied runtime enforcement, and measured reporting are deliberately different c
   and off until it's set up in Settings. The Dashboard shows each budget's progress and forecast, and the portal tells people
   when a cost center they charge is near or past its budget. See
   [Budgets and alerts](budgets-and-alerts.md) and
-  [ADR 0023](adr/0023-budgets-and-notifications.md)
+  [ADR 0023](adr/0023-budgets-and-notifications.md). Beneath it, a cost center's roles can give each
+  person their own amount in dollars or tokens, per day, week or month
+  ([ADR 0033](adr/0033-role-budgets.md))
 - Bulk request review, explicit scheduled approval policies, advisory AI through a governed
   model, and personal/admin notification preferences. Approval still requires a separate
   gateway plan apply. See [Approvals and notifications](approvals-and-notifications.md)

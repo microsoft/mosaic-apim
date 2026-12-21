@@ -19,7 +19,12 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Literal, Protocol
 
-from mosaic_api.budgets import BLOCKED_COST_CENTERS_NAMED_VALUE, BLOCKED_LIST_PATTERN, budget_key
+from mosaic_api.budgets import (
+    BLOCKED_COST_CENTERS_NAMED_VALUE,
+    BLOCKED_LIST_PATTERN,
+    BUDGET_KEY_LENGTH,
+    budget_key,
+)
 from mosaic_api.domain import (
     COST_CENTER_CODE_PATTERN,
     COST_CENTER_HEADER,
@@ -64,6 +69,7 @@ from mosaic_api.integrations.policy import (
     managed_identity_resource,
     shape_removed_headers,
 )
+from mosaic_api.role_budgets import BLOCKED_PEOPLE_NAMED_VALUES
 
 MAX_FRAGMENT_BYTES = 512 * 1024
 _GUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
@@ -151,6 +157,18 @@ BUDGET_DENIED = (
 BLOCKED_LIST_UNREADABLE = (
     "Access is unavailable: this gateway's list of cost centers whose budgets block their calls "
     "isn't one MOSAIC wrote."
+)
+# The caller's key on the gateway's lists of blocked people. See ADR 0033.
+_PERSON_KEY = '(string)context.Variables["mosaic-person-key"]'
+_BLOCKED_PEOPLE = ", ".join('"{{' + name + '}}"' for name in BLOCKED_PEOPLE_NAMED_VALUES)
+PERSON_BUDGET_DENIED = (
+    '@("Access denied. You have used your own budget under cost center " + '
+    '(string)context.Variables["mosaic-cost-center"] + ", so your calls charged to it are refused '
+    'until the budget resets or an administrator changes it.")'
+)
+BLOCKED_PEOPLE_UNREADABLE = (
+    "Access is unavailable: this gateway's lists of people whose budgets block their calls aren't "
+    "ones MOSAIC wrote."
 )
 # Response headers the gateway adds from the limits that applied to a call.
 REMAINING_TOKENS_HEADER = "x-mosaic-remaining-tokens"
@@ -415,7 +433,11 @@ def _cost_center_ids(parent: ET.Element, grants: Sequence[AccessPolicyGrant]) ->
     _variable(parent, "mosaic-cost-center-id", _expression([*lines, 'return "";']))
 
 
-def append_budget_check(parent: ET.Element, grants: Sequence[AccessPolicyGrant]) -> None:
+def append_budget_check(
+    parent: ET.Element,
+    publication: AccessPolicyPublication,
+    grants: Sequence[AccessPolicyGrant],
+) -> None:
     """Refuse a call charged to a cost center whose budget blocks its calls. See ADR 0023.
 
     Runs once the grant and its cost center are known, and before anything counts the call. The
@@ -458,6 +480,71 @@ def append_budget_check(parent: ET.Element, grants: Sequence[AccessPolicyGrant])
         reason="budget",
         with_caller=True,
         message=BUDGET_DENIED,
+    )
+    _append_person_budget_check(parent, publication, grants, pattern)
+
+
+def _append_person_budget_check(
+    parent: ET.Element,
+    publication: AccessPolicyPublication,
+    grants: Sequence[AccessPolicyGrant],
+    pattern: str,
+) -> None:
+    """Refuse a call by someone who has used up their own budget under its cost center. ADR 0033.
+
+    The person is the validated token's, or for a key alone, the one its grant names. Their key is
+    a hash of the cost center's key and their object ID, so the lists hold no identities.
+    """
+
+    lines = [
+        f"var center = {_BUDGET_KEY};",
+        f"var person = {_CALLER};",
+        'var grant = (string)context.Variables["mosaic-grant"];',
+    ]
+    lines += [
+        f'if (person == "" && grant == {_literal(grant_counter_identity(publication, grant))}) '
+        f"{{ person = {_literal(grant.object_id.lower())}; }}"
+        for grant in grants
+        if not grant.is_group_grant
+    ]
+    lines += [
+        'if (center == "" || person == "") { return ""; }',
+        "var hash = System.Security.Cryptography.SHA256.Create().ComputeHash("
+        'System.Text.Encoding.UTF8.GetBytes(center + ":" + person));',
+        'return BitConverter.ToString(hash).Replace("-", "")'
+        f".Substring(0, {BUDGET_KEY_LENGTH}).ToLowerInvariant();",
+    ]
+    _variable(parent, "mosaic-person-key", _expression(lines))
+    _reject(
+        parent,
+        _expression(
+            [
+                f"var lists = new string[] {{ {_BLOCKED_PEOPLE} }};",
+                "foreach (var blocked in lists) {",
+                "    if (!System.Text.RegularExpressions.Regex.IsMatch(blocked, "
+                f"{pattern})) {{ return true; }}",
+                "}",
+                "return false;",
+            ]
+        ),
+        reason="person-budget-list",
+        with_caller=True,
+        code=503,
+        message=BLOCKED_PEOPLE_UNREADABLE,
+    )
+    _reject(
+        parent,
+        _expression(
+            [
+                f"var lists = new string[] {{ {_BLOCKED_PEOPLE} }};",
+                f"var key = {_PERSON_KEY};",
+                'return key != "" && ("," + String.Join(",", lists) + ",")'
+                '.Contains("," + key + ",");',
+            ]
+        ),
+        reason="person-budget",
+        with_caller=True,
+        message=PERSON_BUDGET_DENIED,
     )
 
 
@@ -1242,7 +1329,7 @@ def _authentication(
 
     _select_grant(fragment)
     _cost_center_ids(fragment, grants)
-    append_budget_check(fragment, grants)
+    append_budget_check(fragment, publication, grants)
 
 
 def _resolve_token_grant(

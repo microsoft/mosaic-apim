@@ -7,6 +7,8 @@ import { ApiError } from '../api'
 import {
   budgetOverviewFixture,
   emptyBudgetOverviewFixture,
+  emptyRoleBudgetsFixture,
+  roleBudgetsFixture,
   organizationBudgetFixture,
   researchBudgetFixture,
 } from '../test/budget-fixtures'
@@ -76,6 +78,10 @@ const api = {
   getCostCenterBudget: vi.fn(),
   setCostCenterBudget: vi.fn(),
   deleteCostCenterBudget: vi.fn(),
+  getRoleBudgets: vi.fn(),
+  setRoleBudgets: vi.fn(),
+  deleteRoleBudgets: vi.fn(),
+  searchDirectory: vi.fn(),
   setOrganizationBudget: vi.fn(),
   deleteOrganizationBudget: vi.fn(),
 }
@@ -128,6 +134,8 @@ describe('Cost centers pages', () => {
     api.updateCostCenterLimits.mockResolvedValue(general)
     api.getBudgets.mockResolvedValue(emptyBudgetOverviewFixture)
     api.getCostCenterBudget.mockResolvedValue(null)
+    api.getRoleBudgets.mockResolvedValue(emptyRoleBudgetsFixture)
+    api.searchDirectory.mockResolvedValue([])
   })
 
   it('does not expose legacy MOSAIC groups as an editable Entra roster', async () => {
@@ -291,6 +299,93 @@ describe('Cost centers pages', () => {
 
     await user.click(screen.getByRole('button', { name: 'Remove budget' }))
     await waitFor(() => expect(api.deleteCostCenterBudget).toHaveBeenCalledWith('cc-general'))
+  })
+
+  it('gives each role its own amount per person, beneath the shared budget', async () => {
+    const user = userEvent.setup()
+    api.getCostCenterBudget.mockResolvedValue(researchBudgetFixture)
+    api.searchDirectory.mockResolvedValue([{ objectId: 'g-eng', kind: 'securityGroup', displayName: 'Engineers' }])
+    api.setRoleBudgets.mockResolvedValue(roleBudgetsFixture)
+    renderRoute('/cost-centers/cc-general?tab=budget')
+
+    // The shared budget is still there, and roles are optional.
+    expect(await screen.findByRole('button', { name: 'Save budget' })).toBeVisible()
+    await user.click(await screen.findByRole('button', { name: 'Add roles' }))
+    const form = screen.getByRole('form', { name: 'Roles' })
+    await user.type(within(form).getByLabelText('Amount 1 for Everyone else'), '50')
+    await user.click(within(form).getByRole('button', { name: 'Add role' }))
+    await user.click(within(form).getByRole('button', { name: 'Save roles' }))
+    expect(screen.getByText('Name every role.')).toBeVisible()
+    await user.type(within(form).getByLabelText('Name of role 1'), 'Engineer')
+    await user.type(within(form).getByLabelText('Search for a group to add to Engineer'), 'Eng')
+    await user.click(await within(form).findByRole('button', { name: 'Engineers' }))
+    await user.type(within(form).getByLabelText('Amount 1 for Engineer'), '100')
+    await user.click(within(form).getByRole('button', { name: 'Add another amount for Engineer' }))
+    await user.type(within(form).getByLabelText('Amount 2 for Engineer'), '2000000')
+    await user.click(within(form).getByRole('radio', { name: /Block only that person/ }))
+    await user.click(within(form).getByRole('button', { name: 'Save roles' }))
+
+    await waitFor(() => expect(api.setRoleBudgets).toHaveBeenCalledTimes(1))
+    expect(api.setRoleBudgets).toHaveBeenCalledWith('cc-general', {
+      action: 'block',
+      roles: [
+        {
+          id: expect.any(String),
+          name: 'Engineer',
+          default: false,
+          members: [{ kind: 'group', objectId: 'g-eng', name: 'Engineers' }],
+          limits: [
+            { unit: 'usd', period: 'month', amount: 100 },
+            { unit: 'tokens', period: 'day', amount: 2000000 },
+          ],
+        },
+        {
+          id: expect.any(String),
+          name: 'Everyone else',
+          default: true,
+          members: [],
+          limits: [{ unit: 'usd', period: 'month', amount: 50 }],
+        },
+      ],
+    })
+    const people = await screen.findByRole('table', { name: 'People and their budgets' })
+    expect(within(people).getByText('Ada Lovelace')).toBeVisible()
+    expect(within(people).getByText('Blocked')).toBeVisible()
+    expect(api.setCostCenterBudget).not.toHaveBeenCalled()
+  })
+
+  it('shows partly priced spend as a minimum, never as on track', async () => {
+    const [ada] = roleBudgetsFixture.people
+    api.getCostCenterBudget.mockResolvedValue(researchBudgetFixture)
+    api.getRoleBudgets.mockResolvedValue({
+      ...roleBudgetsFixture,
+      blocked: 0,
+      people: [
+        { ...ada!, level: 'ok', blockedAt: null, limits: [{ ...ada!.limits[0]!, used: 20, share: 0.2, lowerBound: true }] },
+      ],
+    })
+    renderRoute('/cost-centers/cc-general?tab=budget')
+
+    const table = await screen.findByRole('table', { name: 'People and their budgets' })
+    expect(within(table).getByText(/At least \$20\.00 of \$100\.00/)).toBeVisible()
+    expect(within(table).getByText('Not fully priced')).toBeVisible()
+    expect(screen.getByText(/Some usage has no price/)).toBeVisible()
+  })
+
+  it('removes the roles and leaves the shared budget', async () => {
+    const user = userEvent.setup()
+    api.getCostCenterBudget.mockResolvedValue(researchBudgetFixture)
+    api.getRoleBudgets.mockResolvedValueOnce(roleBudgetsFixture)
+    api.deleteRoleBudgets.mockResolvedValue(undefined)
+    renderRoute('/cost-centers/cc-general?tab=budget')
+
+    const roles = await screen.findByRole('list', { name: 'Roles' })
+    expect(within(roles).getByText('$100.00 per month')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Remove all roles' }))
+
+    expect(await screen.findByText('No roles')).toBeVisible()
+    expect(api.deleteRoleBudgets).toHaveBeenCalledWith('cc-general')
+    expect(api.deleteCostCenterBudget).not.toHaveBeenCalled()
   })
 
   it('badges budgets near or past their limit, and sets an organization budget that only warns', async () => {

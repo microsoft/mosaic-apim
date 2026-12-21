@@ -83,6 +83,7 @@ describe('App', () => {
       getProfile: async () => portalProfile(),
       getMyUsage: async () => ({ byResource: [] }),
       getMyBudgets: async () => [],
+      getMyRoleBudgets: async () => [],
       listEnvironments: async () => [],
     } as unknown as PortalApi
     renderApp(path)

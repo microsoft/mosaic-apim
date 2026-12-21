@@ -46,12 +46,17 @@ from mosaic_api.domain import (
 from mosaic_api.integrations.apim import ApimClient
 from mosaic_api.integrations.apim.writer import ApimWriter
 from mosaic_api.repositories import BudgetRepository, GatewayRepository
+from mosaic_api.role_budgets import (
+    BLOCKED_PEOPLE_NAMED_VALUES,
+    active_blocks,
+    blocked_people_lists,
+    person_key,
+)
 
 logger = structlog.get_logger()
 
 ClientFactory = Callable[[ApimResourceId], ApimClient]
 WriterFactory = Callable[[ApimResourceId], ApimWriter]
-SEGMENT = f"namedValues/{BLOCKED_COST_CENTERS_NAMED_VALUE}"
 CREATE_REASON = (
     "Create the list of cost centers whose budgets block their calls, which the access policy "
     "reads. MOSAIC keeps it for the gateway, and never deletes it with this publication."
@@ -60,15 +65,25 @@ KEEP_REASON = (
     "Keep the list of cost centers whose budgets block their calls, which the access policy "
     "reads. MOSAIC's budget check keeps it current."
 )
+CREATE_PEOPLE_REASON = (
+    "Create a list of people whose own budgets block their calls, which the access policy reads. "
+    "MOSAIC keeps it for the gateway, and never deletes it with this publication."
+)
+KEEP_PEOPLE_REASON = (
+    "Keep a list of people whose own budgets block their calls, which the access policy reads. "
+    "MOSAIC's budget check keeps it current."
+)
+# Every list a governed policy reads, in the order a plan makes them. See ADR 0023 and ADR 0033.
+GATE_NAMED_VALUES = (BLOCKED_COST_CENTERS_NAMED_VALUE, *BLOCKED_PEOPLE_NAMED_VALUES)
 # How many times one write works the list out again when the budgets change while it writes. The
 # next check settles anything still moving.
 WRITE_ROUNDS = 3
 
 
 def is_blocked_list(kind: PublishedResourceKind | str, name: str) -> bool:
-    """Whether a plan step or result is the gateway's blocked list, which no publication owns."""
+    """Whether a plan step or result is one of the gateway's lists, which no publication owns."""
 
-    return kind == PublishedResourceKind.NAMED_VALUE and name == BLOCKED_COST_CENTERS_NAMED_VALUE
+    return kind == PublishedResourceKind.NAMED_VALUE and name in GATE_NAMED_VALUES
 
 
 def live_value(named_value: dict[str, object] | None) -> str | None:
@@ -82,19 +97,44 @@ def live_value(named_value: dict[str, object] | None) -> str | None:
 async def ensure_blocked_list(
     gate: BlockedListGate | None, client: ApimClient, writer: ApimWriter, tenant_id: str
 ) -> bool:
-    """Create a gateway's blocked list if it lacks one, before a policy that reads it.
+    """Create whichever of a gateway's lists it lacks, before a policy that reads them.
 
-    It holds what's blocked now. Without a gate to say, as in a deployment that doesn't check
-    budgets, it holds nothing, and the budget check writes it once it runs. A list already there is
-    left alone. Returns whether this created it.
+    They hold what's blocked now. Without a gate to say, as in a deployment that doesn't check
+    budgets, they hold nothing, and the budget check writes them once it runs. A list already
+    there is left alone. Returns whether this created any.
     """
 
     if gate is not None:
         return await gate.ensure(client, writer, tenant_id)
-    if await client.get_named_value(BLOCKED_COST_CENTERS_NAMED_VALUE) is not None:
-        return False
-    await writer.put_plain_named_value(BLOCKED_COST_CENTERS_NAMED_VALUE, NONE_BLOCKED)
-    return True
+    created = False
+    for name in GATE_NAMED_VALUES:
+        if await client.get_named_value(name) is None:
+            await writer.put_plain_named_value(name, NONE_BLOCKED)
+            created = True
+    return created
+
+
+async def gate_plan_steps(client: ApimClient, resource: ApimResourceId) -> list[PublishPlanStep]:
+    """The steps every governed plan starts with, so each list exists before a policy names it."""
+
+    steps: list[PublishPlanStep] = []
+    for name in GATE_NAMED_VALUES:
+        exists = await client.get_named_value(name) is not None
+        people = name != BLOCKED_COST_CENTERS_NAMED_VALUE
+        steps.append(
+            PublishPlanStep(
+                kind=PublishedResourceKind.NAMED_VALUE,
+                name=name,
+                action=PublishAction.NO_CHANGE if exists else PublishAction.CREATE,
+                reason=(KEEP_PEOPLE_REASON if people else KEEP_REASON)
+                if exists
+                else (CREATE_PEOPLE_REASON if people else CREATE_REASON),
+                resource_id=f"{resource.canonical}/namedValues/{name}",
+                existed=exists,
+                stage="prepare",
+            )
+        )
+    return steps
 
 
 @dataclass
@@ -104,6 +144,9 @@ class GateSync:
     value: str
     # Blocked cost centers the list had no room for.
     left_out: list[str] = field(default_factory=list)
+    # The lists of blocked people, by named value, and how many people had no room.
+    people: dict[str, str] = field(default_factory=dict)
+    people_left_out: int = 0
     states: list[GateState] = field(default_factory=list)
 
 
@@ -162,41 +205,61 @@ class BlockedListGate:
         left_keys = set(left)
         return value, [item for item in blocked if budget_key(item) in left_keys]
 
-    # -- publishing -------------------------------------------------------------------------
+    async def people(self, tenant_id: str) -> tuple[dict[str, str], int]:
+        """Each list of blocked people's content now, and how many people have no room.
 
-    @staticmethod
-    def plan_step(resource: ApimResourceId, *, exists: bool) -> PublishPlanStep:
-        """The step every governed plan starts with, so the list exists before a policy names it."""
-
-        return PublishPlanStep(
-            kind=PublishedResourceKind.NAMED_VALUE,
-            name=BLOCKED_COST_CENTERS_NAMED_VALUE,
-            action=PublishAction.NO_CHANGE if exists else PublishAction.CREATE,
-            reason=KEEP_REASON if exists else CREATE_REASON,
-            resource_id=f"{resource.canonical}/{SEGMENT}",
-            existed=exists,
-            stage="prepare",
-        )
-
-    async def ensure(self, client: ApimClient, writer: ApimWriter, tenant_id: str) -> bool:
-        """Create the list on a gateway that lacks it, holding what's blocked now.
-
-        A list already there is left alone: the budget check owns what it holds. Returns whether
-        this created it.
+        A block ends with its day, week or month, or as soon as its cost center has no roles or
+        stops blocking, whether or not a check has run since.
         """
 
-        if await client.get_named_value(BLOCKED_COST_CENTERS_NAMED_VALUE) is not None:
+        found: list[tuple[datetime, str]] = []
+        if self._enabled:
+            now = self._clock()
+            blocking = {
+                item.cost_center_id
+                for item in await self._repository.list_role_budgets(tenant_id)
+                if item.action == "block"
+            }
+            for state in await self._repository.list_role_budget_states(tenant_id):
+                if state.cost_center_id in blocking:
+                    found.extend(
+                        (block.blocked_at, person_key(state.cost_center_id, object_id))
+                        for object_id, block in active_blocks(state, now).items()
+                    )
+        values, left = blocked_people_lists(key for _, key in sorted(found))
+        return values, len(left)
+
+    async def _lists(self, tenant_id: str) -> GateSync:
+        value, left_out = await self.value(tenant_id)
+        people, people_left_out = await self.people(tenant_id)
+        return GateSync(
+            value=value, left_out=left_out, people=people, people_left_out=people_left_out
+        )
+
+    # -- publishing -------------------------------------------------------------------------
+
+    async def ensure(self, client: ApimClient, writer: ApimWriter, tenant_id: str) -> bool:
+        """Create the lists a gateway lacks, holding what's blocked now.
+
+        A list already there is left alone: the budget check owns what it holds. Returns whether
+        this created any.
+        """
+
+        missing = [name for name in GATE_NAMED_VALUES if await client.get_named_value(name) is None]
+        if not missing:
             return False
-        value, _ = await self.value(tenant_id)
-        await writer.put_plain_named_value(BLOCKED_COST_CENTERS_NAMED_VALUE, value)
-        # A check may have blocked or lifted a cost center while this wrote. Write what's blocked
-        # now, as a check's own write does.
-        for _ in range(WRITE_ROUNDS - 1):
-            latest, _ = await self.value(tenant_id)
-            if latest == value:
+        written: dict[str, str] = {}
+        # A check may block or lift someone while this writes. Write what's blocked now, as a
+        # check's own write does.
+        for _ in range(WRITE_ROUNDS):
+            lists = await self._lists(tenant_id)
+            latest = {BLOCKED_COST_CENTERS_NAMED_VALUE: lists.value, **lists.people}
+            changed = [name for name in missing if written.get(name) != latest[name]]
+            if not changed:
                 break
-            value = latest
-            await writer.put_plain_named_value(BLOCKED_COST_CENTERS_NAMED_VALUE, value)
+            for name in changed:
+                await writer.put_plain_named_value(name, latest[name])
+                written[name] = latest[name]
         logger.info("blocked_list_created", gateway=writer.resource.service_name)
         return True
 
@@ -243,38 +306,36 @@ class BlockedListGate:
 
         async with self._lock:
             targets = list(gateways) if gateways is not None else await self.gateways(tenant_id)
-            value, left_out = await self.value(tenant_id)
-            result = GateSync(value=value, left_out=left_out)
+            lists = await self._lists(tenant_id)
+            result = lists
             for _ in range(WRITE_ROUNDS):
-                result = GateSync(value=value, left_out=left_out)
+                result = lists
                 for gateway in targets:
                     result.states.append(
                         await self._sync_gateway(
-                            tenant_id,
-                            gateway,
-                            value,
-                            left_out,
-                            client_factory,
-                            writer_factory,
-                            audit,
+                            tenant_id, gateway, lists, client_factory, writer_factory, audit
                         )
                     )
-                latest, latest_left_out = await self.value(tenant_id)
-                if latest == value:
+                latest = await self._lists(tenant_id)
+                if (latest.value, latest.people) == (lists.value, lists.people):
                     break
-                value, left_out = latest, latest_left_out
+                lists = latest
             else:
                 logger.warning("blocked_list_unsettled", tenant_id=tenant_id)
-        if result.left_out:
-            logger.error("blocked_list_full", tenant_id=tenant_id, left_out=len(result.left_out))
+        if result.left_out or result.people_left_out:
+            logger.error(
+                "blocked_list_full",
+                tenant_id=tenant_id,
+                left_out=len(result.left_out),
+                people_left_out=result.people_left_out,
+            )
         return result
 
     async def _sync_gateway(
         self,
         tenant_id: str,
         gateway: Gateway,
-        value: str,
-        left_out: list[str],
+        lists: GateSync,
         client_factory: ClientFactory,
         writer_factory: WriterFactory,
         audit: Callable[[AuditEvent], Awaitable[None]] | None,
@@ -282,6 +343,9 @@ class BlockedListGate:
         now = self._clock()
         found: dict[str, object] | None = None
         written = False
+        people_before: set[str] = set()
+        people_written = False
+        value = lists.value
         try:
             resource = gateway.arm_resource()
             client = client_factory(resource)
@@ -291,6 +355,15 @@ class BlockedListGate:
                     BLOCKED_COST_CENTERS_NAMED_VALUE, value
                 )
                 written = True
+            for name, wanted in lists.people.items():
+                current = await client.get_named_value(name)
+                if current is None and wanted == NONE_BLOCKED:
+                    # No policy here reads it yet. The plan that applies one creates it.
+                    continue
+                people_before |= parse_blocked_list(live_value(current)) or set()
+                if current is None or live_value(current) != wanted:
+                    await writer_factory(resource).put_plain_named_value(name, wanted)
+                    people_written = True
         except Exception as error:
             message = str(error)[:300] or type(error).__name__
             logger.warning("blocked_list_write_failed", gateway_id=gateway.id, error=message)
@@ -321,16 +394,40 @@ class BlockedListGate:
                 )
             except Exception:
                 logger.exception("blocked_list_audit_failed", gateway_id=gateway.id)
+        if people_written and audit is not None:
+            people_after = {
+                key for item in lists.people.values() for key in parse_blocked_list(item) or set()
+            }
+            try:
+                await audit(
+                    AuditEvent(
+                        id=new_id("audit"),
+                        tenant_id=tenant_id,
+                        action="gateway.blockedPeopleUpdated",
+                        resource_type="gateway",
+                        resource_id=gateway.id,
+                        actor_object_id="system:budgets",
+                        details={
+                            "blocked": len(people_after),
+                            "added": len(people_after - people_before),
+                            "removed": len(people_before - people_after),
+                        },
+                    )
+                )
+            except Exception:
+                logger.exception("blocked_list_audit_failed", gateway_id=gateway.id)
         return await self._repository.update_gate_state(
             tenant_id,
             gateway.id,
             lambda state: state.model_copy(
                 update={
+                    "people": dict(lists.people),
+                    "people_left_out": lists.people_left_out,
                     "value": value,
                     "synced_at": now,
                     "error": None,
                     "error_at": None,
-                    "left_out": list(left_out),
+                    "left_out": list(lists.left_out),
                 }
             ),
         )

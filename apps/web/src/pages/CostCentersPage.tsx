@@ -28,6 +28,7 @@ import { BUDGET_LEVEL_LABELS, budgetBadgeColor } from '../budgets'
 import { EmptyState, ErrorState, Loading } from '../components/AsyncState'
 import { PolicyCapabilityError } from '../components/PolicyCapabilityFeedback'
 import { BudgetDetails, BudgetForm, BudgetMeter } from '../components/BudgetEditor'
+import { RoleBudgets } from '../components/RoleBudgets'
 import { PageHeader } from '../components/PageHeader'
 import { SectionLayout, usePageSection } from '../components/SectionLayout'
 import { ResourceWorkbench } from '../components/ResourceWorkbench'
@@ -600,12 +601,13 @@ function CostCenterWorkspace({ costCenterId, embedded = false, fallbackFocusRef 
 
       {section === 'members' && <CostCenterDirectoryMembers costCenter={data} onSetup={() => workbench.open('edit', embedded ? data.id : undefined)} />}
 
-      {section === 'budget' && <div className={styles.card}>
+      {section === 'budget' && <div className={styles.stack}><div className={styles.card}>
         <div className={styles.cardHeader}>
           <Title3 as="h2">Budget</Title3>
           <Text className={styles.muted}>
             A monthly amount in US dollars for every grant under this cost center, across every gateway, priced as the
-            Cost tab prices it. MOSAIC emails at each threshold, once a month, and can block calls at 100%.
+            Cost tab prices it. It&apos;s shared by everyone in the cost center. MOSAIC emails at each threshold, once a
+            month, and can block calls at 100%.
           </Text>
         </div>
         {budget.isError && <ErrorState error={budget.error} />}
@@ -642,6 +644,8 @@ function CostCenterWorkspace({ costCenterId, embedded = false, fallbackFocusRef 
             />
           </div>
         )}
+      </div>
+      <div className={styles.card}><RoleBudgets key={data.id} costCenterId={data.id} /></div>
       </div>}
 
       {section === 'limits' && <div className={styles.stack}>

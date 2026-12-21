@@ -198,6 +198,8 @@ not. The domain distinguishes:
 - `Budget`: a cost center's or the organization's monthly amount, thresholds, recipients, and
   whether it blocks at 100%; `EmailSettings`: the Graph mailbox object ID, configuration revision,
   budget-email switch, and last explicit test ([email setup](notification-setup.md))
+- `RoleBudgets`: a cost center's roles, who has each, and what each person may use
+  ([ADR 0033](adr/0033-role-budgets.md))
 - `CredentialReference`: Key Vault secret URI only
 - `PriceVersion`: a price an administrator added, or a new version of a listed one, with the day it
   takes effect, its source, and a note; never edited or deleted
@@ -286,7 +288,9 @@ measured scale, not speculation.
   logs no client IP addresses, headers, bodies, prompts, or completions, and each write is
   audited. And the budget check writes one named value, `mosaic-blocked-cost-centers`, on managed
   gateways that carry MOSAIC's publications, listing the cost centers whose budgets block their
-  calls; each write is audited ([ADR 0023](adr/0023-budgets-and-notifications.md)).
+  calls; each write is audited ([ADR 0023](adr/0023-budgets-and-notifications.md)). It keeps four
+  more, `mosaic-blocked-people-1` to `-4`, listing hashed keys of the people whose own budgets block
+  their calls ([ADR 0033](adr/0033-role-budgets.md)).
 - MOSAIC sends email through Microsoft Graph as the API's system-assigned managed identity, so it
   keeps no email credential. An Exchange administrator scopes **Application Mail.Send** to the
   selected mailbox; an additional organization-wide Entra `Mail.Send` grant would defeat that

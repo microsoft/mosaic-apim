@@ -40,6 +40,8 @@ import type {
   BudgetOverview,
   BudgetUpdate,
   BudgetView,
+  RoleBudgetsUpdate,
+  RoleBudgetsView,
   CatalogVisibility,
   ConsoleAccess,
   CostCenter,
@@ -318,6 +320,10 @@ export interface MosaicApi extends AdminApi {
   getCostCenterBudget(costCenterId: string): Promise<BudgetView | null>
   setCostCenterBudget(costCenterId: string, payload: BudgetUpdate): Promise<BudgetView>
   deleteCostCenterBudget(costCenterId: string): Promise<void>
+  /** A cost center's roles and each person's own budget. No roles is an empty list. */
+  getRoleBudgets(costCenterId: string): Promise<RoleBudgetsView>
+  setRoleBudgets(costCenterId: string, payload: RoleBudgetsUpdate): Promise<RoleBudgetsView>
+  deleteRoleBudgets(costCenterId: string): Promise<void>
   getOrganizationBudget(): Promise<BudgetView | null>
   setOrganizationBudget(payload: BudgetUpdate): Promise<BudgetView>
   deleteOrganizationBudget(): Promise<void>
@@ -978,6 +984,17 @@ export function useMosaicApi(): MosaicApi {
         }),
       deleteCostCenterBudget: (id) =>
         request<void>(`/api/v1/cost-centers/${encodeURIComponent(id)}/budget`, {
+          method: 'DELETE',
+        }),
+      getRoleBudgets: (id) =>
+        request<RoleBudgetsView>(`/api/v1/cost-centers/${encodeURIComponent(id)}/role-budgets`),
+      setRoleBudgets: (id, payload) =>
+        request<RoleBudgetsView>(`/api/v1/cost-centers/${encodeURIComponent(id)}/role-budgets`, {
+          method: 'PUT',
+          body: payload,
+        }),
+      deleteRoleBudgets: (id) =>
+        request<void>(`/api/v1/cost-centers/${encodeURIComponent(id)}/role-budgets`, {
           method: 'DELETE',
         }),
       getOrganizationBudget: () => request<BudgetView | null>('/api/v1/budgets/organization'),
