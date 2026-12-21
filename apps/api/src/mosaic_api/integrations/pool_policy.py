@@ -1215,7 +1215,7 @@ def _governed_fragment(
 
     _select_grant(fragment)
     _cost_center_ids(fragment, grants)
-    append_budget_check(fragment, grants)
+    append_budget_check(fragment, pool, grants)
     allowed = " || ".join(
         f"context.Operation.Id == {_safe_literal(operation.name)}" for operation in operations
     )

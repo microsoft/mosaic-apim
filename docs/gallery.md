@@ -518,6 +518,14 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
+      <img src="images/screenshots/console-role-budgets.png" alt="A cost center's roles with each person's amounts in dollars and tokens, above a table of people, their role, what they've used, and which one is blocked">
+      <p><b>Budgets by role.</b> Beneath its shared budget, a cost center can give each person an
+      amount of their own from their role, in dollars or tokens, per day, week or month. The table
+      shows who is near, over, or blocked, and a block stops only that person.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
       <img src="images/screenshots/console-email-settings.png" alt="Notifications Email setup with a Graph sending mailbox, read-only access checks, and the last explicit test result">
       <p><b>Email setup.</b> Configure one Microsoft Graph sending mailbox, check the API's managed
       identity, and send an explicit test. Separate checks explain missing access and how to fix it;
@@ -698,10 +706,10 @@ resource lists, forms, and connection drawers remain solid for readability.
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/portal-usage.png" alt="A budget banner, then measured requests, tokens, errors and throttling, estimated cost, and busiest resource, with a daily trend and the last 24 hours">
+      <img src="images/screenshots/portal-usage.png" alt="A budget banner and the person's own budget, then measured requests, tokens, errors and throttling, estimated cost, and busiest resource, with a daily trend and the last 24 hours">
       <p><b>Usage &amp; cost.</b> The portal's landing page shows a person's requests, tokens,
       errors, throttling, and estimated cost, measured from gateway logs. Daily trends and the
-      last 24 hours show when they used their resources.</p>
+      last 24 hours show when they used their resources, and anyone with a role sees their own budget.</p>
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/portal-usage-resources.png" alt="Usage by granted resource with requests, tokens, estimated cost, quotas, rate limits, and usage tracking">

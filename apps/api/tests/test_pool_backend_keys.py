@@ -38,6 +38,7 @@ from mosaic_api.integrations.pool_policy import (
     TOKEN_VARIABLE,
 )
 from mosaic_api.model_pools import ModelPool
+from mosaic_api.role_budgets import BLOCKED_PEOPLE_NAMED_VALUES
 from test_key_publishing import forwarded
 from test_model_pools import (
     ACTOR,
@@ -697,9 +698,10 @@ async def test_a_governed_pool_stages_a_key_members_named_value_with_the_blocked
 
     plan = await governed.service.plan(ACTOR, pool.id)
 
-    # Both named values are in place before anything that could name them.
-    assert _staged(plan)[:5] == [
+    # Every named value is in place before anything that could name it.
+    assert _staged(plan)[:9] == [
         ("namedValue", BLOCKED_COST_CENTERS_NAMED_VALUE, "create", "prepare"),
+        *(("namedValue", name, "create", "prepare") for name in BLOCKED_PEOPLE_NAMED_VALUES),
         ("namedValue", key_name, "create", "prepare"),
         ("backend", east.backend_name, "create", "prepare"),
         ("backend", key.backend_name, "create", "prepare"),

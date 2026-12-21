@@ -13,13 +13,15 @@ afterward; they do not have to occupy MOSAIC's VNet. The primary example below t
 **no APIM integration subnet, APIM private endpoint or APIM private DNS zone**. Those are additions
 only for an explicitly selected gateway design, not prerequisites or reserved capacity.
 
-![MOSAIC-only private hosting: service endpoints, DNS zones, a /24 VNet and two subnet CIDRs; no co-located APIM](images/architecture/mosaic-private-networking.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/private-networking-dark.png">
+  <img src="images/diagrams/private-networking.png" width="100%" alt="MOSAIC-only private hosting: clients reach a fictional 10.42.0.0/24 VNet over administrator-run private connectivity. The VNet has an app integration subnet, 10.42.0.0/26, for outbound integration of the API, console and portal, and a private endpoint subnet, 10.42.0.128/25, holding endpoint NICs only. Each row maps a private DNS zone to a private endpoint to an Azure service outside the VNet: the console, portal and API web apps, Container Registry, Cosmos DB, the backend and management Key Vaults, and the Azure Monitor Private Link Scope. Required public endpoints include Entra ID, Microsoft Graph and Azure Resource Manager. No co-located APIM subnet, endpoint or DNS zone.">
+</picture>
 
 The diagram maps each service to a private endpoint and DNS configuration, while distinguishing
 outbound integration and Azure platform services. All addresses are fictional design examples,
 not an inventory of an existing deployment. Outer frames are logical context, not subscription
 or resource-group membership: clients and shared/global services are external dependencies.
-[Editable Excalidraw source](images/architecture/mosaic-private-networking.excalidraw).
 
 ## Address plan and boundaries
 
@@ -57,11 +59,14 @@ add a **dedicated** APIM integration subnet and an APIM endpoint/DNS record:
 <details>
 <summary>Show the optional co-located gateway, its subnet, endpoint and DNS</summary>
 
-![Optional APIM private design: a third integration subnet, gateway private endpoint and DNS, and an optional external AI backend](images/architecture/mosaic-private-networking-with-apim.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/private-networking-with-apim-dark.png">
+  <img src="images/diagrams/private-networking-with-apim.png" width="100%" alt="Optional private design with a co-located APIM: the same VNet adds a dedicated Standard v2 APIM integration subnet, 10.42.0.64/26, a gateway-only APIM private endpoint with the privatelink.azure-api.net zone, and an optional externally provisioned Azure OpenAI backend with the privatelink.openai.azure.com zone.">
+</picture>
 
 This expanded example adds Standard v2 APIM integration and a gateway-only private endpoint,
 plus an optional externally provisioned Azure OpenAI backend. Neither is required for MOSAIC
-hosting. [Editable Excalidraw source](images/architecture/mosaic-private-networking-with-apim.excalidraw).
+hosting.
 
 </details>
 
@@ -242,11 +247,8 @@ delivery and service lifecycle. Separate resource ownership if integrating share
 never let two states/templates own the same resource. Review plans before every update.
 MOSAIC supplies no supported private-provision/update/migration automation in this change.
 
-To regenerate these fictional architecture assets (not application screenshots):
-
-```powershell
-python scripts\architecture\private_networking.py
-```
+These fictional diagrams are drawn from `docs/diagrams/private-networking.yaml` and
+`docs/diagrams/private-networking-with-apim.yaml`.
 
 ## Azure configuration references
 

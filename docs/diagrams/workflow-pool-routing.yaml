@@ -1,0 +1,41 @@
+# Workflow: route a model through a pool.
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/workflow-pool-routing.yaml --out docs/images/diagrams --theme both
+name: workflow-pool-routing
+title: >-
+  Route a model through a pool: the caller names a pool model, APIM authorizes the exact pool model and cost center,
+  the pool mode (breaker, preferential or linear) picks an eligible backend, and the attempt is recorded.
+canvas: {width: 2000, height: 900, icon_size: 92}
+
+nodes:
+  - {id: caller, x: 160, y: 410, icon: users, badge: 1, title: Call the pool API, caption: "With the model name"}
+  - {id: grant, x: 520, y: 410, icon: apim, badge: 2, title: Authorize, caption: "Exact pool model\nand cost center"}
+  - {id: target, x: 1720, y: 410, icon: foundry, badge: 3, title: Backend attempt, caption: "An eligible member"}
+  - {id: respond, x: 1720, y: 730, icon: log-analytics, badge: 4, title: Respond and record,
+     caption: "Result to the caller;\nattempt telemetry"}
+
+diamonds:
+  - {id: mode, x: 880, y: 410, w: 220, h: 160, text: "Pool\nmode"}
+
+boxes:
+  - {id: breaker, x: 1090, y: 130, w: 380, h: 120, badge: A,
+     heading: Breaker, text: "Weighted native APIM backends\nand circuit breakers"}
+  - {id: preferential, x: 1090, y: 350, w: 380, h: 120, badge: B,
+     heading: Preferential, text: "Provisioned first, then\npay-as-you-go overflow"}
+  - {id: linear, x: 1090, y: 570, w: 380, h: 120, badge: C,
+     heading: Linear, text: "First member on each request,\nthen ordered failover"}
+
+labels:
+  - {x: 40, y: 875, size: 21, color: muted,
+     text: "Pools keep every grant, limit and readiness check. Key-authenticated targets are attempted separately, and linear pools don't use breakers."}
+
+edges:
+  - {from: caller.e, to: grant.w}
+  - {from: grant.e, to: mode.w}
+  - {from: mode.n, to: breaker.w}
+  - {from: mode.e, to: preferential.w}
+  - {from: mode.s, to: linear.w}
+  - {from: breaker.e, to: target.w, mid: 1560}
+  - {from: preferential.e, to: target.w}
+  - {from: linear.e, to: target.w, mid: 1560}
+  - {from: target.s, to: respond.n}

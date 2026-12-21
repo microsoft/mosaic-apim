@@ -299,6 +299,9 @@ class GateState(Entity):
     error_at: datetime | None = None
     # Blocked cost centers the list had no room for.
     left_out: list[str] = Field(default_factory=list)
+    # What the lists of blocked people hold, by named value, and how many had no room. ADR 0033.
+    people: dict[str, str] = Field(default_factory=dict)
+    people_left_out: int = 0
 
 
 def _sender(value: str | None) -> str | None:

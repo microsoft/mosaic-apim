@@ -11,15 +11,10 @@ MOSAIC turns the usage into cost.
 
 MOSAIC never sits in the traffic path. It reads what API Management logs about each call.
 
-```mermaid
-flowchart LR
-    Caller[Person, agent, or application] -->|Key or Entra token| Gateway[API Management gateway]
-    Gateway -->|Each call, with MOSAIC's trace and its tokens| Workspace[(Log Analytics workspace)]
-    Job[MOSAIC rollup job] -->|Query every 15 minutes| Workspace
-    Job -->|Totals| Rollups[(Cosmos DB usage-rollups)]
-    Rollups --> Portal[Portal Usage & cost]
-    Rollups --> Console[Console Dashboard and Analytics]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/usage-analytics-pipeline-dark.png">
+  <img src="images/diagrams/usage-analytics-pipeline.png" width="100%" alt="Usage analytics pipeline: 1 a person, agent or application calls with a key or Entra token; 2 the API Management gateway logs each call, with MOSAIC's trace and its tokens, to 3 the Log Analytics workspace; 4 the MOSAIC rollup job, running in the API, queries it every 15 minutes and writes totals to 5 the Cosmos DB usage rollups, which feed the portal's Usage and cost page and the console's Dashboard and Analytics.">
+</picture>
 
 1. The policy MOSAIC applies to a model API, a model pool, or an MCP server checks each call
    against the caller's grants. When it lets a call through, it adds a trace that names the grant
@@ -478,7 +473,10 @@ cost center. Grant, limit, and hygiene rows name their cost center. The policy r
 header, with the denial reasons `cost-center` and `cost-center-mismatch`. A call charged to a cost
 center whose [budget](budgets-and-alerts.md) blocks its calls is refused with `budget`, and every
 governed call on a gateway whose list of blocked cost centers MOSAIC didn't write with
-`budget-list`.
+`budget-list`. Someone who has used up
+[their own budget](budgets-and-alerts.md#budgets-by-role) there is refused with `person-budget`, and
+every governed call on a gateway whose lists of blocked people MOSAIC didn't write with
+`person-budget-list`.
 
 ### Cost
 

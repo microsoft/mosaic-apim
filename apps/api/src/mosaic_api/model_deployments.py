@@ -95,6 +95,9 @@ class DeployableModel(DeploymentModelRef):
     deprecation_inference: str | None = None
     capabilities: dict[str, str] = Field(default_factory=dict)
     skus: list[DeploymentSku] = Field(default_factory=list)
+    # Deployment types Azure listed more than once with conflicting limits or quota meters.
+    # They are left out of `skus` because ARM takes only the name and MOSAIC will not guess.
+    ambiguous_skus: list[str] = Field(default_factory=list)
 
     def reference(self) -> DeploymentModelRef:
         return DeploymentModelRef.model_validate(

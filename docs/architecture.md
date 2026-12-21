@@ -22,26 +22,10 @@ and model resources can exist outside that deployment. Both deployment paths cre
 by default**: stand up MOSAIC first, then register existing gateways, or explicitly opt into a
 new co-located gateway. Gateway runtime dependencies are not mandatory hosting resources.
 
-```mermaid
-flowchart TB
-    subgraph Control["MOSAIC control plane"]
-        Admin["Administrator console"] --> API["MOSAIC API"]
-        Portal["End-user portal"] --> API
-        API --> State[("Cosmos<br/>Intent, inventory, audit,<br/>applied state and rollups")]
-        API -->|"Directory reads and optional<br/>consented group/member writes"| Graph["Microsoft Graph<br/>Authoritative Entra membership"]
-    end
-    subgraph Runtime["Runtime data plane"]
-        Caller["Application or agent"] -->|"Runtime token<br/>or allowed key"| APIM["APIM gateway"]
-        APIM -->|"Backend identity<br/>or key"| Backend["Model endpoint<br/>or MCP server"]
-    end
-    subgraph Feedback["Asynchronous feedback"]
-        Logs["Log Analytics<br/>Gateway and LLM logs"] --> Workers["MOSAIC background workers<br/>Usage rollups and budgets"]
-    end
-    API -->|"Reviewed plan<br/>and explicit apply"| APIM
-    APIM -->|"Resource logs"| Logs
-    Workers -->|"Retained usage"| State
-    Workers -->|"Audited budget<br/>blocked-list update"| APIM
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/architecture-trust-boundaries-dark.png">
+  <img src="images/diagrams/architecture-trust-boundaries.png" width="100%" alt="MOSAIC architecture: the administrator console and end-user portal call the MOSAIC API, which stores state in Cosmos DB, reads Microsoft Graph, and applies reviewed plans to the APIM gateway. Applications and agents call APIM, which reaches model endpoints and MCP servers. Asynchronously, APIM sends resource logs to Log Analytics, and background jobs query them every 15 minutes, roll usage into Cosmos DB and update APIM's budget blocked list.">
+</picture>
 
 There is **no inference-time authorization callback** from APIM to MOSAIC, Cosmos, Graph, or
 Log Analytics. The diagram's management and telemetry arrows are not extra hops in a model call.
@@ -82,16 +66,10 @@ These are separate identities and permission checks, not one tenant-wide grant.
 
 Supporting dependencies are separate from the control/runtime/feedback paths above:
 
-```mermaid
-flowchart LR
-    API["MOSAIC API"] -->|"Read-only lookup baseline"| Graph["Microsoft Graph"]
-    API -->|"Optional explicit consent:<br/>group creation / member edits"| Graph
-    API -->|"Inventory and separately<br/>reviewed deployment creation"| ARM["Azure AI resource<br/>management"]
-    API -->|"Backend-secret<br/>storage and checks"| Vault["Backend Key Vault"]
-    APIM["APIM gateway"] -->|"Read backend key"| Vault
-    APIM -->|"Public metadata<br/>and signing keys"| Entra["Microsoft Entra ID"]
-    Caller["Runtime caller"] -->|"Acquire runtime token"| Entra
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/identity-access-dark.png">
+  <img src="images/diagrams/identity-access.png" width="100%" alt="Which identity needs which access: the MOSAIC API's managed identity reads Microsoft Graph (group edits only with optional consent), manages Azure AI resources, and stores and checks backend secrets in Key Vault. The APIM gateway reads backend keys from Key Vault and Entra's public metadata and signing keys. Runtime callers acquire runtime tokens from Microsoft Entra ID.">
+</picture>
 
 | Identity/component | Access it needs | What that does not grant |
 | --- | --- | --- |
@@ -220,6 +198,8 @@ not. The domain distinguishes:
 - `Budget`: a cost center's or the organization's monthly amount, thresholds, recipients, and
   whether it blocks at 100%; `EmailSettings`: the Graph mailbox object ID, configuration revision,
   budget-email switch, and last explicit test ([email setup](notification-setup.md))
+- `RoleBudgets`: a cost center's roles, who has each, and what each person may use
+  ([ADR 0033](adr/0033-role-budgets.md))
 - `CredentialReference`: Key Vault secret URI only
 - `PriceVersion`: a price an administrator added, or a new version of a listed one, with the day it
   takes effect, its source, and a note; never edited or deleted
@@ -308,7 +288,9 @@ measured scale, not speculation.
   logs no client IP addresses, headers, bodies, prompts, or completions, and each write is
   audited. And the budget check writes one named value, `mosaic-blocked-cost-centers`, on managed
   gateways that carry MOSAIC's publications, listing the cost centers whose budgets block their
-  calls; each write is audited ([ADR 0023](adr/0023-budgets-and-notifications.md)).
+  calls; each write is audited ([ADR 0023](adr/0023-budgets-and-notifications.md)). It keeps four
+  more, `mosaic-blocked-people-1` to `-4`, listing hashed keys of the people whose own budgets block
+  their calls ([ADR 0033](adr/0033-role-budgets.md)).
 - MOSAIC sends email through Microsoft Graph as the API's system-assigned managed identity, so it
   keeps no email credential. An Exchange administrator scopes **Application Mail.Send** to the
   selected mailbox; an additional organization-wide Entra `Mail.Send` grant would defeat that

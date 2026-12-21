@@ -1,0 +1,43 @@
+# Workflow: usage, pricing, and dollar-budget feedback.
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/workflow-usage-budgets.yaml --out docs/images/diagrams --theme both
+name: workflow-usage-budgets
+title: >-
+  Usage, pricing and dollar-budget feedback: APIM logs flow to Log Analytics, roll up into Cosmos DB every 15 minutes,
+  are priced, and feed views, budget checks, alerts and an audited blocked-list update back on the gateway.
+canvas: {width: 2000, height: 960, icon_size: 92}
+
+nodes:
+  - {id: calls, x: 200, y: 400, icon: apim, badge: 1, title: APIM handles calls,
+     caption: "Native request and\ntoken limits"}
+  - {id: logs, x: 620, y: 400, icon: log-analytics, badge: 2, title: Log Analytics,
+     caption: "Gateway and LLM\nlogs ingested"}
+  - {id: rollups, x: 1040, y: 400, icon: cosmos, badge: 3, title: Usage rollups,
+     caption: "Daily and monthly,\nin Cosmos DB"}
+  - {id: prices, x: 1460, y: 110, icon: tags, title: Sourced prices, label: right,
+     caption: "With effective dates"}
+  - {id: cost, x: 1460, y: 400, icon: cost-analysis, badge: 4, title: Price the usage,
+     caption: "Measured usage\ntimes sourced prices"}
+  - {id: views, x: 1840, y: 400, icon: dashboard, title: Views,
+     caption: "Dashboard, analytics\nand portal"}
+  - {id: judge, x: 1460, y: 730, icon: cost-budgets, badge: 5, title: Dollar-budget check,
+     caption: "Background job\nin the API"}
+  - {id: notify, x: 1840, y: 730, icon: alerts, title: Configured alerts}
+  - {id: block, x: 1040, y: 730, icon: apim, badge: 6, title: Blocked-list update,
+     caption: "Audited, on managed\ngateways"}
+
+labels:
+  - {x: 40, y: 935, size: 21, color: muted,
+     text: "Blocking normally trails usage by 15 to 30 minutes and can overshoot. APIM's remaining-quota header comes from its native counter, not this pipeline."}
+
+edges:
+  - {from: calls.e, to: logs.w}
+  - {from: logs.e, to: rollups.w, label: "Every 15 minutes\nby default"}
+  - {from: rollups.e, to: cost.w}
+  - {from: prices.s, to: cost.n}
+  - {from: cost.e, to: views.w}
+  - {from: cost.s, to: judge.n}
+  - {from: judge.e, to: notify.w}
+  - {from: judge.w, to: block.e, label: "Cost-center budget\nset to block"}
+  - {from: block.w, to: calls.s, style: feedback, label: Callers in a blocked center are refused,
+     label_at: [620, 716]}

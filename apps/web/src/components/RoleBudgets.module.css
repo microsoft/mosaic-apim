@@ -1,0 +1,176 @@
+.section,
+.form,
+.people {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+
+.heading {
+  display: grid;
+  gap: 4px;
+}
+
+.muted {
+  color: var(--mosaic-text-muted);
+}
+
+.summary {
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  list-style: none;
+}
+
+.summary li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--mosaic-border-soft);
+  border-radius: 8px;
+}
+
+.detail,
+.used {
+  display: block;
+}
+
+.detail {
+  color: var(--mosaic-text-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.amounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.tableWrap {
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table th,
+.table td {
+  padding: 8px 12px 8px 0;
+  border-bottom: 1px solid var(--mosaic-border-soft);
+  text-align: left;
+  vertical-align: top;
+}
+
+.table thead th {
+  color: var(--mosaic-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.role {
+  min-width: 0;
+  margin: 0;
+  padding: 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  border: 1px solid var(--mosaic-border-soft);
+  border-radius: 8px;
+}
+
+.roleHeader {
+  display: flex;
+  align-items: end;
+  gap: 8px;
+}
+
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.roleActions,
+.actions,
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.roleActions {
+  flex-wrap: nowrap;
+  gap: 0;
+}
+
+.who,
+.picker,
+.limits {
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.pickerRow {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.results {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.limit {
+  display: grid;
+  grid-template-columns: minmax(90px, 160px) minmax(0, 140px) minmax(0, 140px) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.limit > * {
+  min-width: 0;
+}
+
+.start {
+  justify-self: start;
+}
+
+.danger {
+  color: var(--mosaic-danger) !important;
+}
+
+@media (max-width: 560px) {
+  .pickerRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .limit {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  }
+
+  .limit > :first-child {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Role names and amounts wrap between words; only the long sign-in names may break inside one. */
+.table td {
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+@media (max-width: 640px) {
+  .table {
+    min-width: 440px;
+  }
+}

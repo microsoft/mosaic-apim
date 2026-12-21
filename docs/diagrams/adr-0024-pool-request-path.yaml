@@ -1,0 +1,35 @@
+# ADR 0024: the request path through a model pool's API.
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/adr-0024-pool-request-path.yaml --out docs/images/diagrams --theme both
+name: adr-0024-pool-request-path
+title: >-
+  A pool's request path: the client calls the pool's API on the gateway, which authenticates, authorizes and limits,
+  then retries over a backend pool with circuit breakers: the provisioned member first, pay-as-you-go members next.
+canvas: {width: 2000, height: 780, icon_size: 92}
+
+groups:
+  - {id: gw, x: 320, y: 150, w: 920, h: 440, title: "The pool's API on the gateway", badge: 2}
+
+nodes:
+  - {id: client, x: 150, y: 330, icon: users, badge: 1, title: Client,
+     caption: "Pool URL, key or\ntoken, model name"}
+  - {id: pool, x: 1440, y: 330, icon: load-balancers, badge: 3, title: Backend pool,
+     caption: "With circuit\nbreakers"}
+  - {id: ptu, x: 1830, y: 100, icon: foundry, title: Provisioned member}
+  - {id: payga, x: 1830, y: 330, icon: foundry, title: Pay-as-you-go, caption: Region A}
+  - {id: paygb, x: 1830, y: 580, icon: foundry, title: Pay-as-you-go, caption: Region B}
+
+boxes:
+  - {id: inbound, x: 370, y: 270, w: 360, h: 120, heading: Inbound,
+     text: "Authenticate, resolve the model,\nauthorize, apply limits"}
+  - {id: backend, x: 820, y: 270, w: 360, h: 120, heading: Backend, text: Retry over the targets}
+  - {id: outbound, x: 820, y: 450, w: 360, h: 100, heading: Outbound, text: Remove member headers}
+
+edges:
+  - {from: client.e, to: inbound.w}
+  - {from: inbound.e, to: backend.w}
+  - {from: backend.s, to: outbound.n}
+  - {from: backend.e, to: pool.w}
+  - {from: pool.e, from_offset: -16, to: ptu.w, mid: 1620, label: Priority 1, label_at: [1604, 214], label_align: right}
+  - {from: pool.e, to: payga.w, label: Priority 2, label_at: [1712, 318]}
+  - {from: pool.e, from_offset: 16, to: paygb.w, mid: 1620, label: Priority 2, label_at: [1604, 530], label_align: right}

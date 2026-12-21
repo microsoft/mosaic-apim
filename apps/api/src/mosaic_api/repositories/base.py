@@ -56,6 +56,7 @@ from mosaic_api.pricing_catalog import (
     CatalogHead,
     CatalogManifest,
 )
+from mosaic_api.role_budgets import RoleBudgets, RoleBudgetState
 from mosaic_api.usage_telemetry import (
     AttributionRecord,
     SummaryDimension,
@@ -1090,6 +1091,37 @@ class BudgetRepository(Protocol):
     ) -> bool:
         """Remove a budget's state. With ``etag``, only that version: a state saved since, such as
         by a budget set again under the same ID, is kept. Returns whether it was removed."""
+        ...
+
+    async def list_role_budgets(self, tenant_id: str) -> list[RoleBudgets]: ...
+
+    async def get_role_budgets(self, tenant_id: str, cost_center_id: str) -> RoleBudgets | None: ...
+
+    async def save_role_budgets(self, budgets: RoleBudgets, audit_event: AuditEvent) -> RoleBudgets:
+        """Create a cost center's roles, or replace the version that was read."""
+        ...
+
+    async def delete_role_budgets(self, budgets: RoleBudgets, audit_event: AuditEvent) -> None: ...
+
+    async def list_role_budget_states(self, tenant_id: str) -> list[RoleBudgetState]: ...
+
+    async def update_role_budget_state(
+        self,
+        tenant_id: str,
+        cost_center_id: str,
+        change: Callable[[RoleBudgetState], RoleBudgetState],
+    ) -> RoleBudgetState:
+        """Apply ``change`` to a cost center's blocked people as saved, as for a budget's state."""
+        ...
+
+    async def get_role_budget_state(
+        self, tenant_id: str, cost_center_id: str
+    ) -> RoleBudgetState | None: ...
+
+    async def delete_role_budget_state(
+        self, tenant_id: str, cost_center_id: str, *, etag: str | None = None
+    ) -> bool:
+        """Remove who is blocked under a cost center, as ``delete_budget_state`` does."""
         ...
 
     async def list_gate_states(self, tenant_id: str) -> list[GateState]: ...

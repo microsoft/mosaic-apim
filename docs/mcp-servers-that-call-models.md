@@ -37,20 +37,10 @@ A shared pool key still authorizes only the pool models applied for its subject 
 Keys identify a grant holder, not a verified Government human account. The Entra diagram and code
 below describe Commercial connections.
 
-```mermaid
-sequenceDiagram
-    participant Person
-    participant Gateway as API Management
-    participant Server as MCP server
-    Person->>Gateway: MCP tool call, with the person's token
-    Note over Gateway: Checks the person's MCP grant.<br/>Removes any x-mosaic-on-behalf-of they sent.<br/>Records r=<request ID> i=<application>.
-    Gateway->>Server: Tool call, with x-mosaic-on-behalf-of: <request ID>
-    Server->>Gateway: Model call, with the application's token and the same header
-    Note over Gateway: Checks the application's model grant.<br/>Records r=<request ID>.<br/>Removes the header.
-    Gateway->>Server: Model response
-    Server->>Gateway: Tool result
-    Gateway->>Person: Tool result
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/sequence-mcp-on-behalf-of-dark.png">
+  <img src="images/diagrams/sequence-mcp-on-behalf-of.png" width="100%" alt="Sequence for an MCP server that calls a model, between a person, API Management and the MCP server. 1 the person makes an MCP tool call with their token; APIM checks the person's MCP grant, removes any x-mosaic-on-behalf-of header they sent, and records the request ID and application. 2 APIM forwards the tool call with x-mosaic-on-behalf-of set to the request ID. 3 the server makes a model call with the application's token and the same header; APIM checks the application's model grant, records the same request ID, and removes the header. 4 the model response returns to the server, 5 the server returns the tool result, and 6 APIM returns it to the person.">
+</picture>
 
 The header carries the MCP call's request ID, never the person's identity. When MOSAIC reads the
 gateway's logs, it matches the model call's `r=` to the MCP call's, and records the model call

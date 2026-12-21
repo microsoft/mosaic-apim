@@ -10,7 +10,6 @@ from typing import Any
 
 import structlog
 
-from mosaic_api.budgets import BLOCKED_COST_CENTERS_NAMED_VALUE
 from mosaic_api.clouds import known_azure_host_cloud
 from mosaic_api.domain import (
     MCP_METADATA_API_NAME,
@@ -111,7 +110,12 @@ from mosaic_api.services.automatic_keys import (
     require_key_scope,
     verify_key_runtime,
 )
-from mosaic_api.services.budget_gate import BlockedListGate, ensure_blocked_list, is_blocked_list
+from mosaic_api.services.budget_gate import (
+    BlockedListGate,
+    ensure_blocked_list,
+    gate_plan_steps,
+    is_blocked_list,
+)
 from mosaic_api.services.change_review import build_review, review_snapshot
 from mosaic_api.services.cost_centers import load_book
 from mosaic_api.services.directory import Actor
@@ -2216,13 +2220,8 @@ class McpPublishingService:
                 existed=exists,
                 stage="prepare",
             )
-        # First of all: every governed policy reads the gateway's blocked list. See ADR 0023.
-        steps: list[PublishPlanStep] = [
-            BlockedListGate.plan_step(
-                resource,
-                exists=await client.get_named_value(BLOCKED_COST_CENTERS_NAMED_VALUE) is not None,
-            )
-        ]
+        # First of all: every governed policy reads the gateway's blocked lists. See ADR 0023.
+        steps: list[PublishPlanStep] = [*await gate_plan_steps(client, resource)]
         mcp_api = base[(PublishedResourceKind.API, publication.api_name)]
         mcp_policy = base[(PublishedResourceKind.API_POLICY, publication.api_name)]
         if mcp_api.existed and (

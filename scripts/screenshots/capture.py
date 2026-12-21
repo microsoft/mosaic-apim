@@ -89,6 +89,10 @@ RESOURCE_NAMES = [
     "contoso-crm",
     "mosaic-mcp-metadata",
     "mosaic-blocked-cost-centers",
+    "mosaic-blocked-people-1",
+    "mosaic-blocked-people-2",
+    "mosaic-blocked-people-3",
+    "mosaic-blocked-people-4",
     "ai-starter",
     "ai-premium",
     "apim-contoso-dev",
@@ -1576,6 +1580,22 @@ SHOTS: list[Shot] = [
             scroll_to_text("A monthly amount in US dollars", margin=110),
         ),
         height=1200,
+    ),
+    Shot(
+        "console-role-budgets",
+        "console",
+        "/cost-centers",
+        "light",
+        "General",
+        # General's roles: each role's amounts per person, and where everyone stands, with only the
+        # person who used theirs up blocked.
+        actions=(
+            click_button(re.compile("^General")),
+            click_tab("Budget"),
+            wait_for_text("People ("),
+            scroll_to_text("Budgets by role", margin=100),
+        ),
+        height=1100,
     ),
     Shot(
         "console-analytics-filters",

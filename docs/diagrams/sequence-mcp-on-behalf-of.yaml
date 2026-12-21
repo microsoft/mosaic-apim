@@ -1,0 +1,26 @@
+# Sequence: an MCP server that calls a model on a person's behalf.
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/sequence-mcp-on-behalf-of.yaml --out docs/images/diagrams --theme both
+name: sequence-mcp-on-behalf-of
+title: >-
+  An MCP server that calls a model: APIM checks the person's MCP grant and stamps the request ID, the server's model
+  call carries it back, and APIM checks the application's model grant and records the same request ID.
+canvas: {width: 2000}
+
+sequence:
+  x: 260
+  x_end: 1740
+  numbered: true
+  participants:
+    - {id: person, icon: users, title: Person}
+    - {id: apim, icon: apim, title: API Management}
+    - {id: server, icon: container-app, title: MCP server}
+  messages:
+    - {from: person, to: apim, text: "MCP tool call, with\nthe person's token", align: start}
+    - {note: "Checks the person's MCP grant. Removes any x-mosaic-on-behalf-of they sent.\nRecords r=<request ID> i=<application>.", over: [apim], pad: 420}
+    - {from: apim, to: server, text: "Tool call, with\nx-mosaic-on-behalf-of: <request ID>", align: start}
+    - {from: server, to: apim, text: "Model call, with the application's\ntoken and the same header", align: start}
+    - {note: "Checks the application's model grant. Records r=<request ID>. Removes the header.", over: [apim], pad: 420}
+    - {from: apim, to: server, reply: true, text: Model response, align: start}
+    - {from: server, to: apim, reply: true, text: Tool result, align: start}
+    - {from: apim, to: person, reply: true, text: Tool result, align: start}

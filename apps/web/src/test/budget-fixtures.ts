@@ -1,4 +1,52 @@
-import type { BudgetOverview, BudgetView, EmailSettings } from '../types'
+import type { BudgetOverview, BudgetView, EmailSettings, RoleBudgetsView } from '../types'
+
+export const emptyRoleBudgetsFixture: RoleBudgetsView = {
+  costCenter: { id: 'cc-general', name: 'General', code: 'GEN' },
+  roles: [],
+  action: 'continue',
+  updatedAt: null,
+  updatedBy: null,
+  people: [],
+  peopleTotal: 0,
+  near: 0,
+  over: 0,
+  blocked: 0,
+  uncovered: 0,
+  unresolved: 0,
+  evaluatedAt: null,
+  gateways: [],
+  notes: [],
+}
+
+export const roleBudgetsFixture: RoleBudgetsView = {
+  ...emptyRoleBudgetsFixture,
+  action: 'block',
+  roles: [
+    {
+      id: 'engineer',
+      name: 'Engineer',
+      default: false,
+      members: [{ kind: 'group', objectId: 'g-eng', name: 'Engineers' }],
+      limits: [{ unit: 'usd', period: 'month', amount: 100 }],
+    },
+  ],
+  people: [
+    {
+      objectId: 'ada-oid',
+      name: 'Ada Lovelace',
+      detail: 'ada@contoso.com',
+      roleId: 'engineer',
+      roleName: 'Engineer',
+      level: 'blocked',
+      blockedAt: '2026-03-18T15:05:00Z',
+      limits: [
+        { unit: 'usd', period: 'month', amount: 100, used: 104.2, share: 1.042, lowerBound: false, resetsAt: '2026-04-01T00:00:00Z' },
+      ],
+    },
+  ],
+  peopleTotal: 1,
+  blocked: 1,
+}
 
 export const researchBudgetFixture: BudgetView = {
   id: 'budget_research',
