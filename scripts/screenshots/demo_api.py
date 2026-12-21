@@ -185,6 +185,13 @@ from mosaic_api.repositories import (
     InMemoryEntitlementRepository,
     ModelEndpointRepository,
 )
+from mosaic_api.role_budgets import (
+    BudgetRole,
+    RoleBudgetsUpdate,
+    RoleLimit,
+    RoleMember,
+    RoleMemberKind,
+)
 from mosaic_api.services import (
     DirectoryService,
     EntitlementService,
@@ -213,6 +220,7 @@ from mosaic_api.services.notifications import NotificationDispatchResult
 from mosaic_api.services.pool_health import PoolHealthService
 from mosaic_api.services.portal_access import PortalAccessService
 from mosaic_api.services.pricing import PricingService
+from mosaic_api.services.role_budgets import RoleBudgetService
 from mosaic_api.services.teams import TeamsChannelDispatcher, TeamsPersonalDispatcher, TeamsService
 from mosaic_api.services.telemetry import TelemetryService, member_host
 from mosaic_api.services.usage import RollupUsageSource
@@ -762,6 +770,7 @@ class DemoServices:
     portal_access: PortalAccessService
     analytics: AnalyticsService
     budgets: BudgetService
+    role_budgets: RoleBudgetService
     teams_provider: DemoTeamsProvider
     teams_vault: DemoTeamsVault
     pools: ModelPoolService
@@ -1082,6 +1091,18 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         tenant_id=settings.tenant_id,
         email_directory=DemoNotificationDirectory(),
     )
+    # Each person's own budget, by role, is judged inside the same check.
+    role_budgets = RoleBudgetService(
+        state.budget_repository,
+        cost_center_repository=state.cost_center_repository,
+        gate=blocked_list,
+        analytics=state.analytics_service,
+        directory=lookup,
+        portal=state.portal_service,
+        tenant_id=settings.tenant_id,
+    )
+    budgets.use_roles(role_budgets)
+    state.role_budget_service = role_budgets
     state.budget_service = budgets
     teams_provider = DemoTeamsProvider()
     teams_vault = DemoTeamsVault()
@@ -1121,6 +1142,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         portal_access=portal_access,
         analytics=state.analytics_service,
         budgets=budgets,
+        role_budgets=role_budgets,
         teams_provider=teams_provider,
         teams_vault=teams_vault,
         pools=pools,
@@ -3783,6 +3805,58 @@ async def seed_budgets(services: DemoServices, estate: Estate, tenant_id: str) -
         raise SeedError(f"Gateways {unenforced} were not told about the blocked cost centers")
 
 
+async def seed_role_budgets(services: DemoServices, estate: Estate, tenant_id: str) -> None:
+    """Give General's people their own budgets, by role, sized from this month's use so far.
+
+    General has no shared budget here, so its roles are the only budget on it. One person has used
+    theirs up and is blocked, one is near theirs, and the rest have room left.
+    """
+
+    cost_center_id = estate.cost_centers["general"]
+    usage = await services.analytics.person_use(tenant_id, [cost_center_id])
+    people = (usage or {}).get(cost_center_id, {})
+
+    def spent(person: Person) -> float:
+        found = people.get(person.object_id)
+        month = found.periods.get("month") if found is not None else None
+        return (month.cost if month is not None else None) or 0.0
+
+    if not all(spent(person) for person in (ALEX, ISAIAH, DIEGO)):
+        # Only in the first minutes of a UTC month, before the demo's traffic adds up.
+        print("No use yet this month by General's people", flush=True)
+        return
+
+    def member(person: Person, kind: RoleMemberKind) -> RoleMember:
+        return RoleMember(kind=kind, object_id=person.object_id, name=person.label)
+
+    def dollars(person: Person, used: float) -> RoleLimit:
+        return RoleLimit(unit="usd", period="month", amount=_budget_amount(spent(person), used))
+
+    view = await services.role_budgets.save(
+        Actor(ADMIN.object_id, tenant_id),
+        cost_center_id,
+        RoleBudgetsUpdate(
+            action="block",
+            roles=[
+                BudgetRole(
+                    name="Engineer", members=[member(ALEX, "person")], limits=[dollars(ALEX, 0.6)]
+                ),
+                BudgetRole(
+                    name="Power user",
+                    members=[member(AI_MODEL_USERS, "group")],
+                    limits=[
+                        dollars(ISAIAH, 0.89),
+                        RoleLimit(unit="tokens", period="day", amount=500_000),
+                    ],
+                ),
+                BudgetRole(name="Daily user", default=True, limits=[dollars(DIEGO, 1.06)]),
+            ],
+        ),
+    )
+    if view.blocked != 1 or not all(gateway.enforcing for gateway in view.gateways):
+        raise SeedError("The gateways were not told about the person whose budget is used up")
+
+
 def build_settings(cors_origins: list[str]) -> Settings:
     return Settings(
         _env_file=None,
@@ -3883,6 +3957,7 @@ def build_demo_app(console_port: int, portal_port: int) -> FastAPI:
                 await services.portal_access.resume_automatic_keys(TENANT_ID)
                 await seed_usage(services, estate, TENANT_ID)
                 await seed_budgets(services, estate, TENANT_ID)
+                await seed_role_budgets(services, estate, TENANT_ID)
                 await seed_approvals_and_notifications(demo_app, estate, services)
                 demo_app.state.demo_estate = estate
                 print(

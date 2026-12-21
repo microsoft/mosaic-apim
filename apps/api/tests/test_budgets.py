@@ -435,12 +435,15 @@ async def test_a_rollup_during_a_full_check_gets_a_full_check_of_its_own(
     fulls: list[bool] = []
 
     async def rollup_meanwhile(
-        *, full: bool = True, only: Collection[str] | None = None
+        *,
+        full: bool = True,
+        only: Collection[str] | None = None,
+        roles: Collection[str] = (),
     ) -> BudgetCheck | None:
         fulls.append(full)
         if len(fulls) == 1:
             service.rollups_changed()
-        return await check(full=full, only=only)
+        return await check(full=full, only=only, roles=roles)
 
     cast(Any, service).run_check = rollup_meanwhile
     await service._tick()
@@ -454,7 +457,7 @@ async def test_a_full_check_that_fails_is_tried_again_after_the_fast_interval(
 ) -> None:
     service = budgets.service
 
-    async def failing(*, full: bool = True, only: Collection[str] | None = None) -> None:
+    async def failing(**_options: Any) -> None:
         raise RuntimeError("Cosmos is unavailable")
 
     cast(Any, service).run_check = failing

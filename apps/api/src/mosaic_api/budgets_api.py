@@ -21,7 +21,9 @@ from mosaic_api.budgets import (
     PortalBudgetAlert,
 )
 from mosaic_api.notifications import CapabilityCheck
+from mosaic_api.role_budgets import PortalRoleBudget, RoleBudgetsUpdate, RoleBudgetsView
 from mosaic_api.services.budgets import BudgetService
+from mosaic_api.services.role_budgets import RoleBudgetService
 
 budgets_router = APIRouter(prefix="/api/v1", tags=["admin"])
 portal_budgets_router = APIRouter(prefix="/api/v1/me", tags=["portal"])
@@ -29,6 +31,10 @@ portal_budgets_router = APIRouter(prefix="/api/v1/me", tags=["portal"])
 
 def _budgets(request: Request) -> BudgetService:
     return cast(BudgetService, request.app.state.budget_service)
+
+
+def _roles(request: Request) -> RoleBudgetService:
+    return cast(RoleBudgetService, request.app.state.role_budget_service)
 
 
 @budgets_router.get("/budgets", response_model=BudgetOverview)
@@ -83,6 +89,32 @@ async def delete_cost_center_budget(request: Request, auth: Admin, cost_center_i
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@budgets_router.get("/cost-centers/{cost_center_id}/role-budgets", response_model=RoleBudgetsView)
+async def cost_center_role_budgets(
+    request: Request, auth: Admin, cost_center_id: str
+) -> RoleBudgetsView:
+    """A cost center's roles, and where each person who used it stands."""
+
+    return await _roles(request).view(_actor(auth), cost_center_id)
+
+
+@budgets_router.put("/cost-centers/{cost_center_id}/role-budgets", response_model=RoleBudgetsView)
+async def set_cost_center_role_budgets(
+    request: Request, auth: Admin, cost_center_id: str, payload: RoleBudgetsUpdate
+) -> RoleBudgetsView:
+    return await _roles(request).save(_actor(auth), cost_center_id, payload)
+
+
+@budgets_router.delete(
+    "/cost-centers/{cost_center_id}/role-budgets", status_code=status.HTTP_204_NO_CONTENT
+)
+async def delete_cost_center_role_budgets(
+    request: Request, auth: Admin, cost_center_id: str
+) -> Response:
+    await _roles(request).delete(_actor(auth), cost_center_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @budgets_router.get("/settings/email", response_model=EmailSettingsView)
 async def email_settings(request: Request, auth: Admin) -> EmailSettingsView:
     return await _budgets(request).email_settings(_actor(auth))
@@ -111,3 +143,10 @@ async def check_email_access(request: Request, auth: Admin) -> list[CapabilityCh
 @portal_budgets_router.get("/budgets", response_model=list[PortalBudgetAlert])
 async def my_budget_alerts(request: Request, auth: PortalUser) -> list[PortalBudgetAlert]:
     return await _budgets(request).alerts_for_caller(_actor(auth))
+
+
+@portal_budgets_router.get("/role-budgets", response_model=list[PortalRoleBudget])
+async def my_role_budgets(request: Request, auth: PortalUser) -> list[PortalRoleBudget]:
+    """The caller's own budgets, from the role they hold in each of their cost centers."""
+
+    return await _roles(request).for_caller(_actor(auth))

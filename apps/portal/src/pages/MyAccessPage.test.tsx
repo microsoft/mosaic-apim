@@ -103,6 +103,7 @@ function renderPage(
       { key: 'production', displayName: 'Production', description: null, color: 'danger', production: true, order: 50 },
     ],
     getMyBudgets: async () => budgets,
+    getMyRoleBudgets: async () => [],
     getMyEntitlementConnection: vi.fn(),
     getMcpConnection: vi.fn(),
     revealMyEntitlementKey: vi.fn(),

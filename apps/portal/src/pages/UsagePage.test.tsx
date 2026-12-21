@@ -348,6 +348,7 @@ function renderPage(report: MyUsageReport | Error = usageReport(), budgets: Port
   mocks.api = {
     getMyUsage,
     getMyBudgets: async () => budgets,
+    getMyRoleBudgets: async () => [],
     listEnvironments: async () => environments,
   } as unknown as PortalApi
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })

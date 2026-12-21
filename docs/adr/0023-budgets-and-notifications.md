@@ -10,6 +10,9 @@ finite attempt limits; duplicates are acceptable. Existing sent/skipped history 
 pending legacy work moves to the notification pipeline without changing notice identity.
 The original rationale remains below as historical context, not current setup instructions.
 
+**Amendment:** [ADR 0033](0033-role-budgets.md) adds budgets per person, by role, beneath a cost
+center's shared budget. They're judged by the same check.
+
 **Builds on:** [ADR 0019](0019-usage-telemetry.md), which rolls gateway logs up into Cosmos,
 [ADR 0020](0020-price-list.md), which prices them, and [ADR 0022](0022-cost-centers.md), which
 charges every grant and call to a cost center.

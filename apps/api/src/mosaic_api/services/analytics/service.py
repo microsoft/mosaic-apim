@@ -26,8 +26,9 @@ from mosaic_api.repositories import (
     ModelEndpointRepository,
     UsageRollupRepository,
 )
+from mosaic_api.role_budgets import BudgetPeriod, PeriodUse, PersonUse, period_start
 from mosaic_api.services.analytics.consumers import consumers_report
-from mosaic_api.services.analytics.cost import CostBook, changed_months
+from mosaic_api.services.analytics.cost import CostBook, CostTally, changed_months
 from mosaic_api.services.analytics.cost_report import (
     CHARGEBACK_COLUMNS,
     chargeback_rows,
@@ -81,6 +82,7 @@ from mosaic_api.services.analytics.views import (
     models_report,
     overview,
     reliability,
+    resolved_caller,
     unattributed_report,
     within,
 )
@@ -121,6 +123,12 @@ from mosaic_api.usage_telemetry import (
 EXPORT_LIMIT = 10_000
 # Callers MOSAIC has no record of are looked up in the directory, at most this many a request.
 NAME_LOOKUPS = 200
+# Judging people against their own budgets needs to know which callers are people, so it looks up
+# far more. What it finds is kept apart from the names, for a day and for this many callers, so each
+# check gets further through a large estate instead of looking up the same callers again.
+PERSON_LOOKUPS = 5_000
+PERSON_CACHE = 100_000
+PERSON_TTL_SECONDS = 86_400
 # A grant is only judged unused while its gateway's figures are at most this old.
 STALE_AFTER = timedelta(days=1)
 
@@ -235,6 +243,9 @@ class AnalyticsService:
         self._endpoints = endpoint_repository
         self._rollups = rollups
         self._names = NameCache(directory_lookup)
+        self._people = NameCache(
+            directory_lookup, ttl_seconds=PERSON_TTL_SECONDS, max_entries=PERSON_CACHE
+        )
         self._pricing = pricing
         self._configured = configured
         self._interval = timedelta(seconds=interval_seconds)
@@ -353,8 +364,14 @@ class AnalyticsService:
         scope.links_by_entitlement = dict(links)
         scope.subject_names = names
 
-    async def _name(self, scope: Scope, summaries: Iterable[UsageSummary]) -> None:
-        """Look up callers MOSAIC has no record of, busiest first."""
+    async def _name(
+        self, scope: Scope, summaries: Iterable[UsageSummary], *, people: bool = False
+    ) -> None:
+        """Look up callers MOSAIC has no record of, busiest first.
+
+        A name kept from a past grant is enough to show a caller, but doesn't say what they are.
+        With ``people``, those callers are looked up too.
+        """
 
         calls: dict[str, int] = defaultdict(int)
         for summary in summaries:
@@ -379,12 +396,16 @@ class AnalyticsService:
                     if (
                         folded
                         and folded not in scope.principals_by_object
-                        and folded not in scope.subject_names
+                        and (people or folded not in scope.subject_names)
                     ):
                         calls[folded] += entry.metrics.requests
         if calls:
             ordered = sorted(calls, key=lambda object_id: (-calls[object_id], object_id))
-            scope.directory = await self._names.resolve(ordered, limit=NAME_LOOKUPS)
+            scope.directory = await (
+                self._people.resolve(ordered, limit=PERSON_LOOKUPS)
+                if people
+                else self._names.resolve(ordered, limit=NAME_LOOKUPS)
+            )
 
     async def _name_models(
         self,
@@ -707,6 +728,75 @@ class AnalyticsService:
             api = self._from_grants(narrowed, grants, ["api"])
             spend.cost_centers[cost_center_id] = spend_report(book, narrowed, api, today, through)
         return spend
+
+    async def person_use(
+        self, tenant_id: str, cost_center_ids: Sequence[str]
+    ) -> dict[str, dict[str, PersonUse]] | None:
+        """What each caller used under each cost center, this UTC day, week and month.
+
+        By cost center, then by the caller's object ID in lowercase. The calls are those Analytics
+        shows for the caller under the cost center's grants, priced the same way. A key's calls
+        count for the person its grant names. None when this deployment has no price list.
+        """
+
+        actor = Actor(object_id="system:budgets", tenant_id=tenant_id)
+        filters = AnalyticsFilters()
+        now = self._clock()
+        window = resolve_window(filters, now)
+        scope = await self._scope(actor, filters)
+        costs = await self._costs(scope, window)
+        if costs is None:
+            return None
+        wanted = set(cost_center_ids)
+        starts: dict[BudgetPeriod, date] = {
+            "day": period_start("day", now),
+            "week": period_start("week", now),
+            "month": period_start("month", now),
+        }
+        summaries = await self._read(
+            scope, "day", min(starts.values()), window.today, ["grantCaller"]
+        )
+        relevant: list[UsageSummary] = []
+        metrics: dict[tuple[str, str, BudgetPeriod], UsageMetrics] = defaultdict(UsageMetrics)
+        tallies: dict[tuple[str, str, BudgetPeriod], CostTally] = defaultdict(CostTally)
+        for summary, entry in entries(summaries, scope, "grantCaller"):
+            grant_key, _, caller = entry.key.rpartition("|")
+            grant = scope.grants.get(grant_key)
+            object_id = resolved_caller(scope, grant_key, caller)
+            if grant is None or grant.cost_center_id not in wanted or not object_id:
+                continue
+            day = date.fromisoformat(summary.period_start)
+            if not relevant or relevant[-1] is not summary:
+                relevant.append(summary)
+            for period, start in starts.items():
+                if day < start:
+                    continue
+                key = (str(grant.cost_center_id), object_id.lower(), period)
+                metrics[key].add(entry.metrics)
+                costs.grant_cost(
+                    summary.gateway_id, grant_key, "day", day, entry.metrics, tallies[key]
+                )
+        await self._name(scope, relevant, people=True)
+        found: dict[str, dict[str, PersonUse]] = {item: {} for item in wanted}
+        for key, used in metrics.items():
+            cost_center_id, object_id, period = key
+            people = found[cost_center_id]
+            if object_id not in people:
+                name = scope.caller(object_id)
+                people[object_id] = PersonUse(
+                    object_id=object_id,
+                    name=name.label,
+                    detail=name.detail,
+                    person=None if name.kind is None else name.kind == "person",
+                )
+            tally = tallies[key]
+            unpriced = tally.unpriced_tokens > 0 or tally.incomplete_usage
+            people[object_id].periods[period] = PeriodUse(
+                tokens=used.total_tokens or used.prompt_tokens + used.completion_tokens,
+                cost=tally.total if tally.total is not None else (None if unpriced else 0.0),
+                lower_bound=unpriced,
+            )
+        return found
 
     async def _facts(self, scope: Scope, day: date, links: set[str]) -> list[UsageFact]:
         if not links or (scope.gateway_ids is not None and not scope.gateway_ids):

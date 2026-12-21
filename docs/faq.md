@@ -208,6 +208,13 @@ FX, or percentage/fixed-dollar markup policy. Billing data can arrive late even 
 a changed extract needs a new review, not a silent historical rewrite. See [pricing](pricing.md) and
 [Microsoft's cost-data timing guidance](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/understand-cost-mgt-data).
 
+## Can each person have their own budget?
+
+Yes. A cost center, General included, can define roles, such as Daily user at $50 a month and Engineer
+at $100, and assign them through Entra groups. Amounts are in dollars or tokens, per day, week or
+month, and a role can block only the person who used theirs up. The cost center's shared budget still
+applies to everyone together. See [budgets by role](budgets-and-alerts.md#budgets-by-role).
+
 ## Is a dollar budget a hard spending cap?
 
 No. Dollar budgets are evaluated from delayed priced rollups. A blocking cost-center budget writes

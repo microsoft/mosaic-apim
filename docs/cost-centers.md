@@ -385,6 +385,8 @@ set of models that such a key authorizes.
   A shared total can still allow inference about another person's use in a very small cohort.
 - **Budgets:** a center's monthly budget can notify its responsible contacts and block calls
   asynchronously. See [budgets and alerts](budgets-and-alerts.md).
+- **Budgets by role:** beneath that shared budget, a center can give each person their own amount in
+  dollars or tokens, per day, week or month. See [budgets by role](budgets-and-alerts.md#budgets-by-role).
 
 ## API
 
@@ -408,6 +410,7 @@ success. Inspect the returned operation state, propagation warnings, and pending
 | POST | `/cost-centers/{id}/recheck` | Explicitly recheck affected individual-grant/key eligibility |
 | PUT | `/cost-centers/{id}/limits` | Replace default limits and pooled quotas for exact resources |
 | GET, PUT, DELETE | `/cost-centers/{id}/budget` | Manage the monthly budget |
+| GET, PUT, DELETE | `/cost-centers/{id}/role-budgets` | Manage each person's own budget, by role |
 | GET, PUT | `/cost-center-settings` | Read/update the default selection preference and independent self-service switches |
 | GET | `/entitlements?costCenter={id}` | List grants charged to a center |
 | GET | `/portal/cost-centers` | Caller-scoped eligible centers |

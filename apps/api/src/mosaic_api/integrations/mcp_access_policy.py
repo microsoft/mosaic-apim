@@ -400,7 +400,7 @@ def _mcp_authentication(
         fragment, "mosaic-cost-center", '@((string)context.Variables["mosaic-token-cost-center"])'
     )
     _cost_center_ids(fragment, grants)
-    append_budget_check(fragment, grants)
+    append_budget_check(fragment, publication, grants)
 
 
 def _strip_credentials(fragment: ET.Element) -> None:

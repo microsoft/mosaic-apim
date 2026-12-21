@@ -473,7 +473,10 @@ cost center. Grant, limit, and hygiene rows name their cost center. The policy r
 header, with the denial reasons `cost-center` and `cost-center-mismatch`. A call charged to a cost
 center whose [budget](budgets-and-alerts.md) blocks its calls is refused with `budget`, and every
 governed call on a gateway whose list of blocked cost centers MOSAIC didn't write with
-`budget-list`.
+`budget-list`. Someone who has used up
+[their own budget](budgets-and-alerts.md#budgets-by-role) there is refused with `person-budget`, and
+every governed call on a gateway whose lists of blocked people MOSAIC didn't write with
+`person-budget-list`.
 
 ### Cost
 

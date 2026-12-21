@@ -13,6 +13,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { usePortalApi } from '../api'
 import { EmptyState, ErrorState, Loading } from '../components/AsyncState'
 import { BudgetBanner } from '../components/BudgetBanner'
+import { PersonalBudgets } from '../components/PersonalBudgets'
 import { ConnectionDetails } from '../components/ConnectionDetails'
 import { EnvironmentBadge } from '../components/EnvironmentBadge'
 import { PageHeader } from '../components/PageHeader'
@@ -109,6 +110,7 @@ export function MyAccessPage() {
         description="Your models, servers, and connection details."
       />
       <BudgetBanner />
+      <PersonalBudgets alertsOnly />
       {profile.data?.groupsOverage && (
         <MessageBar intent="warning" className="access-overage-notice">
           <MessageBarBody>
