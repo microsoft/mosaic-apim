@@ -255,8 +255,21 @@ class InMemoryBudgetRepository:
         self.role_states[key] = stored
         return stored.model_copy(deep=True)
 
-    async def delete_role_budget_state(self, tenant_id: str, cost_center_id: str) -> None:
-        self.role_states.pop((tenant_id, cost_center_id), None)
+    async def get_role_budget_state(
+        self, tenant_id: str, cost_center_id: str
+    ) -> RoleBudgetState | None:
+        item = self.role_states.get((tenant_id, cost_center_id))
+        return None if item is None else item.model_copy(deep=True)
+
+    async def delete_role_budget_state(
+        self, tenant_id: str, cost_center_id: str, *, etag: str | None = None
+    ) -> bool:
+        key = (tenant_id, cost_center_id)
+        current = self.role_states.get(key)
+        if current is None or (etag is not None and current.etag != etag):
+            return False
+        del self.role_states[key]
+        return True
 
     async def list_gate_states(self, tenant_id: str) -> list[GateState]:
         return [

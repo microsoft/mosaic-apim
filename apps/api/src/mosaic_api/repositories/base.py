@@ -1114,7 +1114,15 @@ class BudgetRepository(Protocol):
         """Apply ``change`` to a cost center's blocked people as saved, as for a budget's state."""
         ...
 
-    async def delete_role_budget_state(self, tenant_id: str, cost_center_id: str) -> None: ...
+    async def get_role_budget_state(
+        self, tenant_id: str, cost_center_id: str
+    ) -> RoleBudgetState | None: ...
+
+    async def delete_role_budget_state(
+        self, tenant_id: str, cost_center_id: str, *, etag: str | None = None
+    ) -> bool:
+        """Remove who is blocked under a cost center, as ``delete_budget_state`` does."""
+        ...
 
     async def list_gate_states(self, tenant_id: str) -> list[GateState]: ...
 

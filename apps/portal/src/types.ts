@@ -560,6 +560,8 @@ export interface PersonalBudgetLimit {
   used: number | null
   /** The share of the amount: 0.8 is 80%. */
   share: number | null
+  /** Some of your usage has no price, so you've used at least `used`, or an unknown amount. */
+  lowerBound: boolean
   resetsAt: string
 }
 

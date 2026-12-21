@@ -12,10 +12,12 @@ import re
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
+from uuid import UUID
 
 import pytest
 from apim_double import policy_expression_error
 from mosaic_api.budgets import NONE_BLOCKED, budget_key, parse_blocked_list
+from mosaic_api.domain import DirectoryObject, PrincipalKind
 from mosaic_api.integrations.access_policy import (
     BLOCKED_PEOPLE_UNREADABLE,
     PERSON_BUDGET_DENIED,
@@ -31,11 +33,14 @@ from mosaic_api.role_budgets import (
     RoleMember,
     blocked_people_lists,
     judge_person,
+    limit_statuses,
     period_end,
     period_start,
     person_key,
     role_for,
 )
+from mosaic_api.services.analytics import NameCache
+from mosaic_api.services.cost_centers import load_book
 from mosaic_api.services.role_budgets import RoleBudgetService
 from pydantic import ValidationError
 from test_access_policy import _fragment, _publication, _snapshot, _variable_values
@@ -354,6 +359,135 @@ async def test_removing_the_roles_lifts_every_block(roles: Roles) -> None:
         "budget.personBlocked",
         "gateway.blockedPeopleUpdated",
     } <= set(actions)
+
+
+def _unblocked(roles: Roles) -> list[tuple[Any, Any, Any]]:
+    return sorted(
+        (item.details["personObjectId"], item.details["roleId"], item.details.get("reason"))
+        for item in roles.harness.state.budget_repository.audit_events.values()
+        if item.action == "budget.personUnblocked"
+    )
+
+
+async def test_removing_the_roles_records_each_person_it_unblocks(roles: Roles) -> None:
+    roles.save([_daily(_limit(1))])
+
+    assert roles.harness.client.delete(PATH).status_code == 204
+
+    expected = sorted((person, "daily", "removed") for person in (BOB, CAROL))
+    assert _unblocked(roles) == expected
+    await roles.budgets.check()
+    assert _unblocked(roles) == expected
+
+
+async def test_roles_set_again_during_a_removal_keep_their_blocks(
+    roles: Roles, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    roles.save([_daily(_limit(1))])
+    repository = roles.harness.state.budget_repository
+    remove = repository.delete_role_budget_state
+    old = await repository.get_role_budgets(TENANT, RESEARCH)
+    assert old is not None
+
+    async def set_again_first(tenant_id: str, cost_center_id: str, **options: Any) -> bool:
+        monkeypatch.setattr(repository, "delete_role_budget_state", remove)
+        await repository.save_role_budgets(
+            old.model_copy(update={"etag": None}),
+            roles.service._event(cost_center_id, "roleBudgets.created", "admin", {}),
+        )
+        book = await load_book(roles.harness.state.cost_center_repository, tenant_id)
+        await roles.service.judge(book, only=[cost_center_id])
+        return bool(await remove(tenant_id, cost_center_id, **options))
+
+    monkeypatch.setattr(repository, "delete_role_budget_state", set_again_first)
+    await roles.service._remove(old, "admin", reason="removed")
+
+    state = await repository.get_role_budget_state(TENANT, RESEARCH)
+    assert state is not None
+    assert set(state.blocked) == {BOB, CAROL}
+    assert _unblocked(roles) == []
+
+
+async def test_blocks_left_without_roles_are_cleared_and_recorded(roles: Roles) -> None:
+    roles.save([_daily(_limit(1))])
+    repository = roles.harness.state.budget_repository
+    repository.role_budgets.clear()
+
+    await roles.budgets.check()
+
+    assert await repository.get_role_budget_state(TENANT, RESEARCH) is None
+    assert len(_unblocked(roles)) == 2
+
+
+def test_partly_priced_spend_is_a_lower_bound() -> None:
+    role = BudgetRole.model_validate(_daily(_limit(100, "usd"), _limit(1_000)))
+    use = PersonUse(BOB, "Bob", periods={"month": PeriodUse(500, 20.0, lower_bound=True)})
+
+    dollars, tokens = limit_statuses(role, use, NOW)
+
+    assert (dollars.used, dollars.lower_bound) == (20.0, True)
+    assert (tokens.used, tokens.lower_bound) == (500, False)
+
+
+class Lookup:
+    """The directory, which knows everyone as a person."""
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+
+    async def get_object(self, object_id: str) -> DirectoryObject | None:
+        self.asked.append(object_id)
+        return DirectoryObject(
+            object_id=object_id, kind=PrincipalKind.USER, display_name="Someone", detail=None
+        )
+
+
+async def test_someone_known_only_by_a_past_grants_name_is_looked_up(
+    roles: Roles, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    analytics = roles.harness.state.analytics_service
+    lookup = Lookup()
+
+    # The cache itself only looks up real object IDs, which this estate's people don't have.
+    async def resolve(object_ids: Sequence[str], *, limit: int) -> dict[str, Any]:
+        return {item: await lookup.get_object(item) for item in object_ids}
+
+    monkeypatch.setattr(analytics._people, "resolve", resolve)
+    scoped = analytics._scope
+
+    async def without_bob(*args: Any, **options: Any) -> Any:
+        scope = await scoped(*args, **options)
+        scope.principals_by_object.pop(BOB, None)
+        scope.subject_names[BOB] = "Bob"
+        return scope
+
+    monkeypatch.setattr(analytics, "_scope", without_bob)
+
+    usage = await analytics.person_use(TENANT, [RESEARCH])
+
+    assert usage is not None
+    assert BOB in lookup.asked
+    assert usage[RESEARCH][BOB].person is True
+
+
+async def test_lookups_get_further_through_a_large_estate_at_each_check() -> None:
+    lookup = Lookup()
+    callers = [str(UUID(int=number)) for number in range(1, 13)]
+    cache = NameCache(cast(Any, lookup), max_entries=20)
+
+    for _ in range(3):
+        found = await cache.resolve(callers, limit=4)
+
+    assert set(found) == set(callers)
+    assert lookup.asked == callers
+
+    # When it's full, only the oldest go.
+    small = NameCache(cast(Any, lookup), max_entries=6)
+    await small.resolve(callers[:4], limit=4)
+    await small.resolve(callers[4:8], limit=4)
+    lookup.asked.clear()
+    assert set(await small.resolve(callers[2:8], limit=4)) == set(callers[2:8])
+    assert lookup.asked == []
 
 
 async def test_roles_are_for_administrators_and_people_see_only_their_own(roles: Roles) -> None:

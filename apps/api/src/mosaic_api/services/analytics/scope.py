@@ -156,7 +156,11 @@ class NameCache:
 
     Only object IDs are looked up, a request looks up at most ``limit`` of them, and a failed
     lookup is not remembered. After Graph refuses MOSAIC's identity, lookups pause for ten minutes
-    rather than failing once per caller.
+    rather than failing once per caller. When it's full, the oldest entries go first, so what the
+    latest request looked up stays.
+
+    ``ttl_seconds`` is how long a found object is kept, and ``miss_ttl_seconds`` one the directory
+    doesn't have.
     """
 
     def __init__(
@@ -164,12 +168,14 @@ class NameCache:
         lookup: DirectoryLookup | None,
         *,
         ttl_seconds: float = 3600,
+        miss_ttl_seconds: float = 3600,
         max_entries: int = 5000,
         concurrency: int = 25,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._lookup = lookup
         self._ttl = ttl_seconds
+        self._miss_ttl = miss_ttl_seconds
         self._max_entries = max_entries
         self._concurrency = concurrency
         self._clock = clock
@@ -187,7 +193,9 @@ class NameCache:
             if not _GUID.fullmatch(object_id):
                 continue
             cached = self._entries.get(object_id)
-            if cached is not None and now - cached[0] < self._ttl:
+            if cached is not None and now - cached[0] < (
+                self._ttl if cached[1] is not None else self._miss_ttl
+            ):
                 if cached[1] is not None:
                     found[object_id] = cached[1]
             else:
@@ -211,14 +219,16 @@ class NameCache:
 
         batch = missing[:limit]
         results = await asyncio.gather(*(one(object_id) for object_id in batch))
-        if len(self._entries) + len(batch) > self._max_entries:
-            self._entries.clear()
         for object_id, value in zip(batch, results, strict=True):
             if object_id in failed:
                 continue
+            # Taken out first, so entries stay in the order they were looked up.
+            self._entries.pop(object_id, None)
             self._entries[object_id] = (now, value)
             if value is not None:
                 found[object_id] = value
+        for object_id in list(self._entries)[: max(len(self._entries) - self._max_entries, 0)]:
+            del self._entries[object_id]
         return found
 
 

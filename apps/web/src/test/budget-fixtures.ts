@@ -40,7 +40,7 @@ export const roleBudgetsFixture: RoleBudgetsView = {
       level: 'blocked',
       blockedAt: '2026-03-18T15:05:00Z',
       limits: [
-        { unit: 'usd', period: 'month', amount: 100, used: 104.2, share: 1.042, resetsAt: '2026-04-01T00:00:00Z' },
+        { unit: 'usd', period: 'month', amount: 100, used: 104.2, share: 1.042, lowerBound: false, resetsAt: '2026-04-01T00:00:00Z' },
       ],
     },
   ],

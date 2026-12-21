@@ -12,12 +12,14 @@ const LEVELS = {
   exceeded: { label: 'Used up', color: 'danger', bar: 'error' },
   blocked: { label: 'Blocked', color: 'danger', bar: 'error' },
 } as const
+// Usage without a price could use up more of a budget than shown, so it isn't confirmed on track.
+const NOT_PRICED = { label: 'Not fully priced', color: 'informative' } as const
 
-/** "$12.50 of $50.00 today", "250,000 of 2,000,000 tokens this week" */
-function usedText({ used, amount, unit, period }: PersonalBudgetLimit) {
+/** "$12.50 of $50.00 today", "250,000 of 2,000,000 tokens this week", "At least $20.00 of $100.00 today" */
+function usedText({ used, amount, unit, period, lowerBound }: PersonalBudgetLimit) {
   const format = (value: number) => (unit === 'usd' ? formatCurrency(value, 'USD') : formatNumber(value))
   const tokens = unit === 'tokens' ? ' tokens' : ''
-  return `${used === null ? 'Not priced, out' : format(used)} of ${format(amount)}${tokens} ${PERIODS[period]}`
+  return `${used === null ? 'Not priced, out' : `${lowerBound ? 'At least ' : ''}${format(used)}`} of ${format(amount)}${tokens} ${PERIODS[period]}`
 }
 
 // Budgets reset at midnight UTC, so the reset is a UTC date, not a local one.
@@ -53,7 +55,8 @@ export function PersonalBudgets({ alertsOnly = false }: { alertsOnly?: boolean }
   return (
     <section className="personal-budgets" aria-label="Your budgets">
       {shown.map((budget) => {
-        const level = LEVELS[budget.level]
+        const partial = budget.limits.some((limit) => limit.lowerBound)
+        const level = partial && budget.level === 'ok' ? NOT_PRICED : LEVELS[budget.level]
         const note = consequence(budget)
         return (
           <article key={budget.costCenter.id} className="personal-budget">
@@ -68,7 +71,7 @@ export function PersonalBudgets({ alertsOnly = false }: { alertsOnly?: boolean }
               <div key={`${limit.unit}:${limit.period}`} className="personal-budget-limit">
                 <Text>{usedText(limit)}</Text>
                 <ProgressBar
-                  aria-label={`${budget.costCenter.name}, ${PERIODS[limit.period]}: ${Math.floor((limit.share ?? 0) * 100)}% of your ${limit.unit === 'usd' ? 'dollar' : 'token'} budget used`}
+                  aria-label={`${budget.costCenter.name}, ${PERIODS[limit.period]}: ${limit.lowerBound ? 'at least ' : ''}${Math.floor((limit.share ?? 0) * 100)}% of your ${limit.unit === 'usd' ? 'dollar' : 'token'} budget used`}
                   value={Math.min(limit.share ?? 0, 1)}
                   max={1}
                   thickness="large"
@@ -77,6 +80,9 @@ export function PersonalBudgets({ alertsOnly = false }: { alertsOnly?: boolean }
                 <Text size={200} className="budget-banner-note">Resets {resets(limit.resetsAt)} (UTC)</Text>
               </div>
             ))}
+            {partial && (
+              <Text size={200}>Some of your usage has no price, so you may have used more of your dollar budget than this shows.</Text>
+            )}
             {note && <Text size={200}>{note}</Text>}
           </article>
         )

@@ -14,8 +14,8 @@ const engineer: PersonalBudget = {
   level: 'ok',
   action: 'block',
   limits: [
-    { unit: 'usd', period: 'month', amount: 100, used: 41.5, share: 0.415, resetsAt: '2026-04-01T00:00:00Z' },
-    { unit: 'tokens', period: 'day', amount: 2_000_000, used: 250_000, share: 0.125, resetsAt: '2026-03-19T00:00:00Z' },
+    { unit: 'usd', period: 'month', amount: 100, used: 41.5, share: 0.415, lowerBound: false, resetsAt: '2026-04-01T00:00:00Z' },
+    { unit: 'tokens', period: 'day', amount: 2_000_000, used: 250_000, share: 0.125, lowerBound: false, resetsAt: '2026-03-19T00:00:00Z' },
   ],
 }
 
@@ -41,6 +41,20 @@ describe('PersonalBudgets', () => {
     expect(screen.getByText('250,000 of 2,000,000 tokens today')).toBeVisible()
     expect(screen.getByText('Resets Apr 1 (UTC)')).toBeVisible()
     expect(screen.getByText('Resets Mar 19 (UTC)')).toBeVisible()
+  })
+
+  it('shows partly priced spend as a minimum, never as on track', async () => {
+    const [dollars, tokens] = engineer.limits
+    mocks.getMyRoleBudgets.mockResolvedValue([
+      { ...engineer, limits: [{ ...dollars!, used: 20, share: 0.2, lowerBound: true }, tokens!] },
+    ])
+    show()
+
+    expect(await screen.findByText('At least $20.00 of $100.00 this month')).toBeVisible()
+    expect(screen.getByText('Not fully priced')).toBeVisible()
+    expect(screen.queryByText('On track')).toBeNull()
+    expect(screen.getByText(/you may have used more of your dollar budget/)).toBeVisible()
+    expect(screen.getByRole('progressbar', { name: /at least 20% of your dollar budget/ })).toBeVisible()
   })
 
   it('says a blocked budget stops only your own calls', async () => {

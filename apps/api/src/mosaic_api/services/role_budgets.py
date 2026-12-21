@@ -54,6 +54,8 @@ GRAPH_CONCURRENCY = 20
 PEOPLE_ROWS = 200
 # A person's own figures in the portal can be this old, so page views don't each read a month.
 PORTAL_TTL = timedelta(minutes=2)
+# A state is saved again while it's removed only by a check, so a few tries are plenty.
+CLEAR_ATTEMPTS = 5
 SYSTEM_ACTOR = "system:budgets"
 READ_FAILED = "MOSAIC couldn't read what people used. It tries again at the next check."
 NO_PRICES = "This deployment doesn't price usage, so MOSAIC can't judge people's budgets."
@@ -191,8 +193,9 @@ class RoleBudgetService:
             kept = {plan.cost_center_id for plan in plans}
             for state in await self._repository.list_role_budget_states(self._tenant_id):
                 if state.cost_center_id not in kept:
-                    await self._repository.delete_role_budget_state(
-                        self._tenant_id, state.cost_center_id
+                    # Left by a removal that didn't finish, or by a check that was under way.
+                    result.changed |= await self._clear_state(
+                        state.cost_center_id, SYSTEM_ACTOR, reason="removed"
                     )
         if not plans:
             return result
@@ -239,7 +242,7 @@ class RoleBudgetService:
             for object_id in object_ids:
                 block = saved.blocked.get(object_id)
                 await self._audit(
-                    plan,
+                    plan.cost_center_id,
                     action,
                     SYSTEM_ACTOR,
                     {
@@ -283,32 +286,63 @@ class RoleBudgetService:
         return after
 
     async def _audit(
-        self, plan: RoleBudgets, action: str, actor: str, details: dict[str, object]
+        self, cost_center_id: str, action: str, actor: str, details: dict[str, object]
     ) -> None:
         try:
-            await self._repository.record_audit(self._event(plan, action, actor, details))
+            await self._repository.record_audit(
+                self._event(cost_center_id, action, actor, details)
+            )
         except Exception:
             logger.exception("role_budget_audit_failed", action=action)
 
-    @staticmethod
     def _event(
-        plan: RoleBudgets, action: str, actor: str, details: dict[str, object]
+        self, cost_center_id: str, action: str, actor: str, details: dict[str, object]
     ) -> AuditEvent:
         return AuditEvent(
             id=new_id("audit"),
-            tenant_id=plan.tenant_id,
+            tenant_id=self._tenant_id,
             action=action,
             resource_type="roleBudgets",
-            resource_id=plan.id,
+            resource_id=role_budgets_id(self._tenant_id, cost_center_id),
             actor_object_id=actor,
-            details={"costCenterId": plan.cost_center_id, **details},
+            details={"costCenterId": cost_center_id, **details},
         )
 
     async def _remove(self, plan: RoleBudgets, actor: str, *, reason: str) -> None:
         await self._repository.delete_role_budgets(
-            plan, self._event(plan, "roleBudgets.deleted", actor, {"reason": reason})
+            plan,
+            self._event(plan.cost_center_id, "roleBudgets.deleted", actor, {"reason": reason}),
         )
-        await self._repository.delete_role_budget_state(plan.tenant_id, plan.cost_center_id)
+        await self._clear_state(plan.cost_center_id, actor, reason=reason)
+
+    async def _clear_state(self, cost_center_id: str, actor: str, *, reason: str) -> bool:
+        """Lift everyone's block under a cost center that has no roles, and record each.
+
+        Roles can be set again meanwhile, and their check saves its own blocks here. So the state
+        is read before looking for roles, and only the version read is deleted: whatever a check
+        saves after that look is kept, and read again. Returns whether anyone was blocked.
+        """
+
+        for _ in range(CLEAR_ATTEMPTS):
+            state = await self._repository.get_role_budget_state(self._tenant_id, cost_center_id)
+            if state is None:
+                return False
+            if await self._repository.get_role_budgets(self._tenant_id, cost_center_id):
+                return False
+            if not await self._repository.delete_role_budget_state(
+                self._tenant_id, cost_center_id, etag=state.etag
+            ):
+                continue
+            for object_id, block in sorted(state.blocked.items()):
+                await self._audit(
+                    cost_center_id,
+                    "budget.personUnblocked",
+                    actor,
+                    {"personObjectId": object_id, "roleId": block.role_id, "reason": reason},
+                )
+            return bool(state.blocked)
+        # The next full check clears it. The gateways ignore it until then, as it has no roles.
+        return False
 
     # -- administrators ---------------------------------------------------------------------
 
@@ -331,14 +365,7 @@ class RoleBudgetService:
         view.action = plan.action
         view.updated_at = plan.updated_at
         view.updated_by = plan.updated_by
-        state = next(
-            (
-                item
-                for item in await self._repository.list_role_budget_states(actor.tenant_id)
-                if item.cost_center_id == cost_center_id
-            ),
-            None,
-        )
+        state = await self._repository.get_role_budget_state(actor.tenant_id, cost_center_id)
         blocked = active_blocks(state, now) if state is not None and plan.action == "block" else {}
         view.evaluated_at = state.evaluated_at if state is not None else None
         view.blocked = len(blocked)
@@ -439,7 +466,7 @@ class RoleBudgetService:
         await self._repository.save_role_budgets(
             plan,
             self._event(
-                plan,
+                cost_center_id,
                 "roleBudgets.updated" if current is not None else "roleBudgets.created",
                 actor.object_id,
                 {

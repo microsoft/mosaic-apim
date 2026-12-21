@@ -349,6 +349,8 @@ class RoleLimitStatus(MosaicModel):
     # None when MOSAIC can't price what they used.
     used: float | None
     share: float | None
+    # Whether some of their usage has no price, so ``used`` is at least this much, or unknown.
+    lower_bound: bool = False
     resets_at: datetime
 
 
@@ -363,6 +365,8 @@ def limit_statuses(role: BudgetRole, use: PersonUse, now: datetime) -> list[Role
                 amount=limit.amount,
                 used=None if value is None else round(value, 4),
                 share=None if value is None else round(value / limit.amount, 4),
+                lower_bound=limit.unit == "usd"
+                and (use.periods.get(limit.period) or PeriodUse()).lower_bound,
                 resets_at=period_end(limit.period, now),
             )
         )

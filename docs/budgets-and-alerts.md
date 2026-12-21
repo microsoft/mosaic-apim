@@ -114,13 +114,19 @@ Open the cost center under **Cost centers**, then **Budget**, and use **Budgets 
   agent's own user account counts as a person, as it does in Analytics.
 - MOSAIC reads group membership from Microsoft Graph and remembers it for 30 minutes, so a change of
   group takes up to that long to count. Saving the roles reads it again.
+- Tokens MOSAIC can't price don't count toward a dollar budget. The page and the portal then show the
+  spend as *at least* that much, marked **Not fully priced** rather than on track.
+- MOSAIC looks up callers it has no record of in Microsoft Graph, up to 5,000 at each check, busiest
+  first, and remembers them for a day. In a very large estate the first checks may not reach everyone,
+  and the page counts those it couldn't identify.
 - When MOSAIC can't read someone's groups or price their use, a block they already have stays, and no
   new one starts.
 - MOSAIC sends no email about a person's own budget. The portal shows it to them.
 
 The page lists the people who have used the cost center, nearest their budgets first. Changes are
 audited as `roleBudgets.created`, `roleBudgets.updated`, and `roleBudgets.deleted`, and blocks as
-`budget.personBlocked` and `budget.personUnblocked`.
+`budget.personBlocked` and `budget.personUnblocked`. Removing the roles, or deleting the cost center,
+records an unblock, with the reason, for each person who was blocked.
 
 ## When MOSAIC checks budgets
 

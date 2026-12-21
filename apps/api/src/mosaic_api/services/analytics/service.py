@@ -124,8 +124,11 @@ EXPORT_LIMIT = 10_000
 # Callers MOSAIC has no record of are looked up in the directory, at most this many a request.
 NAME_LOOKUPS = 200
 # Judging people against their own budgets needs to know which callers are people, so it looks up
-# far more. Names are cached, so later checks look up only new callers.
+# far more. What it finds is kept apart from the names, for a day and for this many callers, so each
+# check gets further through a large estate instead of looking up the same callers again.
 PERSON_LOOKUPS = 5_000
+PERSON_CACHE = 100_000
+PERSON_TTL_SECONDS = 86_400
 # A grant is only judged unused while its gateway's figures are at most this old.
 STALE_AFTER = timedelta(days=1)
 
@@ -240,6 +243,9 @@ class AnalyticsService:
         self._endpoints = endpoint_repository
         self._rollups = rollups
         self._names = NameCache(directory_lookup)
+        self._people = NameCache(
+            directory_lookup, ttl_seconds=PERSON_TTL_SECONDS, max_entries=PERSON_CACHE
+        )
         self._pricing = pricing
         self._configured = configured
         self._interval = timedelta(seconds=interval_seconds)
@@ -359,9 +365,13 @@ class AnalyticsService:
         scope.subject_names = names
 
     async def _name(
-        self, scope: Scope, summaries: Iterable[UsageSummary], *, limit: int = NAME_LOOKUPS
+        self, scope: Scope, summaries: Iterable[UsageSummary], *, people: bool = False
     ) -> None:
-        """Look up callers MOSAIC has no record of, busiest first."""
+        """Look up callers MOSAIC has no record of, busiest first.
+
+        A name kept from a past grant is enough to show a caller, but doesn't say what they are.
+        With ``people``, those callers are looked up too.
+        """
 
         calls: dict[str, int] = defaultdict(int)
         for summary in summaries:
@@ -386,12 +396,16 @@ class AnalyticsService:
                     if (
                         folded
                         and folded not in scope.principals_by_object
-                        and folded not in scope.subject_names
+                        and (people or folded not in scope.subject_names)
                     ):
                         calls[folded] += entry.metrics.requests
         if calls:
             ordered = sorted(calls, key=lambda object_id: (-calls[object_id], object_id))
-            scope.directory = await self._names.resolve(ordered, limit=limit)
+            scope.directory = await (
+                self._people.resolve(ordered, limit=PERSON_LOOKUPS)
+                if people
+                else self._names.resolve(ordered, limit=NAME_LOOKUPS)
+            )
 
     async def _name_models(
         self,
@@ -762,7 +776,7 @@ class AnalyticsService:
                 costs.grant_cost(
                     summary.gateway_id, grant_key, "day", day, entry.metrics, tallies[key]
                 )
-        await self._name(scope, relevant, limit=PERSON_LOOKUPS)
+        await self._name(scope, relevant, people=True)
         found: dict[str, dict[str, PersonUse]] = {item: {} for item in wanted}
         for key, used in metrics.items():
             cost_center_id, object_id, period = key

@@ -1,5 +1,5 @@
 import { formatCost } from './cost-format'
-import type { BudgetPeriod, BudgetRole, BudgetUnit, RoleLimit } from './types'
+import type { BudgetPeriod, BudgetRole, BudgetUnit, RoleLimit, RoleLimitStatus } from './types'
 
 export const PERIOD_LABELS: Record<BudgetPeriod, string> = {
   day: 'today',
@@ -64,6 +64,14 @@ export function rolesFrom(drafts: RoleDraft[]): BudgetRole[] | string {
 export function formatBudgetAmount(value: number | null, unit: BudgetUnit): string {
   if (unit === 'usd') return formatCost(value)
   return value == null ? '—' : `${value.toLocaleString('en-US')} tokens`
+}
+
+/** "$12.50 of $50.00", "28,152 of 500,000 tokens", or "At least $20.00 of $100.00" when some usage has no price. */
+export function roleUsedText({ used, amount, unit, lowerBound }: RoleLimitStatus): string {
+  const of = `of ${formatBudgetAmount(amount, unit)}`
+  if (used == null) return `Not priced, out ${of}`
+  const value = unit === 'tokens' ? used.toLocaleString('en-US') : formatBudgetAmount(used, unit)
+  return `${lowerBound ? 'At least ' : ''}${value} ${of}`
 }
 
 /** "$50.00 per month" */

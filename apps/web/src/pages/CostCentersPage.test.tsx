@@ -354,6 +354,24 @@ describe('Cost centers pages', () => {
     expect(api.setCostCenterBudget).not.toHaveBeenCalled()
   })
 
+  it('shows partly priced spend as a minimum, never as on track', async () => {
+    const [ada] = roleBudgetsFixture.people
+    api.getCostCenterBudget.mockResolvedValue(researchBudgetFixture)
+    api.getRoleBudgets.mockResolvedValue({
+      ...roleBudgetsFixture,
+      blocked: 0,
+      people: [
+        { ...ada!, level: 'ok', blockedAt: null, limits: [{ ...ada!.limits[0]!, used: 20, share: 0.2, lowerBound: true }] },
+      ],
+    })
+    renderRoute('/cost-centers/cc-general?tab=budget')
+
+    const table = await screen.findByRole('table', { name: 'People and their budgets' })
+    expect(within(table).getByText(/At least \$20\.00 of \$100\.00/)).toBeVisible()
+    expect(within(table).getByText('Not fully priced')).toBeVisible()
+    expect(screen.getByText(/Some usage has no price/)).toBeVisible()
+  })
+
   it('removes the roles and leaves the shared budget', async () => {
     const user = userEvent.setup()
     api.getCostCenterBudget.mockResolvedValue(researchBudgetFixture)

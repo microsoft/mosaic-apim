@@ -386,6 +386,14 @@ export interface RoleBudgetsUpdate {
   action: BudgetAction
 }
 
+export interface RoleLimitStatus extends RoleLimit {
+  used: number | null
+  share: number | null
+  /** Some of their usage has no price, so they used at least `used`, or an unknown amount. */
+  lowerBound: boolean
+  resetsAt: string
+}
+
 export interface RolePerson {
   objectId: string
   name: string
@@ -394,7 +402,7 @@ export interface RolePerson {
   roleName: string
   level: BudgetLevel
   blockedAt: string | null
-  limits: (RoleLimit & { used: number | null; share: number | null; resetsAt: string })[]
+  limits: RoleLimitStatus[]
 }
 
 export interface RoleBudgetsView {

@@ -329,18 +329,21 @@ class CosmosBudgetRepository(CosmosRepositoryBase):
     async def delete_budget_state(
         self, tenant_id: str, budget_id: str, *, etag: str | None = None
     ) -> bool:
+        return await self._delete_state(tenant_id, budget_state_id(tenant_id, budget_id), etag)
+
+    async def _delete_state(self, tenant_id: str, state_id: str, etag: str | None) -> bool:
         conditions: dict[str, Any] = (
             {"etag": etag, "match_condition": MatchConditions.IfNotModified} if etag else {}
         )
         try:
             await self._states.delete_item(
-                item=budget_state_id(tenant_id, budget_id), partition_key=tenant_id, **conditions
+                item=state_id, partition_key=tenant_id, **conditions
             )
         except (
             exceptions.CosmosResourceNotFoundError,
             exceptions.CosmosAccessConditionFailedError,
         ):
-            # Gone already, or saved since by a budget set again under the same ID.
+            # Gone already, or saved since, such as by a budget set again under the same ID.
             return False
         return True
 
@@ -361,13 +364,24 @@ class CosmosBudgetRepository(CosmosRepositoryBase):
             change,
         )
 
-    async def delete_role_budget_state(self, tenant_id: str, cost_center_id: str) -> None:
+    async def get_role_budget_state(
+        self, tenant_id: str, cost_center_id: str
+    ) -> RoleBudgetState | None:
         try:
-            await self._states.delete_item(
+            item = await self._states.read_item(
                 item=role_budget_state_id(tenant_id, cost_center_id), partition_key=tenant_id
             )
         except exceptions.CosmosResourceNotFoundError:
-            return
+            return None
+        state = self._state_model(RoleBudgetState, item)
+        return state if state.tenant_id == tenant_id else None
+
+    async def delete_role_budget_state(
+        self, tenant_id: str, cost_center_id: str, *, etag: str | None = None
+    ) -> bool:
+        return await self._delete_state(
+            tenant_id, role_budget_state_id(tenant_id, cost_center_id), etag
+        )
 
     async def list_gate_states(self, tenant_id: str) -> list[GateState]:
         return await self._list_states(GateState, tenant_id, "budgetGateState")

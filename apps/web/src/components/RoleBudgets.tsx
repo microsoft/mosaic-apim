@@ -22,9 +22,9 @@ import {
   PERIOD_LABELS,
   type RoleDraft,
   draftsFrom,
-  formatBudgetAmount,
   newRole,
   roleLimitText,
+  roleUsedText,
   rolesFrom,
 } from '../role-budgets'
 import type { BudgetAction, BudgetPeriod, BudgetUnit, RoleBudgetsView, RoleMember } from '../types'
@@ -243,6 +243,7 @@ function RolePeople({ view }: { view: RoleBudgetsView }) {
   const notes = [
     view.uncovered > 0 && `${view.uncovered.toLocaleString()} ${view.uncovered === 1 ? 'person has' : 'people have'} no role, so no budget of their own here. Add a default role to cover them.`,
     view.unresolved > 0 && `MOSAIC couldn’t identify ${view.unresolved.toLocaleString()} ${view.unresolved === 1 ? 'caller' : 'callers'}, or read their groups, so it can’t judge them.`,
+    view.people.some((person) => person.limits.some((limit) => limit.lowerBound)) && 'Some usage has no price, so people marked “at least” or “not priced” may have used more of their dollar budget than MOSAIC can show.',
     view.peopleTotal > view.people.length && `Showing the ${view.people.length} nearest their budgets, of ${view.peopleTotal.toLocaleString()}.`,
   ].filter(Boolean)
   return (
@@ -274,15 +275,19 @@ function RolePeople({ view }: { view: RoleBudgetsView }) {
                   <td>
                     {person.limits.map((limit) => (
                       <span key={`${limit.unit}:${limit.period}`} className={styles.used}>
-                        {limit.unit === 'tokens' && limit.used != null ? limit.used.toLocaleString('en-US') : formatBudgetAmount(limit.used, limit.unit)} of {formatBudgetAmount(limit.amount, limit.unit)}{' '}
+                        {roleUsedText(limit)}{' '}
                         <span className={styles.muted}>{PERIOD_LABELS[limit.period]}</span>
                       </span>
                     ))}
                   </td>
                   <td>
-                    <Badge appearance="tint" color={budgetBadgeColor(person.level)}>
-                      {person.level === 'warning' ? 'Nearly used up' : BUDGET_LEVEL_LABELS[person.level]}
-                    </Badge>
+                    {person.level === 'ok' && person.limits.some((limit) => limit.lowerBound) ? (
+                      <Badge appearance="tint" color="informative">Not fully priced</Badge>
+                    ) : (
+                      <Badge appearance="tint" color={budgetBadgeColor(person.level)}>
+                        {person.level === 'warning' ? 'Nearly used up' : BUDGET_LEVEL_LABELS[person.level]}
+                      </Badge>
+                    )}
                   </td>
                 </tr>
               ))}
