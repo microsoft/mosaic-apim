@@ -84,9 +84,12 @@ Usage MOSAIC can't price shows **No price**, never $0, and is left out of every 
    | Price not yet in effect | Wait for its date, or add a price that takes effect sooner |
    | Deployment unknown | Publish the model through MOSAIC so it knows the deployment, or accept that an adopted API's calls stay unpriced |
 
-4. To add a price, select **Add price** on the row. Check **Cloud** and **Model**. Under
-   **Charged by**, choose **Tokens**, and enter **Input per 1M tokens** and
-   **Output per 1M tokens**.
+4. To add a price, select **Add price** on the row. Check **Cloud** and **Model**, then keep the
+   choice the editor makes under **Charged by**, which follows the deployment's type:
+   - **Tokens**, for a pay-as-you-go deployment. Enter **Input per 1M tokens** and
+     **Output per 1M tokens**.
+   - **PTU hours**, for a provisioned deployment. Enter **Per PTU an hour**. A token price never
+     applies to a provisioned deployment, so switching it to **Tokens** leaves it unpriced.
 5. In **In effect from**, enter the first day the price should apply. A price covers only the days
    from that date, so to price last month's usage, enter the first day of last month or earlier.
 6. Enter a **Source URL** and a **Note** saying why, then select **Save price**.

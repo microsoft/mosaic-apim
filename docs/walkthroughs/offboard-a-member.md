@@ -101,8 +101,11 @@ time it was issued, and it keeps its group until it expires.
   carry on from step 2.
 - **An application or a managed identity:** the steps are the same. A managed identity can keep a
   cached token for around 24 hours, and its membership change can take several hours to count.
-- **Keep the person, drop one model:** leave the group alone. Revoke that one grant and apply the
-  model's plan.
+- **Keep the person, drop one model:** this works only for a model the person holds through a
+  grant of their own. Leave the group alone, revoke that one grant and apply the model's plan. If
+  the model's access mode is **Automatic**, they still get it through the cost center's group
+  grant, and revoking their own grant changes nothing. Automatic access covers every member, so to
+  exclude one person, change the model to **Request only** and grant the others one at a time.
 - **End key use for the whole cost center:** edit the cost center and turn **Keys allowed** off.
   Affected keys are suspended at the next apply.
 - **Bring the person back:** add them on the **Members** tab, then select **Re-enable** on a grant

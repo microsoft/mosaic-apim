@@ -140,8 +140,11 @@ the deployment name. Claude models use `/anthropic/v1/messages` and take no `api
 - **A key instead of a token:** when the model accepts keys and the cost center allows them, an
   administrator creates the application's key with **Create key** in **Connection info**. A key is
   a bearer credential that anyone holding it can use.
-- **Several applications at once:** grant an Entra security group that they belong to. Group
-  grants use tokens only and have no key.
+- **Several applications at once:** under a custom cost center such as Research, add them to the
+  cost center's Entra group and set the model's access mode to **Automatic**, then review and
+  apply. A grant you create yourself for a security group is accepted only under General. Either
+  way, each application still needs the app role from step 3, and group grants use tokens only and
+  have no key.
 - **An MCP server that calls models:** the server calls as its own application, on a grant made
   this way. See [MCP servers that call models](../mcp-servers-that-call-models.md).
 

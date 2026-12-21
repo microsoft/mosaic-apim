@@ -23,14 +23,15 @@ It takes about 15 minutes, plus up to 30 minutes for the gateways to act on the 
 
 1. In the console, open **Cost centers** and choose the cost center.
 2. Open its **Budget** tab.
-3. Scroll to **Budgets by role** and select **Add roles**.
+3. Scroll to **Budgets by role** and select **Add roles**. The editor opens with one role already
+   in it, **Everyone else**. That's the default role, and you set it in step 4.
 
 The shared budget at the top of the tab is separate. It still covers everyone together, and you can
 set it, change it, or leave it empty without touching the roles.
 
 ## 2. Add the Engineer role
 
-1. Select **Add role**.
+1. Select **Add role**. The new role appears above **Everyone else**, which always stays last.
 2. In **Role**, type `Engineer`.
 3. In **Who has it**, keep **Entra group**, type `Engineers`, and pick the group from the results.
    To name one person instead, switch to **Person**.
@@ -45,15 +46,15 @@ set it, change it, or leave it empty without touching the roles.
 A person gets the first role, from the top, that names them or a group they belong to. Someone in
 both groups is an Engineer here, because Engineer is first. Use the arrows on a role to reorder.
 
-## 4. Add the default role for everyone else
+## 4. Set the default role for everyone else
 
-1. Select **Add default role**. It's named **Everyone else**, and it has no members to choose,
+1. Find the **Everyone else** role at the bottom of the editor. It has no members to choose,
    because it covers anyone the roles above don't.
 2. Rename it `Daily user`.
 3. Enter `50`, **US dollars**, **per month**.
 
-Without a default role, people that no role covers have no budget of their own. The page counts
-them, so you can tell.
+If you removed the default role earlier, select **Add default role** to bring it back. Without
+one, people that no role covers have no budget of their own. The page counts them, so you can tell.
 
 ## 5. Choose what happens at the limit, and save
 

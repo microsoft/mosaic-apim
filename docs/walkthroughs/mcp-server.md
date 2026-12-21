@@ -18,9 +18,11 @@ It takes about 30 minutes, not counting the time API Management needs to act on 
   full list, which includes `MOSAIC_MODEL_RUNTIME_CLIENT_ID` and the gateway's diagnostics.
 - The MCP server speaks streamable HTTP, and its URL ends in `/mcp` with no query string. This
   walkthrough uses `https://tools.example.test/mcp`, a fictional Contoso server.
-- The server needs no credentials from the gateway, or it accepts the gateway's managed identity
-  and you know the audience its tokens must name. MOSAIC doesn't publish servers that need an API
-  key, or servers that speak only SSE.
+- The server needs no credentials, or it uses managed identity and you know the audience its
+  tokens must name. A managed-identity server must accept two identities: the gateway's, which
+  calls it at runtime, and the MOSAIC API's, which connects to it when you register it and when
+  you sync its tools. MOSAIC doesn't publish servers that need an API key, or servers that speak
+  only SSE.
 - The person is recorded on the console's **Identity** page, under **People**. To charge a custom
   cost center such as Research, they must also be a member of it. See
   [Set up a cost center for a team](cost-center-for-a-team.md). General works too.
@@ -71,19 +73,24 @@ call it yet, because no grant exists.
 
 ## 4. Grant the person access, and apply it
 
-1. Open **Entitlements**, choose **Grants**, and select **New grant**.
-2. In **Subject**, choose the person. In **Resource**, choose the MCP server.
-3. In **Cost center**, choose Research, or leave the subject's default.
-4. Leave the call amounts empty to add no limit of the grant's own, or enter a call rate or a
+A new server is **Not available** under a custom cost center such as Research until you offer it
+there, and a grant can't be saved before that. General needs no setup, so skip step 1 for it.
+
+1. Open **Cost centers**, choose Research, and select **Edit resource access**. Find the server,
+   set its access mode to **Request only**, and select **Save changes**.
+2. Open **Entitlements**, choose **Grants**, and select **New grant**.
+3. In **Subject**, choose the person. In **Resource**, choose the MCP server.
+4. In **Cost center**, choose Research, or leave the subject's default.
+5. Leave the call amounts empty to add no limit of the grant's own, or enter a call rate or a
    call quota. MCP servers are limited by calls, not tokens.
-5. Select **Grant access**.
+6. Select **Grant access**.
 
 A message confirms that the grant is saved and that API Management is unchanged. To send the grant
 to the gateway:
 
-6. Open **MCPs**, choose **Published MCP servers**, and select the server.
-7. Select **Review changes**. The review lists the grant under **MCP access changes**.
-8. Select **Apply all pending changes**.
+7. Open **MCPs**, choose **Published MCP servers**, and select the server.
+8. Select **Review changes**. The review lists the grant under **MCP access changes**.
+9. Select **Apply all pending changes**.
 
 ## 5. Verify sign-in discovery
 
@@ -147,8 +154,12 @@ The person does this part.
   `"headers": { "Ocp-Apim-Subscription-Key": "${input:mosaic-government-key}" }`. Skip step 5,
   because a key-only server advertises no OAuth metadata. The full entry is in
   [Azure Government: subscription keys only](../connect-to-mcp-servers.md#azure-government-subscription-keys-only).
-- **A whole team:** grant an Entra security group, so that every member gets access through one
-  grant. See [Security groups](../connect-to-mcp-servers.md#security-groups).
+- **A whole team:** under a custom cost center such as Research, set the server's access mode to
+  **Automatic** instead of **Request only**, then review and apply. Every member of the cost
+  center's Entra group then gets the server through one group grant that MOSAIC manages. A grant
+  you create yourself for a security group is accepted only under General. See
+  [Security groups](../connect-to-mcp-servers.md#security-groups) and
+  [Set up a cost center for a team](cost-center-for-a-team.md).
 - **An application or an agent:** it requests `api://<model-runtime-client-id>/.default` and needs
   the `Mcp.Invoke.Application` app role. See [Agent identities](../connect-to-mcp-servers.md#agent-identities)
   and [Give an application or an agent access to a model](app-or-agent-access.md).
