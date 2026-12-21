@@ -551,6 +551,27 @@ export interface PortalBudgetAlert {
   action: 'block' | 'continue'
 }
 
+export interface PersonalBudgetLimit {
+  unit: 'usd' | 'tokens'
+  /** UTC. Weeks start on Monday. */
+  period: 'day' | 'week' | 'month'
+  amount: number
+  /** What you've used, or null when MOSAIC can't price it. */
+  used: number | null
+  /** The share of the amount: 0.8 is 80%. */
+  share: number | null
+  resetsAt: string
+}
+
+/** Your own budgets under one of your cost centers, from the role you hold there. */
+export interface PersonalBudget {
+  costCenter: CostCenterRef
+  roleName: string
+  level: 'ok' | 'warning' | 'exceeded' | 'blocked'
+  action: 'block' | 'continue'
+  limits: PersonalBudgetLimit[]
+}
+
 export interface ConnectionOperation {
   name: string
   method: string

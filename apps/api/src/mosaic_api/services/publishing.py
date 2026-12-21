@@ -23,7 +23,6 @@ from typing import Any
 
 import structlog
 
-from mosaic_api.budgets import BLOCKED_COST_CENTERS_NAMED_VALUE
 from mosaic_api.domain import (
     SELF_HOSTED_CHAT_API_VERSION,
     AiBackendKind,
@@ -132,7 +131,12 @@ from mosaic_api.services.automatic_keys import (
     reconcile_initial_keys,
     verify_key_runtime,
 )
-from mosaic_api.services.budget_gate import BlockedListGate, ensure_blocked_list, is_blocked_list
+from mosaic_api.services.budget_gate import (
+    BlockedListGate,
+    ensure_blocked_list,
+    gate_plan_steps,
+    is_blocked_list,
+)
 from mosaic_api.services.change_review import build_review, review_snapshot
 from mosaic_api.services.cost_centers import load_book
 from mosaic_api.services.directory import Actor
@@ -1952,13 +1956,8 @@ class PublishingService:
     ) -> list[PublishPlanStep]:
         steps: list[PublishPlanStep] = []
         base: dict[tuple[PublishedResourceKind, str], PublishPlanStep] = {}
-        # First of all: every governed policy reads the gateway's blocked list. See ADR 0023.
-        steps.append(
-            BlockedListGate.plan_step(
-                resource,
-                exists=await client.get_named_value(BLOCKED_COST_CENTERS_NAMED_VALUE) is not None,
-            )
-        )
+        # First of all: every governed policy reads the gateway's blocked lists. See ADR 0023.
+        steps.extend(await gate_plan_steps(client, resource))
         for item in _desired_resources(publication):
             exists = await self._exists(client, publication, item)
             if exists and not self._owns(publication, item.kind, item.name):

@@ -27,12 +27,19 @@ from mosaic_api.budgets import (
 from mosaic_api.domain import AuditEvent, utc_now
 from mosaic_api.errors import ConflictError
 from mosaic_api.repositories.cosmos import BatchOperation, CosmosRepositoryBase
+from mosaic_api.role_budgets import (
+    RoleBudgets,
+    RoleBudgetState,
+    role_budget_state_id,
+    role_budgets_id,
+)
 
+ROLES_CHANGED = "The roles changed; reload them and try again"
 BUDGET_CHANGED = "The budget changed; reload it and try again"
 EMAIL_CHANGED = "The email settings changed; reload them and try again"
 # A budget's state has few writers, so a handful of conditional retries is plenty.
 STATE_WRITE_ATTEMPTS = 5
-StateT = TypeVar("StateT", BudgetState, GateState)
+StateT = TypeVar("StateT", BudgetState, GateState, RoleBudgetState)
 
 
 class CosmosBudgetRepository(CosmosRepositoryBase):
@@ -105,6 +112,30 @@ class CosmosBudgetRepository(CosmosRepositoryBase):
             conflict_message=EMAIL_CHANGED,
         )
         return settings
+
+    async def list_role_budgets(self, tenant_id: str) -> list[RoleBudgets]:
+        items = await self._query(RoleBudgets, tenant_id, "roleBudgets")
+        return sorted(items, key=lambda item: item.cost_center_id)
+
+    async def get_role_budgets(self, tenant_id: str, cost_center_id: str) -> RoleBudgets | None:
+        return await self._read(RoleBudgets, tenant_id, role_budgets_id(tenant_id, cost_center_id))
+
+    async def save_role_budgets(self, budgets: RoleBudgets, audit_event: AuditEvent) -> RoleBudgets:
+        await self._mutate(
+            budgets,
+            None,
+            audit_event,
+            "replace" if budgets.etag else "create",
+            conflict_message=ROLES_CHANGED,
+        )
+        return budgets
+
+    async def delete_role_budgets(self, budgets: RoleBudgets, audit_event: AuditEvent) -> None:
+        if not budgets.etag:
+            raise ConflictError(ROLES_CHANGED)
+        await self._mutate(
+            budgets, budgets.id, audit_event, "delete", conflict_message=ROLES_CHANGED
+        )
 
     # -- operational state ------------------------------------------------------------------
 
@@ -312,6 +343,31 @@ class CosmosBudgetRepository(CosmosRepositoryBase):
             # Gone already, or saved since by a budget set again under the same ID.
             return False
         return True
+
+    async def list_role_budget_states(self, tenant_id: str) -> list[RoleBudgetState]:
+        return await self._list_states(RoleBudgetState, tenant_id, "roleBudgetState")
+
+    async def update_role_budget_state(
+        self,
+        tenant_id: str,
+        cost_center_id: str,
+        change: Callable[[RoleBudgetState], RoleBudgetState],
+    ) -> RoleBudgetState:
+        return await self._update_state(
+            RoleBudgetState,
+            tenant_id,
+            role_budget_state_id(tenant_id, cost_center_id),
+            {"cost_center_id": cost_center_id},
+            change,
+        )
+
+    async def delete_role_budget_state(self, tenant_id: str, cost_center_id: str) -> None:
+        try:
+            await self._states.delete_item(
+                item=role_budget_state_id(tenant_id, cost_center_id), partition_key=tenant_id
+            )
+        except exceptions.CosmosResourceNotFoundError:
+            return
 
     async def list_gate_states(self, tenant_id: str) -> list[GateState]:
         return await self._list_states(GateState, tenant_id, "budgetGateState")

@@ -181,6 +181,7 @@ from mosaic_api.services.notifications import NotificationService
 from mosaic_api.services.pool_health import PoolHealthService
 from mosaic_api.services.portal_access import PortalAccessService
 from mosaic_api.services.pricing import PricingService
+from mosaic_api.services.role_budgets import RoleBudgetService
 from mosaic_api.services.scheduled_features import ScheduledFeatureWorker
 from mosaic_api.services.teams import TeamsChannelDispatcher, TeamsPersonalDispatcher, TeamsService
 from mosaic_api.services.telemetry import TelemetryService
@@ -988,6 +989,18 @@ def create_app(
         app.state.usage_notification_producer = usage_producer
         app.state.teams_service = teams_service
         app.state.budget_notification_bridge = budget_bridge
+        role_budget_service = RoleBudgetService(
+            budget_repository,
+            cost_center_repository=cost_center_repository,
+            gate=blocked_list,
+            analytics=app.state.analytics_service,
+            directory=directory_lookup,
+            portal=app.state.portal_service,
+            tenant_id=app_settings.tenant_id,
+            priced=uses_rollups,
+            enabled=app_settings.budgets_enabled,
+        )
+        app.state.role_budget_service = role_budget_service
         budget_service = BudgetService(
             budget_repository,
             cost_center_repository=cost_center_repository,
@@ -1005,6 +1018,7 @@ def create_app(
             email_directory=notification_directory,
             enabled=app_settings.budgets_enabled,
             notification_bridge=budget_bridge,
+            roles=role_budget_service,
         )
         app.state.budget_repository = budget_repository
         app.state.budget_service = budget_service

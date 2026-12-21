@@ -106,6 +106,29 @@ return "Bearer error=\"insufficient_scope\", scope=\"api://22222222-2222-2222-22
       </return-response>
     </when>
   </choose>
+  <set-variable name="mosaic-person-key" value="@{&#10;var center = (string)context.Variables[&quot;mosaic-budget-key&quot;];&#10;var person = (string)context.Variables[&quot;mosaic-caller&quot;];&#10;var grant = (string)context.Variables[&quot;mosaic-grant&quot;];&#10;if (person == &quot;&quot; &amp;&amp; grant == &quot;e32fdfda1a02e656eac0ffb75fc6fedbc87e7dbeb64a67a5e0f112ae47192142&quot;) { person = &quot;00000001-3333-3333-3333-333333333333&quot;; }&#10;if (person == &quot;&quot; &amp;&amp; grant == &quot;2fafec527b48075259b75f9d2c438cb39b21fb04ba0eea598130f537a466b5b5&quot;) { person = &quot;00000001-3333-3333-3333-333333333333&quot;; }&#10;if (center == &quot;&quot; || person == &quot;&quot;) { return &quot;&quot;; }&#10;var hash = System.Security.Cryptography.SHA256.Create().ComputeHash(System.Text.Encoding.UTF8.GetBytes(center + &quot;:&quot; + person));&#10;return BitConverter.ToString(hash).Replace(&quot;-&quot;, &quot;&quot;).Substring(0, 12).ToLowerInvariant();&#10;}" />
+  <choose>
+    <when condition="@{&#10;var lists = new string[] { &quot;{{mosaic-blocked-people-1}}&quot;, &quot;{{mosaic-blocked-people-2}}&quot;, &quot;{{mosaic-blocked-people-3}}&quot;, &quot;{{mosaic-blocked-people-4}}&quot; };&#10;foreach (var blocked in lists) {&#10;    if (!System.Text.RegularExpressions.Regex.IsMatch(blocked, &quot;^(?:-|[0-9a-f]\u007b12\u007d(?:,[0-9a-f]\u007b12\u007d)*)$&quot;)) { return true; }&#10;}&#10;return false;&#10;}">
+      <trace source="mosaic" severity="information">
+        <message>@("mosaic-deny v=1 r=person-budget-list o=" + (string)context.Variables["mosaic-caller"] + " a=" + (string)context.Variables["mosaic-client"])</message>
+      </trace>
+      <return-response>
+        <set-status code="503" reason="Service Unavailable" />
+        <set-body>Access is unavailable: this gateway's lists of people whose budgets block their calls aren't ones MOSAIC wrote.</set-body>
+      </return-response>
+    </when>
+  </choose>
+  <choose>
+    <when condition="@{&#10;var lists = new string[] { &quot;{{mosaic-blocked-people-1}}&quot;, &quot;{{mosaic-blocked-people-2}}&quot;, &quot;{{mosaic-blocked-people-3}}&quot;, &quot;{{mosaic-blocked-people-4}}&quot; };&#10;var key = (string)context.Variables[&quot;mosaic-person-key&quot;];&#10;return key != &quot;&quot; &amp;&amp; (&quot;,&quot; + String.Join(&quot;,&quot;, lists) + &quot;,&quot;).Contains(&quot;,&quot; + key + &quot;,&quot;);&#10;}">
+      <trace source="mosaic" severity="information">
+        <message>@("mosaic-deny v=1 r=person-budget o=" + (string)context.Variables["mosaic-caller"] + " a=" + (string)context.Variables["mosaic-client"])</message>
+      </trace>
+      <return-response>
+        <set-status code="403" reason="Forbidden" />
+        <set-body>@("Access denied. You have used your own budget under cost center " + (string)context.Variables["mosaic-cost-center"] + ", so your calls charged to it are refused until the budget resets or an administrator changes it.")</set-body>
+      </return-response>
+    </when>
+  </choose>
   <trace source="mosaic" severity="information">
     <message>@("mosaic-attribution v=1 g=" + (string)context.Variables["mosaic-grant"] + " m=" + (string)context.Variables["mosaic-member"] + " a=" + (string)context.Variables["mosaic-client"])</message>
     <metadata name="mosaic-grant" value="@(String.IsNullOrWhiteSpace((string)context.Variables[&quot;mosaic-grant&quot;]) ? &quot;-&quot; : (string)context.Variables[&quot;mosaic-grant&quot;])" />

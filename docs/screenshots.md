@@ -300,7 +300,8 @@ portal at `http://localhost:5174` signs you in as the demo end user, Megan Bowen
   a Graph email double that accepts every message and delivers none, and the seed sets
   budgets from this month's spend so far: Customer Insights near its limit, Customer Support past
   its own and blocked at the gateways, Finance on track, and an organization budget that only
-  warns. Sizing them from the month's spend keeps those levels whatever the date, so in a capture's
+  warns. General has three roles, sized from its people's use so
+  that one person has used theirs up and only they are blocked. Sizing them from the month's spend keeps those levels whatever the date, so in a capture's
   first UTC day the amounts are only a few hours' worth. The demo runs no rollup or budget loop
   afterwards, so every shot in a run shows the same figures. Approval evaluation and notification
   workers are also disabled; the seed explicitly runs notification processing against local provider
@@ -489,6 +490,7 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-model-change-review` | Console | `/entitlements?tab=settings`, GPT-4o key setting saved but never applied, current edit separated from an earlier pending grant | Light | Model change review |
 | `console-unpublish-review` | Console | `/models`, GPT-4o selected, detail **More actions > Unpublish**, recorded removals, impact and callers losing access, never confirmed | Light | Unpublish review |
 | `console-budgets` | Console | Customer Support detail, **Budget** section | Dark | Budgets |
+| `console-role-budgets` | Console | General detail, **Budget** section, **Budgets by role** | Light | Budgets by role |
 | `console-analytics` | Console | `/analytics`, **Overview** section | Dark | Analytics |
 | `console-analytics-filters` | Console | `/analytics`, grouped draft **Filters** open, never applied | Light | Analytics filters |
 | `console-request-notifications` | Console | `/dashboard`, pending-approvals popover open, separate from unread inbox bell | Light | Pending approvals |

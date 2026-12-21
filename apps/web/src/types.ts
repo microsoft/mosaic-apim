@@ -355,6 +355,66 @@ export interface BudgetView {
   status: BudgetStatus
 }
 
+export type BudgetUnit = 'usd' | 'tokens'
+/** UTC. Weeks start on Monday. */
+export type BudgetPeriod = 'day' | 'week' | 'month'
+
+export interface RoleLimit {
+  unit: BudgetUnit
+  period: BudgetPeriod
+  amount: number
+}
+
+export interface RoleMember {
+  kind: 'group' | 'person'
+  objectId: string
+  name: string
+}
+
+/** What each person who holds a role may use under one cost center. See ADR 0033. */
+export interface BudgetRole {
+  id: string
+  name: string
+  /** Held by everyone whom no other role covers. */
+  default: boolean
+  members: RoleMember[]
+  limits: RoleLimit[]
+}
+
+export interface RoleBudgetsUpdate {
+  roles: BudgetRole[]
+  action: BudgetAction
+}
+
+export interface RolePerson {
+  objectId: string
+  name: string
+  detail: string | null
+  roleId: string
+  roleName: string
+  level: BudgetLevel
+  blockedAt: string | null
+  limits: (RoleLimit & { used: number | null; share: number | null; resetsAt: string })[]
+}
+
+export interface RoleBudgetsView {
+  costCenter: CostCenterRef
+  roles: BudgetRole[]
+  action: BudgetAction
+  updatedAt: string | null
+  updatedBy: string | null
+  people: RolePerson[]
+  peopleTotal: number
+  near: number
+  over: number
+  blocked: number
+  uncovered: number
+  unresolved: number
+  evaluatedAt: string | null
+  gateways: BudgetGateway[]
+  notes: string[]
+}
+
 export interface BudgetUpdate {
   amount: number
   thresholds: number[]

@@ -791,6 +791,36 @@ textarea { font: inherit; }
   gap: 8px;
 }
 
+.personal-budgets {
+  margin-bottom: 20px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 12px;
+}
+
+.personal-budget {
+  min-width: 0;
+  padding: 16px;
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  border: 1px solid var(--mosaic-border-soft);
+  border-radius: 8px;
+}
+
+.personal-budget header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.personal-budget-limit {
+  display: grid;
+  gap: 6px;
+}
+
 .budget-banner-note {
   color: var(--mosaic-text-muted);
 }

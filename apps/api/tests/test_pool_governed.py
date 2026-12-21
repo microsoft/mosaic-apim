@@ -47,6 +47,7 @@ from mosaic_api.repositories import (
     InMemoryDirectoryRepository,
     InMemoryEntitlementRepository,
 )
+from mosaic_api.role_budgets import BLOCKED_PEOPLE_NAMED_VALUES
 from mosaic_api.services.budget_gate import BlockedListGate
 from mosaic_api.services.pool_access import entitlement_key_name
 from mosaic_api.services.publishing import DENY_ALL_FRAGMENT, DENY_ALL_POLICY
@@ -231,19 +232,20 @@ async def test_a_governed_plan_keeps_the_pool_closed_until_its_policy_is_in(
     plan = await governed.service.plan(ACTOR, pool.id)
 
     staged = _staged(plan)
-    # The list every governed policy reads comes first, so it exists before a policy names it.
-    assert staged[0] == ("namedValue", BLOCKED_COST_CENTERS_NAMED_VALUE, "create", "prepare")
+    # The lists every governed policy reads come first, so they exist before a policy names them.
+    lists = (BLOCKED_COST_CENTERS_NAMED_VALUE, *BLOCKED_PEOPLE_NAMED_VALUES)
+    assert staged[:5] == [("namedValue", name, "create", "prepare") for name in lists]
     # Then what the policy routes to, and a new API that refuses every call until its policy is in.
-    assert staged[1:5] == [
+    assert staged[5:9] == [
         ("backend", model.members[0].backend_name, "create", "prepare"),
         ("backendPool", model.backend_pool_name, "create", "prepare"),
         ("api", pool.api_name, "create", "prepare"),
         ("apiPolicy", "policy", "create", "prepare"),
     ]
-    assert plan.steps[3].reason.startswith("Require a subscription until the governed policy")
-    assert plan.steps[4].reason == "Deny every call until the reviewed access policy is installed."
-    assert {stage for *_, stage in staged[5:-3]} == {"prepare"}
-    assert {kind for kind, *_ in staged[5:-3]} == {"apiOperation", "product", "productApi"}
+    assert plan.steps[7].reason.startswith("Require a subscription until the governed policy")
+    assert plan.steps[8].reason == "Deny every call until the reviewed access policy is installed."
+    assert {stage for *_, stage in staged[9:-3]} == {"prepare"}
+    assert {kind for kind, *_ in staged[9:-3]} == {"apiOperation", "product", "productApi"}
     # The reviewed policy goes in only once nothing can reach it, and the API opens last.
     assert staged[-3:] == [
         ("policyFragment", pool.fragment_name, "create", "policy"),
@@ -427,9 +429,9 @@ async def test_a_later_apply_suspends_keys_while_it_runs_and_then_activates_them
     assert plan.previous_access_version == 1
     assert plan.pool_access_snapshot is not None
     assert plan.pool_access_snapshot.version == 2
-    # The API is live, so the first thing the apply does after the list is deny every call.
-    assert _staged(plan)[1] == ("apiPolicy", "policy", "update", "prepare")
-    assert plan.steps[1].reason == "Temporarily deny all calls while this pool-wide batch applies."
+    # The API is live, so the first thing the apply does after the lists is deny every call.
+    assert _staged(plan)[5] == ("apiPolicy", "policy", "update", "prepare")
+    assert plan.steps[5].reason == "Temporarily deny all calls while this pool-wide batch applies."
     keys = [step for step in plan.steps if step.kind == PublishedResourceKind.SUBSCRIPTION]
     assert [(step.name, step.stage, step.subscription_state) for step in keys] == [
         (key, "prepare", "suspended"),
