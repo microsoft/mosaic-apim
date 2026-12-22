@@ -232,7 +232,16 @@ async def test_a_member_sees_their_cost_centers_total_and_no_one_elses_use(
     text = json.dumps(research)
     for identity in (BOB, "Bob", ALICE, "Alice", "grant-bob", "principal-"):
         assert identity not in text
-    assert set(research) == {"costCenter", "monthStart", "requests", "totalTokens", "resources"}
+    assert set(research) == {
+        "costCenter",
+        "monthStart",
+        "requests",
+        "totalTokens",
+        "resources",
+        # Whether the total may be missing calls. It says nothing about who called or how much.
+        "bestEffort",
+    }
+    assert research["bestEffort"] is False
 
     # Bob holds no grant under General, so he sees only Research.
     harness.sign_in(BOB, ["User"], frozenset({ANALYSTS}))

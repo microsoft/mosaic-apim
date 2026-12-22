@@ -12,13 +12,17 @@ A background loop in the API process. Each cycle it:
 A day is always rolled up whole from complete query results. A query that fails leaves the day as
 it was, and the next cycle tries again. Every item has a deterministic ID, so two overlapping runs
 write the same documents; the lease only saves the duplicate queries.
+
+A self-hosted gateway with a usage source is rolled up the same way, after the managed gateways,
+from the Application Insights resource it reports to. Its items and state are its own, so a source
+that fails or loses calls never holds back or lowers the managed gateway's figures.
 """
 
 from __future__ import annotations
 
 import asyncio
 import time as monotonic
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Literal, cast
@@ -53,6 +57,10 @@ from mosaic_api.integrations.loganalytics import (
     denials_query,
     deployment_peaks_query,
     peaks_query,
+    runtime_calls_query,
+    runtime_denials_query,
+    runtime_peaks_query,
+    runtime_tokens_query,
 )
 from mosaic_api.model_pools import ModelPool
 from mosaic_api.repositories import (
@@ -69,7 +77,7 @@ from mosaic_api.services.telemetry import (
     ROLLUP_ACTOR,
     TelemetryService,
     diagnostics_error,
-    governed_apis,
+    published_apis,
 )
 from mosaic_api.usage_telemetry import (
     KEEP_FOREVER,
@@ -118,6 +126,22 @@ _HASH_EXCLUDE = {"created_at", "updated_at", "content_hash", "etag"}
 _RECORD_COMPARE_EXCLUDE = {"created_at", "updated_at", "etag", "recorded_at"}
 
 RollupItem = UsageFact | UsageSummary
+
+
+@dataclass(frozen=True)
+class RuntimeUsageSource:
+    """Where one self-hosted gateway's calls are read from."""
+
+    runtime_id: str
+    # The API Management service the self-hosted gateway belongs to.
+    gateway_id: str
+    # Its name in API Management, which every call it serves is traced with.
+    gateway_name: str
+    # The Application Insights resource it reports to.
+    resource_id: str
+
+
+RuntimeSources = Callable[[str], Awaitable[Sequence[RuntimeUsageSource]]]
 BreakdownKey = tuple[str, str | None, str | None, str | None]
 
 
@@ -180,6 +204,7 @@ def call_metrics(row: Row) -> UsageMetrics:
         server_errors=_int(row.get("serverErrors")),
         backend_throttled=_int(row.get("backendThrottled")),
         key_requests=_int(row.get("keyRequests")),
+        unknown_outcomes=_int(row.get("unknown")),
         total_time_ms=_int(row.get("totalTime")),
         backend_time_ms=_int(row.get("backendTime")),
         latency=[_int(row.get(f"l{index}")) for index in range(LATENCY_BUCKET_COUNT)],
@@ -208,6 +233,7 @@ def _add_hour(hours: dict[int, UsageHour], hour: int, metrics: UsageMetrics) -> 
     slot.quota += metrics.quota
     slot.denied += metrics.denied
     slot.errors += metrics.errors
+    slot.unknown_outcomes += metrics.unknown_outcomes
 
 
 @dataclass
@@ -403,6 +429,55 @@ class DayFold:
                 # still adds up to the total. Reports name the model MOSAIC knows for the API.
                 self._entry("model", f"{(model or '').casefold()}|{api}").metrics.add(metrics)
 
+    def add_tokens(self, rows: Iterable[Row]) -> None:
+        """Tokens a self-hosted gateway reported by grant, apart from its calls.
+
+        A call and its tokens are timed separately, so around midnight a grant's tokens can fall on
+        a day it made no call. They count there: a token the gateway reported is never dropped.
+        """
+
+        for row in rows:
+            metrics = UsageMetrics(
+                prompt_tokens=_int(row.get("promptTokens")),
+                completion_tokens=_int(row.get("completionTokens")),
+                total_tokens=_int(row.get("totalTokens")),
+                metered_requests=_int(row.get("metered")),
+            )
+            if not _carries_tokens(metrics):
+                continue
+            self.rows += 1
+            hour = _int(row.get("hour"))
+            api = _text(row.get("api")).casefold()
+            linked = self._resolver.link(TRACE_VERSION, _text(row.get("g")).casefold(), "")
+            client_app: str | None = None
+            if linked is None:
+                self._entry("unattributed", f"{api}|").metrics.add(metrics)
+            else:
+                link, link_key, record = linked
+                caller = self._resolver.caller("", record)
+                fact = self.facts.setdefault(
+                    (link, link_key, caller),
+                    _Fact(link=link, link_key=link_key, caller=caller, record=record, member=False),
+                )
+                fact.metrics.add(metrics)
+                _add_hour(fact.hours, hour, metrics)
+                # The metric can't say which application called, so tokens go to one only when it
+                # made all of the grant's calls to this API.
+                calls = [key for key in fact.breakdown if key[0] == api]
+                part = calls[0] if len(calls) == 1 else (api, None, None, None)
+                client_app = part[3]
+                fact.breakdown.setdefault(part, UsageMetrics()).add(metrics)
+            self._entry("total", "").metrics.add(metrics)
+            _add_hour(self.total_hours, hour, metrics)
+            self._entry("api", api).metrics.add(metrics)
+            _add_hour(self.api_hours.setdefault(api, {}), hour, metrics)
+            if client_app:
+                self._entry("clientApp", f"{client_app}|{api}").metrics.add(metrics)
+            known = self._apis.get(api)
+            if known is not None and known.deployment_key:
+                self._entry("deployment", known.deployment_key).metrics.add(metrics)
+            self._entry("model", f"|{api}").metrics.add(metrics)
+
     def _on_behalf(
         self, row: Row, caller: str | None
     ) -> tuple[str, str, str] | OnBehalfUnresolvedReason | None:
@@ -493,7 +568,9 @@ class DayFold:
             return known.publication_id if known else None
         return None
 
-    def items(self, tenant_id: str, day: str, gateway_id: str, ttl: int) -> list[RollupItem]:
+    def items(
+        self, tenant_id: str, day: str, gateway_id: str, ttl: int, runtime_id: str | None = None
+    ) -> list[RollupItem]:
         for fact in self.facts.values():
             grant_key = f"{fact.link}:{fact.link_key}"
             self._entry("grant", grant_key).metrics.add(fact.metrics)
@@ -513,12 +590,19 @@ class DayFold:
                 _hashed(
                     UsageFact(
                         id=usage_fact_id(
-                            tenant_id, day, gateway_id, fact.link, fact.link_key, fact.caller
+                            tenant_id,
+                            day,
+                            gateway_id,
+                            fact.link,
+                            fact.link_key,
+                            fact.caller,
+                            runtime_id,
                         ),
                         tenant_id=tenant_id,
                         day=day,
-                        bucket=day_bucket(day),
+                        bucket=day_bucket(day, runtime_id),
                         gateway_id=gateway_id,
+                        runtime_id=runtime_id,
                         link=fact.link,
                         link_key=fact.link_key,
                         caller_object_id=fact.caller,
@@ -554,7 +638,11 @@ class DayFold:
                     )
                 )
             )
-        items.extend(summary_items(tenant_id, "day", day, gateway_id, self.entries, ttl=ttl))
+        items.extend(
+            summary_items(
+                tenant_id, "day", day, gateway_id, self.entries, ttl=ttl, runtime_id=runtime_id
+            )
+        )
         return items
 
 
@@ -584,6 +672,7 @@ def summary_items(
     entries: Mapping[SummaryDimension, Mapping[str, UsageSummaryEntry]],
     *,
     ttl: int,
+    runtime_id: str | None = None,
 ) -> list[RollupItem]:
     items: list[RollupItem] = []
     for dimension in SUMMARY_DIMENSIONS:
@@ -593,13 +682,20 @@ def summary_items(
                 _hashed(
                     UsageSummary(
                         id=usage_summary_id(
-                            tenant_id, period, period_start, gateway_id, dimension, shard
+                            tenant_id,
+                            period,
+                            period_start,
+                            gateway_id,
+                            dimension,
+                            shard,
+                            runtime_id,
                         ),
                         tenant_id=tenant_id,
                         period=period,
                         period_start=period_start,
-                        bucket=period_bucket(period, period_start),
+                        bucket=period_bucket(period, period_start, runtime_id),
                         gateway_id=gateway_id,
+                        runtime_id=runtime_id,
                         dimension=dimension,
                         shard=shard,
                         entries=part,
@@ -624,6 +720,17 @@ def fold_month(
             if entry.application_object_id:
                 month.application_object_id = entry.application_object_id
     return folded
+
+
+def _held_requests(summaries: Iterable[UsageSummary], runtime_id: str | None) -> int:
+    """The calls one source's stored totals hold, leaving out the gateway's other sources."""
+
+    return sum(
+        entry.metrics.requests
+        for summary in summaries
+        if summary.runtime_id == runtime_id
+        for entry in summary.entries
+    )
 
 
 def _merge_members(
@@ -818,7 +925,9 @@ class UsageRollupService:
         owner_id: str | None = None,
         cost_center_repository: CostCenterRepository | None = None,
         endpoint_repository: ModelEndpointRepository | None = None,
+        runtime_sources: RuntimeSources | None = None,
     ) -> None:
+        self._runtime_sources = runtime_sources
         self._cost_centers = cost_center_repository
         self._endpoints = endpoint_repository
         self._repository = repository
@@ -984,12 +1093,47 @@ class UsageRollupService:
             (record.kind, record.key): record
             for record in await self._repository.list_attribution_records(tenant_id)
         }
-        apis = await governed_apis(
+        published = await published_apis(
             self._gateways, tenant_id, now=now, endpoint_repository=self._endpoints
         )
+        apis = published.managed
         runs: list[_GatewayRun] = []
-        for gateway in await self._gateways.list_gateways(tenant_id):
+        gateways = await self._gateways.list_gateways(tenant_id)
+        for gateway in gateways:
             run = await self._leased_gateway_run(gateway, apis.get(gateway.id, []), registry)
+            if run is not None:
+                runs.append(run)
+        runs.extend(await self._runtime_runs(gateways, registry, published.self_hosted))
+        return runs
+
+    async def _runtime_runs(
+        self,
+        gateways: Sequence[Gateway],
+        registry: Mapping[tuple[str, str], AttributionRecord],
+        apis: Mapping[str, Sequence[RolledUpApi]],
+    ) -> list[_GatewayRun]:
+        """Roll up every self-hosted gateway with a usage source. One that fails stops no other."""
+
+        if self._runtime_sources is None:
+            return []
+        try:
+            sources = await self._runtime_sources(self._tenant_id)
+        except Exception:
+            logger.exception("usage_rollup_runtime_sources_failed")
+            return []
+        by_id = {gateway.id: gateway for gateway in gateways}
+        runs: list[_GatewayRun] = []
+        for source in sources:
+            gateway = by_id.get(source.gateway_id)
+            if gateway is None:
+                continue
+            try:
+                run = await self._leased_gateway_run(
+                    gateway, apis.get(source.runtime_id, []), registry, source
+                )
+            except Exception:
+                logger.exception("usage_rollup_runtime_failed", runtime_id=source.runtime_id)
+                continue
             if run is not None:
                 runs.append(run)
         return runs
@@ -999,11 +1143,14 @@ class UsageRollupService:
         gateway: Gateway,
         current: Sequence[RolledUpApi],
         registry: Mapping[tuple[str, str], AttributionRecord],
+        source: RuntimeUsageSource | None = None,
     ) -> _GatewayRun | None:
         # Scope leases guard work that makes no ARM calls, and this one can write an API
         # diagnostic. That write is the same PUT whoever makes it, so a holder whose lease expired
         # can't undo anything by finishing late; the lease here only saves duplicate queries.
         scope = f"usage-rollup:{gateway.id}"
+        if source is not None:
+            scope = f"{scope}:{source.runtime_id}"
         try:
             await self._gateways.acquire_scope_lease(
                 gateway.tenant_id, scope, self._owner, lease_seconds=LEASE_SECONDS
@@ -1012,7 +1159,7 @@ class UsageRollupService:
             logger.info("usage_rollup_skipped", gateway_id=gateway.id, reason="leased")
             return None
         try:
-            return await self.roll_up_gateway(gateway, current, registry)
+            return await self.roll_up_gateway(gateway, current, registry, source)
         finally:
             try:
                 await self._gateways.release_scope_lease(gateway.tenant_id, scope, self._owner)
@@ -1024,18 +1171,25 @@ class UsageRollupService:
         gateway: Gateway,
         current: Sequence[RolledUpApi],
         registry: Mapping[tuple[str, str], AttributionRecord],
+        source: RuntimeUsageSource | None = None,
     ) -> _GatewayRun | None:
+        """Roll up one managed gateway or, given its ``source``, one self-hosted gateway."""
+
         started = monotonic.monotonic()
+        runtime_id = source.runtime_id if source else None
         now = self._clock()
         today = now.astimezone(UTC).date()
-        stored = await self._repository.get_rollup_state(gateway.tenant_id, gateway.id)
+        stored = await self._repository.get_rollup_state(
+            gateway.tenant_id, gateway.id, runtime_id
+        )
         apis = merge_apis(stored.apis if stored else [], current, now)
         if not apis:
             return None
         before = stored or UsageRollupState(
-            id=usage_rollup_state_id(gateway.tenant_id, gateway.id),
+            id=usage_rollup_state_id(gateway.tenant_id, gateway.id, runtime_id),
             tenant_id=gateway.tenant_id,
             gateway_id=gateway.id,
+            runtime_id=runtime_id,
         )
         state = before
         if state.last_run_at is None and state.backfill_from is None:
@@ -1046,7 +1200,8 @@ class UsageRollupService:
         state = state.model_copy(
             update={"apis": apis, "last_run_at": now, "azure_cloud": gateway.azure_cloud}
         )
-        state = await self._keep_instrumented(gateway, state)
+        if source is None:
+            state = await self._keep_instrumented(gateway, state)
 
         days = [today, today - timedelta(days=1), *self._backfill_slice(state)]
         resolver = LinkResolver(gateway.id, registry)
@@ -1057,13 +1212,18 @@ class UsageRollupService:
         error: str | None = None
         for day in days:
             try:
-                fold = await self._roll_up_day(gateway, apis, resolver, day, now)
+                fold = await self._roll_up_day(gateway, apis, resolver, day, now, source)
             except LogQueryAccessError as failure:
                 error = failure.message
                 break
             except DomainError as failure:
                 error = failure.message
-                logger.warning("usage_rollup_day_failed", gateway_id=gateway.id, day=iso_day(day))
+                logger.warning(
+                    "usage_rollup_day_failed",
+                    gateway_id=gateway.id,
+                    runtime_id=runtime_id,
+                    day=iso_day(day),
+                )
                 break
             if fold is None:
                 continue
@@ -1077,7 +1237,7 @@ class UsageRollupService:
         if error is None:
             for month in sorted(months):
                 try:
-                    written += await self._fold_month(gateway, month)
+                    written += await self._fold_month(gateway, month, runtime_id)
                 except DomainError as failure:
                     error = failure.message
                     break
@@ -1102,10 +1262,12 @@ class UsageRollupService:
             gateway.tenant_id,
             gateway.id,
             lambda current: merge_run(current, before=before, run=run),
+            runtime_id,
         )
         logger.info(
             "usage_rollup_gateway_done",
             gateway_id=gateway.id,
+            runtime_id=runtime_id,
             rows=rows,
             written=written,
             failed=error is not None,
@@ -1254,12 +1416,70 @@ class UsageRollupService:
         resolver: LinkResolver,
         day: date,
         now: datetime,
+        source: RuntimeUsageSource | None = None,
     ) -> tuple[int, int, int] | None:
         start = _day_start(day)
         end = min(start + timedelta(days=1), _ceil_hour(now))
         if end <= start:
             return None
         window = QueryWindow(start, end)
+        runtime_id = source.runtime_id if source else None
+        fold = DayFold(resolver, apis)
+        if source is None:
+            await self._read_gateway(gateway, apis, window, fold)
+        else:
+            await self._read_runtime(gateway, source, apis, window, fold)
+        if day < now.astimezone(UTC).date() - timedelta(days=1) and await self._would_lower(
+            gateway, day, fold, runtime_id
+        ):
+            # Log Analytics keeps logs for its own retention, so re-reading an older day can find
+            # fewer calls than MOSAIC already rolled up. A re-read never lowers a day's figures.
+            logger.info("usage_rollup_day_kept", gateway_id=gateway.id, day=iso_day(day))
+            return fold.rows, 0, fold.unknown_versions
+        items = fold.items(
+            gateway.tenant_id, iso_day(day), gateway.id, self._retention_seconds, runtime_id
+        )
+        written = await self._replace_bucket(gateway, day_bucket(iso_day(day), runtime_id), items)
+        return fold.rows, written, fold.unknown_versions
+
+    async def _read_runtime(
+        self,
+        gateway: Gateway,
+        source: RuntimeUsageSource,
+        apis: Sequence[RolledUpApi],
+        window: QueryWindow,
+        fold: DayFold,
+    ) -> None:
+        """A self-hosted gateway's calls and tokens, from the resource it reports to."""
+
+        names = [api.api_name for api in apis]
+        name = source.gateway_name
+        logs = self._logs_factory(gateway) if self._logs_factory else self._logs
+
+        async def read(build: Callable[[QueryWindow, Sequence[str], str], str]) -> list[Row]:
+            return await self._query(
+                source.resource_id, lambda part: build(part, names, name), window, logs
+            )
+
+        # Every query answers before any of it is folded, so a day is never half read.
+        calls = await read(runtime_calls_query)
+        tokens = await read(runtime_tokens_query) if any(api.is_llm for api in apis) else []
+        peaks = await read(runtime_peaks_query)
+        denials = await read(runtime_denials_query)
+        fold.add_calls(calls)
+        fold.add_tokens(tokens)
+        fold.add_peaks(peaks)
+        fold.add_denials(denials)
+
+    async def _read_gateway(
+        self,
+        gateway: Gateway,
+        apis: Sequence[RolledUpApi],
+        window: QueryWindow,
+        fold: DayFold,
+    ) -> None:
+        """A managed gateway's calls and tokens, from its resource logs."""
+
         names = [api.api_name for api in apis]
         pools = {api.api_name: PoolMembers.of(api) for api in apis if api.kind == "pool"}
         deployments = {
@@ -1286,23 +1506,14 @@ class UsageRollupService:
             if deployments or pools
             else []
         )
-        fold = DayFold(resolver, apis)
         fold.add_calls(calls)
         fold.add_peaks(peaks)
         fold.add_deployment_peaks(deployment_peaks)
         fold.add_denials(denials)
-        if day < now.astimezone(UTC).date() - timedelta(days=1) and await self._would_lower(
-            gateway, day, fold
-        ):
-            # Log Analytics keeps logs for its own retention, so re-reading an older day can find
-            # fewer calls than MOSAIC already rolled up. A re-read never lowers a day's figures.
-            logger.info("usage_rollup_day_kept", gateway_id=gateway.id, day=iso_day(day))
-            return fold.rows, 0, fold.unknown_versions
-        items = fold.items(gateway.tenant_id, iso_day(day), gateway.id, self._retention_seconds)
-        written = await self._replace_bucket(gateway, day_bucket(iso_day(day)), items)
-        return fold.rows, written, fold.unknown_versions
 
-    async def _would_lower(self, gateway: Gateway, day: date, fold: DayFold) -> bool:
+    async def _would_lower(
+        self, gateway: Gateway, day: date, fold: DayFold, runtime_id: str | None
+    ) -> bool:
         stored = await self._repository.list_summaries(
             gateway.tenant_id,
             period="day",
@@ -1311,7 +1522,7 @@ class UsageRollupService:
             dimensions=["total"],
             gateway_ids=[gateway.id],
         )
-        held = sum(entry.metrics.requests for summary in stored for entry in summary.entries)
+        held = _held_requests(stored, runtime_id)
         found = fold.entries.get("total", {}).get("")
         return held > (found.metrics.requests if found else 0)
 
@@ -1331,7 +1542,9 @@ class UsageRollupService:
             await self._repository.delete_rollups(gateway.tenant_id, stale)
         return len(changed) + len(stale)
 
-    async def _fold_month(self, gateway: Gateway, first: date) -> int:
+    async def _fold_month(
+        self, gateway: Gateway, first: date, runtime_id: str | None = None
+    ) -> int:
         last = _next_month(first) - timedelta(days=1)
         dailies = await self._repository.list_summaries(
             gateway.tenant_id,
@@ -1341,7 +1554,7 @@ class UsageRollupService:
             dimensions=SUMMARY_DIMENSIONS,
             gateway_ids=[gateway.id],
         )
-        folded = fold_month(dailies)
+        folded = fold_month(daily for daily in dailies if daily.runtime_id == runtime_id)
         stored = await self._repository.list_summaries(
             gateway.tenant_id,
             period="month",
@@ -1350,7 +1563,7 @@ class UsageRollupService:
             dimensions=["total"],
             gateway_ids=[gateway.id],
         )
-        held = sum(entry.metrics.requests for summary in stored for entry in summary.entries)
+        held = _held_requests(stored, runtime_id)
         found = folded.get("total", {}).get("")
         if held > (found.metrics.requests if found else 0):
             # Daily summaries expire after the retention period, so a month refolded after some of
@@ -1364,8 +1577,11 @@ class UsageRollupService:
             gateway.id,
             folded,
             ttl=KEEP_FOREVER,
+            runtime_id=runtime_id,
         )
-        return await self._replace_bucket(gateway, period_bucket("month", iso_day(first)), items)
+        return await self._replace_bucket(
+            gateway, period_bucket("month", iso_day(first), runtime_id), items
+        )
 
     # -- the attribution registry ----------------------------------------------------------
 

@@ -99,7 +99,7 @@ from mosaic_api.services.directory import Actor
 from mosaic_api.services.environments import load_environment_catalog
 from mosaic_api.services.model_access import with_inherited_limits
 from mosaic_api.services.pricing import PricingService
-from mosaic_api.services.telemetry import governed_apis
+from mosaic_api.services.telemetry import published_apis
 from mosaic_api.services.usage import (
     UsageFreshness,
     current_window,
@@ -117,6 +117,7 @@ from mosaic_api.usage_telemetry import (
     UsageSummary,
     UsageSummaryEntry,
     period_bucket,
+    reporting_states,
 )
 
 # An export keeps this many rows of each list, where the console keeps ROW_LIMIT.
@@ -262,25 +263,28 @@ class AnalyticsService:
         self, actor: Actor, filters: AnalyticsFilters, *, grants: bool = True
     ) -> Scope:
         tenant = actor.tenant_id
-        gateways, catalog, governed, states = await asyncio.gather(
+        gateways, catalog, published, states, runtime_states = await asyncio.gather(
             self._gateways.list_gateways(tenant),
             load_environment_catalog(self._environments, tenant),
-            governed_apis(self._gateways, tenant, now=self._clock()),
+            published_apis(self._gateways, tenant, now=self._clock()),
             self._repository.list_rollup_states(tenant),
+            self._repository.list_runtime_rollup_states(tenant),
         )
         all_gateways = {gateway.id: gateway for gateway in gateways}
         selected, gateway_ids = resolve_gateways(filters, all_gateways, catalog)
         if filters.azure_cloud is not None:
             historical = {
                 state.gateway_id
-                for state in states
+                for state in (*states, *runtime_states)
                 if state.azure_cloud == filters.azure_cloud and state.gateway_id not in all_gateways
             }
             if filters.gateway_id is None and filters.environment is None:
                 gateway_ids = sorted(set(gateway_ids or []) | historical)
+        governed = published.managed
+        self_hosted = published.self_hosted_by_gateway()
         # APIs a gateway no longer has are still named from what its rollups remember.
-        apis: dict[tuple[str, str], RolledUpApi] = {}
-        for state in states:
+        apis: dict[tuple[str, str], RolledUpApi] = dict(self_hosted)
+        for state in (*runtime_states, *states):
             for api in state.apis:
                 apis[(state.gateway_id, api.api_name)] = api
         for gateway_id, current in governed.items():
@@ -302,7 +306,9 @@ class AnalyticsService:
             all_gateways=all_gateways,
             gateways=selected,
             gateway_ids=gateway_ids,
-            states={state.gateway_id: state for state in states},
+            states=reporting_states(states, runtime_states),
+            best_effort_apis=set(self_hosted)
+            | {(state.gateway_id, api.api_name) for state in runtime_states for api in state.apis},
             governed=governed,
             apis=apis,
             allowed_apis=allowed_apis,
@@ -759,6 +765,7 @@ class AnalyticsService:
         relevant: list[UsageSummary] = []
         metrics: dict[tuple[str, str, BudgetPeriod], UsageMetrics] = defaultdict(UsageMetrics)
         tallies: dict[tuple[str, str, BudgetPeriod], CostTally] = defaultdict(CostTally)
+        best_effort: set[tuple[str, str, BudgetPeriod]] = set()
         for summary, entry in entries(summaries, scope, "grantCaller"):
             grant_key, _, caller = entry.key.rpartition("|")
             grant = scope.grants.get(grant_key)
@@ -773,6 +780,8 @@ class AnalyticsService:
                     continue
                 key = (str(grant.cost_center_id), object_id.lower(), period)
                 metrics[key].add(entry.metrics)
+                if summary.runtime_id is not None:
+                    best_effort.add(key)
                 costs.grant_cost(
                     summary.gateway_id, grant_key, "day", day, entry.metrics, tallies[key]
                 )
@@ -795,6 +804,7 @@ class AnalyticsService:
                 tokens=used.total_tokens or used.prompt_tokens + used.completion_tokens,
                 cost=tally.total if tally.total is not None else (None if unpriced else 0.0),
                 lower_bound=unpriced,
+                best_effort=key in best_effort,
             )
         return found
 
@@ -867,7 +877,10 @@ class AnalyticsService:
                 id=f"pending-{gateway.id}", tenant_id=gateway.tenant_id, gateway_id=gateway.id
             )
             freshness = usage_freshness(
-                [state], gateways=1 if governed else 0, now=now, interval=self._interval
+                [state],
+                gateways=1 if governed or state.runtime_id else 0,
+                now=now,
+                interval=self._interval,
             )
             rows.append(
                 AnalyticsGatewayHealth(
@@ -935,6 +948,7 @@ class AnalyticsService:
             "window": window.model(),
             "freshness": freshness,
             "notes": notes,
+            "best_effort": scope.best_effort(),
         }
         top_limit = limit if limit > ROW_LIMIT else DENIAL_ROWS
         return Context(
@@ -1222,11 +1236,12 @@ class AnalyticsService:
         }
         report = await readers[REPORT_FOR[view]](actor, filters, limit=EXPORT_LIMIT)
         window = report.window
-        gateways, states = await asyncio.gather(
+        gateways, states, runtime_states = await asyncio.gather(
             self._gateways.list_gateways(actor.tenant_id),
             self._repository.list_rollup_states(actor.tenant_id),
+            self._repository.list_runtime_rollup_states(actor.tenant_id),
         )
-        clouds = {state.gateway_id: state.azure_cloud for state in states}
+        clouds = {state.gateway_id: state.azure_cloud for state in (*runtime_states, *states)}
         clouds.update({gateway.id: gateway.azure_cloud for gateway in gateways})
         endpoint_clouds = {
             endpoint.id: endpoint.azure_cloud

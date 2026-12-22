@@ -274,6 +274,8 @@ class BudgetState(Entity):
     month_to_date: float | None = None
     forecast: float | None = None
     unpriced_tokens: int = 0
+    # Whether the spend covers a self-hosted gateway, whose calls can go unreported.
+    best_effort: bool = False
     # When this month's figures run to.
     through: datetime | None = None
     # Thresholds reached this month, each of which has its notification.
@@ -420,6 +422,8 @@ class BudgetStatus(MosaicModel):
     forecast_used: float | None = None
     through: datetime | None = None
     unpriced_tokens: int = 0
+    # Whether the spend may be missing calls, so it's at least ``month_to_date``.
+    best_effort: bool = False
     crossed: list[int] = Field(default_factory=list)
     blocked: bool = False
     blocked_at: datetime | None = None
@@ -532,6 +536,7 @@ def evaluate(
     now: datetime,
     error: str | None = None,
     spend_is_lower_bound: bool = False,
+    best_effort: bool = False,
 ) -> Evaluation:
     """Judge a budget against this month's spend so far. Pure, so a conditional write can retry it.
 
@@ -541,6 +546,10 @@ def evaluate(
 
     An incomplete priced subtotal can prove that a threshold is reached, but never prove
     headroom, clear a block or re-arm thresholds after an amount change.
+
+    ``best_effort`` spend covers a self-hosted gateway, whose calls can go unreported. It's shown
+    as a minimum but judged as it stands. Such a budget never has better figures to wait for, so
+    treating it as incomplete would leave a block no administrator could lift until next month.
     """
 
     month = month_of(now)
@@ -557,6 +566,7 @@ def evaluate(
         state.blocked_at = None
         state.month_to_date = None
         state.forecast = None
+        state.best_effort = False
     if state.blocked and not budget.blocks:
         result.unblocked = "blockingOff"
         state.blocked = False
@@ -614,6 +624,7 @@ def evaluate(
         state.forecast = None if spend_is_lower_bound else forecast
         state.through = through
         state.unpriced_tokens = unpriced_tokens
+        state.best_effort = best_effort
     if spend_is_lower_bound:
         state.forecast = None
     state.crossed = sorted(state.crossed)

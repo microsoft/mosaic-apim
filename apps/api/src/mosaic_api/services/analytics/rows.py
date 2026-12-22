@@ -76,9 +76,15 @@ def usage_values(
 
 
 def answered(metrics: UsageMetrics) -> int:
-    """Calls the gateway passed on to the backend."""
+    """Calls the gateway passed on to the backend, as far as MOSAIC knows how they ended."""
 
-    return max(0, metrics.requests - metrics.denied - metrics.throttled - metrics.quota)
+    return max(0, known(metrics) - metrics.denied - metrics.throttled - metrics.quota)
+
+
+def known(calls: "UsageMetrics | Point") -> int:
+    """Calls whose outcome was reported. Rates leave out the rest instead of guessing."""
+
+    return max(0, calls.requests - calls.unknown_outcomes)
 
 
 def average_latency(metrics: UsageMetrics) -> float | None:
@@ -113,10 +119,10 @@ def kpis(metrics: UsageMetrics, activity: Activity) -> AnalyticsKpis:
         client_errors=metrics.client_errors,
         server_errors=metrics.server_errors,
         backend_throttled=metrics.backend_throttled,
-        success_rate=share(metrics.ok, metrics.requests),
-        error_rate=share(metrics.errors, metrics.requests),
-        throttle_rate=share(metrics.throttled + metrics.quota, metrics.requests),
-        denial_rate=share(metrics.denied, metrics.requests),
+        success_rate=share(metrics.ok, known(metrics)),
+        error_rate=share(metrics.errors, known(metrics)),
+        throttle_rate=share(metrics.throttled + metrics.quota, known(metrics)),
+        denial_rate=share(metrics.denied, known(metrics)),
         p50_latency_ms=latency_percentile(metrics.latency, 50),
         p95_latency_ms=latency_percentile(metrics.latency, 95),
         average_latency_ms=average_latency(metrics),
@@ -138,6 +144,7 @@ class Point:
     quota: int = 0
     denied: int = 0
     errors: int = 0
+    unknown_outcomes: int = 0
     cost: float | None = None
 
     def add_metrics(self, metrics: UsageMetrics) -> None:
@@ -147,6 +154,7 @@ class Point:
         self.quota += metrics.quota
         self.denied += metrics.denied
         self.errors += metrics.errors
+        self.unknown_outcomes += metrics.unknown_outcomes
 
     def add_hour(self, hour: UsageHour) -> None:
         self.requests += hour.requests
@@ -155,6 +163,7 @@ class Point:
         self.quota += hour.quota
         self.denied += hour.denied
         self.errors += hour.errors
+        self.unknown_outcomes += hour.unknown_outcomes
 
     def add(self, other: "Point") -> None:
         self.requests += other.requests
@@ -163,12 +172,13 @@ class Point:
         self.quota += other.quota
         self.denied += other.denied
         self.errors += other.errors
+        self.unknown_outcomes += other.unknown_outcomes
 
 
 def hour_kpis(point: Point, activity: Activity) -> AnalyticsKpis:
     """Headline figures for hour-grained windows, which keep only call and token counts."""
 
-    ok = max(0, point.requests - point.throttled - point.quota - point.denied - point.errors)
+    ok = max(0, known(point) - point.throttled - point.quota - point.denied - point.errors)
     return AnalyticsKpis(
         requests=point.requests,
         prompt_tokens=None,
@@ -182,10 +192,10 @@ def hour_kpis(point: Point, activity: Activity) -> AnalyticsKpis:
         client_errors=None,
         server_errors=None,
         backend_throttled=None,
-        success_rate=share(ok, point.requests),
-        error_rate=share(point.errors, point.requests),
-        throttle_rate=share(point.throttled + point.quota, point.requests),
-        denial_rate=share(point.denied, point.requests),
+        success_rate=share(ok, known(point)),
+        error_rate=share(point.errors, known(point)),
+        throttle_rate=share(point.throttled + point.quota, known(point)),
+        denial_rate=share(point.denied, known(point)),
         p50_latency_ms=None,
         p95_latency_ms=None,
         average_latency_ms=None,

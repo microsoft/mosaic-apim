@@ -250,6 +250,9 @@ class PeriodUse:
     # Whether ``cost`` may leave out usage, so that it proves a budget is reached but never that
     # there's room left.
     lower_bound: bool = False
+    # Whether some of this use came through a self-hosted gateway, whose calls can go unreported.
+    # Judged like any other use: it's shown as a minimum, but a raised budget still lifts a block.
+    best_effort: bool = False
 
 
 @dataclass
@@ -351,6 +354,8 @@ class RoleLimitStatus(MosaicModel):
     share: float | None
     # Whether some of their usage has no price, so ``used`` is at least this much, or unknown.
     lower_bound: bool = False
+    # Whether some of their calls may not have been reported, so ``used`` is at least this much.
+    best_effort: bool = False
     resets_at: datetime
 
 
@@ -367,6 +372,7 @@ def limit_statuses(role: BudgetRole, use: PersonUse, now: datetime) -> list[Role
                 share=None if value is None else round(value / limit.amount, 4),
                 lower_bound=limit.unit == "usd"
                 and (use.periods.get(limit.period) or PeriodUse()).lower_bound,
+                best_effort=(use.periods.get(limit.period) or PeriodUse()).best_effort,
                 resets_at=period_end(limit.period, now),
             )
         )

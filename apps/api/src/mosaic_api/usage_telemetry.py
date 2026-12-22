@@ -11,6 +11,11 @@ Four kinds of document live there, all partitioned by tenant:
 - :class:`UsageSummary`: one per day or month, gateway and dimension. The console reads these.
 - :class:`AttributionRecord`: which grant a gateway log's grant key or subscription stands for.
 - :class:`UsageRollupState`: how far each gateway's telemetry has been rolled up.
+
+A self-hosted gateway sends no resource logs, so its calls are read from the Application Insights
+resource an administrator names for it. Its facts, summaries and state carry its ``runtime_id``
+beside the API Management service's ``gateway_id``. Reports add them to that gateway's figures. The
+job writes, replaces and re-folds the two apart, so neither source can change the other's.
 """
 
 import hashlib
@@ -149,6 +154,12 @@ def _no_members(value: object) -> bool:
     return not value
 
 
+def _none_counted(value: object) -> bool:
+    """Leave a count most figures never have out of stored documents, so they hash as before."""
+
+    return value == 0
+
+
 class UsageMetrics(MosaicModel):
     """Additive call figures, plus busiest-minute peaks that combine by maximum.
 
@@ -175,6 +186,9 @@ class UsageMetrics(MosaicModel):
     backend_throttled: int = 0
     # Calls that presented an API Management subscription key rather than only a token.
     key_requests: int = 0
+    # A self-hosted gateway's calls whose end was never reported. They count as requests, and
+    # MOSAIC can't say how they were answered or how long they took.
+    unknown_outcomes: int = Field(default=0, exclude_if=_none_counted)
     total_time_ms: int = 0
     backend_time_ms: int = 0
     latency: list[int] = Field(default_factory=_zero_latency)
@@ -210,6 +224,7 @@ class UsageMetrics(MosaicModel):
         self.server_errors += other.server_errors
         self.backend_throttled += other.backend_throttled
         self.key_requests += other.key_requests
+        self.unknown_outcomes += other.unknown_outcomes
         self.total_time_ms += other.total_time_ms
         self.backend_time_ms += other.backend_time_ms
         latency = list(self.latency)
@@ -294,6 +309,7 @@ class UsageHour(MosaicModel):
     quota: int = 0
     denied: int = 0
     errors: int = 0
+    unknown_outcomes: int = Field(default=0, exclude_if=_none_counted)
     peak_minute_tokens: int = 0
     peak_minute_requests: int = 0
 
@@ -333,14 +349,21 @@ def _none_made(value: object) -> bool:
     return value == []
 
 
-def day_bucket(day: str) -> str:
-    """The bucket every item rolled up from one gateway's day shares, so a day replaces whole."""
+def day_bucket(day: str, runtime_id: str | None = None) -> str:
+    """The bucket every item rolled up from one source's day shares, so a day replaces whole."""
 
-    return f"day:{day}"
+    return period_bucket("day", day, runtime_id)
 
 
-def period_bucket(period: SummaryPeriod, period_start: str) -> str:
-    return f"{period}:{period_start}"
+def period_bucket(period: SummaryPeriod, period_start: str, runtime_id: str | None = None) -> str:
+    bucket = f"{period}:{period_start}"
+    return f"runtime:{runtime_id}:{bucket}" if runtime_id else bucket
+
+
+def _runtime_part(runtime_id: str | None) -> tuple[str, ...]:
+    """What an ID adds for a self-hosted gateway. The managed gateway's IDs stay as they were."""
+
+    return ("runtime", runtime_id) if runtime_id else ()
 
 
 class UsageFact(Entity):
@@ -363,6 +386,7 @@ class UsageFact(Entity):
     day: str
     bucket: str
     gateway_id: str
+    runtime_id: str | None = Field(default=None, exclude_if=_unset)
     azure_cloud: Literal["commercial", "government"] = "commercial"
     link: UsageLink
     link_key: str
@@ -385,9 +409,17 @@ def usage_fact_id(
     link: UsageLink,
     link_key: str,
     caller_object_id: str | None,
+    runtime_id: str | None = None,
 ) -> str:
     return deterministic_id(
-        "usagefact", tenant_id, day, gateway_id, link, link_key, caller_object_id or ""
+        "usagefact",
+        tenant_id,
+        day,
+        gateway_id,
+        link,
+        link_key,
+        caller_object_id or "",
+        *_runtime_part(runtime_id),
     )
 
 
@@ -418,6 +450,7 @@ class UsageSummary(Entity):
     period_start: str
     bucket: str
     gateway_id: str
+    runtime_id: str | None = Field(default=None, exclude_if=_unset)
     azure_cloud: Literal["commercial", "government"] = "commercial"
     dimension: SummaryDimension
     shard: int = 0
@@ -433,9 +466,17 @@ def usage_summary_id(
     gateway_id: str,
     dimension: SummaryDimension,
     shard: int,
+    runtime_id: str | None = None,
 ) -> str:
     return deterministic_id(
-        "usagesummary", tenant_id, period, period_start, gateway_id, dimension, str(shard)
+        "usagesummary",
+        tenant_id,
+        period,
+        period_start,
+        gateway_id,
+        dimension,
+        str(shard),
+        *_runtime_part(runtime_id),
     )
 
 
@@ -641,10 +682,14 @@ def only_member(keys: frozenset[str]) -> str | None:
 
 
 class UsageRollupState(Entity):
-    """How far one gateway's telemetry has been rolled up, and what went wrong last."""
+    """How far one gateway's telemetry has been rolled up, and what went wrong last.
+
+    A self-hosted gateway has a state of its own, which names it in ``runtime_id``.
+    """
 
     entity_type: Literal["usageRollupState"] = "usageRollupState"
     gateway_id: str
+    runtime_id: str | None = Field(default=None, exclude_if=_unset)
     azure_cloud: Literal["commercial", "government"] = "commercial"
     last_run_at: datetime | None = None
     last_success_at: datetime | None = None
@@ -667,8 +712,28 @@ class UsageRollupState(Entity):
     ttl: int = KEEP_FOREVER
 
 
-def usage_rollup_state_id(tenant_id: str, gateway_id: str) -> str:
-    return deterministic_id("usagerollupstate", tenant_id, gateway_id)
+def usage_rollup_state_id(tenant_id: str, gateway_id: str, runtime_id: str | None = None) -> str:
+    return deterministic_id(
+        "usagerollupstate", tenant_id, gateway_id, *_runtime_part(runtime_id)
+    )
+
+
+def reporting_states(
+    gateways: Iterable[UsageRollupState], runtimes: Iterable[UsageRollupState]
+) -> dict[str, UsageRollupState]:
+    """The state that says what each gateway ID has figures for.
+
+    That's the API Management service's own. A service that serves no API itself never gets one, so
+    it goes by whichever of its self-hosted gateways was read last.
+    """
+
+    def read_at(state: UsageRollupState) -> float:
+        return state.last_success_at.timestamp() if state.last_success_at else 0.0
+
+    states: dict[str, UsageRollupState] = {}
+    for state in sorted(runtimes, key=lambda item: (read_at(item), item.id)):
+        states[state.gateway_id] = state
+    return states | {state.gateway_id: state for state in gateways}
 
 
 def content_hash(payload: object) -> str:

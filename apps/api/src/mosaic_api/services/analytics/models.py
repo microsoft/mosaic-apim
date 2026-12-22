@@ -178,6 +178,9 @@ class AnalyticsReport(MosaicModel):
     window: AnalyticsWindow
     freshness: UsageFreshness
     notes: list[str]
+    # Whether the figures cover a self-hosted gateway, whose calls can go unreported. They're then
+    # at least this much. See ``Scope.best_effort``.
+    best_effort: bool = False
 
 
 class AnalyticsUnpricedUse(MosaicModel):
@@ -232,6 +235,8 @@ class AnalyticsSpend(MosaicModel):
     unpriced_tokens: int = 0
     unpriced_items: int = 0
     incomplete_usage: bool = False
+    # Whether the spend covers a self-hosted gateway, whose calls can go unreported.
+    best_effort: bool = False
 
 
 @dataclass

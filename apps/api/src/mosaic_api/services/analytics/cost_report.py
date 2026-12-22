@@ -92,6 +92,7 @@ def spend_report(
         unpriced_tokens=tally.unpriced_tokens,
         unpriced_items=len(tally.left),
         incomplete_usage=incomplete,
+        best_effort=scope.best_effort(),
     )
 
 

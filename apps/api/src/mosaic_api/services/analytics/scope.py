@@ -241,6 +241,7 @@ class Scope:
     gateways: dict[str, Gateway]
     # None reads every gateway's figures, including those of gateways since removed.
     gateway_ids: list[str] | None
+    # Each gateway's state, or for one that serves no API itself, its self-hosted gateway's.
     states: dict[str, UsageRollupState]
     governed: dict[str, list[RolledUpApi]]
     apis: dict[tuple[str, str], RolledUpApi]
@@ -261,6 +262,8 @@ class Scope:
     # The model MOSAIC knows each model API calls, by gateway ID and API name, for naming calls
     # whose LLM log named none. Filled only for the APIs a report has such calls for.
     models: dict[tuple[str, str], str] = field(default_factory=dict)
+    # The APIs self-hosted gateways serve or have reported, by gateway ID and API name.
+    best_effort_apis: set[tuple[str, str]] = field(default_factory=set)
 
     # -- which gateways count ---------------------------------------------------------------
 
@@ -272,7 +275,12 @@ class Scope:
     def live_gateways(self) -> list[Gateway]:
         """Current gateways in scope that MOSAIC reads telemetry for."""
 
-        return [gateway for gateway in self.gateways.values() if self.governed.get(gateway.id)]
+        return [
+            gateway
+            for gateway in self.gateways.values()
+            if self.governed.get(gateway.id)
+            or ((state := self.states.get(gateway.id)) and state.runtime_id is not None)
+        ]
 
     def live_states(self) -> list[UsageRollupState]:
         return [state for gateway in self.live_gateways() if (state := self.states.get(gateway.id))]
@@ -324,6 +332,29 @@ class Scope:
         ):
             return False
         return self.filters.subject_kind is None or grant.subject_kind == self.filters.subject_kind
+
+    def best_effort(self) -> bool:
+        """Whether figures in this scope may be missing calls.
+
+        They may when they cover an API a self-hosted gateway serves, even if no call to it was
+        counted. The gateway sends its reports once, and one lost on the way is never sent again.
+        Without a source for the gateway, none of its calls are counted.
+        """
+
+        apis = {
+            (gateway_id, api_name)
+            for gateway_id, api_name in self.best_effort_apis
+            if self.in_scope(gateway_id) and self.api_allowed(gateway_id, api_name)
+        }
+        if self.filters.subject_kind is None and self.filters.cost_center_id is None:
+            return bool(apis)
+        return any(
+            (api := self.grant_api(gateway_id, grant)) is not None
+            and (gateway_id, api.api_name) in apis
+            for gateway_id in {gateway_id for gateway_id, _ in apis}
+            for key, grant in self.grants.items()
+            if self.grant_allowed(key)
+        )
 
     def entitlement_gateway(self, entitlement: Entitlement) -> str | None:
         if entitlement.binding is not None:

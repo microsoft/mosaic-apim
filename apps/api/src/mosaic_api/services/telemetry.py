@@ -24,8 +24,12 @@ from mosaic_api.domain import (
     AuditEvent,
     Gateway,
     ManagementMode,
+    McpPublication,
+    McpServer,
+    ModelApi,
     ModelEndpoint,
     MosaicModel,
+    Publication,
     new_id,
     utc_now,
 )
@@ -192,21 +196,78 @@ def _pool_api(
     )
 
 
-async def governed_apis(
+def _model_api(
+    model_api: ModelApi, publication: Publication | None, seen_at: datetime
+) -> RolledUpApi:
+    return RolledUpApi(
+        api_name=model_api.api_name.casefold(),
+        resource_id=model_api.id,
+        publication_id=model_api.publication_id,
+        kind="model",
+        display_name=model_api.display_name,
+        model_endpoint_id=publication.model_endpoint_id if publication else None,
+        deployment_name=publication.deployment_name if publication else None,
+        subscription_name=publication.subscription_name if publication else None,
+        cost_telemetry=(
+            model_api.cost_telemetry
+            or (
+                "aggregateOnly"
+                if publication is not None and publication.provider == "awsBedrock"
+                else None
+            )
+        ),
+        first_seen_at=seen_at,
+    )
+
+
+def _mcp_api(server: McpServer, seen_at: datetime) -> RolledUpApi:
+    return RolledUpApi(
+        api_name=server.api_name.casefold(),
+        resource_id=server.id,
+        publication_id=server.publication_id,
+        kind="mcp",
+        display_name=server.display_name,
+        first_seen_at=seen_at,
+    )
+
+
+@dataclass(frozen=True)
+class PublishedApis:
+    """The APIs MOSAIC governs, by the gateway that serves their calls."""
+
+    # What each API Management service serves itself, by gateway ID.
+    managed: dict[str, list[RolledUpApi]]
+    # What each self-hosted gateway serves, by its runtime ID, and the service it belongs to.
+    self_hosted: dict[str, list[RolledUpApi]]
+    runtime_gateways: dict[str, str]
+
+    def self_hosted_by_gateway(self) -> dict[tuple[str, str], RolledUpApi]:
+        """The self-hosted gateways' APIs by gateway ID and API name, as usage records them."""
+
+        return {
+            (self.runtime_gateways[runtime_id], api.api_name): api
+            for runtime_id, apis in self.self_hosted.items()
+            for api in apis
+        }
+
+
+async def published_apis(
     gateway_repository: GatewayRepository,
     tenant_id: str,
     *,
     now: datetime | None = None,
     endpoint_repository: ModelEndpointRepository | None = None,
-) -> dict[str, list[RolledUpApi]]:
-    """Every model API, model pool and MCP server MOSAIC governs, by gateway ID, named as the logs
-    name them.
+) -> PublishedApis:
+    """Every model API, model pool and MCP server MOSAIC governs, named as the logs name them.
 
     Published and adopted APIs alike: a call to an adopted API can still be linked by its
     subscription, and is otherwise reported as unattributed so administrators see it. A pool counts
     once its API is in API Management. Its members are named by the backend MOSAIC wrote for each
     and, given the endpoints, by the host that backend calls, which is how the rollup places a call
     on the member that served it.
+
+    Self-hosted gateways' APIs are kept apart. The parent's diagnostic settings don't instrument
+    those gateways, and its logs never have the calls they served.
     """
 
     seen_at = now or utc_now()
@@ -217,76 +278,72 @@ async def governed_apis(
         publication.id: publication
         for publication in await gateway_repository.list_publications(tenant_id)
     }
+    mcp_publications = {
+        publication.id: publication
+        for publication in await gateway_repository.list_mcp_publications(tenant_id)
+    }
     endpoints = (
         {endpoint.id: endpoint for endpoint in await endpoint_repository.list_endpoints(tenant_id)}
         if endpoint_repository is not None and pools
         else {}
     )
-    apis: dict[str, dict[str, RolledUpApi]] = {}
+    managed: dict[str, dict[str, RolledUpApi]] = {}
+    self_hosted: dict[str, dict[str, RolledUpApi]] = {}
+    runtime_gateways: dict[str, str] = {}
+
+    def add(
+        gateway_id: str, api: RolledUpApi, publication: Publication | McpPublication | None = None
+    ) -> None:
+        if not API_NAME.fullmatch(api.api_name):
+            logger.warning("usage_api_name_skipped", gateway_id=gateway_id)
+            return
+        if publication is None or not publication.is_self_hosted():
+            managed.setdefault(gateway_id, {}).setdefault(api.api_name, api)
+            return
+        target = publication.runtime_target
+        if target is not None and target.runtime_id is not None:
+            runtime_gateways[target.runtime_id] = gateway_id
+            self_hosted.setdefault(target.runtime_id, {}).setdefault(api.api_name, api)
+
     for model_api in model_apis:
-        name = model_api.api_name.casefold()
-        if not API_NAME.fullmatch(name):
-            logger.warning("usage_api_name_skipped", gateway_id=model_api.gateway_id)
-            continue
-        publication = (
-            publications.get(model_api.publication_id) if model_api.publication_id else None
-        )
-        # Parent diagnostic settings and logs neither instrument nor prove the local runtime.
-        if publication is not None and publication.is_self_hosted():
-            continue
-        apis.setdefault(model_api.gateway_id, {})[name] = RolledUpApi(
-            api_name=name,
-            resource_id=model_api.id,
-            publication_id=model_api.publication_id,
-            kind="model",
-            display_name=model_api.display_name,
-            model_endpoint_id=publication.model_endpoint_id if publication else None,
-            deployment_name=publication.deployment_name if publication else None,
-            subscription_name=publication.subscription_name if publication else None,
-            cost_telemetry=(
-                model_api.cost_telemetry or (
-                    "aggregateOnly"
-                    if publication is not None and publication.provider == "awsBedrock"
-                    else None
-                )
-            ),
-            first_seen_at=seen_at,
-        )
-    local_mcp_ids = {
-        publication.id
-        for publication in await gateway_repository.list_mcp_publications(tenant_id)
-        if publication.is_self_hosted()
-    }
+        publication = publications.get(model_api.publication_id or "")
+        add(model_api.gateway_id, _model_api(model_api, publication, seen_at), publication)
     for server in mcp_servers:
-        if server.publication_id in local_mcp_ids:
-            continue
-        name = server.api_name.casefold()
-        if not API_NAME.fullmatch(name):
-            logger.warning("usage_api_name_skipped", gateway_id=server.gateway_id)
-            continue
-        apis.setdefault(server.gateway_id, {}).setdefault(
-            name,
-            RolledUpApi(
-                api_name=name,
-                resource_id=server.id,
-                publication_id=server.publication_id,
-                kind="mcp",
-                display_name=server.display_name,
-                first_seen_at=seen_at,
-            ),
+        add(
+            server.gateway_id,
+            _mcp_api(server, seen_at),
+            mcp_publications.get(server.publication_id or ""),
         )
     for pool in pools:
-        if not pool.has_applied_api():
-            continue
-        name = pool.api_name.casefold()
-        if not API_NAME.fullmatch(name):
-            logger.warning("usage_api_name_skipped", gateway_id=pool.gateway_id)
-            continue
-        apis.setdefault(pool.gateway_id, {}).setdefault(name, _pool_api(pool, endpoints, seen_at))
+        if pool.has_applied_api():
+            add(pool.gateway_id, _pool_api(pool, endpoints, seen_at))
+    return PublishedApis(
+        managed=_by_name(managed),
+        self_hosted=_by_name(self_hosted),
+        runtime_gateways=runtime_gateways,
+    )
+
+
+def _by_name(apis: Mapping[str, Mapping[str, RolledUpApi]]) -> dict[str, list[RolledUpApi]]:
     return {
-        gateway_id: sorted(by_name.values(), key=lambda api: api.api_name)
-        for gateway_id, by_name in apis.items()
+        key: sorted(by_name.values(), key=lambda api: api.api_name)
+        for key, by_name in apis.items()
     }
+
+
+async def governed_apis(
+    gateway_repository: GatewayRepository,
+    tenant_id: str,
+    *,
+    now: datetime | None = None,
+    endpoint_repository: ModelEndpointRepository | None = None,
+) -> dict[str, list[RolledUpApi]]:
+    """The APIs each API Management service serves itself, by gateway ID."""
+
+    published = await published_apis(
+        gateway_repository, tenant_id, now=now, endpoint_repository=endpoint_repository
+    )
+    return published.managed
 
 
 def _problem_text(routing: LogRouting) -> str:

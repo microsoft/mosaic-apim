@@ -49,6 +49,7 @@ from mosaic_api.services.model_access import with_inherited_limits
 from mosaic_api.services.pool_access import pool_model_offered
 from mosaic_api.services.portal import PortalService
 from mosaic_api.services.pricing import PricingService
+from mosaic_api.services.telemetry import published_apis
 from mosaic_api.usage_telemetry import (
     AttributionRecord,
     MemberUsage,
@@ -59,6 +60,7 @@ from mosaic_api.usage_telemetry import (
     UsageRollupState,
     iso_day,
     month_start,
+    reporting_states,
     rollup_stale_after,
     subscription_attribution_key,
 )
@@ -67,6 +69,10 @@ UsagePeriod = Literal["7d", "30d", "90d"]
 UsageDataSource = Literal["simulated", "logAnalytics"]
 UsageAttribution = Literal["simulated", "measured", "unattributed"]
 Metric = Literal["tokens", "requests"]
+# How MOSAIC counts a grant's calls through a self-hosted gateway. ``bestEffort`` figures come from
+# the gateway's own reports, which can be lost, so they're a minimum. ``notReported`` calls aren't
+# counted at all: no source has been read for the gateway.
+SelfHostedUsage = Literal["bestEffort", "notReported"]
 FreshnessStatus = Literal["current", "delayed", "failing", "pending", "notLinked"]
 
 _PERIOD_DAYS: Mapping[UsagePeriod, int] = {"7d": 7, "30d": 30, "90d": 90}
@@ -203,6 +209,8 @@ class UsageResourceRow(MosaicModel):
     recent_hours: list[UsageHourPoint] = Field(default_factory=list)
     # The cost center the grant charges.
     cost_center: CostCenterRef | None = None
+    # Set only for an API a self-hosted gateway serves.
+    self_hosted: SelfHostedUsage | None = None
 
 
 class CostCenterResourceUsage(MosaicModel):
@@ -231,6 +239,8 @@ class CostCenterUsage(MosaicModel):
     requests: int
     total_tokens: int
     resources: list[CostCenterResourceUsage] = Field(default_factory=list)
+    # Whether a grant under it is on a self-hosted gateway, so the totals may be missing calls.
+    best_effort: bool = False
 
 
 class UsageFreshness(MosaicModel):
@@ -393,6 +403,12 @@ class UsageSource(Protocol):
         """
         ...
 
+    async def self_hosted(
+        self, tenant_id: str, grants: Sequence[Entitlement]
+    ) -> Mapping[str, SelfHostedUsage]:
+        """How the calls are counted for each grant on an API a self-hosted gateway serves."""
+        ...
+
     async def on_behalf_usage(
         self, actor: Actor, *, start: date, end: date
     ) -> Sequence[OnBehalfUse]:
@@ -441,6 +457,11 @@ class SimulatedUsageSource:
         self, tenant_id: str, grants: Sequence[Entitlement], *, start: date, end: date
     ) -> Mapping[str, UsageMetrics] | None:
         return None
+
+    async def self_hosted(
+        self, tenant_id: str, grants: Sequence[Entitlement]
+    ) -> Mapping[str, SelfHostedUsage]:
+        return {}
 
     async def on_behalf_usage(
         self, actor: Actor, *, start: date, end: date
@@ -848,7 +869,9 @@ class RollupUsageSource:
     members, so only the calls the caller made count here.
 
     A day is in a grant's series once its gateway's calls for that day have been rolled up; days
-    before that, or after the last successful rollup, are ones MOSAIC has no figures for.
+    before that, or after the last successful rollup, are ones MOSAIC has no figures for. For an
+    API a self-hosted gateway serves, that gateway's own source is what counts, so its calls are
+    never shown as zero on the strength of the API Management service's logs.
     """
 
     data_source: UsageDataSource = "logAnalytics"
@@ -859,8 +882,10 @@ class RollupUsageSource:
         *,
         interval_seconds: float = 900,
         clock: Callable[[], datetime] | None = None,
+        gateway_repository: GatewayRepository | None = None,
     ) -> None:
         self._repository = repository
+        self._gateways = gateway_repository
         self._interval = timedelta(seconds=interval_seconds)
         self._clock = clock or (lambda: datetime.now(UTC))
 
@@ -884,9 +909,45 @@ class RollupUsageSource:
         return links
 
     async def _states(self, tenant_id: str) -> dict[str, UsageRollupState]:
+        return reporting_states(
+            await self._repository.list_rollup_states(tenant_id),
+            await self._repository.list_runtime_rollup_states(tenant_id),
+        )
+
+    async def _runtime_states(
+        self, tenant_id: str, grants: Sequence[Entitlement]
+    ) -> dict[str, UsageRollupState | None]:
+        """The source's state for each grant on a self-hosted gateway's API; None without one."""
+
+        served = (
+            (await published_apis(self._gateways, tenant_id)).self_hosted
+            if self._gateways is not None
+            else {}
+        )
+        if not served:
+            return {}
+        states = {
+            state.runtime_id: state
+            for state in await self._repository.list_runtime_rollup_states(tenant_id)
+        }
         return {
-            state.gateway_id: state
-            for state in await self._repository.list_rollup_states(tenant_id)
+            grant.id: states.get(runtime_id)
+            for grant in grants
+            for runtime_id, apis in served.items()
+            # The API itself, not its deployment, which the managed gateway may publish as well.
+            if any(api.resource_id == grant.resource.id for api in apis)
+        }
+
+    async def self_hosted(
+        self, tenant_id: str, grants: Sequence[Entitlement]
+    ) -> Mapping[str, SelfHostedUsage]:
+        return {
+            grant_id: (
+                "bestEffort"
+                if state is not None and state.last_success_at is not None
+                else "notReported"
+            )
+            for grant_id, state in (await self._runtime_states(tenant_id, grants)).items()
         }
 
     async def daily_usage(
@@ -922,6 +983,9 @@ class RollupUsageSource:
     ) -> UsageSeries:
         links = await self._links(actor.tenant_id, entitlements)
         states = await self._states(actor.tenant_id)
+        runtimes = await self._runtime_states(
+            actor.tenant_id, [item.entitlement for item in entitlements]
+        )
         keys = sorted({key for link in links.values() for key in link.keys})
         facts = (
             await self._repository.list_facts(
@@ -964,7 +1028,13 @@ class RollupUsageSource:
                 continue
             is_mcp = entitlement.resource.kind == EntitlementResourceKind.MCP_SERVER
             days: dict[date, DailyUsage] = {}
-            covered = _coverage(link.gateway_ids, states)
+            covered = _coverage(
+                [states[gateway_id] for gateway_id in link.gateway_ids if gateway_id in states]
+                if entitlement.id not in runtimes
+                else [state]
+                if (state := runtimes[entitlement.id]) is not None
+                else []
+            )
             if covered is not None:
                 for day in _days(max(start, covered[0]), min(end, covered[1])):
                     days[day] = _measured_zero(is_mcp)
@@ -1010,12 +1080,25 @@ class RollupUsageSource:
         gateway_ids: Iterable[str] = (),
     ) -> UsageFreshness:
         links = await self._links(actor.tenant_id, entitlements)
-        gateways = {gateway_id for link in links.values() for gateway_id in link.gateway_ids}
+        runtimes = await self._runtime_states(
+            actor.tenant_id, [item.entitlement for item in entitlements]
+        )
+        gateways = {
+            gateway_id
+            for grant_id, link in links.items()
+            if grant_id not in runtimes
+            for gateway_id in link.gateway_ids
+        }
         gateways.update(gateway_ids)
         states = await self._states(actor.tenant_id)
+        # A self-hosted gateway with no source has no figures to be current.
+        sources = {state.id: state for state in runtimes.values() if state is not None}
         return usage_freshness(
-            [states[gateway_id] for gateway_id in sorted(gateways) if gateway_id in states],
-            gateways=len(gateways),
+            [
+                *(states[gateway_id] for gateway_id in sorted(gateways) if gateway_id in states),
+                *(sources[state_id] for state_id in sorted(sources)),
+            ],
+            gateways=len(gateways) + len(sources),
             now=self._clock(),
             interval=self._interval,
         )
@@ -1027,6 +1110,11 @@ class RollupUsageSource:
 
         links = await self._links(actor.tenant_id, entitlements)
         states = await self._states(actor.tenant_id)
+        if await self._runtime_states(
+            actor.tenant_id, [item.entitlement for item in entitlements]
+        ):
+            # A self-hosted gateway's reports can be lost, so they never prove what wasn't used.
+            return None, None
         starts: list[datetime] = []
         ends: list[datetime] = []
         for item in entitlements:
@@ -1037,30 +1125,14 @@ class RollupUsageSource:
                 state = states.get(gateway_id)
                 if (
                     state is None
+                    or state.runtime_id is not None
                     or state.last_success_at is None
                     or state.data_available_from is None
                     or state.queried_through is None
                     or state.backfill_status in {"running", "failed"}
                 ):
                     return None, None
-                resource = item.entitlement.resource
-                apis = [
-                    api
-                    for api in state.apis
-                    if (
-                        api.resource_id
-                        == (
-                            resource.scope_id
-                            if resource.kind == EntitlementResourceKind.POOL_MODEL
-                            else resource.id
-                        )
-                        or (
-                            resource.kind == EntitlementResourceKind.MODEL_DEPLOYMENT
-                            and api.model_endpoint_id == resource.scope_id
-                            and api.deployment_name == resource.id
-                        )
-                    )
-                ]
+                apis = [api for api in state.apis if _serves(api, item.entitlement.resource)]
                 if (
                     state.diagnostics_error
                     or not apis
@@ -1123,18 +1195,27 @@ class RollupUsageSource:
         return uses
 
 
-def _coverage(
-    gateway_ids: Iterable[str], states: Mapping[str, UsageRollupState]
-) -> tuple[date, date] | None:
-    """The days any of these gateways has rolled up, from its earliest through its latest."""
+def _serves(api: RolledUpApi, resource: EntitlementResource) -> bool:
+    """Whether calls to a granted resource go through this API."""
+
+    granted = (
+        resource.scope_id if resource.kind == EntitlementResourceKind.POOL_MODEL else resource.id
+    )
+    return api.resource_id == granted or (
+        resource.kind == EntitlementResourceKind.MODEL_DEPLOYMENT
+        and api.model_endpoint_id == resource.scope_id
+        and api.deployment_name == resource.id
+    )
+
+
+def _coverage(states: Iterable[UsageRollupState]) -> tuple[date, date] | None:
+    """The days any of these sources has rolled up, from its earliest through its latest."""
 
     firsts: list[date] = []
     lasts: list[date] = []
-    for gateway_id in gateway_ids:
-        state = states.get(gateway_id)
+    for state in states:
         if (
-            state is None
-            or state.last_success_at is None
+            state.last_success_at is None
             or state.queried_through is None
             or state.data_available_from is None
         ):
@@ -1402,6 +1483,9 @@ class UsageService:
         generation_start = min(start, quota_start, recent_start)
         usage = await self._source.daily_usage(actor, entitlements, start=generation_start, end=end)
         measured = self._source.data_source != "simulated"
+        self_hosted = await self._source.self_hosted(
+            actor.tenant_id, [item.entitlement for item in entitlements]
+        )
         # The caller's model use through MCP servers: only their own share of each application's
         # calls. It's reported apart, because the applications' grants paid for it.
         behalf = await self._source.on_behalf_usage(actor, start=start, end=end) if measured else []
@@ -1547,6 +1631,7 @@ class UsageService:
                 last_used_at=_last_seen(series),
                 recent_hours=_recent_hours(series, now) if measured and series else [],
                 cost_center=book.ref(entitlement.cost_center_id),
+                self_hosted=self_hosted.get(entitlement.id),
             )
             rows.append(row)
 
@@ -1978,6 +2063,7 @@ class UsageService:
         if not mine:
             return []
         everyone = await self._grants.list_entitlements(actor.tenant_id)
+        self_hosted = await self._source.self_hosted(actor.tenant_id, everyone)
         first = month_start(now.date())
         found: list[CostCenterUsage] = []
         for cost_center_id, held in sorted(mine.items()):
@@ -2044,6 +2130,7 @@ class UsageService:
                         resources,
                         key=lambda row: ((row.display_name or "").casefold(), row.resource.id),
                     ),
+                    best_effort=any(grant.id in self_hosted for grant in grants),
                 )
             )
         return sorted(

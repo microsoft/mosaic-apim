@@ -109,8 +109,8 @@ from mosaic_api.services.billing_leases import (
 )
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.pricing_catalog import PublicCatalogService, catalog_book
-from mosaic_api.services.telemetry import governed_apis
-from mosaic_api.usage_telemetry import RolledUpApi
+from mosaic_api.services.telemetry import published_apis
+from mosaic_api.usage_telemetry import RolledUpApi, UsageRollupState
 
 # The unpriced list shows each deployment's use over this many days.
 UNPRICED_DAYS = 30
@@ -583,13 +583,23 @@ class PricingService:
         )
         return Pricer(book, facts, since)
 
+    async def _all_states(self, tenant_id: str) -> list[UsageRollupState]:
+        """Every source's state, self-hosted gateways' first so a gateway's own names win."""
+
+        if self._rollups is None:
+            return []
+        return [
+            *await self._rollups.list_runtime_rollup_states(tenant_id),
+            *await self._rollups.list_rollup_states(tenant_id),
+        ]
+
     async def _first_seen(self, tenant_id: str) -> dict[str, date]:
         """The day MOSAIC first saw a governed API fronting each deployment."""
 
         if self._rollups is None:
             return {}
         seen: dict[str, date] = {}
-        for state in await self._rollups.list_rollup_states(tenant_id):
+        for state in await self._all_states(tenant_id):
             for api in state.apis:
                 for key, since in _fronted_since(api):
                     day = since.date()
@@ -899,13 +909,13 @@ class PricingService:
         tenant = actor.tenant_id
         today = self._today()
         first = today - timedelta(days=UNPRICED_DAYS - 1)
-        book, facts, gateways, governed = await asyncio.gather(
+        book, facts, gateways, published = await asyncio.gather(
             self.book(tenant),
             self.deployments(tenant),
             self._gateways.list_gateways(tenant),
-            governed_apis(self._gateways, tenant, now=self._clock()),
+            published_apis(self._gateways, tenant, now=self._clock()),
         )
-        states = await self._rollups.list_rollup_states(tenant) if self._rollups else []
+        states = await self._all_states(tenant)
         usage: dict[str, tuple[int, int]] = defaultdict(lambda: (0, 0))
         api_usage: dict[tuple[str, str], tuple[int, int]] = defaultdict(lambda: (0, 0))
         # A pool API's calls that no member is known to have served.
@@ -971,7 +981,8 @@ class PricingService:
             )
         names = {gateway.id: gateway.name for gateway in gateways}
         apis = {(state.gateway_id, api.api_name): api for state in states for api in state.apis}
-        for gateway_id, current in governed.items():
+        apis.update(published.self_hosted_by_gateway())
+        for gateway_id, current in published.managed.items():
             for api in current:
                 apis[(gateway_id, api.api_name)] = api
         for (gateway_id, api_name), api in sorted(apis.items()):
