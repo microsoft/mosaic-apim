@@ -1,4 +1,4 @@
-"""Recorded proof runs, and the closed, qualifying and open stages they unlock (ADR 0034)."""
+"""Recorded proof runs, and the closed, qualifying and open stages they unlock (ADR 0035)."""
 
 from datetime import timedelta
 
@@ -19,6 +19,7 @@ from mosaic_api.services.self_hosted import (
     EVIDENCE_LIFETIME,
     RUNTIME_RULES,
     combine_evidence,
+    only_narrows,
     policy_limits,
     recorded_evidence,
 )
@@ -170,6 +171,16 @@ async def test_revoking_needs_no_evidence_but_adding_does(runtime: Runtime, monk
     assert {item.state for item in expired.checks} == {"expired"} and expired.blockers
 
     await runtime.disable(theirs)
+    # The same removal, but someone who keeps access would now be held to another cost center.
+    publication = await runtime.publication()
+    assert publication.applied_access and publication.applied_runtime
+    kept = publication.applied_access.model_copy(update={"grants": [
+        grant.model_copy(update={"cost_center_code": "MOVED"})
+        for grant in publication.applied_access.grants if grant.entitlement_id != theirs.id
+    ]})
+    scope, limits = publication.applied_runtime.evidence_scope, publication.applied_runtime.limits
+    assert not only_narrows(publication, kept, scope, limits)
+
     review = await runtime.review()
     assert review.stage == "open" and review.narrowing and not review.blockers
     await runtime.apply()

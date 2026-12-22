@@ -2199,7 +2199,7 @@ SHOTS: list[Shot] = [
     # Register the fictional edge parent after the provider reviews.
     Shot(
         "console-self-hosted-publication-review", "console", "/models?tab=published", "light",
-        "Published models", actions=(_review_fictional_edge,), height=1750,
+        "Published models", actions=(_review_fictional_edge,), height=2100,
     ),
     Shot(
         "console-self-hosted-publication-review-narrow",
@@ -2208,7 +2208,7 @@ SHOTS: list[Shot] = [
     ),
     Shot(
         "console-self-hosted-mcp-review", "console", "/mcps?tab=published", "light",
-        "Published MCP servers", actions=(_review_fictional_edge_mcp,), height=1900,
+        "Published MCP servers", actions=(_review_fictional_edge_mcp,), height=2300,
     ),
     # The same runtime once proof runs are recorded: qualifying, then open to a colleague.
     Shot(

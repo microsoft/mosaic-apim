@@ -115,7 +115,7 @@ export function RuntimeEvidence({ gatewayId, runtime, onRecorded }: {
     <div className={styles.scroll} tabIndex={0} role="region" aria-label="Runtime checks">
       <table className={styles.table}>
         <thead><tr>
-          <th scope="col">Check</th><th scope="col">Needed to</th><th scope="col">State</th>
+          <th scope="col">Check</th><th scope="col">State</th><th scope="col">Needed to</th>
           <th scope="col">Measured</th><th scope="col">Expires</th>
         </tr></thead>
         <tbody>{runtime.checks.map((item) => {
@@ -127,8 +127,8 @@ export function RuntimeEvidence({ gatewayId, runtime, onRecorded }: {
                 Not seen working yet: {unseen.map((kind) => limitLabels[kind]).join(', ')}
               </Text>}
             </th>
-            <td>{item.neededFor === 'qualifying' ? 'Qualify' : 'Open'}</td>
             <td><span className={state.className}>{state.icon} {state.label}</span></td>
+            <td>{item.neededFor === 'qualifying' ? 'Qualify' : 'Open'}</td>
             <td>{day(item.checkedAt)}</td>
             <td>{day(item.expiresAt)}</td>
           </tr>

@@ -1,4 +1,4 @@
-# ADR 0034: Recorded evidence opens a self-hosted gateway in stages
+# ADR 0035: Recorded evidence opens a self-hosted gateway in stages
 
 **Status:** Accepted. The live proof of the first profile is still to be recorded.
 

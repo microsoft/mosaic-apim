@@ -169,4 +169,4 @@ under their name. MOSAIC refuses a report that:
   two gateways has each gateway's limit.
 - **Exact streaming tokens.** API Management estimates them.
 
-[ADR 0034](adr/0034-self-hosted-evidence.md) records why the gate works this way.
+[ADR 0035](adr/0035-self-hosted-evidence.md) records why the gate works this way.

@@ -359,13 +359,15 @@ def policy_limits(*documents: str | None) -> list[SelfHostedLimitKind]:
 AccessSnapshot = ModelAccessSnapshot | McpAccessSnapshot
 
 
-def _callers(snapshot: AccessSnapshot | None) -> dict[str, tuple[str, str]]:
+def _callers(snapshot: AccessSnapshot | None) -> dict[str, JsonObject]:
+    """Each enabled grant as compiled, so any change to what it allows or requires shows."""
+
     if snapshot is None or not (
         snapshot.settings.entra_enabled or snapshot.settings.keys_enabled
     ):
         return {}
     return {
-        grant.entitlement_id: (grant.object_id.casefold(), grant.intent_digest)
+        grant.entitlement_id: grant.model_dump(mode="json", exclude={"display_name"})
         for grant in snapshot.grants if grant.enabled
     }
 
