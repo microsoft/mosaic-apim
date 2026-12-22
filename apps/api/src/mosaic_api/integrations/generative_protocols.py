@@ -82,6 +82,13 @@ NATIVE_PART_FIELDS: tuple[str, ...] = (
     "thoughtSignature",
     "thought",
 )
+# What each part that holds an object may contain. A function response can carry media of its own in
+# ``parts``, by address as well as inline, so it's held to its name and result.
+NATIVE_PART_OBJECTS: dict[str, tuple[str, ...]] = {
+    "inlineData": ("mimeType", "data"),
+    "functionCall": ("id", "name", "args", "partialArgs", "willContinue"),
+    "functionResponse": ("id", "name", "response"),
+}
 CHAT_REFUSED_MESSAGE_FIELDS: tuple[str, ...] = (
     "audio",
     "video",
@@ -446,7 +453,8 @@ def validate_request(
         if set(body) - set(NATIVE_REQUEST_FIELDS):
             raise ValueError("Unsupported native request field")
         config = body.get("generationConfig", {})
-        if not isinstance(config, dict):
+        # Google also reads each field by its snake_case name, which the checks below don't know.
+        if not isinstance(config, dict) or any("_" in name for name in config):
             raise ValueError("Invalid native generationConfig")
         modalities = config.get("responseModalities", ["TEXT"])
         if (
@@ -467,11 +475,14 @@ def validate_request(
                     raise ValueError(
                         "Only text, inline images and application function parts are allowed"
                     )
+                for kind, fields in NATIVE_PART_OBJECTS.items():
+                    if kind in part and (
+                        not isinstance(part[kind], dict) or set(part[kind]) - set(fields)
+                    ):
+                        raise ValueError(f"Unsupported field in a native {kind} part")
                 if "inlineData" in part:
                     inline = part["inlineData"]
-                    if not isinstance(inline, dict) or set(inline) != {"mimeType", "data"}:
-                        raise ValueError("Invalid inline image part")
-                    _image(inline["data"], inline["mimeType"])
+                    _image(inline.get("data"), inline.get("mimeType"))
                     images += 1
         tools = body.get("tools", [])
         if not isinstance(tools, list) or any(

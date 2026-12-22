@@ -32,6 +32,15 @@ audience, one or two fixed HTTPS calls, and which field of each answer holds the
 It runs after MOSAIC's authorization and limits, so a refused call never reaches the provider. The
 gateway's Entra token goes only to the exchange address, never to the model.
 
+### Where it goes
+
+The exchange is in the API policy, straight after the line that includes MOSAIC's policy fragment.
+The other two ways to sign in, a managed identity or a key, stay in the fragment. This one can't,
+because API Management
+[doesn't support looking up a cached value in a fragment](https://learn.microsoft.com/en-us/azure/api-management/cache-lookup-value-policy#usage-notes).
+The code refuses to write it anywhere else. An API can have only one exchange, because API Management
+allows each cache policy once in a section.
+
 ### No fallback
 
 If a step gives no token, the call ends with a 502 that says only that sign-in failed. A trace
@@ -59,7 +68,8 @@ cached token, as they could read a key today.
 - The policy writes the full Google address for each operation. A caller can't choose the project,
   location or model.
 - Requests are held to the same kind of allowlist as in ADR 0037: Google's standard fields, text and
-  inline images, and functions the caller's application runs.
+  inline images, and functions the caller's application runs. The system instruction is held to it
+  too. A function's result can be data but can't carry images or files of its own.
 
 ## Consequences
 

@@ -580,6 +580,46 @@ def test_native_payload_preserves_opaque_thinking_functions_images_and_defaults(
         )
 
 
+_REMOTE_IMAGE = {"mimeType": "image/png", "fileUri": "gs://fictional/image.png"}
+
+
+@pytest.mark.parametrize(
+    "request_body",
+    [
+        # A function response can hold media of its own, by address or inline.
+        {"functionResponse": {"name": "look", "parts": [{"fileData": _REMOTE_IMAGE}]}},
+        {
+            "functionResponse": {
+                "name": "look",
+                "response": {"image": {"$ref": "a.wav"}},
+                "parts": [{"inlineData": {"mimeType": "audio/wav", "data": "UklGRg=="}}],
+            }
+        },
+        {"functionCall": {"name": "look", "fileData": _REMOTE_IMAGE}},
+        {"inlineData": {"mimeType": "image/png", "data": "", "fileUri": "gs://fictional/a.png"}},
+        {"file_data": _REMOTE_IMAGE},
+    ],
+)
+@pytest.mark.parametrize("place", ["contents", "systemInstruction"])
+def test_native_media_cannot_hide_inside_another_part(
+    request_body: dict[str, object], place: str
+) -> None:
+    turns = {"contents": [{"parts": [{"text": "hello"}]}]}
+    hidden = {"parts": [request_body]}
+    body = {**turns, place: [hidden] if place == "contents" else hidden}
+    with pytest.raises(ValueError):
+        validate_request("vertexGemini", VERTEX_MODEL, body)
+
+
+def test_native_output_rules_cannot_be_passed_by_a_fields_other_name() -> None:
+    body = {
+        "contents": [{"parts": [{"text": "hello"}]}],
+        "generationConfig": {"response_modalities": ["AUDIO"]},
+    }
+    with pytest.raises(ValueError, match="generationConfig"):
+        validate_request("vertexGemini", VERTEX_MODEL, body)
+
+
 def test_custom_payload_keeps_exact_ids_and_client_executed_tool_roundtrips() -> None:
     body = {
         "model": "fictional/Model",

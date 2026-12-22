@@ -15,6 +15,7 @@ from mosaic_api.errors import ValidationError
 from mosaic_api.integrations.generative_protocols import (
     GOOGLE_SCOPE,
     NATIVE_PART_FIELDS,
+    NATIVE_PART_OBJECTS,
     NATIVE_REQUEST_FIELDS,
     STS_URL,
     impersonation_url,
@@ -118,6 +119,15 @@ def vertex_request_guard() -> list[str]:
     def names(values: tuple[str, ...]) -> str:
         return "new [] { " + ", ".join(json.dumps(value) for value in values) + " }"
 
+    objects = [
+        line
+        for kind, fields in NATIVE_PART_OBJECTS.items()
+        for line in (
+            f'var {kind} = part["{kind}"];',
+            f"if ({kind} != null && (!({kind} is JObject) || ((JObject){kind}).Properties().Any("
+            f"item => !{names(fields)}.Contains(item.Name)))) {{ return true; }}",
+        )
+    ]
     return [
         "try {",
         "var body = context.Request.Body.As<JObject>(preserveContent: true);",
@@ -127,6 +137,8 @@ def vertex_request_guard() -> list[str]:
         'var config = body["generationConfig"];',
         "if (config != null) {",
         'if (!(config is JObject) || config["speechConfig"] != null) { return true; }',
+        # Google also reads each field by its snake_case name, which these checks don't know.
+        'if (((JObject)config).Properties().Any(item => item.Name.Contains("_"))) { return true; }',
         'var modalities = config["responseModalities"];',
         "if (modalities != null && (!(modalities is JArray) || "
         '((JArray)modalities).Any(item => (string)item != "TEXT"))) { return true; } }',
@@ -142,15 +154,18 @@ def vertex_request_guard() -> list[str]:
         'var contents = body["contents"] as JArray;',
         "if (contents == null || contents.Count == 0) { return true; }",
         f"var kinds = {names(NATIVE_PART_FIELDS)};",
-        "foreach (var content in contents) {",
+        'var system = body["systemInstruction"];',
+        "var turns = contents.ToList();",
+        "if (system != null) { turns.Add(system); }",
+        "foreach (var content in turns) {",
         'var parts = content["parts"] as JArray;',
         "if (parts == null) { return true; }",
         "foreach (var part in parts) {",
         "if (!(part is JObject) || ((JObject)part).Properties().Any("
         "item => !kinds.Contains(item.Name))) { return true; }",
-        'var inline = part["inlineData"];',
-        "if (inline == null) { continue; }",
-        'var mime = (string)inline["mimeType"];',
+        *objects,
+        "if (inlineData == null) { continue; }",
+        'var mime = (string)inlineData["mimeType"];',
         'if (mime != "image/png" && mime != "image/jpeg") { return true; }',
         "} }",
         "return false;",

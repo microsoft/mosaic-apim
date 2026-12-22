@@ -2382,7 +2382,12 @@ def _facets(
     fragment_facets = classify_traces(
         fragment, fragment_analysis.facets, has_group_grants=enabled_group_grants > 0
     )
-    for facet in [*fragment_facets, *api_analysis.facets]:
+    api_facets = (
+        api_analysis.facets
+        if publication.vertex is None
+        else classify_traces(api, api_analysis.facets, has_group_grants=False)
+    )
+    for facet in [*fragment_facets, *api_facets]:
         facet.managed_by_mosaic = True
         if facet.section == PolicySection.UNKNOWN:
             facet.section = PolicySection.INBOUND
@@ -2602,9 +2607,7 @@ def render_governed_policy(
             append_vertex_route(fragment, publication)
         if key_name is not None:
             set_backend_key(fragment, shape=publication.api_shape, named_value=key_name)
-        elif publication.vertex is not None:
-            append_token_exchange(fragment, google_token_exchange(publication.vertex))
-        else:
+        elif publication.vertex is None:
             auth_attributes = {
                 "resource": managed_identity_resource(
                     publication.api_shape, azure_cloud=snapshot.azure_cloud
@@ -2660,6 +2663,10 @@ def render_governed_policy(
         )
     ET.SubElement(inbound, "base")
     ET.SubElement(inbound, "include-fragment", {"fragment-id": publication.fragment_name})
+    if publication.vertex is not None:
+        # Not in the fragment, which can't look up a cached token. The fragment has already
+        # refused the call or removed the caller's credentials by the time this runs.
+        append_token_exchange(inbound, google_token_exchange(publication.vertex))
     if is_standalone(publication):
         append_owned_forward(
             policies,

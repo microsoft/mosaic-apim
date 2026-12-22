@@ -23,6 +23,7 @@ from mosaic_api.errors import ConflictError, ValidationError
 from mosaic_api.integrations import generative_protocols
 from mosaic_api.integrations.access_policy import render_governed_policy
 from mosaic_api.integrations.generative_protocols import (
+    NATIVE_PART_OBJECTS,
     NATIVE_REQUEST_FIELDS,
     VERTEX_MODEL,
     VERTEX_ORIGIN,
@@ -94,13 +95,22 @@ def test_the_policy_writes_googles_address_and_signs_in_after_every_check() -> N
             "copy-unmatched-params": "false",
         },
     }
-    tags = [element.tag for element in fragment]
-    signs_in = tags.index("cache-lookup-value")
-    # Limits run before the gateway spends anything on signing in.
-    assert "llm-token-limit" in tags[:signs_in] and "llm-token-limit" not in tags[signs_in:]
+    # The fragment authorizes, limits and strips credentials. Only then does the API policy sign in.
+    assert "llm-token-limit" in [element.tag for element in fragment]
+    api = ET.fromstring(policy.api_policy_xml)
+    inbound = api.find("inbound")
+    assert inbound is not None
+    assert [element.tag for element in inbound] == [
+        "base",
+        "include-fragment",
+        "cache-lookup-value",
+        "choose",
+        "set-header",
+    ]
+    assert inbound[-1].attrib == {"name": "Authorization", "exists-action": "override"}
     deleted = {
         str(element.get("name")).casefold()
-        for element in list(fragment)[:signs_in]
+        for element in fragment
         if element.tag == "set-header" and element.get("exists-action") == "delete"
     }
     assert {
@@ -113,12 +123,14 @@ def test_the_policy_writes_googles_address_and_signs_in_after_every_check() -> N
         "ocp-apim-subscription-key",
     } <= deleted
     # The gateway's Azure token is only ever written to a variable, never sent to the model.
-    assert fragment.find("authentication-managed-identity") is None
+    assert fragment.find(".//authentication-managed-identity") is None
+    [identity] = api.iter("authentication-managed-identity")
+    assert identity.get("output-token-variable-name") == "mosaic-exchange-subject"
     assert policy.unrecognized_elements == []
     summaries = " ".join(facet.summary for facet in policy.facets)
     assert "Signs in to Google with the gateway's own identity" in summaries
-    assert "which sign-in step failed" in summaries
-    backend = ET.fromstring(policy.api_policy_xml).find("backend")
+    assert summaries.count("which sign-in step failed") == 1
+    backend = api.find("backend")
     assert backend is not None and backend[0].attrib == {
         "buffer-response": "false",
         "follow-redirects": "false",
@@ -132,6 +144,37 @@ def test_the_gateway_guard_holds_requests_to_the_offline_contract() -> None:
     assert tuple(json.loads(f"[{allowed[1]}]")) == NATIVE_REQUEST_FIELDS
     assert 'item.Name != "functionDeclarations"' in policy
     assert 'mime != "image/png" && mime != "image/jpeg"' in policy
+    for kind, fields in NATIVE_PART_OBJECTS.items():
+        names = ", ".join(json.dumps(field) for field in fields)
+        assert f'var {kind} = part["{kind}"];' in policy
+        assert f"!new [] {{ {names} }}.Contains(item.Name)" in policy
+    # Instructions are held to the same rules as the conversation.
+    assert 'var system = body["systemInstruction"];' in policy
+    assert "if (system != null) { turns.Add(system); }" in policy
+    assert "foreach (var content in turns)" in policy
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {},
+        {"provider": ModelProvider.AZURE_OPENAI, "api_shape": ApiShape.AZURE_OPENAI},
+        {"provider": ModelProvider.AZURE_AI_FOUNDRY, "api_shape": ApiShape.ANTHROPIC_MESSAGES},
+        {
+            "provider": ModelProvider.OPENAI_COMPATIBLE,
+            "api_shape": ApiShape.OPENAI_CHAT,
+            "backend_key_name": "fictional-key",
+        },
+    ],
+)
+def test_no_fragment_uses_a_cached_value(overrides: dict[str, object]) -> None:
+    """API Management refuses a fragment that holds ``cache-lookup-value``."""
+
+    vertex = {} if not overrides else {"vertex": None}
+    policy = render_governed_policy(_vertex_publication(**vertex, **overrides), _snapshot())
+    for name in ("cache-lookup-value", "cache-store-value", "send-request"):
+        assert f"<{name}" not in policy.fragment_xml
+        assert (f"<{name}" in policy.api_policy_xml) is (not overrides)
 
 
 @pytest.mark.parametrize(

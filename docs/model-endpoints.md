@@ -264,8 +264,9 @@ call ends with a 502, and there's no other method to fall back to.
 
 **What callers can send.** Google's `generateContent` and `streamGenerateContent` requests, with
 text, inline PNG or JPEG images, and functions the caller's own application runs. Remote files,
-audio, video and tools that Google runs, such as search, are refused with a 400. Thought signatures
-pass through unchanged. The gateway writes the Google address itself, so a caller can't choose
+audio, video and tools that Google runs, such as search, are refused with a 400. So is an image or
+file inside a function's result; send an image as a part of its own. Thought signatures pass through
+unchanged. The gateway writes the Google address itself, so a caller can't choose
 another project, location or model.
 
 **Checking access.** Only the gateway can sign in to Google, so MOSAIC checks that the settings are

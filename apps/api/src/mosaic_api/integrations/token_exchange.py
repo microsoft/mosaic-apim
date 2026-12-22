@@ -8,6 +8,12 @@ as a bearer token. A :class:`TokenExchange` describes one provider's version, an
 
 There is one way to sign in and no fallback. If any step fails, the call ends with a 502 that says
 only that sign-in failed; what the provider answered never reaches the caller.
+
+Where it goes: in the API policy's own ``<inbound>``, straight after the ``include-fragment`` that
+runs MOSAIC's authorization and limits. It can't go in the fragment. API Management doesn't support
+``cache-lookup-value`` inside a policy fragment, and the matching ``cache-store-value`` stays beside
+it. API Management also allows each of the two only once in a policy section, so an API signs in to
+one provider. :func:`append_token_exchange` refuses any other parent.
 """
 
 import hashlib
@@ -107,17 +113,25 @@ def _validate(exchange: TokenExchange) -> None:
             raise ValueError("A token exchange reads its token from a plain JSON field")
 
 
-def append_token_exchange(parent: ET.Element, exchange: TokenExchange) -> None:
+def append_token_exchange(inbound: ET.Element, exchange: TokenExchange) -> None:
     """Sign in, reusing a cached token, and set the backend's ``Authorization`` header.
 
-    Call it after authorization and limits, so a refused call never reaches the provider, and after
-    every caller credential has been removed. The token is cached in the gateway's own memory, never
+    ``inbound`` is the API policy's own section, never a fragment, and must already include the
+    fragment that authorizes the call, applies limits and removes every caller credential. So a
+    refused call never reaches the provider. The token is cached in the gateway's own memory, never
     in an external cache another system could read.
     """
 
+    if inbound.tag != "inbound" or inbound.find("include-fragment") is None:
+        raise ValueError(
+            "A token exchange goes in the API policy's inbound section, after the fragment that "
+            "authorizes the call. API Management can't look up a cached value inside a fragment."
+        )
+    if inbound.find(".//cache-lookup-value") is not None:
+        raise ValueError("A policy section can hold only one token exchange")
     _validate(exchange)
     ET.SubElement(
-        parent,
+        inbound,
         "cache-lookup-value",
         {
             "key": exchange.cache_key,
@@ -126,7 +140,7 @@ def append_token_exchange(parent: ET.Element, exchange: TokenExchange) -> None:
         },
     )
     miss = ET.SubElement(
-        ET.SubElement(parent, "choose"),
+        ET.SubElement(inbound, "choose"),
         "when",
         {"condition": f"@(String.IsNullOrEmpty({PREVIOUS}))"},
     )
@@ -154,7 +168,7 @@ def append_token_exchange(parent: ET.Element, exchange: TokenExchange) -> None:
         },
     )
     header = ET.SubElement(
-        parent, "set-header", {"name": "Authorization", "exists-action": "override"}
+        inbound, "set-header", {"name": "Authorization", "exists-action": "override"}
     )
     ET.SubElement(header, "value").text = f'@("Bearer " + {PREVIOUS})'
 

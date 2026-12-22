@@ -40,16 +40,43 @@ def _google(**overrides: str) -> TokenExchange:
     )
 
 
+def _inbound() -> ET.Element:
+    inbound = ET.Element("inbound")
+    ET.SubElement(inbound, "base")
+    ET.SubElement(inbound, "include-fragment", {"fragment-id": "fictional"})
+    return inbound
+
+
 def _render(exchange: TokenExchange) -> ET.Element:
-    fragment = ET.Element("fragment")
-    append_token_exchange(fragment, exchange)
-    assert policy_expression_error(ET.tostring(fragment, encoding="unicode")) is None
-    return fragment
+    inbound = _inbound()
+    append_token_exchange(inbound, exchange)
+    assert policy_expression_error(ET.tostring(inbound, encoding="unicode")) is None
+    return inbound
+
+
+def test_an_exchange_goes_only_after_the_fragment_that_authorizes_the_call() -> None:
+    """API Management doesn't support ``cache-lookup-value`` inside a policy fragment."""
+
+    fragment, too_early = ET.Element("fragment"), ET.Element("inbound")
+    ET.SubElement(fragment, "include-fragment")
+    for parent in (fragment, too_early):
+        with pytest.raises(ValueError, match="API policy's inbound section"):
+            append_token_exchange(parent, _google())
+    inbound = _render(_google())
+    assert [element.tag for element in inbound] == [
+        "base",
+        "include-fragment",
+        "cache-lookup-value",
+        "choose",
+        "set-header",
+    ]
+    # Each cache policy is allowed once in a section.
+    with pytest.raises(ValueError, match="only one token exchange"):
+        append_token_exchange(inbound, _google())
 
 
 def test_google_takes_two_fixed_calls_and_stores_nothing_outside_the_gateway() -> None:
-    fragment = _render(_google())
-    lookup, choose, header = fragment
+    lookup, choose, header = list(_render(_google()))[2:]
     miss = choose.find("when")
     assert miss is not None
     assert [element.tag for element in miss] == [
@@ -91,8 +118,7 @@ def test_google_takes_two_fixed_calls_and_stores_nothing_outside_the_gateway() -
 
 
 def test_every_step_that_gives_no_token_ends_the_call_and_says_only_which_step() -> None:
-    fragment = _render(_google())
-    stops = fragment.findall("choose/when/choose/when")
+    stops = _render(_google()).findall("choose/when/choose/when")
     assert len(stops) == 3
     for number, stop in enumerate(stops):
         assert [element.tag for element in stop] == ["trace", "return-response"]

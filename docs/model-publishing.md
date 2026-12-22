@@ -79,7 +79,7 @@ Applying creates, in dependency order:
 | 3 | `mosaic-*` policy fragment | Backend authentication (the gateway's managed identity, or the endpoint's key from the named value), routing to the backend, and, where the gateway's tier supports them, token limit and token metric |
 | 4 | API | The route, created with no `serviceUrl` so removing the fragment fails closed |
 | 5 | Operations | A curated, versioned set per API shape |
-| 6 | API policy | A thin `<include-fragment>` of the MOSAIC fragment |
+| 6 | API policy | A thin `<include-fragment>` of the MOSAIC fragment. For Vertex AI, the sign-in to Google follows it |
 | 7 | Product | Carries the API |
 | 8 | Product/API link | |
 | 9 | Subscription | Only when the publication requires one |
