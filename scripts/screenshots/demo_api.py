@@ -245,10 +245,12 @@ from mosaic_api.services.portal_access import PortalAccessService
 from mosaic_api.services.pricing import PricingService
 from mosaic_api.services.role_budgets import RoleBudgetService
 from mosaic_api.services.self_hosted import RUNTIME_RULES, recorded_evidence
+from mosaic_api.services.tags import TagService
 from mosaic_api.services.teams import TeamsChannelDispatcher, TeamsPersonalDispatcher, TeamsService
 from mosaic_api.services.telemetry import TelemetryService, member_host
 from mosaic_api.services.usage import RollupUsageSource
 from mosaic_api.services.usage_rollup import UsageRollupService
+from mosaic_api.tags import TagDefinition, TagSettingsUpdate
 from PIL import Image, ImageDraw
 from pydantic import SecretStr
 
@@ -792,6 +794,7 @@ class DemoServices:
     pricing: PricingService
     cost_centers: CostCenterService
     attribution: AttributionService
+    tags: TagService
     portal_access: PortalAccessService
     analytics: AnalyticsService
     budgets: BudgetService
@@ -1200,6 +1203,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         pricing=pricing,
         cost_centers=state.cost_center_service,
         attribution=state.attribution_service,
+        tags=state.tag_service,
         portal_access=portal_access,
         analytics=state.analytics_service,
         budgets=budgets,
@@ -1749,6 +1753,14 @@ def _date_history(
         repository.entitlements[grant_id] = entitlement.model_copy(
             update={"created_at": granted.get(grant_id, now - GRANT_AGE)}
         )
+
+
+async def _add_tags(services: DemoServices, actor: Actor, *tags: dict[str, Any]) -> None:
+    current = await services.tags.get(actor)
+    definitions = [*current.definitions, *(TagDefinition.model_validate(tag) for tag in tags)]
+    await services.tags.save(
+        actor, TagSettingsUpdate(revision=current.revision, definitions=definitions)
+    )
 
 
 async def seed_estate(services: DemoServices, tenant_id: str) -> Estate:
@@ -2441,6 +2453,36 @@ async def seed_estate(services: DemoServices, tenant_id: str) -> Estate:
         ),
     )
 
+    def tagged(place: EntitlementResource | str, value: str) -> dict[str, Any]:
+        where = (
+            {"cost_center_id": estate.cost_centers[place]}
+            if isinstance(place, str)
+            else {"resource": place.model_dump()}
+        )
+        return {**where, "value": value}
+
+    def mcp(resource_id: str) -> EntitlementResource:
+        return EntitlementResource.model_validate({"kind": "mcpServer", "id": resource_id})
+
+    # Also saved first, so the gateways already record the ones read from a caller's token.
+    await _add_tags(
+        services,
+        admin,
+        {"key": "department", "label": "Department", "source": "claim", "claim": "department",
+         "everywhere": True},
+        {"key": "app", "label": "Application", "source": "claim", "claim": "azp",
+         "everywhere": True, "values": [{"match": VS_CODE, "value": "vs-code"},
+                                        {"match": AZURE_CLI, "value": "azure-cli"}]},
+        {"key": "program", "label": "Program", "source": "static",
+         "uses": [tagged("CI-204", "apollo"), tagged("CS-110", "helios")]},
+        {"key": "tier", "label": "Tier", "source": "static",
+         "uses": [tagged(model(gpt4o), "standard"), tagged(model(phi4), "standard"),
+                  tagged(pool_model(sonnet), "premium"), tagged(pool_model(opus), "premium")]},
+        {"key": "data", "label": "Data", "source": "static",
+         "uses": [tagged(mcp(published_docs_mcp), "internal"),
+                  tagged(mcp(service_desk_mcp), "restricted")]},
+    )
+
     cost_center_limits: dict[str, list[CostCenterLimit]] = {
         "CI-204": [
             CostCenterLimit(
@@ -2989,6 +3031,13 @@ async def seed_estate(services: DemoServices, tenant_id: str) -> Estate:
                 ],
             }),
         )
+    # Saved after every gateway was applied, so the Tags page has one that waits for a review.
+    await _add_tags(
+        services,
+        admin,
+        {"key": "project", "label": "Project", "source": "claim", "claim": "project_code",
+         "uses": [{"cost_center_id": estate.cost_centers["CLM-520"]}]},
+    )
     return estate
 
 
