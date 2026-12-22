@@ -1,4 +1,4 @@
-# ADR 0037: Signed price updates, published apart from the application
+# ADR (next free number): Signed price updates, published apart from the application
 
 **Status:** Proposed
 
