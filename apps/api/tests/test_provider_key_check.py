@@ -316,6 +316,26 @@ class TestEndpoint:
         assert provider.requests == []
         assert checked.access.message == ADMIN_KEY_MESSAGE
 
+    async def test_requiring_us_processing_during_a_check_is_kept(
+        self, world: KeyWorld, provider: FakeProvider
+    ) -> None:
+        endpoint = await world.register(**_overrides())
+
+        async def slow_check(check: ProviderKeyCheck, origin: str, key: str) -> KeyCheckResult:
+            await world.service.update(
+                ACTOR,
+                endpoint.id,
+                ModelEndpointUpdate.model_validate({"anthropic": {"usProcessingOnly": True}}),
+            )
+            return await provider.probe.check(check, origin, key)
+
+        world.service._provider_key_probe = slow_check
+        await world.service.preflight(ACTOR, endpoint.id, check_provider_key=True)
+
+        saved = await world.service.get_endpoint(ACTOR, endpoint.id)
+        assert saved.status == ModelEndpointStatus.CONNECTED
+        assert saved.anthropic is not None and saved.anthropic.us_processing_only
+
     async def test_an_azure_endpoint_is_checked_as_before(
         self, world: KeyWorld, provider: FakeProvider
     ) -> None:

@@ -1003,12 +1003,27 @@ class ModelEndpointService:
     async def _save_keyed(
         self, actor: Actor, endpoint: ModelEndpoint, credential: CredentialReference
     ) -> ModelEndpoint:
-        await self._repository.save_credential(
-            credential, self._audit(actor, "credentialReference.recorded", credential.id)
-        )
-        return await self._repository.create_endpoint(
-            endpoint, self._audit(actor, "modelEndpoint.registered", endpoint.id)
-        )
+        """Record a registration, unless another one took its place since it was checked.
+
+        Both would share one credential reference. The later one would point it at its own secret,
+        then delete that secret when it was refused, and leave the earlier endpoint without a key.
+        """
+
+        async with scope_lease(
+            self._gateways, actor.tenant_id, endpoint_mutation_scope(endpoint.id)
+        ):
+            existing = await self._repository.get_endpoint(actor.tenant_id, endpoint.id)
+            if existing is not None:
+                raise ConflictError(
+                    f"This model endpoint is already registered, as {existing.name}.",
+                    details={"id": existing.id, "name": existing.name},
+                )
+            await self._repository.save_credential(
+                credential, self._audit(actor, "credentialReference.recorded", credential.id)
+            )
+            return await self._repository.create_endpoint(
+                endpoint, self._audit(actor, "modelEndpoint.registered", endpoint.id)
+            )
 
     async def _register_compatible(
         self, actor: Actor, request: ModelEndpointCreate

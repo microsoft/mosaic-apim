@@ -21,6 +21,7 @@ from key_vault_double import SECRET_URI, VAULT_NAME, FakeKeyStore
 from mosaic_api.config import Settings
 from mosaic_api.domain import (
     KeyVaultSecretId,
+    ModelEndpoint,
     ModelEndpointCreate,
     ModelEndpointStatus,
     ModelEndpointUpdate,
@@ -46,6 +47,7 @@ from mosaic_api.observability import render_exceptions
 from mosaic_api.services import model_endpoints
 from pydantic import SecretStr
 from pydantic import ValidationError as PydanticValidationError
+from test_anthropic_api import _overrides as anthropic_overrides
 from test_key_endpoints import ACTOR, KEY, ORIGIN, PROJECT_URL, KeyWorld, keyed
 from test_key_publishing import CLAUDE_API, CLAUDE_KEY, KeyHarness
 
@@ -95,6 +97,17 @@ async def world(store: FakeKeyStore) -> KeyWorld:
     await built.add_gateway()
     built.grant()
     return built
+
+
+async def stored_secret_uri(world: KeyWorld, endpoint: ModelEndpoint) -> str:
+    """Where the endpoint's credential reference says its key is."""
+
+    assert endpoint.credential_reference_id is not None
+    credential = await world.endpoint_repository.get_credential(
+        ACTOR.tenant_id, endpoint.credential_reference_id
+    )
+    assert credential is not None
+    return str(credential.secret_uri)
 
 
 def stored_secret(world: KeyWorld) -> str:
@@ -220,6 +233,47 @@ class TestRegistration:
         # The vault keeps a deleted secret's name, so a removed endpoint registered again needs
         # a name it hasn't used.
         assert len(names) == 2
+
+    @pytest.mark.parametrize("provider", ["azure", "anthropic"])
+    async def test_two_registrations_at_once_leave_the_first_ones_key_in_use(
+        self, provider: str
+    ) -> None:
+        class MeetingKeyStore(FakeKeyStore):
+            """Holds each write until both registrations are past their duplicate check."""
+
+            def __init__(self) -> None:
+                super().__init__()
+                self.both = asyncio.Event()
+
+            async def put(
+                self, secret: KeyVaultSecretId, value: SecretStr, *, tags: dict[str, str]
+            ) -> None:
+                await super().put(secret, value, tags=tags)
+                if len(self.versions) == 2:
+                    self.both.set()
+                await self.both.wait()
+
+        store = MeetingKeyStore()
+        world = KeyWorld(key_store=store)
+        request = (
+            pasted()
+            if provider == "azure"
+            else keyed(**anthropic_overrides(credential_secret_uri=None, api_key=KEY))
+        )
+
+        results = await asyncio.gather(
+            world.service.register(ACTOR, request),
+            world.service.register(ACTOR, request),
+            return_exceptions=True,
+        )
+
+        [endpoint] = [result for result in results if isinstance(result, ModelEndpoint)]
+        [refused] = [result for result in results if isinstance(result, BaseException)]
+        # The refused one deletes only its own secret, so the endpoint's key still works.
+        assert store.current(await stored_secret_uri(world, endpoint)) == KEY
+        assert len(store.versions) == 1
+        assert isinstance(refused, ConflictError)
+        assert refused.details == {"id": endpoint.id, "name": endpoint.name}
 
     async def test_a_resource_already_registered_is_refused_before_any_key_is_stored(
         self, world: KeyWorld, store: FakeKeyStore
