@@ -55,7 +55,10 @@ from mosaic_api.repositories import (
     GatewayRepository,
     ModelEndpointRepository,
 )
-from mosaic_api.repositories.model_onboarding import ModelOnboardingRepository
+from mosaic_api.repositories.model_onboarding import (
+    MAX_LISTED_EVENTS,
+    ModelOnboardingRepository,
+)
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.environments import load_environment_catalog
 from mosaic_api.services.model_lifecycle import ModelLifecycleService
@@ -401,6 +404,13 @@ class ModelOnboardingService:
             )
         }
         fresh = [item for item in found if item.id not in known]
+        if len(known) >= MAX_LISTED_EVENTS:
+            # The list was cut short, so an older event may be missing from it.
+            fresh = [
+                item
+                for item in fresh
+                if await self._repository.get_event(item.tenant_id, item.id) is None
+            ]
         for index, chunk in enumerate(batched(fresh, _EVENTS_PER_BATCH)):
             await self._repository.save(
                 list(chunk),

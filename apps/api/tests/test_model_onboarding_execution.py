@@ -7,7 +7,7 @@ import pytest
 from mosaic_api.domain import ModelAccessSettings
 from mosaic_api.errors import ConflictError, UpstreamError
 from mosaic_api.model_deployments import DeploymentRecoveryRequest
-from mosaic_api.model_onboarding import PlanStatus
+from mosaic_api.model_onboarding import OnboardingSettingsUpdate, PlanStatus
 from mosaic_api.model_pools import ModelPoolCreate, ModelPoolUpdate, PoolMemberSpec, PoolModelSpec
 from mosaic_api.services.model_pools import has_unapplied_changes
 from onboarding_estate import ADMIN, NEW, OnboardingEstate, catalog_model
@@ -308,6 +308,60 @@ async def test_a_pool_update_from_a_stale_read_is_refused(estate: OnboardingEsta
         await estate.pools.update(
             ADMIN, pool_id, ModelPoolUpdate(max_retries=1), expected_intent="something else"
         )
+
+
+# -- turning automation off -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("stop", ["automation", "policy"])
+@pytest.mark.parametrize("after", ["review", "deploy"])
+async def test_turning_it_off_stops_the_next_write(
+    estate: OnboardingEstate, stop: str, after: str
+) -> None:
+    await estate.save_policy(
+        mode="autoApply", exposure=estate.publish_exposure(), guardrails={"minimumAgeHours": 0}
+    )
+    await estate.automate()
+    await estate.release(catalog_model(**NEW))
+    estate.clock.move(days=1)
+    runner = estate.onboarding._runner
+    advance = runner.advance
+
+    async def watched(plan: Any) -> bool:
+        deploy = plan.step("deploy")
+        ready = deploy.reviewed_plan_id is not None and deploy.run_id is None
+        if (ready if after == "review" else deploy.status == "succeeded") and not off:
+            off.append(True)
+            if stop == "automation":
+                settings = await estate.onboarding.settings(plan.tenant_id)
+                await estate.onboarding.update_settings(
+                    ADMIN,
+                    OnboardingSettingsUpdate(
+                        expected_revision=settings.revision,
+                        watch_enabled=False,
+                        automation_enabled=False,
+                    ),
+                )
+            else:
+                (policy,) = await estate.onboarding.list_policies(ADMIN)
+                await estate.onboarding.delete_policy(ADMIN, policy.id, policy.revision)
+        return bool(await advance(plan))
+
+    off: list[bool] = []
+    runner.advance = watched
+    await estate.run_pass()
+    view = await estate.view()
+    assert off and view.plan is not None
+    if after == "review":
+        assert view.outcome == "staged" and estate.azure.writes == []
+    else:
+        assert view.outcome == "needsAttention" and len(estate.azure.writes) == 1
+        assert "not published" in (view.plan.reason or "")
+        # A person can finish what automation started.
+        await estate.onboarding.resume(ADMIN, view.event.id)
+        await estate.settle()
+        assert (await estate.view()).outcome == "applied"
+        assert len(estate.azure.writes) == 1
 
 
 # -- one worker at a time -------------------------------------------------------------------------

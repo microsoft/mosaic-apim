@@ -248,6 +248,25 @@ class OnboardingRunner:
         )
         return True
 
+    async def _halted(self, plan: OnboardingPlan) -> str | None:
+        """Why an automatic plan may not make its next write, read immediately before it.
+
+        Turning automation or the policy off stops what hasn't been sent, not only what hasn't
+        started. A plan a person approved isn't affected.
+        """
+
+        if not plan.automatic:
+            return None
+        settings, policy = await asyncio.gather(
+            self._repository.get_settings(plan.tenant_id),
+            self._repository.get_policy(plan.tenant_id, plan.policy_id),
+        )
+        if settings is None or not settings.automation_enabled:
+            return "Automatic deployment was turned off."
+        if policy is None or not policy.enabled or policy.revision != plan.policy_revision:
+            return "Its policy was changed, turned off or deleted."
+        return None
+
     # -- deploy ---------------------------------------------------------------------------------
 
     async def _deploy(self, plan: OnboardingPlan, step: PlanStep) -> bool:
@@ -263,6 +282,8 @@ class OnboardingRunner:
             await self._save(plan, step, reviewed_plan_id=reviewed.id)
             return True
         if step.run_id is None:
+            if (halted := await self._halted(plan)) is not None:
+                return await self._back_to_staged(plan, step, halted)
             try:
                 # Idempotent for this deployment plan: after a restart it returns the same run.
                 run = await executor.apply(actor, plan.endpoint_id, step.reviewed_plan_id)
@@ -362,6 +383,12 @@ class OnboardingRunner:
                 return True
             await self._save(plan, step, reviewed_plan_id=reviewed_id, target_id=target)
             return True
+        if (halted := await self._halted(plan)) is not None:
+            return await self._ask(
+                plan,
+                step,
+                f"{name} is deployed but not published. {halted} Continue to publish it.",
+            )
         # Saved first: a run's ID is random, so a restart must know that one may exist.
         await self._save(plan, step, apply_sent=True)
         saved = await self._reload(plan)
@@ -536,6 +563,12 @@ class OnboardingRunner:
                 message=step.message or f"{pool.display_name} already has it.",
             )
             return True
+        if (halted := await self._halted(plan)) is not None:
+            return await self._ask(
+                plan,
+                step,
+                f"{name} is deployed, but the pool isn't updated. {halted} Continue to finish it.",
+            )
         if step.pool_intent is None:
             if pending:
                 return await self._ask(
