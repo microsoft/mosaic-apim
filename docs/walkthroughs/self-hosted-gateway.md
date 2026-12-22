@@ -76,5 +76,5 @@ When every check reads **Confirmed** and no limit is listed as not seen, the run
 
 - Run the verifier again within 30 days. See
   [Renew, revoke and unpublish](../self-hosted-gateways.md#renew-revoke-and-unpublish).
-- The calls won't appear in MOSAIC's usage pages. See
-  [What MOSAIC doesn't measure](../self-hosted-gateways.md#what-mosaic-doesnt-measure).
+- Set up usage reporting on the runtime's page, so that its calls appear in usage, cost and budgets.
+  See [Count its usage](../self-hosted-gateways.md#count-its-usage).

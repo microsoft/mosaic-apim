@@ -4,7 +4,8 @@ This guide is for administrators who run MOSAIC. It explains how MOSAIC measures
 model APIs and MCP servers it governs, how to set up a gateway so that its use can be measured, how
 current the figures are, and what each one means. The README's
 [Usage and analytics](analytics-reference.md#usage-and-analytics) section lists the views and routes, and
-[ADR 0019](adr/0019-usage-telemetry.md) records the design. [Pricing](pricing.md) explains how
+[ADR 0019](adr/0019-usage-telemetry.md) records the design, and
+[ADR 0038](adr/0038-self-hosted-usage.md) covers self-hosted gateways. [Pricing](pricing.md) explains how
 MOSAIC turns the usage into cost.
 
 ## How MOSAIC measures usage
@@ -51,6 +52,11 @@ A pool's policy also writes a `mosaic-attempt v=1` trace after each attempt, nam
 the backend, host, and path it called, and the status it got. The rollup job ignores these traces.
 A pool's **Health** card in the console queries the workspace for them when it opens, as a
 gateway's **Telemetry** check does, and needs the same Monitoring Reader role.
+
+A [self-hosted gateway](self-hosted-gateways.md) sends none of these logs. The same job counts its
+calls from the traces and token metric it sends to Application Insights, once an administrator
+[sets that up](self-hosted-gateways.md#count-its-usage). Each self-hosted gateway is read and kept
+apart, so one that can't be read never changes another gateway's figures.
 
 ## Set up a gateway
 
@@ -536,7 +542,8 @@ for it.
 The workspace bills ingestion by the gigabyte. Each governed call adds one row to the gateway log,
 and a model call adds at least one row to the LLM log. Logging no headers or bodies keeps the rows
 small. The bootstrap gateway's Application Insights diagnostic logs at Information too, so each
-governed call also adds a trace there. To stop them, set that diagnostic's verbosity to Error.
+governed call also adds a trace there. To stop them, set that diagnostic's verbosity to Error, unless
+self-hosted gateways use it: MOSAIC counts their calls from those traces, at least two for each call.
 What the calls themselves cost is in the Cost tab, described in [Pricing](pricing.md).
 
 The rollups store totals, not calls. Their size grows with the number of callers and APIs, not with

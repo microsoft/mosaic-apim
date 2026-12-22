@@ -1,4 +1,4 @@
-"""Where a self-hosted gateway's calls are counted from, and whether they arrive. See ADR 0036.
+"""Where a self-hosted gateway's calls are counted from, and whether they arrive. See ADR 0038.
 
 A self-hosted gateway sends no resource logs, so MOSAIC counts its calls from the Application
 Insights resource it reports to. An administrator names that resource. MOSAIC suggests the one API
@@ -461,7 +461,8 @@ class RuntimeUsageService:
                 "Nothing is published on this gateway yet."
                 if not apis
                 else f"None arrived in the last {PROBE_HOURS} hours. If the gateway was called, "
-                "review and apply what's published on it again, so its policy reports each call."
+                "what's published on it may be older than usage reporting: close it, apply, and "
+                "prove it again."
             )
         return RuntimeUsageCheck(
             id="calls",

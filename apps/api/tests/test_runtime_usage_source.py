@@ -269,7 +269,7 @@ async def test_checks_before_any_call_say_what_to_expect(setup: Setup) -> None:
         "tokens": "warning",
         "sampling": "unknown",
     }
-    assert "review and apply" in checks["calls"]["detail"]
+    assert "close it, apply, and prove it again" in checks["calls"]["detail"]
 
 
 @pytest.mark.parametrize(

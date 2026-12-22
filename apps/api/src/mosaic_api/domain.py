@@ -3204,7 +3204,7 @@ class SelfHostedGateway(Entity):
     image_version: str
     image_digest: str | None = None
     mcp_discovery_link: str | None = Field(default=None, exclude_if=_unset)
-    # Where its calls are counted from. None until an administrator chooses. See ADR 0036.
+    # Where its calls are counted from. None until an administrator chooses. See ADR 0038.
     usage_source: SelfHostedUsageSource | None = Field(default=None, exclude_if=_unset)
 
 

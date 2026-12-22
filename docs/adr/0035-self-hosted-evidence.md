@@ -69,9 +69,9 @@ MOSAIC checks this before it claims the run, so a refusal leaves nothing to reco
 - MOSAIC can't unpublish from a runtime that no longer exists, because nothing is left to show that
   its former callers are refused. An administrator can close the publication, but its API Management
   resources and MOSAIC's record stay. This is a known gap.
-- Usage and spending on self-hosted gateways stay unmeasured, because
-  [ADR 0019](0019-usage-telemetry.md) reads resource logs that these gateways don't send. The console
-  says so in each review.
+- This decision left usage and spending on self-hosted gateways unmeasured, because
+  [ADR 0019](0019-usage-telemetry.md) reads resource logs that these gateways don't send.
+  [ADR 0038](0038-self-hosted-usage.md) counts them from Application Insights.
 
 ## Alternatives considered
 
