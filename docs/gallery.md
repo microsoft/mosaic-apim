@@ -217,33 +217,39 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-register-vertex.png" alt="Native Vertex registration with fixed US multi-region, independent authentication choices and explicit execution-evidence limitations">
-      <p><b>Register native Vertex.</b> Declare the exact native Gemini route and authentication
-      intent without contacting Google; registration does not establish gateway readiness or access.</p>
+      <img src="images/screenshots/console-register-vertex.png" alt="The Google Vertex AI registration form, with a warning that data leaves Azure">
+      <p><b>Register Google Vertex AI.</b> Enter the Google project and sign-in
+      settings for Gemini. Registering saves them without contacting Google or giving anyone access.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-register-custom-chat.png" alt="Governed custom chat registration with an exact model ID, a Key Vault reference and public HTTPS limitations">
-      <p><b>Register governed custom chat.</b> Review the approved origin, exact declared model and
-      external-processing boundary before saving configuration, separate from publication and grants.</p>
+      <img src="images/screenshots/console-register-custom-chat.png" alt="The OpenAI-compatible registration form, with an address, a Key Vault secret and an exact model ID">
+      <p><b>Register an OpenAI-compatible endpoint.</b> Give a provider's address, the Key
+      Vault secret that holds its key, and the exact model IDs. The page warns that data leaves Azure.</p>
     </td>
   </tr>
   <tr>
     <td colspan="2" valign="top">
-      <img src="images/screenshots/console-register-vertex-mobile.png" alt="Native Vertex registration at 390 pixels in dark mode with wrapped Guided stages and stacked consequence guidance">
-      <p><b>Register on mobile.</b> The same four stages and unresolved execution warnings remain
-      visible in a stacked workspace; no Google call or publication is made.</p>
+      <img src="images/screenshots/console-register-vertex-mobile.png" alt="The Google Vertex AI registration form at 390 pixels in dark mode">
+      <p><b>Register on a phone.</b> The same four steps, warning and fields in one column.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-vertex-review.png" alt="A fictional native Vertex publication reviewed offline with explicit execution blockers and disabled Apply">
-      <p><b>Review Vertex without applying.</b> Inspect saved routing, authentication and access
-      consequences while unproved execution keeps Apply blocked; this is not a usable connection.</p>
+      <img src="images/screenshots/console-vertex-review.png" alt="A Vertex AI publish review listing three gateway checks that are not proven, with Apply turned off">
+      <p><b>See what Apply is waiting for.</b> The review lists each gateway check and
+      its state, where calls would go, and the saved settings. Apply stays off until every check is
+      proven.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-vertex-review-mobile.png" alt="The same blocked Vertex review at 390 pixels in dark mode">
-      <p><b>Keep blockers visible on mobile.</b> Review the same exact intent in a stacked workspace
-      without hiding the unavailable execution or creating gateway access.</p>
+      <img src="images/screenshots/console-vertex-review-mobile.png" alt="The same Vertex AI review at 390 pixels in dark mode">
+      <p><b>Review on a phone.</b> The same checks, warnings and settings in one column.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <img src="images/screenshots/console-compatible-release.png" alt="A publish review for an OpenAI-compatible model, starting with a warning that data leaves Azure">
+      <p><b>Review an OpenAI-compatible model.</b> The review starts with where the data goes and how
+      the key is protected, then lists what Apply would change.</p>
     </td>
   </tr>
   <tr>

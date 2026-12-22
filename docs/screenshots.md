@@ -199,9 +199,9 @@ get the original estate back. Before committing, refresh every affected shot wit
 `--reuse-servers`; changes to shared navigation require the full gallery.
 
 Browser contexts isolate each shot's UI state, not the shared demo API. Keep mutation shots at
-the end of `SHOTS`. The Vertex and Bedrock review pairs save fictional endpoints and publications
-through the loopback demo API, and review without applying or granting access. The self-hosted
-shots run after both pairs so their fictional parent and publication drafts do not appear in the
+the end of `SHOTS`. The Vertex, OpenAI-compatible and Bedrock reviews save fictional endpoints and
+publications through the loopback demo API, and review without applying or granting access. The
+self-hosted shots run after them so their fictional parent and publication drafts do not appear in the
 provider views. Their later stages apply grants and record invented proof runs through MOSAIC's own
 services, on the fictional runtime only. `console-model-change-review` stays last: it saves unapplied GPT-4o access intent that would
 otherwise make connection shots show pending changes. No connection or estate-overview shots
@@ -454,11 +454,12 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-catalog-summary-review` | Console | `/models`, GPT-4o mini **Edit catalog summary > Review summary**, before/after copy and exact-offering preview; never saved | Light | Review catalog copy |
 | `console-register-key-endpoint` | Console | `/models?register=1`, **Azure AI with an API key** tab with a pasted, masked key, filled in and never submitted | Light | Register with an API key |
 | `console-register-bedrock` | Console | `/models?register=1`, **AWS Bedrock** declaration-only registration with Guided release stages, never submitted | Light | Register Bedrock |
-| `console-register-vertex` | Console | `/models?register=1`, explicit **Google Vertex AI**, fixed native US multi-region and fictional federation fields; never submitted | Light | Register native Vertex |
-| `console-register-vertex-mobile` | Console | The same Vertex registration at 390px, wrapped stages and stacked unresolved-execution guidance | Dark | Register on mobile |
-| `console-register-custom-chat` | Console | `/models?register=1`, **OpenAI compatible**, public HTTPS origin, exact slash-qualified model and Key Vault reference; never submitted | Light | Register governed custom chat |
-| `console-vertex-review` | Console | `/models`, saved fictional native Vertex publication, no-write Review, explicit execution blockers and disabled Apply | Light | Review Vertex without applying |
-| `console-vertex-review-mobile` | Console | The same blocked Vertex review at 390px with stacked release guidance | Dark | Keep blockers visible on mobile |
+| `console-register-vertex` | Console | `/models?register=1`, **Google Vertex AI**, the data-leaves-Azure warning and fictional sign-in fields; never submitted | Light | Register Google Vertex AI |
+| `console-register-vertex-mobile` | Console | The same Vertex registration at 390px | Dark | Register on a phone |
+| `console-register-custom-chat` | Console | `/models?register=1`, **OpenAI compatible**, the data-leaves-Azure warning, an address with a base path, an exact model ID and a Key Vault reference; never submitted | Light | Register an OpenAI-compatible endpoint |
+| `console-vertex-review` | Console | `/models`, saved fictional Vertex publication, its review with the gateway checks, and Apply turned off | Light | See what Apply is waiting for |
+| `console-compatible-release` | Console | `/models`, saved fictional OpenAI-compatible publication and its executable review; never applied | Light | Review an OpenAI-compatible model |
+| `console-vertex-review-mobile` | Console | The same Vertex review at 390px | Dark | Review on a phone |
 | `console-bedrock-release` | Console | `/models`, saved fictional Bedrock publication opened in the real reviewed Guided release workspace; no apply or grant | Light | Review Bedrock publication |
 | `console-bedrock-release-mobile` | Console | The same reviewed fictional publication at 390px, with stacked workspace and release stages | Dark | Review Bedrock on mobile |
 | `console-key-endpoint` | Console | `/models?tab=endpoints`, Fabrikam partner Foundry selected, scrolled to its **Access** card with **Replace API key** | Dark | Endpoint reached with an API key |

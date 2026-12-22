@@ -601,3 +601,16 @@
   min-width: 0;
   max-width: 100%;
 }
+
+.readinessLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.executionReadiness {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}

@@ -157,8 +157,8 @@ def render_publication_policy(publication: Publication) -> PublicationPolicy:
 
     if publication.api_shape in {ApiShape.VERTEX_GEMINI, ApiShape.OPENAI_CHAT}:
         raise ValidationError(
-            "External model execution policies are unproved. Use offline draft review; "
-            "no forwarding policy can be rendered for this contract."
+            "A model outside Azure is published only with governed access. "
+            "MOSAIC writes no forwarding policy without it."
         )
     fragment = ET.Element("fragment")
     key_name = publication.backend_key_name

@@ -1051,6 +1051,8 @@ class EndpointAccess(MosaicModel):
     missing_actions: list[str] = Field(default_factory=list)
     remediation: AccessRemediation | None = None
     message: str | None = None
+    # What a real gateway still has to show before anything from this endpoint can be applied.
+    unproven_checks: list[str] = Field(default_factory=list, exclude_if=_unset)
 
 
 class GatewayRuntimeAccess(MosaicModel):
@@ -1427,8 +1429,9 @@ class ModelEndpoint(Entity):
     def uses_backend_key(self) -> bool:
         """Whether this endpoint uses a backend secret reference.
 
-        Legacy generic records remain inactive. External opt-ins still need separately proved
-        runtime execution; service-account signing material is not a Vertex API key.
+        Legacy generic records remain inactive. Whether an external opt-in can be applied is a
+        separate question, answered by its runtime proofs; service-account signing material is not
+        a Vertex API key.
         """
 
         return (
@@ -1440,6 +1443,11 @@ class ModelEndpoint(Entity):
         return self.provider == ModelProvider.GOOGLE_VERTEX or (
             self.provider == ModelProvider.OPENAI_COMPATIBLE and self.compatible_chat
         )
+
+    def key_is_unverified(self) -> bool:
+        """Whether MOSAIC has no free request that tells if the provider accepts the key."""
+
+        return self.is_bedrock() or self.provider == ModelProvider.OPENAI_COMPATIBLE
 
     def is_bedrock(self) -> bool:
         return self.provider == ModelProvider.AWS_BEDROCK
@@ -4642,6 +4650,15 @@ class PublishPlanStep(MosaicModel):
     stage: Literal["prepare", "policy", "activate"] | None = None
 
 
+class ReadinessCheck(MosaicModel):
+    """One thing Apply waits for, worded for the administrator who reads the review."""
+
+    key: str
+    label: str
+    detail: str
+    state: Literal["confirmed", "unproven", "failed", "expired"]
+
+
 class PublishPlan(Entity):
     """A deterministic, persisted description of the writes an apply will perform.
 
@@ -4676,6 +4693,7 @@ class PublishPlan(Entity):
     runtime_snapshot: AppliedSelfHostedRuntime | None = Field(default=None, exclude_if=_unset)
     executable: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     execution_blocked_reasons: list[str] = Field(default_factory=list, exclude_if=_unset)
+    execution_checks: list[ReadinessCheck] = Field(default_factory=list, exclude_if=_unset)
 
 
 class PublishStepResult(MosaicModel):

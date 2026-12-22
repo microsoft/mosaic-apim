@@ -63,6 +63,7 @@ from mosaic_api.domain import (
     PublishRunStatus,
     PublishStepResult,
     PublishStepStatus,
+    ReadinessCheck,
     ReadinessFreshness,
     ReviewField,
     SelfHostedGateway,
@@ -114,6 +115,15 @@ from mosaic_api.integrations.bedrock import (
     inherited_policy_digest,
     is_standalone,
     standalone_reason,
+)
+from mosaic_api.integrations.chat_policy import CHAT_PLAN_NOTES, is_external_chat
+from mosaic_api.integrations.generative_protocols import (
+    CONTRACT_VERSION,
+    boundary_notice,
+    custom_operation_url,
+    publication_blockers,
+    runtime_proofs,
+    vertex_operation_url,
 )
 from mosaic_api.integrations.policy import PublicationPolicy, render_publication_policy
 from mosaic_api.integrations.rbac import permits as arm_permits
@@ -253,6 +263,37 @@ class _Backend:
 
     origin: str
     key_secret: str | None = None
+
+
+_VERTEX_FIELD_LABELS = {
+    "project_id": "Google Cloud project",
+    "location": "Google Cloud location",
+    "api_version": "Google API version",
+    "service_account": "Google service account",
+    "workload_identity_audience": "Google federation audience",
+}
+
+
+def _external_blockers(endpoint: ModelEndpoint) -> tuple[str, ...]:
+    """Why this endpoint's calls can't be forwarded yet; empty for every Azure and AWS endpoint."""
+
+    if not endpoint.is_governed_external():
+        return ()
+    return publication_blockers(
+        endpoint.provider, endpoint.vertex.auth_mode if endpoint.vertex else None
+    )
+
+
+def _execution_checks(endpoint: ModelEndpoint) -> list[ReadinessCheck]:
+    return [
+        ReadinessCheck(
+            key=proof.key,
+            label=proof.label,
+            detail=proof.detail,
+            state="confirmed" if proof.confirmed else "unproven",
+        )
+        for proof in runtime_proofs(endpoint.provider)
+    ]
 
 
 def _desired_resources(publication: Publication) -> list[_Resource]:
@@ -749,7 +790,8 @@ class PublishingService:
             runtime_target=choice,
             created_at=existing.created_at if existing else utc_now(),
         )
-        if not external:
+        # A draft Apply would refuse anyway can be saved without limits.
+        if not _external_blockers(endpoint):
             capabilities = await publication_policy_capabilities(
                 self._endpoints, publication, gateway
             )
@@ -768,12 +810,13 @@ class PublishingService:
 
     @staticmethod
     def _require_external_execution(endpoint: ModelEndpoint) -> None:
-        from mosaic_api.integrations.generative_protocols import publication_blockers
+        """Refuse every write until a real gateway has shown the whole path works."""
 
+        blockers = _external_blockers(endpoint)
+        if not blockers:
+            return
         raise ValidationError(
-            " ".join(publication_blockers(
-                endpoint.provider, endpoint.vertex.auth_mode if endpoint.vertex else None
-            )),
+            " ".join(blockers),
             details={
                 "modelEndpointId": endpoint.id,
                 "reason": "externalExecutionUnproved",
@@ -788,21 +831,13 @@ class PublishingService:
         gateway: Gateway,
     ) -> DeploymentFit:
         if isinstance(deployment, DeclaredDeployment):
-            fit = assess_declared_deployment(
+            return assess_declared_deployment(
                 endpoint.provider,
                 deployment.api_shape,
                 endpoint=str(endpoint.endpoint),
                 gateway_sku=gateway.capabilities.sku_name,
+                vertex_auth_mode=endpoint.vertex.auth_mode if endpoint.vertex else None,
             )
-            if endpoint.is_governed_external() and fit.api_shape is not None:
-                from mosaic_api.integrations.generative_protocols import publication_blockers
-
-                return DeploymentFit(
-                    fit.capability, fit.api_shape, " ".join(publication_blockers(
-                        endpoint.provider, endpoint.vertex.auth_mode if endpoint.vertex else None
-                    )),
-                )
-            return fit
         return assess_deployment(
             endpoint.provider,
             model_name=deployment.model_name,
@@ -924,13 +959,9 @@ class PublishingService:
             return publication
         settings = request.governed_access or publication.governed_access
         gateway = await self._load_gateway(actor, publication.gateway_id)
-        external = publication.provider == ModelProvider.GOOGLE_VERTEX or (
-            publication.provider == ModelProvider.OPENAI_COMPATIBLE
-            and publication.api_shape == ApiShape.OPENAI_CHAT
-        )
         if (
             "enforcement" in changes and request.enforcement != publication.enforcement
-            and not external
+            and not publication_blockers(publication.provider)
         ):
             capabilities = await publication_policy_capabilities(
                 self._endpoints, publication, gateway
@@ -1108,6 +1139,9 @@ class PublishingService:
                 policy_fit = token_capability.support == CapabilitySupport.AVAILABLE or unmetered
                 verdict = permits(catalog, gateway.environment, endpoint.environment)
                 observed = deployment if isinstance(deployment, ObservedModelDeployment) else None
+                other_environment = endpoint.is_governed_external() and (
+                    not endpoint.environment or endpoint.environment != gateway.environment
+                )
                 candidates.append(
                     PublishableModel(
                         model_endpoint_id=endpoint.id,
@@ -1120,15 +1154,20 @@ class PublishingService:
                         model_publisher=observed.model_publisher if observed else None,
                         capability=fit.capability,
                         api_shape=fit.api_shape,
-                        publishable=fit.publishable and policy_fit and bedrock_reason is None,
+                        publishable=(
+                            fit.publishable and policy_fit and bedrock_reason is None
+                            and not other_environment
+                        ),
                         reviewable=(
                             endpoint.is_governed_external()
-                            and bool(endpoint.environment)
-                            and endpoint.environment == gateway.environment
+                            and not other_environment
                             and verdict.level != VerdictLevel.BLOCKED
                         ),
                         unpublishable_reason=bedrock_reason or fit.unpublishable_reason or (
-                            token_capability.message if not policy_fit else None
+                            token_capability.message if not policy_fit
+                            else "A model outside Azure is published only through a gateway in the "
+                            "same environment as its endpoint." if other_environment
+                            else None
                         ),
                         token_limits_supported=(
                             token_capability.support == CapabilitySupport.AVAILABLE
@@ -1161,22 +1200,26 @@ class PublishingService:
         if publication.access_state == "unknown":
             raise ConflictError("Recover this publication's interrupted apply before replanning")
         endpoint = await self._load_endpoint(actor, publication.model_endpoint_id)
-        if endpoint.is_governed_external():
+        external = endpoint.is_governed_external()
+        if _external_blockers(endpoint):
             return await self._plan_external(actor, publication, endpoint)
         gateway = await self._load_gateway(actor, publication.gateway_id)
+        if external:
+            self._require_external_environment(endpoint, gateway)
         self._require_writable(gateway)
         resource = gateway.arm_resource()
         client = self._client_factory(resource)
         settings = publication.governed_access
         if settings is None or settings.keys_enabled or settings.entra_enabled:
             gateway = await refresh_policy_gateway(client, gateway)
-            if settings is None:
+            # An external draft could be saved without limits while it was blocked.
+            if settings is None or external:
                 self._require_enforcement_fit(
                     publication.enforcement,
                     await publication_policy_capabilities(self._endpoints, publication, gateway),
                     boundary="plan",
                 )
-        inherited = await self._bedrock_review(client, publication, endpoint, gateway)
+        inherited = await self._inherited_review(client, publication, endpoint, gateway)
         catalog = await load_environment_catalog(self._environments, actor.tenant_id)
         verdict = permits(catalog, gateway.environment, endpoint.environment)
         refuse_blocked_pairing(verdict)
@@ -1262,6 +1305,8 @@ class PublishingService:
             ],
             runtime_review=runtime_review,
             runtime_snapshot=runtime_snapshot,
+            executable=True if external else None,
+            execution_checks=_execution_checks(endpoint),
             actor_object_id=actor.object_id,
             access_snapshot=snapshot,
             previous_access_version=(
@@ -1290,13 +1335,6 @@ class PublishingService:
         self, actor: Actor, publication: Publication, endpoint: ModelEndpoint
     ) -> PublishPlan:
         """Review saved intent without probing providers, secrets, directory or gateway state."""
-        from mosaic_api.integrations.generative_protocols import (
-            CONTRACT_VERSION,
-            custom_operation_url,
-            publication_blockers,
-            vertex_operation_url,
-        )
-
         gateway = await self._load_gateway(actor, publication.gateway_id)
         self._require_external_environment(endpoint, gateway)
         deployment = await self._require_known_deployment(
@@ -1314,20 +1352,22 @@ class PublishingService:
                 actor.tenant_id, endpoint.credential_reference_id
             ) if endpoint.credential_reference_id else None
         )
-        blockers = list(publication_blockers(
-            endpoint.provider, endpoint.vertex.auth_mode if endpoint.vertex else None
-        ))
+        blockers = list(_external_blockers(endpoint))
         if endpoint.vertex is not None:
             routes = [
                 vertex_operation_url(
                     endpoint.vertex.project_id, publication.deployment_name, streaming=stream
                 ) for stream in (False, True)
             ]
-            authentication = endpoint.vertex.auth_mode
+            authentication = (
+                "Keyless sign-in to Google"
+                if endpoint.vertex.auth_mode == "workloadIdentityFederation"
+                else "A stored Google credential"
+            )
             configuration = endpoint.vertex.model_dump(mode="json")
         elif endpoint.compatible_chat:
             routes = [custom_operation_url(str(endpoint.endpoint))]
-            authentication = "apiKey"
+            authentication = "API key from Key Vault"
             configuration = {"compatibleChat": True}
         else:
             raise ValidationError("Native Vertex configuration is missing")
@@ -1352,58 +1392,59 @@ class PublishingService:
         digest = hashlib.sha256(json.dumps(intent, sort_keys=True).encode()).hexdigest()
         review = review_snapshot(publication, None)
         review.fields.extend([
-            ReviewField(key="external/contractVersion", category="Routing",
-                        label="Offline protocol contract", value=CONTRACT_VERSION),
-            ReviewField(key="external/gateway", category="Routing",
-                        label="Gateway record (not checked)", value=gateway.id),
             ReviewField(key="external/environment", category="Routing",
-                        label="Exact endpoint environment",
-                        value=endpoint.environment or "Unassigned"),
+                        label="Environment", value=endpoint.environment or "Unassigned"),
             ReviewField(key="external/authMode", category="Authentication",
-                        label="Selected backend authentication (unproved)", value=authentication),
+                        label="How the gateway signs in", value=authentication),
+            ReviewField(key="external/contractVersion", category="Routing",
+                        label="Request format version", value=CONTRACT_VERSION),
+            ReviewField(key="external/gateway", category="Routing",
+                        label="Gateway record", value=gateway.id),
             ReviewField(key="external/credential", category="Authentication",
-                        label="Credential reference (not read)",
-                        value=endpoint.credential_reference_id or "No secret: explicit WIF"),
+                        label="Credential record",
+                        value=endpoint.credential_reference_id or "None: no key is stored"),
         ])
         for key, value in configuration.items():
-            review.fields.append(ReviewField(
-                key=f"external/configuration/{key}", category="Authentication",
-                label=f"Declared backend {key}", value=str(value),
-            ))
+            if (label := _VERTEX_FIELD_LABELS.get(key)) is not None:
+                review.fields.append(ReviewField(
+                    key=f"external/configuration/{key}", category="Authentication",
+                    label=label, value=str(value),
+                ))
         for index, route in enumerate(routes):
             review.fields.append(ReviewField(
                 key=f"external/routes/{index}", category="Routing",
-                label="Exact proposed upstream operation", value="POST " + route,
+                label="Calls go to" if index == 0 else "Streamed calls go to",
+                value="POST " + route,
             ))
         settings = publication.governed_access
         if settings is not None:
             review.fields.extend([
                 ReviewField(key="external/callerKeys", category="Authentication",
-                            label="Desired caller keys", value=str(settings.keys_enabled)),
+                            label="Callers can use a key",
+                            value="Yes" if settings.keys_enabled else "No"),
                 ReviewField(key="external/callerEntra", category="Authentication",
-                            label="Desired caller Entra", value=str(settings.entra_enabled)),
+                            label="Callers can use a Microsoft Entra token",
+                            value="Yes" if settings.entra_enabled else "No"),
             ])
         plan = PublishPlan(
             id=new_id("publishplan"), tenant_id=actor.tenant_id,
             publication_id=publication.id, gateway_id=gateway.id, digest=digest,
             executable=False, execution_blocked_reasons=blockers, steps=[],
+            execution_checks=_execution_checks(endpoint),
             actor_object_id=actor.object_id,
             warnings=[
-                "Offline review only. No live collisions, credentials, permissions, availability, "
-                "network reachability, policy compilation or inference were checked.",
+                boundary_notice(endpoint.provider, str(endpoint.endpoint)),
+                "This review read MOSAIC's saved settings only. It didn't check the gateway, the "
+                "key, the provider or the model.",
                 *blockers,
             ],
             review=PlanReview(
                 baseline="new" if not publication.applied_access else "partial",
                 target=review,
                 impact=[
-                    "Save and Review change MOSAIC records only. No APIM resources, grants, "
-                    "credentials, subscriptions or caller access are created or changed.",
-                    "Desired grants and caller methods do not authorize any caller until a "
-                    "separately supported governed apply succeeds. Existing applied access "
-                    "is unchanged; this blocked review is not an applied grant snapshot.",
-                    "Apply is refused server-side while execution blockers remain. Required "
-                    "enforcement is not silently removed.",
+                    "This review changed nothing in API Management, and nobody gained or lost "
+                    "access.",
+                    "Grants for this model take effect only after it's applied.",
                 ],
             ),
         )
@@ -1655,8 +1696,7 @@ class PublishingService:
         its own because the digest covers it.
         """
 
-        if endpoint.is_governed_external():
-            self._require_external_execution(endpoint)
+        self._require_external_execution(endpoint)
         if gateway.azure_cloud != endpoint.azure_cloud:
             raise ValidationError(
                 "A gateway and its model backend must be in the same Azure cloud."
@@ -1699,20 +1739,37 @@ class PublishingService:
             ) from None
         return _Backend(origin, secret.versionless)
 
-    async def _bedrock_review(
+    async def _inherited_review(
         self, client: ApimClient, publication: Publication,
         endpoint: ModelEndpoint, gateway: Gateway,
     ) -> str | None:
-        if not is_standalone(publication):
+        """A digest of the policies around a publication that owns its own backend forward.
+
+        Its API policy replaces the inherited forward, so a customer rule there would be dropped
+        without this check. Every other publication inherits and gets None.
+        """
+
+        external_chat = is_external_chat(publication)
+        if external_chat:
+            declared = endpoint.declared(publication.deployment_name)
+            if declared is None or declared.api_shape != ApiShape.OPENAI_CHAT:
+                raise ValidationError(
+                    "This model is no longer declared on its endpoint. Declare it again, then "
+                    "review the publication."
+                )
+        elif is_standalone(publication):
+            reason = standalone_reason(endpoint, publication.deployment_name, gateway)
+            if reason:
+                raise ValidationError(reason)
+            if publication.governed_access is None:
+                raise ValidationError("Standalone Bedrock publication requires governed access.")
+            declared = endpoint.declared(publication.deployment_name)
+            if declared is None or declared.api_shape != ApiShape.ANTHROPIC_MESSAGES:
+                raise ValidationError(
+                    "Declare the Bedrock model with the Anthropic Messages shape."
+                )
+        else:
             return None
-        reason = standalone_reason(endpoint, publication.deployment_name, gateway)
-        if reason:
-            raise ValidationError(reason)
-        if publication.governed_access is None:
-            raise ValidationError("Standalone Bedrock publication requires governed access.")
-        declared = endpoint.declared(publication.deployment_name)
-        if declared is None or declared.api_shape != ApiShape.ANTHROPIC_MESSAGES:
-            raise ValidationError("Declare the Bedrock model with the Anthropic Messages shape.")
         snapshot = publication.applied_access
         expected: tuple[str, ...] = (
             self._policy(publication, snapshot).api_policy_xml if snapshot else DENY_ALL_POLICY,
@@ -1726,7 +1783,10 @@ class PublishingService:
             and self._owns(publication, PublishedResourceKind.API, publication.api_name)
         ):
             expected += (DENY_ALL_POLICY,)
-        return await inherited_policy_digest(client, publication, expected_api_policies=expected)
+        return await inherited_policy_digest(
+            client, publication, expected_api_policies=expected,
+            subject="OpenAI-compatible" if external_chat else "Bedrock",
+        )
 
     async def _access_snapshot(
         self, publication: Publication, gateway: Gateway, *,
@@ -2186,6 +2246,9 @@ class PublishingService:
         warnings: list[str] = []
         if endpoint.is_bedrock():
             warnings.extend(BEDROCK_NOTES)
+        if is_external_chat(publication):
+            warnings.append(boundary_notice(endpoint.provider, str(endpoint.endpoint)))
+            warnings.extend(CHAT_PLAN_NOTES)
         runtime = next(
             (item for item in endpoint.runtime_access if item.gateway_id == gateway.id), None
         )
@@ -2323,23 +2386,25 @@ class PublishingService:
     ) -> PublishRun:
         publication = await self.get_publication(actor, target_id)
         endpoint = await self._load_endpoint(actor, publication.model_endpoint_id)
-        if endpoint.is_governed_external():
-            self._require_external_execution(endpoint)
+        self._require_external_execution(endpoint)
         if publication.access_state == "unknown":
             raise ConflictError("Recover this publication's interrupted apply before applying")
         gateway = await self._load_gateway(actor, publication.gateway_id)
+        external = endpoint.is_governed_external()
+        if external:
+            self._require_external_environment(endpoint, gateway)
         self._require_writable(gateway)
         client = self._client_factory(gateway.arm_resource())
         settings = publication.governed_access
         if settings is None or settings.keys_enabled or settings.entra_enabled:
             gateway = await refresh_policy_gateway(client, gateway)
-            if settings is None:
+            if settings is None or external:
                 self._require_enforcement_fit(
                     publication.enforcement,
                     await publication_policy_capabilities(self._endpoints, publication, gateway),
                     boundary="apply",
                 )
-        inherited = await self._bedrock_review(client, publication, endpoint, gateway)
+        inherited = await self._inherited_review(client, publication, endpoint, gateway)
 
         resolved = plan_id or publication.last_plan_id
         if not resolved:
@@ -3830,7 +3895,11 @@ class PublishingService:
                     description=f"MOSAIC enforcement for {publication.display_name}",
                 )
             case PublishedResourceKind.BACKEND:
-                await writer.put_backend(
+                write = (
+                    writer.put_verified_backend
+                    if is_external_chat(publication) else writer.put_backend
+                )
+                await write(
                     item.name,
                     url=backend.origin,
                     title=f"MOSAIC backend for {publication.display_name}",

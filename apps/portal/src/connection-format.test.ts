@@ -30,6 +30,20 @@ describe('Government connections', () => {
     })
   })
 
+  it('gives an OpenAI-compatible model an example with no Azure api-version', () => {
+    const samples = buildSamples({
+      ...connection,
+      apiShape: 'openAiChat',
+      endpoint: 'https://gateway.example.test/mosaic/chat',
+      deploymentName: 'fictional/Exact-Model',
+      operations: [{ name: 'chat-completions', method: 'POST', path: '/v1/chat/completions' }],
+    })
+    expect(samples?.curl).toContain('https://gateway.example.test/mosaic/chat/v1/chat/completions')
+    expect(samples?.python).toContain('"model": "fictional/Exact-Model"')
+    expect(samples?.asksForApiVersion).toBe(false)
+    expect(JSON.stringify(samples)).not.toContain('api-version')
+  })
+
   it('does not manufacture OAuth samples or fall back to a commercial token', () => {
     expect(buildTokenSample(government)).toBeNull()
     expect(buildSamples(government, { credential: 'token' })).toBeNull()

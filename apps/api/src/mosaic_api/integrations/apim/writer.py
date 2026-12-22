@@ -84,6 +84,39 @@ class ApimWriter:
             properties["circuitBreaker"] = circuit_breaker
         return await self._put(f"backends/{name}", {"properties": properties})
 
+    async def put_verified_backend(self, name: str, *, url: str, title: str) -> JsonObject | None:
+        """Create or replace a backend outside Azure, and confirm the gateway will check its server.
+
+        Certificate chain and name checks are asked for rather than left to API Management's
+        default, because this backend is sent a credential: they are what stop a changed DNS answer
+        or an intercepted connection from receiving it. The backend is read back, and one that
+        doesn't match exactly fails the apply.
+        """
+
+        tls = {"validateCertificateChain": True, "validateCertificateName": True}
+        segment = f"backends/{name}"
+        written = await self._put(
+            segment,
+            {"properties": {"title": title, "url": url, "protocol": "http", "tls": tls}},
+        )
+        current = await self._arm.get(
+            self.resource_id(segment), params=self._params, allow_not_found=True
+        )
+        properties = (current or {}).get("properties")
+        if (
+            not isinstance(properties, dict)
+            or str(properties.get("url", "")).rstrip("/") != url
+            or properties.get("tls") != tls
+            or properties.get("proxy")
+            or properties.get("credentials")
+        ):
+            raise UpstreamError(
+                f"API Management didn't keep backend {name} as MOSAIC wrote it, so MOSAIC won't "
+                "send a key through it. Plan the publication again.",
+                details={"backend": name},
+            )
+        return written
+
     async def put_backend_pool(
         self, name: str, *, title: str, services: list[tuple[str, int, int]]
     ) -> JsonObject | None:

@@ -779,7 +779,7 @@ function SamplesSection({ connection }: { connection: ModelConnection }) {
             ) : (
               <>Set <code>MOSAIC_ACCESS_TOKEN</code> to an access token for the scope above</>
             )}
-            {samples.kind === 'messages' || connection.apiVersion ? (
+            {!samples.asksForApiVersion ? (
               '.'
             ) : (
               <>
@@ -789,6 +789,18 @@ function SamplesSection({ connection }: { connection: ModelConnection }) {
             )}
             {' '}Samples use placeholders and never include your key.
           </Text>
+          {connection.apiShape === 'openAiChat' && (
+            <Text as="p" size={200} className="connection-note">
+              {methods?.entraEnabled && (
+                <>
+                  With an OpenAI SDK, use <code>{operationUrl(connection.endpoint, 'v1')}</code> as the
+                  base URL and pass a token as <code>api_key</code>.{' '}
+                </>
+              )}
+              When you stream, set <code>stream_options.include_usage</code> so your usage is counted
+              exactly.
+            </Text>
+          )}
           {samples.kind === 'messages' && (
             <Text as="p" size={200} className="connection-note">
               This model uses the Anthropic Messages API, which takes no API version. The gateway
