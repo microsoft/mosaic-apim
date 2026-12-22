@@ -60,7 +60,9 @@ from mosaic_api.integrations.bedrock_govcloud import (
     CALL_LIMITS_ONLY,
     GOVCLOUD_SONNET_5_5,
     SONNET_5,
+    government_key_backends,
     leaves_government_notice,
+    pool_keys_refused,
 )
 from mosaic_api.services.directory import DirectoryService
 from mosaic_api.services.entitlements import EntitlementService
@@ -234,7 +236,7 @@ class TestRegistration:
         assert commercial.id == deterministic_id("endpoint", ACTOR.tenant_id, "bedrock", host)
         assert government.id != commercial.id
         assert government.credential_reference_id != commercial.credential_reference_id
-        with pytest.raises(ConflictError, match="a new version of that endpoint's Key Vault secret"):
+        with pytest.raises(ConflictError, match="new version of that endpoint's Key Vault secret"):
             await world.register(name="Again")
         with pytest.raises(ConflictError, match="replace that endpoint's key"):
             await world.register(
@@ -653,6 +655,25 @@ def test_the_notice_never_calls_an_unknown_region_govcloud() -> None:
     assert "is not AWS GovCloud" in leaves_government_notice(None)
     assert "commercial AWS region." not in leaves_government_notice("us-gov-east-1")
     assert "in us-gov-east-1" in leaves_government_notice("us-gov-east-1")
+
+
+def test_a_government_pool_policy_may_send_a_key_only_to_bedrock_hosts() -> None:
+    # The services refuse these members first. This is what's left if one ever gets past them.
+    allowed = government_key_backends(
+        [
+            ("gov", GOV_RUNTIME),
+            ("mantle", f"{GOV_MANTLE}/anthropic"),
+            ("azure", "https://fabrikam.openai.azure.us"),
+            ("foundry", "https://fabrikam.services.ai.azure.com"),
+            ("fips", "https://bedrock-runtime-fips.us-gov-west-1.amazonaws.com"),
+            ("lookalike", "https://bedrock-runtime.us-gov-west-1.amazonaws.com.example.com"),
+            ("elsewhere", "https://api.anthropic.com"),
+        ]
+    )
+    assert allowed == {"gov", "mantle"}
+    assert not pool_keys_refused(ApiShape.ANTHROPIC_MESSAGES, ["gov", "mantle"], allowed)
+    assert pool_keys_refused(ApiShape.ANTHROPIC_MESSAGES, ["gov", "azure"], allowed)
+    assert pool_keys_refused(ApiShape.AZURE_OPENAI, ["gov"], allowed)
 
 
 # -- pooling one ----------------------------------------------------------------------------------
