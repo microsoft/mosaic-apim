@@ -52,7 +52,7 @@ describe('guided request form publication', () => {
     await user.click(screen.getByRole('button', { name: 'Next: Applicability' }))
     await user.click(screen.getByRole('button', { name: 'Next: Publish' }))
     expect(screen.getByText(/Multiple choice · 2 predefined choices \+ Other/)).toBeVisible()
-    await user.click(screen.getByRole('checkbox', { name: 'Enable this form and require human review for matching new requests' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Enable this form for matching new requests' }))
     await user.click(screen.getByRole('button', { name: 'Publish revision' }))
     await waitFor(() => expect(api.publishRequestForm).toHaveBeenCalledOnce())
     expect(api.publishRequestForm.mock.calls[0][0]).toMatchObject({
@@ -93,7 +93,7 @@ describe('guided request form publication', () => {
     expect(api.publishRequestForm).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: 'Next: Publish' }))
     expect(screen.getByRole('button', { name: 'Publish revision' })).toBeDisabled()
-    await userEvent.click(screen.getByRole('checkbox', { name: 'Enable this form and require human review for matching new requests' }))
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Enable this form for matching new requests' }))
     await userEvent.click(screen.getByRole('button', { name: 'Publish revision' }))
     await waitFor(() => expect(api.publishRequestForm).toHaveBeenCalledOnce())
     expect(api.publishRequestForm.mock.calls[0][0]).toMatchObject({
@@ -107,7 +107,7 @@ describe('guided request form publication', () => {
     api.publishRequestForm.mockRejectedValue(new ApiError('The request form changed; reload before publishing.', 409))
     mount(); await prepare()
     await userEvent.click(screen.getByRole('button', { name: 'Next: Publish' }))
-    await userEvent.click(screen.getByRole('checkbox', { name: 'Enable this form and require human review for matching new requests' }))
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Enable this form for matching new requests' }))
     await userEvent.click(screen.getByRole('button', { name: 'Publish revision' }))
     const error = await screen.findByText('The request form changed; reload before publishing.')
     expect(error.closest('[tabindex="-1"]')).toHaveFocus()
