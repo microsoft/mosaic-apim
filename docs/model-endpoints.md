@@ -10,6 +10,9 @@
 - [AWS Bedrock endpoints](#aws-bedrock-endpoints)
 - [Native Google Vertex AI and custom chat](#native-google-vertex-ai-and-custom-chat)
 
+[Model providers](model-providers.md) compares what each provider supports today, and explains how to
+add one.
+
 ## Model endpoints
 
 A model endpoint is an Azure OpenAI or Azure AI Foundry resource that a gateway fronts.
