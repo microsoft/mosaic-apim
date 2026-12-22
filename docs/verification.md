@@ -200,7 +200,7 @@ are unavailable.
 ## Models outside Azure
 
 Apply opens for an OpenAI-compatible endpoint or Vertex AI only when each check below has evidence
-from a real gateway ([ADR 0036](adr/0036-forwarding-to-openai-compatible-endpoints.md)). Offline
+from a real gateway ([ADR 0037](adr/0037-forwarding-to-openai-compatible-endpoints.md)). Offline
 tests don't count. To confirm a check, add its dated result here with an anchor, and name that
 anchor in `RUNTIME_PROOFS`.
 

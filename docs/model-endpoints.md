@@ -239,7 +239,7 @@ Registering saves settings only: it reads no key, contacts no provider and gives
 Apply opens for a format only when MOSAIC has proven it on a real gateway. The review lists each
 check and whether it's **Confirmed** or **Not proven**, and the server refuses Apply until all of
 them are confirmed. These checks ship with MOSAIC; you don't run them.
-[ADR 0036](adr/0036-forwarding-to-openai-compatible-endpoints.md) explains them, and
+[ADR 0037](adr/0037-forwarding-to-openai-compatible-endpoints.md) explains them, and
 [verification](verification.md#models-outside-azure) records the evidence.
 
 ### Native Vertex contract

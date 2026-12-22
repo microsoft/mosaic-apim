@@ -133,7 +133,7 @@ A self-hosted model costs GPU time, not tokens. Price it with a
 **Can MOSAIC use any OpenAI-compatible provider without a separate adapter?** Yes, by design.
 **Register endpoint** > **OpenAI compatible** takes a public HTTPS address, a Key Vault secret and
 the exact model names, and MOSAIC writes the policy that forwards calls to it
-([ADR 0036](adr/0036-forwarding-to-openai-compatible-endpoints.md)):
+([ADR 0037](adr/0037-forwarding-to-openai-compatible-endpoints.md)):
 
 | Part | Today | Who it affects |
 | --- | --- | --- |

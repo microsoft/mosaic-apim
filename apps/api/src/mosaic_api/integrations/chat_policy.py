@@ -1,4 +1,4 @@
-"""The policy parts particular to OpenAI-compatible chat backends (ADR 0036).
+"""The policy parts particular to OpenAI-compatible chat backends (ADR 0037).
 
 The provider is outside Azure and MOSAIC has never met it, so this format gets more than the
 shared governed policy: requests are held to the declared contract, headers that would pick an

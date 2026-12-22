@@ -2,7 +2,7 @@
 
 A contract says what MOSAIC accepts and where it forwards. It doesn't say that a real gateway does
 it: :data:`RUNTIME_PROOFS` records that separately, and Apply stays refused until every proof a
-format needs is confirmed (ADR 0036).
+format needs is confirmed (ADR 0037).
 """
 
 import base64

@@ -1,4 +1,4 @@
-# ADR 0036: Forward to OpenAI-compatible endpoints behind recorded gateway proofs
+# ADR 0037: Forward to OpenAI-compatible endpoints behind recorded gateway proofs
 
 **Status:** Accepted
 
