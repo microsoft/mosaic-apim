@@ -129,6 +129,10 @@ azd env set MOSAIC_PYTHON_INDEX_URL "https://pypi.org/simple"
 azd up
 ```
 
+`azd up` shouldn't ask you for any infrastructure parameter. If it prompts for `apiAppClientId` or
+another identity value, or a deployment stops because one is empty, see
+[If `azd up` asks for an identity value](#if-azd-up-asks-for-an-identity-value).
+
 The preprovision hook idempotently creates separate single-tenant Entra registrations:
 
 - `mosaic-dev-api`: `access_as_user` delegated scope, plus an `Admin` and a `User` app role
@@ -157,6 +161,30 @@ Application Administrator or Privileged Role Administrator. Without one of those
 prints warnings with exact commands for an administrator, and deployment continues. People can't
 get tokens with the model client until its consent exists, and directory lookup stays degraded
 until the Graph consent exists.
+
+### If `azd up` asks for an identity value
+
+`azd up` reads the infrastructure parameters before it runs the preprovision hook, which is what
+creates the Entra registrations and saves their IDs. Older copies of `infra/main.bicep` gave those
+parameters no default, so on a new environment azd prompted for `apiAppClientId`. They now default
+to empty, and the template stops the deployment if one is still empty when it is used.
+
+Don't type a value. Cancel the prompt, run the hook yourself, then provision and deploy:
+
+```powershell
+azd hooks run preprovision
+azd provision
+azd deploy
+```
+
+`azd provision` on its own runs the hook before it reads the parameters. If you deploy
+`infra/main.bicep` without azd, pass all seven identity parameters yourself: `tenantId`,
+`apiAppClientId`, `apiServicePrincipalObjectId`, `spaAppClientId`, `portalAppClientId`,
+`apiApplicationIdUri` and `apiScope`. That needs Bicep 0.33.13 or later, the first release with the
+`fail()` function the template uses. azd installs a recent enough Bicep itself; for the Azure CLI,
+run `az bicep upgrade`.
+
+### Model client and portal access
 
 To skip the model client, run `azd env set MOSAIC_ENTRA_MODEL_CLIENT false` before provisioning.
 The hook then leaves any existing model client registration and consent alone, and keeps
