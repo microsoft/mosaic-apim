@@ -564,6 +564,7 @@ export interface MosaicApi extends AdminApi {
   listAccessRequests(state?: string): Promise<AccessRequest[]>
   getAccessRequest(id: string): Promise<AccessRequest>
   getRequestForm(): Promise<RequestFormConfiguration>
+  getRequestFormRevision(revision: number): Promise<RequestFormConfiguration>
   publishRequestForm(body: RequestFormPublishInput): Promise<RequestFormConfiguration>
   previewRequestForm(definition: RequestFormDefinition, resource: EntitlementResource): Promise<RequestFormResolution>
   getRequestCounts(): Promise<RequestCounts>
@@ -1483,6 +1484,7 @@ export function useMosaicApi(): MosaicApi {
         ),
       getAccessRequest: (id) => request<AccessRequest>(`/api/v1/access-requests/${encodeURIComponent(id)}`),
       getRequestForm: () => request<RequestFormConfiguration>('/api/v1/request-form'),
+      getRequestFormRevision: (revision) => request<RequestFormConfiguration>(`/api/v1/request-form/revisions/${revision}`),
       publishRequestForm: (body) => request<RequestFormConfiguration>('/api/v1/request-form', { method: 'PUT', body }),
       previewRequestForm: (definition, resource) => request<RequestFormResolution>(
         '/api/v1/request-form/preview', { method: 'POST', body: { definition, resource } },

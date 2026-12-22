@@ -899,6 +899,11 @@ export interface AccessRequest {
   decidedAt?: string | null
   decisionNote?: string | null
   grantedEntitlementId?: string | null
+  /** How the decision was made. The accepted options come only with the selected request's detail. */
+  approvalProvenance?: {
+    origin: 'manual' | 'bulk' | 'policy'; policyId?: string | null; policyRevision?: number | null; policyName?: string | null
+    answerEvidence?: { formRevision: number; conditions: { questionId: string; operator: string; optionIds: string[] }[] } | null
+  } | null
   createdAt: string
   updatedAt: string
   requestFormSummary?: RequestFormSummary | null
