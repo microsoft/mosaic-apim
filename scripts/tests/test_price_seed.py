@@ -1,17 +1,29 @@
 """The price seed builder turns Retail Prices API meters into sourced, dated prices."""
 
+import contextlib
+import io
+import json
 import unittest
+from collections.abc import Callable
 from datetime import date
 from typing import Any
 
+import httpx
 from mosaic_api.pricing import DeploymentFacts, PriceMatch, PriceSeed, build_book
 
 from scripts.price_seed import (
+    ATTEMPTS,
+    DOCUMENT_SOURCES,
+    SEED_PATH,
+    SERVICE_URL,
     Index,
     Meters,
     Model,
+    RetailReadError,
+    build_with_index,
     carry_forward,
     differences,
+    fetch_service,
     model_prices,
     product_url,
     provisioned_prices,
@@ -347,6 +359,139 @@ class CarryForwardTests(unittest.TestCase):
         self.assertEqual(price("swedencentral", date(2025, 8, 31)), 2.5)
         # A region the API doesn't list follows the price for every region.
         self.assertEqual(price("japaneast", date(2025, 7, 1)), 2.0)
+
+
+def _listed(product: str, meter: str = "Test Inp glbl Tokens", **changes: Any) -> dict[str, Any]:
+    return {
+        **_row(meter, "eastus", 0.0025),
+        "productName": product,
+        "serviceName": "Foundry Models",
+        "currencyCode": "USD",
+        "type": "Consumption",
+        **changes,
+    }
+
+
+def _read(
+    handler: Callable[[httpx.Request], httpx.Response],
+) -> tuple[dict[str, list[dict[str, Any]]], list[float]]:
+    waits: list[float] = []
+    with contextlib.redirect_stderr(io.StringIO()):
+        listed = fetch_service(
+            client=httpx.Client(transport=httpx.MockTransport(handler)), sleep=waits.append
+        )
+    return listed, waits
+
+
+class RetailReadTests(unittest.TestCase):
+    def test_one_query_follows_every_page_and_splits_rows_by_product(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if "$skip" in str(request.url) or "%24skip" in str(request.url):
+                return httpx.Response(
+                    200, json={"Items": [_listed("Azure OpenAI GPT6")], "NextPageLink": None}
+                )
+            self.assertIn("Foundry", str(request.url))
+            return httpx.Response(
+                200,
+                json={
+                    "Items": [_listed("Azure OpenAI")],
+                    "NextPageLink": f"{SERVICE_URL}&$skip=1000",
+                },
+            )
+
+        listed, waits = _read(handler)
+
+        # A product no definition names is read too, so its meters can be reported.
+        self.assertEqual(sorted(listed), ["Azure OpenAI", "Azure OpenAI GPT6"])
+        self.assertEqual(waits, [])
+
+    def test_a_throttled_page_waits_as_long_as_the_api_asks(self) -> None:
+        answers = [
+            httpx.Response(429, headers={"Retry-After": "60"}),
+            httpx.Response(503),
+            httpx.Response(200, json={"Items": [_listed("Azure OpenAI")], "NextPageLink": None}),
+        ]
+        listed, waits = _read(lambda _: answers.pop(0))
+
+        self.assertEqual(sorted(listed), ["Azure OpenAI"])
+        # 60 seconds as asked, then the second try's own backoff.
+        self.assertEqual(waits, [60.0, 4.0])
+
+    def test_a_dropped_connection_is_retried(self) -> None:
+        tries: list[int] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            tries.append(1)
+            if len(tries) == 1:
+                raise httpx.ReadTimeout("slow", request=request)
+            return httpx.Response(
+                200, json={"Items": [_listed("Azure OpenAI")], "NextPageLink": None}
+            )
+
+        _, waits = _read(handler)
+        self.assertEqual((len(tries), waits), (2, [2.0]))
+
+    def test_it_gives_up_after_the_last_attempt(self) -> None:
+        tries: list[int] = []
+
+        def handler(_: httpx.Request) -> httpx.Response:
+            tries.append(1)
+            return httpx.Response(429)
+
+        with self.assertRaisesRegex(RetailReadError, "HTTP 429"):
+            _read(handler)
+        self.assertEqual(len(tries), ATTEMPTS)
+
+    def test_an_answer_that_a_retry_cannot_fix_fails_at_once(self) -> None:
+        for response in (
+            httpx.Response(400),
+            httpx.Response(302, headers={"Location": "https://example.invalid"}),
+            httpx.Response(429, headers={"Retry-After": "3600"}),
+            httpx.Response(200, text="not JSON"),
+            httpx.Response(200, json={"Items": [], "NextPageLink": None}),
+            httpx.Response(200, json={"Items": [_listed("Azure OpenAI")]}),
+            httpx.Response(
+                200,
+                json={"Items": [_listed("Azure OpenAI", currencyCode="EUR")], "NextPageLink": None},
+            ),
+        ):
+            tries: list[int] = []
+
+            def handler(
+                _: httpx.Request, answer: httpx.Response = response, seen: list[int] = tries
+            ) -> httpx.Response:
+                seen.append(1)
+                return answer
+
+            with self.subTest(status=response.status_code), self.assertRaises(RetailReadError):
+                _read(handler)
+            self.assertEqual(len(tries), 1)
+
+    def test_a_next_page_elsewhere_or_already_read_is_refused(self) -> None:
+        for link in ("https://example.invalid/api/retail/prices", SERVICE_URL):
+            page = {"Items": [_listed("Azure OpenAI")], "NextPageLink": link}
+            with self.subTest(link=link), self.assertRaises(RetailReadError):
+                _read(lambda _, page=page: httpx.Response(200, json=page))
+
+    def test_a_next_page_that_is_neither_null_nor_text_is_refused(self) -> None:
+        # Each of these is falsy or unusable, so reading on would silently drop the later pages.
+        for link in (False, 0, [], {}, True, 1):
+            page = {"Items": [_listed("Azure OpenAI")], "NextPageLink": link}
+            with (
+                self.subTest(link=link),
+                self.assertRaisesRegex(RetailReadError, "empty or incomplete page"),
+            ):
+                _read(lambda _, page=page: httpx.Response(200, json=page))
+
+    def test_a_product_that_vanished_stops_the_build(self) -> None:
+        with self.assertRaisesRegex(RetailReadError, "lists nothing for"):
+            build_with_index(date(2026, 12, 22), {"Azure OpenAI": [_listed("Azure OpenAI")]})
+
+    def test_pages_a_person_read_keep_the_day_they_were_read(self) -> None:
+        seed = json.loads(SEED_PATH.read_text(encoding="utf-8"))
+        recorded = {source["id"]: source["retrievedOn"] for source in seed["sources"]}
+        for source in DOCUMENT_SOURCES:
+            self.assertEqual(recorded[source["id"]], source["retrievedOn"])
 
 
 if __name__ == "__main__":
