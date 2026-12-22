@@ -23,7 +23,7 @@ from mosaic_api.integrations.stream_usage import (
     STREAM_USAGE_NOTE,
     STREAM_USAGE_REFUSED,
 )
-from policy_double import Answer, Call, json_net_text, run_policy
+from policy_double import Answer, Call, json_net_object, json_net_text, run_policy
 from test_external_chat_publishing import _publication, _snapshot
 
 
@@ -196,6 +196,70 @@ def test_a_call_that_needs_nothing_is_forwarded_as_it_was_sent(sent: str) -> Non
 )
 def test_a_stream_the_field_cannot_be_set_on_is_refused(sent: str) -> None:
     answer = _forward(sent.replace("~", REST))
+
+    assert (answer.status, answer.body) == (400, STREAM_USAGE_REFUSED)
+
+
+COUNTED = '{"include_usage":true}'
+UNCOUNTED = '{"include_usage":false}'
+
+
+@pytest.mark.parametrize(
+    ("sent", "streams", "asks"),
+    [
+        # JSON.NET keeps the last of two members with one name. A server could keep the first.
+        ('{"stream":true,"stream":false,~}', False, None),
+        ('{"stream":false,"stream":true,"stream_options":' + COUNTED + ",~}", True, True),
+        (
+            '{"stream":true,"stream_options":' + UNCOUNTED + ',"stream_options":' + COUNTED + ",~}",
+            True,
+            True,
+        ),
+        (
+            '{"stream":true,"stream_options":{"include_usage":false,"include_usage":true},~}',
+            True,
+            True,
+        ),
+        # JSON.NET reads an escaped name as the name it spells.
+        (
+            '{"stream":true,"stream_\\u006fptions":'
+            + UNCOUNTED
+            + ',"stream_options":'
+            + COUNTED
+            + ",~}",
+            True,
+            True,
+        ),
+        ('{"str\\u0065am":false,~}', False, None),
+        (
+            '{"stream":true,"stream_options":{"include\\u005fusage":false,"include_usage":true},~}',
+            True,
+            True,
+        ),
+        # JSON.NET accepts these, and strict JSON doesn't.
+        ("{'stream':true,\"stream_options\":" + COUNTED + ",~}", True, True),
+        ('{"stream":true,stream:false,~}', False, None),
+        ('{/* "stream":true, */"stream":false,~}', False, None),
+        ('{"stream":/**/true,"stream_options":' + COUNTED + ",~}", True, True),
+        # A server that ignores a name's case would read these as include_usage.
+        (
+            '{"stream":true,"stream_options":{"include_usage":true,"Include_Usage":false},~}',
+            True,
+            True,
+        ),
+    ],
+)
+def test_a_body_a_server_could_read_differently_is_refused(
+    sent: str, streams: bool, asks: bool | None
+) -> None:
+    """Each would otherwise be forwarded as sent, because of how the gateway reads it."""
+
+    body = sent.replace("~", REST)
+    read = json_net_object(body)
+    assert read["stream"] is streams
+    assert read.get("stream_options", {}).get("include_usage") is asks
+
+    answer = _forward(body)
 
     assert (answer.status, answer.body) == (400, STREAM_USAGE_REFUSED)
 

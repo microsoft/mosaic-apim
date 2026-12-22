@@ -60,8 +60,13 @@ that MOSAIC doesn't edit a request body, so it's kept narrow:
 - Otherwise the field is set inside the caller's own text, and every other character is forwarded as they
   sent it, including any other stream options.
 - A streamed call the gateway can't set the field on is refused with `400`. It's never forwarded
-  uncounted. That includes one that names `stream_options` or `include_usage` twice, or writes either name
-  with escapes, because OpenAI might read it differently from the gateway.
+  uncounted.
+- A call that a server could read differently from the gateway is refused too, streamed or not. API
+  Management's JSON library accepts more than strict JSON does, and keeps the last of two fields with one
+  name. In a body with `"stream":true,"stream":false` it sees no stream, but a server that keeps the first
+  would stream without counts. So `stream`, `stream_options` and `include_usage` can each appear only once,
+  no name at the top level or in `stream_options` can have escapes, and single quotes, bare names and
+  comments aren't accepted.
 
 **Apply waits for proof of that step.** The [recorded gateway run](../verification.md#compatible-chat-proof-2026-12-22)
 confirmed forwarding, key safety and token counting, with bodies forwarded unchanged. It didn't cover

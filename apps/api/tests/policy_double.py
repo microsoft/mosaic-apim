@@ -84,6 +84,30 @@ def json_net_text(text: str) -> str:
     return moment.isoformat() + (f".{digits}" if digits else "") + (zone or "")
 
 
+_LOOSE_JSON = re.compile(
+    r"""("(?:[^"\\]|\\.)*")|'([^'\\]*)'|/\*.*?\*/|//[^\n]*|([A-Za-z_]\w*)(?=\s*:)""", re.DOTALL
+)
+
+
+def json_net_object(text: str) -> dict[str, Any]:
+    """An object as JSON.NET reads it, which is more loosely than the JSON standard allows.
+
+    It accepts single quotes, names without quotes, and comments, reads an escaped name as the name
+    it spells, and keeps the last of two members with one name.
+    """
+
+    def strict(found: re.Match[str]) -> str:
+        quoted, single, bare = found.groups()
+        if quoted is not None:
+            return quoted
+        return "" if single is None and bare is None else json.dumps(single or bare or "")
+
+    value = json.loads(_LOOSE_JSON.sub(strict, text))
+    if not isinstance(value, dict):
+        raise ValueError("JObject reads only an object")
+    return value
+
+
 @dataclass
 class _Json:
     """A JSON value, as the policies read one through ``JObject`` and ``JToken``."""
@@ -92,10 +116,7 @@ class _Json:
 
     @classmethod
     def parse_object(cls, text: str) -> "_Json":
-        value = json.loads(text)
-        if not isinstance(value, dict):
-            raise ValueError("JObject reads only an object")
-        return cls(value)
+        return cls(json_net_object(text))
 
     @property
     def kind(self) -> str:
