@@ -124,6 +124,11 @@
   }
 }
 
+/* A plain link follows the palette, not the browser's blue. `:where` lets any class still win. */
+:where(a:any-link) {
+  color: var(--mosaic-primary);
+}
+
 code,
 .mono {
   font-family: var(--mosaic-font-mono);
@@ -457,14 +462,17 @@ code,
 
 /*
  * A text input is twenty characters wide unless told otherwise, and Outfit's characters are wide.
- * Letting fields shrink keeps a row of them inside its columns.
+ * A select is as wide as its longest option. Letting fields shrink keeps a row of them inside its
+ * columns, and a long option inside a phone's width.
  */
 .fui-FluentProvider .fui-Field,
-.fui-FluentProvider .fui-Input {
+.fui-FluentProvider .fui-Input,
+.fui-FluentProvider .fui-Select {
   min-width: 0;
 }
 
-.fui-FluentProvider .fui-Input__input {
+.fui-FluentProvider .fui-Input__input,
+.fui-FluentProvider .fui-Select__select {
   width: 100%;
   min-width: 0;
 }
