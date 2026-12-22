@@ -559,6 +559,13 @@ _BEDROCK_BASE_PATHS = frozenset({"", "/anthropic", "/anthropic/v1"})
 _BEDROCK_ENDPOINT_FORM = (
     "https://bedrock-runtime.<region>.amazonaws.com or https://bedrock-mantle.<region>.api.aws"
 )
+# Refused until AWS documents otherwise (ADR 0041): MOSAIC doesn't assume a host works.
+_BEDROCK_FIPS_HOST = re.compile(r"^bedrock-[a-z]+-fips\.")
+_BEDROCK_FIPS_REASON = (
+    "MOSAIC doesn't use Bedrock's FIPS hosts. AWS documents the Anthropic Messages API only on its "
+    "regional runtime endpoint and on bedrock-mantle, and doesn't say whether a FIPS host serves "
+    f"it or accepts a Bedrock API key. Expected {_BEDROCK_ENDPOINT_FORM}"
+)
 
 
 def bedrock_region(host: str | None) -> str | None:
@@ -612,6 +619,8 @@ class BedrockEndpointUrl(BaseModel):
                 f"Expected {_BEDROCK_ENDPOINT_FORM}, over https with no port, query or fragment"
             )
         region = bedrock_region(host)
+        if is_bedrock_host(host) and _BEDROCK_FIPS_HOST.match(host):
+            raise ValueError(_BEDROCK_FIPS_REASON)
         if region is None:
             raise ValueError(
                 "MOSAIC reaches AWS Bedrock through its regional runtime endpoint, which serves "

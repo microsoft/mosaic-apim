@@ -56,6 +56,7 @@ from mosaic_api.integrations.aoai.runtime_access import (
     _role_reason,
 )
 from mosaic_api.integrations.apim.client import ArmClient, JsonObject
+from mosaic_api.integrations.bedrock_govcloud import SecretPresence
 
 logger = structlog.get_logger()
 
@@ -150,6 +151,29 @@ class KeyVaultArmClient:
             )
         except (UpstreamAuthorizationError, UpstreamError):
             return None
+
+    async def secret_presence(self, secret_name: str) -> SecretPresence:
+        """Whether a secret is in the vault, from its Azure Resource Manager description.
+
+        Resource Manager describes a secret and never returns its value, so this can't read a key.
+        A refusal or a failure is unknown, never missing.
+        """
+
+        try:
+            secret = await self._arm.get(
+                f"{self._vault}/secrets/{secret_name}",
+                params={"api-version": KEY_VAULT_API_VERSION},
+                allow_not_found=True,
+            )
+        except (UpstreamAuthorizationError, UpstreamError):
+            return SecretPresence.UNKNOWN
+        if secret is None:
+            return SecretPresence.MISSING
+        properties = secret.get("properties")
+        attributes = properties.get("attributes") if isinstance(properties, dict) else None
+        if isinstance(attributes, dict) and attributes.get("enabled") is False:
+            return SecretPresence.DISABLED
+        return SecretPresence.PRESENT
 
     async def role_assignments_for_principal(self, principal_id: str) -> list[JsonObject] | None:
         """Assignments at, above and below the vault. ``None`` means "could not read"."""
@@ -327,6 +351,9 @@ def _result(
         KEY_VAULT_SECRETS_USER_ROLE_ID,
     ),
 ) -> GatewayRuntimeAccess:
+    if remediation is not None and gateway.azure_cloud == "government":
+        command = f"az cloud set --name AzureUSGovernment && {remediation.command}"
+        remediation = remediation.model_copy(update={"command": command})
     return GatewayRuntimeAccess(
         gateway_id=gateway.id,
         gateway_name=gateway.name,

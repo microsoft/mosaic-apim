@@ -543,6 +543,11 @@ def create_app(
                     else []
                 ),
             ),
+            # An Azure Government endpoint's key is in a vault only its own connection can see.
+            vault_locator_factory=lambda context: KeyVaultLocator(
+                azure_clients.arm_for(context),
+                scanner=SubscriptionScanner(azure_clients.arm_for(context)),
+            ),
             key_store=key_vault_writer,
         )
         model_deployment_service = ModelDeploymentService(

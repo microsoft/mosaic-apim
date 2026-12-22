@@ -671,6 +671,21 @@ def fill_textbox(name: str, text: str) -> Action:
     return act
 
 
+def register_for_government_gateways(page: Page) -> None:
+    """Fill the AWS Bedrock tab for the fictional Government gateway, and never submit it."""
+
+    page.get_by_role("radio", name=re.compile(r"^Azure Government gateways")).check()
+    page.get_by_role("combobox", name=re.compile(r"^Azure Government connection")).select_option(
+        label="Government management"
+    )
+    fill_textbox("Endpoint URL", "https://bedrock-mantle.us-gov-west-1.api.aws")(page)
+    fill_textbox(
+        "Key Vault secret URI",
+        "https://kv-contoso-gov.vault.usgovcloudapi.net/secrets/demo-bedrock-key",
+    )(page)
+    fill_text("Model 1 ID", "anthropic.claude-sonnet-5-5")(page)
+
+
 def open_custom_colors(page: Page) -> None:
     """Open the portal's own-colors dialog from the account menu. Nothing in it reaches the API."""
 
@@ -2402,6 +2417,11 @@ SHOTS: list[Shot] = [
         "console-register-bedrock", "console", "/models?register=1", "light",
         "Register model endpoint",
         actions=(click_tab("AWS Bedrock"),), height=1500,
+    ),
+    Shot(
+        "console-register-bedrock-government", "console", "/models?register=1", "light",
+        "Register model endpoint",
+        actions=(click_tab("AWS Bedrock"), register_for_government_gateways), height=1500,
     ),
     Shot(
         "console-register-anthropic", "console", "/models?register=1", "light",
