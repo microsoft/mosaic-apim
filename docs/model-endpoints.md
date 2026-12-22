@@ -94,7 +94,7 @@ inventory. For the job step by step, see
 
 Discovery supports commercial Azure OpenAI and Azure AI Foundry accounts registered by resource ID,
 using their stored management connection. A Foundry project uses its parent account. Azure
-Government, API-key and other provider registrations aren't supported yet;
+Government, API-key and other provider registrations don't show the button yet;
 [#188](https://github.com/microsoft/mosaic-apim/issues/188) tracks them.
 
 ### What each version shows
