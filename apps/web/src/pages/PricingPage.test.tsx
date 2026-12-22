@@ -634,7 +634,9 @@ describe('PricingPage', { timeout: 15000 }, () => {
     }] })
     api.addPrice.mockResolvedValue(price())
     renderPage('/pricing?tab=unpriced')
-    await user.click(await screen.findByRole('button', { name: 'Add price' }))
+    // The page has an Add price button of its own, for a price that isn't for one deployment.
+    const table = await screen.findByRole('table', { name: 'Unpriced deployments' })
+    await user.click(within(table).getByRole('button', { name: 'Add price' }))
     const dialog = within(await screen.findByRole('dialog', { name: 'Price fictional/Chat' }))
     expect(dialog.getByRole('radio', { name: 'Monthly amount' })).toBeChecked()
     expect(dialog.getByRole('radio', { name: 'Tokens' })).toBeDisabled()
