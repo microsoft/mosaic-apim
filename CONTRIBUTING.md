@@ -74,16 +74,18 @@ A pull request into `development` merges once:
 - **`license/cla` passes.** See [the CLA](#contributor-license-agreement-and-code-of-conduct).
 - **It's up to date with `development`.** Use **Update branch** on the pull request, or pull from
   `development` and push again.
-- **A maintainer approves it**, and every review conversation is resolved. Copilot also reviews
-  each new pull request.
+- **Every review conversation is resolved.** A maintainer reviews it before merging, and Copilot
+  reviews each new pull request.
 
 It merges by squash, so it lands on `development` as one commit, however many your branch has.
 
 ## After your change merges
 
 Maintainers promote `development` to `staging` in batches. They deploy `staging` to a test estate
-and run the [live verification](docs/verification.md), then promote `staging` to `main`. Each
-promotion is a pull request merged with a merge commit, so the three branches share one history.
+and run the [live verification](docs/verification.md), then promote `staging` to `main`. That
+pull request [records the deployment and the results](docs/development.md#promote-a-batch), or
+says why there were none. Each promotion is a pull request merged with a merge commit, so the
+three branches share one history.
 Releases are tagged from `main`: each push to it prepares a draft release, which a maintainer
 edits and publishes.
 

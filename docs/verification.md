@@ -3,6 +3,7 @@
 [Documentation](README.md) | [MOSAIC](../README.md)
 
 - [Verifying a real gateway](#verifying-a-real-gateway)
+- [Verifying a promotion](#verifying-a-promotion)
 - [Entra-backed center evidence](#entra-backed-center-evidence)
 - [End-to-end UI testing](#end-to-end-ui-testing)
 
@@ -193,6 +194,29 @@ DELETE too, and the run is incomplete.
 The script prints neither tokens nor any tool's output. Do not report live MCP
 interoperability as passed when the APIM preview contract, consent, credentials or a test server
 are unavailable.
+
+## Verifying a promotion
+
+Before promoting `staging` to `main`, a maintainer deploys `staging` to a test estate and runs the
+live checks that cover what the batch changes:
+
+| When the batch changes | Run |
+| --- | --- |
+| Model publishing, grants, sign-in or gateway policy | `scripts\verify_model_access.py`, as [above](#verifying-a-real-gateway) |
+| MCP publishing, grants, sign-in or gateway policy | `scripts\verify_mcp_access.py`, as [above](#verifying-a-real-gateway) |
+| Entra-backed cost centers or group management | The [center acceptance checks](#entra-backed-center-evidence) |
+| A console or portal journey | That journey in the [end-to-end harness](#end-to-end-ui-testing) |
+| Anything else that behaves differently once deployed | The steps in the pull request that made the change |
+
+Record the results on the promotion pull request, under **Staging verification**. The
+[promotion steps](development.md#promote-a-batch) say how to open it. For each check, give the
+result (passed, failed or not run) and what it covered, such as how many grants of each kind. A
+check that wasn't run, or didn't finish, isn't a pass: say why, and what that leaves unverified. A
+batch that changes nothing deployed, such as documentation, needs no deployment; record that as
+the reason.
+
+These pull requests are public. Never paste tokens, keys, tenant, subscription or object IDs, host
+names, account names, or raw script output, which can contain them.
 
 ## Entra-backed center evidence
 
