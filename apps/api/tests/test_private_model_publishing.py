@@ -34,7 +34,11 @@ from mosaic_api.errors import ConflictError, DomainError, NotFoundError, Validat
 from mosaic_api.integrations import generative_protocols
 from mosaic_api.integrations.chat_policy import PRIVATE_USAGE_NOTE
 from mosaic_api.integrations.generative_protocols import publication_blockers
-from mosaic_api.integrations.stream_usage import STREAM_USAGE_NOTE, STREAM_USAGE_REFUSED
+from mosaic_api.integrations.stream_usage import (
+    STREAM_BODY_VARIABLE,
+    STREAM_USAGE_NOTE,
+    STREAM_USAGE_REFUSED,
+)
 from mosaic_api.repositories.observation_writes import (
     MODEL_ENDPOINT_AUTHORED_FIELDS,
     merge_observation,
@@ -456,13 +460,20 @@ async def _open(runtime: Runtime, rules: str, results: dict[str, str]) -> None:
 def _asks_for_stream_usage(fragment: str) -> None:
     """One edit to the body, and a refusal for a stream it can't be made to."""
 
-    branches = ET.fromstring(fragment).findall("choose/when")
+    root = ET.fromstring(fragment)
+    [worked_out] = [
+        step.get("value", "")
+        for step in root.iter("set-variable")
+        if step.get("name") == STREAM_BODY_VARIABLE
+    ]
+    assert "include_usage" in worked_out
+    branches = root.findall("choose/when")
     edits = [
         when.findtext("set-body") or ""
         for when in branches
         if when.find("set-body") is not None and when.find("return-response") is None
     ]
-    assert len(edits) == 1 and 'body["stream_options"]["include_usage"] = true;' in edits[0]
+    assert edits == [f'@((string)context.Variables["{STREAM_BODY_VARIABLE}"])']
     refusals = [when.findtext("return-response/set-body") for when in branches]
     assert refusals.count(STREAM_USAGE_REFUSED) == 1
 
