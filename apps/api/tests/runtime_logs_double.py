@@ -53,8 +53,10 @@ class MetricRow:
 
 def _keys(message: str) -> dict[str, str]:
     pairs = [part.split("=", 1) for part in message.split(" ") if "=" in part]
-    # KQL reads the first of two pairs with one key, and a dict would keep the last.
-    return {key: value for key, value in reversed(pairs)}
+    keys = [key for key, _ in pairs]
+    # KQL reads the first of two pairs with one key, so the second would be lost.
+    assert len(set(keys)) == len(keys), f"a key is in one trace twice: {message}"
+    return dict(pairs)
 
 
 def _first(pattern: str, text: str) -> str:
