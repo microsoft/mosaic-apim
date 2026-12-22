@@ -23,12 +23,13 @@ changes, regenerate them and update their descriptions as described in
 
 ## Light and dark
 
-The blue mosaic-tile mark anchors collapsible primary navigation in both apps. Section menus
-separate administrative workflows; the portal opens on Usage & cost, with model-first lists
-and accessible detail drawers that leave the page layout in place.
+The mosaic-tile mark tops a compact navigation rail in both apps, which expands to show labels.
+Section menus separate administrative workflows; the portal opens on Usage & cost, with
+model-first lists and accessible detail drawers that leave the page layout in place.
 
-Both apps follow the operating system's light or dark setting, and the console can pin either
-one using the sidebar's **Light / Dark / System** controls or **Settings > Appearance**.
+Both apps follow the operating system's light or dark setting. The rail's appearance menu pins
+**Light**, **Dark**, or **System**, or switches to a person's own **Custom** colors. An
+administrator can replace the light and dark colors for everyone in **Settings > Appearance**.
 
 <table>
   <tr>
@@ -40,9 +41,10 @@ one using the sidebar's **Light / Dark / System** controls or **Settings > Appea
     <td><img src="images/screenshots/console-dashboard-dark.png" alt="The console overview in the dark theme"></td>
   </tr>
   <tr>
-    <td colspan="2"><b>Console overview.</b> Registered identity counts open their corresponding
-    Identity sections. Gateway usage, cost and forecast, telemetry freshness, rankings, budgets,
-    pools needing attention, and environment inventory summarize the fictional estate.</td>
+    <td colspan="2"><b>Console overview.</b> Pending requests and registered identity counts open
+    their sections. One request figure leads the week's usage beside its daily graph; cost and
+    forecast, telemetry freshness, rankings, budgets, pools needing attention, and environment
+    inventory summarize the fictional estate.</td>
   </tr>
   <tr>
     <td><img src="images/screenshots/portal-catalog-light.png" alt="The portal catalog in the light theme"></td>
@@ -52,6 +54,17 @@ one using the sidebar's **Light / Dark / System** controls or **Settings > Appea
     <td colspan="2"><b>Portal catalog.</b> Model-first rows group known offerings and show their
     clouds, environments, and existing access. Search and cloud/environment/cost-center/type filters narrow the list;
     access options open in an overlay drawer without rearranging the catalog.</td>
+  </tr>
+  <tr>
+    <td><img src="images/screenshots/console-appearance.png" alt="Settings Appearance in a person's custom coral palette, with six color fields, a live preview, and contrast results"></td>
+    <td><img src="images/screenshots/portal-custom-colors.png" alt="The portal's custom colors dialog with a draft teal palette, its preview, and contrast results"></td>
+  </tr>
+  <tr>
+    <td><b>Custom colors, console.</b> Choose six colors and see a preview and each text pair's
+    contrast before saving; here a person's saved palette recolors the whole console. The same page
+    sets the organization's light and dark colors.</td>
+    <td><b>Custom colors, portal.</b> Portal users reach the same editor from the account menu.
+    This draft is never saved, so the catalog behind it keeps the built-in colors.</td>
   </tr>
 </table>
 
@@ -90,9 +103,6 @@ one using the sidebar's **Light / Dark / System** controls or **Settings > Appea
 
 ### Gateway policy capability feedback
 
-**Capture warning (PR #182):** this previously pending shot is inherited from merged `main`,
-not independently regenerated on this branch.
-
 <img src="images/screenshots/console-gateway-limit-refusal.png" width="720" alt="A retained new-grant draft with separate grant-limit and shared-publication-safeguard refusals for historical unverified embeddings">
 
 **Gateway policy capability refusal.** The summary identifies the limit and shared safeguard
@@ -122,18 +132,30 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-self-hosted-gateways.png" alt="The self-hosted gateway registry with an existing child selected under its parent APIM service">
-      <p><b>Self-hosted gateways.</b> Register an existing child under its parent service and
-      distinguish the caller ingress and image details from runtime readiness.</p>
+      <img src="images/screenshots/console-self-hosted-gateways.png" alt="A self-hosted gateway under its parent APIM service, with a published model open to callers and all five checks confirmed">
+      <p><b>Self-hosted gateways.</b> See each runtime's local address and image, and how far every
+      publication on it has been proven.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-self-hosted-publication-review.png" alt="The Association map linking the parent, owned API, and selected runtime, with caller preview and Apply blocked">
-      <p><b>Self-hosted publication review.</b> Review the API attachment and binding, the proposed
-      local connection, and the missing evidence that blocks Apply. At
+      <img src="images/screenshots/console-self-hosted-publication-review.png" alt="The first review of a model published to a self-hosted gateway: stage one, attached closed, with five checks not proven">
+      <p><b>Self-hosted publication review.</b> Attach an API while the runtime refuses everyone, and
+      see what has to be proven before anyone can call it. At
       <a href="images/screenshots/console-self-hosted-publication-review-narrow.png">narrow widths</a>,
-      the association steps stack.</p>
-      <p>The <a href="images/screenshots/console-self-hosted-mcp-review.png">MCP server review</a>
-      also shows the shared OAuth discovery attachment and the local Streamable HTTP endpoint.</p>
+      the stages and association steps stack. The
+      <a href="images/screenshots/console-self-hosted-mcp-review.png">MCP server review</a>
+      adds OAuth discovery.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-self-hosted-qualifying.png" alt="A review in the qualifying stage: local ingress and topology confirmed, and Apply allowed for the administrator's own grant only">
+      <p><b>Proving a runtime.</b> With its address and replica confirmed, the administrator can
+      apply their own grant and measure real calls. Nobody else can be let in yet.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-self-hosted-verified.png" alt="A review in the open stage, dark theme: all five checks confirmed with the day each was measured and expires">
+      <p><b>Opening a proven runtime.</b> Every check is confirmed, with the day it was measured and
+      the day it expires, so a colleague's grant can be applied. The proof runs shown are fictional.</p>
     </td>
   </tr>
   <tr>
@@ -251,6 +273,21 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       <img src="images/screenshots/console-deployment-readiness.png" alt="Endpoint deployment readiness showing verified inventory read, missing account deployment write, and unverified subscription quota access">
       <p><b>Deployment readiness.</b> See which identity needs permission and whether it belongs on
       the Azure account or subscription. An unverified quota read does not mean quota is exhausted.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <a id="model-discovery"></a>
+      <img src="images/screenshots/console-model-discovery.png" alt="Table of exact model versions with columns for change, provider catalog, Azure deployment, publication, caller access and draft">
+      <p><b>Discover model changes.</b> See which exact versions are new, changed or gone from an
+      Azure account, and how far each has got: listed, deployed, published, or callable.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <img src="images/screenshots/console-model-discovery-draft.png" alt="An expanded model version with its onboarding draft: environment, gateway, ticked cost centers including General, and a bar saying the draft is saved">
+      <p><b>Draft a rollout.</b> Record the environment, gateway and any number of cost centers
+      meant for a version. Saving a draft doesn't deploy, publish, or grant access.</p>
     </td>
   </tr>
   <tr>
@@ -627,9 +664,9 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-approval-policy-answers.png" alt="A pop-up listing the request form's questions, each with a switch and the answers marked OK, above a note that typed answers are always read by a person">
+      <img src="images/screenshots/console-approval-policy-answers.png" alt="A pop-up listing the request form's questions, each with a switch and the answers marked OK, above a note that the policy can't check typed answers">
       <p><b>Which answers are OK.</b> Switch on the form questions a policy checks and mark the
-      answers it accepts. A person always reads typed answers.</p>
+      answers it accepts. Typed answers can't be checked.</p>
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/console-approval-policy-preview.png" alt="A preview table of waiting requests with who asked, what for, whether the policy would approve it or a person decides, and why">
@@ -681,9 +718,9 @@ of the main review; Technical execution retains the complete target and resource
 
 ## End-user portal
 
-The portal shares the console's cool-neutral palette, blue-tinted glass navigation, rounded
-controls, and full-width workspace. Choose Light, Dark, or System beside the account menu;
-resource lists, forms, and connection drawers remain solid for readability.
+The portal shares the console's palette, compact rail, frosted top bar, glass panels, and
+full-width workspace. Choose Light, Dark, System, or your own Custom colors from the rail's
+appearance menu; connection drawers and dialogs remain solid for readability.
 
 <table>
   <tr>

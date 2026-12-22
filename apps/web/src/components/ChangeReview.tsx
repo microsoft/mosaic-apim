@@ -38,7 +38,11 @@ function ChangeList({ title, changes, replaced }: {
   </section>
 }
 
-export function ChangeReview({ plan, context }: { plan: PublishPlan; context?: EditContext }) {
+export function ChangeReview({ plan, context, onEvidenceRecorded }: {
+  plan: PublishPlan
+  context?: EditContext
+  onEvidenceRecorded?: () => void
+}) {
   const review = plan.review
   if (!review) return <MessageBar intent="warning" layout="multiline"><MessageBarBody>
     This older plan has no before/after comparison. Its complete target and execution steps remain
@@ -62,7 +66,7 @@ export function ChangeReview({ plan, context }: { plan: PublishPlan; context?: E
   const { yours, pending, unattributed, replaced } = classifyChanges(review.changes, trustedContext)
   const unpublish = plan.operation === 'unpublish'
   return <div className={styles.section}>
-    <GatewayAssociationReview plan={plan} />
+    <GatewayAssociationReview plan={plan} onEvidenceRecorded={onEvidenceRecorded} />
     <Text block>{unpublish
       ? 'Review the access and configuration this unpublish removes.'
       : 'Applies all pending changes for this target, including previously saved changes.'}</Text>

@@ -1,4 +1,4 @@
-# ADR 0035: Approving a request from its form answers
+# ADR 0036: Approving a request from its form answers
 
 **Status:** Accepted
 
@@ -31,7 +31,8 @@ template. A policy without a rule still leaves every request with answers to a p
 | Multiple choice | `onlyFrom` | At least one option is chosen, and every chosen option is on the list |
 | Acknowledgment | `acknowledged` | The box was ticked |
 
-Typed answers can't be checked. There's no "includes" check for multiple choice, because an accepted
+Typed answers can't be checked, and an unchecked answer of any kind doesn't hold up an approval. The
+policy editor says so. There's no "includes" check for multiple choice, because an accepted
 option would hide an unaccepted one. An accepted acknowledgment is a statement, not proof that
 someone is authorized or that their data is safe.
 

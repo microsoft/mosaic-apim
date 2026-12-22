@@ -29,8 +29,10 @@ to understand the boundaries, then follow the guide for the task you need to per
 | Register endpoints, check runtime readiness, or explicitly create an Azure model deployment | [Model endpoints](model-endpoints.md) |
 | See which providers work today, or add one | [Model providers](model-providers.md) |
 | Publish or unpublish an individual model through a reviewed plan | [Model publishing](model-publishing.md) |
+| Run a gateway in a private network, on-premises or in another cloud, and prove it before opening it | [Self-hosted gateways](self-hosted-gateways.md) |
 | Route compatible models across multiple deployments and regions | [Model pools](model-pools.md) |
 | Classify resources and enforce publication compatibility | [Environments](environments.md) |
+| Set the colors everyone sees, or choose your own | [Appearance](appearance.md) |
 | Manage Government resources from commercial MOSAIC | [Azure Government](azure-government.md) |
 | Prove runtime access or recover an interrupted operation | [Verification](verification.md) and [access recovery](access.md#recovering-an-interrupted-operation) |
 | Run the persona-based browser harness | [E2E runbook](e2e/runbook.md) and [harness reference](../e2e/README.md) |

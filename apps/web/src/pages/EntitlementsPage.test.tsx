@@ -876,7 +876,7 @@ describe('Entitlements workbench', () => {
     api.listAccessRequests.mockResolvedValue([decided])
     api.getAccessRequest.mockResolvedValue({
       ...decided,
-      recordedForm: { formatVersion: 1, revision: 3, questions: [choice('data', 'Data class'), choice('region', 'Region')], answers: [{ questionId: 'data', value: 'ok' }, { questionId: 'region', value: 'ok' }] },
+      recordedForm: { formatVersion: 1, revision: 3, questions: [{ ...choice('data', 'Data class'), helpText: 'Fictional data only.' }, choice('region', 'Region')], answers: [{ questionId: 'data', value: 'ok' }, { questionId: 'region', value: 'ok' }] },
       approvalProvenance: { ...decided.approvalProvenance, answerEvidence: { formRevision: 3, conditions: [{ questionId: 'data', operator: 'oneOf', optionIds: ['ok'] }] } },
     })
     renderPage('/entitlements?tab=requests&selected=request_1&requestStatus=approved')
@@ -887,12 +887,37 @@ describe('Entitlements workbench', () => {
     const checked = await within(detail).findByRole('region', { name: 'Answers the policy checked' })
     expect(await within(checked).findByText('Data class OK')).toBeVisible()
     expect(within(checked).getByText('The policy accepts: Data class OK')).toBeVisible()
+    expect(within(checked).getByText('The form said: Fictional data only.')).toBeVisible()
     expect(within(detail).queryByText('Region OK')).not.toBeInTheDocument()
     expect(within(detail).queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
     await user.click(within(detail).getByRole('button', { name: 'Other answers (1)' }))
     expect(within(detail).getByText('Region OK')).toBeVisible()
     await openTechnicalDetails(user, detail)
     expect(within(detail).getByText('system:approval-policies')).toBeVisible()
+  })
+
+  it('loads the checks a policy relied on when an open request is approved in the background', async () => {
+    const waiting = { ...request, requestFormSummary: { revision: 3, questionCount: 1, answerCount: 1 } }
+    const recordedForm = {
+      formatVersion: 1, revision: 3, answers: [{ questionId: 'data', value: 'ok' }],
+      questions: [{ id: 'data', kind: 'singleChoice', label: 'Data class', helpText: null, required: true, maxLength: null, options: [{ id: 'ok', label: 'Public' }] }],
+    }
+    api.listAccessRequests.mockResolvedValue([waiting])
+    api.getAccessRequest.mockResolvedValue({ ...waiting, recordedForm })
+    const { queryClient } = renderPage('/entitlements?tab=requests&selected=request_1&requestStatus=all')
+    const detail = await screen.findByRole('region', { name: 'Selected access request' })
+    expect(await within(detail).findByRole('region', { name: 'Their answers' })).toBeVisible()
+    await within(detail).findByText('Public')
+
+    const approvalProvenance = { origin: 'policy', policyId: 'policy', policyRevision: 2, policyName: 'Synthetic data' }
+    const approved = { ...waiting, state: 'approved', decidedAt: '2026-12-22T10:00:00Z', updatedAt: '2026-12-22T10:00:00Z', approvalProvenance }
+    api.listAccessRequests.mockResolvedValue([approved])
+    api.getAccessRequest.mockResolvedValue({ ...approved, recordedForm, approvalProvenance: {
+      ...approvalProvenance, answerEvidence: { formRevision: 3, conditions: [{ questionId: 'data', operator: 'oneOf', optionIds: ['ok'] }] },
+    } })
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['access-requests'] }) })
+    const checked = await within(detail).findByRole('region', { name: 'Answers the policy checked' })
+    expect(await within(checked).findByText('The policy accepts: Public')).toBeVisible()
   })
 
   it('denies without creating a grant and invalidates the shell pending key', async () => {

@@ -834,6 +834,63 @@ the person's usage report every `--attribution-interval` seconds (60 by default)
 `--attribution-timeout` seconds (1800). It skips the wait, and says why, when MOSAIC's usage is
 simulated or it has no usage report.
 
+## Prove a self-hosted gateway
+
+This proof needs a disposable fixture. **Get the environment owner's approval for the fixture, its
+cost and the number of model calls before you create anything.** Local Docker can't stand in for the
+cluster: the gateway reaches Azure models with a Kubernetes workload identity.
+
+### What the fixture needs
+
+- A non-production Developer-tier API Management service in Azure Commercial, registered in MOSAIC and
+  in **Manage** mode.
+- A resource group for everything below, so that one deletion removes it.
+- An AKS cluster with one small node, an OIDC issuer and workload identity.
+- A user-assigned identity, federated to the gateway's service account, with **Cognitive Services
+  OpenAI User** on one Azure OpenAI account.
+- An Application Insights resource, and an API Management logger that sends to it.
+- A self-hosted gateway resource with a certificate for its local host name.
+- For MCP, the [fixture server](../../e2e/mcp-servers/README.md) in the same cluster.
+
+### Create it
+
+```powershell
+az group create --name <proof-group> --location <region>
+az aks create --resource-group <proof-group> --name <cluster> --tier free --node-count 1 `
+  --node-vm-size Standard_B2s --enable-oidc-issuer --enable-workload-identity
+az identity create --resource-group <proof-group> --name <gateway-identity>
+az identity federated-credential create --resource-group <proof-group> `
+  --identity-name <gateway-identity> --name gateway --issuer <oidc-issuer-url> `
+  --subject system:serviceaccount:<namespace>:<service-account> --audiences api://AzureADTokenExchange
+az role assignment create --assignee-object-id <identity-object-id> `
+  --assignee-principal-type ServicePrincipal --role "Cognitive Services OpenAI User" `
+  --scope <azure-openai-account-id>
+```
+
+Create the gateway resource, its host name and its access token in the portal, under
+**Self-hosted gateways** on the API Management service. Install the runtime with Microsoft's Helm
+chart: one replica, image `2.13.2` by digest, using the federated service account. Keep the service
+internal, and reach it with `kubectl port-forward` and the verifier's `--connect-to`.
+
+The access token is a secret. Keep it in the cluster, set a short expiry, and never put it in this
+repository or in a report.
+
+### Run the proof
+
+1. Follow [Publish a model to a self-hosted gateway](../walkthroughs/self-hosted-gateway.md) with the
+   fixture, and repeat it for the MCP server.
+2. For step S15, block the runtime's outbound access to API Management, revoke your grant and apply.
+   Time how long the runtime still answers. Then restore access, and confirm it refuses you.
+3. Disable the grants, apply, run `--stage fence --record`, and unpublish.
+4. Copy the results into the [proof record](self-hosted-proof.md), including anything you didn't run.
+
+### Delete it
+
+1. Confirm that both publications are unpublished, and forget the runtime in MOSAIC.
+2. Delete the gateway resource and the logger from API Management.
+3. Delete the role assignment, which is outside the group.
+4. Look at what the group contains, then delete it: `az group delete --name <proof-group>`.
+
 ## Probe the weekly call quota
 
 This probe checks that API Management itself accepts and runs the counter key MOSAIC generates for a

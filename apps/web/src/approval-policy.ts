@@ -44,7 +44,8 @@ export function describeWindow(window: WeeklyTimeWindow) {
   const days = [...window.daysOfWeek].sort().join('')
   const names = days === '01234' ? 'Weekdays' : days === '0123456' ? 'Every day'
     : list.format(window.daysOfWeek.map(day => DAY_NAMES[day]))
-  return `${names || 'No days'}, ${clock(window.startTime)} to ${clock(window.endTime)}${window.endTime < window.startTime ? ' the next day' : ''}`
+  const end = window.endTime === '00:00' ? 'midnight' : `${clock(window.endTime)}${window.endTime < window.startTime ? ' the next day' : ''}`
+  return `${names || 'No days'}, ${clock(window.startTime)} to ${end}`
 }
 
 export const WAIT_UNITS = [
@@ -107,12 +108,15 @@ export function describeTiming(policy: Pick<ApprovalPolicyInput, 'schedule' | 'm
   ]
 }
 
-/** Move a rule to a newer form, keeping only checks whose question and options still mean the same. */
+/**
+ * Move a rule to a newer form, keeping only checks whose question and options still mean the same. Help text counts:
+ * an acknowledgment often says there what the person is agreeing to.
+ */
 export function carryRule(rule: ApprovalAnswerRule, before: RequestQuestion[], after: RequestQuestion[]): ApprovalAnswerCondition[] {
   return rule.conditions.flatMap(condition => {
     const old = before.find(item => item.id === condition.questionId)
     const next = after.find(item => item.id === condition.questionId)
-    if (!old || !next || old.kind !== next.kind || old.label !== next.label) return []
+    if (!old || !next || old.kind !== next.kind || old.label !== next.label || (old.helpText ?? '') !== (next.helpText ?? '')) return []
     if (condition.operator === 'acknowledged') return [condition]
     const optionIds = condition.optionIds.filter(id => {
       const label = questionOptions(old).find(option => option.id === id)?.label

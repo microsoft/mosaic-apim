@@ -1,0 +1,16 @@
+.scroll { overflow-x: auto; min-width: 0; }
+.table { width: 100%; border-collapse: collapse; }
+.wide { min-width: 34rem; }
+.table th, .table td {
+  text-align: start;
+  vertical-align: top;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--mosaic-border-soft);
+  font-weight: 400;
+}
+.table thead th { white-space: nowrap; font-weight: 600; font-size: 0.85rem; color: var(--mosaic-text-muted); }
+.table td { white-space: nowrap; }
+.good, .warn, .bad { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
+.good { color: var(--mosaic-success); }
+.warn { color: var(--mosaic-warning); }
+.bad { color: var(--mosaic-danger); }

@@ -8,7 +8,7 @@ automatically retry transient and uncertain sends within normal finite limits, w
 duplicate-review holds. Saved configuration, read-only access checks, explicit test acceptance
 and observed receipt remain distinct evidence.
 
-**Amendment:** [ADR 0035](0035-answer-based-approval-conditions.md) lets a policy check a request's
+**Amendment:** [ADR 0036](0036-answer-based-approval-conditions.md) lets a policy check a request's
 form answers.
 
 **Builds on:** [ADR 0001](0001-apim-runtime-boundary.md),

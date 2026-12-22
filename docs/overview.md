@@ -69,6 +69,9 @@ applied runtime enforcement, and measured reporting are deliberately different c
   fragment, API, operations, API policy, product, product link, and subscription — through a
   persisted deterministic plan, an explicit apply, per-step results, and a rollback that deletes
   only the resources that apply created
+- [Self-hosted gateways](self-hosted-gateways.md): publish an Azure OpenAI chat model or MCP server to
+  one API Management runtime in a private network. The API attaches closed and opens in stages, as
+  recorded proof runs confirm the runtime. Covered by offline tests; not proven on a live runtime
 - MCP publishing: expose a registered MCP server through a gateway by creating its backend, policy
   fragment, passthrough MCP API, API policy, and a protected-resource-metadata operation and its
   policy on the gateway's shared metadata API — through the same reviewed plan and explicit apply
@@ -89,7 +92,9 @@ applied runtime enforcement, and measured reporting are deliberately different c
   with problems on the dashboard. See [Model pools](model-pools.md)
 - Async repository abstraction with explicit in-memory and Cosmos implementations
 - React/TypeScript/Vite administrator console using Fluent UI, React Router, TanStack Query, and
-  MSAL, with responsive navigation and persisted light/dark/system themes. It confirms the caller
+  MSAL, with responsive navigation and persisted light, dark, system, and custom appearance. An
+  administrator can set the light and dark colors everyone sees in the console and the portal,
+  and each person can choose their own; see [Appearance](appearance.md). It confirms the caller
   holds the `Admin` role before it shows any of that; a caller with only `User`, or with no MOSAIC
   role, is told the console isn't for them and what to ask an administrator for
 - Runtime browser configuration; Azure IDs and service URLs are not baked into the web image

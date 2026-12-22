@@ -111,7 +111,8 @@ Approval still saves individual grant intent, not gateway apply.
 A person reviews every form-bearing request, even if all questions are optional or the form is later
 disabled, unless an administrator has written an
 [approval policy that checks its answers](approvals-and-notifications.md#check-form-answers). Such a
-policy reads choices and acknowledgments, never typed text, on one version of the form. Publishing a
+policy checks choices and acknowledgments on one version of the form. It can't check typed text, and
+an unchecked answer doesn't hold up an approval. Publishing a
 new version sends new requests to a person until the policy is rechecked. Requests without answers
 keep their existing policy behavior.
 Answers do not establish identity, directory membership, cost-center eligibility, model/MCP access,

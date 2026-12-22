@@ -30,7 +30,7 @@ SERVICE_POLICY = (
 )
 
 
-async def verified(scope: str) -> RuntimeEvidence:
+async def verified(_tenant_id: str, scope: str) -> RuntimeEvidence:
     now = utc_now()
     return RuntimeEvidence(
         scope,
@@ -84,8 +84,13 @@ async def prepare(*, qualified: bool = True):
     return harness, gateway, runtime, publication
 
 
-async def test_unqualified_runtime_produces_a_read_only_blocked_review() -> None:
+async def test_unqualified_runtime_blocks_a_plan_that_enables_another_caller() -> None:
     harness, gateway, runtime, publication = await prepare(qualified=False)
+    harness.publication_id = publication.id
+    assert (await harness.apply()).status == PublishRunStatus.SUCCEEDED
+    harness.model_id = (await harness.service.get_publication(ACTOR, publication.id)).model_api_id
+    await harness.grant()
+    written = len(harness.apim.writes)
     plan = await harness.service.plan(ACTOR, publication.id)
     assert plan.runtime_snapshot is None
     assert plan.runtime_review is not None
@@ -97,11 +102,15 @@ async def test_unqualified_runtime_produces_a_read_only_blocked_review() -> None
     )
     with pytest.raises(ConflictError, match="not verified"):
         await harness.service.apply(ACTOR, publication.id, plan.id)
-    assert harness.apim.writes == []
+    assert len(harness.apim.writes) == written
     with pytest.raises(ConflictError, match="selects this gateway"):
         await harness.gateway_service.remove_self_hosted(ACTOR, gateway.id, runtime.id)
     current = await harness.service.get_publication(ACTOR, publication.id)
     assert current.runtime_target == publication.runtime_target
+
+
+async def test_replacing_a_self_hosted_draft_never_drops_its_runtime() -> None:
+    harness, gateway, _runtime, publication = await prepare(qualified=False)
     with pytest.raises(ConflictError, match="explicitly"):
         await harness.service.create(
             ACTOR,

@@ -29,7 +29,9 @@ function Answers({ form, questions, accepted }: {
   form: RequestFormSnapshotView; questions: RequestQuestionView[]; accepted?: Map<string, string[]>
 }) {
   return <dl className={styles.answers}>{questions.map(question => <div key={question.id}><dt>{questionName(question)}</dt>
-    <dd>{answerText(form, question)}{Boolean(accepted?.get(question.id)?.length) &&
+    <dd>{answerText(form, question)}
+      {question.helpText && <small>The form said: {question.helpText}</small>}
+      {Boolean(accepted?.get(question.id)?.length) &&
       <small>The policy accepts: {optionLabels(question, accepted?.get(question.id) ?? []).join(', ')}</small>}</dd></div>)}</dl>
 }
 

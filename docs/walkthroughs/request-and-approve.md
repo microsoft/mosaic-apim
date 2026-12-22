@@ -154,7 +154,8 @@ An administrator can write down which answers are fine, so that a person doesn't
 request. In this example Contoso approves production requests that use only public or synthetic data.
 
 1. Under **Entitlements > Request form**, publish a form with a single-choice question such as
-   `Data class`. A policy can check choices and acknowledgments, but not typed answers.
+   `Data class`. A policy can check choices and acknowledgments. It can't check typed
+   answers, and can approve a request without anyone reading them.
 2. Open **Entitlements > Approval policies** and select **New approval policy**. Name it
    `Synthetic data in production`.
 3. Beside **Which requests**, select **Edit**. Choose **Production** and **Models**, confirm that the

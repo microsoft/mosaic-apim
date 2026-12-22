@@ -145,7 +145,7 @@ still apply, and their blockers come first.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/workflow-answer-approval-dark.png">
-  <img src="images/diagrams/workflow-answer-approval.png" width="100%" alt="Approve an access request from its form answers. A request with answers recorded on one form version goes through three checks. First: is it in scope, eligible, and is production allowed? Second: can the answers be read? Third: is every answer accepted, within approval hours? If all are yes, MOSAIC saves the grant and what was checked, and an administrator reviews and applies the plan as a separate step. If a check fails, or an answer is missing, typed in, or from another form version, the request stays pending and a person decides.">
+  <img src="images/diagrams/workflow-answer-approval.png" width="100%" alt="Approve an access request from its form answers. A request with answers recorded on one form version goes through three checks. First: is it in scope, eligible, and is production allowed? Second: can the checked answers be read? Third: is every checked answer accepted, within approval hours? If all are yes, MOSAIC saves the grant and what was checked, and an administrator reviews and applies the plan as a separate step. If a check fails, or a checked answer is missing, typed in, or from another form version, the request stays pending and a person decides.">
 </picture>
 
 | Question type | The answer is OK when |
@@ -154,18 +154,19 @@ still apply, and their blockers come first.
 | Multiple choice | They picked only options you marked OK |
 | Acknowledgment | They ticked the box. This is their own statement, not proof. |
 
-A policy never reads typed answers, including anything typed under **Other**. The request waits for
-a person when:
+A policy can't check text questions. It can approve a request without anyone reading what was typed
+there, so if a text answer matters to the decision, don't let a policy approve those requests. The
+request waits for a person when:
 
 - it has no form answers;
 - a checked question wasn't asked or wasn't answered;
-- someone typed their own answer to a checked question;
+- someone typed their own answer under **Other** to a checked question;
 - the answers were recorded on a different version of the form.
 
 **When the form changes, recheck the policy.** A policy checks one version of the form. After you
 publish a new version, requests sent on it wait for a person, and the policy shows a warning. Open
 **Which answers are OK**, select **Use the new form**, look over each question, and save. Checks
-carry over only where the question and its options didn't change.
+carry over only where the question, its help text, and its options didn't change.
 
 **Preview** lists each waiting request with the result and the reason. It covers up to 100 requests
 and approves nothing.

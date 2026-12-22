@@ -3,8 +3,8 @@
 #   python <kit>/render.py docs/diagrams/workflow-answer-approval.yaml --out docs/images/diagrams --theme both
 name: workflow-answer-approval
 title: >-
-  Approve an access request from its form answers: existing checks come first, then whether the answers can be read,
-  then whether each is accepted. Anything else waits for a person, and an approval still needs a gateway apply.
+  Approve an access request from its form answers: existing checks come first, then whether the checked
+  answers can be read, then whether each is accepted. Anything else waits for a person, and an approval still needs a gateway apply.
 canvas: {width: 2000, height: 660}
 
 boxes:
@@ -16,8 +16,8 @@ boxes:
 
 diamonds:
   - {id: checks, x: 500, y: 240, w: 290, h: 230, text: "In scope,\neligible, and\nallowed?"}
-  - {id: usable, x: 840, y: 240, w: 250, h: 210, text: "Can the\nanswers be\nread?"}
-  - {id: accepted, x: 1180, y: 240, w: 250, h: 210, text: "Every answer\naccepted, in\nhours?"}
+  - {id: usable, x: 840, y: 240, w: 250, h: 210, text: "Can the\nchecked answers\nbe read?"}
+  - {id: accepted, x: 1180, y: 240, w: 250, h: 210, text: "Every checked\nanswer accepted,\nin hours?"}
 
 labels:
   - {x: 1840, y: 326, text: A separate step, size: 21, color: muted, align: center}

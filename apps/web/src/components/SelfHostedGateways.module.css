@@ -12,3 +12,15 @@
 .details dt { color: var(--mosaic-text-muted); }
 .details dd { margin: 4px 0 0; overflow-wrap: anywhere; }
 .details dd code { display: block; }
+.publications { display: grid; gap: 10px; width: 100%; min-width: 0; }
+.publications h3 { margin: 0; font-size: 1.15rem; }
+.publications ul { list-style: none; margin: 0; padding: 0; }
+.publications li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding-block: 10px;
+  border-bottom: 1px solid var(--mosaic-border-soft);
+}

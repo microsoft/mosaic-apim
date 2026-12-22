@@ -12,6 +12,7 @@ from mosaic_api.domain import (
     PublishPlan,
     PublishRun,
     PublishRunStatus,
+    SelfHostedEvidence,
     SelfHostedGateway,
     utc_now,
 )
@@ -29,6 +30,7 @@ class InMemoryGatewayRepository:
     def __init__(self) -> None:
         self.gateways: dict[str, Gateway] = {}
         self.self_hosted_gateways: dict[str, SelfHostedGateway] = {}
+        self.self_hosted_evidence: dict[str, SelfHostedEvidence] = {}
         self.sync_runs: dict[str, GatewaySyncRun] = {}
         self.observed: dict[str, ObservedEntity] = {}
         self.model_apis: dict[str, ModelApi] = {}
@@ -97,6 +99,26 @@ class InMemoryGatewayRepository:
             raise ConflictError("The self-hosted gateway no longer exists.")
         self.self_hosted_gateways[runtime.id] = runtime
         self.audit_events[audit_event.id] = audit_event
+
+    async def add_self_hosted_evidence(
+        self, evidence: SelfHostedEvidence, audit_event: AuditEvent
+    ) -> SelfHostedEvidence:
+        if evidence.id in self.self_hosted_evidence:
+            raise ConflictError("This proof run is already recorded")
+        self.self_hosted_evidence[evidence.id] = evidence
+        self.audit_events[audit_event.id] = audit_event
+        return evidence
+
+    async def list_self_hosted_evidence(
+        self, tenant_id: str, *, runtime_id: str | None = None, scope: str | None = None
+    ) -> list[SelfHostedEvidence]:
+        return sorted(
+            (item for item in self.self_hosted_evidence.values()
+             if item.tenant_id == tenant_id
+             and (runtime_id is None or item.runtime_id == runtime_id)
+             and (scope is None or scope in {item.evidence_scope, item.fence_scope})),
+            key=lambda item: (item.checked_at, item.created_at),
+        )
 
     async def find_gateway_by_resource_id(
         self, tenant_id: str, azure_resource_id: str, *, azure_cloud: str = "commercial"

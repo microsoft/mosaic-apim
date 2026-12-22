@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApprovalPolicy, ApprovalPolicyEvaluation } from '../admin-types'
+import { carryRule, describeWindow } from '../approval-policy'
 import type { RequestFormConfiguration } from '../types'
 import { ApprovalPolicies } from './ApprovalPolicies'
 
@@ -76,6 +77,11 @@ beforeEach(() => {
 })
 
 describe('approval policy summary', () => {
+  it('names midnight and an overnight end plainly', () => {
+    expect(describeWindow({ daysOfWeek: [0], startTime: '12:00', endTime: '00:00' })).toMatch(/ to midnight$/)
+    expect(describeWindow({ daysOfWeek: [0], startTime: '22:00', endTime: '06:00' })).toMatch(/ the next day$/)
+  })
+
   it('reads as plain sentences without raw values', async () => {
     mount()
     expect(await screen.findByText('Models in Development, charged to any cost center')).toBeVisible()
@@ -117,6 +123,17 @@ describe('approval policy summary', () => {
     })
   })
 
+  it('asks before leaving while a pop-up holds unfinished edits', async () => {
+    const user = mount()
+    const leaves = () => { const event = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(event); return !event.defaultPrevented }
+    const dialog = await open(user, 'when it runs')
+    expect(leaves()).toBe(true)
+    await user.click(within(dialog).getByRole('checkbox', { name: 'Tuesday' }))
+    expect(leaves()).toBe(false)
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(leaves()).toBe(true))
+  })
+
   it('needs a separate yes for production, and drops it when production is removed', async () => {
     const user = mount()
     const dialog = await open(user, 'which requests')
@@ -137,7 +154,7 @@ describe('answers', () => {
     const user = mount()
     const dialog = await open(user, 'which answers are ok')
     expect(within(dialog).queryByRole('switch', { name: 'Check Intended use' })).not.toBeInTheDocument()
-    expect(within(dialog).getByText(/Intended use, anything typed under “Other”/)).toBeVisible()
+    expect(within(dialog).getByText(/Intended use\. It can approve a request without anyone reading them/)).toBeVisible()
     await user.click(within(dialog).getByRole('switch', { name: 'Check Data class' }))
     expect(within(dialog).getByRole('button', { name: 'Done' })).toBeDisabled()
     await user.click(within(dialog).getByRole('checkbox', { name: 'Public / synthetic' }))
@@ -171,6 +188,25 @@ describe('answers', () => {
     await user.click(save())
     await waitFor(() => expect(api.saveApprovalPolicy).toHaveBeenCalledOnce())
     expect(api.saveApprovalPolicy.mock.calls[0][1].answerRule).toEqual({ ...rule, formRevision: 4 })
+  })
+})
+
+describe('moving a rule to a new form', () => {
+  const acknowledged = { formRevision: 3, conditions: [{ questionId: 'ack', operator: 'acknowledged' as const, optionIds: [] }] }
+  const withHelp = (id: string, helpText: string | null) => form.definition.questions.map(item => item.id === id ? { ...item, helpText } : item)
+
+  it('drops a check when only the help text changed', () => {
+    const before = form.definition.questions
+    expect(carryRule(acknowledged, before, withHelp('ack', 'You also accept external storage.'))).toEqual([])
+    expect(carryRule(rule, before, withHelp('data', 'Internal now counts as public.'))).toEqual([])
+    expect(carryRule(acknowledged, before, withHelp('ack', ''))).toEqual(acknowledged.conditions)
+  })
+
+  it('shows the help text beside each question', async () => {
+    api.getRequestForm.mockResolvedValue({ ...form, definition: { ...form.definition, questions: withHelp('ack', 'Fictional data only.') } })
+    const user = mount()
+    const dialog = await open(user, 'which answers are ok')
+    expect(within(dialog).getByText('Fictional data only.')).toBeVisible()
   })
 })
 

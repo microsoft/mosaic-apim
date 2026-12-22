@@ -122,13 +122,14 @@ function AnswersPart({ draft, onChange, questions, revision, activeRevision, act
       The request form changed after this policy was written, so requests sent since then wait for a person.{' '}
       <Button size="small" onClick={() => { setRule(activeRevision, carryRule(rule, questions, activeQuestions)); setMoved(true) }}>Use the new form</Button>
     </MessageBarBody></MessageBar>}
-    {moved && <MessageBar intent="info"><MessageBarBody>These are the new form's questions. Checks stay only where the question and choices didn't change, so look over each one.</MessageBarBody></MessageBar>}
+    {moved && <MessageBar intent="info"><MessageBarBody>These are the new form's questions. Checks stay only where the question, its help text and its choices didn't change, so look over each one.</MessageBarBody></MessageBar>}
     {!rule && <Text>No answers are checked yet. Until you check one, this policy covers only requests with no form answers.</Text>}
     {questions.filter(isCheckable).map(question => {
       const condition = conditions.find(item => item.questionId === question.id)
       const name = questionName(question)
       return <section className={styles.answer} key={question.id} aria-label={name}>
         <div className={styles.tight}><h3>{name}</h3>
+          {question.helpText && <Text size={200} className={styles.muted}>{question.helpText}</Text>}
           <Switch aria-label={`Check ${name}`} label={condition ? 'Checked' : 'Not checked'} checked={Boolean(condition)}
             onChange={(_, data) => set(question.id, data.checked ? { questionId: question.id, operator: checkFor(question), optionIds: [] } : null)} /></div>
         {question.kind === 'acknowledgment'
@@ -142,9 +143,9 @@ function AnswersPart({ draft, onChange, questions, revision, activeRevision, act
           </div>}
       </section>
     })}
-    {(typed.length > 0 || writeIn) && <div className={styles.typed}><strong>Always read by a person, never by this policy:</strong>{' '}
-      {[...typed.map(questionName), ...(writeIn ? ['anything typed under “Other”'] : [])].join(', ')}.
-      {writeIn && ' If someone types their own answer to a question you check, their request waits for a person.'}</div>}
+    {(typed.length > 0 || writeIn) && <div className={styles.typed}>{typed.length > 0 && <div><strong>This policy can't check typed answers:</strong>{' '}
+        {typed.map(questionName).join(', ')}. It can approve a request without anyone reading them.</div>}
+      {writeIn && <div>If someone types their own answer under “Other” to a question you check, their request waits for a person.</div>}</div>}
   </div>
 }
 
@@ -329,6 +330,8 @@ export function ApprovalPolicyEditor({ value, resources, onBack, onSaved }: {
   const stale = Boolean(draft.policy.answerRule && activeForm.data && draft.policy.answerRule.formRevision !== activeForm.data.revision)
   const errors = [catalog.error, centers.error, formError].filter(Boolean)
   const on = draft.policy.enabled
+  // Edits in an open pop-up aren't in the draft yet, but leaving the page would lose them too.
+  const partDirty = part !== null && part !== 'preview' && JSON.stringify(working) !== JSON.stringify(draft)
 
   function trySave() {
     if (on && !confirmed) setConfirming('save')
@@ -336,7 +339,7 @@ export function ApprovalPolicyEditor({ value, resources, onBack, onSaved }: {
   }
 
   return <WorkspaceEditorFrame title={draft.policy.name.trim() || 'New approval policy'} backLabel="Policies" onBack={onBack} onCancel={onBack}
-    dirty={JSON.stringify(draft.policy) !== JSON.stringify(saved) || JSON.stringify(draft.limits) !== JSON.stringify(original ?? emptyLimitForm)}
+    dirty={partDirty || JSON.stringify(draft.policy) !== JSON.stringify(saved) || JSON.stringify(draft.limits) !== JSON.stringify(original ?? emptyLimitForm)}
     pending={save.isPending} primaryAction={{ label: 'Save', onClick: trySave, disabled: Boolean(problem) || nameMissing }}
     errorKey={save.submittedAt} error={save.isError ? <PolicyCapabilityFeedback title="Unable to save approval policy" error={save.error} /> : undefined}>
     <div className={styles.stack}>

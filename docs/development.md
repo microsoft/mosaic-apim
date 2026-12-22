@@ -3,6 +3,7 @@
 [Documentation](README.md) | [MOSAIC](../README.md)
 
 - [Prerequisites](#prerequisites)
+- [Runtime versions](#runtime-versions)
 - [Local development](#local-development)
 - [Local runtime assets](#local-runtime-assets)
 - [Cost-center development and old MVP data](#cost-center-development-and-old-mvp-data)
@@ -44,6 +45,36 @@ The public reference does not require pre-created hosting/backing services or pr
 
 The reference development target is region `eastus2` with environment name `mosaic-dev`. Supply
 your own subscription when deploying.
+
+## Runtime versions
+
+The API runs on Python 3.12, and the federal demo and the MCP test servers on Python 3.13. The
+console and portal build on Node.js 24. Maintainers move these lines on purpose:
+[Dependabot](../.github/dependabot.yml) proposes new digests and patch releases of the Python and
+Node images, but not a new minor or major version.
+
+Review the lines twice a year against the end-of-life dates for
+[Python](https://devguide.python.org/versions/) and
+[Node.js](https://github.com/nodejs/release#release-schedule). Choose a Node.js line that is or
+will become LTS. In December 2026, the scheduled dates were April 2028 for Node.js 24, October
+2028 for Python 3.12, and October 2029 for Python 3.13.
+
+To move a line, change these together in one pull request:
+
+- **Dockerfiles:** the tag and digest on every `FROM` line that uses the image.
+- **CI:** `python-version`, `node-version` and the `--python` arguments in
+  [`ci.yml`](../.github/workflows/ci.yml).
+- **Python tool settings:** `requires-python` in both `pyproject.toml` files, the ruff and mypy targets in
+  the [root one](../pyproject.toml), and the ruff targets in `demo/federal/ruff.toml` and
+  `e2e/mcp-servers/ruff.toml`.
+- **Hashed requirements:** for the demo and the test servers, set `PYTHON_VERSION` in
+  `e2e/mcp-servers/compile_requirements.py`, then run it and
+  `demo/federal/compile_requirements.py`, which shares the setting. These images install only
+  prebuilt wheels, so every pinned package needs one for the new Python version.
+- **Documentation:** the [prerequisites](#prerequisites) here, and every other page that names the
+  version.
+
+Then build each image you changed. CI builds only the MCP test servers' M-tools image.
 
 ## Local development
 
@@ -177,7 +208,9 @@ content returned by APIs are not vendored or redirected by this rule.
 
 The API serves Swagger UI at `/docs`, ReDoc at `/redoc`, and their assets at `/docs-assets/`.
 The files live inside `apps/api/src/mosaic_api/static/`, so the API wheel and existing Docker
-build include them without a runtime download. ReDoc's Montserrat and Roboto fonts (weights
+build include them without a runtime download. The console and portal vendor the Outfit and
+JetBrains Mono variable fonts (Latin and Latin Extended) under `src/fonts`, each beside its SIL
+Open Font License, from pinned Fontsource distributions. ReDoc's Montserrat and Roboto fonts (weights
 300, 400, and 700, including their language subsets) are vendored from pinned Fontsource
 distributions rather than loaded through Google Fonts. Swagger's remote validator is
 disabled. ReDoc's bundled search worker stays local; its branding image is also vendored.

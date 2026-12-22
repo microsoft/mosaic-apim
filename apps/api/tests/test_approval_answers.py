@@ -1,4 +1,4 @@
-"""Answer rules narrow approval policies; anything unreadable stays with a person (ADR 0035)."""
+"""Answer rules narrow approval policies; anything unreadable stays with a person (ADR 0036)."""
 
 import json
 from copy import deepcopy

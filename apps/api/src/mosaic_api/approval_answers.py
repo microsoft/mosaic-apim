@@ -1,4 +1,4 @@
-"""Deterministic answer rules for approval policies (ADR 0035).
+"""Deterministic answer rules for approval policies (ADR 0036).
 
 A rule only narrows what its policy may approve. It reads the request's own immutable snapshot,
 never typed text, and anything it can't read cleanly stays with a person.
