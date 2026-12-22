@@ -180,7 +180,7 @@ export function ModelDiscoveryWorkbench({ endpoint, onClose }: { endpoint: Model
                   <td><Badge appearance="tint" color={changeColors[item.change]}>{changes[item.change]}</Badge></td>
                   <VersionFacts item={item} />
                 </tr>
-                {open && <tr><td className={styles.expanded} colSpan={7}><div className={styles.panel} data-workspace-editor>
+                {open && <tr className={styles.expandedRow}><td className={styles.expanded} colSpan={7}><div className={styles.panel} data-workspace-editor>
                   {detail.isPending && <Loading label="Loading exact-version evidence" />}
                   {detail.isError && <ErrorState error={detail.error} />}
                   {detail.data && <>
