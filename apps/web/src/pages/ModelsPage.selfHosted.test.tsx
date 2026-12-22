@@ -98,7 +98,7 @@ describe('Self-hosted model servers', () => {
 
     await user.selectOptions(form.getByRole('combobox', { name: 'Self-hosted gateway' }), 'runtime_1')
     await paste(user, form.getByRole('textbox', { name: 'Server address' }), 'https://vllm.models.plant.internal:8443')
-    const approve = form.getByRole('checkbox', { name: 'I approve plant-edge to call vllm.models.plant.internal:8443. No other gateway may.' })
+    const approve = form.getByRole('checkbox', { name: /^I approve plant-edge to call vllm\.models\.plant\.internal:8443\s?\. No other gateway may\.$/ })
     await user.click(approve)
     await paste(user, form.getByRole('textbox', { name: 'Key Vault secret URI' }), 'https://fictional.vault.azure.net/secrets/vllm')
     await paste(user, form.getByRole('textbox', { name: 'Model 1 ID' }), 'fictional/Chat')
@@ -121,6 +121,9 @@ describe('Self-hosted model servers', () => {
     expect(form.getByRole('checkbox')).toBeChecked()
     await paste(user, form.getByRole('textbox', { name: 'Server address' }), 'https://other.plant.internal:8443')
     expect(form.getByRole('checkbox', { name: /other\.plant\.internal:8443/ })).not.toBeChecked()
+    // The browser stops the form at an empty required field, so fill the rest in.
+    await paste(user, form.getByRole('textbox', { name: 'Key Vault secret URI' }), 'https://fictional.vault.azure.net/secrets/vllm')
+    await paste(user, form.getByRole('textbox', { name: 'Model 1 ID' }), 'fictional/Chat')
     await user.click(form.getByRole('button', { name: 'Register' }))
     expect(form.getByRole('alert')).toHaveTextContent('Tick to approve this address before you register it.')
     expect(api.registerModelEndpoint).not.toHaveBeenCalled()
