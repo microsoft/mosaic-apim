@@ -179,7 +179,9 @@ def membership_request_event(
         tenant_id=request.tenant_id,
         event_type=event_type,
         source_id=request.id,
-        source_revision=f"{request.state}:{request.membership_state}:{request.updated_at.isoformat()}",
+        # An approved request can be saved again in the same state, and two saves can share a
+        # timestamp. The version a save replaces is used up by it, so it identifies that save.
+        source_revision=f"{request.state}:{request.membership_state}:{request.etag or 'new'}",
         occurred_at=request.updated_at,
         origin="costCenterMembershipRequests",
         subject=NotificationSubject(
