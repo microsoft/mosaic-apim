@@ -260,6 +260,20 @@ Anthropic processes those requests outside Azure. By default it may process them
 States. Turn on **Require US processing** on the endpoint to prevent that, for 10% more. See
 [model providers](model-providers.md#what-works-today) for its FedRAMP status.
 
+## Does MOSAIC deploy new model versions by itself?
+
+No. **Model discovery** shows new and changed versions when an administrator runs it on a registered
+Azure account. The administrator can save a draft for a version, but deploying, publishing and
+granting access each stay a separate reviewed step. A listed version isn't deployed, and a deployed
+version isn't available to anyone yet. See
+[Discover model changes](model-endpoints.md#discover-model-changes).
+
+## Does a model have to belong to a cost center?
+
+No. You publish a model on a gateway, not to a cost center. Access is granted afterwards, and one
+model can serve any number of cost centers. The built-in General cost center covers grants that
+don't belong to a team. See [Cost centers](cost-centers.md).
+
 ## Can I use a provider that isn't listed, or any OpenAI-compatible one?
 
 Not for live calls yet. You can register an OpenAI-compatible endpoint with a public HTTPS address, a

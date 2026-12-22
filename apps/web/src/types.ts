@@ -1705,6 +1705,84 @@ export interface DeploymentModelRef {
   sourceAccount?: string | null
 }
 
+export interface ModelDiscoveryRun {
+  id: string
+  requestId?: string
+  status: 'running' | 'complete' | 'partial' | 'failed' | 'interrupted'
+  source: {
+    provider: ModelProvider
+    cloud: 'commercial'
+    location: string | null
+    accountScope: string
+    connectionId: string | null
+    apiVersion: string
+  }
+  rulesRevision: string
+  startedAt: string
+  completedAt: string | null
+  catalogObservedAt: string | null
+  deploymentsObservedAt: string | null
+  findings: string[]
+}
+
+export interface ModelProposalSummary {
+  id: string
+  model: DeploymentModelRef
+  listed: boolean
+  change: 'baseline' | 'new' | 'changed' | 'unchanged' | 'unlisted' | 'deploymentOnly'
+  lifecycleStatus: string | null
+  deploymentStatus: 'observed' | 'notObserved' | 'unconfirmed'
+  deployments: { name: string; provisioningState: string | null }[]
+  publications: {
+    gatewayId: string
+    deploymentName: string
+    status: string
+    appliedApiRecorded: boolean
+  }[]
+  pools: {
+    id: string
+    displayName: string
+    gatewayId: string
+    drained: boolean
+    appliedBackendRecorded: boolean
+  }[]
+  contextRevision: number
+  contextStatus: 'notSaved' | 'incomplete' | 'recorded' | 'outOfDate'
+}
+
+export interface ModelProposalList {
+  supported: boolean
+  latestAttempt: ModelDiscoveryRun | null
+  lastComplete: ModelDiscoveryRun | null
+  evidenceCurrent: boolean
+  items: ModelProposalSummary[]
+}
+
+export interface ModelProposalContext {
+  environment: string | null
+  gatewayId: string | null
+  /** Includes cost centers added later. When set, `costCenterIds` is empty. */
+  allCostCenters: boolean
+  costCenterIds: string[]
+}
+
+export interface ModelProposalContextUpdate extends ModelProposalContext {
+  evidenceRunId: string
+  evidenceDigest: string
+  expectedRevision: number
+}
+
+export interface ModelProposalDetail extends ModelProposalSummary {
+  evidence: ModelDiscoveryRun
+  evidenceDigest: string
+  evidenceCurrent: boolean
+  savedContext: { context: ModelProposalContext; revision: number; updatedAt: string } | null
+  contextNotes: string[]
+  runtimeFreshness: string | null
+  runtimeCheckedAt: string | null
+  runtimeRulesRevision: string | null
+}
+
 export interface DeploymentAccess {
   canDeploy: boolean
   evaluation: 'allowed' | 'denied' | 'unknown' | 'unsupported'

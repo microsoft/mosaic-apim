@@ -125,14 +125,17 @@ A self-hosted model costs GPU time, not tokens. Price it with a
 
 ### 5. Discovery and deployment
 
-- **Where:** `integrations/aoai/` and `services/model_deployments.py`.
+- **Where:** `integrations/aoai/`, `services/model_deployments.py`, and
+  `services/model_lifecycle.py` for [new versions](model-endpoints.md#discover-model-changes).
 - **Today:** only Azure has either. For every other provider, an administrator declares each model
   by its exact name.
 - **A new provider needs:** nothing. Declared models are enough. Listing models through
   `GET /v1/models` is a useful extra, but a listed model isn't proof that the key may call it.
   Creating deployments costs money, so it needs its own review step
   ([ADR 0028](adr/0028-reviewed-azure-model-deployment.md)) and is worth it only where the provider
-  has deployments to create.
+  has deployments to create. To report new versions, add a `LifecycleSource` beside
+  `integrations/aoai/lifecycle_source.py`: it reads one account and returns exact versions and
+  deployments. Comparing reads and saving drafts is shared.
 
 [#168](https://github.com/microsoft/mosaic-apim/issues/168) and
 [#188](https://github.com/microsoft/mosaic-apim/issues/188) track discovery, and
