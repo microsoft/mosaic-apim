@@ -3167,7 +3167,7 @@ describe('ModelsPage model endpoints', () => {
       provider: 'openAiCompatible', compatibleChat: true, authMode: 'apiKey', status: 'pending',
       azureResourceId: null, endpoint: 'https://fictional-models.example.com/openai/v1',
       access: {
-        ...(unprovenChecks ? {} : CURRENT_CHECK),
+        ...(unprovenChecks ? {} : { ...CURRENT_CHECK, checkedAt: '2026-12-22T12:00:00Z' }),
         canRead: false, evaluation: 'notEvaluated', missingActions: [], unprovenChecks,
         message: unprovenChecks ? 'Not proven on a real gateway.' : 'MOSAIC read the API key from Key Vault.',
       },

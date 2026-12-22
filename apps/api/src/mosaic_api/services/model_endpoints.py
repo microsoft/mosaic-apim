@@ -568,9 +568,8 @@ class ModelEndpointService:
         return endpoint.model_copy(update={
             "status": ModelEndpointStatus.PENDING,
             "access": EndpointAccess(
-                message=" ".join(blockers)
-                or "The settings are saved. Check access to see whether each gateway can read the "
-                "key.",
+                # With nothing blocking it, an unchecked endpoint has no result to report.
+                message=" ".join(blockers) or None,
                 unproven_checks=[
                     proof.label for proof in runtime_proofs(endpoint.provider)
                     if not proof.confirmed

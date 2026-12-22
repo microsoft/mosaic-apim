@@ -329,7 +329,7 @@ async def test_a_custom_inherited_policy_is_not_bypassed(confirmed: None) -> Non
 async def test_a_proven_endpoint_checks_the_vault_and_never_the_provider(confirmed: None) -> None:
     harness = await _harness()
     saved = await harness.world.service.get_endpoint(ACTOR, harness.endpoint_id)
-    assert "Check access" in (saved.access.message or "")
+    assert saved.access.message is None and saved.access.checked_at is None
     harness.world.probes.clear()
 
     checked = await harness.world.service.preflight(ACTOR, harness.endpoint_id)
