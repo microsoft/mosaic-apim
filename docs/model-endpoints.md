@@ -248,38 +248,37 @@ them are confirmed. These checks ship with MOSAIC; you don't run them.
 [ADR 0037](adr/0037-forwarding-to-openai-compatible-endpoints.md) explains them, and
 [verification](verification.md#models-outside-azure) records the evidence.
 
-### Native Vertex contract
+### Google Vertex AI
 
-Choose **Google Vertex AI** and supply an exact Google Cloud project ID. The bounded contract is
-native Vertex **v1**, **gemini-3.8-flash**, Standard PayGo **us multi-region**, at the fixed
-`https://aiplatform.us.rep.googleapis.com` origin. This is not a US single-region deployment,
-the OpenAI compatibility endpoint, a model discovery service, or an automatic global fallback.
-Routes bind the project, `us` location, publisher and exact model:
+MOSAIC serves one model from Vertex AI: **Gemini 3.8 Flash** from Google's U.S. multi-region, in
+Google's own request format. [Set up Google Cloud](google-vertex-setup.md) first. Then choose
+**Google Vertex AI** and give:
 
-```text
-/v1/projects/{project}/locations/us/publishers/google/models/gemini-3.8-flash:generateContent
-/v1/projects/{project}/locations/us/publishers/google/models/gemini-3.8-flash:streamGenerateContent?alt=sse
-```
+| Field | What it is |
+| --- | --- |
+| Google Cloud project ID | The project that's billed |
+| Google service account | The account the gateway acts as |
+| Google identity provider | The full name of the provider that trusts your Entra tenant |
+| Microsoft Entra application ID URI | What the gateway asks Entra for a token for. The provider has to allow the same value |
 
-Three authentication choices retain independent configuration and unresolved proof:
+**How the gateway signs in.** It swaps its own Azure identity's token for a Google token that lasts
+an hour, and keeps that in its memory. No Google key is stored anywhere. If signing in fails, the
+call ends with a 502, and there's no other method to fall back to.
+[ADR 0043](adr/0043-token-exchange-for-other-clouds.md) has the details.
 
-| Choice | Stored intent | Still unproven for APIM execution |
-| --- | --- | --- |
-| Workload identity federation | Exact federation audience and service account; no backend secret | Gateway managed-identity subject token, fixed STS exchange and exact service-account impersonation |
-| Service-account signing | Exact service account and Key Vault reference; no pasted private key | Gateway-supported restricted-runtime signing, short-lived OAuth exchange, key representation and rotation |
-| Google authorization key | Key Vault reference to an operator-managed key | Service-account-bound authorization-key restrictions, exact native US route and streaming acceptance |
+**What callers can send.** Google's `generateContent` and `streamGenerateContent` requests, with
+text, inline PNG or JPEG images, and functions the caller's own application runs. Remote files,
+audio, video and tools that Google runs, such as search, are refused with a 400. So is an image or
+file inside a function's result; send an image as a part of its own. Thought signatures pass through
+unchanged. The gateway writes the Google address itself, so a caller can't choose
+another project, location or model.
 
-These choices never fall back to one another. A Google API key without an authorized principal
-is not assumed to confer IAM access. The Google Azure federation guide describes VMs, not proof
-that APIM supports this exchange. Saving a secret reference neither reads it nor proves signing.
-MOSAIC does not enable an unproved signer, egress configuration or key route.
+**Checking access.** Only the gateway can sign in to Google, so MOSAIC checks that the settings are
+complete and nothing more. An authorized call tells whether Google accepts them.
 
-The bounded request envelope allows inline PNG/JPEG images and application-executed functions.
-Native thought signatures and thinking defaults remain opaque and are not rewritten. Remote
-media, audio/video, hosted search/code tools and pools are outside this release. Native streaming
-uses a separate operation; APIM token-policy documentation listing a schema is not proof of
-recognition or counters for that operation. Missing accounting evidence means unknown, not zero
-cost or free usage.
+An endpoint registered earlier with a service-account key or an API key can't be published, because
+MOSAIC doesn't support those methods. One registered without an application ID URI can't either.
+Remove it and register it again.
 
 ### OpenAI-compatible endpoints
 
@@ -687,7 +686,7 @@ Claude Console.
 MOSAIC can use models directly from OpenAI, with a project's API key held in Key Vault. A model can be
 [published on its own](model-publishing.md#models-from-the-openai-api), but not added to a model pool.
 Requests to these models, prompts included, leave Azure, and OpenAI processes them.
-The [decision record](adr/next-openai-api.md) explains the design.
+[ADR 0045](adr/0045-openai-api.md) explains the design.
 
 1. **Create an API key** in the OpenAI project whose models you want to serve. Don't use an
    administrator key. It manages your whole organization and can't call a model. MOSAIC refuses one you

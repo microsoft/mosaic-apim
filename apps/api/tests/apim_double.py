@@ -796,6 +796,9 @@ class FakeApim:
         is not stored. A failed create leaves no fragment, and a failed update leaves the previous
         one in place. A missing backend's error gives the line and column where the element's name
         starts.
+
+        Microsoft documents that ``cache-lookup-value`` isn't supported in a fragment. The refusal
+        here follows that page; its wording is this double's, not one a live gateway returned.
         """
 
         existed = self._exists(suffix)
@@ -819,6 +822,14 @@ class FakeApim:
                 "error": {
                     "code": "ValidationError",
                     "message": f"{_INVALID_FRAGMENT_EXPRESSION} {refusal[3]}",
+                },
+            }
+        elif "<cache-lookup-value" in xml:
+            self.location_operations[async_id] = {
+                "status": "Failed",
+                "error": {
+                    "code": "ValidationError",
+                    "message": "'cache-lookup-value' is not supported in a policy fragment.",
                 },
             }
         elif missing_named_value is not None:

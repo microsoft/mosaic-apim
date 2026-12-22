@@ -20,7 +20,7 @@ providers are built. [ADR 0034](adr/0034-next-model-providers.md) records which 
 | AWS Bedrock, Claude only | Yes | [Two exact routes](model-publishing.md#standalone-bedrock) | Yes | No |
 | Anthropic API, Claude only | Yes | [Yes](model-publishing.md#claude-from-the-anthropic-api) | Yes | No |
 | OpenAI API | Yes | [Reviewed; Apply waits for one check](model-publishing.md#models-from-the-openai-api) | No | No |
-| Google Vertex AI, Gemini | Yes | Not yet | No | No |
+| Google Vertex AI, Gemini 3.8 Flash | Yes | Built, waiting for proof | No | No |
 | OpenAI-compatible endpoint | Yes | Yes | No | No |
 | [Self-hosted vLLM or NVIDIA NIM](self-hosted-models.md) | Yes | [Reviewed; Apply waits for a live proof](self-hosted-models.md#publish-and-prove-it) | No | No |
 
@@ -28,8 +28,8 @@ From an Azure Government gateway, Azure OpenAI and [Claude on AWS
 Bedrock](model-endpoints.md#for-azure-government-gateways) work. Bedrock is the only backend such a
 gateway reaches with a key.
 
-"Not yet" means MOSAIC saves the registration and lets you review a draft, but it can't write a
-policy that forwards calls. Apply opens for a format outside Azure only when a real gateway has
+"Built, waiting for proof" means MOSAIC can write the policy that forwards calls. Apply opens for a
+format outside Azure only when a real gateway has
 [shown that it works](verification.md#models-outside-azure).
 [#130](https://github.com/microsoft/mosaic-apim/issues/130) tracks that work. The OpenAI API has a policy
 and is held back by one check, on how MOSAIC gets token counts for streamed calls.
@@ -50,7 +50,7 @@ Two facts about the Anthropic API, read on 22 December 2026, matter to some cust
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/provider-extension-points-dark.png">
-  <img src="images/diagrams/provider-extension-points.png" width="100%" alt="The five places a model provider connects to MOSAIC, with what works today and what isn't built. 1 Registration: Azure resource ID, host with an API key, and declared endpoint work. 2 API shape: Azure OpenAI, Foundry Models and Anthropic Messages work; Vertex Gemini is defined but doesn't forward calls; OpenAI Chat works. 3 Gateway authentication: managed identity and an API key in Key Vault work; token exchange isn't built. No key, for NVIDIA NIM behind a client certificate or a measured network, can be registered and reviewed but not applied yet. 4 Usage and price: gateway token logs, the price list, and Azure, AWS and GCP billing import work; provider cost APIs aren't built. 5 Discovery and deployment: Azure inventory, Azure deployments and models declared by name work; listing models from other providers isn't built.">
+  <img src="images/diagrams/provider-extension-points.png" width="100%" alt="The five places a model provider connects to MOSAIC, with what works today and what isn't built. 1 Registration: Azure resource ID, host with an API key, and declared endpoint work. 2 API shape: Azure OpenAI, Foundry Models and Anthropic Messages work; OpenAI Chat works; Vertex Gemini is built and waits for proof on a gateway. 3 Gateway authentication: managed identity and an API key in Key Vault work; token exchange is built for Google and waits for proof; no key, for NVIDIA NIM behind a client certificate or a measured network, is built and waits for proof. 4 Usage and price: gateway token logs, the price list, and Azure, AWS and GCP billing import work; provider cost APIs aren't built. 5 Discovery and deployment: Azure inventory, Azure deployments and models declared by name work; listing models from other providers isn't built.">
 </picture>
 
 File paths below are relative to `apps/api/src/mosaic_api/`.
@@ -79,11 +79,11 @@ more than any other choice, so reuse one if you can.
   Request rules for Vertex and OpenAI-compatible endpoints are in
   `integrations/generative_protocols.py`.
 - **Today:** `azureOpenAi`, `foundryModels`, `anthropicMessages` and `openAiChat` can be published.
-  `openAiChat` has parts of its own in `integrations/chat_policy.py`. `vertexGemini` is defined, but
-  MOSAIC writes no policy for it.
+  `vertexGemini` has a policy that waits for its proofs. The parts particular to the last two are in
+  `integrations/chat_policy.py` and `integrations/vertex_policy.py`.
 - **A provider that leaves token counts out of a stream needs:** a place in `STREAM_USAGE_PROVIDERS`.
   The gateway then asks for them, as `integrations/stream_usage.py` does for the OpenAI API, and Apply
-  waits for the `streamUsage` proof ([decision record](adr/next-openai-api.md)). It asks every
+  waits for the `streamUsage` proof ([ADR 0045](adr/0045-openai-api.md)). It asks every
   self-hosted server as well.
 - **A new shape needs:** a fixed list of operations
   ([ADR 0010](adr/0010-publishing-models-into-apim.md)), the backend address, the headers it takes,
@@ -105,21 +105,22 @@ for `openAiChat`, and reports `vertexGemini` as unknown.
 This is how the gateway proves itself to the provider. It's separate from how callers prove
 themselves to the gateway, and a caller's credential must never reach the provider.
 
-- **Where:** `integrations/policy.py` for managed identity, and `integrations/backend_keys.py` for
-  keys.
-- **Today:** the gateway uses its managed identity for Azure, or an API key it reads from Key Vault
+- **Where:** `integrations/policy.py` for managed identity, `integrations/backend_keys.py` for keys,
+  and `integrations/token_exchange.py` for exchanged tokens.
+- **Today:** the gateway uses its managed identity for Azure, a token it exchanges for Google
+  ([ADR 0043](adr/0043-token-exchange-for-other-clouds.md)), or an API key it reads from Key Vault
   ([ADR 0018](adr/0018-key-authenticated-backends.md)). `BACKEND_KEY_HEADERS` names the header for
-  each shape, and `BACKEND_KEY_PREFIXES` what comes before the key, such as `Bearer`. There is none
-  for `vertexGemini`. A gateway in Azure Government takes a key only for Bedrock, from a vault in
-  Azure Government. That rule is in `integrations/bedrock_govcloud.py`
-  ([ADR 0041](adr/0041-bedrock-from-azure-government.md)).
+  each shape, and `BACKEND_KEY_PREFIXES` what comes before the key, such as `Bearer`. A gateway in
+  Azure Government takes a key only for Bedrock, from a vault in Azure Government. That rule is in
+  `integrations/bedrock_govcloud.py` ([ADR 0041](adr/0041-bedrock-from-azure-government.md)).
 - **No key:** NVIDIA NIM doesn't check one. MOSAIC accepts that only for a self-hosted server, and only
   with something else that keeps callers out: a client certificate the gateway presents, or a network
   boundary that a proof run measures
   ([decision record](adr/next-self-hosted-model-servers.md)).
-- **A new provider needs:** one of those, or a new mode. **Token exchange** is missing. Google, OpenAI and
-  Anthropic each document swapping an Entra token for a short-lived token of their own, so no key has to
-  be stored. MOSAIC records that intent for Vertex but doesn't run it.
+- **A new provider needs:** one of those, or a new mode. Google, OpenAI and Anthropic each document
+  swapping an Entra token for a short-lived token of their own, so no key has to be stored. To add one,
+  describe its calls as a `TokenExchange` in `integrations/token_exchange.py`. Google's is in
+  `integrations/vertex_policy.py`.
 
 A credential check also belongs here. MOSAIC tests an Azure key with a request that runs no model.
 It tests an Anthropic or OpenAI key the same way, but only when an administrator chooses **Check key**,

@@ -250,18 +250,6 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-register-openai.png" alt="The OpenAI API tab of the Register model endpoint editor, with the Europe region chosen, a masked key and two model IDs">
-      <p><b>Register the OpenAI API.</b> Choose the region instead of typing an address, and see what
-      OpenAI promises for it. Then give a project's key and the exact model IDs. Saving calls nobody and
-      publishes nothing.</p>
-    </td>
-    <td width="50%" valign="top">
-      <img src="images/screenshots/console-register-openai-mobile.png" alt="The OpenAI API registration form at 390 pixels in dark mode">
-      <p><b>Register the OpenAI API on a phone.</b> The same choices and warning, in one column.</p>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
       <img src="images/screenshots/console-register-vertex.png" alt="The Google Vertex AI registration form, with a warning that data leaves Azure">
       <p><b>Register Google Vertex AI.</b> Enter the Google project and sign-in
       settings for Gemini. Registering saves them without contacting Google or giving anyone access.</p>

@@ -37,8 +37,11 @@ export function usesDeclaredModels(endpoint: ModelEndpoint): boolean {
 
 /** Whether nothing from this endpoint can be applied yet, because no real gateway has shown it works. */
 export function awaitsGatewayProof(endpoint: ModelEndpoint): boolean {
-  return endpoint.provider === 'googleVertex'
-    || (endpoint.compatibleChat === true && (endpoint.access.unprovenChecks?.length ?? 0) > 0)
+  if (endpoint.provider !== 'googleVertex' && endpoint.compatibleChat !== true) return false
+  // MOSAIC can only use federation, and federation can't run without its Entra audience.
+  const cannotSignIn = endpoint.provider === 'googleVertex'
+    && (endpoint.vertex?.authMode !== 'workloadIdentityFederation' || !endpoint.vertex.entraAudience)
+  return cannotSignIn || (endpoint.access.unprovenChecks?.length ?? 0) > 0
 }
 
 export function isExternalModelProvider(provider: string | undefined): boolean {

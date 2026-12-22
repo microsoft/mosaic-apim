@@ -210,7 +210,8 @@ def _vertex_operations(deployment: str) -> tuple[OperationSpec, ...]:
     return tuple(
         OperationSpec(
             name, display, "POST", f"/models/{deployment}:{operation}",
-            "Native Vertex v1 contract. MOSAIC can't forward these calls yet.", None,
+            "Google's own request format. Inline PNG or JPEG images and functions your "
+            "application runs are accepted.", None,
         )
         for name, display, operation in (
             ("generate-content", "Generate content", "generateContent"),
@@ -623,7 +624,7 @@ def assess_declared_deployment(
     *,
     endpoint: str,
     gateway_sku: str | None,
-    vertex_auth_mode: str | None = None,
+    vertex_sign_in: str | None = None,
     protection: str | None = None,
 ) -> DeploymentFit:
     """The fit of a deployment an administrator declared, with the API shape they chose for it.
@@ -639,7 +640,7 @@ def assess_declared_deployment(
         return DeploymentFit(
             DeploymentCapability.CHAT,
             ApiShape(shape) if shape_fits_provider(shape, provider) else None,
-            " ".join(publication_blockers(provider, vertex_auth_mode, protection)) or None,
+            " ".join(publication_blockers(provider, vertex_sign_in, protection)) or None,
         )
     if not shape_fits_provider(shape, provider):
         if provider == ModelProvider.AWS_BEDROCK:

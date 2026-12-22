@@ -1077,6 +1077,7 @@ def _review_declared_release(
                     "serviceAccount": "fictional@fictional-vertex-project.iam.gserviceaccount.com",
                     "workloadIdentityAudience": "//iam.googleapis.com/projects/000000000000/"
                     "locations/global/workloadIdentityPools/fictional/providers/fictional",
+                    "entraAudience": "api://00000000-1111-2222-3333-444444444444",
                 },
                 "deployments": [{
                     "deploymentName": model_id, "modelName": model_id, "apiShape": "vertexGemini",
@@ -2558,9 +2559,11 @@ SHOTS: list[Shot] = [
             fill_textbox("Google Cloud project ID", "fictional-vertex-project"),
             fill_textbox("Google service account",
                          "fictional@fictional-vertex-project.iam.gserviceaccount.com"),
-            fill_textbox("Google federation audience",
+            fill_textbox("Google identity provider",
                          "//iam.googleapis.com/projects/000000000000/locations/global/"
                          "workloadIdentityPools/fictional/providers/fictional"),
+            fill_textbox("Microsoft Entra application ID URI",
+                         "api://00000000-1111-2222-3333-444444444444"),
             verify_guided_workspace,
         ),
         height=1750,

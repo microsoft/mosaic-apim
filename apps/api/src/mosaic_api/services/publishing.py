@@ -137,6 +137,7 @@ from mosaic_api.integrations.openai_api import publication_notices as openai_not
 from mosaic_api.integrations.policy import PublicationPolicy, render_publication_policy
 from mosaic_api.integrations.private_hosts import admit_private_chat_url
 from mosaic_api.integrations.rbac import permits as arm_permits
+from mosaic_api.integrations.vertex_policy import VERTEX_PLAN_NOTES, is_vertex
 from mosaic_api.observed import ObservedApi, ObservedModelDeployment
 from mosaic_api.repositories import (
     CostCenterRepository,
@@ -290,6 +291,7 @@ _VERTEX_FIELD_LABELS = {
     "api_version": "Google API version",
     "service_account": "Google service account",
     "workload_identity_audience": "Google federation audience",
+    "entra_audience": "Microsoft Entra application ID URI",
 }
 
 
@@ -300,7 +302,7 @@ def _external_blockers(endpoint: ModelEndpoint) -> tuple[str, ...]:
         return ()
     return publication_blockers(
         endpoint.provider,
-        endpoint.vertex.auth_mode if endpoint.vertex else None,
+        endpoint.vertex.sign_in() if endpoint.vertex else None,
         endpoint.backend_protection(),
     )
 
@@ -819,6 +821,7 @@ class PublishingService:
             shape_version=CURATED_SHAPE_VERSION,
             api_shape=fit.api_shape,
             private_backend=endpoint.self_hosted.backend() if endpoint.self_hosted else None,
+            vertex=endpoint.vertex,
             runtime_target=choice,
             created_at=existing.created_at if existing else utc_now(),
         )
@@ -892,7 +895,7 @@ class PublishingService:
                 deployment.api_shape,
                 endpoint=str(endpoint.endpoint),
                 gateway_sku=gateway.capabilities.sku_name,
-                vertex_auth_mode=endpoint.vertex.auth_mode if endpoint.vertex else None,
+                vertex_sign_in=endpoint.vertex.sign_in() if endpoint.vertex else None,
                 protection=endpoint.backend_protection(),
             )
         return assess_deployment(
@@ -917,6 +920,16 @@ class PublishingService:
                 f"API Management reads this endpoint's API key from Key Vault with its managed "
                 f"identity, and {gateway.name} has none. Turn on its system-assigned managed "
                 "identity and re-run its access check first.",
+                details={"gatewayId": gateway.id},
+            )
+
+    @staticmethod
+    def _require_sign_in_identity(gateway: Gateway) -> None:
+        if gateway.capabilities.identity_observed and not gateway.capabilities.principal_id:
+            raise ValidationError(
+                f"The gateway signs in to Google with its managed identity, and {gateway.name} "
+                "has none. Turn on its system-assigned managed identity and re-run its access "
+                "check first.",
                 details={"gatewayId": gateway.id},
             )
 
@@ -1840,6 +1853,14 @@ class PublishingService:
                     "model again.",
                     details={"publicationId": publication.id, "modelEndpointId": endpoint.id},
                 )
+            if is_vertex(publication):
+                if publication.vertex != endpoint.vertex:
+                    raise ConflictError(
+                        "This endpoint's Google settings changed after the model was published. "
+                        "Remove the publication and publish the model again.",
+                        details={"publicationId": publication.id},
+                    )
+                self._require_sign_in_identity(gateway)
             return _Backend(origin)
         self._require_key_identity(gateway)
         credential = (
@@ -1877,10 +1898,13 @@ class PublishingService:
         without this check. Every other publication inherits and gets None.
         """
 
-        external_chat = is_external_chat(publication)
-        if external_chat:
+        subject = (
+            "OpenAI-compatible" if is_external_chat(publication)
+            else "Vertex AI" if is_vertex(publication) else "Bedrock"
+        )
+        if is_external_chat(publication) or is_vertex(publication):
             declared = endpoint.declared(publication.deployment_name)
-            if declared is None or declared.api_shape != ApiShape.OPENAI_CHAT:
+            if declared is None or declared.api_shape != publication.api_shape:
                 raise ValidationError(
                     "This model is no longer declared on its endpoint. Declare it again, then "
                     "review the publication."
@@ -1914,7 +1938,7 @@ class PublishingService:
             expected += (DENY_ALL_POLICY,)
         return await inherited_policy_digest(
             client, publication, expected_api_policies=expected,
-            subject="OpenAI-compatible" if external_chat else "Bedrock",
+            subject=subject,
         )
 
     async def _access_snapshot(
@@ -2381,11 +2405,13 @@ class PublishingService:
             warnings.extend(standalone_notes(publication))
         if endpoint.is_anthropic_api():
             warnings.extend(publication_notices(endpoint))
-        if is_external_chat(publication):
+        if endpoint.is_governed_external():
             warnings.append(boundary_notice(endpoint.provider, str(endpoint.endpoint)))
             if endpoint.is_openai_api():
                 warnings.extend(openai_notices(endpoint))
-            warnings.extend(chat_plan_notes(publication))
+            warnings.extend(
+                VERTEX_PLAN_NOTES if is_vertex(publication) else chat_plan_notes(publication)
+            )
         runtime = next(
             (item for item in endpoint.runtime_access if item.gateway_id == gateway.id), None
         )
@@ -4052,7 +4078,8 @@ class PublishingService:
             case PublishedResourceKind.BACKEND:
                 write = (
                     writer.put_verified_backend
-                    if is_external_chat(publication) else writer.put_backend
+                    if is_external_chat(publication) or is_vertex(publication)
+                    else writer.put_backend
                 )
                 await write(
                     item.name,
