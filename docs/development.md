@@ -408,10 +408,14 @@ reach them only through pull requests.
 
 [`Branch flow`](../.github/workflows/branch-flow.yml) fails a pull request into `staging` unless it
 comes from this repository's `development`, and one into `main` unless it comes from `staging` or
-a `hotfix/*` branch. Editing a pull request, which includes changing its base branch, runs it
-again. Like CI, it runs the pull request's own copy of its workflow, so a maintainer's review is
-what catches a pull request that edits it. GitHub blocks `pull_request_target`, which would run the
-default branch's copy instead, by default in public repositories.
+a `hotfix/*` branch. It also fails a promotion from `staging` into `main` whose description doesn't
+[record the staging deployment and live checks](#promote-a-batch). It accepts "not deployed" or
+"not run" with the reason, and can't tell whether a record is true.
+
+Editing a pull request, which includes changing its base branch, runs `Branch flow` again. Like CI,
+it runs the pull request's own copy of its workflow, so a maintainer's review is what catches a pull
+request that edits it. GitHub blocks `pull_request_target`, which would run the default branch's
+copy instead, by default in public repositories.
 
 CodeQL scans the default branch on every push and weekly, and also scans pull requests into it
 opened from branches in this repository. It doesn't scan `staging`, `main`, or pull requests into
@@ -445,4 +449,5 @@ Both promotions are a maintainer's job. Merge each one with **Create a merge com
 6. Merge it, then edit and publish the draft release.
 
 The repository is public, so give the estate a nickname and leave out identifiers, host names,
-people and credentials. A hotfix goes straight into `main` and doesn't need the record.
+people and credentials. `Branch flow` fails until both lines have an answer. A hotfix goes straight
+into `main` and doesn't need the record.
