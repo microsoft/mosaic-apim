@@ -477,7 +477,10 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
         runtimeTarget: runtimeChoice,
         ...(isLocal ? { governedAccess: { keysEnabled: false, entraEnabled: true } } : {}),
         enforcement: form.tokenLimits ? buildEnforcement(form) : null,
-        ...(guided ? { governedAccess: { keysEnabled: true, entraEnabled: true } } : {}),
+        // Azure Government gateways take subscription keys only.
+        ...(guided ? { governedAccess: {
+          keysEnabled: true, entraEnabled: selectedGateway?.azureCloud !== 'government',
+        } } : {}),
       })
       const createdPlan = guided ? null : await api.createPublishPlan(created.id)
       return { created, createdPlan }

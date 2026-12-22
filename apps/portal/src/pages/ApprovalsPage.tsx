@@ -2,10 +2,11 @@ import { Badge, Button, Checkbox, Field, MessageBar, MessageBarBody, Select, Tex
 import { useMsal } from '@azure/msal-react'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom'
 import { ApiError, usePortalApi } from '../api'
-import { approvalPath, approvalsKey, roleLabel, scopesKey, stateLabel, type ReviewDetail, type ReviewKind } from '../approvals'
+import { approvalPath, approvalsKey, roleLabel, stateLabel, type ReviewDetail, type ReviewKind } from '../approvals'
 import { EmptyState, ErrorState, Loading } from '../components/AsyncState'
+import { centerPath } from '../contact-centers'
 import { PageHeader } from '../components/PageHeader'
 import { RequestFormAnswers } from '../components/RequestFormAnswers'
 import { UnsavedChanges } from '../components/UnsavedChanges'
@@ -17,7 +18,7 @@ function isKind(kind: string | undefined): kind is ReviewKind {
 
 export function ApprovalsPage() {
   const { kind, requestId } = useParams()
-  if (!requestId) return <ReviewQueue />
+  if (!requestId) return <QueueRedirect />
   if (!isKind(kind)) return <Unavailable />
   return <ReviewDesk key={`${kind}:${requestId}`} kind={kind} requestId={requestId} />
 }
@@ -27,69 +28,52 @@ function Unavailable() {
     <Link to="/approvals">Back to approvals</Link></>
 }
 
-function ReviewQueue() {
+/** Earlier links opened the queue on its own page. It now sits in the center's workspace. */
+function QueueRedirect() {
+  const [params] = useSearchParams()
+  const center = params.get('center')
+  const next = new URLSearchParams({ tab: 'approvals' })
+  const state = params.get('state')
+  if (state) next.set('state', state)
+  return <Navigate to={`${center ? centerPath(center) : '/managed-cost-centers'}?${next}`} replace />
+}
+
+/** One center's queue of requests its contacts can decide. */
+export function ReviewQueue({ centerId, account }: { centerId: string; account: string | undefined }) {
   const api = usePortalApi()
-  const { accounts } = useMsal()
-  const account = accounts[0]?.homeAccountId
   const [params, setParams] = useSearchParams()
-  const scopes = useQuery({ queryKey: [...scopesKey, account], queryFn: api.listReviewCenters, retry: false })
-  const wantedCenter = params.get('center')
-  const scope = wantedCenter ? scopes.data?.find(item => item.center.id === wantedCenter) : scopes.data?.[0]
   const wantedState = params.get('state')
   const state = wantedState === 'approved' || wantedState === 'denied' || wantedState === 'withdrawn' ? wantedState : 'pending'
   const queue = useInfiniteQuery({
-    queryKey: [...approvalsKey, account, 'queue', scope?.center.id, state],
+    queryKey: [...approvalsKey, account, 'queue', centerId, state],
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) => api.listApprovals(scope!.center.id, state, pageParam),
+    queryFn: ({ pageParam }) => api.listApprovals(centerId, state, pageParam),
     getNextPageParam: page => page.nextCursor ?? undefined,
-    enabled: scopes.isSuccess && Boolean(scope),
     retry: false,
   })
   const items = queue.data?.pages.flatMap(page => page.items) ?? []
-  function filter(key: 'center' | 'state', value: string) {
-    setParams(previous => {
-      const next = new URLSearchParams(previous)
-      next.set(key, value)
-      return next
-    })
-  }
   return <>
-    <PageHeader title={scope && scopes.isSuccess ? scope.center.name : 'Approvals'}
-      description={scope && scopes.isSuccess
-        ? `Approvals · ${scope.roles.map(role => roleLabel[role]).join(' and ')} · This cost center only`
-        : 'Review membership and resource access for your assigned cost centers.'} />
-    {scopes.isPending && <Loading label="Checking your reviewer assignments" />}
-    {scopes.isError && <><ErrorState error={scopes.error} /><Button onClick={() => void scopes.refetch()}>Retry assignments</Button></>}
-    {scopes.isSuccess && !scopes.data.length && <EmptyState title="No reviewer assignments">
-      An administrator must assign you as a cost-center contact before you can review requests.
-    </EmptyState>}
-    {scopes.isSuccess && scopes.data.length > 0 && <>
-      <div className="approval-filters">
-        <Field label="Assigned cost center"><Select value={scope?.center.id ?? ''} onChange={(_, data) => filter('center', data.value)}>
-          {!scope && <option value="">Select an assigned cost center</option>}
-          {scopes.data.map(item => <option key={item.center.id} value={item.center.id}>{item.center.name}</option>)}
-        </Select></Field>
-        <Field label="Request status"><Select value={state} onChange={(_, data) => filter('state', data.value)}>
-          {Object.entries(stateLabel).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-        </Select></Field>
-      </div>
-      {!scope && <EmptyState title="Cost center unavailable">Select one of your current assignments.</EmptyState>}
-      {scope && queue.isPending && <Loading label="Loading the approval queue" />}
-      {scope && queue.isError && <><ErrorState error={queue.error} /><Button onClick={() => void queue.refetch()}>Reload queue</Button></>}
-      {scope && queue.isSuccess && (!items.length
-        ? <EmptyState title={`No ${stateLabel[state].toLowerCase()} requests`}>Your own requests stay in My requests for someone else to review.</EmptyState>
-        : <section aria-labelledby="approval-queue-title">
-          <h2 id="approval-queue-title">Approval queue</h2>
-          <ul className="cost-center-list">
-          {items.map(item => <li key={`${item.kind}:${item.id}`} className="approval-queue-row">
-            <div><Link to={`${approvalPath(item.kind, item.id)}?state=${state}`}>{item.title}</Link>
-              <p>{item.requester ?? 'Requester name unavailable'} · {item.kind === 'resourceAccess' ? 'Resource access' : 'Membership'}</p></div>
-            <Badge appearance="outline">{stateLabel[item.state]}</Badge>
-          </li>)}
-          </ul>
-        </section>)}
-      {scope && queue.isSuccess && queue.hasNextPage && <Button disabled={queue.isFetchingNextPage} onClick={() => void queue.fetchNextPage()}>Load more requests</Button>}
-    </>}
+    <div className="approval-filters">
+      <Field label="Request status"><Select value={state} onChange={(_, data) => setParams(previous => {
+        const next = new URLSearchParams(previous)
+        next.set('state', data.value)
+        return next
+      })}>
+        {Object.entries(stateLabel).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+      </Select></Field>
+    </div>
+    {queue.isPending && <Loading label="Loading the approval queue" />}
+    {queue.isError && <><ErrorState error={queue.error} /><Button onClick={() => void queue.refetch()}>Reload queue</Button></>}
+    {queue.isSuccess && (!items.length
+      ? <EmptyState title={`No ${stateLabel[state].toLowerCase()} requests`}>Your own requests stay in My requests for someone else to review.</EmptyState>
+      : <ul className="cost-center-list" aria-label="Approval queue">
+        {items.map(item => <li key={`${item.kind}:${item.id}`} className="approval-queue-row">
+          <div><Link to={`${approvalPath(item.kind, item.id)}?state=${state}`}>{item.title}</Link>
+            <p>{item.requester ?? 'Requester name unavailable'} · {item.kind === 'resourceAccess' ? 'Resource access' : 'Membership'}</p></div>
+          <Badge appearance="outline">{stateLabel[item.state]}</Badge>
+        </li>)}
+      </ul>)}
+    {queue.isSuccess && queue.hasNextPage && <Button disabled={queue.isFetchingNextPage} onClick={() => void queue.fetchNextPage()}>Load more requests</Button>}
   </>
 }
 
@@ -115,7 +99,9 @@ function ReviewDesk({ kind, requestId }: { kind: ReviewKind; requestId: string }
       queryClient.setQueryData(key, saved)
       setReason('')
       setAcknowledged(false)
-      void queryClient.invalidateQueries({ queryKey: [...approvalsKey, accounts[0]?.homeAccountId, 'queue'] })
+      for (const list of ['queue', 'waiting']) {
+        void queryClient.invalidateQueries({ queryKey: [...approvalsKey, accounts[0]?.homeAccountId, list] })
+      }
     },
     onError: () => { void detail.refetch() },
   })
@@ -128,10 +114,10 @@ function ReviewDesk({ kind, requestId }: { kind: ReviewKind; requestId: string }
   const request = detail.data
   const member = request.kind === 'costCenterMembership'
   const blocked = decide.isPending || detail.isFetching || !reason.trim()
-  const back = new URLSearchParams({ center: request.scope.center.id, state: params.get('state') ?? 'pending' })
+  const back = new URLSearchParams({ tab: 'approvals', state: params.get('state') ?? 'pending' })
   return <>
     <UnsavedChanges dirty={request.canDecide && (Boolean(reason.trim()) || acknowledged)} title="Discard this decision draft?" />
-    <Link className="approval-back" to={`/approvals?${back}`}>Back to {request.scope.center.name} approvals</Link>
+    <Link className="approval-back" to={`${centerPath(request.scope.center.id)}?${back}`}>Back to {request.scope.center.name} approvals</Link>
     <PageHeader title={request.scope.center.name}
       description={`Review desk · ${request.scope.roles.map(role => roleLabel[role]).join(' and ')} · This cost center only`} />
     <article className="approval-dossier" aria-labelledby="review-title">

@@ -63,6 +63,12 @@ User-role technical contact for Customer Support. The regular requester remains 
 The review reuses the recorded GPT-4o mini example under that center; capture does not decide the
 request or write membership, grants, or gateways.
 
+The other contact captures add a second fictional cost center for that reviewer on demand, through a
+route only the demo API has. It makes them both contacts of Customer Insights, gives the center two
+roles, and sends two change requests through the normal services: one approved and applied, one left
+waiting. Those shots run after every other view of that center, because they change its roles and the
+pending count. Drafting a change in the form sends nothing.
+
 Billing screenshots use only generated fictional Azure Cost Details rows, normalized through
 the production pricing service. One deployment-bound list is approved on the capture's UTC date
 at the same rate as the public seed, so provenance changes without changing its numerical rate;
@@ -458,6 +464,7 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-catalog-summary-review` | Console | `/models`, GPT-4o mini **Edit catalog summary > Review summary**, before/after copy and exact-offering preview; never saved | Light | Review catalog copy |
 | `console-register-key-endpoint` | Console | `/models?register=1`, **Azure AI with an API key** tab with a pasted, masked key, filled in and never submitted | Light | Register with an API key |
 | `console-register-bedrock` | Console | `/models?register=1`, **AWS Bedrock** declaration-only registration with Guided release stages, never submitted | Light | Register Bedrock |
+| `console-register-bedrock-government` | Console | The same tab for **Azure Government gateways**, with a connection, a GovCloud host and an Azure Government Key Vault secret, filled in and never submitted | Light | Register Bedrock for Azure Government |
 | `console-register-anthropic` | Console | `/models?register=1`, **Anthropic API** tab with a pasted, masked key and two model IDs, filled in and never submitted | Light | Register the Anthropic API |
 | `console-anthropic-endpoint` | Console | `/models?tab=endpoints`, fictional Claude research endpoint saved through the loopback demo API, with **Check key** never chosen and US processing required | Dark | Anthropic API endpoint |
 | `console-register-vertex` | Console | `/models?register=1`, **Google Vertex AI**, the data-leaves-Azure warning and fictional sign-in fields; never submitted | Light | Register Google Vertex AI |
@@ -506,6 +513,7 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-cost-center-membership-review` | Console | `/entitlements?tab=requests`, pending Customer Support join in full-workspace review, never approved | Light | Review membership |
 | `console-cost-center-self-service` | Console | `/settings?tab=costCenters`, saved creation-request and membership-request switches, both explicitly enabled for the fictional demo | Dark | Self-service controls |
 | `console-mcp-publish` | Console | `/mcps`, full-workspace **Review changes** for the published Docs MCP server, intended changes and impact with collapsed execution, never applied | Light | MCP publish review |
+| `console-change-request-review` | Console | `/entitlements?tab=requests&requestKind=costCenterChange&mode=review`, a contact's proposed budget beside today's; never decided | Light | Review a budget change |
 | `console-model-change-review` | Console | `/entitlements?tab=settings`, GPT-4o key setting saved but never applied, current edit separated from an earlier pending grant | Light | Model change review |
 | `console-unpublish-review` | Console | `/models`, GPT-4o selected, detail **More actions > Unpublish**, recorded removals, impact and callers losing access, never confirmed | Light | Unpublish review |
 | `console-budgets` | Console | Customer Support detail, **Budget** section | Dark | Budgets |
@@ -557,8 +565,13 @@ to include both the daily trend and the complete last-24-hours chart.
 | `portal-cost-center-join` | Portal | Published Claims Operations join form with justification filled in, never submitted | Light | Request to join |
 | `portal-cost-center-membership-status` | Portal | `/requests?kind=costCenterMembership&status=completed`, approved Finance join with confirmed directory membership and distinct token/access guidance | Dark | Membership progress |
 | `portal-cost-center-request` | Portal | `/cost-centers/new`, proposal with optional group and contact suggestions, never submitted | Light | Request a cost center |
-| `portal-approval-queue` | Portal | `/approvals`, fictional technical POC's Customer Support membership and resource queue | Light | Delegated approval queue |
-| `portal-approval-review` | Portal | `/approvals` opens the resource request's direct review route, with recorded answers and decision consequences; never submitted | Light | Review delegated access |
+| `portal-approval-queue` | Portal | `/managed-cost-centers?tab=approvals`, fictional technical POC's Customer Support membership and resource queue | Light | Delegated approval queue |
+| `portal-approval-review` | Portal | `/managed-cost-centers?tab=approvals` opens the resource request's direct review route, with recorded answers and decision consequences; never submitted | Light | Review delegated access |
+| `portal-managed-center` | Portal | `/managed-cost-centers/{center}`, fictional contact's Customer Insights with this month, the shared budget and what's waiting | Light | A contact's cost center |
+| `portal-managed-center-usage` | Portal | `/managed-cost-centers/{center}?tab=usage`, spend by day, caller and resource | Light | Who and what is spending |
+| `portal-managed-center-budgets` | Portal | `/managed-cost-centers/{center}?tab=budgets`, shared budget, each person by role, and pooled quotas | Dark | A center's budgets |
+| `portal-change-request` | Portal | `/managed-cost-centers/{center}/change`, a drafted amount, never sent | Light | Ask for a change |
+| `portal-change-requests` | Portal | `/managed-cost-centers/{center}?tab=changes`, one request waiting and one applied | Light | Follow a change request |
 | `portal-cost-center-request-status` | Portal | `/requests?kind=costCenter&status=completed`, approved Knowledge Engineering with setup still required | Dark | Track incomplete setup |
 | `portal-automatic-access` | Portal | `/access`, exact Customer Insights MCP offering's inherited-access drawer | Light | Automatic access |
 | `portal-usage` | Portal | `/usage`, the default portal landing page with icon-based, collapsible section navigation | Light | Usage & cost |

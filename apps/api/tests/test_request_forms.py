@@ -365,7 +365,7 @@ async def test_form_guard_race_requires_new_answers_without_a_partial_write() ->
     await h.seed()
     original = h.repository.create_access_request
 
-    async def publish_during_write(record, audit, *, form_guard=None):
+    async def publish_during_write(record, audit, *, form_guard=None, review_events=()):
         await h.entitlements.publish_request_form(
             ADMIN,
             RequestFormPublishInput(
@@ -374,7 +374,9 @@ async def test_form_guard_race_requires_new_answers_without_a_partial_write() ->
                 enable_confirmed=True,
             ),
         )
-        return await original(record, audit, form_guard=form_guard)
+        return await original(
+            record, audit, form_guard=form_guard, review_events=review_events
+        )
 
     h.repository.create_access_request = AsyncMock(side_effect=publish_during_write)
     with pytest.raises(ConflictError) as raced:

@@ -29,6 +29,7 @@ from mosaic_api.azure_connections_api import azure_connections_router
 from mosaic_api.billing_pricing import BillingConnector
 from mosaic_api.budgets_api import budgets_router, portal_budgets_router
 from mosaic_api.config import AuthMode, Environment, RepositoryBackend, Settings, get_settings
+from mosaic_api.cost_center_contacts_api import change_requests_router, contacts_router
 from mosaic_api.cost_center_delegation_api import delegation_router
 from mosaic_api.cost_center_directory import directory_object_id
 from mosaic_api.cost_center_membership_requests_api import membership_requests_router
@@ -155,6 +156,8 @@ from mosaic_api.services.budget_gate import BlockedListGate
 from mosaic_api.services.budget_notification_bridge import BudgetNotificationBridge
 from mosaic_api.services.budgets import BudgetService
 from mosaic_api.services.capability_notification_sources import CapabilityNotificationSource
+from mosaic_api.services.cost_center_change_requests import CostCenterChangeRequestService
+from mosaic_api.services.cost_center_contacts import CostCenterContactService
 from mosaic_api.services.cost_center_delegation import CostCenterDelegationService
 from mosaic_api.services.cost_center_membership_requests import CostCenterMembershipService
 from mosaic_api.services.cost_center_requests import CostCenterRequestService
@@ -540,6 +543,11 @@ def create_app(
                     if app_settings.key_vault_resource_id
                     else []
                 ),
+            ),
+            # An Azure Government endpoint's key is in a vault only its own connection can see.
+            vault_locator_factory=lambda context: KeyVaultLocator(
+                azure_clients.arm_for(context),
+                scanner=SubscriptionScanner(azure_clients.arm_for(context)),
             ),
             key_store=key_vault_writer,
         )
@@ -955,6 +963,7 @@ def create_app(
             grant_recipients=grant_recipients.expand,
             grant_member=grant_recipients.contains,
             usage_authorizer=usage_producer.authorize_delivery,
+            cost_centers=cost_center_repository,
         )
         preferences = NotificationPreferenceService(
             notification_repository,
@@ -1075,6 +1084,21 @@ def create_app(
         )
         app.state.budget_repository = budget_repository
         app.state.budget_service = budget_service
+        app.state.cost_center_contact_service = CostCenterContactService(
+            app.state.cost_center_delegation_service,
+            analytics=app.state.analytics_service,
+            budgets=budget_service,
+            role_budgets=role_budget_service,
+            usage=app.state.usage_service,
+            entitlements=entitlement_service,
+        )
+        app.state.cost_center_change_request_service = CostCenterChangeRequestService(
+            entitlement_repository,
+            cost_center_repository,
+            app.state.cost_center_delegation_service,
+            budgets=budget_service,
+            role_budgets=role_budget_service,
+        )
         system_actor = Actor(
             tenant_id=app_settings.tenant_id,
             object_id="mosaic-notification-worker",
@@ -1514,6 +1538,8 @@ def create_app(
     app.include_router(cost_center_requests_router)
     app.include_router(membership_requests_router)
     app.include_router(delegation_router)
+    app.include_router(contacts_router)
+    app.include_router(change_requests_router)
     app.include_router(appearance_router)
     app.include_router(portal_appearance_router)
     app.include_router(budgets_router)

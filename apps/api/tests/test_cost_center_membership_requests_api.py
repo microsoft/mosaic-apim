@@ -132,6 +132,7 @@ def test_portal_end_to_end_contract_and_admin_approval(api: Any) -> None:
         "pendingResourceCount": 0,
         "pendingCostCenterCount": 0,
         "pendingMembershipCount": 1,
+        "pendingChangeCount": 0,
         "pendingCount": 1,
     }
     auth.context = AuthContext(

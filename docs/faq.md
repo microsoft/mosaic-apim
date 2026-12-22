@@ -243,6 +243,20 @@ at $100, and assign them through Entra groups. Amounts are in dollars or tokens,
 month, and a role can block only the person who used theirs up. The cost center's shared budget still
 applies to everyone together. See [budgets by role](budgets-and-alerts.md#budgets-by-role).
 
+## What can a cost center's contact see and change?
+
+They see their own cost centers' spend, budgets and limits, including each person's name and use, and
+decide who joins and who gets resources. They change nothing else themselves: a budget or setting change
+is a request that an administrator approves. Being a contact gives no access to a model. See
+[what a contact can see and ask for](cost-centers.md#what-a-contact-can-see-and-ask-for).
+
+## Why didn't a contact get an email about a request?
+
+Email and Teams messages start off for everyone. The contact turns them on for **Access requests** in
+**Notification preferences**, and an administrator must have that channel set up. The request is in the
+portal inbox and queue either way. See
+[notices to cost-center contacts](approvals-and-notifications.md#notices-to-cost-center-contacts).
+
 ## Is a dollar budget a hard spending cap?
 
 No. Dollar budgets are evaluated from delayed priced rollups. A blocking cost-center budget writes
@@ -345,6 +359,21 @@ center setup and access-mode workflow; this redesign adds no Government function
 Management metadata, usage, and the separately stored management credential are processed in the
 commercial hosting arrangement. This requires organizational approval and is not a sovereignty
 or compliance guarantee. See [Azure Government](azure-government.md).
+
+## Can an Azure Government gateway use Claude?
+
+Yes, through AWS Bedrock. Register the Bedrock host for Azure Government gateways, with its API key
+in an Azure Government Key Vault. You can then publish Claude Sonnet 5.5 in AWS GovCloud (US), or
+put other Claude models in a pool. Prompts leave Azure Government for AWS, and MOSAIC names the AWS
+region in every review. If you choose a commercial AWS region, MOSAIC warns you but doesn't stop
+you. Grants can limit calls, not tokens. See
+[For Azure Government gateways](model-endpoints.md#for-azure-government-gateways).
+
+## Why does MOSAIC refuse Bedrock's FIPS hosts?
+
+AWS documents the Messages API on its regular Bedrock hosts, and doesn't say whether a FIPS host
+serves it or accepts a Bedrock API key. MOSAIC won't send a key to a host on a guess. See
+[ADR 0041](adr/0041-bedrock-from-azure-government.md).
 
 ## What keeps working if MOSAIC is unavailable?
 

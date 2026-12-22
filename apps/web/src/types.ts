@@ -1,3 +1,4 @@
+import type { AdminCostCenterChangeRequest } from './cost-center-changes'
 export type AzureCloud = 'commercial' | 'government'
 
 export interface AzureConnection {
@@ -1053,6 +1054,7 @@ export interface RequestCounts {
   pendingResourceCount: number
   pendingCostCenterCount: number
   pendingMembershipCount?: number
+  pendingChangeCount?: number
   pendingCount: number
 }
 
@@ -1060,6 +1062,7 @@ export type AdminRequest =
   | { requestKind: 'resource'; request: AccessRequest }
   | { requestKind: 'costCenter'; request: AdminCostCenterRequest }
   | { requestKind: 'costCenterMembership'; request: AdminCostCenterMembershipRequest }
+  | { requestKind: 'costCenterChange'; request: AdminCostCenterChangeRequest }
 
 export interface PolicyPreview {
   contentSha256: string

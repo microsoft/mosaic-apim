@@ -12,6 +12,7 @@ from mosaic_api.billing_pricing import (
 from mosaic_api.budget_notifications import BudgetNotificationOutbox
 from mosaic_api.budgets import Budget, BudgetState, EmailSettings, GateState
 from mosaic_api.clouds import AzureCloud
+from mosaic_api.cost_center_change_requests import CostCenterChangeRequest
 from mosaic_api.cost_center_delegation import ReviewItem, ReviewKind, ReviewPosition
 from mosaic_api.cost_center_directory import (
     CostCenterDirectoryOperation,
@@ -649,6 +650,7 @@ class EntitlementRepository(Protocol):
     async def create_access_request(
         self, access_request: AccessRequest, audit_event: AuditEvent,
         *, form_guard: RequestFormHead | None = None,
+        review_events: Sequence[NotificationEvent] = (),
     ) -> AccessRequest: ...
 
     async def get_request_form_head(self, tenant_id: str) -> RequestFormHead | None: ...
@@ -706,6 +708,38 @@ class EntitlementRepository(Protocol):
         *,
         center_guard: CostCenter | None = None,
     ) -> MembershipRequest: ...
+
+    async def list_change_requests(
+        self,
+        tenant_id: str,
+        *,
+        state: str | None = None,
+        cost_center_id: str | None = None,
+    ) -> list[CostCenterChangeRequest]: ...
+
+    async def get_change_request(
+        self, tenant_id: str, request_id: str
+    ) -> CostCenterChangeRequest | None: ...
+
+    async def create_change_request(
+        self,
+        request: CostCenterChangeRequest,
+        audit: AuditEvent,
+        events: Sequence[NotificationEvent],
+        *,
+        center_guard: CostCenter,
+    ) -> CostCenterChangeRequest:
+        """Record a contact's request while their assignment, and no other open request, stands."""
+        ...
+
+    async def save_change_request(
+        self,
+        request: CostCenterChangeRequest,
+        audit: AuditEvent,
+        events: Sequence[NotificationEvent],
+        *,
+        center_guard: CostCenter | None = None,
+    ) -> CostCenterChangeRequest: ...
 
     async def get_cost_center_request(
         self, tenant_id: str, request_id: str

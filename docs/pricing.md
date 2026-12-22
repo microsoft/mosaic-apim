@@ -167,6 +167,11 @@ Provider operations and access checks can incur object-read, query, storage, and
   short-lived role session credentials outside MOSAIC with signed `AssumeRole`, store those
   resulting credentials in the vault, leave `awsExternalId` unset, and arrange their rotation.
   Give the external source identity only `sts:AssumeRole` on the one billing-reader role.
+- AWS GovCloud (US) usage is billed through the standard AWS account linked to the GovCloud one, and
+  [AWS makes its billing information available only there](https://docs.aws.amazon.com/govcloud-us/latest/UserGuide/usage-and-payment.html).
+  AWS says its Cost and Usage Report covers both. So connect a report from the standard account, or
+  import one from it, for a Bedrock endpoint in GovCloud. A connection to the GovCloud account isn't
+  tested.
 - Restrict the role to `s3:ListBucket` on the one bucket with the configured prefix condition,
   and `s3:GetObject` on that prefix's manifest/report objects. Add only the necessary
   `kms:Decrypt` permission if the export is KMS-encrypted. No Bedrock invocation, Cost Explorer,

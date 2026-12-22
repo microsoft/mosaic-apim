@@ -126,6 +126,17 @@ describe('App', () => {
     expect(screen.getByRole('group', { name: 'Appearance' })).toBeVisible()
     expect(screen.queryByText('Personal view')).not.toBeInTheDocument()
   })
+  it.each([[true, 1], [false, 0]])('offers the contact workspace only to a contact (%s)', async (assigned, links) => {
+    mocks.api = {
+      getProfile: async () => portalProfile(),
+      listReviewCenters: async () => assigned
+        ? [{ center: { id: 'support', code: 'SUP', name: 'Customer Support' }, roles: ['billing'] }] : [],
+    } as unknown as PortalApi
+    renderApp('/notifications')
+    expect(await screen.findByRole('heading', { name: 'Notifications' })).toBeVisible()
+    await vi.waitFor(() => expect(screen.queryAllByRole('link', { name: 'Cost centers I manage' })).toHaveLength(links))
+    expect(screen.queryByRole('link', { name: 'Approvals' })).not.toBeInTheDocument()
+  })
   it('renders the portal no-role explanation on a 403 profile response', async () => {
     mocks.api = {
       getProfile: async () => {

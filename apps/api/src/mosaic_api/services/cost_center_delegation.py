@@ -27,6 +27,7 @@ from mosaic_api.domain import (
 from mosaic_api.errors import ConflictError, NotFoundError, ValidationError
 from mosaic_api.repositories.base import CostCenterRepository, EntitlementRepository
 from mosaic_api.request_forms import snapshot_view
+from mosaic_api.services.contact_access import contact_roles, contacts_active
 from mosaic_api.services.cost_center_membership_requests import CostCenterMembershipService
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.entitlements import EntitlementService
@@ -51,23 +52,7 @@ class CostCenterDelegationService:
     def _scope(actor: Actor, center: CostCenter) -> ReviewCenter:
         return ReviewCenter(
             center=center.ref(),
-            roles=[p.role for p in center.pocs if p.object_id == actor.object_id.casefold()],
-        )
-
-    async def _is_active(self, center: CostCenter) -> bool:
-        if center.is_general or not center.etag:
-            return False
-        if center.poc_creation_request_id is None:
-            return True
-        origin = await self._requests.get_cost_center_request(
-            center.tenant_id,
-            center.poc_creation_request_id,
-        )
-        return bool(
-            origin is not None
-            and origin.tenant_id == center.tenant_id
-            and origin.state == AccessRequestState.APPROVED
-            and origin.cost_center_id == center.id
+            roles=contact_roles(center, actor.object_id),
         )
 
     async def centers(self, actor: Actor) -> list[ReviewCenter]:
@@ -77,12 +62,14 @@ class CostCenterDelegationService:
             if (
                 center.tenant_id == actor.tenant_id
                 and scope.roles
-                and await self._is_active(center)
+                and await contacts_active(self._requests, center)
             ):
                 scopes.append(scope)
         return scopes
 
-    async def _assigned(self, actor: Actor, center_id: str | None) -> CostCenter:
+    async def require_contact(self, actor: Actor, center_id: str | None) -> CostCenter:
+        """The center, only while the caller is its contact. Anything else doesn't exist to them."""
+
         center = (
             await self._centers.get_cost_center(actor.tenant_id, center_id) if center_id else None
         )
@@ -90,10 +77,16 @@ class CostCenterDelegationService:
             center is None
             or center.tenant_id != actor.tenant_id
             or not self._scope(actor, center).roles
-            or not await self._is_active(center)
+            or not await contacts_active(self._requests, center)
         ):
-            raise NotFoundError("Approval not found")
+            raise NotFoundError("Cost center not found")
         return center
+
+    async def _assigned(self, actor: Actor, center_id: str | None) -> CostCenter:
+        try:
+            return await self.require_contact(actor, center_id)
+        except NotFoundError:
+            raise NotFoundError("Approval not found") from None
 
     @staticmethod
     def _item(record: ReviewRecord) -> ReviewItem:

@@ -11,7 +11,7 @@ import { accessPlan, connectionInfo, directGrant, modelPublication, publishedMod
 import { ApiError } from '../api'
 import type { ApprovalPreview } from '../admin-types'
 import { anthropicPool, governedAnthropicPool } from '../test/pool-fixtures'
-import { costCenterCreationRequest, costCenterMembershipRequest, readyCostCenter } from '../test/cost-center-fixtures'
+import { costCenterChangeRequest, costCenterCreationRequest, costCenterMembershipRequest, readyCostCenter } from '../test/cost-center-fixtures'
 
 const entitlement: Entitlement = {
   id: 'entitlement_1', tenantId: 'tenant',
@@ -58,6 +58,7 @@ const api = {
   approveCostCenterRequest: vi.fn(), denyCostCenterRequest: vi.fn(),
   getCostCenterGroupCapabilities: vi.fn(),
   listCostCenterMembershipRequests: vi.fn(), getCostCenterMembershipRequest: vi.fn(),
+  listCostCenterChangeRequests: vi.fn(), getCostCenterChangeRequest: vi.fn(),
   approveCostCenterMembershipRequest: vi.fn(), denyCostCenterMembershipRequest: vi.fn(), resumeCostCenterMembershipRequest: vi.fn(),
   getCostCenter: vi.fn(), getDirectoryObject: vi.fn(),
   previewBulkApprovals: vi.fn(), getApprovalRecommendations: vi.fn(),
@@ -119,6 +120,7 @@ describe('Entitlements workbench', () => {
     api.getRequestCounts.mockResolvedValue({ pendingResourceCount: 0, pendingCostCenterCount: 0, pendingCount: 0 })
     api.listCostCenterRequests.mockResolvedValue([])
     api.listCostCenterMembershipRequests.mockResolvedValue([])
+    api.listCostCenterChangeRequests.mockResolvedValue([])
     api.getDirectoryObject.mockResolvedValue({ displayName: 'Fictional analyst', kind: 'user' })
     api.getCostCenter.mockResolvedValue(readyCostCenter)
     api.getCostCenterRequest.mockResolvedValue(costCenterCreationRequest)
@@ -147,6 +149,22 @@ describe('Entitlements workbench', () => {
     expect(params().get('mode')).toBe('review')
     expect(params().get('requestKind')).toBe('costCenterMembership')
     expect(await screen.findByRole('heading', { name: 'Review membership request' })).toBeVisible()
+    expect(api.approveAccessRequest).not.toHaveBeenCalled()
+  })
+
+  it('deep-links to a contact’s change request and keeps an unapplied one in Pending', async () => {
+    const user = userEvent.setup()
+    const change = { ...costCenterChangeRequest, state: 'approved', applyState: 'failed', applyError: 'Try again.', needsAdministratorAttention: true }
+    api.listCostCenterChangeRequests.mockResolvedValue([change, { ...costCenterChangeRequest, id: 'finished', state: 'denied' }])
+    api.getCostCenterChangeRequest.mockResolvedValue(change)
+    const { params } = renderPage(`/entitlements?tab=requests&selected=${change.id}&requestKind=costCenterChange`)
+    const list = await screen.findByRole('list', { name: 'Requests' })
+    expect(await within(list).findByText('Cost-center change')).toBeVisible()
+    expect(within(list).getByText('Action needed')).toBeVisible()
+    expect(within(list).getAllByRole('listitem')).toHaveLength(1)
+    await user.click(await screen.findByRole('button', { name: 'Finish applying this change' }))
+    expect(params().get('requestKind')).toBe('costCenterChange')
+    expect(await screen.findByRole('heading', { name: 'Apply an approved change' })).toBeVisible()
     expect(api.approveAccessRequest).not.toHaveBeenCalled()
   })
 
