@@ -152,9 +152,9 @@ The gateway removes the header before the call reaches the model.
 
 The gateway's traces record the reference beside the grant that admitted each call:
 - An MCP call to a server with a model caller records
-  `mosaic-attribution v=1 g=<grant> m=<member> a=<client> r=<request ID> i=<object ID>`. `i` is
+  `mosaic-attribution v=1 g=<grant> m=<member> a=<client> s=<source> w=<reason> r=<request ID> i=<object ID>`. `i` is
   the application's object ID.
-- A governed model call records `mosaic-attribution v=1 g=<grant> m=<member> a=<client> r=<reference>`.
+- A governed model call records `mosaic-attribution v=1 g=<grant> m=<member> a=<client> s=<source> w=<reason> r=<reference>`.
   `r` is empty unless an application's token brought one GUID in the header, and `!` when it
   brought anything else.
 - Application Insights repeats them as the properties `mosaic-mcp-call` and

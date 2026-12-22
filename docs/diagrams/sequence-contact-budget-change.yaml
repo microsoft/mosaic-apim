@@ -1,0 +1,33 @@
+# Sequence: a cost-center contact asks for a budget change and an administrator applies it.
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/sequence-contact-budget-change.yaml --out docs/images/diagrams --theme both
+name: sequence-contact-budget-change
+title: >-
+  Ask for a budget change: a cost-center contact submits a request that changes nothing, an administrator reviews it
+  against today's budget, and MOSAIC records the decision before it applies the change once.
+canvas: {width: 2000}
+
+sequence:
+  x: 170
+  x_end: 1830
+  numbered: true
+  participants:
+    - {id: contact, icon: users, title: Contact}
+    - {id: portal, icon: app-service, title: End-user portal}
+    - {id: api, icon: container-app, title: MOSAIC API}
+    - {id: cosmos, icon: cosmos, title: Cosmos DB}
+    - {id: admin, icon: users, title: Administrator}
+  messages:
+    - {from: contact, to: portal, text: "Open the cost center\nand ask for an amount", align: start}
+    - {from: portal, to: api, text: "Submit the change\nand the reason", align: start}
+    - {from: api, to: api, text: "Check that they are this\ncenter's contact right now"}
+    - {from: api, to: cosmos, text: "Save the request and\ntoday's value; one open\nrequest per budget", align: start}
+    - {note: "The budget hasn't changed", over: [api, cosmos], pad: 90}
+    - {from: api, to: admin, text: "Notice with a link to this request", align: center}
+    - {from: admin, to: api, text: "Sign in and review it against today's budget", align: center}
+    - {from: admin, to: api, text: "Approve, at this amount or another", align: center}
+    - {from: api, to: api, text: "Refuse if the request or\nthe budget changed since"}
+    - {from: api, to: cosmos, text: "Record the decision,\nwho made it and why", align: start}
+    - {from: api, to: cosmos, text: "Save the budget once,\nas the administrator", align: start}
+    - {from: api, to: cosmos, text: "Record it as applied,\nor why it wasn't", align: start}
+    - {from: api, to: contact, text: "Notice of the decision, with a link; the portal shows whether it was applied", align: center}

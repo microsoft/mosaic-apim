@@ -21,7 +21,7 @@ import calendar
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from functools import cache
 from importlib import resources
@@ -38,6 +38,14 @@ from mosaic_api.domain import (
     MosaicModel,
     deterministic_id,
 )
+from mosaic_api.integrations.anthropic import (
+    ANTHROPIC_CLOUD,
+    ANTHROPIC_LABEL,
+    US_PROCESSING_MULTIPLIER,
+    US_PROCESSING_REASON,
+    is_anthropic_host,
+    requires_us_processing,
+)
 from mosaic_api.observed import ObservedModelDeployment
 
 if TYPE_CHECKING:
@@ -52,6 +60,8 @@ BUILT_IN_CLOUDS: dict[str, str] = {
     "commercial": "Azure Commercial",
     "government": "Azure Government",
 }
+# Providers MOSAIC recognizes by their host but ships no prices for. An administrator enters them.
+RECOGNIZED_PROVIDERS: dict[str, str] = {ANTHROPIC_CLOUD: ANTHROPIC_LABEL}
 CLOUD_KEY = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 _CLOUD_KEY_PATTERN = r"^[a-z0-9][a-z0-9-]{0,39}$"
 _REGION_PATTERN = r"^[a-z0-9]{1,40}$"
@@ -113,7 +123,7 @@ def pricing_basis_for_origins(origins: Iterable[PriceOrigin]) -> PricingBasis:
 def cloud_label(cloud: str | None) -> str:
     if cloud is None:
         return "an unknown cloud"
-    return BUILT_IN_CLOUDS.get(cloud, cloud)
+    return BUILT_IN_CLOUDS.get(cloud) or RECOGNIZED_PROVIDERS.get(cloud, cloud)
 
 
 def days_in_month(day: date) -> int:
@@ -164,7 +174,8 @@ def canonical_deployment_type(value: str | None) -> str | None:
 def detect_cloud(endpoint_url: str | None) -> str | None:
     """The cloud an endpoint's host is in, or None when the host doesn't say.
 
-    Azure Government's AI hosts end in ``.azure.us``, and Azure Commercial's in ``.azure.com``.
+    Azure Government's AI hosts end in ``.azure.us``, and Azure Commercial's in ``.azure.com``. The
+    Anthropic API has one host, and is priced as a cloud of its own.
     Anything else, such as an OpenAI-compatible provider or another sovereign cloud, is a custom
     cloud an administrator names.
     """
@@ -176,6 +187,8 @@ def detect_cloud(endpoint_url: str | None) -> str | None:
         return "government"
     if host.endswith(".azure.com"):
         return "commercial"
+    if is_anthropic_host(host):
+        return ANTHROPIC_CLOUD
     return None
 
 
@@ -711,6 +724,10 @@ class DeploymentFacts:
     deployed_on: date | None = None
     azure_resource_id: str | None = None
     account_name: str | None = None
+    # What the provider multiplies its listed token prices by for how this endpoint is set up, and
+    # why, in words. 1 when nothing about the endpoint changes the price.
+    price_multiplier: float = 1.0
+    price_multiplier_reason: str | None = None
 
     @property
     def provisioned(self) -> bool:
@@ -779,6 +796,7 @@ def deployment_facts(
     publisher = None
     if observed is not None and endpoint.provider != ModelProvider.OPENAI_COMPATIBLE:
         publisher = observed.model_publisher or observed.model_format
+    us_processing = requires_us_processing(endpoint)
     return DeploymentFacts(
         key=deployment_key(endpoint.id, name),
         endpoint_id=endpoint.id,
@@ -803,6 +821,8 @@ def deployment_facts(
         ),
         azure_resource_id=endpoint.azure_resource_id,
         account_name=_endpoint_account_name(endpoint),
+        price_multiplier=US_PROCESSING_MULTIPLIER if us_processing else 1.0,
+        price_multiplier_reason=US_PROCESSING_REASON if us_processing else None,
     )
 
 
@@ -1008,7 +1028,8 @@ class PriceBook:
                 "noPrice",
                 f"The last price for {_describe(facts)} ended on {ended.isoformat()}.",
             )
-        if facts.deployment_type is None:
+        # A provider MOSAIC only recognizes has no deployment types to set.
+        if facts.deployment_type is None and facts.cloud not in RECOGNIZED_PROVIDERS:
             return Unpriced(
                 "noDeploymentType",
                 f"MOSAIC doesn't know {facts.deployment_name}'s deployment type. Set it, or add a "
@@ -1105,6 +1126,26 @@ UNKNOWN_DEPLOYMENT = Unpriced(
 )
 
 
+def charged_entry(entry: PriceEntry, facts: DeploymentFacts) -> PriceEntry:
+    """A token price as this deployment is charged it, with its endpoint's multiplier applied.
+
+    A price from billing is what was charged, so it already includes the multiplier.
+    """
+
+    if facts.price_multiplier == 1.0 or entry.origin == "billing":
+        return entry
+
+    def multiplied(rate: float | None) -> float | None:
+        return None if rate is None else round(rate * facts.price_multiplier, 6)
+
+    return replace(
+        entry,
+        input_per_million=multiplied(entry.input_per_million),
+        cached_input_per_million=multiplied(entry.cached_input_per_million),
+        output_per_million=multiplied(entry.output_per_million),
+    )
+
+
 def token_amount(entry: PriceEntry, prompt: float, completion: float) -> float | None:
     """What these tokens cost at a price. Cached prompt tokens aren't logged, so none are."""
 
@@ -1189,7 +1230,7 @@ class Pricer:
                     daily = (entry.ptu_hourly or 0.0) * (facts.capacity or 0) * 24
                 rate = DayRate("provisioned", entry=entry, daily=daily)
             else:
-                rate = DayRate("tokens", entry=match.entry)
+                rate = DayRate("tokens", entry=charged_entry(match.entry, facts))
         self._rates[(folded, day)] = rate
         return rate
 

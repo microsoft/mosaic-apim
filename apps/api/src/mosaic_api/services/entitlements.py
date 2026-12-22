@@ -121,6 +121,7 @@ from mosaic_api.request_forms import (
     snapshot_view,
     validate_submission,
 )
+from mosaic_api.services.contact_access import active_contact_ids
 from mosaic_api.services.cost_center_access import verified_cost_center_members
 from mosaic_api.services.cost_centers import load_book, record_recheck
 from mosaic_api.services.directory import Actor, DirectoryService, find_unique_principal
@@ -138,7 +139,7 @@ from mosaic_api.services.model_access import (
     model_api_offered,
     publication_lock,
 )
-from mosaic_api.services.notification_events import access_request_event
+from mosaic_api.services.notification_events import access_request_event, review_needed_events
 from mosaic_api.services.policy_capabilities import (
     person_limit_policies,
     pooled_limit_policies,
@@ -2817,6 +2818,13 @@ class EntitlementService:
                         },
                     ),
                     form_guard=head,
+                    review_events=review_needed_events(
+                        record,
+                        cost_center.ref(),
+                        await active_contact_ids(
+                            self._repository, cost_center, excluding=actor.object_id
+                        ),
+                    ),
                 )
             except ConflictError as error:
                 if error.details.get("reason") != "requestFormWriteConflict":

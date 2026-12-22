@@ -23,6 +23,7 @@ from typing import Any, Literal
 
 import structlog
 
+from mosaic_api.attribution import group_overlap_warning
 from mosaic_api.deployment_capacity import CapacityType, ProcessingScope, classify_bedrock_model
 from mosaic_api.domain import (
     ApimResourceId,
@@ -61,7 +62,6 @@ from mosaic_api.domain import (
     RuntimeAccessReason,
     VerdictLevel,
     gateway_tier,
-    grant_precedence_key,
     new_id,
     subject_kind_for,
     utc_now,
@@ -70,6 +70,16 @@ from mosaic_api.endpoint_readiness import readiness_freshness
 from mosaic_api.environments import EnvironmentCatalog, compatibility_fingerprint, permits
 from mosaic_api.errors import ConflictError, NotFoundError, ValidationError
 from mosaic_api.integrations.access_policy import validate_cloud_access
+from mosaic_api.integrations.anthropic import (
+    ANTHROPIC_ORIGIN,
+    READDRESSED_WARNING,
+    AnthropicTarget,
+    key_concern,
+    member_disclosure,
+    prefixed_backend_url,
+    processing_scope,
+    requires_us_processing,
+)
 from mosaic_api.integrations.apim import ApimClient
 from mosaic_api.integrations.apim.model_apis import (
     DeploymentFit,
@@ -92,6 +102,13 @@ from mosaic_api.integrations.apim.policy_capabilities import (
 from mosaic_api.integrations.apim.policy_semantics import content_digest
 from mosaic_api.integrations.apim.writer import DEFAULT_SUBSCRIPTION_KEY_NAMES, ApimWriter
 from mosaic_api.integrations.backend_keys import backend_key_name
+from mosaic_api.integrations.bedrock_govcloud import (
+    endpoint_region,
+    government_key_backends,
+    government_key_refused,
+    leaves_government_notice,
+    vault_cloud_reason,
+)
 from mosaic_api.integrations.policy import PublicationPolicy
 from mosaic_api.integrations.pool_policy import (
     PoolRoute,
@@ -105,6 +122,7 @@ from mosaic_api.integrations.pool_policy import (
     render_governed_pool_policy,
     render_pool_policy,
     template_parameters,
+    with_anthropic_targets,
 )
 from mosaic_api.model_pools import (
     MAX_ATTEMPTS,
@@ -343,6 +361,8 @@ class _Resource:
     resource_id: str
     payload: dict[str, Any] = field(default_factory=dict)
     operation: OperationSpec | None = None
+    # Set on the backend of a member on the Anthropic API. The policy says how it's reached.
+    anthropic: AnthropicTarget | None = None
 
 
 @dataclass(frozen=True)
@@ -446,19 +466,41 @@ class _Assessment:
             if item.keyed() and not item.member.drained
         )
 
+    def government_keys(self) -> frozenset[str]:
+        """The keyed backends a Government gateway's policy may send a key: AWS Bedrock's."""
+
+        return government_key_backends(
+            (item.member.backend_name, str(item.endpoint.endpoint))
+            for item in self.members
+            if item.endpoint is not None
+        )
+
+    def anthropic(self) -> dict[str, AnthropicTarget]:
+        """The active members on the Anthropic API, by backend, and where each is processed."""
+
+        return {
+            item.member.backend_name: AnthropicTarget(requires_us_processing(item.endpoint))
+            for item in self.members
+            if item.endpoint is not None
+            and item.endpoint.is_anthropic_api()
+            and not item.member.drained
+        }
+
 
 def _readiness(endpoint: ModelEndpoint, gateway_id: str) -> tuple[Readiness, str | None]:
     """Whether the gateway can authenticate to the endpoint, as far as MOSAIC knows.
 
     That's its managed identity calling the endpoint, or for an endpoint registered with an API
     key, its managed identity reading the key from Key Vault. Something MOSAIC couldn't read is
-    never presented as a denial, and AWS Bedrock, which MOSAIC never sends a key to, is never
-    presented as ready.
+    never presented as a denial. AWS Bedrock, which MOSAIC never sends a key to, is never presented
+    as ready, and the Anthropic API is only once it has accepted the key.
     """
 
     readiness, message = _gateway_readiness(endpoint, gateway_id)
     if readiness == "ready" and endpoint.is_bedrock():
         return "notConfirmed", _BEDROCK_NOT_CONFIRMED
+    if readiness == "ready" and endpoint.is_anthropic_api() and (concern := key_concern(endpoint)):
+        return "notConfirmed", concern
     return readiness, message
 
 
@@ -539,6 +581,13 @@ def _declared_deployment(
         sku_name=facts.deployment_type,
         sku_capacity=facts.capacity,
     )
+    if endpoint.is_anthropic_api():
+        return deployment.model_copy(
+            update={
+                "capacity_type": CapacityType.PAY_AS_YOU_GO,
+                "processing_scope": processing_scope(endpoint),
+            }
+        )
     if not endpoint.is_bedrock():
         return deployment
     capacity, scope = classify_bedrock_model(declared.deployment_name)
@@ -552,9 +601,7 @@ def _fit(entry: _Inventory, deployment: ObservedModelDeployment, gateway: Gatewa
     endpoint = entry.endpoint
     if gateway.azure_cloud != endpoint.azure_cloud:
         raise ValidationError("A pool and every member must be in the same Azure cloud.")
-    if gateway.azure_cloud == "government" and (
-        endpoint.uses_backend_key() or endpoint.is_bedrock()
-    ):
+    if government_key_refused(gateway, endpoint):
         raise ValidationError(
             "Government pool backends require the gateway's Government managed identity."
         )
@@ -1171,32 +1218,72 @@ def _served_model(model: PoolModel, tier: int) -> str:
     return found.model_name if found is not None else (model.model_name or model.public_name)
 
 
-def _render(pool: ModelPool, shape: str, keyed: frozenset[str]) -> PublicationPolicy:
+def _render(
+    pool: ModelPool,
+    shape: str,
+    keyed: frozenset[str],
+    anthropic: dict[str, AnthropicTarget],
+) -> PublicationPolicy:
     return render_pool_policy(
         pool_id=pool.id,
         fragment_name=pool.fragment_name,
         shape=shape,
-        routes=_routes(pool, keyed),
+        routes=with_anthropic_targets(_routes(pool, keyed), anthropic),
         preset=pool.breaker_preset,
         safeguard=pool.safeguard,
     )
 
 
 def _policy(
-    pool: ModelPool, shape: str, snapshot: PoolAccessSnapshot | None, keyed: frozenset[str]
+    pool: ModelPool,
+    shape: str,
+    snapshot: PoolAccessSnapshot | None,
+    keyed: frozenset[str],
+    anthropic: dict[str, AnthropicTarget],
+    *,
+    government_keys: frozenset[str],
 ) -> PublicationPolicy:
     """The pool's policy: governed by a reviewed access snapshot, or open to its subscription."""
 
     if snapshot is None:
-        return _render(pool, shape, keyed)
+        return _render(pool, shape, keyed, anthropic)
     return render_governed_pool_policy(
         pool=pool,
         snapshot=snapshot,
         shape=shape,
-        routes=_routes(pool, keyed),
+        routes=with_anthropic_targets(_routes(pool, keyed), anthropic),
         preset=pool.breaker_preset,
         safeguard=pool.safeguard,
+        government_keys=government_keys,
     )
+
+
+async def _readdressed(
+    client: ApimClient, pool: ModelPool, desired: list[_Resource]
+) -> list[str]:
+    """Warn when an applied pool's other members change address with an Anthropic API member.
+
+    API Management writes backends and the policy that matches them one after another, so calls
+    can fail in between. Every such member changes at once, so reading one is enough.
+    """
+
+    applied = {item.name for item in pool.resources if item.kind == PublishedResourceKind.BACKEND}
+    known = next(
+        (
+            item
+            for item in desired
+            if pool.api_shape == ApiShape.ANTHROPIC_MESSAGES
+            and item.kind == PublishedResourceKind.BACKEND
+            and item.name in applied
+            and not str(item.payload["url"]).startswith(ANTHROPIC_ORIGIN)
+        ),
+        None,
+    )
+    live = await client.get_backend(known.name) if known is not None else None
+    if known is None or live is None:
+        return []
+    url = str((live.get("properties") or {}).get("url") or "").rstrip("/")
+    return [READDRESSED_WARNING] if url and url != known.payload["url"] else []
 
 
 def _keyed_backends(desired: list[_Resource]) -> frozenset[str]:
@@ -1208,6 +1295,12 @@ def _keyed_backends(desired: list[_Resource]) -> frozenset[str]:
         for item in desired
         if item.kind == PublishedResourceKind.BACKEND and backend_key_name(item.name) in keys
     )
+
+
+def _anthropic_backends(desired: list[_Resource]) -> dict[str, AnthropicTarget]:
+    """The backends a pool's resources reach on the Anthropic API, and where each is processed."""
+
+    return {item.name: item.anthropic for item in desired if item.anthropic is not None}
 
 
 def _base_url(gateway: Gateway, pool: ModelPool) -> str | None:
@@ -1379,6 +1472,8 @@ def _desired(
     """Everything the pool writes, in the order apply writes it."""
 
     base = gateway.arm_resource().canonical
+    # With a member on the Anthropic API, every member's address carries its provider's own prefix.
+    anthropic = assessment.anthropic()
     breakers = uses_backend_pools(pool.pool_type)
     resources: list[_Resource] = []
     for model in pool.models:
@@ -1405,7 +1500,11 @@ def _desired(
                     member.backend_name,
                     f"{base}/backends/{member.backend_name}",
                     payload={
-                        "url": member_backend_url(shape, origin, member.deployment_name),
+                        "url": (
+                            prefixed_backend_url(origin)
+                            if anthropic
+                            else member_backend_url(shape, origin, member.deployment_name)
+                        ),
                         "title": (
                             f"{pool.display_name}: {model.public_name} on {item.endpoint.name}"
                         )[:300],
@@ -1417,6 +1516,7 @@ def _desired(
                             else None
                         ),
                     },
+                    anthropic=anthropic.get(member.backend_name),
                 )
             )
             if keyed:
@@ -1932,6 +2032,7 @@ class ModelPoolService:
                         keys_allowed=intent.keys_allowed,
                         revoked=entitlement.revocation is not None,
                         required_cost_center_group_id=intent.required_cost_center_group_id,
+                        attribution=intent.attribution,
                     )
                 )
                 if intent.pool is not None:
@@ -1948,22 +2049,12 @@ class ModelPoolService:
                 "grants to security groups."
             )
         for model in pool.models:
-            group_grants = [
-                grant
-                for grant in grants
-                if grant.enabled and grant.is_group_grant and grant.pool_model_id == model.id
-            ]
-            if len(group_grants) >= 2:
-                ordered = sorted(
-                    group_grants,
-                    key=lambda grant: grant_precedence_key(grant.enforcement, grant.entitlement_id),
-                )
-                warnings.append(
-                    "Members of more than one of these groups get only the most generous grant "
-                    f"to {model.public_name}: "
-                    f"{', '.join(grant.display_name for grant in ordered)}. "
-                    f"{ordered[0].display_name} wins."
-                )
+            overlap = group_overlap_warning(
+                (grant for grant in grants if grant.enabled and grant.pool_model_id == model.id),
+                model=f" to {model.public_name}",
+            )
+            if overlap:
+                warnings.append(overlap)
         # An applied grant this snapshot no longer has stays in it, off, so the apply takes its
         # access away and the key it shared is suspended rather than forgotten.
         included = {grant.entitlement_id for grant in grants}
@@ -2794,9 +2885,7 @@ class ModelPoolService:
         else:
             if gateway.azure_cloud != endpoint.azure_cloud:
                 problems.append("A pool and every member must be in the same Azure cloud.")
-            if gateway.azure_cloud == "government" and (
-                endpoint.uses_backend_key() or endpoint.is_bedrock()
-            ):
+            if government_key_refused(gateway, endpoint):
                 problems.append("Government pool backends require Government managed identity.")
             verdict = permits(catalog, gateway.environment, endpoint.environment)
             fingerprint = (
@@ -2810,6 +2899,11 @@ class ModelPoolService:
                 warnings.append(
                     _bedrock_disclosure(endpoint, label, entry.region, member.deployment_name)
                 )
+                if gateway.azure_cloud == "government":
+                    notice = leaves_government_notice(endpoint_region(endpoint))
+                    warnings.append(f"{label}: {notice}")
+            if endpoint.is_anthropic_api():
+                warnings.append(member_disclosure(endpoint, label))
             if deployment is None:
                 problems.append(
                     f"{label} is no longer declared on its endpoint. Declare it again, or remove "
@@ -2951,6 +3045,11 @@ class ModelPoolService:
         except ValueError:
             item.problems.append(f"{label}: {_BAD_KEY_SECRET}")
             return
+        if endpoint.is_bedrock() and (
+            reason := vault_cloud_reason(secret, endpoint.azure_cloud)
+        ):
+            item.problems.append(f"{label}: {reason}")
+            return
         item.key_secret = secret.versionless
 
     async def detail(self, actor: Actor, pool_id: str) -> ModelPoolDetail:
@@ -2996,7 +3095,9 @@ class ModelPoolService:
         facets = []
         if assessment.shape is not None:
             try:
-                facets = _render(pool, assessment.shape, assessment.keyed()).facets
+                facets = _render(
+                    pool, assessment.shape, assessment.keyed(), assessment.anthropic()
+                ).facets
             except ValueError:
                 facets = []
         return ModelPoolDetail(
@@ -3676,7 +3777,14 @@ class ModelPoolService:
             await self._reject_desired_collisions(actor, pool)
             await self._reject_collisions(actor, pool, gateway, client)
             snapshot, access_warnings = await self._access_snapshot(pool, gateway, shape)
-            policy = _policy(pool, shape, snapshot, assessment.keyed())
+            policy = _policy(
+                pool,
+                shape,
+                snapshot,
+                assessment.keyed(),
+                assessment.anthropic(),
+                government_keys=assessment.government_keys(),
+            )
             require_supported_limits(
                 await pool_policy_capabilities(self._endpoints, pool, gateway),
                 required_emitted_policies(policy.fragment_xml, policy.api_policy_xml),
@@ -3694,6 +3802,7 @@ class ModelPoolService:
                         "Callers must use these governed defaults."
                     )
             drift = await self._drift(client, pool, steps)
+            drift.extend(await _readdressed(client, pool, desired))
             plan = PublishPlan(
                 id=new_id("publishplan"),
                 tenant_id=actor.tenant_id,
@@ -3786,7 +3895,14 @@ class ModelPoolService:
         assessment = await self._assess(actor, pool, gateway)
         shape = self._require_shape(pool, assessment)
         snapshot, _ = await self._access_snapshot(pool, gateway, shape, boundary="apply")
-        policy = _policy(pool, shape, snapshot, assessment.keyed())
+        policy = _policy(
+            pool,
+            shape,
+            snapshot,
+            assessment.keyed(),
+            assessment.anthropic(),
+            government_keys=assessment.government_keys(),
+        )
         require_supported_limits(
             await pool_policy_capabilities(self._endpoints, pool, gateway),
             required_emitted_policies(policy.fragment_xml, policy.api_policy_xml),
@@ -4326,6 +4442,12 @@ class ModelPoolService:
                     failure,
                     shape,
                     _keyed_backends(desired),
+                    _anthropic_backends(desired),
+                    government_keys=government_key_backends(
+                        (item.name, str(item.payload["url"]))
+                        for item in desired
+                        if item.kind == PublishedResourceKind.BACKEND
+                    ),
                 )
         except asyncio.CancelledError:
             await self._interrupted(pool, run, STALE_RUN_MESSAGE)
@@ -4552,6 +4674,9 @@ class ModelPoolService:
         failure: str,
         shape: str,
         keyed: frozenset[str],
+        anthropic: dict[str, AnthropicTarget],
+        *,
+        government_keys: frozenset[str],
     ) -> None:
         """Fail closed, then put back no more access than the last applied snapshot allowed.
 
@@ -4587,7 +4712,14 @@ class ModelPoolService:
                 actual, PublishedResourceKind.POLICY_FRAGMENT, pool.fragment_name
             ):
                 try:
-                    restored = _policy(pool, shape, candidate, keyed)
+                    restored = _policy(
+                        pool,
+                        shape,
+                        candidate,
+                        keyed,
+                        anthropic,
+                        government_keys=government_keys,
+                    )
                     await ensure_blocked_list(self._blocked_list, client, writer, pool.tenant_id)
                     await writer.put_policy_fragment(
                         pool.fragment_name,

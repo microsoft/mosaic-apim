@@ -45,6 +45,7 @@ from mosaic_api.notifications import (
     TeamsDestinationInput,
 )
 from mosaic_api.repositories.notifications import NotificationPersistence
+from mosaic_api.services.notification_links import request_path
 from mosaic_api.services.notifications import (
     NotificationDispatchResult,
     notification_summary,
@@ -109,15 +110,9 @@ def _origin(value: str | None) -> str:
 
 def _subject_path(event: NotificationEvent, persona: NotificationPersona) -> str | None:
     subject = event.subject
-    if subject.request_id:
-        prefix = (
-            "/entitlements?tab=requests&selected=" if persona == "admin" else "/requests?request="
-        )
-        kind_query = (
-            "&requestKind=" + subject.request_kind
-            if subject.request_kind in {"costCenter", "costCenterMembership"} else ""
-        )
-        return prefix + quote(subject.request_id, safe="") + kind_query
+    request = request_path(subject, persona)
+    if request is not None:
+        return request
     if subject.entitlement_id:
         prefix = "/entitlements?tab=grants&selected=" if persona == "admin" else "/access?grant="
         return prefix + quote(subject.entitlement_id, safe="")

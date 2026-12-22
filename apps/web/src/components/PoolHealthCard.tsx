@@ -12,6 +12,7 @@ import {
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useMosaicApi } from '../api'
+import { outsideAzureLabel } from '../labels'
 import { percentOf } from '../pools'
 import { formatTimestamp } from '../publication-state'
 import type { PoolHealth, PoolMemberHealth, PoolMemberView, PoolModelHealth, PoolModelView } from '../types'
@@ -67,7 +68,7 @@ function MemberHealthRow({
 }) {
   const place = [member.endpointName ?? member.modelEndpointId, member.region].filter(Boolean).join(' · ')
   const succeeded = percentOf(member.succeeded, member.attempts)
-  const tagged = member.drained || member.overflow || member.apiKey || view?.provider === 'awsBedrock'
+  const tagged = member.drained || member.overflow || member.apiKey || Boolean(outsideAzureLabel(view?.provider))
   return (
     <tr className={member.drained ? styles.drainedRow : undefined}>
       <td>

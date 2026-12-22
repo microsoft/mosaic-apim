@@ -1,4 +1,4 @@
-"""The policy parts particular to Gemini on Google Vertex AI (ADR 0038).
+"""The policy parts particular to Gemini on Google Vertex AI (ADR 0043).
 
 The gateway signs in with workload identity federation: Google's security token service accepts the
 gateway's Entra token, and the result is traded for a token of the service account the endpoint

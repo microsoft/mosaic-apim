@@ -422,6 +422,7 @@ describe('readiness and notification truth', () => {
   it('links exact authenticated subjects without accepting arbitrary notification URLs', () => {
     expect(notificationTarget({ requestId: 'request/opaque' })).toBe('/entitlements?tab=requests&selected=request%2Fopaque')
     expect(notificationTarget({ requestId: 'request/opaque', requestKind: 'costCenter' })).toBe('/entitlements?tab=requests&selected=request%2Fopaque&requestKind=costCenter')
+    expect(notificationTarget({ requestId: 'r1', requestKind: 'costCenterChange', costCenterId: 'c' })).toBe('/entitlements?tab=requests&selected=r1&requestKind=costCenterChange')
     expect(notificationTarget({})).toBeNull()
     expect(notificationTarget({ gatewayId: 'gateway/id', runId: 'run/id', integration: 'gatewayInventory' })).toBe('/gateways/gateway%2Fid?syncRun=run%2Fid')
     expect(notificationTarget({ endpointId: 'endpoint', runId: 'run', integration: 'endpointInventory' })).toBeNull()

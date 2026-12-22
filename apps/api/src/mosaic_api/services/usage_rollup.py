@@ -180,6 +180,7 @@ def call_metrics(row: Row) -> UsageMetrics:
         server_errors=_int(row.get("serverErrors")),
         backend_throttled=_int(row.get("backendThrottled")),
         key_requests=_int(row.get("keyRequests")),
+        inferred_requests=_int(row.get("inferredRequests")),
         total_time_ms=_int(row.get("totalTime")),
         backend_time_ms=_int(row.get("backendTime")),
         latency=[_int(row.get(f"l{index}")) for index in range(LATENCY_BUCKET_COUNT)],

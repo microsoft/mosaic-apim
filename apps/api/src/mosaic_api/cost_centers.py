@@ -18,6 +18,7 @@ from typing import Literal, Self
 
 from pydantic import Field, field_validator, model_validator
 
+from mosaic_api.attribution import AttributionPolicy
 from mosaic_api.cost_center_directory import (
     CostCenterGroupSetup,
     CostCenterSetupState,
@@ -434,6 +435,8 @@ class CostCenterSettings(Entity):
     default_cost_center_id: str
     creation_requests_enabled: bool = True
     membership_requests_enabled: bool = False
+    # What happens to a call that names no cost center; None is today's order. See ADR 0038.
+    attribution: AttributionPolicy | None = Field(default=None, exclude_if=_unset)
 
 
 def cost_center_settings_id(tenant_id: str) -> str:
@@ -642,6 +645,10 @@ class CostCenterBook:
     @property
     def tenant_default_id(self) -> str:
         return tenant_default_id(self.settings, self.tenant_id)
+
+    @property
+    def attribution(self) -> AttributionPolicy | None:
+        return self.settings.attribution if self.settings else None
 
     def get(self, cost_center_id: str | None) -> CostCenter | None:
         return self.by_id.get(cost_center_id or "")

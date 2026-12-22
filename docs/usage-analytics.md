@@ -19,7 +19,9 @@ MOSAIC never sits in the traffic path. It reads what API Management logs about e
 1. The policy MOSAIC applies to a model API, a model pool, or an MCP server checks each call
    against the caller's grants. When it lets a call through, it adds a trace that names the grant
    it matched, the member for a security-group grant, and the calling client application:
-   `mosaic-attribution v=1 g=<grant> m=<object ID> a=<client ID>`. A model call's trace adds
+   `mosaic-attribution v=1 g=<grant> m=<object ID> a=<client ID> s=<source> w=<reason>`. `s=` and
+   `w=` say [how its cost center was chosen](analytics-reference.md#how-a-calls-cost-center-was-chosen).
+   A model call's trace adds
    `r=`, the MCP call an MCP server's application made it for, and an MCP server that calls models
    as an application adds `r=` and `i=`; see
    [MCP servers that call models](mcp-servers-that-call-models.md). When it refuses a call, the
@@ -470,7 +472,9 @@ belong to no grant, so the filter leaves them out and the tab says so. Overview 
 Consumers lists each cost center with its grants, callers, and cost, and the Cost tab shows cost by
 cost center. Grant, limit, and hygiene rows name their cost center. The policy refuses a call whose
 `x-mosaic-cost-center` header names no grant of the caller's, or a key with another cost center's
-header, with the denial reasons `cost-center` and `cost-center-mismatch`. A call charged to a cost
+header, with the denial reasons `cost-center` and `cost-center-mismatch`. A call that names none is
+refused with `cost-center-required` when it must, and with `cost-center-ambiguous` when nothing decides
+and the organization refuses rather than guesses. A call charged to a cost
 center whose [budget](budgets-and-alerts.md) blocks its calls is refused with `budget`, and every
 governed call on a gateway whose list of blocked cost centers MOSAIC didn't write with
 `budget-list`. Someone who has used up

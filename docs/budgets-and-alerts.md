@@ -74,6 +74,15 @@ and, if it blocks, blocks within seconds; a raised budget lifts its block in the
 **Remove budget** lifts any block too. Budgets are audited as `budget.created`, `budget.updated`,
 and `budget.deleted`.
 
+### When a contact asks for a change
+
+A cost center's contact can ask for a different shared amount, a different action at 100%, or new
+amounts for one role. The request waits in **Entitlements > Requests** and changes nothing until an
+administrator approves it. Approval saves the new value as that administrator, with the request's ID in
+the audit event, and keeps the warning levels, the addresses, and everyone's role. A raised amount
+lifts a block as any other save does. See
+[Look after a cost center as its contact](walkthroughs/contact-reviews-a-cost-center.md).
+
 ## What counts against a budget
 
 - A cost center's spend is exactly what **Analytics > Cost** shows for it: the calls of its
@@ -213,7 +222,8 @@ limits stay as they are.
 
   The gateway's trace records `mosaic-deny v=1 r=budget`, which **Analytics > Reliability** counts
   as a denial reason. The same person's calls under another cost center still work: with a
-  Microsoft Entra token, `x-mosaic-cost-center` can name another cost center they hold.
+  Microsoft Entra token, `x-mosaic-cost-center` can name another cost center they hold. When the
+  gateway chose the blocked cost center because the call named none, the message says so.
 - If the list isn't one MOSAIC wrote, every governed call on that gateway is refused with `503`
   and `r=budget-list`, rather than risk letting a blocked cost center through. The next check
   writes it again.
@@ -250,8 +260,11 @@ before relying on a role to block.
   100%, or is blocked, **My access** and **Usage & cost** show a banner with its share of its budget
   and what happens at 100%. The banner never shows anyone's own use.
 - **Portal, a person's own budget:** **Usage & cost** shows someone with a role what they've used of
-  each amount and when it resets, and **My access** shows it from 80%. No one else in the portal
-  sees it.
+  each amount and when it resets, and **My access** shows it from 80%. In the portal, only they and the
+  cost center's contacts see it.
+- **Portal, a cost center's contacts:** **Cost centers I manage > Budgets** shows the shared budget
+  with its spend and forecast, and where each person stands against their role's budget. See
+  [what a contact can see](cost-centers.md#what-a-contact-can-see-and-ask-for).
 
 ## Settings
 

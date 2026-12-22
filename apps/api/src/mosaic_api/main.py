@@ -28,6 +28,7 @@ from mosaic_api.azure_connections_api import azure_connections_router
 from mosaic_api.billing_pricing import BillingConnector
 from mosaic_api.budgets_api import budgets_router, portal_budgets_router
 from mosaic_api.config import AuthMode, Environment, RepositoryBackend, Settings, get_settings
+from mosaic_api.cost_center_contacts_api import change_requests_router, contacts_router
 from mosaic_api.cost_center_delegation_api import delegation_router
 from mosaic_api.cost_center_directory import directory_object_id
 from mosaic_api.cost_center_membership_requests_api import membership_requests_router
@@ -65,6 +66,7 @@ from mosaic_api.integrations.graph.notifications import GraphNotificationDirecto
 from mosaic_api.integrations.key_vault import KeyVaultSecretWriter
 from mosaic_api.integrations.loganalytics import LogAnalyticsClient
 from mosaic_api.integrations.mcp import EntraTokenProvider, KeyVaultSecretReader
+from mosaic_api.integrations.provider_key_check import ProviderKeyProbe
 from mosaic_api.integrations.retail_prices import RetailPricesAdapter
 from mosaic_api.integrations.teams import (
     BotTokenSource,
@@ -146,11 +148,14 @@ from mosaic_api.services.appearance import AppearanceService
 from mosaic_api.services.approval_ai import ApprovalAiService, HttpGovernedApprovalModel
 from mosaic_api.services.approval_events import GrantNotificationRecipientResolver
 from mosaic_api.services.approvals import ApprovalService
+from mosaic_api.services.attribution import AttributionService
 from mosaic_api.services.billing_scheduler import BillingPricingScheduler
 from mosaic_api.services.budget_gate import BlockedListGate
 from mosaic_api.services.budget_notification_bridge import BudgetNotificationBridge
 from mosaic_api.services.budgets import BudgetService
 from mosaic_api.services.capability_notification_sources import CapabilityNotificationSource
+from mosaic_api.services.cost_center_change_requests import CostCenterChangeRequestService
+from mosaic_api.services.cost_center_contacts import CostCenterContactService
 from mosaic_api.services.cost_center_delegation import CostCenterDelegationService
 from mosaic_api.services.cost_center_membership_requests import CostCenterMembershipService
 from mosaic_api.services.cost_center_requests import CostCenterRequestService
@@ -502,6 +507,8 @@ def create_app(
         # A key-authenticated endpoint's key goes only to its own Azure AI host, over a client
         # that follows no redirects and shares nothing with the ARM pool.
         endpoint_key_probe = EndpointKeyProbe()
+        # A named provider's key goes only to that provider, when an administrator asks for it.
+        provider_key_probe = ProviderKeyProbe()
         subscription_scanner = SubscriptionScanner(arm_client)
         # Every gateway MOSAIC manages holds the list of cost centers whose budgets block their
         # calls, which every governed policy reads. See ADR 0023.
@@ -525,6 +532,7 @@ def create_app(
             environment_repository=environment_repository,
             secret_resolver=key_vault_reader.read,
             key_probe=endpoint_key_probe.check,
+            provider_key_probe=provider_key_probe.check,
             vault_locator=KeyVaultLocator(
                 arm_client,
                 scanner=subscription_scanner,
@@ -533,6 +541,11 @@ def create_app(
                     if app_settings.key_vault_resource_id
                     else []
                 ),
+            ),
+            # An Azure Government endpoint's key is in a vault only its own connection can see.
+            vault_locator_factory=lambda context: KeyVaultLocator(
+                azure_clients.arm_for(context),
+                scanner=SubscriptionScanner(azure_clients.arm_for(context)),
             ),
             key_store=key_vault_writer,
         )
@@ -687,6 +700,13 @@ def create_app(
         app.state.mcp_endpoint_service = mcp_endpoint_service
         app.state.entitlement_service = entitlement_service
         app.state.cost_center_service = cost_center_service
+        app.state.attribution_service = AttributionService(
+            cost_center_repository,
+            directory_repository=repository,
+            entitlement_repository=entitlement_repository,
+            gateway_repository=gateway_repository,
+            directory_lookup=directory_lookup,
+        )
         app.state.cost_center_request_service = CostCenterRequestService(
             entitlement_repository,
             cost_center_repository,
@@ -730,6 +750,7 @@ def create_app(
             ),
             model_runtime_client_id=app_settings.model_runtime_client_id,
             model_client_id=app_settings.model_client_id,
+            directory_lookup=directory_lookup,
             key_manager_factory=lambda resource: ApimKeyManager(
                 azure_clients.arm_for(resource), resource
             ),
@@ -939,6 +960,7 @@ def create_app(
             grant_recipients=grant_recipients.expand,
             grant_member=grant_recipients.contains,
             usage_authorizer=usage_producer.authorize_delivery,
+            cost_centers=cost_center_repository,
         )
         preferences = NotificationPreferenceService(
             notification_repository,
@@ -1059,6 +1081,21 @@ def create_app(
         )
         app.state.budget_repository = budget_repository
         app.state.budget_service = budget_service
+        app.state.cost_center_contact_service = CostCenterContactService(
+            app.state.cost_center_delegation_service,
+            analytics=app.state.analytics_service,
+            budgets=budget_service,
+            role_budgets=role_budget_service,
+            usage=app.state.usage_service,
+            entitlements=entitlement_service,
+        )
+        app.state.cost_center_change_request_service = CostCenterChangeRequestService(
+            entitlement_repository,
+            cost_center_repository,
+            app.state.cost_center_delegation_service,
+            budgets=budget_service,
+            role_budgets=role_budget_service,
+        )
         system_actor = Actor(
             tenant_id=app_settings.tenant_id,
             object_id="mosaic-notification-worker",
@@ -1351,6 +1388,7 @@ def create_app(
             if key_vault_writer is not None:
                 await key_vault_writer.close()
             await endpoint_key_probe.close()
+            await provider_key_probe.close()
             await email_client.close()
             await email_credential.close()
             await mcp_http_client.aclose()
@@ -1497,6 +1535,8 @@ def create_app(
     app.include_router(cost_center_requests_router)
     app.include_router(membership_requests_router)
     app.include_router(delegation_router)
+    app.include_router(contacts_router)
+    app.include_router(change_requests_router)
     app.include_router(appearance_router)
     app.include_router(portal_appearance_router)
     app.include_router(budgets_router)

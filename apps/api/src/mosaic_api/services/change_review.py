@@ -3,6 +3,7 @@
 from hashlib import sha256
 from typing import Literal
 
+from mosaic_api.attribution import describe_attribution
 from mosaic_api.domain import (
     McpAccessSnapshot,
     McpPublication,
@@ -182,6 +183,12 @@ def review_snapshot(
                 "Access",
                 f"{label} - default cost center",
                 grant.default_cost_center,
+            )
+            add(
+                f"{key}/attribution",
+                "Access",
+                f"{label} - when a call names no cost center",
+                describe_attribution(grant),
             )
             limits(
                 key,

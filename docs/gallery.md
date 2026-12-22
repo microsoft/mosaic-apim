@@ -209,10 +209,31 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
     </td>
   </tr>
   <tr>
-    <td colspan="2" valign="top">
-      <img src="images/screenshots/console-register-bedrock.png" alt="Bedrock declaration-only registration with four Guided release stages and operator-managed key guidance">
-      <p><b>Register Bedrock.</b> Save an endpoint and explicitly declared models without calling
-      AWS. Registration is separate from reviewed publication, access grants and usable connections.</p>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-register-bedrock.png" alt="Bedrock registration that asks which gateways will call the endpoint, with four Guided release stages and operator-managed key guidance">
+      <p><b>Register Bedrock.</b> Choose which gateways will call the endpoint, then save it and its
+      declared models without calling AWS. Registration is separate from reviewed publication,
+      access grants and usable connections.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-register-bedrock-government.png" alt="Bedrock registration for Azure Government gateways, with a notice that requests leave Azure Government for AWS GovCloud, a connection, and a Key Vault secret instead of a pasted key">
+      <p><b>Register Bedrock for Azure Government.</b> The form names the AWS region
+      prompts go to. The key stays in an Azure Government Key Vault, which the gateway reads and
+      MOSAIC doesn't.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-register-anthropic.png" alt="The Anthropic API tab of the Register model endpoint editor, with a masked key, two Claude model IDs and a switch to require US processing">
+      <p><b>Register the Anthropic API.</b> To serve Claude directly from Anthropic, an administrator
+      pastes a key, lists the model IDs, and decides whether requests must be processed in the United
+      States. Saving calls nobody and publishes nothing.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-anthropic-endpoint.png" alt="A Claude endpoint's page with a Check key button, US processing required, and a key that has not been checked yet">
+      <p><b>Anthropic API endpoint.</b> MOSAIC sends the key to Anthropic only when an administrator
+      chooses <b>Check key</b>, and says until then that it hasn't been checked. US processing is
+      changed here too.</p>
     </td>
   </tr>
   <tr>
@@ -446,6 +467,14 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       <p><b>Cost center members.</b> Add or remove real direct Entra relationships rather than
       editing a MOSAIC-local roster. Operation outcomes distinguish directory updates from token
       propagation and pending individual-key revoke/apply work.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <img src="images/screenshots/console-cost-center-attribution.png" alt="The Attribution tab: what the cost center header does, the order of cost centers, priorities for a person and a group, exceptions, and a check of who pays for one caller">
+      <p><b>Who pays without the header.</b> One tab decides where a call that names no cost center is
+      charged: whether the header is optional, the order of cost centers, priorities for people and
+      groups, and exceptions. <b>Who pays?</b> says what the gateway does for one caller, and why.</p>
     </td>
   </tr>
   <tr>
@@ -749,7 +778,7 @@ appearance menu; connection drawers and dialogs remain solid for readability.
       <p><b>Choosing a cost center.</b> Each grant names the cost center it charges and the
       <code>x-mosaic-cost-center</code> header that picks it on a call, with a copy-ready curl for a
       Microsoft Entra token and the response headers that say what's left of each limit. The
-      header lets the caller charge that grant instead of their default cost center.</p>
+      information button beside the heading explains the header.</p>
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/portal-requests.png" alt="Mixed request kinds with caller-owned recorded v3 governance answers expanded while v4 is active">
@@ -757,6 +786,14 @@ appearance menu; connection drawers and dialogs remain solid for readability.
       filterable history with context, status, and caller-owned historical form answers.
       Later form publication does not rewrite submitted answers, and withdrawal requires confirmation.</p>
     </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-cost-center-header.png" alt="A popover beside the Cost center header heading that says the header is optional, which cost center a call without it charges, and why">
+      <p><b>What the header does for you.</b> The header is optional. The popover names the cost center
+      a call without it charges for this person, says why, and lists how the gateway chooses.</p>
+    </td>
+    <td width="50%" valign="top"></td>
   </tr>
   <tr>
     <td width="50%" valign="top">
@@ -869,13 +906,49 @@ appearance menu; connection drawers and dialogs remain solid for readability.
   <tr>
     <td width="50%" valign="top">
       <img src="images/screenshots/portal-approval-queue.png" alt="An approval queue scoped to the reviewer's assigned cost center">
-      <p><b>Delegated queue.</b> Choose an assigned center and find membership and resource-access
-      requests without entering the administrator console.</p>
+      <p><b>Requests to decide.</b> A cost center's contact finds its membership and resource-access
+      requests beside its figures, without entering the administrator console.</p>
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/portal-approval-review.png" alt="A center-first request review with recorded answers, decision consequences and a reason field">
       <p><b>Review a request.</b> Read the original answers and record one shared decision. Approving
       resource access saves a grant; it does not apply the gateway plan.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-managed-center.png" alt="A contact's cost center with this month's spend, its shared budget and what is waiting">
+      <p><b>A cost center you look after.</b> A contact sees this month's spend and
+      forecast, the shared budget, and the requests waiting for them or for an administrator.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-managed-center-usage.png" alt="Spend by day, by caller and by resource for one cost center">
+      <p><b>Who and what is spending.</b> Spend by day, then by person, application
+      and agent, and by model or MCP server, for this cost center only.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-managed-center-budgets.png" alt="A shared budget, budgets by role with each person's use, and pooled quotas in dark theme">
+      <p><b>Budgets and limits.</b> The shared budget, where each person stands against
+      their role's budget, and how much of each pooled quota is used.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-change-request.png" alt="A form asking for a larger shared budget, with today's amount, spend and forecast">
+      <p><b>Ask for a change.</b> A contact proposes a budget and says why. Nothing changes
+      until an administrator approves.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-change-requests.png" alt="One change request waiting for an administrator and one approved and applied">
+      <p><b>Follow a change request.</b> Each request shows what was asked, the decision, who made
+      it, and whether it has been applied.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-change-request-review.png" alt="An administrator review comparing today's budget with the amount asked for">
+      <p><b>Review a budget change.</b> An administrator compares the request with today's budget
+      and spend, approves this amount or another, or denies it with a reason.</p>
     </td>
   </tr>
   <tr>

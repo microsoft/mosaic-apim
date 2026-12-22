@@ -1,3 +1,4 @@
+import type { AdminCostCenterChangeRequest } from './cost-center-changes'
 export type AzureCloud = 'commercial' | 'government'
 
 export interface AzureConnection {
@@ -278,6 +279,83 @@ export interface CostCenter {
   grantCount: number
   enabledGrantCount: number
   defaultFor: number
+}
+
+/** How a grant treats the cost-center header on a token call. See ADR 0038. */
+export type AttributionMode = 'header-optional' | 'header-required' | 'infer-only'
+export type AttributionReason = 'priority' | 'default' | 'order' | 'oldest' | 'generous'
+
+/** What the gateway does with a token call that names no cost center, for one caller. */
+export interface ConnectionAttribution {
+  mode: AttributionMode
+  header: 'optional' | 'required' | 'ignored'
+  /** Which setting decided the mode; null while a changed setting waits for an apply. */
+  modeScope?: 'organization' | 'resource' | 'costCenter' | 'entitlement' | null
+  /** Null when such a call is refused, or when it depends on who calls. */
+  withoutHeader?: CostCenterRef | null
+  reason?: AttributionReason | null
+  refusal?: string | null
+  /** The cost centers this caller can name. */
+  costCenters: CostCenterRef[]
+  groupsKnown: boolean
+}
+
+/** The cost centers charged first for one caller, or for every member of a security group. */
+export interface AttributionPriority {
+  principalId: string
+  objectId: string
+  kind: 'user' | 'application' | 'securityGroup'
+  displayName: string
+  costCenterIds: string[]
+}
+
+/** A mode for one grant, one cost center, or one model or MCP server. */
+export interface AttributionException {
+  scope: 'resource' | 'costCenter' | 'entitlement'
+  costCenterId?: string | null
+  resource?: EntitlementResource | null
+  entitlementId?: string | null
+  mode: AttributionMode
+  setBy?: string | null
+  setAt?: string | null
+}
+
+export interface AttributionPolicy {
+  revision: string | null
+  mode: AttributionMode
+  undecided: 'pick' | 'refuse'
+  /** Cost center IDs, the one charged first at the start. Any not listed come after them. */
+  order: string[]
+  priorities: AttributionPriority[]
+  exceptions: AttributionException[]
+  headerConflict: boolean
+}
+
+export interface AttributionPolicyUpdate {
+  revision: string | null
+  mode: AttributionMode
+  undecided: 'pick' | 'refuse'
+  order: string[]
+  priorities: Pick<AttributionPriority, 'principalId' | 'costCenterIds'>[]
+  exceptions: Pick<AttributionException, 'scope' | 'costCenterId' | 'resource' | 'entitlementId' | 'mode'>[]
+}
+
+export interface AttributionCheckCostCenter extends CostCenterRef {
+  mode: AttributionMode
+  viaGroupName?: string | null
+}
+
+/** Who pays when a caller names no cost center, from the last applied policy. */
+export interface AttributionCheckResult {
+  charged?: AttributionCheckCostCenter | null
+  reason?: AttributionReason | null
+  refusal?: string | null
+  headerIgnored: boolean
+  held: AttributionCheckCostCenter[]
+  groupsKnown: boolean
+  applied: boolean
+  /** False when the resource takes keys only. */
+  tokensAccepted: boolean
 }
 
 export interface CostCenterSettings {
@@ -976,6 +1054,7 @@ export interface RequestCounts {
   pendingResourceCount: number
   pendingCostCenterCount: number
   pendingMembershipCount?: number
+  pendingChangeCount?: number
   pendingCount: number
 }
 
@@ -983,6 +1062,7 @@ export type AdminRequest =
   | { requestKind: 'resource'; request: AccessRequest }
   | { requestKind: 'costCenter'; request: AdminCostCenterRequest }
   | { requestKind: 'costCenterMembership'; request: AdminCostCenterMembershipRequest }
+  | { requestKind: 'costCenterChange'; request: AdminCostCenterChangeRequest }
 
 export interface PolicyPreview {
   contentSha256: string
@@ -1549,7 +1629,12 @@ export interface GatewayPolicyView {
   mosaicManagedCount: number
 }
 
-export type ModelProvider = 'azureOpenAi' | 'azureAiFoundry' | 'openAiCompatible' | 'awsBedrock' | 'googleVertex'
+export type ModelProvider = 'azureOpenAi' | 'azureAiFoundry' | 'openAiCompatible' | 'awsBedrock' | 'googleVertex' | 'anthropic'
+/** What an administrator decided about an endpoint on the Anthropic API. */
+export interface AnthropicSettings {
+  /** Every message must be processed in the United States, which costs 10% more. */
+  usProcessingOnly: boolean
+}
 export type EndpointAuthMode = 'managedIdentity' | 'apiKey'
 export interface VertexConfiguration {
   projectId: string
@@ -1745,12 +1830,14 @@ export interface ModelEndpoint {
   credentialReferenceId?: string | null
   vertex?: VertexConfiguration | null
   compatibleChat?: boolean
+  /** Present only on an Anthropic API endpoint that requires something. */
+  anthropic?: AnthropicSettings | null
   /**
    * True when MOSAIC keeps this endpoint's API key in its own Key Vault, because an administrator
    * gave MOSAIC the key. MOSAIC replaces it on request and deletes it with the endpoint.
    */
   keyStoredByMosaic?: boolean
-  /** Present only on an endpoint registered with an API key: an Azure resource or AWS Bedrock. */
+  /** Present only on an endpoint registered with an API key, on Azure or elsewhere. */
   declaredDeployments?: DeclaredDeployment[]
   status: ModelEndpointStatus
   access: EndpointAccess
@@ -2787,6 +2874,8 @@ export interface ModelConnection {
   tenantId: string
   costCenter?: CostCenterRef | null
   costCenterHeader?: 'x-mosaic-cost-center'
+  /** Null until the grant is applied. */
+  attribution?: ConnectionAttribution | null
   keyExists?: boolean
   keysAllowedByCostCenter?: boolean
   runtime?: EntitlementRuntime | null
@@ -2823,6 +2912,8 @@ export interface McpConnection {
   tenantId: string
   costCenter?: CostCenterRef | null
   costCenterHeader?: 'x-mosaic-cost-center'
+  /** Null until the grant is applied. */
+  attribution?: ConnectionAttribution | null
   serverUrl?: string | null
   transport: McpTransportType
   enforced: boolean
@@ -3414,6 +3505,8 @@ export interface AnalyticsGrantRow extends AnalyticsUsage {
   gatewayName: string | null
   callers: number
   keyRequests: number
+  /** Calls charged here because the gateway chose the cost center. */
+  inferredRequests?: number
   peakMinuteTokens: number
   peakMinuteRequests: number
 }
@@ -3812,6 +3905,8 @@ export interface AnalyticsCostDeploymentRow {
   inputPerMillion?: number | null
   cachedInputPerMillion?: number | null
   outputPerMillion?: number | null
+  /** Why the rates are higher than the price list's, when they are. */
+  priceMultiplierReason?: string | null
   ptuHourly?: number | null
   monthlyAmount?: number | null
   capacity?: number | null
@@ -4160,6 +4255,8 @@ export interface DeploymentPricingView {
   declared: boolean
   priced: boolean
   priceId?: string | null
+  /** Why the provider charges this deployment more than its listed price, when it does. */
+  priceMultiplierReason?: string | null
   reason?: UnpricedReason | null
   message?: string | null
 }

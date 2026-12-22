@@ -433,6 +433,16 @@ textarea { font: inherit; }
   font-weight: 600;
 }
 
+.header-info-heading { display: flex; align-items: center; gap: 6px; }
+.header-info-heading h3 { margin: 0; }
+.header-info-button { min-width: 0; padding: 0 2px; color: var(--mosaic-text-muted); }
+.header-info { max-width: min(380px, calc(100vw - 32px)); display: grid; gap: 8px; }
+.header-info p { margin: 0; }
+.header-info ol { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 4px; }
+.header-info summary { cursor: pointer; font-weight: 600; }
+.header-info-row { display: flex; align-items: center; gap: 8px; }
+.header-info-muted { color: var(--mosaic-text-muted); }
+
 .connection-note {
   max-width: 75ch;
   color: var(--mosaic-text-muted);

@@ -1,4 +1,4 @@
-"""Sign the gateway in to another cloud by exchanging its Azure identity's token (ADR 0038).
+"""Sign the gateway in to another cloud by exchanging its Azure identity's token (ADR 0043).
 
 Google, OpenAI and Anthropic each let a workload swap a Microsoft Entra token for a short-lived
 token of their own, so nobody stores a key. The steps are the same for each: ask Entra for a token

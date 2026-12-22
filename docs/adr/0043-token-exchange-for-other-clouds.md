@@ -1,4 +1,4 @@
-# ADR 0038: Sign the gateway in to other clouds by exchanging its token
+# ADR 0043: Sign the gateway in to other clouds by exchanging its token
 
 **Status:** Accepted
 

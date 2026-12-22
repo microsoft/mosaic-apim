@@ -16,9 +16,19 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
 from typing import Literal, Protocol
 
+from mosaic_api.attribution import (
+    COST_CENTER_AMBIGUOUS,
+    COST_CENTER_REFUSED,
+    COST_CENTER_REQUIRED,
+    AttributionGrant,
+    attribution_mode,
+    depends_on_groups,
+    ordered_grants,
+    preferred_codes,
+    refuses_undecided,
+)
 from mosaic_api.budgets import (
     BLOCKED_COST_CENTERS_NAMED_VALUE,
     BLOCKED_LIST_PATTERN,
@@ -32,8 +42,6 @@ from mosaic_api.domain import (
     SELF_HOSTED_CHAT_API_VERSION,
     ApiShape,
     AppliedCostCenterPool,
-    EntitlementEnforcement,
-    EntitlementSubject,
     EntitlementSubjectKind,
     McpAccessGrant,
     McpAccessSnapshot,
@@ -46,10 +54,10 @@ from mosaic_api.domain import (
     PoolAccessGrant,
     Publication,
     QuotaPeriod,
-    grant_precedence_key,
     model_access_subscription_name,
 )
 from mosaic_api.errors import ValidationError
+from mosaic_api.integrations.anthropic import append_publication_route, publication_facets
 from mosaic_api.integrations.apim.model_apis import OperationSpec, operations_for
 from mosaic_api.integrations.apim.policy_semantics import analyze_policy
 from mosaic_api.integrations.backend_keys import (
@@ -60,11 +68,16 @@ from mosaic_api.integrations.backend_keys import (
     strip_caller_credentials,
 )
 from mosaic_api.integrations.bedrock import (
-    BEDROCK_NOTES,
     BEDROCK_REDIRECT_BODY,
     BEDROCK_REMOVED_RESPONSE_HEADERS,
     MESSAGES_PATH,
     is_standalone,
+    standalone_notes,
+)
+from mosaic_api.integrations.bedrock_govcloud import (
+    StandaloneContract,
+    key_allowed_on_government,
+    standalone_contract,
 )
 from mosaic_api.integrations.chat_policy import (
     CHAT_FORWARD_NOTES,
@@ -159,6 +172,38 @@ _GROUPS_OVERAGE_DENIED = (
     "ask an administrator to resolve group-claim overage. Direct token grants for custom cost "
     "centers still require cost-center membership."
 )
+# The response header that carries a cost-center refusal's code. Only those refusals set it: the
+# others share one body on purpose, and a code would tell them apart. See ADR 0038.
+ERROR_HEADER = "x-mosaic-error"
+_HELD = '(string)context.Variables["mosaic-held"]'
+_HELD_CODES = '(string)context.Variables["mosaic-held-codes"]'
+_REFUSAL = '(string)context.Variables["mosaic-cost-center-refusal"]'
+_REASON = '(string)context.Variables["mosaic-cost-center-reason"]'
+_SOURCE = '(string)context.Variables["mosaic-cost-center-source"]'
+_NAME_ONE = (
+    f' + "Send the {COST_CENTER_HEADER} header with one of the cost centers you hold a grant '
+    f'under: " + {_HELD_CODES} + "."'
+)
+COST_CENTER_REQUIRED_DENIED = (
+    '@("Access denied. This call must name the cost center it is charged to. "' + _NAME_ONE + ")"
+)
+_GROUPS_MISSING = '(bool)context.Variables["mosaic-groups-missing"]'
+# A priority can't settle a token that lists no groups, and the header can't where it's ignored.
+COST_CENTER_AMBIGUOUS_DENIED = (
+    f'@("Access denied. " + ({_GROUPS_MISSING} ? "Your token does not list your groups, so the '
+    'gateway cannot tell which cost center to charge. " : "You hold this under more than one cost '
+    f'center and nothing decides which one to charge. ") + (({_HELD}).Contains("|=i") ? "The '
+    f'gateway ignores the {COST_CENTER_HEADER} header for you, so only an administrator can change '
+    f'this." : ""{_NAME_ONE} + ({_GROUPS_MISSING} ? "" : " An administrator can also set a '
+    'priority for you.")))'
+)
+COST_CENTER_UNHELD_DENIED = (
+    '@("Access denied. You hold no grant under the cost center the '
+    + COST_CENTER_HEADER
+    + ' header names. "'
+    + _NAME_ONE
+    + ")"
+)
 COST_CENTER_DENIED = (
     "Access denied. You hold no grant under the cost center the x-mosaic-cost-center header "
     "names, or the header isn't a cost center code."
@@ -176,10 +221,22 @@ _BUDGET_KEY = '(string)context.Variables["mosaic-budget-key"]'
 # Deliberately not _literal(): API Management replaces this reference with the list, which MOSAIC
 # writes as hex keys, commas and "-" only, so nothing it holds can end the string early.
 _BLOCKED_LIST = '"{{' + BLOCKED_COST_CENTERS_NAMED_VALUE + '}}"'
+# Said only when the gateway chose the cost center, since the caller may hold another.
+_CHOSEN_HINT = (
+    f'({_SOURCE} == "inferred" ? " This call named no cost center, so the gateway chose it. To '
+    f'charge another you hold a grant under, send the {COST_CENTER_HEADER} header." : "")'
+)
+# The same, where some grants make the gateway ignore the header: for a caller who holds one,
+# sending it would change nothing.
+_CHOSEN_OR_FIXED_HINT = (
+    f'({_SOURCE} == "key" || {_SOURCE} == "header" ? "" : ({_HELD}).Contains("|=i") ? " The '
+    'gateway chose this cost center and ignores the header for you, so only an administrator can '
+    f'change it." : {_CHOSEN_HINT})'
+)
 BUDGET_DENIED = (
     '@("Access denied. Cost center " + (string)context.Variables["mosaic-cost-center"] + '
     '" has used its monthly budget, so its calls are refused until an administrator raises the '
-    'budget or the month ends.")'
+    'budget or the month ends." + ' + _CHOSEN_HINT + ")"
 )
 BLOCKED_LIST_UNREADABLE = (
     "Access is unavailable: this gateway's list of cost centers whose budgets block their calls "
@@ -191,7 +248,7 @@ _BLOCKED_PEOPLE = ", ".join('"{{' + name + '}}"' for name in BLOCKED_PEOPLE_NAME
 PERSON_BUDGET_DENIED = (
     '@("Access denied. You have used your own budget under cost center " + '
     '(string)context.Variables["mosaic-cost-center"] + ", so your calls charged to it are refused '
-    'until the budget resets or an administrator changes it.")'
+    'until the budget resets or an administrator changes it." + ' + _CHOSEN_HINT + ")"
 )
 BLOCKED_PEOPLE_UNREADABLE = (
     "Access is unavailable: this gateway's lists of people whose budgets block their calls aren't "
@@ -216,20 +273,8 @@ class AccessPolicyPublication(Protocol):
     id: str
 
 
-class AccessPolicyGrant(Protocol):
-    entitlement_id: str
-    subject: EntitlementSubject
-    object_id: str
+class AccessPolicyGrant(AttributionGrant, Protocol):
     enabled: bool
-    enforcement: EntitlementEnforcement | None
-    cost_center_id: str
-    cost_center_code: str
-    required_cost_center_group_id: str | None
-    default_cost_center: bool
-    granted_at: datetime | None
-
-    @property
-    def is_group_grant(self) -> bool: ...
 
 
 def _literal(value: str) -> str:
@@ -297,7 +342,10 @@ def _deny(
     with_caller: bool = False,
     code: int = 403,
     message: str = _DENIED,
+    named: bool = False,
 ) -> None:
+    """Refuse the call. ``named`` also returns the reason as the ``x-mosaic-error`` header."""
+
     append_denial_trace(parent, reason, with_caller=with_caller)
     response = ET.SubElement(parent, "return-response")
     ET.SubElement(
@@ -305,6 +353,11 @@ def _deny(
         "set-status",
         {"code": str(code), "reason": _STATUS_REASONS.get(code, "Forbidden")},
     )
+    if named:
+        header = ET.SubElement(
+            response, "set-header", {"name": ERROR_HEADER, "exists-action": "override"}
+        )
+        ET.SubElement(header, "value").text = reason
     ET.SubElement(response, "set-body").text = message
 
 
@@ -316,9 +369,10 @@ def _reject(
     with_caller: bool = False,
     code: int = 403,
     message: str = _DENIED,
+    named: bool = False,
 ) -> None:
     when = ET.SubElement(ET.SubElement(parent, "choose"), "when", {"condition": condition})
-    _deny(when, reason=reason, with_caller=with_caller, code=code, message=message)
+    _deny(when, reason=reason, with_caller=with_caller, code=code, message=message, named=named)
 
 
 def _initialize_caller(parent: ET.Element) -> None:
@@ -380,20 +434,6 @@ def _match(publication: AccessPolicyPublication, grant: AccessPolicyGrant) -> st
     return f"{grant_counter_identity(publication, grant)}|{_code(grant)}"
 
 
-def _fallback_order(grant: AccessPolicyGrant) -> tuple[str, bool, datetime, str]:
-    """A caller's direct grants, in the order a call that names no cost center tries them.
-
-    The grant under the caller's default cost center first, then the others oldest first.
-    """
-
-    return (
-        grant.object_id.casefold(),
-        not grant.default_cost_center,
-        grant.granted_at or datetime.min.replace(tzinfo=UTC),
-        grant.entitlement_id,
-    )
-
-
 def _cost_center_filter() -> str:
     # The lookups read the selected cost center into `cc` once, at the start.
     return '(cc == "" || cc == '
@@ -422,29 +462,20 @@ def _read_cost_center_header(parent: ET.Element) -> None:
 
 
 def _split_match(parent: ET.Element, source: str, grant: str, cost_center: str) -> None:
-    """Split a lookup's ``identity|code`` answer into the grant and its cost center's code."""
+    """Split a lookup's ``identity|code`` answer into the grant and its cost center's code.
+
+    A token's answer adds the reason the gateway would choose the grant, which is read apart.
+    """
 
     value = f'(string)context.Variables["{source}"]'
-    _variable(
-        parent,
-        grant,
-        _expression(
-            [
-                f"var match = {value};",
-                "var bar = match.IndexOf('|');",
-                "return bar < 0 ? match : match.Substring(0, bar);",
-            ]
-        ),
-    )
-    if cost_center:
+    for index, variable in enumerate((grant, cost_center)):
         _variable(
             parent,
-            cost_center,
+            variable,
             _expression(
                 [
-                    f"var match = {value};",
-                    "var bar = match.IndexOf('|');",
-                    'return bar < 0 ? "" : match.Substring(bar + 1);',
+                    f"var parts = ({value}).Split('|');",
+                    f'return parts.Length > {index} ? parts[{index}] : "";',
                 ]
             ),
         )
@@ -458,6 +489,14 @@ def _cost_center_ids(parent: ET.Element, grants: Sequence[AccessPolicyGrant]) ->
     for code, cost_center_id in codes:
         lines.append(f"if (code == {_literal(code)}) {{ return {_literal(cost_center_id)}; }}")
     _variable(parent, "mosaic-cost-center-id", _expression([*lines, 'return "";']))
+
+
+def _budget_message(message: str, grants: Sequence[AccessPolicyGrant]) -> str:
+    """A budget refusal that offers the header only to a caller whose header is followed."""
+
+    return (
+        message.replace(_CHOSEN_HINT, _CHOSEN_OR_FIXED_HINT) if _ignores_header(grants) else message
+    )
 
 
 def append_budget_check(
@@ -506,7 +545,7 @@ def append_budget_check(
         ),
         reason="budget",
         with_caller=True,
-        message=BUDGET_DENIED,
+        message=_budget_message(BUDGET_DENIED, grants),
     )
     _append_person_budget_check(parent, publication, grants, pattern)
 
@@ -571,7 +610,7 @@ def _append_person_budget_check(
         ),
         reason="person-budget",
         with_caller=True,
-        message=PERSON_BUDGET_DENIED,
+        message=_budget_message(PERSON_BUDGET_DENIED, grants),
     )
 
 
@@ -609,6 +648,8 @@ def append_grant_attribution_trace(
         f'"{GRANT_ATTRIBUTION_TRACE_PREFIX} g=" + {_GRANT}',
         f'" m=" + {_MEMBER}',
         f'" a=" + {_CLIENT}',
+        f'" s=" + {_SOURCE}',
+        f'" w=" + {_REASON}',
         *(f'" {key}=" + {expression}' for key, expression, _ in keys),
     ]
     ET.SubElement(trace, "message").text = "@(" + " + ".join(parts) + ")"
@@ -616,6 +657,8 @@ def append_grant_attribution_trace(
     if any(grant.enabled and grant.is_group_grant for grant in grants):
         append_trace_metadata(trace, "mosaic-member", _MEMBER)
     append_trace_metadata(trace, "mosaic-client", _CLIENT)
+    append_trace_metadata(trace, "mosaic-cost-center-source", _SOURCE)
+    append_trace_metadata(trace, "mosaic-cost-center-reason", _REASON)
     for _, expression, metadata in keys:
         append_trace_metadata(trace, metadata, expression)
 
@@ -631,6 +674,8 @@ def describe_grant_attribution_trace(
         "verbosity is Information; set it to Error to stop.",
         "Token calls also record the validated client application ID, so usage can be split "
         "by app.",
+        "Records whether the call named its cost center, its key decided it, or the gateway chose "
+        "it, and why.",
     ]
     if has_group_grants:
         facet.details.append("Security-group grants also record the caller's validated object ID.")
@@ -730,7 +775,11 @@ def _validate(publication: Publication, snapshot: ModelAccessSnapshot) -> None:
         raise ValidationError(
             "The publication and applied access snapshot must use the same cloud."
         )
-    if snapshot.azure_cloud == "government" and publication.backend_key_name is not None:
+    if (
+        snapshot.azure_cloud == "government"
+        and publication.backend_key_name is not None
+        and not key_allowed_on_government(publication.provider, publication.api_shape)
+    ):
         raise ValidationError("Government model backends require Government managed identity.")
     validate_cloud_access(
         snapshot.azure_cloud,
@@ -1073,6 +1122,98 @@ def _requires_token_group_claims(grants: Sequence[AccessPolicyGrant]) -> bool:
     )
 
 
+def _has_attribution(grants: Sequence[AccessPolicyGrant]) -> bool:
+    return any(grant.attribution is not None for grant in grants)
+
+
+def _ignores_header(grants: Sequence[AccessPolicyGrant]) -> bool:
+    return any(attribution_mode(grant) == "infer-only" for grant in grants)
+
+
+class _TokenRows:
+    """The C# that decides which grants a validated token matches.
+
+    Both lookups build on it, so a grant is matched on exactly the same terms whether the first
+    match is returned or every match is listed: the caller's kind and object ID or group, and the
+    group a custom cost center requires.
+    """
+
+    def __init__(
+        self,
+        grants: Sequence[AccessPolicyGrant],
+        *,
+        delegated_scope: str,
+        application_role: str,
+    ) -> None:
+        self._memberships = {
+            group_id: f"costCenterMember{index}"
+            for index, group_id in enumerate(
+                sorted(
+                    {
+                        grant.required_cost_center_group_id.casefold()
+                        for grant in grants
+                        if grant.required_cost_center_group_id is not None
+                    }
+                )
+            )
+        }
+        self.prelude = [
+            'var jwt = context.Variables.ContainsKey("mosaic-validated-token")'
+            ' ? context.Variables["mosaic-validated-token"] as Jwt : null;',
+            "if (jwt == null || jwt.Claims == null || "
+            '!jwt.Claims.ContainsKey("oid")) { return ""; }',
+            'var objects = jwt.Claims["oid"];',
+            "if (objects == null || objects.Length != 1 || String.IsNullOrWhiteSpace(objects[0]))"
+            ' { return ""; }',
+            "var oid = objects[0];",
+        ]
+        self.kinds = _token_kind_lines(application_role, delegated_scope)
+        self.groups: list[str] = []
+        if self._memberships:
+            self.groups += [
+                'var groups = jwt.Claims.ContainsKey("groups") ? jwt.Claims["groups"] : null;',
+                *(f"var {member} = false;" for member in self._memberships.values()),
+                "if (groups != null) {",
+                "    foreach (var centerGroup in groups) {",
+                *(
+                    f"        if (String.Equals(centerGroup, {_literal(group_id)}, "
+                    f"StringComparison.OrdinalIgnoreCase)) {{ {member} = true; }}"
+                    for group_id, member in self._memberships.items()
+                ),
+                "    }",
+                "}",
+            ]
+        # Read once, by the center checks when there are any and otherwise by the group grants.
+        self.group_claim = (
+            []
+            if self._memberships or not any(grant.is_group_grant for grant in grants)
+            else ['var groups = jwt.Claims.ContainsKey("groups") ? jwt.Claims["groups"] : null;']
+        )
+
+    def _membership(self, grant: AccessPolicyGrant) -> str:
+        required = grant.required_cost_center_group_id
+        return f"{self._memberships[required.casefold()]} && " if required is not None else ""
+
+    def direct(self, grant: AccessPolicyGrant, action: str, extra: str = "") -> str:
+        kind = "delegated" if grant.subject.kind == EntitlementSubjectKind.USER else "application"
+        return (
+            f"if ({kind} && {self._membership(grant)}String.Equals(oid, "
+            f"{_literal(grant.object_id)}, StringComparison.OrdinalIgnoreCase){extra}) "
+            f"{{ {action} }}"
+        )
+
+    def group(self, grant: AccessPolicyGrant, action: str, extra: str = "") -> list[str]:
+        """For use inside a check that ``groups`` isn't null."""
+
+        return [
+            "    foreach (var group in groups) {",
+            f"        if ({self._membership(grant)}String.Equals(group, "
+            f"{_literal(grant.object_id.lower())}, "
+            f"StringComparison.OrdinalIgnoreCase){extra}) {{ {action} }}",
+            "    }",
+        ]
+
+
 def _token_lookup(
     publication: AccessPolicyPublication,
     grants: Sequence[AccessPolicyGrant],
@@ -1081,92 +1222,263 @@ def _token_lookup(
     application_role: str = "Models.Invoke.Application",
     filter_cost_center: bool = True,
 ) -> str:
-    """A token's grant, as ``identity|code``, under the cost center the call names, if any.
+    """A token's grant, as ``identity|code|reason``, under the cost center the call names, if any.
 
-    A call that names none gets the caller's direct grant under their default cost center, then
-    their other direct grants oldest first, then the most generous of their group grants. Without
-    ``filter_cost_center`` the named cost center is ignored, which tells whether the caller holds
-    any of ``grants`` at all.
+    For grants the attribution policy says nothing about. A call that names no cost center gets
+    the caller's direct grant under their default cost center, then their other direct grants
+    oldest first, then the most generous of their group grants. Without ``filter_cost_center`` the
+    named cost center is ignored, which tells whether the caller holds any of ``grants`` at all.
     """
 
-    direct_grants = sorted(
-        (grant for grant in grants if not grant.is_group_grant), key=_fallback_order
-    )
-    group_grants = sorted(
-        (grant for grant in grants if grant.is_group_grant),
-        key=lambda grant: grant_precedence_key(grant.enforcement, grant.entitlement_id),
-    )
-    center_memberships = {
-        group_id: f"costCenterMember{index}"
-        for index, group_id in enumerate(
-            sorted(
-                {
-                    grant.required_cost_center_group_id.casefold()
-                    for grant in grants
-                    if grant.required_cost_center_group_id is not None
-                }
-            )
-        )
-    }
+    rows = _TokenRows(grants, delegated_scope=delegated_scope, application_role=application_role)
+    ordered = ordered_grants(grants)
     selected = _cost_center_filter()
+    lines = [
+        *rows.prelude,
+        f"var cc = {_SELECTED_COST_CENTER};" if filter_cost_center else 'var cc = "";',
+        *rows.kinds,
+        *rows.groups,
+    ]
+
+    def found(grant: AccessPolicyGrant, reason: str) -> tuple[str, str]:
+        return (
+            f"return {_literal(f'{_match(publication, grant)}|{reason}')};",
+            f" && {selected}{_literal(_code(grant))})",
+        )
+
+    direct = [item for item in ordered if not item[0].is_group_grant]
+    for grant, reason in sorted(direct, key=lambda item: item[0].object_id.casefold()):
+        lines.append(rows.direct(grant, *found(grant, reason)))
+    group_grants = [item for item in ordered if item[0].is_group_grant]
+    if group_grants:
+        lines.extend(rows.group_claim)
+        lines.append("if ((delegated || application) && groups != null) {")
+        for grant, reason in group_grants:
+            lines.extend(rows.group(grant, *found(grant, reason)))
+        lines.append("}")
+    return _expression([*lines, 'return "";'])
+
+
+# Each listed grant ends with its mode. A cost center code never holds "=", so a mode can't be
+# mistaken for a code.
+_MODE_MARKS = {"header-optional": "=o", "header-required": "=r", "infer-only": "=i"}
+
+
+def _attributed_match(
+    parent: ET.Element,
+    publication: AccessPolicyPublication,
+    grants: Sequence[AccessPolicyGrant],
+    *,
+    delegated_scope: str,
+    application_role: str,
+    keyed: bool,
+) -> None:
+    """Match a token to a grant under an attribution policy. See ADR 0038.
+
+    First list every grant the token matches, in the order :func:`ordered_grants` gives, as
+    ``;identity|code|reason|=mode``. Everything after reads only that list, so the header, a
+    priority or the organization's order can choose among those grants and can never add one.
+    The same decision, for explaining it, is :func:`mosaic_api.attribution.resolve`.
+    """
+
+    rows = _TokenRows(grants, delegated_scope=delegated_scope, application_role=application_role)
+    lines = [*rows.prelude, *rows.kinds, *rows.groups, *rows.group_claim, 'var held = "";']
+    for grant, reason in ordered_grants(grants):
+        row = _literal(
+            f";{_match(publication, grant)}|{reason}|{_MODE_MARKS[attribution_mode(grant)]}"
+        )
+        if grant.is_group_grant:
+            lines.append("if ((delegated || application) && groups != null) {")
+            lines.extend(rows.group(grant, f"held = held + {row}; break;"))
+            lines.append("}")
+        else:
+            lines.append(rows.direct(grant, f"held = held + {row};"))
+    _variable(parent, "mosaic-held", _expression([*lines, "return held;"]))
+    _variable(
+        parent,
+        "mosaic-held-codes",
+        _expression(
+            [
+                'var codes = "";',
+                f"foreach (var row in ({_HELD}).Split(';')) {{",
+                "    var parts = row.Split('|');",
+                "    if (parts.Length != 4) { continue; }",
+                '    if ((", " + codes + ", ").Contains(", " + parts[1] + ", ")) { continue; }',
+                '    codes = codes == "" ? parts[1] : codes + ", " + parts[1];',
+                "}",
+                "return codes;",
+            ]
+        ),
+    )
+    _variable(parent, "mosaic-preferred", _preferred_lookup(grants))
+    groups_missing = refuses_undecided(grants) and depends_on_groups(grants)
+    _variable(
+        parent,
+        "mosaic-groups-missing",
+        _token_groups_overage(unmatched_only=False) if groups_missing else "@(false)",
+    )
+    _variable(
+        parent,
+        "mosaic-token-match",
+        _expression(_choose_lines(refuse=refuses_undecided(grants), keyed=keyed)),
+    )
+    _variable(
+        parent,
+        "mosaic-cost-center-refusal",
+        _expression(
+            [
+                f"var held = {_HELD};",
+                'if (held == "" || (string)context.Variables["mosaic-token-match"] != "")'
+                ' { return ""; }',
+                *([f'if ({_HAS_KEY}) {{ return ""; }}'] if keyed else []),
+                f'if ({_COST_CENTER_HEADER} != "" && !held.Contains("|=i"))'
+                f" {{ return {_literal(COST_CENTER_REFUSED)}; }}",
+                'return held.Contains("|=o") || held.Contains("|=i")'
+                f" ? {_literal(COST_CENTER_AMBIGUOUS)} : {_literal(COST_CENTER_REQUIRED)};",
+            ]
+        ),
+    )
+
+
+def _preferred_lookup(grants: Sequence[AccessPolicyGrant]) -> str:
+    """The cost centers an administrator put first for this caller, as ``;code;code``."""
+
+    rules = preferred_codes(grants)
+    if not rules:
+        return ""
     lines = [
         'var jwt = context.Variables.ContainsKey("mosaic-validated-token")'
         ' ? context.Variables["mosaic-validated-token"] as Jwt : null;',
-        'if (jwt == null || jwt.Claims == null || !jwt.Claims.ContainsKey("oid")) { return ""; }',
-        'var objects = jwt.Claims["oid"];',
-        "if (objects == null || objects.Length != 1 || String.IsNullOrWhiteSpace(objects[0]))"
-        ' { return ""; }',
-        "var oid = objects[0];",
-        f"var cc = {_SELECTED_COST_CENTER};" if filter_cost_center else 'var cc = "";',
-        *_token_kind_lines(application_role, delegated_scope),
+        'if (jwt == null || jwt.Claims == null) { return ""; }',
+        "var oid = jwt.Claims.ContainsKey(\"oid\") && jwt.Claims[\"oid\"] != null"
+        ' && jwt.Claims["oid"].Length == 1 ? jwt.Claims["oid"][0] : "";',
+        'var groups = jwt.Claims.ContainsKey("groups") ? jwt.Claims["groups"] : null;',
+        'var preferred = "";',
     ]
-    if center_memberships:
-        lines.append('var groups = jwt.Claims.ContainsKey("groups") ? jwt.Claims["groups"] : null;')
-        lines.extend(f"var {member} = false;" for member in center_memberships.values())
-        lines.extend(["if (groups != null) {", "    foreach (var centerGroup in groups) {"])
-        for group_id, member in center_memberships.items():
+    for rule, codes in rules:
+        value = _literal("".join(f";{code}" for code in codes))
+        subject = _literal(rule.object_id.lower())
+        if rule.kind == "caller":
             lines.append(
-                f"        if (String.Equals(centerGroup, {_literal(group_id)}, "
-                f"StringComparison.OrdinalIgnoreCase)) {{ {member} = true; }}"
+                f"if (String.Equals(oid, {subject}, StringComparison.OrdinalIgnoreCase)) "
+                f"{{ preferred = preferred + {value}; }}"
             )
-        lines.extend(["    }", "}"])
-    for grant in direct_grants:
-        kind = "delegated" if grant.subject.kind == EntitlementSubjectKind.USER else "application"
-        membership = (
-            f"{center_memberships[grant.required_cost_center_group_id.casefold()]} && "
-            if grant.required_cost_center_group_id is not None
-            else ""
-        )
-        lines.append(
-            f"if ({kind} && {membership}String.Equals(oid, {_literal(grant.object_id)}, "
-            f"StringComparison.OrdinalIgnoreCase) && {selected}{_literal(_code(grant))})) "
-            f"{{ return {_literal(_match(publication, grant))}; }}"
-        )
-    if group_grants:
-        if not center_memberships:
-            lines.append(
-                'var groups = jwt.Claims.ContainsKey("groups") ? jwt.Claims["groups"] : null;'
-            )
-        lines.append("if ((delegated || application) && groups != null) {")
-        for grant in group_grants:
-            membership = (
-                f"{center_memberships[grant.required_cost_center_group_id.casefold()]} && "
-                if grant.required_cost_center_group_id is not None
-                else ""
-            )
+        else:
             lines.extend(
                 [
+                    "if (groups != null) {",
                     "    foreach (var group in groups) {",
-                    f"        if ({membership}String.Equals(group, "
-                    f"{_literal(grant.object_id.lower())}, "
-                    f"StringComparison.OrdinalIgnoreCase) && {selected}"
-                    f"{_literal(_code(grant))})) "
-                    f"{{ return {_literal(_match(publication, grant))}; }}",
+                    f"        if (String.Equals(group, {subject}, "
+                    "StringComparison.OrdinalIgnoreCase)) "
+                    f"{{ preferred = preferred + {value}; break; }}",
                     "    }",
+                    "}",
                 ]
             )
-        lines.append("}")
-    return _expression([*lines, 'return "";'])
+    return _expression([*lines, "return preferred;"])
+
+
+def _choose_lines(*, refuse: bool, keyed: bool) -> list[str]:
+    """Choose one held grant, as ``identity|code|reason``; empty when none may be used."""
+
+    def each(condition: str, action: str, indent: str = "") -> list[str]:
+        return [
+            f"{indent}foreach (var row in rows) {{",
+            f"{indent}    var parts = row.Split('|');",
+            f"{indent}    if (parts.Length == 4 && {condition}) {{ {action} }}",
+            f"{indent}}}",
+        ]
+
+    key = _HAS_KEY if keyed else "false"
+    lines = [
+        f"var held = {_HELD};",
+        "var rows = held.Split(';');",
+        f"var cc = {_SELECTED_COST_CENTER};",
+        # A key's cost center is its own, so no grant's setting overrides it.
+        f'if (cc != "" && ({key} || !held.Contains("|=i"))) {{',
+        *each("parts[1] == cc", 'return parts[0] + "|" + parts[1] + "|";', "    "),
+        '    return "";',
+        "}",
+        # Before any priority: a group the token leaves out could have put another center first.
+        *([f'if ({_GROUPS_MISSING}) {{ return ""; }}'] if refuse else []),
+        "foreach (var preferred in "
+        "((string)context.Variables[\"mosaic-preferred\"]).Split(';')) {",
+        *each(
+            'preferred != "" && parts[1] == preferred && parts[3] != "=r"',
+            'return parts[0] + "|" + parts[1] + "|priority";',
+            "    ",
+        ),
+        "}",
+    ]
+    if not refuse:
+        return [
+            *lines,
+            *each('parts[3] != "=r"', 'return parts[0] + "|" + parts[1] + "|" + parts[2];'),
+            'return "";',
+        ]
+    return [
+        *lines,
+        'var first = "";',
+        'var code = "";',
+        "var decided = false;",
+        "foreach (var row in rows) {",
+        "    var parts = row.Split('|');",
+        '    if (parts.Length != 4 || parts[3] == "=r") { continue; }',
+        '    if (first == "") {',
+        '        first = parts[0] + "|" + parts[1] + "|" + parts[2];',
+        "        code = parts[1];",
+        '        decided = parts[2] == "default" || parts[2] == "order";',
+        '    } else if (!decided && parts[1] != code) { return ""; }',
+        "}",
+        "return first;",
+    ]
+
+
+def _split_token_match(parent: ET.Element, *, attributed: bool) -> None:
+    """The token's grant, its cost center, and why the gateway chose it, if it did.
+
+    The lookup for grants with no attribution policy gives its order's reason even for a grant it
+    found by the cost center the call, or its key, named. That one wasn't the gateway's choice.
+    """
+
+    _split_match(parent, "mosaic-token-match", "mosaic-token-grant", "mosaic-token-cost-center")
+    _variable(
+        parent,
+        "mosaic-cost-center-reason",
+        _expression(
+            [
+                'var parts = ((string)context.Variables["mosaic-token-match"]).Split(\'|\');',
+                'if (parts.Length < 3) { return ""; }',
+                *(
+                    []
+                    if attributed
+                    else [f'if ({_SELECTED_COST_CENTER} != "") {{ return ""; }}']
+                ),
+                "return parts[2];",
+            ]
+        ),
+    )
+
+
+def _reject_undecided(parent: ET.Element) -> None:
+    """Refuse a caller who holds grants but whose call can't be charged, naming the fix.
+
+    The bodies list only cost centers whose grants the caller's own token matched.
+    """
+
+    for reason, message in (
+        (COST_CENTER_REQUIRED, COST_CENTER_REQUIRED_DENIED),
+        (COST_CENTER_AMBIGUOUS, COST_CENTER_AMBIGUOUS_DENIED),
+        (COST_CENTER_REFUSED, COST_CENTER_UNHELD_DENIED),
+    ):
+        _reject(
+            parent,
+            f"@({_REFUSAL} == {_literal(reason)})",
+            reason=reason,
+            with_caller=True,
+            message=message,
+            named=True,
+        )
 
 
 def _token_member_lookup(
@@ -1193,15 +1505,17 @@ def _token_member_lookup(
     return _expression(lines)
 
 
-def _token_groups_overage() -> str:
+def _token_groups_overage(*, unmatched_only: bool = True) -> str:
     """A whole condition: no token grant matched and the token omitted its groups (overage).
 
     A single multi-statement expression, because APIM can't nest ``@{...}`` inside ``@(...)``.
+    Without ``unmatched_only`` it says only whether the token omitted its groups.
     """
 
+    unmatched = f"if (!String.IsNullOrEmpty({_TOKEN_GRANT})) {{ return false; }}"
     return _expression(
         [
-            f"if (!String.IsNullOrEmpty({_TOKEN_GRANT})) {{ return false; }}",
+            *([unmatched] if unmatched_only else []),
             'var jwt = context.Variables.ContainsKey("mosaic-validated-token")'
             ' ? context.Variables["mosaic-validated-token"] as Jwt : null;',
             "if (jwt == null || jwt.Claims == null) { return false; }",
@@ -1220,7 +1534,11 @@ def _token_groups_overage() -> str:
     )
 
 
-def _credential_prelude(fragment: ET.Element, settings: ModelAccessSettings) -> None:
+def _credential_prelude(
+    fragment: ET.Element,
+    settings: ModelAccessSettings,
+    grants: Sequence[AccessPolicyGrant],
+) -> None:
     """Note which credentials the call presents, refuse those turned off, and read the header.
 
     Also clears every variable the key and token branches fill in, so a later step can read them
@@ -1243,17 +1561,27 @@ def _credential_prelude(fragment: ET.Element, settings: ModelAccessSettings) -> 
     if not settings.entra_enabled:
         _reject(fragment, f"@({_HAS_TOKEN})", reason="tokens-off", code=401)
     _read_cost_center_header(fragment)
-    _reject(
-        fragment,
-        f'@({_COST_CENTER_HEADER} == "!")',
-        reason="cost-center",
-        message=COST_CENTER_DENIED,
-    )
+    if not _ignores_header(grants):
+        _reject(
+            fragment,
+            f'@({_COST_CENTER_HEADER} == "!")',
+            reason="cost-center",
+            message=COST_CENTER_DENIED,
+            named=True,
+        )
     _variable(fragment, "mosaic-key-grant", "")
     _variable(fragment, "mosaic-key-cost-center", "")
-    _variable(fragment, "mosaic-token-grant", "")
-    _variable(fragment, "mosaic-token-cost-center", "")
-    _variable(fragment, "mosaic-member", "")
+    _clear_token_match(fragment)
+
+
+def _clear_token_match(fragment: ET.Element) -> None:
+    for name in (
+        "mosaic-token-grant",
+        "mosaic-token-cost-center",
+        "mosaic-cost-center-reason",
+        "mosaic-member",
+    ):
+        _variable(fragment, name, "")
 
 
 def _validate_token(parent: ET.Element, *, tenant_id: str, audience: str | None) -> None:
@@ -1313,6 +1641,29 @@ def _select_grant(fragment: ET.Element) -> None:
         "mosaic-cost-center",
         f"@({_HAS_KEY} ? {_KEY_COST_CENTER} : {_TOKEN_COST_CENTER})",
     )
+    _record_source(fragment, keyed=True)
+
+
+def _record_source(fragment: ET.Element, *, keyed: bool) -> None:
+    """How the cost center was chosen, for the attribution trace.
+
+    ``header`` when the call named it, ``key`` when its key did, ``inferred`` when the gateway
+    chose it, and ``ignored`` when the gateway chose it although the call named one. The reason
+    stays only for the last two; a grant found by its cost center's name has none.
+    """
+
+    lines = [f'if ({_HAS_KEY}) {{ return "key"; }}'] if keyed else []
+    _variable(
+        fragment,
+        "mosaic-cost-center-source",
+        _expression(
+            [
+                *lines,
+                f'if ({_COST_CENTER_HEADER} == "") {{ return "inferred"; }}',
+                f'return {_REASON} == "" ? "header" : "ignored";',
+            ]
+        ),
+    )
 
 
 def _authentication(
@@ -1324,7 +1675,7 @@ def _authentication(
     delegated_scope: str = "Models.Invoke",
     application_role: str = "Models.Invoke.Application",
 ) -> None:
-    _credential_prelude(fragment, snapshot.settings)
+    _credential_prelude(fragment, snapshot.settings, grants)
 
     if snapshot.settings.keys_enabled:
         key = ET.SubElement(
@@ -1342,16 +1693,7 @@ def _authentication(
                 message=COST_CENTER_KEYS_OFF_DENIED,
             )
         _reject(key, f"@(String.IsNullOrEmpty({_KEY_GRANT}))", reason="key-unknown")
-        # A key belongs to one grant, so it charges that grant's cost center. A header naming
-        # another is refused rather than ignored; without one, a token sent with the key resolves
-        # under the key's cost center.
-        _reject(
-            key,
-            f'@({_COST_CENTER_HEADER} != "" && {_COST_CENTER_HEADER} != {_KEY_COST_CENTER})',
-            reason="cost-center-mismatch",
-            message=COST_CENTER_MISMATCH_DENIED,
-        )
-        _variable(key, "mosaic-cc", f"@({_KEY_COST_CENTER})")
+        _key_cost_center(key, publication, grants)
 
     if snapshot.settings.entra_enabled:
         token = ET.SubElement(
@@ -1372,6 +1714,41 @@ def _authentication(
     append_budget_check(fragment, publication, grants)
 
 
+def _key_cost_center(
+    key: ET.Element,
+    publication: AccessPolicyPublication,
+    grants: Sequence[AccessPolicyGrant],
+) -> None:
+    """Charge a key's own cost center.
+
+    A key belongs to one grant, or to one pool and cost center. A header naming another is
+    refused, unless the key's grant never follows the header. A token sent with the key then
+    resolves under the key's cost center.
+    """
+
+    followed = "".join(
+        f" && {_KEY_GRANT} != {_literal(grant_counter_identity(publication, grant))}"
+        for grant in sorted(grants, key=lambda item: item.entitlement_id)
+        if not grant.is_group_grant and attribution_mode(grant) == "infer-only"
+    )
+    if _ignores_header(grants):
+        _reject(
+            key,
+            f'@({_COST_CENTER_HEADER} == "!"{followed})',
+            reason="cost-center",
+            message=COST_CENTER_DENIED,
+            named=True,
+        )
+    _reject(
+        key,
+        f'@({_COST_CENTER_HEADER} != "" && {_COST_CENTER_HEADER} != {_KEY_COST_CENTER}{followed})',
+        reason="cost-center-mismatch",
+        message=COST_CENTER_MISMATCH_DENIED,
+        named=True,
+    )
+    _variable(key, "mosaic-cc", f"@({_KEY_COST_CENTER})")
+
+
 def _resolve_token_grant(
     parent: ET.Element,
     publication: AccessPolicyPublication,
@@ -1381,21 +1758,36 @@ def _resolve_token_grant(
     application_role: str,
     overage_message: str,
     no_grant: Callable[[ET.Element], None] | None = None,
+    keyed: bool = True,
 ) -> None:
     """Match the validated token to a grant under the selected cost center, or refuse the call."""
 
-    _variable(
-        parent,
-        "mosaic-token-match",
-        _token_lookup(
+    attributed = _has_attribution(grants)
+    if attributed:
+        _attributed_match(
+            parent,
             publication,
             grants,
             delegated_scope=delegated_scope,
             application_role=application_role,
-        ),
-    )
-    _split_match(parent, "mosaic-token-match", "mosaic-token-grant", "mosaic-token-cost-center")
+            keyed=keyed,
+        )
+    else:
+        _variable(
+            parent,
+            "mosaic-token-match",
+            _token_lookup(
+                publication,
+                grants,
+                delegated_scope=delegated_scope,
+                application_role=application_role,
+            ),
+        )
+    _split_token_match(parent, attributed=attributed)
     _variable(parent, "mosaic-member", _token_member_lookup(publication, grants))
+    if attributed:
+        # Before the overage check: these callers hold a grant, so the fix is the header.
+        _reject_undecided(parent)
     if _requires_token_group_claims(grants):
         _reject(
             parent,
@@ -1412,6 +1804,7 @@ def _resolve_token_grant(
         reason="cost-center",
         with_caller=True,
         message=COST_CENTER_DENIED,
+        named=True,
     )
     if no_grant is not None:
         no_grant(parent)
@@ -1757,15 +2150,42 @@ def cost_center_group_details(grants: Sequence[AccessPolicyGrant]) -> list[str]:
     ]
 
 
-def cost_center_details() -> list[str]:
+def cost_center_details(grants: Sequence[AccessPolicyGrant]) -> list[str]:
     """How the policy picks a call's cost center, for the authorization facet."""
 
+    enabled = [grant for grant in grants if grant.enabled]
+    chosen = (
+        [
+            "Without the header, the gateway chooses among the caller's grants: an administrator's "
+            "priority, the caller's own default cost center, the organization's order, the "
+            "organization's default, then the oldest direct grant and the most generous group "
+            "grant.",
+        ]
+        if _has_attribution(enabled)
+        else [
+            "Without the header, the caller's direct grant under their default cost center "
+            "applies, then their other direct grants oldest first, then their group grants by "
+            "precedence.",
+        ]
+    )
+    required = sum(attribution_mode(grant) == "header-required" for grant in enabled)
+    if required:
+        chosen.append(
+            f"{required} of {len(enabled)} grants are charged only when the call names their cost "
+            "center. A caller who holds nothing else is refused with 403 without the header."
+        )
+    if _ignores_header(enabled):
+        chosen.append("The header is ignored for anyone who holds a grant that says to ignore it.")
+    if refuses_undecided(enabled):
+        chosen.append(
+            "A call that nothing decides between two cost centers is refused with 403, naming the "
+            "header, rather than charged by age or limits."
+        )
     return [
         f"A call names the cost center it charges with the {COST_CENTER_HEADER} header, "
         "compared without case. It selects among the caller's grants under that cost center "
         "and is removed before the call reaches the backend.",
-        "Without the header, the caller's direct grant under their default cost center applies, "
-        "then their other direct grants oldest first, then their group grants by precedence.",
+        *chosen,
         "A malformed header, or one naming a cost center the caller holds no grant under, is "
         "refused with 403; so is a key presented with a different cost center's header.",
     ]
@@ -1930,14 +2350,14 @@ def _facets(
                 "Security-group grants accept Microsoft Entra tokens only; they have no "
                 "APIM subscription key path.",
                 "Security-group grant limits apply separately to each validated member object ID.",
-                "A direct user or application grant to the caller wins before any group grant is "
-                "considered.",
+                "Under one cost center, a direct user or application grant to the caller wins "
+                "before any group grant is considered.",
             ]
         )
         auth_attributes["security-group-grants"] = str(enabled_group_grants)
     if snapshot.settings.entra_enabled:
         auth_details.extend(cost_center_group_details(snapshot.grants))
-    auth_details.extend(cost_center_details())
+    auth_details.extend(cost_center_details(snapshot.grants))
     cost_centers = {grant.cost_center_id for grant in snapshot.grants if grant.enabled}
     auth_attributes["cost-centers"] = str(len(cost_centers))
     facets = [
@@ -2013,8 +2433,9 @@ def governed_operations(publication: Publication) -> tuple[OperationSpec, ...]:
     return operations
 
 
-def _bedrock_request_guard(fragment: ET.Element) -> None:
-    # Sonnet 5's documented 128K provider bound is not a MOSAIC generation default.
+def _bedrock_request_guard(fragment: ET.Element, contract: StandaloneContract) -> None:
+    # The model's documented provider bound is not a MOSAIC generation default.
+    maximum, thinking = contract.max_output_tokens, contract.thinking
     _reject(
         fragment,
         _expression([
@@ -2027,13 +2448,13 @@ def _bedrock_request_guard(fragment: ET.Element) -> None:
             "{ return true; }",
             'var maximum = body["max_tokens"];',
             "if (maximum == null || maximum.Type != JTokenType.Integer ||",
-            "    (decimal)maximum <= 0 || (decimal)maximum > 128000) { return true; }",
+            f"    (decimal)maximum <= 0 || (decimal)maximum > {maximum}) {{ return true; }}",
             'var stream = body["stream"];',
             "if (stream != null && stream.Type != JTokenType.Boolean) { return true; }",
             'var thinking = body["thinking"];',
             'if (thinking != null && (!(thinking is JObject) || '
-            '((string)thinking["type"] != "adaptive" && '
-            '(string)thinking["type"] != "disabled") || '
+            f'((string)thinking["type"] != "{thinking[0]}" && '
+            f'(string)thinking["type"] != "{thinking[1]}") || '
             'thinking["budget_tokens"] != null)) { return true; }',
             'var tier = body["service_tier"];',
             'if (tier != null) { return true; }',
@@ -2058,7 +2479,7 @@ def _bedrock_request_guard(fragment: ET.Element) -> None:
         with_caller=True,
         message=(
             "Invalid or unsupported Bedrock Messages request. Use max_tokens from 1 to "
-            "128000, native client tools, adaptive/disabled thinking, omit service_tier "
+            f"{maximum}, native client tools, {'/'.join(thinking)} thinking, omit service_tier "
             "and anthropic-version 2023-06-01 without beta headers."
         ),
     )
@@ -2108,7 +2529,7 @@ def render_governed_policy(
         )
         _operation_guard(fragment, publication, operations)
         if is_standalone(publication):
-            _bedrock_request_guard(fragment)
+            _bedrock_request_guard(fragment, standalone_contract(publication.deployment_name))
         if external_chat or vertex:
             _reject(
                 fragment,
@@ -2174,6 +2595,7 @@ def render_governed_policy(
                 fragment, "rewrite-uri",
                 {"template": MESSAGES_PATH, "copy-unmatched-params": "false"},
             )
+        append_publication_route(fragment, publication)
         if external_chat:
             append_chat_route(fragment)
         if vertex:
@@ -2268,6 +2690,7 @@ def render_governed_policy(
             ET.SubElement(ET.SubElement(policies, section), "base")
     api_policy_xml = _serialize(policies)
     facets, unrecognized = _facets(publication, snapshot, fragment, policies, operations)
+    facets = publication_facets(facets, publication)
     if vertex:
         facets.append(PolicyFacet(
             kind=PolicyFacetKind.AUTHENTICATION,
@@ -2296,7 +2719,7 @@ def render_governed_policy(
             details=list(
                 CHAT_FORWARD_NOTES if external_chat
                 else VERTEX_FORWARD_NOTES if vertex
-                else BEDROCK_NOTES
+                else standalone_notes(publication)
             ),
             attributes={"buffer-response": "false", "follow-redirects": "false",
                         "inherited-backend": "intentionally replaced"},

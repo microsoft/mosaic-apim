@@ -527,7 +527,9 @@ async def test_membership_event_conflict_rolls_back_record_guard_and_audit(estat
     first = await repository.get_membership_request(TENANT, portal.id)
     await service.close(REQUESTER, portal.id, MembershipDecision(), withdraw=True)
     second = first.model_copy(update={"id": "second-event-key", "etag": None})
-    duplicate_event = membership_request_event(first).model_copy(
+    # The notice the submission saved: built before the request had a stored version.
+    submitted = first.model_copy(update={"etag": None})
+    duplicate_event = membership_request_event(submitted).model_copy(
         update={"source_id": second.id, "subject": membership_request_event(second).subject},
     )
     with pytest.raises(ConflictError):
@@ -565,11 +567,52 @@ async def test_creation_switch_gates_only_new_creation_not_existing_decisions(es
     assert (await creation.deny(ADMIN, existing.id, CostCenterRequestDecision())).state == "denied"
 
 
+def coarse_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Quick saves share a timestamp, as they can on a clock that ticks slowly.
+
+    Rounded up, so evidence gathered during the test is never dated after the service's clock.
+    """
+
+    monkeypatch.setattr(
+        "mosaic_api.services.cost_center_membership_requests.utc_now",
+        lambda: utc_now().replace(microsecond=0) + timedelta(seconds=1),
+    )
+
+
+async def test_saves_in_one_clock_tick_each_record_their_own_notice(
+    estate: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    h, repository, service = estate
+    await published(estate)
+    portal = await service.submit(REQUESTER, payload())
+    coarse_clock(monkeypatch)
+    h.graph.failures["add_member"] = failure(
+        GroupFailureKind.UNKNOWN_OUTCOME,
+        GroupWriteOutcome.UNKNOWN,
+    )
+    await service.approve(ADMIN, portal.id, APPROVAL)
+    read = await repository.get_membership_request(TENANT, portal.id)
+    assert read is not None and read.membership_state == "unknown"
+    # The same outcome with a new explanation, saved before the clock moves.
+    changed = read.model_copy(update={"membership_error": "Still being checked"})
+    saved = await repository.save_membership_request(
+        changed,
+        service._audit(ADMIN, changed, "membershipOutcome"),
+        [membership_request_event(changed)],
+    )
+    assert saved.membership_error == "Still being checked"
+    # Retrying one save names the same notice; the next save names another.
+    assert membership_request_event(changed).id == membership_request_event(changed).id
+    assert membership_request_event(saved).id != membership_request_event(changed).id
+
+
 async def test_missing_previously_linked_operation_never_admits_another_write(
     estate: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     h, repository, service = estate
+    coarse_clock(monkeypatch)
     await published(estate)
     portal = await service.submit(REQUESTER, payload())
     h.graph.failures["add_member"] = failure(

@@ -591,6 +591,19 @@
   max-width: 100%;
 }
 
+/* One provider a tab. On a phone they stay in one row that scrolls sideways, so the form stays near. */
+@media (max-width: 640px) {
+  .registrationTabs.registrationTabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  .registrationTabs.registrationTabs > * {
+    flex: none;
+  }
+}
+
 .readinessLine {
   display: flex;
   flex-wrap: wrap;

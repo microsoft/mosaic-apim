@@ -515,6 +515,13 @@ _BEDROCK_BASE_PATHS = frozenset({"", "/anthropic", "/anthropic/v1"})
 _BEDROCK_ENDPOINT_FORM = (
     "https://bedrock-runtime.<region>.amazonaws.com or https://bedrock-mantle.<region>.api.aws"
 )
+# Refused until AWS documents otherwise (ADR 0041): MOSAIC doesn't assume a host works.
+_BEDROCK_FIPS_HOST = re.compile(r"^bedrock-[a-z]+-fips\.")
+_BEDROCK_FIPS_REASON = (
+    "MOSAIC doesn't use Bedrock's FIPS hosts. AWS documents the Anthropic Messages API only on its "
+    "regional runtime endpoint and on bedrock-mantle, and doesn't say whether a FIPS host serves "
+    f"it or accepts a Bedrock API key. Expected {_BEDROCK_ENDPOINT_FORM}"
+)
 
 
 def bedrock_region(host: str | None) -> str | None:
@@ -568,6 +575,8 @@ class BedrockEndpointUrl(BaseModel):
                 f"Expected {_BEDROCK_ENDPOINT_FORM}, over https with no port, query or fragment"
             )
         region = bedrock_region(host)
+        if is_bedrock_host(host) and _BEDROCK_FIPS_HOST.match(host):
+            raise ValueError(_BEDROCK_FIPS_REASON)
         if region is None:
             raise ValueError(
                 "MOSAIC reaches AWS Bedrock through its regional runtime endpoint, which serves "
@@ -918,6 +927,8 @@ class ModelProvider(StrEnum):
     # Amazon Bedrock's Anthropic Messages API, reached with a Bedrock API key. MOSAIC serves it only
     # as a member of a model pool (ADR 0024).
     AWS_BEDROCK = "awsBedrock"
+    # The Anthropic API at api.anthropic.com, reached with an Anthropic API key.
+    ANTHROPIC = "anthropic"
 
 
 class ApiShape(StrEnum):
@@ -1257,10 +1268,10 @@ def shape_fits_provider(shape: str, provider: str) -> bool:
 
     Every Azure AI resource serves the Azure OpenAI routes. Only a Foundry (AI Services) resource
     serves the Foundry Models routes and the Anthropic Messages API. MOSAIC reaches AWS Bedrock
-    only through its Anthropic Messages API.
+    and the Anthropic API only through the Anthropic Messages API.
     """
 
-    if provider == ModelProvider.AWS_BEDROCK:
+    if provider in {ModelProvider.AWS_BEDROCK, ModelProvider.ANTHROPIC}:
         return shape == ApiShape.ANTHROPIC_MESSAGES
     if provider == ModelProvider.GOOGLE_VERTEX:
         return shape == ApiShape.VERTEX_GEMINI
@@ -1299,6 +1310,11 @@ def validate_declarations(
             raise ValueError("Invalid Bedrock model ID")
         if not exact and not _MODEL_NAME_PATTERN.fullmatch(declaration.model_name):
             raise ValueError("Invalid model name for this provider")
+        if provider == ModelProvider.ANTHROPIC and not DEPLOYMENT_NAME_PATTERN.fullmatch(name):
+            raise ValueError(
+                f"{name} isn't an Anthropic model ID, which is up to 64 letters, digits, "
+                "periods, hyphens and underscores, starting with a letter or digit"
+            )
         if provider not in {
             ModelProvider.AWS_BEDROCK, ModelProvider.GOOGLE_VERTEX, ModelProvider.OPENAI_COMPATIBLE
         } and not DEPLOYMENT_NAME_PATTERN.fullmatch(name):
@@ -1312,6 +1328,11 @@ def validate_declarations(
             raise ValueError(
                 f"MOSAIC reaches AWS Bedrock only through its Anthropic Messages API, so {name} "
                 "has to be declared with the Anthropic Messages API"
+            )
+        if provider == ModelProvider.ANTHROPIC:
+            raise ValueError(
+                f"The Anthropic API serves only the Anthropic Messages API, so {name} has to be "
+                "declared with it"
             )
         raise ValueError(
             f"An Azure OpenAI resource serves only the Azure OpenAI API, so {name} can't use the "
@@ -1379,6 +1400,14 @@ class VertexConfiguration(MosaicModel):
         return self.auth_mode
 
 
+class AnthropicSettings(MosaicModel):
+    """What an administrator decided about an endpoint on the Anthropic API."""
+
+    # Whether every message sent through this endpoint must be processed in the United States,
+    # which Anthropic charges 10% more for.
+    us_processing_only: bool = False
+
+
 class ModelEndpoint(Entity):
     """A registered provider endpoint MOSAIC reads models from.
 
@@ -1388,7 +1417,9 @@ class ModelEndpoint(Entity):
     endpoint MOSAIC can't reach that way, such as one in another Microsoft Entra tenant, can be
     identified by URL instead and authenticated with an API key held in Key Vault; its deployments
     are declared rather than read (ADR 0018). An AWS Bedrock endpoint is identified by its regional
-    host and reached the same way, with a Bedrock API key and declared model IDs (ADR 0024).
+    host and reached the same way, with a Bedrock API key and declared model IDs (ADR 0024). An
+    endpoint on the Anthropic API is reached the same way too; every one has the same host, so they
+    are told apart by name.
     OpenAI-compatible endpoints are identified by URL and read with a key MOSAIC resolves from Key
     Vault at call time; only the secret URI is ever stored.
     """
@@ -1399,6 +1430,7 @@ class ModelEndpoint(Entity):
     endpoint: AnyHttpUrl
     vertex: VertexConfiguration | None = Field(default=None, exclude_if=_unset)
     compatible_chat: bool = Field(default=False, exclude_if=_unset)
+    anthropic: AnthropicSettings | None = Field(default=None, exclude_if=_unset)
     detail_evidence: EndpointDetailEvidence | None = Field(default=None, exclude_if=_unset)
     azure_resource_id: str | None = None
     azure_cloud: Literal["commercial", "government"] = "commercial"
@@ -1465,6 +1497,9 @@ class ModelEndpoint(Entity):
 
     def is_bedrock(self) -> bool:
         return self.provider == ModelProvider.AWS_BEDROCK
+
+    def is_anthropic_api(self) -> bool:
+        return self.provider == ModelProvider.ANTHROPIC
 
     def declared(self, deployment_name: str) -> DeclaredDeployment | None:
         return next(
@@ -3321,6 +3356,42 @@ class AppliedCostCenterPool(MosaicModel):
 
 _DIRECTORY_GROUP_ID_PATTERN = r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
 
+# How a grant treats the cost-center header on a token call. See ADR 0038.
+AttributionMode = Literal["header-optional", "header-required", "infer-only"]
+DEFAULT_ATTRIBUTION_MODE: AttributionMode = "header-optional"
+# Why a call that names no cost center was charged where it was, as the gateway records it.
+AttributionReason = Literal["priority", "default", "order", "oldest", "generous"]
+
+
+class AttributionPreference(MosaicModel):
+    """An administrator's priority rule that names this grant's cost center.
+
+    ``order`` is the rule's place among the rules, people's before groups', and ``position`` is
+    the cost center's place in the rule. The lowest pair wins.
+    """
+
+    kind: Literal["caller", "group"]
+    object_id: str = Field(pattern=_DIRECTORY_GROUP_ID_PATTERN)
+    order: int = Field(ge=0)
+    position: int = Field(ge=0)
+
+
+class GrantAttribution(MosaicModel):
+    """How the gateway weighs a grant when a call names no cost center, as an apply compiled it.
+
+    It only orders and restricts grants a caller's token already matches, never adds one. Absent
+    when the administrator's policy says nothing about the grant.
+    """
+
+    mode: AttributionMode = DEFAULT_ATTRIBUTION_MODE
+    # The cost center's place in the organization's order, from 0.
+    rank: int | None = Field(default=None, ge=0)
+    # The grant is under its subject's own default, which isn't just the organization's default.
+    own_default: bool = False
+    # Refuse a call the policy can't decide, rather than falling back to the oldest grant.
+    refuse_undecided: bool = False
+    preferences: list[AttributionPreference] = Field(default_factory=list)
+
 
 class ModelAccessGrant(MosaicModel):
     entitlement_id: str
@@ -3346,6 +3417,7 @@ class ModelAccessGrant(MosaicModel):
     # cost center uses it before the subject's other grants, which go oldest first.
     default_cost_center: bool = False
     granted_at: datetime | None = None
+    attribution: GrantAttribution | None = Field(default=None, exclude_if=_unset)
     # False when the grant's cost center turned keys off. The gateway then refuses its key and an
     # apply suspends it, keeping it for when keys are allowed again.
     keys_allowed: bool = True
@@ -3421,6 +3493,7 @@ class McpAccessGrant(MosaicModel):
     )
     default_cost_center: bool = False
     granted_at: datetime | None = None
+    attribution: GrantAttribution | None = Field(default=None, exclude_if=_unset)
 
     @model_validator(mode="after")
     def enforceable_subject_only(self) -> Self:
@@ -3498,6 +3571,7 @@ class PoolAccessGrant(MosaicModel):
     # cost center uses it before the subject's other grants for the model, which go oldest first.
     default_cost_center: bool = False
     granted_at: datetime | None = None
+    attribution: GrantAttribution | None = Field(default=None, exclude_if=_unset)
     # False when the grant's cost center turned keys off. The gateway then refuses the key for
     # this grant's model.
     keys_allowed: bool = True
@@ -3611,6 +3685,9 @@ class Publication(Entity):
     # The Key Vault-backed named value the gateway reads the backend's API key from, when the
     # endpoint is reached with a key rather than the gateway's managed identity (ADR 0018).
     backend_key_name: str | None = Field(default=None, exclude_if=_unset)
+    # Whether the policy last planned or applied asks Anthropic for US-only processing. Its
+    # endpoint decides, and every plan and apply reads it from there.
+    us_processing_only: bool = Field(default=False, exclude_if=_unset)
     subscription_required: bool = True
     # None only when the API shape can't be token-metered on the gateway's tier (Anthropic Messages
     # on a classic tier). Publishing validates that rule; renderers simply omit token policies.
@@ -4092,8 +4169,9 @@ class ModelEndpointCreate(MosaicModel):
     endpoint (ADR 0018): the alternative for a resource MOSAIC's managed identity can't reach, such
     as one in another Microsoft Entra tenant. Its ``deployments`` are declared, because an API key
     can't list them. An AWS Bedrock endpoint, chosen with ``provider``, is registered the same way,
-    with a Bedrock API key and the model IDs to pool (ADR 0024). Any other URL is an
-    OpenAI-compatible endpoint.
+    with a Bedrock API key and the model IDs to pool (ADR 0024). So is one on the Anthropic API,
+    whose address is always the same and can be left out. Any other URL is an OpenAI-compatible
+    endpoint.
 
     ``api_key`` takes the key itself, instead of a secret URI, for an administrator who can't put it
     in Key Vault: MOSAIC writes it into its own Key Vault and keeps only the secret's identifier
@@ -4118,14 +4196,15 @@ class ModelEndpointCreate(MosaicModel):
     provider: ModelProvider | None = None
     vertex: VertexConfiguration | None = Field(default=None, exclude_if=_unset)
     compatible_chat: bool = Field(default=False, exclude_if=_unset)
+    anthropic: AnthropicSettings | None = Field(default=None, exclude_if=_unset)
     credential_secret_uri: AnyHttpUrl | None = None
     api_key: SecretStr | None = Field(
         default=None,
         exclude=True,
         description=(
-            "An Azure OpenAI or Foundry resource's API key, or an AWS Bedrock API key, which "
-            "MOSAIC stores in its own Key Vault. Give this or credentialSecretUri, not both. It "
-            "is never returned."
+            "An Azure OpenAI or Foundry resource's API key, an AWS Bedrock API key, or an "
+            "Anthropic API key, which MOSAIC stores in its own Key Vault. Give this or "
+            "credentialSecretUri, not both. It is never returned."
         ),
     )
     deployments: list[DeclaredDeploymentCreate] | None = Field(
@@ -4187,6 +4266,10 @@ class ModelEndpointCreate(MosaicModel):
             return self
         if self.vertex is not None:
             raise ValueError("vertex settings require provider googleVertex")
+        if self._names_anthropic_api():
+            return self._validate_anthropic()
+        if self.anthropic is not None:
+            raise ValueError("anthropic settings require provider anthropic")
         if not self.azure_resource_id and not self.endpoint:
             raise ValueError(
                 "Provide an Azure resource ID for an Azure AI endpoint, or a URL for an AWS "
@@ -4262,13 +4345,13 @@ class ModelEndpointCreate(MosaicModel):
         if self.deployments:
             raise ValueError(
                 "Deployments can be declared only for an endpoint MOSAIC reaches with an API key: "
-                "an Azure OpenAI or Foundry resource, or AWS Bedrock"
+                "an Azure OpenAI or Foundry resource, AWS Bedrock, or the Anthropic API"
             )
         if self.api_key is not None:
             raise ValueError(
-                "MOSAIC stores an API key itself only for an Azure OpenAI or Foundry resource, or "
-                "for AWS Bedrock. Give an OpenAI-compatible endpoint the Key Vault secret URI that "
-                "holds its key"
+                "MOSAIC stores an API key itself only for an Azure OpenAI or Foundry resource, "
+                "AWS Bedrock, or the Anthropic API. Give an OpenAI-compatible endpoint the Key "
+                "Vault secret URI that holds its key"
             )
         if self.provider is None:
             self.provider = ModelProvider.OPENAI_COMPATIBLE
@@ -4279,12 +4362,59 @@ class ModelEndpointCreate(MosaicModel):
             )
         return self
 
+    def _names_anthropic_api(self) -> bool:
+        """Whether this registers the Anthropic API.
+
+        Its host also serves an OpenAI-compatible route, so like a Bedrock host it's only taken for
+        the Anthropic API unasked when it comes with a key or declared models, which an
+        OpenAI-compatible endpoint doesn't take.
+        """
+
+        from mosaic_api.integrations.anthropic import is_anthropic_host
+
+        if self.provider is None and (
+            self.endpoint is not None
+            and is_anthropic_host(urlsplit(str(self.endpoint)).hostname)
+            and (self.api_key is not None or bool(self.deployments))
+        ):
+            self.provider = ModelProvider.ANTHROPIC
+            self.model_fields_set.discard("provider")
+        return self.provider == ModelProvider.ANTHROPIC
+
+    def _validate_anthropic(self) -> Self:
+        from mosaic_api.integrations.anthropic import (
+            ADMIN_KEY_MESSAGE,
+            ANTHROPIC_ORIGIN,
+            AnthropicEndpointUrl,
+            is_admin_key,
+        )
+
+        if self.azure_resource_id or self.azure_connection_id:
+            raise ValueError("The Anthropic API takes no Azure resource or connection")
+        if self.credential_secret_uri is None and self.api_key is None:
+            raise ValueError(
+                "Give the Anthropic API key, or the Key Vault secret URI that holds it"
+            )
+        if self.credential_secret_uri is not None and self.api_key is not None:
+            raise ValueError(
+                "Give the API key, or the Key Vault secret URI that holds it, not both"
+            )
+        if self.api_key is not None and is_admin_key(self.api_key.get_secret_value()):
+            raise ValueError(ADMIN_KEY_MESSAGE)
+        AnthropicEndpointUrl.parse(str(self.endpoint or ANTHROPIC_ORIGIN))
+        self.endpoint = AnyHttpUrl(ANTHROPIC_ORIGIN)
+        if self.credential_secret_uri is not None:
+            KeyVaultSecretId.parse(str(self.credential_secret_uri))
+        validate_declarations(self.deployments or [], ModelProvider.ANTHROPIC)
+        return self
+
 
 class ModelEndpointUpdate(MosaicModel):
     # A validation error's text never shows what was sent, which can be a key.
     model_config = ConfigDict(hide_input_in_errors=True)
 
     compatible_chat: bool | None = Field(default=None, exclude_if=_unset)
+    anthropic: AnthropicSettings | None = Field(default=None, exclude_if=_unset)
     name: str | None = Field(default=None, min_length=1, max_length=120)
     management_mode: ManagementMode | None = None
     environment_label: str | None = Field(
@@ -4855,6 +4985,27 @@ class KeySharedModel(MosaicModel):
     public_name: str
 
 
+class ConnectionAttribution(MosaicModel):
+    """What the gateway does with a token call that names no cost center, for one caller.
+
+    Read from the last applied policy. ``without_header`` is None when such a call is refused,
+    and ``refusal`` then says why. ``codes`` are the cost centers the caller can name.
+    """
+
+    mode: AttributionMode = DEFAULT_ATTRIBUTION_MODE
+    # What the header does for this caller: a grant that is never chosen by header makes every
+    # header the caller sends ignored.
+    header: Literal["optional", "required", "ignored"] = "optional"
+    # Which setting decided the mode; None while a changed policy waits for an apply.
+    mode_scope: Literal["organization", "resource", "costCenter", "entitlement"] | None = None
+    without_header: CostCenterRef | None = None
+    reason: AttributionReason | None = None
+    refusal: str | None = None
+    cost_centers: list[CostCenterRef] = Field(default_factory=list)
+    # False when MOSAIC couldn't read the caller's groups, so group grants may be missing.
+    groups_known: bool = True
+
+
 class ModelConnection(MosaicModel):
     entitlement_id: str
     azure_cloud: Literal["commercial", "government"] = "commercial"
@@ -4894,6 +5045,7 @@ class ModelConnection(MosaicModel):
     # this one with ``cost_center_header: <code>``; without it the gateway uses their default.
     cost_center: CostCenterRef | None = None
     cost_center_header: str = COST_CENTER_HEADER
+    attribution: ConnectionAttribution | None = None
     # Whether the grant's key exists. Keys are created on request and never by an apply.
     key_exists: bool = False
     # False when the cost center turned keys off. Keys work only when the publication accepts keys
@@ -4958,6 +5110,7 @@ class McpConnection(MosaicModel):
     limits: EntitlementEnforcement | None = None
     cost_center: CostCenterRef | None = None
     cost_center_header: str = COST_CENTER_HEADER
+    attribution: ConnectionAttribution | None = None
 
 
 class PortalModelConnection(MosaicModel):
@@ -4986,6 +5139,7 @@ class PortalModelConnection(MosaicModel):
     via_group_name: str | None = None
     cost_center: CostCenterRef | None = None
     cost_center_header: str = COST_CENTER_HEADER
+    attribution: ConnectionAttribution | None = None
     key_exists: bool = False
     keys_allowed_by_cost_center: bool = True
     pool_id: str | None = None
@@ -5024,6 +5178,7 @@ class PortalMcpConnection(MosaicModel):
     limits: PortalEnforcement | None = None
     cost_center: CostCenterRef | None = None
     cost_center_header: str = COST_CENTER_HEADER
+    attribution: ConnectionAttribution | None = None
 
 
 class KeyRevealRequest(MosaicModel):
