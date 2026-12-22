@@ -25,6 +25,18 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    # People move the Python and Node lines, because CI, the docs and the pinned requirements must
+    # move with them: see "Runtime versions" in docs/development.md. Digests and patch releases of
+    # these images still update.
+    ignore:
+      - dependency-name: python
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+      - dependency-name: node
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
     groups:
       docker:
         patterns:
