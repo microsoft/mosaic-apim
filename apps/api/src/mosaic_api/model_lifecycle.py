@@ -35,6 +35,10 @@ class CatalogListing(MosaicModel):
     model: DeploymentModelRef
     lifecycle_status: str | None = None
     facts_digest: str
+    # What onboarding policies match on. ``sku_names`` is unset when the provider didn't say.
+    capabilities: list[str] = Field(default_factory=list)
+    sku_names: list[str] | None = None
+    is_default_version: bool = False
 
 
 class ObservedDeployment(MosaicModel):
@@ -113,6 +117,13 @@ class DiscoveryRow(Entity):
     lifecycle_status: str | None = None
     deployments: list[LifecycleDeployment] = Field(default_factory=list)
     deployment_unconfirmed: bool = False
+    capabilities: list[str] = Field(default_factory=list, exclude_if=_unset)
+    sku_names: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+    is_default_version: bool = Field(default=False, exclude_if=_unset)
+    # Set while ``change`` is ``new``: whether the model itself is new here, or only this version.
+    introduces: Literal["model", "version"] | None = Field(default=None, exclude_if=_unset)
+    # Deployment types a version gained since the baseline. Like ``new``, they stay on.
+    added_sku_names: list[str] = Field(default_factory=list, exclude_if=_unset)
 
 
 class ProposalContext(MosaicModel):
