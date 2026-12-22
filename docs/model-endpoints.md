@@ -559,7 +559,7 @@ What MOSAIC does with it:
 
 An Azure Government gateway can call Claude on Bedrock too. The key has to be in an Azure Government
 Key Vault, because the gateway reads it from there with its own identity.
-[ADR 0036](adr/0036-bedrock-from-azure-government.md) explains the design.
+[ADR 0038](adr/0038-bedrock-from-azure-government.md) explains the design.
 
 1. **Connect Azure Government** if you haven't:
    [Configure a management connection](azure-government.md#configure-a-management-connection).

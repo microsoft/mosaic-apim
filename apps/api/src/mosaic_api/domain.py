@@ -514,7 +514,7 @@ _BEDROCK_BASE_PATHS = frozenset({"", "/anthropic", "/anthropic/v1"})
 _BEDROCK_ENDPOINT_FORM = (
     "https://bedrock-runtime.<region>.amazonaws.com or https://bedrock-mantle.<region>.api.aws"
 )
-# Refused until AWS documents otherwise (ADR 0036): MOSAIC doesn't assume a host works.
+# Refused until AWS documents otherwise (ADR 0038): MOSAIC doesn't assume a host works.
 _BEDROCK_FIPS_HOST = re.compile(r"^bedrock-[a-z]+-fips\.")
 _BEDROCK_FIPS_REASON = (
     "MOSAIC doesn't use Bedrock's FIPS hosts. AWS documents the Anthropic Messages API only on its "

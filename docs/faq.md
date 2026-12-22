@@ -296,7 +296,7 @@ you. Grants can limit calls, not tokens. See
 
 AWS documents the Messages API on its regular Bedrock hosts, and doesn't say whether a FIPS host
 serves it or accepts a Bedrock API key. MOSAIC won't send a key to a host on a guess. See
-[ADR 0036](adr/0036-bedrock-from-azure-government.md).
+[ADR 0038](adr/0038-bedrock-from-azure-government.md).
 
 ## What keeps working if MOSAIC is unavailable?
 

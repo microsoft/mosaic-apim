@@ -3,7 +3,7 @@
 A Government gateway reaches an Azure backend with its own managed identity, never with a key.
 Seven separate checks say so: two when a model is published, two when a pool is assessed, one in
 each policy renderer, and the endpoint service's own key checks. AWS Bedrock is the one exception
-(ADR 0036), and ``test_bedrock_govcloud.py`` covers it. These tests hold every other case at the
+(ADR 0038), and ``test_bedrock_govcloud.py`` covers it. These tests hold every other case at the
 check that refuses it, so letting Bedrock through can't let anything else through with it.
 
 Registration refuses these endpoints too, so each test writes the record straight to the

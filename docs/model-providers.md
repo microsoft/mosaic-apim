@@ -85,7 +85,7 @@ themselves to the gateway, and a caller's credential must never reach the provid
   each shape. It has none for `openAiChat` or `vertexGemini`. A gateway in Azure Government takes a
   key only for Bedrock, from a vault in Azure Government. That rule is in
   `integrations/bedrock_govcloud.py`
-  ([ADR 0036](adr/0036-bedrock-from-azure-government.md)).
+  ([ADR 0038](adr/0038-bedrock-from-azure-government.md)).
 - **A new provider needs:** one of those two, or a new mode. Two are missing:
   - **Token exchange.** Google, OpenAI and Anthropic each document swapping an Entra token for a
     short-lived token of their own, so no key has to be stored. MOSAIC records that intent for

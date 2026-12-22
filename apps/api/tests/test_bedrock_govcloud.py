@@ -1,4 +1,4 @@
-"""AWS Bedrock behind an Azure Government gateway (ADR 0036).
+"""AWS Bedrock behind an Azure Government gateway (ADR 0038).
 
 The one kind of backend a Government gateway reaches with a key. These register it, check its key
 without reading it, publish and govern a GovCloud Claude model, and pool one, against the Key Vault

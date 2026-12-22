@@ -739,7 +739,7 @@ class ModelEndpointService:
         """Register an AWS Bedrock host, reached with a Bedrock API key held in Key Vault.
 
         Every AWS account in a region shares the region's hosts, so a host is registered once for
-        each Azure cloud, whose gateways need the key in a vault of their own (ADR 0036). MOSAIC
+        each Azure cloud, whose gateways need the key in a vault of their own (ADR 0038). MOSAIC
         never sends the key to AWS: it confirms the key is in Key Vault, and the first request
         through a pool is what tells whether AWS accepts it (ADR 0024).
         """
@@ -1753,7 +1753,7 @@ class ModelEndpointService:
     async def _apply_government_key_preflight(
         self, endpoint: ModelEndpoint, secret: KeyVaultSecretId | None = None
     ) -> ModelEndpoint:
-        """Check a Government Bedrock endpoint's key without reading it (ADR 0036).
+        """Check a Government Bedrock endpoint's key without reading it (ADR 0038).
 
         Azure Resource Manager, through the endpoint's Azure Government connection, says whether
         the vault and the secret exist and who can read them, and never the secret's value. MOSAIC
