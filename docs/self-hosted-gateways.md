@@ -245,4 +245,4 @@ grant and apply, run the closed stage, then qualify and open it. Nobody else can
   gateways has each gateway's limit.
 
 [ADR 0035](adr/0035-self-hosted-evidence.md) records why the gate works this way, and
-[ADR 0038](adr/0038-self-hosted-usage.md) records how usage is counted.
+[ADR 0039](adr/0039-self-hosted-usage.md) records how usage is counted.

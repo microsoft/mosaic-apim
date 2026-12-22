@@ -228,7 +228,7 @@ Cosmos uses:
 | `sync-operations` | `/tenantId` | Gateway and endpoint sync runs, publish plans, and publish runs |
 | `observed-state` | `/tenantId` | What MOSAIC observed in each registered gateway |
 | `audit-events` | `/tenantId` | Append-only administrator mutation history |
-| `usage-rollups` | `/tenantId` | Gateway usage rolled up from Log Analytics, and from Application Insights for self-hosted gateways ([ADR 0038](adr/0038-self-hosted-usage.md)), per day and per month ([ADR 0019](adr/0019-usage-telemetry.md)), and each budget's state this month and what each gateway's blocked list holds ([ADR 0023](adr/0023-budgets-and-notifications.md)) |
+| `usage-rollups` | `/tenantId` | Gateway usage rolled up from Log Analytics, and from Application Insights for self-hosted gateways ([ADR 0039](adr/0039-self-hosted-usage.md)), per day and per month ([ADR 0019](adr/0019-usage-telemetry.md)), and each budget's state this month and what each gateway's blocked list holds ([ADR 0023](adr/0023-budgets-and-notifications.md)) |
 
 `observed-state` is deliberately separate from `desired-state`. It is disposable, rebuilt on every
 sync, and churns far more than administrator-authored governance intent. Observed documents use
