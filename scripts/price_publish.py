@@ -32,6 +32,7 @@ from mosaic_api.signed_prices import (
     FORMAT_VERSION,
     MAX_SIGNED_BYTES,
     PACKAGE_VERSION,
+    PackageNeedsUpgrade,
     PriceManifest,
     PriceRelease,
     SignedPackage,
@@ -94,7 +95,14 @@ def needs_publishing(release: PriceRelease, feed: Path, keys: TrustedKeys) -> bo
         raise PublishError(
             f"Version {newest} is already published, so version {release.revision} can't be."
         )
-    signed = open_signed_package(versions[newest].read_bytes(), keys)
+    try:
+        signed = open_signed_package(versions[newest].read_bytes(), keys)
+    except PackageNeedsUpgrade:
+        raise PublishError(
+            f"Version {newest} is already published, but this commit can't verify it, usually "
+            f"because its key was removed. Raise the revision in {RELEASE_PATH.name} to publish "
+            "these prices again."
+        ) from None
     if signed.manifest.sha256 != release.sha256:
         raise PublishError(f"Version {newest} is already published with different prices.")
     return False
@@ -227,11 +235,16 @@ def generate_key(path: Path) -> dict[str, str]:
 def summary(release: PriceRelease, payload: bytes, feed: Path, keys: TrustedKeys) -> str:
     """What a maintainer approves: the version, its hash, and each price that changed."""
 
-    before: dict[str, Any] = {"prices": []}
     versions = published(feed)
+    before: dict[str, Any] | None = None
     if versions:
-        latest = open_signed_package(versions[max(versions)].read_bytes(), keys)
-        before = json.loads(latest.payload)["priceList"]
+        try:
+            latest = open_signed_package(versions[max(versions)].read_bytes(), keys)
+            before = json.loads(latest.payload)["priceList"]
+        except PackageNeedsUpgrade:
+            # Usually its key was removed, perhaps because it leaked. Its prices aren't read. One
+            # that was changed is a different error, and still stops everything.
+            pass
     after = json.loads(payload)["priceList"]
     lines = [
         f"## Prices, version {release.revision}",
@@ -240,7 +253,13 @@ def summary(release: PriceRelease, payload: bytes, feed: Path, keys: TrustedKeys
         f"SHA-256 `{release.sha256}`.",
         "",
     ]
-    if versions:
+    if versions and before is None:
+        lines.append(
+            f"**These prices can't be compared with version {max(versions)}.** This commit can't "
+            "verify that version, usually because its key was removed. Check the history of "
+            "`catalog/public-catalog.json` before you approve."
+        )
+    elif before is not None:
         lines += [
             f"Changes since version {max(versions)}:",
             "",

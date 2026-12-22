@@ -566,6 +566,11 @@ Ship the new public key in a release while the old one still signs. Installation
 upgraded can't use packages signed with a key they don't have. Once enough have upgraded, change the
 secret. Remove the old key in a later release.
 
+A version signed with a removed key can't be compared or published again. If the prices haven't
+changed since, raise `revision` in `price_release.json` by one, so they're signed with the new key.
+The approval page says that the comparison is missing.
+
 **If the key leaks,** delete the secret first, so nothing more is signed with it. Then ship a release
-that removes the key and adds a new one. Older installations still trust the leaked key, so tell
-administrators to turn off online checks, and not to import signed files, until they upgrade.
+that removes the key, adds a new one, and raises `revision` in `price_release.json`. Older
+installations still trust the leaked key, so tell administrators to turn off online checks, and not
+to import signed files, until they upgrade.

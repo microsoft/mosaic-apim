@@ -446,8 +446,9 @@ class CatalogDraft(Entity):
     activation_id: str | None = None
     created_by: str
     # Only here, never on the head, an activation or the price book: stored records refuse unknown
-    # fields, and an older API must still be able to read what it prices from.
-    signature: CatalogSignature | None = None
+    # fields, and an older API must still be able to read what it prices from. It's left out of an
+    # unsigned draft, so an older API can also list those.
+    signature: CatalogSignature | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class CatalogUpdateCheck(Entity):

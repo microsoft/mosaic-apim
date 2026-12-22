@@ -51,7 +51,7 @@ function NewPrices({ data }: { data: PublicCatalogStatus }) {
   if (!updates.onlineEnabled) return <span>Online checks are off.</span>
   const checked = updates.lastCheckedAt && <span className={styles.muted}>Checked {timeLabel(updates.lastCheckedAt)}</span>
   if (updates.state === 'failed') return <><strong>The last check didn’t work</strong><span className={styles.muted}>{updates.message} Your prices haven’t changed.</span>{checked}</>
-  return <><span>{updates.state === 'upToDate' ? 'You have the latest prices.' : updates.message ?? 'Not checked yet.'}</span>{checked}</>
+  return <><span>{updates.state === 'upToDate' ? 'You have the latest prices.' : updates.message ?? (updates.lastCheckedAt ? 'Check again to see if there are new prices.' : 'Not checked yet.')}</span>{checked}</>
 }
 
 function draftSource(draft: PublicCatalogDraft) {
@@ -113,12 +113,14 @@ export function PricingCatalogWorkspace({ draftId, stage, onSelectDraft, onShowU
     queryKey: ['pricing', 'catalog', offset], queryFn: () => api.getPublicCatalog(offset),
     placeholderData: (previous) => previous,
   })
-  if (status.isPending) return <Loading label="Loading the public catalog" />
-  if (status.isError) return <><ErrorState error={status.error} /><Button onClick={() => { void status.refetch() }}>Try again</Button></>
+  // Only when there is nothing to show. A failed refresh must not close an update someone is filling in.
+  if (!status.data) return status.isError
+    ? <><ErrorState error={status.error} /><Button onClick={() => { void status.refetch() }}>Try again</Button></>
+    : <Loading label="Loading the public catalog" />
   const data = status.data
   const page = older.data ?? data
   const { updates } = data
-  const problem = online.error ?? check.error
+  const problem = online.error ?? check.error ?? status.error ?? older.error
   const toggle = (name: 'history' | 'sources') => { setPanel(panel === name ? null : name); setOffset(0) }
   const open = (id: string) => onSelectDraft(id, 'validate')
   return <div className={styles.stack}>
@@ -152,7 +154,6 @@ export function PricingCatalogWorkspace({ draftId, stage, onSelectDraft, onShowU
     {panel && (page.nextOffset !== null || offset > 0) && <div className={styles.actions}>
       <Button size="small" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 100))}>Previous page</Button>
       <Button size="small" disabled={page.nextOffset === null || older.isPlaceholderData} onClick={() => { if (page.nextOffset !== null) setOffset(page.nextOffset) }}>Next page</Button></div>}
-    {older.isError && <ErrorState error={older.error} />}
     <PricingCatalogUpdate open={choosing || Boolean(draftId)} status={data} draftId={draftId} stage={stage} fallbackRef={updateButton}
       onSelectDraft={onSelectDraft} onClose={() => { setChoosing(false); if (draftId) onSelectDraft(null) }} />
   </div>

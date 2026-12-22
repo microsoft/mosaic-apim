@@ -87,16 +87,17 @@ const status: PublicCatalogStatus = {
 }
 
 const onShowUnpriced = vi.fn()
-function renderWorkspace(initialDraft: string | null = null, initialStage: 'validate' | 'review' = 'validate') {
+function renderWorkspace(
+  initialDraft: string | null = null, initialStage: 'validate' | 'review' = 'validate',
+  client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } }),
+) {
   function Harness() {
     const [id, setId] = useState(initialDraft)
     const [stage, setStage] = useState(initialStage)
     return <PricingCatalogWorkspace draftId={id} stage={stage} onShowUnpriced={onShowUnpriced}
       onSelectDraft={(next, nextStage) => { setId(next); setStage(nextStage ?? 'validate') }} />
   }
-  return render(<MemoryRouter><QueryClientProvider client={new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  })}><Harness /></QueryClientProvider></MemoryRouter>)
+  return render(<MemoryRouter><QueryClientProvider client={client}><Harness /></QueryClientProvider></MemoryRouter>)
 }
 const withUpdates = (next: PublicCatalogUpdates) => api.getPublicCatalog.mockResolvedValue({ ...status, updates: next })
 const useThem = () => screen.getByRole('button', { name: 'Use these prices' })
@@ -445,6 +446,36 @@ describe('Update prices', () => {
     expect(screen.getByText(/already been put to use/)).toBeVisible()
     expect(screen.queryByText(/are in use/)).not.toBeInTheDocument()
     expect(api.previewPublicCatalog).not.toHaveBeenCalled()
+  })
+
+  it('names the publisher of each price, so two with the same model can be told apart', async () => {
+    const [chat] = preview.changes
+    api.previewPublicCatalog.mockResolvedValue({ ...preview, changed: 2, changes: ['ExampleAI', 'OtherAI'].map((publisher) => ({
+      ...chat, price: { ...chat.price, id: publisher, publisher, version: '2026-01-01' },
+    })) })
+    renderWorkspace(draft.id)
+    const table = await screen.findByRole('table', { name: 'Price changes' })
+    expect(within(table).getByRole('rowheader', { name: /example-chat.*ExampleAI, 2026-01-01/ })).toBeVisible()
+    expect(within(table).getByRole('rowheader', { name: /example-chat.*OtherAI, 2026-01-01/ })).toBeVisible()
+  })
+
+  it('doesn’t say that nothing changes when only the models or dates do', async () => {
+    api.previewPublicCatalog.mockResolvedValue({ ...preview, changed: 0, changes: [change('same', 'unchanged')] })
+    renderWorkspace(draft.id)
+    expect(await screen.findByText(/No price amounts change\. Using this set can still change which models have a price/)).toBeVisible()
+    expect(screen.queryByText(/Nothing changes/)).not.toBeInTheDocument()
+  })
+
+  it('keeps an open update and what was typed when the page can’t refresh', async () => {
+    const user = userEvent.setup()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    renderWorkspace(draft.id, 'review', client)
+    await fill(user)
+    api.getPublicCatalog.mockRejectedValue(new ApiError('The connection dropped', 503))
+    await act(async () => { await client.invalidateQueries({ queryKey: ['pricing', 'catalog', 0] }) })
+    expect(await screen.findByText('The connection dropped')).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Prices from a file' })).toBeVisible()
+    expect(screen.getByLabelText(/Note for the history/)).toHaveValue('Reviewed')
   })
 
   it('lists every deployment that would have no price', async () => {

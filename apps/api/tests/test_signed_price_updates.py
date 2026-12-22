@@ -361,6 +361,14 @@ async def test_nothing_published_yet_is_not_an_error() -> None:
 # --- the service
 
 
+@pytest.fixture(autouse=True)
+def _built_in_version_1(monkeypatch: Any) -> None:
+    """The real number goes up with each price refresh, and these tests publish version 2."""
+
+    release = PriceRelease(revision=1, minimum_app_version="0.4.0", sha256="0" * 64)
+    monkeypatch.setattr("mosaic_api.services.pricing_catalog.packaged_release", lambda: release)
+
+
 class _Published:
     """Stands in for the download, and counts how often it was asked."""
 
@@ -512,7 +520,8 @@ async def test_an_old_signed_package_cannot_roll_prices_back() -> None:
 
 
 async def test_the_built_in_prices_count_as_a_version_already_in_use(monkeypatch: Any) -> None:
-    release = PriceRelease(revision=5, minimum_app_version="0.4.0", sha256="0" * 64)
+    built_in = sha256(json.dumps(_package(1.2)).encode()).hexdigest()
+    release = PriceRelease(revision=5, minimum_app_version="0.4.0", sha256=built_in)
     monkeypatch.setattr("mosaic_api.services.pricing_catalog.packaged_release", lambda: release)
     service, _, feed = await _estate(_signed(revision=4))
     await service.catalog.set_online_checks(_actor(), True)
@@ -525,6 +534,20 @@ async def test_the_built_in_prices_count_as_a_version_already_in_use(monkeypatch
     await _activate(service, draft.id)
     _later(service, minutes=2)
     assert (await service.catalog.check_online(_actor())).state == "available"
+
+
+async def test_the_built_in_version_cannot_hold_other_prices(monkeypatch: Any) -> None:
+    release = PriceRelease(revision=5, minimum_app_version="0.4.0", sha256="0" * 64)
+    monkeypatch.setattr("mosaic_api.services.pricing_catalog.packaged_release", lambda: release)
+    service, _, _ = await _estate(_signed(revision=5))
+    await service.catalog.set_online_checks(_actor(), True)
+    fresh = await service.catalog.check_online(_actor())
+    assert fresh.state == "failed" and "as built into" in (fresh.message or "")
+    draft = await service.catalog.import_bytes(_actor(), json.dumps(_package(7)).encode(), None)
+    await _activate(service, draft.id)
+    _later(service, minutes=2)
+    later = await service.catalog.check_online(_actor())
+    assert later.state == "failed" and later.draft_id is None
 
 
 async def test_one_version_cannot_hold_two_sets_of_prices() -> None:
@@ -562,7 +585,52 @@ async def test_prices_for_a_newer_mosaic_are_named_but_not_staged(monkeypatch: A
     assert await repository.list_catalog_drafts(TENANT) == []
     # After the upgrade, the page stops asking for one.
     monkeypatch.setattr("mosaic_api.services.pricing_catalog.can_use", lambda version: True)
-    assert (await service.catalog.status(_actor())).updates.state == "notChecked"
+    upgraded = (await service.catalog.status(_actor())).updates
+    assert upgraded.state == "notChecked" and "can now use version 2" in (upgraded.message or "")
+    # Unless the upgrade brought those very prices with it.
+    release = PriceRelease(revision=2, minimum_app_version="0.4.0", sha256="0" * 64)
+    monkeypatch.setattr("mosaic_api.services.pricing_catalog.packaged_release", lambda: release)
+    assert (await service.catalog.status(_actor())).updates.message is None
+
+
+async def test_after_an_upgrade_a_known_newer_version_is_not_called_the_latest(
+    monkeypatch: Any,
+) -> None:
+    service, _, feed = await _estate(_signed())
+    await service.catalog.set_online_checks(_actor(), True)
+    staged = await service.catalog.check_online(_actor())
+    feed.data = _signed(0.5, revision=3, minimumAppVersion="99.0.0")
+    _later(service, minutes=2)
+    assert (await service.catalog.check_online(_actor())).state == "needsUpgrade"
+    monkeypatch.setattr("mosaic_api.services.pricing_catalog.can_use", lambda version: True)
+    # Version 2 can still be reviewed, and then used. Neither makes it the newest.
+    ready = (await service.catalog.status(_actor())).updates
+    assert (ready.state, ready.draft_id) == ("available", staged.draft_id)
+    assert "version 3" in (ready.message or "")
+    await _activate(service, cast(str, staged.draft_id))
+    used = (await service.catalog.status(_actor())).updates
+    assert used.state == "notChecked"
+    assert "version 3" in (used.message or "") and "Check again" in (used.message or "")
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"formatVersion": 2}, "newer format"),
+        ({"keyId": key_id(OTHER_KEY.public_key()), "key": OTHER_KEY}, "know the key"),
+    ],
+)
+async def test_a_staged_version_does_not_hide_that_newer_prices_need_an_upgrade(
+    changes: dict[str, Any], reason: str
+) -> None:
+    service, _, feed = await _estate(_signed())
+    await service.catalog.set_online_checks(_actor(), True)
+    staged = await service.catalog.check_online(_actor())
+    feed.data = _signed(revision=3, **changes)
+    _later(service, minutes=2)
+    after = await service.catalog.check_online(_actor())
+    assert (after.state, after.draft_id) == ("available", staged.draft_id)
+    assert reason in (after.message or "")
 
 
 async def test_a_failed_check_keeps_the_prices_and_says_why() -> None:
@@ -619,6 +687,22 @@ async def test_an_older_signed_file_can_be_imported_by_hand_with_a_note() -> Non
 
 
 # --- storage and routes
+
+
+async def test_only_a_signed_draft_is_stored_with_a_field_an_older_api_refuses() -> None:
+    service, repository, _ = await _estate()
+    unsigned = await service.catalog.import_bytes(_actor(), json.dumps(_package()).encode(), None)
+    signed = await service.catalog.import_bytes(_actor(), _signed(), None)
+    stored = {
+        view.id: CosmosPricingRepository._document(
+            await repository.get_catalog_draft(TENANT, view.id)
+        )
+        for view in (unsigned, signed)
+    }
+    assert "signature" not in stored[unsigned.id]
+    assert stored[signed.id]["signature"]["revision"] == 2
+    # The page's own answer always has the field, so it can say that a file wasn't signed.
+    assert unsigned.model_dump(by_alias=True)["signature"] is None
 
 
 async def test_cosmos_keeps_the_switch_and_refuses_a_stale_change() -> None:

@@ -674,18 +674,26 @@ class PublicCatalogService:
             state="notChecked",
         )
         newest = _newest_signed(drafts)
-        offered = check.offered
-        if (
-            offered
-            and not can_use(offered.minimum_app_version)
-            and (newest is None or newest[1].revision < offered.revision)
-        ):
+        # The newest version this MOSAIC already has. An upgrade can bring one with it.
+        known = max(newest[1].revision if newest else 0, 0 if head else packaged_release().revision)
+        # What the last check found but this MOSAIC was too old to use. It may not be any more.
+        offered = check.offered if check.offered and check.offered.revision > known else None
+        unusable = check.last_result in {"failed", "needsUpgrade"} and check.offered is None
+        if offered and not can_use(offered.minimum_app_version):
             view.state, view.release, view.message = "needsUpgrade", offered, check.last_message
-        elif newest and newest[0].status == "readyForReview" and newest[0].base_revision == head:
+            return view
+        if offered:
+            view.message = (
+                f"This MOSAIC can now use version {offered.revision}. Check again to review it."
+            )
+        elif unusable:
+            view.message = check.last_message
+        if newest and newest[0].status == "readyForReview" and newest[0].base_revision == head:
             view.state, view.release, view.draft_id = "available", newest[1], newest[0].id
-            view.message = check.last_message if check.last_result == "failed" else None
-        elif check.last_result in {"failed", "needsUpgrade"} and not offered:
-            view.state, view.message = check.last_result, check.last_message
+        elif unusable and check.last_result:
+            view.state = check.last_result
+        elif offered:
+            return view  # Something newer is known, so the version in use isn't the latest.
         elif newest and newest[0].status == "readyForReview":
             view.message = (
                 f"Your prices changed after version {newest[1].revision} was downloaded. "
@@ -781,6 +789,11 @@ class PublicCatalogService:
             raise SignedPackageError(
                 f"The published prices are version {revision}, but this MOSAIC already has version "
                 f"{known}. An older version is never taken from an online check."
+            )
+        if revision == built_in and signed.manifest.sha256 != packaged_release().sha256:
+            raise SignedPackageError(
+                f"The published version {revision} has different prices from version {revision} "
+                "as built into this MOSAIC, so it wasn't used."
             )
         if newest and revision == newest[1].revision:
             if signed.manifest.sha256 != newest[1].sha256:

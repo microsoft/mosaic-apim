@@ -47,7 +47,7 @@ export function Changes({ rows, total, unchanged, startsOn, onMore, loading }: {
       <table className={styles.table} aria-label="Price changes">
         <thead><tr><th scope="col">Model</th><th scope="col">Where</th><th scope="col">Price now</th><th scope="col">New price per 1M tokens</th></tr></thead>
         <tbody>{shown.map((item) => <tr key={item.price.id}>
-          <th scope="row">{item.price.model === '*' ? `Any ${item.price.publisher ?? ''} model` : item.price.model}{item.price.version && <small>{item.price.version}</small>}</th>
+          <th scope="row">{item.price.model === '*' ? 'Any model' : item.price.model}<small>{[item.price.publisher, item.price.version].filter(Boolean).join(', ')}</small></th>
           <td>{typeLabel(item.price.deploymentType)}<small>{item.price.cloud !== 'commercial' && `${cloudName(item.price.cloud)} · `}{item.price.regions?.map(regionLabel).join(', ') ?? 'Every region'}</small></td>
           <td className={styles.muted}>{item.previous ? rateLabel(item.previous) : item.previousLabel === 'Varies by region' ? 'Differs by region' : 'No price'}</td>
           <td><strong>{rateLabel(item.price)}</strong>
@@ -59,7 +59,7 @@ export function Changes({ rows, total, unchanged, startsOn, onMore, loading }: {
     <div className={styles.under}>
       {rows.length > 5 && <Button size="small" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${total}`}</Button>}
       {all && rows.length < total && <Button size="small" disabled={loading} onClick={onMore}>Show {Math.min(100, total - rows.length)} more</Button>}
-      {total === 0 ? <span>Nothing changes. These prices are the same as the ones in use.</span>
+      {total === 0 ? <span>No price amounts change. Using this set can still change which models have a price, or when a price starts.</span>
         : unchanged > 0 && <span className={styles.muted}>{unchanged} other {unchanged === 1 ? 'price is' : 'prices are'} the same as now.</span>}
     </div>
   </div>

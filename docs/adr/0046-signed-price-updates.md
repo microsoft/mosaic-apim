@@ -1,4 +1,4 @@
-# ADR (next free number): Signed price updates, published apart from the application
+# ADR 0046: Signed price updates, published apart from the application
 
 **Status:** Proposed
 
@@ -132,7 +132,9 @@ revocation list to download, because that would need the same trust as the packa
   version would have meant nothing. It now has one source, `mosaic_api.__version__`.
 - The signature's details are stored on the draft, not on the activation or the price book. Stored
   records refuse unknown fields, so a new field there would stop an older copy of the API from
-  pricing anything during an upgrade or after a downgrade.
+  pricing anything during an upgrade or after a downgrade. The draft has the field only when MOSAIC
+  signed it. An older API can't list drafts once a signed one is stored, so its **Public catalog** page
+  fails until every copy is upgraded. Prices keep working, and so do unsigned imports.
 - The signature is checked once, when a package is staged. After that, MOSAIC relies on the content
   hashes it already uses for every catalog.
 - The private key is a secret of the protected environment, because policy blocks public access to

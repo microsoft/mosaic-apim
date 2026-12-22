@@ -662,7 +662,7 @@ way. It never accepts a signed file that was changed, and it marks a file with n
 signed by MOSAIC**.
 
 A signature proves who published the prices and that they arrived unchanged. It doesn't prove that
-they're right for you, so review them. [Signed price updates](adr/next-signed-price-updates.md)
+they're right for you, so review them. [Signed price updates](adr/0046-signed-price-updates.md)
 explains what signing protects against, and what it doesn't.
 
 ### Conflicts, recovery and rollout

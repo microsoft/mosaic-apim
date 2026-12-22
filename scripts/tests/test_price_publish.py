@@ -204,6 +204,29 @@ class PricePublishTests(unittest.TestCase):
             code = price_publish.main([*arguments, "--summary", str(self.root / "summary")])
         self.assertEqual((code, output.read_text(encoding="utf-8")), (0, "publish=false\n"))
 
+    def test_a_replaced_key_can_publish_after_the_old_one_is_removed(self) -> None:
+        old = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+        old_keys = {key_id(old.public_key()): old.public_key()}
+        data = self.sign(key=old, keys=old_keys)
+        name = price_publish.file_name(open_signed_package(data, old_keys).manifest)
+        (self.feed / name).write_bytes(data)
+        # The same version again would leave two packages with one number, so a person raises it.
+        with self.assertRaisesRegex(PublishError, "can't verify it.*Raise"):
+            price_publish.needs_publishing(self.release, self.feed, KEYS)
+        self.assertTrue(price_publish.needs_publishing(self.next_release(), self.feed, KEYS))
+        text = price_publish.summary(self.next_release(), self.payload, self.feed, KEYS)
+        self.assertIn(f"can't be compared with version {self.release.revision}", text)
+        self.assertNotIn("| Model |", text)
+        self.assertNotIn("first version", text)
+
+    def test_a_published_package_that_was_changed_still_stops_everything(self) -> None:
+        name = self.publish()
+        package = json.loads((self.feed / name).read_bytes())
+        package["signature"] = package["signature"][:-8] + "AAAAAA=="
+        (self.feed / name).write_text(json.dumps(package), encoding="utf-8")
+        with self.assertRaises(SignedPackageError):
+            price_publish.summary(self.next_release(), self.payload, self.feed, KEYS)
+
     def test_the_summary_lists_what_changed_since_the_last_version(self) -> None:
         self.publish()
         package = json.loads(self.payload)
