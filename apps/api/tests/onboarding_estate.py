@@ -282,6 +282,15 @@ class OnboardingEstate:
             ),
         )
 
+    async def stop_automation(self) -> None:
+        settings = await self.onboarding.settings(TENANT)
+        await self.onboarding.update_settings(
+            ADMIN,
+            OnboardingSettingsUpdate(
+                expected_revision=settings.revision, watch_enabled=False, automation_enabled=False
+            ),
+        )
+
     async def run_pass(self) -> None:
         await self.onboarding.run_once()
         await self.settle()

@@ -390,6 +390,96 @@ async def test_a_turned_off_policy_never_starts_a_waiting_plan(estate: Onboardin
     assert estate.azure.writes == []
 
 
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("stageForApproval", "Newer also covers this model, and it asks first."),
+        ("autoApply", "More than one automatic policy covers this model: Automatic, Newer."),
+    ],
+)
+async def test_a_policy_turned_on_later_stops_a_waiting_plan(
+    estate: OnboardingEstate, mode: str, expected: str
+) -> None:
+    await automatic(estate, minimumAgeHours=48)
+    await estate.automate()
+    await estate.release(catalog_model(**NEW))
+    await estate.run_pass()
+    assert (await estate.view()).outcome == "waiting"
+    await estate.save_policy(name="Newer", mode=mode)
+    estate.clock.move(days=5)
+    await estate.run_pass()
+    view = await estate.view()
+    assert view.outcome == "staged" and view.plan is not None
+    assert view.plan.reason == expected
+    assert estate.azure.writes == []
+
+
+@pytest.mark.parametrize("status", ["Preview", "Deprecating", None])
+async def test_a_version_that_stops_being_generally_available_is_not_deployed_unasked(
+    estate: OnboardingEstate, status: str | None
+) -> None:
+    await automatic(estate, minimumAgeHours=48)
+    await estate.automate()
+    await estate.release(catalog_model(**NEW))
+    await estate.run_pass()
+    estate.azure.models[-1]["lifecycleStatus"] = status
+    estate.clock.move(days=5)
+    await estate.run_pass()
+    view = await estate.view()
+    assert view.outcome == "staged" and view.plan is not None
+    assert "The catalog lists this version" in (view.plan.reason or "")
+    assert estate.azure.writes == []
+
+
+async def test_a_policy_that_includes_previews_still_deploys_one(estate: OnboardingEstate) -> None:
+    await estate.save_policy(
+        mode="autoApply",
+        match={"namePatterns": ["gpt-4*"], "includePreview": True},
+        guardrails={"minimumAgeHours": 0},
+    )
+    await estate.automate()
+    await estate.release(catalog_model(**NEW, lifecycleStatus="Preview"))
+    estate.clock.move(days=1)
+    await estate.run_pass()
+    assert (await estate.view()).outcome == "applied"
+
+
+@pytest.mark.parametrize("previews", [False, True])
+async def test_an_approval_never_misses_a_lifecycle_change(
+    estate: OnboardingEstate, previews: bool
+) -> None:
+    await estate.save_policy(match={"namePatterns": ["gpt-4*"], "includePreview": previews})
+    await estate.release(catalog_model(**NEW))
+    await estate.run_pass()
+    view = await estate.view()
+    assert view.plan is not None
+    estate.azure.models[-1]["lifecycleStatus"] = "Preview"
+    with pytest.raises(ConflictError, match="Something changed"):
+        await estate.onboarding.approve(ADMIN, view.event.id, view.plan.resolution.digest)
+    assert estate.azure.writes == []
+    # Having read that, a person may still go ahead.
+    assert (await estate.approve()).outcome == "applied"
+
+
+async def test_an_unfinished_plan_is_not_forgotten_when_newer_models_fill_the_list(
+    estate: OnboardingEstate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await automatic(estate, minimumAgeHours=48)
+    await estate.automate()
+    await estate.release(catalog_model(**NEW))
+    await estate.run_pass()
+    waiting = await estate.view()
+    assert waiting.outcome == "waiting"
+    await estate.release(catalog_model("o4-mini", "2025-04-16"))
+    monkeypatch.setattr("mosaic_api.repositories.memory_model_onboarding.MAX_LISTED_EVENTS", 1)
+    assert len(await estate.repository.list_events(TENANT)) == 1
+    assert [item.event.model.model_name for item in await estate.views()] == ["o4-mini", "gpt-4.1"]
+    estate.clock.move(days=5)
+    await estate.run_pass()
+    done = await estate.onboarding.get_event(ADMIN, waiting.event.id)
+    assert done.outcome == "applied"
+
+
 async def test_automation_needs_an_always_running_host() -> None:
     estate = OnboardingEstate(hosting_verified=False)
     await estate.setup()
@@ -435,3 +525,32 @@ async def test_preview_says_what_would_happen_and_changes_nothing(
     assert {item.outcome for item in await estate.views()} == {"reported"}
     asked = await estate.onboarding.preview(ADMIN, estate.policy())
     assert {item.outcome for item in asked.items} == {"wouldPrepare", "notCovered"}
+
+
+async def test_preview_counts_the_thirty_day_limit_as_execution_does(
+    estate: OnboardingEstate,
+) -> None:
+    await automatic(estate, maxAutomaticDeployments=2)
+    await estate.automate()
+    await estate.release(catalog_model(**NEW))
+    estate.clock.move(days=1)
+    await estate.run_pass()
+    assert (await estate.view()).outcome == "applied"
+    (policy,) = await estate.onboarding.list_policies(ADMIN)
+    # Stopped here, so the next two stay open for the preview to judge.
+    await estate.stop_automation()
+    await estate.release(catalog_model("gpt-4o-mini", "2024-07-18"))
+    await estate.release(catalog_model("gpt-4.1-mini", "2025-04-14"))
+    await estate.automate()
+
+    async def outcomes(policy_id: str | None) -> dict[str, str]:
+        found = await estate.onboarding.preview(ADMIN, policy, policy_id)
+        return {item.model.model_name: item.outcome for item in found.items}
+
+    # One is left of two, and the model found first gets it.
+    assert await outcomes(policy.id) == {
+        "gpt-4o-mini": "wouldDeploy",
+        "gpt-4.1-mini": "wouldPrepare",
+    }
+    # Without its identity it's a new policy, which the saved one overlaps.
+    assert set((await outcomes(None)).values()) == {"wouldPrepare"}

@@ -6,12 +6,20 @@ immediately before an automatic deployment all reach the same answer from the sa
 
 import math
 import re
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from fnmatch import fnmatchcase
 from zoneinfo import ZoneInfo
 
 from mosaic_api.model_deployments import DeploymentCapacity, DeploymentModelRef, DeploymentQuota
-from mosaic_api.model_onboarding import CapacityChoice, CatalogEvent, OnboardingPolicyInput
+from mosaic_api.model_onboarding import (
+    AUTOMATIC_WINDOW_DAYS,
+    CapacityChoice,
+    CatalogEvent,
+    OnboardingPlan,
+    OnboardingPolicy,
+    OnboardingPolicyInput,
+)
 from mosaic_api.scheduling import WeeklySchedule
 from mosaic_api.services.approvals import schedule_open
 
@@ -66,13 +74,52 @@ def not_covered(policy: OnboardingPolicyInput, event: CatalogEvent) -> list[str]
         reasons.append(f"The catalog doesn't list {', '.join(missing)} for it.")
     if match.regions and _fold(event.location) not in {_fold(item) for item in match.regions}:
         reasons.append(f"{event.location or 'Its region'} isn't a region the policy names.")
-    status = _fold(event.lifecycle_status)
-    if status in _RETIRING:
-        reasons.append("The provider is retiring it.")
-    elif status != GENERALLY_AVAILABLE and not match.include_preview:
-        # A version with no status counts as preview: nothing says it is ready.
-        reasons.append("It isn't generally available, and the policy doesn't include previews.")
+    if (reason := lifecycle_reason(policy, event.lifecycle_status)) is not None:
+        reasons.append(reason)
     return reasons
+
+
+def lifecycle_reason(policy: OnboardingPolicyInput, lifecycle_status: str | None) -> str | None:
+    """Why the policy leaves a version with this status alone, or None when it covers it."""
+
+    status = _fold(lifecycle_status)
+    if status in _RETIRING:
+        return "The provider is retiring it."
+    if status != GENERALLY_AVAILABLE and not policy.match.include_preview:
+        # A version with no status counts as preview: nothing says it is ready.
+        return "It isn't generally available, and the policy doesn't include previews."
+    return None
+
+
+def overlap_reason(
+    name: str, others: Iterable[OnboardingPolicy], event: CatalogEvent
+) -> str | None:
+    """Why the automatic policy ``name`` can't decide this event alone, or None when it can."""
+
+    covering = [item for item in others if item.enabled and not not_covered(item, event)]
+    if not covering:
+        return None
+    asking = next((item.name for item in covering if item.mode == "stageForApproval"), None)
+    if asking is not None:
+        return f"{asking} also covers this model, and it asks first."
+    names = ", ".join([name, *(item.name for item in covering)])
+    return f"More than one automatic policy covers this model: {names}."[:1000]
+
+
+def recent_automatic(
+    plans: Iterable[OnboardingPlan], policy_id: str, now: datetime, *, besides: str | None = None
+) -> int:
+    """How many deployments the policy started by itself in the window its limit counts."""
+
+    window = now - timedelta(days=AUTOMATIC_WINDOW_DAYS)
+    return sum(
+        plan.automatic
+        and plan.policy_id == policy_id
+        and plan.id != besides
+        and plan.decided_at is not None
+        and plan.decided_at > window
+        for plan in plans
+    )
 
 
 def deployment_name(template: str, model: DeploymentModelRef, sku_name: str) -> str:

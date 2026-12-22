@@ -35,12 +35,18 @@ from mosaic_api.repositories.model_onboarding import ModelOnboardingRepository
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.model_pools import (
     ModelPoolService,
+    authored_digest,
     has_unapplied_changes,
     intent_digest,
     model_specs,
 )
 from mosaic_api.services.onboarding_records import plan_audit, plan_notification, with_history
-from mosaic_api.services.onboarding_resolution import OnboardingResolver
+from mosaic_api.services.onboarding_resolution import (
+    ACCOUNT_BUSY,
+    OnboardingResolver,
+    automatic_stops,
+)
+from mosaic_api.services.onboarding_rules import earliest_start, overlap_reason
 from mosaic_api.services.publishing import PublishingService
 
 logger = structlog.get_logger()
@@ -51,6 +57,10 @@ _LEASE_SECONDS = 300
 _DEPLOYMENT_PATIENCE = timedelta(hours=1)
 _FINISHED_PUBLISH = {PublishRunStatus.FAILED, PublishRunStatus.ROLLED_BACK}
 _LOST_PUBLISH = {PublishRunStatus.ROLLBACK_FAILED, PublishRunStatus.INTERRUPTED}
+
+
+class AutomationStopped(ConflictError):
+    """An automatic plan may no longer write. Raised before the write, so nothing was sent."""
 
 
 class OnboardingRunner:
@@ -249,7 +259,7 @@ class OnboardingRunner:
         return True
 
     async def _halted(self, plan: OnboardingPlan) -> str | None:
-        """Why an automatic plan may not make its next write, read immediately before it.
+        """Why an automatic plan may not make its next write, or None when it may.
 
         Turning automation or the policy off stops what hasn't been sent, not only what hasn't
         started. A plan a person approved isn't affected.
@@ -267,6 +277,54 @@ class OnboardingRunner:
             return "Its policy was changed, turned off or deleted."
         return None
 
+    def _switches(self, plan: OnboardingPlan) -> Callable[[], Awaitable[None]]:
+        """For a gateway write: refuse once automation or the policy is off."""
+
+        async def authorize() -> None:
+            if (halted := await self._halted(plan)) is not None:
+                raise AutomationStopped(halted)
+
+        return authorize
+
+    def _limits(self, plan: OnboardingPlan) -> Callable[[], Awaitable[None]]:
+        """For the deployment: refuse unless everything that let the plan start still holds.
+
+        A plan can be continued long after it started, by an API that restarted. A plan a person
+        approved isn't held to the policy's limits.
+        """
+
+        async def authorize() -> None:
+            if not plan.automatic:
+                return
+            event, policy = await asyncio.gather(
+                self._repository.get_event(plan.tenant_id, plan.event_id),
+                self._repository.get_policy(plan.tenant_id, plan.policy_id),
+            )
+            if event is None or policy is None:
+                raise AutomationStopped("Its policy was changed, turned off or deleted.")
+            resolution = await self._resolver.resolve(
+                self.actor(plan), policy, event, reviewed=plan.resolution.configuration
+            )
+            policies, plans = await asyncio.gather(
+                self._repository.list_policies(plan.tenant_id),
+                self._repository.list_plans(plan.tenant_id),
+            )
+            # Read last, so nothing slow comes between the switches and the write.
+            if (halted := await self._halted(plan)) is not None:
+                raise AutomationStopped(halted)
+            now = self._clock()
+            others = [item for item in policies if item.id != policy.id]
+            if (overlap := overlap_reason(policy.name, others, event)) is not None:
+                raise AutomationStopped(overlap)
+            if earliest_start(policy, event, now) > now:
+                raise AutomationStopped("It's outside the hours its policy allows.")
+            for check in automatic_stops(policy, resolution, plans, now, besides=plan.id):
+                # The account's own lock is this deployment's. The service refuses another's.
+                if check.code != ACCOUNT_BUSY:
+                    raise AutomationStopped(check.message)
+
+        return authorize
+
     # -- deploy ---------------------------------------------------------------------------------
 
     async def _deploy(self, plan: OnboardingPlan, step: PlanStep) -> bool:
@@ -282,11 +340,15 @@ class OnboardingRunner:
             await self._save(plan, step, reviewed_plan_id=reviewed.id)
             return True
         if step.run_id is None:
-            if (halted := await self._halted(plan)) is not None:
-                return await self._back_to_staged(plan, step, halted)
             try:
-                # Idempotent for this deployment plan: after a restart it returns the same run.
-                run = await executor.apply(actor, plan.endpoint_id, step.reviewed_plan_id)
+                # Idempotent for this deployment plan: after a restart it returns the same run,
+                # whatever the limits say now, because that run may already have written.
+                run = await executor.apply(
+                    actor,
+                    plan.endpoint_id,
+                    step.reviewed_plan_id,
+                    authorize=self._limits(plan),
+                )
             except DomainError as error:
                 # Apply raises only before its write. A write always leaves a run to read.
                 return await self._back_to_staged(plan, step, error.message)
@@ -383,18 +445,20 @@ class OnboardingRunner:
                 return True
             await self._save(plan, step, reviewed_plan_id=reviewed_id, target_id=target)
             return True
-        if (halted := await self._halted(plan)) is not None:
-            return await self._ask(
-                plan,
-                step,
-                f"{name} is deployed but not published. {halted} Continue to publish it.",
-            )
         # Saved first: a run's ID is random, so a restart must know that one may exist.
         await self._save(plan, step, apply_sent=True)
         saved = await self._reload(plan)
         sent = _step(saved, step)
         try:
-            run = await self._publishing.apply(actor, target, step.reviewed_plan_id)
+            run = await self._publishing.apply(
+                actor, target, step.reviewed_plan_id, authorize=self._switches(plan)
+            )
+        except AutomationStopped as error:
+            return await self._ask(
+                saved,
+                sent.model_copy(update={"apply_sent": False}),
+                f"{name} is deployed but not published. {error.message} Continue to publish it.",
+            )
         except DomainError as error:
             # Apply raises only before it writes to the gateway.
             return await self._fail(
@@ -425,7 +489,7 @@ class OnboardingRunner:
         ):
             return None, None
         if current is None or not current.resources:
-            problem, limited = await self._publishable(actor, plan, choice.gateway_id, name)
+            problem = await self._unpublishable(actor, plan, choice.gateway_id, name)
             if problem is not None:
                 return problem, None
             await self._publishing.create(
@@ -434,20 +498,29 @@ class OnboardingRunner:
                     gateway_id=choice.gateway_id,
                     model_endpoint_id=plan.endpoint_id,
                     deployment_name=name,
-                    enforcement=choice.enforcement() if limited else None,
+                    enforcement=choice.enforcement(),
                     governed_access=choice.access(),
                 ),
             )
+        elif (current.enforcement, current.governed_access) != (
+            choice.enforcement(),
+            choice.access(),
+        ):
+            # Part of it is on the gateway already, set up by someone with other limits.
+            return (
+                f"{name} is deployed, and someone started publishing it with different limits or "
+                "access. Finish that under Published models, then continue."
+            ), None
         reviewed = await self._publishing.plan(actor, target)
         if reviewed.executable is False:
             reasons = " ".join(reviewed.execution_blocked_reasons)
             return f"{name} is deployed, but it can't be published. {reasons}", None
         return None, reviewed.id
 
-    async def _publishable(
+    async def _unpublishable(
         self, actor: Actor, plan: OnboardingPlan, gateway_id: str, name: str
-    ) -> tuple[str | None, bool]:
-        """Why this deployment can't be published as reviewed, and whether limits can apply."""
+    ) -> str | None:
+        """Why this deployment can't be published as the plan says, or None when it can."""
 
         candidate = next(
             (
@@ -458,28 +531,30 @@ class OnboardingRunner:
             None,
         )
         if candidate is None:
-            return f"{name} is deployed, but MOSAIC hasn't read it yet. Sync the endpoint.", True
+            return f"{name} is deployed, but MOSAIC hasn't read it yet. Sync the endpoint."
         if not candidate.publishable:
             return (
                 f"{name} is deployed, but it can't be published. "
                 f"{candidate.unpublishable_reason or ''}"
-            ), True
+            )
+        if not candidate.token_limits_supported:
+            # Whoever decided this plan decided on its limit. Without one it's another decision.
+            return (
+                f"{name} is deployed, but this gateway can't apply the plan's token limit to it. "
+                "If it's fine without one, publish it yourself under Published models, then "
+                "continue."
+            )
         if plan.automatic:
             # A person reads these before publishing. Automation stops at them instead.
-            if not candidate.token_limits_supported:
-                return (
-                    f"{name} is deployed, but this gateway can't apply the policy's token limit "
-                    "to it. Publish it yourself if that is acceptable."
-                ), True
             if candidate.environment_verdict.level != VerdictLevel.ALLOWED:
-                return f"{name} is deployed. {candidate.environment_verdict.reason}", True
+                return f"{name} is deployed. {candidate.environment_verdict.reason}"
             access = candidate.runtime_access
             if access is not None and access.checked_at and not access.can_invoke:
                 return (
                     f"{name} is deployed, but the gateway's identity can't call this endpoint. "
                     "Grant it access, then continue."
-                ), True
-        return None, candidate.token_limits_supported
+                )
+        return None
 
     async def _adopt_run(self, plan: OnboardingPlan, step: PlanStep, target: str) -> bool:
         """An apply was sent before a restart. Find its run, or ask; never send another."""
@@ -583,7 +658,7 @@ class OnboardingRunner:
                     actor,
                     pool_id,
                     ModelPoolUpdate(models=specs),
-                    expected_intent=intent_digest(pool),
+                    expected=authored_digest(pool),
                 )
             except DomainError as error:
                 return await self._pool_stopped(plan, step, name, error)
@@ -613,7 +688,16 @@ class OnboardingRunner:
         saved = await self._reload(plan)
         sent = _step(saved, step)
         try:
-            run = await self._pools.apply(actor, pool_id, step.reviewed_plan_id)
+            run = await self._pools.apply(
+                actor, pool_id, step.reviewed_plan_id, authorize=self._switches(plan)
+            )
+        except AutomationStopped as error:
+            return await self._ask(
+                saved,
+                sent.model_copy(update={"apply_sent": False}),
+                f"{name} is deployed and saved in {pool.display_name}, but not applied. "
+                f"{error.message} Continue to finish it.",
+            )
         except DomainError as error:
             return await self._pool_stopped(
                 saved, sent.model_copy(update={"apply_sent": False}), name, error

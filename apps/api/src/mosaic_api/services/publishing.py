@@ -2368,19 +2368,33 @@ class PublishingService:
             case _:
                 raise ConflictError("This resource requires exact runtime ownership verification.")
 
-    async def apply(self, actor: Actor, target_id: str, plan_id: str | None = None) -> PublishRun:
+    async def apply(
+        self,
+        actor: Actor,
+        target_id: str,
+        plan_id: str | None = None,
+        *,
+        authorize: Callable[[], Awaitable[None]] | None = None,
+    ) -> PublishRun:
+        """Run a reviewed plan. ``authorize`` may still refuse once every check has passed."""
+
         owner = new_id("publishrun")
         await self._repository.acquire_publication_lock(actor.tenant_id, target_id, owner)
         self._active.add(target_id)
         try:
-            return await self._apply_locked(actor, target_id, plan_id, owner)
+            return await self._apply_locked(actor, target_id, plan_id, owner, authorize)
         except BaseException:
             self._active.discard(target_id)
             await self._repository.release_publication_lock(actor.tenant_id, target_id, owner)
             raise
 
     async def _apply_locked(
-        self, actor: Actor, target_id: str, plan_id: str | None, owner: str
+        self,
+        actor: Actor,
+        target_id: str,
+        plan_id: str | None,
+        owner: str,
+        authorize: Callable[[], Awaitable[None]] | None,
     ) -> PublishRun:
         publication = await self.get_publication(actor, target_id)
         endpoint = await self._load_endpoint(actor, publication.model_endpoint_id)
@@ -2484,6 +2498,8 @@ class PublishingService:
                 details={"planId": plan.id},
             )
 
+        if authorize is not None:
+            await authorize()
         run = self._claim(actor, publication, plan, owner)
         await self._repository.save_publish_run(run)
         await self._mark_applying(publication, run.id)

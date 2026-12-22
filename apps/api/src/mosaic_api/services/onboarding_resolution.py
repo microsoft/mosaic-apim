@@ -7,7 +7,7 @@ again immediately before an automatic plan starts, so what runs is always what w
 import asyncio
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -32,6 +32,8 @@ from mosaic_api.model_onboarding import (
     HOURS_PER_MONTH,
     CatalogEvent,
     DeploymentExecutor,
+    OnboardingPlan,
+    OnboardingPolicy,
     OnboardingPolicyInput,
     PlanCheck,
     PlanPrice,
@@ -52,7 +54,9 @@ from mosaic_api.services.onboarding_rules import (
     GENERALLY_AVAILABLE,
     choose_capacity,
     deployment_name,
+    lifecycle_reason,
     publisher_name,
+    recent_automatic,
     sku_label,
 )
 from mosaic_api.services.pricing import PricingService
@@ -106,7 +110,15 @@ class OnboardingResolver:
         policy: OnboardingPolicyInput,
         event: CatalogEvent,
         cache: ReadCache | None = None,
+        *,
+        reviewed: ModelDeploymentCreate | None = None,
     ) -> PlanResolution:
+        """What the policy comes to for this event now.
+
+        With ``reviewed``, the deployment type and capacity are that deployment's instead of being
+        chosen again, so its own price and limits are what gets checked.
+        """
+
         endpoint, environments = await asyncio.gather(
             self._endpoints.get_endpoint(actor.tenant_id, event.endpoint_id),
             load_environment_catalog(self._environments, actor.tenant_id),
@@ -145,7 +157,8 @@ class OnboardingResolver:
                         "another deployment of it.",
                     )
                 )
-        sku, capacity = self._sku(policy, event, catalogue, checks)
+        model = self._listed(policy, event, catalogue, checks)
+        sku, capacity = self._sku(policy, model, catalogue, checks, reviewed)
         configuration: ModelDeploymentCreate | None = None
         price = PlanPrice(reason="No deployment type was chosen, so there is no price to check.")
         if sku is not None and capacity is not None:
@@ -166,6 +179,7 @@ class OnboardingResolver:
             quota=sku.quota if sku else None,
             existing=sorted(item.deployment_name for item in same_model),
             location=event.location or endpoint.capabilities.location,
+            lifecycle_status=model.lifecycle_status if model else None,
         )
 
     async def _catalogue(
@@ -225,14 +239,14 @@ class OnboardingResolver:
         return catalogue
 
     @staticmethod
-    def _sku(
+    def _listed(
         policy: OnboardingPolicyInput,
         event: CatalogEvent,
         catalogue: DeploymentCatalogue | None,
         checks: list[PlanCheck],
-    ) -> tuple[DeploymentSku | None, int | None]:
+    ) -> DeployableModel | None:
         if catalogue is None:
-            return None, None
+            return None
         model = next(
             (item for item in catalogue.models if item.reference() == event.model), None
         )
@@ -242,10 +256,34 @@ class OnboardingResolver:
                     "notListed", "block", "The account's catalog doesn't list this version now."
                 )
             )
+            return None
+        checks.append(_listing_check(policy, model))
+        return model
+
+    @staticmethod
+    def _sku(
+        policy: OnboardingPolicyInput,
+        model: DeployableModel | None,
+        catalogue: DeploymentCatalogue | None,
+        checks: list[PlanCheck],
+        reviewed: ModelDeploymentCreate | None,
+    ) -> tuple[DeploymentSku | None, int | None]:
+        if catalogue is None or model is None:
             return None, None
-        checks.append(_listing_check(model))
         reasons: list[str] = []
         offered = {item.name.casefold(): item for item in model.skus}
+        if reviewed is not None:
+            sku = offered.get(reviewed.sku_name.casefold())
+            if sku is not None:
+                return sku, reviewed.capacity
+            checks.append(
+                _check(
+                    "noDeploymentType",
+                    "block",
+                    f"{sku_label(reviewed.sku_name)} isn't offered for it now.",
+                )
+            )
+            return None, None
         for wanted in policy.deployment.sku_preference:
             sku = offered.get(wanted.casefold())
             if sku is None:
@@ -463,6 +501,7 @@ class OnboardingResolver:
         quota: DeploymentQuota | None = None,
         existing: list[str] | None = None,
         location: str | None = None,
+        lifecycle_status: str | None = None,
     ) -> PlanResolution:
         key = endpoint.environment if endpoint else None
         definition = next((item for item in environments.environments if item.key == key), None)
@@ -472,6 +511,7 @@ class OnboardingResolver:
             "production": is_production(environments, key),
             "target": target.target.model_dump(mode="json") if target and target.target else None,
             "configuration": configuration.model_dump(mode="json") if configuration else None,
+            "lifecycle": lifecycle_status,
             "price": price.model_dump(mode="json"),
             "exposure": exposure.model_dump(mode="json"),
             # Only what a person would weigh. Quota left over changes by the minute.
@@ -498,20 +538,22 @@ def _amount(value: float) -> str:
     return f"{value:,.10g}"
 
 
-def _listing_check(model: DeployableModel) -> PlanCheck:
+def _listing_check(policy: OnboardingPolicyInput, model: DeployableModel) -> PlanCheck:
     status = (model.lifecycle_status or "").casefold()
     if status == "deprecated":
         return _check("deprecated", "block", "The provider is retiring this version.")
     if status == GENERALLY_AVAILABLE:
         return _check("listed", "pass", "The catalog lists this version as generally available.")
-    label = model.lifecycle_status or "without saying whether it is generally available"
-    return _check(
-        "notGenerallyAvailable",
-        "pass",
-        f"The catalog lists this version as {label}."
+    label = (
+        f"as {model.lifecycle_status}"
         if model.lifecycle_status
-        else f"The catalog lists this version {label}.",
+        else "without saying whether it is generally available"
     )
+    listed = f"The catalog lists this version {label}."
+    # The status can change after the version was found, so the policy is asked about it again.
+    if (reason := lifecycle_reason(policy, model.lifecycle_status)) is not None:
+        return _check("lifecycleNotCovered", "review", f"{listed} {reason}")
+    return _check("notGenerallyAvailable", "pass", listed)
 
 
 def _gateway_checks(
@@ -609,6 +651,27 @@ def automatic_checks(
     return found
 
 
+def automatic_stops(
+    policy: OnboardingPolicy,
+    resolution: PlanResolution,
+    plans: Iterable[OnboardingPlan],
+    now: datetime,
+    *,
+    besides: str | None = None,
+) -> list[PlanCheck]:
+    """Everything that leaves an automatic plan for a person, in the order they'd want to hear it.
+
+    First what blocks it, then the policy's own limits, then what needs someone's judgment.
+    """
+
+    recent = recent_automatic(plans, policy.id, now, besides=besides)
+    return [
+        *resolution.blocked(),
+        *automatic_checks(policy, resolution, recent_deployments=recent),
+        *(item for item in resolution.checks if item.result == "review"),
+    ]
+
+
 def retry_after(now: datetime) -> datetime:
     return now + timedelta(minutes=5)
 
@@ -618,5 +681,6 @@ __all__ = [
     "OnboardingResolver",
     "ReadCache",
     "automatic_checks",
+    "automatic_stops",
     "retry_after",
 ]

@@ -395,7 +395,21 @@ class ModelDeploymentService:
         await self._repository.save_model_deployment_plan(plan)
         return plan
 
-    async def apply(self, actor: Actor, endpoint_id: str, plan_id: str) -> ModelDeploymentRun:
+    async def apply(
+        self,
+        actor: Actor,
+        endpoint_id: str,
+        plan_id: str,
+        *,
+        authorize: Callable[[], Awaitable[None]] | None = None,
+    ) -> ModelDeploymentRun:
+        """Create the reviewed deployment, once.
+
+        ``authorize`` raises to refuse. It's asked before a run is recorded and again immediately
+        before the request to Azure, because the checks in between take time. A run that already
+        exists is returned without asking: it may have written.
+        """
+
         endpoint = await self._endpoint(actor, endpoint_id)
         if not plan_id.startswith("deploymentplan_"):
             raise NotFoundError("Deployment plan was not found")
@@ -409,6 +423,8 @@ class ModelDeploymentService:
         target, _checks = await self._validate(actor, endpoint, plan.configuration)
         if _digest(target, plan.configuration) != plan.input_digest:
             raise ConflictError("The deployment target changed; create and review a new plan")
+        if authorize is not None:
+            await authorize()
         try:
             run = await self._repository.create_model_deployment_run(
                 ModelDeploymentRun(
@@ -447,19 +463,28 @@ class ModelDeploymentService:
             await self._finish(actor, endpoint, run, succeeded=False, error=error.message)
             raise
         self._active.add(run.id)
-        task = asyncio.create_task(self._execute(actor, endpoint, run, plan.input_digest))
+        task = asyncio.create_task(
+            self._execute(actor, endpoint, run, plan.input_digest, authorize)
+        )
         self._tasks.add(task)
         task.add_done_callback(self._task_finished)
         return run
 
     async def _execute(
-        self, actor: Actor, endpoint: ModelEndpoint, run: ModelDeploymentRun, digest: str
+        self,
+        actor: Actor,
+        endpoint: ModelEndpoint,
+        run: ModelDeploymentRun,
+        digest: str,
+        authorize: Callable[[], Awaitable[None]] | None,
     ) -> None:
         try:
             current = await self._endpoint(actor, endpoint.id)
             target, _checks = await self._validate(actor, current, run.configuration)
             if _digest(target, run.configuration) != digest:
                 raise ConflictError("The deployment target changed; review a new plan")
+            if authorize is not None:
+                await authorize()
             run = await self._repository.save_model_deployment_run(
                 run.model_copy(update={"write_attempted": True, "updated_at": utc_now()})
             )

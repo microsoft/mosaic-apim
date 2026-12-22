@@ -53,8 +53,8 @@ automatic one, then the oldest wins. If two automatic policies cover the same mo
 a person decides.
 
 A plan holds the exact deployment, the next step, every check and its result, and a digest of what a
-reviewer would weigh: the account, environment, configuration, price, gateway or pool, and anything
-that needs attention. It keeps the policy as it was, so editing the policy later doesn't change a plan
+reviewer would weigh: the account, environment, configuration, lifecycle status, price, gateway or
+pool, and anything that needs attention. It keeps the policy as it was, so editing the policy later doesn't change a plan
 someone is reading.
 
 ### Approval and automation run the same path
@@ -66,8 +66,15 @@ never applies.
 An automatic plan starts only when all of these hold at that moment: the switch is on, the host is
 always running, the policy is on and still covers the model, production or the environment is allowed,
 the model is old enough, it's inside the policy's hours, the policy hasn't reached its 30-day limit,
-the price is known and within its ceilings, and no check needs a person's judgment. If its time hasn't
-come, it waits. If anything else is missing, it's handed to a person, and stays with a person.
+the price is known and within its ceilings, no other policy that is on covers the model, the version's
+lifecycle status is still one the policy accepts, and no check needs a person's judgment. If its time
+hasn't come, it waits. If anything else is missing, it's handed to a person, and stays with a person.
+
+Starting isn't the same as writing. The account is checked again in between, and a restart can put
+hours there. So the deployment service asks once more immediately before its request to Azure, and
+every one of those limits must still hold for the exact deployment that was reviewed. The switches are
+read last. Gateway writes ask again about the switches and the policy. A deployment run that already
+exists is followed whatever the limits say, because it may already have written.
 
 An unknown price stops automation. So does provisioned capacity without a monthly ceiling, because it's
 billed while idle.
@@ -83,7 +90,12 @@ own to Azure or a gateway.
   reconciliation ADR 0028 defines, then continues from it.
 - Publish and pool runs have random IDs. The plan records that it's about to apply before it does, so
   after a restart it looks for that run and otherwise asks. It never applies twice.
-- Existing deployments are never resized, replaced, upgraded or removed.
+- Existing deployments are never resized, replaced, upgraded or removed. Dismissing a plan doesn't
+  remove its deployment, so such a plan can still be continued and is never started over.
+- A model is published only with the token limit in the plan. If the gateway can't apply one, publishing
+  without it is a separate decision for a person.
+- Adding to a pool replaces the pool's whole list of models, so it's refused if anything in that list
+  changed after it was read, including what only the portal shows.
 - A deployment joining a model the pool already serves joins **drained**, so nothing changes for its
   callers until a person turns it on. A model new to the pool becomes its own entry, which nobody has
   a grant for. A pool with someone else's unapplied changes is left alone.
@@ -111,9 +123,9 @@ fixed shape that has no decision in it. No rule reads the answer.
 | `LifecycleSource` in `model_lifecycle.py` | Reads one account: exact versions, capabilities, deployment types, and what is deployed. Never writes | `AzureAccountLifecycleSource` |
 | `DeploymentExecutor` in `model_onboarding.py` | Creates a deployment through a reviewed plan | `ModelDeploymentService` |
 
-An executor must keep three promises: planning writes nothing; applying a plan twice does the work
-once and checks live facts immediately before writing; and an outcome it can't confirm is reported as
-interrupted. Matching, limits, plans, notifications and the console know nothing about Azure. A
+An executor must keep four promises: planning writes nothing; applying a plan twice does the work
+once and checks live facts immediately before writing; the last thing before the write is asking
+`authorize`, which may still refuse; and an outcome it can't confirm is reported as interrupted. Matching, limits, plans, notifications and the console know nothing about Azure. A
 provider with only a source gets events and no plans.
 
 ## Consequences

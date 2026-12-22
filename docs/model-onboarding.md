@@ -68,8 +68,8 @@ Select **Policies** > **New policy**. Each part of a policy is a sentence, and *
 | **Ask first?** | Prepare a plan for approval, or deploy without asking |
 | **Safety limits** | What an automatic policy may do. See [Deploy without asking](#deploy-without-asking) |
 
-**Preview** shows what the policy would do with each new model right now, and why. It reads Azure and
-changes nothing.
+**Preview** shows what the policy would do with each new model right now, and why. It counts what the
+policy has already deployed against its limit. It reads Azure and changes nothing.
 
 - **Capacity** is in Azure's own units. For most pay-as-you-go models one unit is 1,000 tokens a
   minute. With **All the free quota**, set a ceiling: otherwise the first new model takes it all.
@@ -93,11 +93,12 @@ A plan says what will be created, what keeps running, and what isn't included. U
 this plan** are the permission, quota, name and price it's based on.
 
 **Approve and deploy** creates a billed Azure deployment. MOSAIC first checks everything again. If
-something a reviewer would care about has changed, such as the capacity, price or environment, it
-deploys nothing and shows you the updated plan.
+something a reviewer would care about has changed, such as the capacity, price, environment or whether
+the version is generally available, it deploys nothing and shows you the updated plan.
 
 - **Check again** works the plan out again, using the policy as it is now.
-- **Dismiss** closes it. **Prepare it again** brings it back.
+- **Dismiss** closes it. **Prepare it again** brings it back. Dismissing a plan that already deployed
+  leaves the deployment in Azure, still billed, and **Continue** finishes it.
 - **Deploy it yourself instead** opens the endpoint, where **Deploy model** gives you every option.
 
 A plan keeps the policy it was made with, so later edits to the policy don't change it.
@@ -120,9 +121,15 @@ says not to ask, and every one of its limits is met:
 | **Provisioned capacity** | Not allowed, unless you set a monthly limit |
 
 A warning that a person would normally read, such as a gateway and endpoint in different environments,
-also makes it wait for you. Once a plan is waiting for you, it never goes back to being automatic.
+also makes it wait for you. So does a version that stops being generally available, unless the policy
+includes previews, and another policy turned on since that covers the same model. Once a plan is
+waiting for you, it never goes back to being automatic.
 
-To stop everything, turn off **Automatic deployment**. A deployment already being created finishes.
+MOSAIC checks all of this again immediately before it asks Azure for the deployment, including after a
+restart.
+
+To stop everything, turn off **Automatic deployment**. Anything not yet sent to Azure or the gateway
+stops. A deployment already being created finishes.
 
 Automatic deployment can be turned on only when `MOSAIC_SCHEDULED_WORKERS_ALWAYS_ON` declares that an
 API instance is always running.
@@ -134,6 +141,7 @@ API instance is always running.
 | Azure refused the deployment | Fix what Azure names, then **Check again and start over** |
 | The deployment's outcome isn't confirmed | Open the endpoint's **Deployment history** and check it. The plan continues by itself once it's confirmed. MOSAIC never creates it a second time |
 | It's deployed, but publishing stopped | Fix the gateway, then **Continue** |
+| It's deployed, but the gateway can't apply the plan's token limit | MOSAIC never publishes it without the limit you approved. If that's fine, publish it yourself under **Published models**, then **Continue** |
 | The pool has changes nobody has applied | Apply or undo them in **Pools**, then **Continue** |
 | **The last read didn't finish** | MOSAIC tries again within the hour. **Model discovery** on the endpoint says why |
 
@@ -172,7 +180,7 @@ Routes are under `/api/v1/model-onboarding`.
 | `POST /events/{id}/plan/refresh`, `/dismiss`, `/continue` | Check again, dismiss, or continue |
 | `GET`, `POST /events/{id}/summary` | Read or write the AI summary |
 | `GET`, `POST /policies`, `PUT`, `DELETE /policies/{id}` | Policies. Saving one that's on needs `enableConfirmed` |
-| `POST /policies/preview` | What a policy would do now |
+| `POST /policies/preview` | What a policy would do now. Send a saved policy's ID as `policyId` to count its recent deployments |
 | `GET /choices` | Endpoints, publishers, capabilities and deployment types to choose from |
 
 | Setting | Default | Meaning |

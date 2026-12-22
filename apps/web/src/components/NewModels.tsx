@@ -20,6 +20,8 @@ import styles from './ModelOnboarding.module.css'
 
 const INTERVALS = [[1, 'every hour'], [6, 'every 6 hours'], [12, 'every 12 hours'], [24, 'every day'], [168, 'every week']] as const
 const POLL_MS = 3000
+// The worker finds models and starts waiting plans by itself, so the page keeps looking when nothing is running.
+const IDLE_POLL_MS = 30_000
 
 function Switches({ status }: { status: OnboardingStatus }) {
   const api = useMosaicApi()
@@ -76,10 +78,10 @@ export function NewModels() {
   const [removing, setRemoving] = useState<OnboardingPolicy | null>(null)
   const showPolicies = params.get('view') === 'policies'
 
-  const status = useQuery({ queryKey: ['onboarding-status'], queryFn: api.getOnboardingStatus })
+  const status = useQuery({ queryKey: ['onboarding-status'], queryFn: api.getOnboardingStatus, refetchInterval: IDLE_POLL_MS })
   const events = useQuery({
     queryKey: ['catalog-events'], queryFn: api.listCatalogEvents,
-    refetchInterval: query => query.state.data?.some(item => item.outcome === 'applying') ? POLL_MS : false,
+    refetchInterval: query => query.state.data?.some(item => item.outcome === 'applying') ? POLL_MS : IDLE_POLL_MS,
   })
   const policies = useQuery({ queryKey: ['onboarding-policies'], queryFn: api.listOnboardingPolicies })
   const choices = useQuery({ queryKey: ['onboarding-choices'], queryFn: api.getOnboardingChoices })

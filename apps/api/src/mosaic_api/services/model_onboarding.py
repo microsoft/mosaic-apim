@@ -26,7 +26,6 @@ from mosaic_api.errors import ConflictError, DomainError, NotFoundError, Validat
 from mosaic_api.model_deployments import DeploymentRunStatus
 from mosaic_api.model_lifecycle import DiscoveryRow, DiscoveryRun
 from mosaic_api.model_onboarding import (
-    AUTOMATIC_WINDOW_DAYS,
     ONBOARDING_SYSTEM_ACTOR,
     OPEN_EVENT_DAYS,
     OPEN_PLAN_STATUSES,
@@ -75,9 +74,16 @@ from mosaic_api.services.onboarding_resolution import (
     OnboardingResolver,
     ReadCache,
     automatic_checks,
+    automatic_stops,
     retry_after,
 )
-from mosaic_api.services.onboarding_rules import earliest_start, not_covered, publisher_name
+from mosaic_api.services.onboarding_rules import (
+    earliest_start,
+    not_covered,
+    overlap_reason,
+    publisher_name,
+    recent_automatic,
+)
 from mosaic_api.services.onboarding_runner import OnboardingRunner
 from mosaic_api.services.pricing import PricingService
 from mosaic_api.services.publishing import PublishingService
@@ -92,6 +98,13 @@ _RETRY_FAILED_READ = timedelta(hours=1)
 _DISMISSIBLE = {
     PlanStatus.STAGED,
     PlanStatus.WAITING,
+    PlanStatus.FAILED,
+    PlanStatus.NEEDS_ATTENTION,
+}
+# Plans that still need the worker or a person, however long ago their model was found.
+_UNFINISHED = {
+    *OPEN_PLAN_STATUSES,
+    PlanStatus.APPLYING,
     PlanStatus.FAILED,
     PlanStatus.NEEDS_ATTENTION,
 }
@@ -312,13 +325,20 @@ class ModelOnboardingService:
             sku_names=sorted(skus.values(), key=str.casefold),
         )
 
-    async def preview(self, actor: Actor, policy: OnboardingPolicyInput) -> PolicyPreview:
-        """What the policy would do with every open event now. Reads the provider; saves nothing."""
+    async def preview(
+        self, actor: Actor, policy: OnboardingPolicyInput, policy_id: str | None = None
+    ) -> PolicyPreview:
+        """What the policy would do with every open event now. Reads the provider; saves nothing.
 
-        events, plans, settings = await asyncio.gather(
+        ``policy_id`` names the saved policy being edited, whose earlier automatic deployments
+        count against its limit as they would when it runs.
+        """
+
+        events, plans, settings, policies = await asyncio.gather(
             self._repository.list_events(actor.tenant_id),
             self._repository.list_plans(actor.tenant_id),
             self.settings(actor.tenant_id),
+            self._repository.list_policies(actor.tenant_id),
         )
         planned = {
             plan.event_id
@@ -328,11 +348,15 @@ class ModelOnboardingService:
         now = self._clock()
         events = [item for item in events if self._open(item, now) and item.id not in planned]
         covered = [item for item in events if not not_covered(policy, item)]
-        cache = ReadCache()
-        recent = 0
+        read, cache = covered[:PREVIEW_READS], ReadCache()
+        resolutions = await asyncio.gather(
+            *(self._resolver.resolve(actor, policy, item, cache) for item in read)
+        )
+        others = [item for item in policies if item.id != policy_id]
+        recent = recent_automatic(plans, policy_id, now) if policy_id else 0
 
-        async def judge(event: CatalogEvent) -> PolicyPreviewItem:
-            resolution = await self._resolver.resolve(actor, policy, event, cache)
+        def judge(event: CatalogEvent, resolution: PlanResolution) -> PolicyPreviewItem:
+            nonlocal recent
             blocked = resolution.blocked()
             reasons = [item.message for item in resolution.checks if item.result != "pass"]
             outcome = "wouldPrepare"
@@ -341,12 +365,15 @@ class ModelOnboardingService:
             elif policy.mode == "autoApply":
                 limits = automatic_checks(policy, resolution, recent_deployments=recent)
                 reasons.extend(item.message for item in limits)
+                if (overlap := overlap_reason(policy.name, others, event)) is not None:
+                    reasons.append(overlap)
                 if not settings.automation_enabled:
                     reasons.append("Automatic deployment is turned off.")
                 if not reasons:
                     outcome = (
                         "wouldWait" if earliest_start(policy, event, now) > now else "wouldDeploy"
                     )
+                    recent += 1
             return PolicyPreviewItem.model_validate(
                 {
                     "event_id": event.id,
@@ -358,7 +385,11 @@ class ModelOnboardingService:
                 }
             )
 
-        judged = await asyncio.gather(*(judge(item) for item in covered[:PREVIEW_READS]))
+        # Oldest first, the order in which automatic plans start and use up the policy's limit.
+        judged = [
+            judge(event, resolution)
+            for event, resolution in reversed(list(zip(read, resolutions, strict=True)))
+        ][::-1]
         left = {item.id for item in covered}
         return PolicyPreview(
             items=[
@@ -468,12 +499,32 @@ class ModelOnboardingService:
             for kind, sku in kinds
         ]
 
-    async def list_events(self, actor: Actor) -> list[CatalogEventView]:
+    async def _timeline(
+        self, tenant_id: str
+    ) -> tuple[list[CatalogEvent], dict[str, OnboardingPlan]]:
+        """The newest events, newest first, then older ones whose plan isn't finished.
+
+        The list of events is bounded. A plan mustn't be forgotten because newer models push its
+        event off the end.
+        """
+
         events, plans = await asyncio.gather(
-            self._repository.list_events(actor.tenant_id),
-            self._repository.list_plans(actor.tenant_id),
+            self._repository.list_events(tenant_id), self._repository.list_plans(tenant_id)
         )
-        by_event = {plan.event_id: plan for plan in plans}
+        listed = {event.id for event in events}
+        older = await asyncio.gather(
+            *(
+                self._repository.get_event(tenant_id, plan.event_id)
+                for plan in plans
+                if plan.status in _UNFINISHED and plan.event_id not in listed
+            )
+        )
+        found = [event for event in older if event is not None]
+        found.sort(key=lambda item: (item.detected_at, item.id), reverse=True)
+        return [*events, *found], {plan.event_id: plan for plan in plans}
+
+    async def list_events(self, actor: Actor) -> list[CatalogEventView]:
+        events, by_event = await self._timeline(actor.tenant_id)
         # Newest first, and by name among models one read found.
         events.sort(key=lambda item: (item.model.model_name.casefold(), item.model.model_version))
         events.sort(key=lambda item: item.detected_at, reverse=True)
@@ -541,14 +592,12 @@ class ModelOnboardingService:
         """Work the plan out again from live facts and the policy as it is now."""
 
         event, plan = await self._planned(actor, event_id)
-        deploy = plan.step("deploy")
-        if plan.status in {PlanStatus.APPLYING, PlanStatus.APPLIED} or (
-            deploy is not None and (deploy.status == "succeeded" or deploy.run_id is not None)
-            and plan.status != PlanStatus.FAILED
-        ):
-            raise ConflictError("This plan has started. Continue it, or dismiss it.")
-        if deploy is not None and deploy.status == "succeeded":
-            raise ConflictError("The model is already deployed. Continue the plan instead.")
+        if plan.status in {PlanStatus.APPLYING, PlanStatus.APPLIED}:
+            raise ConflictError("This plan has started, so it can't be prepared again.")
+        if _may_be_deployed(plan):
+            raise ConflictError(
+                "This plan's deployment was already sent. Continue the plan instead."
+            )
         policy = await self._repository.get_policy(actor.tenant_id, plan.policy_id)
         if policy is not None and policy.enabled and not not_covered(policy, event):
             plan = plan.model_copy(
@@ -575,10 +624,16 @@ class ModelOnboardingService:
         return await self.get_event(actor, event_id)
 
     async def resume(self, actor: Actor, event_id: str) -> CatalogEventView:
-        """Continue a plan that stopped after deploying. It never creates the deployment again."""
+        """Continue a plan that stopped after deploying. It never creates the deployment again.
+
+        That includes one that was dismissed: its deployment is still there, so continuing is the
+        only way to finish it.
+        """
 
         _, plan = await self._planned(actor, event_id)
-        if plan.status not in {PlanStatus.FAILED, PlanStatus.NEEDS_ATTENTION}:
+        if plan.status not in {PlanStatus.FAILED, PlanStatus.NEEDS_ATTENTION} and not (
+            plan.status == PlanStatus.DISMISSED and _may_be_deployed(plan)
+        ):
             raise ConflictError("This plan hasn't stopped; reload it")
         steps: list[PlanStep] = []
         for step in plan.steps:
@@ -761,13 +816,10 @@ class ModelOnboardingService:
         return complete, held[1]
 
     async def _advance_plans(self, settings: OnboardingSettings) -> None:
-        events, plans, policies = await asyncio.gather(
-            self._repository.list_events(self._tenant),
-            self._repository.list_plans(self._tenant),
-            self._repository.list_policies(self._tenant),
+        (events, by_event), policies = await asyncio.gather(
+            self._timeline(self._tenant), self._repository.list_policies(self._tenant)
         )
         enabled = [item for item in policies if item.enabled]
-        by_event = {plan.event_id: plan for plan in plans}
         deployed = await self._deployed_versions(events, by_event)
         cache, now, made = ReadCache(), self._clock(), 0
         for event in reversed(events):
@@ -855,13 +907,11 @@ class ModelOnboardingService:
             created_at=now,
         )
         reason = None
-        if len(covering) > 1:
-            names = ", ".join(item.name for item in covering if item.id != policy.id)
+        if others := [item for item in covering if item.id != policy.id]:
+            names = ", ".join(item.name for item in others)
             if automatic:
                 plan.status, plan.not_before = PlanStatus.STAGED, None
-                reason = (
-                    f"More than one automatic policy covers this model: {policy.name}, {names}."
-                )
+                reason = overlap_reason(policy.name, others, event)
             else:
                 plan.resolution.checks.append(
                     PlanCheck(
@@ -906,15 +956,20 @@ class ModelOnboardingService:
                     "steps": _steps(policy),
                 }
             )
+        # A policy turned on since the plan was made may cover the model too.
+        others = [item for item in policies if item.id != policy.id]
+        if (overlap := overlap_reason(policy.name, others, event)) is not None:
+            await self._hand_over(plan, overlap)
+            return
         start = earliest_start(policy, event, now)
         if start > now:
             if edited or plan.not_before != start:
                 await self._wait(plan, start)
             return
-        others = await self._repository.list_plans(self._tenant)
+        plans = await self._repository.list_plans(self._tenant)
         if any(
             item.endpoint_id == plan.endpoint_id and item.status == PlanStatus.APPLYING
-            for item in others
+            for item in plans
         ):
             return
         resolution = await self._resolver.resolve(self._system, policy, event, cache)
@@ -923,21 +978,7 @@ class ModelOnboardingService:
         if blocked and all(item.code == ACCOUNT_BUSY for item in blocked):
             await self._wait(plan, retry_after(now))
             return
-        window = now - timedelta(days=AUTOMATIC_WINDOW_DAYS)
-        recent = sum(
-            item.automatic
-            and item.policy_id == policy.id
-            and item.decided_at is not None
-            and item.decided_at > window
-            for item in others
-        )
-        # In the order a person would want to hear them: what stops it, the limits, the rest.
-        stops: list[PlanCheck] = [
-            *blocked,
-            *automatic_checks(policy, resolution, recent_deployments=recent),
-            *(item for item in resolution.checks if item.result == "review"),
-        ]
-        if stops:
+        if stops := automatic_stops(policy, resolution, plans, now):
             listed = {item.code for item in resolution.checks}
             shown = resolution.model_copy(
                 update={
@@ -1005,6 +1046,17 @@ class ModelOnboardingService:
 
 def _plan_id(event: CatalogEvent) -> str:
     return deterministic_id("onboardingplan", event.tenant_id, event.id)
+
+
+def _may_be_deployed(plan: OnboardingPlan) -> bool:
+    """Whether the plan's deployment exists, or may: it was sent and not refused."""
+
+    deploy = plan.step("deploy")
+    return (
+        deploy is not None
+        and deploy.status != "failed"
+        and (deploy.status == "succeeded" or deploy.run_id is not None)
+    )
 
 
 def _snapshot(policy: OnboardingPolicyInput) -> OnboardingPolicyInput:

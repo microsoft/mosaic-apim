@@ -146,7 +146,8 @@ A self-hosted model costs GPU time, not tokens. Price it with a
 - **To let onboarding policies deploy them,** also implement `DeploymentExecutor` in
   `model_onboarding.py`, and pass it to `build_model_onboarding`. `ModelDeploymentService` is Azure's.
   `plan` writes nothing. `apply` does the work once per plan, checks live facts immediately before it
-  writes, and never changes something that exists. An outcome it can't confirm is `interrupted`.
+  writes, awaits `authorize` as the last thing before the write, and never changes something that
+  exists. An outcome it can't confirm is `interrupted`.
   Without an executor, new models are reported and nothing is prepared. The
   [ADR](adr/0042-model-catalog-watcher-and-onboarding-policies.md) has the reasons.
 

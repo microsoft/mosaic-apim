@@ -79,7 +79,38 @@ it('explains why an automatic policy stopped, and how to go on after a failure',
   api.continueOnboardingPlan.mockResolvedValue(view({ status: 'applying' }))
   await user.click(screen.getByRole('button', { name: 'Continue' }))
   expect(api.continueOnboardingPlan).toHaveBeenCalledWith('event_1')
-  expect(screen.getByText('Continuing never creates the deployment a second time.')).toBeVisible()
+  expect(screen.getByText("Continuing never creates the deployment a second time. Dismissing doesn't delete it from Azure.")).toBeVisible()
+})
+
+const deploy = (status: 'succeeded' | 'needsAttention' | 'failed' | 'pending', runId: string | null) => [
+  { kind: 'deploy' as const, status, message: null, runId }, { kind: 'publish' as const, status: 'pending' as const, message: null, runId: null },
+]
+it.each([
+  ['a finished deployment', deploy('succeeded', 'run'), /gpt-4\.1-2025-04-14 is still deployed in Azure and billed as usual/, 'Continue'],
+  ['an unconfirmed deployment', deploy('needsAttention', 'run'), /may exist in Azure and be billed/, 'Continue'],
+  ['a refused deployment', deploy('failed', 'run'), /^Dismissed after the deployment failed\.$/, 'Prepare it again'],
+  ['a plan that never started', deploy('pending', null), /^Dismissed\. Nothing was created\.$/, 'Prepare it again'],
+])('says what a dismissed plan left behind, and offers only what works: %s', async (_name, steps, text, action) => {
+  const user = show(view({ status: 'dismissed', steps }))
+  expect(await screen.findByText(text)).toBeVisible()
+  const [offered, other] = action === 'Continue' ? [api.continueOnboardingPlan, 'Prepare it again'] : [api.refreshOnboardingPlan, 'Continue']
+  expect(screen.queryByRole('button', { name: other })).not.toBeInTheDocument()
+  offered.mockResolvedValue(view())
+  await user.click(screen.getByRole('button', { name: action }))
+  expect(offered).toHaveBeenCalledExactlyOnceWith('event_1')
+})
+
+it('keeps looking while nothing is running, so scheduled work shows up by itself', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    api.listCatalogEvents.mockResolvedValue([])
+    open()
+    expect(await screen.findByText(/Nothing new yet/)).toBeVisible()
+    api.listCatalogEvents.mockResolvedValue([view({ status: 'waiting' })])
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(await screen.findByRole('button', { name: /gpt-4\.1/ })).toBeVisible()
+    expect(api.getOnboardingStatus).toHaveBeenCalledTimes(2)
+  } finally { vi.useRealTimers() }
 })
 
 it('only reports a model no policy covers, and starts a policy from it', async () => {
@@ -138,6 +169,11 @@ it('confirms what a policy may do before turning it on, and saves what was read'
   await user.click(within(confirm).getByRole('button', { name: 'Turn on' }))
   await user.click(screen.getByRole('button', { name: 'Save' }))
   await waitFor(() => expect(api.saveOnboardingPolicy).toHaveBeenCalledWith('policy_1', expect.objectContaining({ enabled: true, enableConfirmed: true, expectedRevision: 2, mode: 'autoApply' })))
+})
+
+it('previews a saved policy as itself, so its recent deployments count', async () => {
+  open('/models?tab=newModels&view=policies&mode=edit&selected=policy_1&workbench=/models:newModels')
+  await waitFor(() => expect(api.previewOnboardingPolicy).toHaveBeenCalledWith(expect.objectContaining({ policyId: 'policy_1', enabled: false })))
 })
 
 it('asks again when an enabled policy changes, and keeps the change out until Done', async () => {

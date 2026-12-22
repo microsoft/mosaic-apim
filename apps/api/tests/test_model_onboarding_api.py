@@ -62,6 +62,16 @@ def test_routes_start_off_and_need_an_administrator(client: TestClient) -> None:
     assert client.get(f"{BASE}/events").json() == []
     assert client.get(f"{BASE}/policies").json() == []
     assert client.get(f"{BASE}/choices").json()["endpoints"] == []
+    preview = client.post(
+        f"{BASE}/policies/preview",
+        json={
+            "policyId": "onboardingpolicy_saved",
+            "name": "Preview",
+            "endpointIds": ["endpoint"],
+            "deployment": {"skuPreference": ["GlobalStandard"]},
+        },
+    )
+    assert preview.status_code == 200 and preview.json() == {"items": [], "truncated": False}
     assert client.get(f"{BASE}/events/missing").status_code == 404
     assert client.get(f"{BASE}/events/missing/summary").status_code == 404
 

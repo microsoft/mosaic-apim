@@ -5,7 +5,7 @@ import type { ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMosaicApi } from '../api'
 import {
-  capabilityLabel, describeLimit, describePrice, historyLabel, KIND_LABELS, modelTitle, outcomeBadge, publisherOf, regionLabel, shortTime, skuLabel, upgradeLabel,
+  capabilityLabel, describeDismissal, describeLimit, describePrice, historyLabel, KIND_LABELS, mayBeDeployed, modelTitle, outcomeBadge, publisherOf, regionLabel, shortTime, skuLabel, upgradeLabel,
 } from '../model-onboarding'
 import type { CatalogEventView, OnboardingPlan, PlanCheck } from '../onboarding-api'
 import { ErrorState } from './AsyncState'
@@ -144,7 +144,7 @@ export function NewModelDetail({ view, onWritePolicy }: { view: CatalogEventView
       <Progress plan={plan} />
       <div className={styles.actions}>{deployFailed ? button('Check again and start over', 'refresh', true) : button('Continue', 'continue', true)}
         {byHand('Open the endpoint')}{button('Dismiss', 'dismiss')}</div>
-      <Text className={styles.muted}>Continuing never creates the deployment a second time.</Text>
+      <Text className={styles.muted}>Continuing never creates the deployment a second time.{mayBeDeployed(plan) && " Dismissing doesn't delete it from Azure."}</Text>
     </>}
 
     {plan && outcome === 'applied' && <>
@@ -154,8 +154,9 @@ export function NewModelDetail({ view, onWritePolicy }: { view: CatalogEventView
     </>}
 
     {plan && (outcome === 'dismissed' || outcome === 'superseded') && <>
-      <p className={styles.lead}>{outcome === 'dismissed' ? 'Dismissed. Nothing was created.' : plan.reason ?? 'This plan is no longer needed.'}</p>
-      {outcome === 'dismissed' && <div className={styles.actions}>{button('Prepare it again', 'refresh')}</div>}
+      <p className={styles.lead}>{outcome === 'dismissed' ? describeDismissal(plan) : plan.reason ?? 'This plan is no longer needed.'}</p>
+      {outcome === 'dismissed' && <div className={styles.actions}>{mayBeDeployed(plan)
+        ? <>{button('Continue', 'continue')}{byHand('Open the endpoint')}</> : button('Prepare it again', 'refresh')}</div>}
     </>}
 
     {plan && <Card title="What happened"><ol className={styles.history}>

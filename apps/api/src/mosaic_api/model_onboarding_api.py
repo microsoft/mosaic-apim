@@ -10,7 +10,7 @@ from mosaic_api.model_onboarding import (
     ModelAdvisoryView,
     OnboardingChoices,
     OnboardingPolicy,
-    OnboardingPolicyInput,
+    OnboardingPolicyPreview,
     OnboardingPolicySave,
     OnboardingSettingsUpdate,
     OnboardingStatus,
@@ -62,9 +62,9 @@ async def create_onboarding_policy(
 
 @model_onboarding_router.post("/policies/preview")
 async def preview_onboarding_policy(
-    request: Request, auth: Admin, payload: OnboardingPolicyInput
+    request: Request, auth: Admin, payload: OnboardingPolicyPreview
 ) -> PolicyPreview:
-    return await _service(request).preview(_actor(auth), payload)
+    return await _service(request).preview(_actor(auth), payload, payload.policy_id)
 
 
 @model_onboarding_router.put("/policies/{policy_id}")

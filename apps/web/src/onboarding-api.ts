@@ -90,7 +90,8 @@ export function onboardingApi(request: Request) {
       request<OnboardingPolicy>(path(`/policies${policyId ? `/${id(policyId)}` : ''}`), { method: policyId ? 'PUT' : 'POST', body }),
     deleteOnboardingPolicy: (policyId: string, expectedRevision: number) =>
       request<void>(path(`/policies/${id(policyId)}?expected_revision=${expectedRevision}`), { method: 'DELETE' }),
-    previewOnboardingPolicy: (body: OnboardingPolicyInput) => request<PolicyPreview>(path('/policies/preview'), { method: 'POST', body }),
+    // The saved policy's ID makes its earlier automatic deployments count against its limit.
+    previewOnboardingPolicy: (body: OnboardingPolicyInput & { policyId?: string }) => request<PolicyPreview>(path('/policies/preview'), { method: 'POST', body }),
     listCatalogEvents: () => request<CatalogEventView[]>(path('/events')),
     acknowledgeCatalogEvent: (eventId: string) => request<CatalogEventView>(path(`/events/${id(eventId)}/acknowledge`), { method: 'POST' }),
     approveOnboardingPlan: (eventId: string, expectedDigest: string) => plan(eventId, 'approve', { expectedDigest }),

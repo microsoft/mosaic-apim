@@ -213,8 +213,8 @@ export function OnboardingPolicyEditor({ value, seed, names, choices, gateways, 
 
   const previewed = JSON.stringify(problem ? null : { ...policy, name: 'preview', description: null, enabled: false })
   const preview = useQuery({
-    queryKey: ['onboarding-policy-preview', previewed], enabled: !problem, retry: false, placeholderData: keepPreviousData, staleTime: 60_000,
-    queryFn: () => api.previewOnboardingPolicy({ ...policy, name: policy.name.trim() || 'New policy', enabled: false }),
+    queryKey: ['onboarding-policy-preview', value?.id, previewed], enabled: !problem, retry: false, placeholderData: keepPreviousData, staleTime: 60_000,
+    queryFn: () => api.previewOnboardingPolicy({ ...policy, name: policy.name.trim() || 'New policy', enabled: false, policyId: value?.id }),
   })
   const previewReady = !problem && preview.isSuccess && !preview.isPlaceholderData
   const previewText = problem ? 'Finish the policy to see a preview' : preview.isError ? "The preview couldn't be loaded"

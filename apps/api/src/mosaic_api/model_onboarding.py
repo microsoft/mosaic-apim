@@ -10,6 +10,7 @@ Nothing here knows a provider. Reading one belongs to
 :class:`DeploymentExecutor`.
 """
 
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, Literal, Protocol, Self
@@ -255,6 +256,11 @@ class OnboardingPolicySave(OnboardingPolicyInput):
     expected_revision: int | None = Field(default=None, ge=1)
     # Required to save an enabled policy, so nothing starts from an unread form.
     enable_confirmed: bool = False
+
+
+class OnboardingPolicyPreview(OnboardingPolicyInput):
+    # The saved policy being edited, so its recent automatic deployments count against its limit.
+    policy_id: RecordId | None = None
 
 
 class OnboardingSettings(Entity):
@@ -506,6 +512,10 @@ class DeploymentExecutor(Protocol):
     idempotent for a plan, checks live facts again immediately before the write, and never
     replaces or resizes what exists; and an outcome it can't confirm is ``interrupted``, never
     retried.
+
+    ``authorize`` raises to refuse a write. ``apply`` awaits it as the last thing before the write,
+    after its own checks, and ends the run without writing if it raises. It returns a run that
+    already exists without asking, because that run may have written.
     """
 
     def supports(self, endpoint: ModelEndpoint) -> bool: ...
@@ -521,7 +531,12 @@ class DeploymentExecutor(Protocol):
     ) -> ModelDeploymentPlan: ...
 
     async def apply(
-        self, actor: "Actor", endpoint_id: str, plan_id: str
+        self,
+        actor: "Actor",
+        endpoint_id: str,
+        plan_id: str,
+        *,
+        authorize: Callable[[], Awaitable[None]] | None = None,
     ) -> ModelDeploymentRun: ...
 
     async def get_run(

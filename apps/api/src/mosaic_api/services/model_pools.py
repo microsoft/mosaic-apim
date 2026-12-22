@@ -884,6 +884,21 @@ def model_specs(pool: ModelPool) -> list[PoolModelSpec]:
     ]
 
 
+def authored_digest(pool: ModelPool) -> str:
+    """Everything a whole-list update replaces, to tell whether the pool changed since it was read.
+
+    Unlike :func:`intent_digest`, it covers what only the portal reads, such as display names and
+    whether a model is listed, because replacing the list replaces those too.
+    """
+
+    return _digest(
+        {
+            "intent": intent_digest(pool),
+            "models": [spec.model_dump(mode="json") for spec in model_specs(pool)],
+        }
+    )
+
+
 def has_unapplied_changes(pool: ModelPool) -> bool:
     """Whether the pool's saved intent differs from what its last successful apply wrote."""
 
@@ -2173,12 +2188,12 @@ class ModelPoolService:
         pool_id: str,
         request: ModelPoolUpdate,
         *,
-        expected_intent: str | None = None,
+        expected: str | None = None,
     ) -> ModelPool:
         """Change a pool's intent.
 
         ``request.models`` replaces the whole list, so a caller that built it from an earlier read
-        passes that read's :func:`intent_digest`. The update is then refused if someone changed
+        passes that read's :func:`authored_digest`. The update is then refused if someone changed
         the pool in between, instead of undoing their change.
         """
 
@@ -2194,7 +2209,7 @@ class ModelPoolService:
             publication_ids=(pool_id,),
         ):
             pool = await self.get_pool(actor, pool_id)
-            if expected_intent is not None and intent_digest(pool) != expected_intent:
+            if expected is not None and authored_digest(pool) != expected:
                 raise ConflictError(
                     "The pool changed after it was read. Reload it before changing its models.",
                     details={"id": pool_id},
@@ -3878,19 +3893,33 @@ class ModelPoolService:
             raise ConflictError(_STALE_PLAN, details={"planId": plan.id, "reason": "stalePlan"})
         return plan
 
-    async def apply(self, actor: Actor, pool_id: str, plan_id: str | None = None) -> PublishRun:
+    async def apply(
+        self,
+        actor: Actor,
+        pool_id: str,
+        plan_id: str | None = None,
+        *,
+        authorize: Callable[[], Awaitable[None]] | None = None,
+    ) -> PublishRun:
+        """Run a reviewed plan. ``authorize`` may still refuse once every check has passed."""
+
         owner = new_id("publishrun")
         await self._repository.acquire_publication_lock(actor.tenant_id, pool_id, owner)
         self._active.add(pool_id)
         try:
-            return await self._apply_locked(actor, pool_id, plan_id, owner)
+            return await self._apply_locked(actor, pool_id, plan_id, owner, authorize)
         except BaseException:
             self._active.discard(pool_id)
             await self._repository.release_publication_lock(actor.tenant_id, pool_id, owner)
             raise
 
     async def _apply_locked(
-        self, actor: Actor, pool_id: str, plan_id: str | None, owner: str
+        self,
+        actor: Actor,
+        pool_id: str,
+        plan_id: str | None,
+        owner: str,
+        authorize: Callable[[], Awaitable[None]] | None,
     ) -> PublishRun:
         pool = await self.get_pool(actor, pool_id)
         if pool.access_state == "unknown":
@@ -3921,6 +3950,8 @@ class ModelPoolService:
             != plan.digest
         ):
             raise ConflictError(_STALE_PLAN, details={"planId": plan.id, "reason": "stalePlan"})
+        if authorize is not None:
+            await authorize()
         run = self._claim(actor, pool, plan, owner)
         await self._repository.save_publish_run(run)
         await self._mark_applying(pool, run.id)

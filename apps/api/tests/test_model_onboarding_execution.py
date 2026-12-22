@@ -1,15 +1,20 @@
 """What a plan does when something goes wrong, and that it never writes twice."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
-from mosaic_api.domain import ModelAccessSettings
+from mosaic_api.domain import ModelAccessSettings, PublishedResource
 from mosaic_api.errors import ConflictError, UpstreamError
 from mosaic_api.model_deployments import DeploymentRecoveryRequest
-from mosaic_api.model_onboarding import OnboardingSettingsUpdate, PlanStatus
+from mosaic_api.model_onboarding import PlanStatus
 from mosaic_api.model_pools import ModelPoolCreate, ModelPoolUpdate, PoolMemberSpec, PoolModelSpec
-from mosaic_api.services.model_pools import has_unapplied_changes
+from mosaic_api.services.model_pools import (
+    has_unapplied_changes,
+    intent_digest,
+    model_specs,
+)
 from onboarding_estate import ADMIN, NEW, OnboardingEstate, catalog_model
 
 NAME = "gpt-4.1-2025-04-14"
@@ -196,6 +201,96 @@ async def test_an_unread_deployment_is_refreshed_once_then_asks(estate: Onboardi
     assert len(estate.azure.writes) == 1
 
 
+@pytest.mark.parametrize("mode", ["stageForApproval", "autoApply"])
+async def test_a_publication_that_would_have_no_limit_is_left_to_a_person(
+    estate: OnboardingEstate, mode: str
+) -> None:
+    candidates = estate.publishing.publishable_models
+
+    async def unlimited(*args: Any, **kwargs: Any) -> Any:
+        return [
+            item.model_copy(update={"token_limits_supported": False})
+            for item in await candidates(*args, **kwargs)
+        ]
+
+    estate.publishing.publishable_models = unlimited  # type: ignore[method-assign]
+    if mode == "autoApply":
+        await automatic(estate, exposure=estate.publish_exposure())
+        await estate.run_pass()
+        view = await estate.view()
+    else:
+        await staged(estate, exposure=estate.publish_exposure())
+        view = await estate.approve()
+    assert view.outcome == "failed" and view.plan is not None
+    assert "can't apply the plan's token limit" in (view.plan.reason or "")
+    assert len(estate.azure.writes) == 1
+    assert await estate.publishing.list_publications(ADMIN) == []
+
+
+async def test_a_publication_someone_started_with_other_limits_is_not_finished(
+    estate: OnboardingEstate,
+) -> None:
+    await staged(estate, exposure=estate.publish_exposure())
+    create = estate.publishing.create
+
+    async def other(actor: Any, request: Any) -> Any:
+        generous = request.enforcement.model_copy(update={"tokens_per_minute": 900_000})
+        made = await create(actor, request.model_copy(update={"enforcement": generous}))
+        part = PublishedResource(kind="api", name=made.api_name, resource_id="/apis/started")
+        await estate.gateways.record_publication_state(
+            made.model_copy(update={"resources": [part]})
+        )
+        raise ConflictError("This model already has a publication on this gateway.")
+
+    estate.publishing.create = other  # type: ignore[method-assign]
+    view = await estate.approve()
+    assert view.outcome == "failed"
+    await estate.onboarding.resume(ADMIN, view.event.id)
+    await estate.settle()
+    view = await estate.view()
+    assert view.outcome == "failed" and view.plan is not None
+    assert "different limits or access" in (view.plan.reason or "")
+    assert estate.publishing._tasks == set()
+
+
+# -- dismissing -----------------------------------------------------------------------------------
+
+
+async def test_a_plan_dismissed_after_deploying_can_still_be_finished(
+    estate: OnboardingEstate,
+) -> None:
+    await staged(estate, exposure=estate.publish_exposure())
+    apply = estate.publishing.apply
+
+    async def refused(*_args: Any, **_kwargs: Any) -> Any:
+        raise ConflictError("The gateway is busy.")
+
+    estate.publishing.apply = refused  # type: ignore[method-assign]
+    view = await estate.approve()
+    assert (await estate.onboarding.dismiss(ADMIN, view.event.id)).outcome == "dismissed"
+    with pytest.raises(ConflictError, match="Continue the plan"):
+        await estate.onboarding.refresh(ADMIN, view.event.id)
+    await estate.run_pass()
+    assert (await estate.view()).outcome == "dismissed"
+    estate.publishing.apply = apply  # type: ignore[method-assign]
+    await estate.onboarding.resume(ADMIN, view.event.id)
+    await estate.settle()
+    assert (await estate.view()).outcome == "applied"
+    assert len(estate.azure.writes) == 1
+
+
+async def test_a_plan_dismissed_after_a_refused_deployment_can_be_prepared_again(
+    estate: OnboardingEstate,
+) -> None:
+    await staged(estate)
+    estate.azure.write_status = 400
+    view = await estate.approve()
+    await estate.onboarding.dismiss(ADMIN, view.event.id)
+    with pytest.raises(ConflictError):
+        await estate.onboarding.resume(ADMIN, view.event.id)
+    assert (await estate.onboarding.refresh(ADMIN, view.event.id)).outcome == "staged"
+
+
 # -- pools ----------------------------------------------------------------------------------------
 
 
@@ -302,15 +397,191 @@ async def test_pool_changed_between_saving_and_applying_is_not_shipped(
     assert has_unapplied_changes(await estate.pools.get_pool(ADMIN, pool_id))
 
 
-async def test_a_pool_update_from_a_stale_read_is_refused(estate: OnboardingEstate) -> None:
+@pytest.mark.parametrize(
+    "change", [{"listed": False}, {"display_name": "Chat"}, {"allow_mixed_versions": False}]
+)
+async def test_a_concurrent_change_to_the_pools_models_is_never_undone(
+    estate: OnboardingEstate, change: dict[str, Any]
+) -> None:
+    """None of these reach the gateway, so only the authored fields show that they changed."""
+
     pool_id = await pool(estate)
-    with pytest.raises(ConflictError, match="changed after it was read"):
-        await estate.pools.update(
-            ADMIN, pool_id, ModelPoolUpdate(max_retries=1), expected_intent="something else"
+    await staged(estate, exposure=joins(pool_id))
+    update = estate.pools.update
+
+    async def raced(*args: Any, **kwargs: Any) -> Any:
+        estate.pools.update = update  # type: ignore[method-assign]
+        current = await estate.pools.get_pool(ADMIN, pool_id)
+        (spec,) = model_specs(current)
+        changed = await update(
+            ADMIN, pool_id, ModelPoolUpdate(models=[spec.model_copy(update=change)])
         )
+        assert intent_digest(changed) == intent_digest(current)
+        return await update(*args, **kwargs)
+
+    estate.pools.update = raced  # type: ignore[method-assign]
+    view = await estate.approve()
+    assert view.outcome == "failed" and view.plan is not None
+    assert "changed after it was read" in (view.plan.reason or "")
+
+    await estate.onboarding.resume(ADMIN, view.event.id)
+    await estate.settle()
+    assert (await estate.view()).outcome == "applied"
+    chat, added = (await estate.pools.get_pool(ADMIN, pool_id)).models
+    assert all(getattr(chat, key) == value for key, value in change.items())
+    assert added.public_name == NAME
 
 
 # -- turning automation off -----------------------------------------------------------------------
+
+
+async def automatic(estate: OnboardingEstate, **policy: Any) -> None:
+    """An automatic policy whose wait is over, for a model nothing has deployed yet."""
+
+    guardrails = {"minimumAgeHours": 0, **policy.pop("guardrails", {})}
+    await estate.save_policy(mode="autoApply", guardrails=guardrails, **policy)
+    await estate.automate()
+    await estate.release(catalog_model(**NEW))
+    estate.clock.move(days=1)
+
+
+async def test_turning_it_off_while_azure_is_being_checked_stops_the_write(
+    estate: OnboardingEstate,
+) -> None:
+    await automatic(estate)
+    validate, calls = estate.deployments._validate, 0
+
+    async def suspended(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        found = await validate(*args, **kwargs)
+        calls += 1
+        if calls == 3:  # Planning, applying, and the last check inside the deployment's own task.
+            await estate.stop_automation()
+        return found
+
+    estate.deployments._validate = suspended  # type: ignore[method-assign]
+    await estate.run_pass()
+    view = await estate.view()
+    assert calls == 3 and estate.azure.writes == []
+    assert view.outcome == "staged" and view.plan is not None
+    assert view.plan.reason == "Automatic deployment was turned off."
+    (run,) = await estate.deployments.list_runs(ADMIN, estate.endpoint_id)
+    assert run.status == "failed" and not run.write_attempted
+    # The account isn't left locked, so a person can go ahead.
+    assert (await estate.approve()).outcome == "applied"
+    assert len(estate.azure.writes) == 1
+
+
+async def test_turning_it_off_while_the_gateway_is_being_checked_stops_the_publication(
+    estate: OnboardingEstate,
+) -> None:
+    await automatic(estate, exposure=estate.publish_exposure())
+    snapshot = estate.publishing._access_snapshot
+
+    async def suspended(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("boundary") == "apply":
+            await estate.stop_automation()
+        return await snapshot(*args, **kwargs)
+
+    estate.publishing._access_snapshot = suspended  # type: ignore[method-assign]
+    await estate.run_pass()
+    estate.publishing._access_snapshot = snapshot  # type: ignore[method-assign]
+    view = await estate.view()
+    assert view.outcome == "needsAttention" and view.plan is not None
+    assert "not published. Automatic deployment was turned off." in (view.plan.reason or "")
+    assert estate.apim.writes == []
+    await estate.onboarding.resume(ADMIN, view.event.id)
+    await estate.settle()
+    assert (await estate.view()).outcome == "applied"
+
+
+async def interrupted(estate: OnboardingEstate) -> None:
+    """Start the automatic plan, and stop the API before it sends the deployment."""
+
+    runner = estate.onboarding._runner
+    advance = runner.advance
+
+    async def limited(plan: Any) -> bool:
+        if plan.step("deploy").reviewed_plan_id is not None:
+            raise RuntimeError("The API stopped")
+        return bool(await advance(plan))
+
+    runner.advance = limited
+    await estate.run_pass()
+    assert (await estate.view()).outcome == "applying" and estate.azure.writes == []
+    estate.onboarding = estate.onboarding_service()
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("hours", "outside the hours"),
+        ("price", "no price"),
+        ("production", "doesn't allow production"),
+        ("asks", "Ask first also covers this model"),
+        ("preview", "doesn't include previews"),
+    ],
+)
+async def test_a_restarted_automatic_plan_meets_every_limit_again(
+    estate: OnboardingEstate, change: str, reason: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = {"daysOfWeek": [2], "startTime": "09:00", "endTime": "17:00"}
+    await automatic(
+        estate, guardrails={"schedule": {"timeZone": "America/New_York", "windows": [window]}}
+    )
+    await interrupted(estate)
+    if change == "hours":
+        estate.clock.move(hours=12)
+    elif change == "price":
+
+        async def unpriced(*_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        monkeypatch.setattr(estate.pricing, "quote", unpriced)
+    elif change == "production":
+        await estate.classify("production")
+    elif change == "asks":
+        await estate.save_policy(name="Ask first")
+    else:
+        estate.azure.models[-1]["lifecycleStatus"] = "Preview"
+    await estate.run_pass()
+    view = await estate.view()
+    assert estate.azure.writes == []
+    assert view.outcome == "staged" and view.plan is not None
+    assert reason in (view.plan.reason or ""), view.plan.reason
+
+
+async def test_a_restarted_automatic_plan_still_within_its_limits_deploys_once(
+    estate: OnboardingEstate,
+) -> None:
+    await automatic(estate, guardrails={"maxAutomaticDeployments": 1})
+    await interrupted(estate)
+    await estate.run_pass()
+    assert (await estate.view()).outcome == "applied"
+    assert [item["name"] for item in estate.azure.writes] == [NAME]
+
+
+async def test_a_deployment_already_sent_is_followed_whatever_the_limits_say_now(
+    estate: OnboardingEstate,
+) -> None:
+    """The run was made, but the API stopped before the plan recorded it."""
+
+    await automatic(estate)
+    apply = estate.deployments.apply
+
+    async def lost(*args: Any, **kwargs: Any) -> Any:
+        await apply(*args, **kwargs)
+        raise RuntimeError("The API stopped before it saved the run")
+
+    estate.deployments.apply = lost  # type: ignore[method-assign]
+    await estate.run_pass()
+    estate.deployments.apply = apply  # type: ignore[method-assign]
+    await asyncio.gather(*estate.deployments._tasks)
+    assert (await estate.view()).outcome == "applying" and len(estate.azure.writes) == 1
+    await estate.stop_automation()
+    await estate.run_pass()
+    assert (await estate.view()).outcome == "applied"
+    assert len(estate.azure.writes) == 1
 
 
 @pytest.mark.parametrize("stop", ["automation", "policy"])
@@ -333,15 +604,7 @@ async def test_turning_it_off_stops_the_next_write(
         if (ready if after == "review" else deploy.status == "succeeded") and not off:
             off.append(True)
             if stop == "automation":
-                settings = await estate.onboarding.settings(plan.tenant_id)
-                await estate.onboarding.update_settings(
-                    ADMIN,
-                    OnboardingSettingsUpdate(
-                        expected_revision=settings.revision,
-                        watch_enabled=False,
-                        automation_enabled=False,
-                    ),
-                )
+                await estate.stop_automation()
             else:
                 (policy,) = await estate.onboarding.list_policies(ADMIN)
                 await estate.onboarding.delete_policy(ADMIN, policy.id, policy.revision)

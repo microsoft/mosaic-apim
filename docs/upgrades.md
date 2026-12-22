@@ -447,9 +447,19 @@ budget consequences need review even if no restore occurs. See
 [billing recovery](pricing.md#schedules-late-data-and-recovery) and
 [price history](pricing.md#adding-and-correcting-prices).
 
-An API from before [model onboarding](model-onboarding.md) can't read model discovery records saved
-since. After a downgrade, **Model discovery** fails on the endpoints that were read, and nothing else
-does. The records are kept, and upgrading again restores them.
+An API from before [model onboarding](model-onboarding.md) can't read some of what this version saves:
+
+- **Model discovery** fails on endpoints read since the upgrade.
+- **Notifications** about new models use types and links the older API rejects. One that's still queued
+  stops the older worker from processing the queue. One already in an administrator's inbox makes the
+  inbox page that contains it fail to load.
+
+Before you downgrade, turn off **Check for new models** and **Automatic deployment**, set
+`MOSAIC_MODEL_ONBOARDING_ENABLED=false`, and keep this version running for a few minutes, until
+`GET /api/v1/notifications/deliveries` lists nothing `queued`, `retrying` or `sending`. Notices already in an inbox stay until they expire, 90 days after they were sent unless you
+changed the retention, and turning onboarding off doesn't remove them. If administrators can't be
+without their inbox for that long, use a forward fix instead of a downgrade. The records are kept, and
+upgrading again restores them.
 
 For a retained publication lock, begin with diagnostics in
 [interrupted-operation recovery](access.md#recovering-an-interrupted-operation). Name the exact

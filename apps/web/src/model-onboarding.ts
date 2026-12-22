@@ -42,6 +42,20 @@ export const KIND_LABELS: Record<CatalogEventKind, string> = {
   newModel: 'New model', newVersion: 'New version', newDeploymentType: 'New deployment type',
 }
 type BadgeColor = 'warning' | 'success' | 'informative' | 'brand' | 'danger'
+/** Whether the plan's deployment exists, or may: it was sent and not refused. The API continues such a plan and never starts it over. */
+export function mayBeDeployed(plan: OnboardingPlan): boolean {
+  const step = plan.steps.find(item => item.kind === 'deploy')
+  return step !== undefined && step.status !== 'failed' && (step.status === 'succeeded' || step.runId !== null)
+}
+
+export function describeDismissal(plan: OnboardingPlan): string {
+  const step = plan.steps.find(item => item.kind === 'deploy')
+  const name = plan.resolution.configuration?.deploymentName ?? 'The deployment'
+  if (step?.status === 'succeeded') return `Dismissed. ${name} is still deployed in Azure and billed as usual. Continue to finish the plan, or delete the deployment in Azure.`
+  if (mayBeDeployed(plan)) return `Dismissed before its deployment was confirmed. ${name} may exist in Azure and be billed. Check Deployment history on the endpoint.`
+  return step?.status === 'failed' ? 'Dismissed after the deployment failed.' : 'Dismissed. Nothing was created.'
+}
+
 export function outcomeBadge(view: Pick<CatalogEventView, 'outcome' | 'plan'>): { label: string; color: BadgeColor } {
   const labels: Record<EventOutcome, { label: string; color: BadgeColor }> = {
     reported: { label: 'Told you only', color: 'informative' },
