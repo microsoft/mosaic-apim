@@ -3307,6 +3307,42 @@ class AppliedCostCenterPool(MosaicModel):
 
 _DIRECTORY_GROUP_ID_PATTERN = r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
 
+# How a grant treats the cost-center header on a token call. See ADR 0038.
+AttributionMode = Literal["header-optional", "header-required", "infer-only"]
+DEFAULT_ATTRIBUTION_MODE: AttributionMode = "header-optional"
+# Why a call that names no cost center was charged where it was, as the gateway records it.
+AttributionReason = Literal["priority", "default", "order", "oldest", "generous"]
+
+
+class AttributionPreference(MosaicModel):
+    """An administrator's priority rule that names this grant's cost center.
+
+    ``order`` is the rule's place among the rules, people's before groups', and ``position`` is
+    the cost center's place in the rule. The lowest pair wins.
+    """
+
+    kind: Literal["caller", "group"]
+    object_id: str = Field(pattern=_DIRECTORY_GROUP_ID_PATTERN)
+    order: int = Field(ge=0)
+    position: int = Field(ge=0)
+
+
+class GrantAttribution(MosaicModel):
+    """How the gateway weighs a grant when a call names no cost center, as an apply compiled it.
+
+    It only orders and restricts grants a caller's token already matches, never adds one. Absent
+    when the administrator's policy says nothing about the grant.
+    """
+
+    mode: AttributionMode = DEFAULT_ATTRIBUTION_MODE
+    # The cost center's place in the organization's order, from 0.
+    rank: int | None = Field(default=None, ge=0)
+    # The grant is under its subject's own default, which isn't just the organization's default.
+    own_default: bool = False
+    # Refuse a call the policy can't decide, rather than falling back to the oldest grant.
+    refuse_undecided: bool = False
+    preferences: list[AttributionPreference] = Field(default_factory=list)
+
 
 class ModelAccessGrant(MosaicModel):
     entitlement_id: str
@@ -3332,6 +3368,7 @@ class ModelAccessGrant(MosaicModel):
     # cost center uses it before the subject's other grants, which go oldest first.
     default_cost_center: bool = False
     granted_at: datetime | None = None
+    attribution: GrantAttribution | None = Field(default=None, exclude_if=_unset)
     # False when the grant's cost center turned keys off. The gateway then refuses its key and an
     # apply suspends it, keeping it for when keys are allowed again.
     keys_allowed: bool = True
@@ -3407,6 +3444,7 @@ class McpAccessGrant(MosaicModel):
     )
     default_cost_center: bool = False
     granted_at: datetime | None = None
+    attribution: GrantAttribution | None = Field(default=None, exclude_if=_unset)
 
     @model_validator(mode="after")
     def enforceable_subject_only(self) -> Self:
@@ -3484,6 +3522,7 @@ class PoolAccessGrant(MosaicModel):
     # cost center uses it before the subject's other grants for the model, which go oldest first.
     default_cost_center: bool = False
     granted_at: datetime | None = None
+    attribution: GrantAttribution | None = Field(default=None, exclude_if=_unset)
     # False when the grant's cost center turned keys off. The gateway then refuses the key for
     # this grant's model.
     keys_allowed: bool = True
@@ -4834,6 +4873,27 @@ class KeySharedModel(MosaicModel):
     public_name: str
 
 
+class ConnectionAttribution(MosaicModel):
+    """What the gateway does with a token call that names no cost center, for one caller.
+
+    Read from the last applied policy. ``without_header`` is None when such a call is refused,
+    and ``refusal`` then says why. ``codes`` are the cost centers the caller can name.
+    """
+
+    mode: AttributionMode = DEFAULT_ATTRIBUTION_MODE
+    # What the header does for this caller: a grant that is never chosen by header makes every
+    # header the caller sends ignored.
+    header: Literal["optional", "required", "ignored"] = "optional"
+    # Which setting decided the mode; None while a changed policy waits for an apply.
+    mode_scope: Literal["organization", "resource", "costCenter", "entitlement"] | None = None
+    without_header: CostCenterRef | None = None
+    reason: AttributionReason | None = None
+    refusal: str | None = None
+    cost_centers: list[CostCenterRef] = Field(default_factory=list)
+    # False when MOSAIC couldn't read the caller's groups, so group grants may be missing.
+    groups_known: bool = True
+
+
 class ModelConnection(MosaicModel):
     entitlement_id: str
     azure_cloud: Literal["commercial", "government"] = "commercial"
@@ -4873,6 +4933,7 @@ class ModelConnection(MosaicModel):
     # this one with ``cost_center_header: <code>``; without it the gateway uses their default.
     cost_center: CostCenterRef | None = None
     cost_center_header: str = COST_CENTER_HEADER
+    attribution: ConnectionAttribution | None = None
     # Whether the grant's key exists. Keys are created on request and never by an apply.
     key_exists: bool = False
     # False when the cost center turned keys off. Keys work only when the publication accepts keys
@@ -4937,6 +4998,7 @@ class McpConnection(MosaicModel):
     limits: EntitlementEnforcement | None = None
     cost_center: CostCenterRef | None = None
     cost_center_header: str = COST_CENTER_HEADER
+    attribution: ConnectionAttribution | None = None
 
 
 class PortalModelConnection(MosaicModel):
@@ -4965,6 +5027,7 @@ class PortalModelConnection(MosaicModel):
     via_group_name: str | None = None
     cost_center: CostCenterRef | None = None
     cost_center_header: str = COST_CENTER_HEADER
+    attribution: ConnectionAttribution | None = None
     key_exists: bool = False
     keys_allowed_by_cost_center: bool = True
     pool_id: str | None = None
@@ -5003,6 +5066,7 @@ class PortalMcpConnection(MosaicModel):
     limits: PortalEnforcement | None = None
     cost_center: CostCenterRef | None = None
     cost_center_header: str = COST_CENTER_HEADER
+    attribution: ConnectionAttribution | None = None
 
 
 class KeyRevealRequest(MosaicModel):

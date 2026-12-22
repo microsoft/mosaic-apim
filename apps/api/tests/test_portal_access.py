@@ -1084,8 +1084,15 @@ async def test_caller_json_narrows_grants_without_changing_internal_attribution(
             "publicationLimits", "grantLimits", "principalKind", "requiredAppRole",
             "entraApplicationScope", "keysAvailable", "viaGroupId", "viaGroupName", "costCenter",
             "costCenterHeader", "keyExists", "keysAllowedByCostCenter", "poolId", "poolModelId",
-            "keySharedWith", "tokenMetering",
+            "keySharedWith", "tokenMetering", "attribution",
         }
+        # Who pays without the header: the caller's own cost centers, never a group or a grant ID.
+        attribution = connection["attribution"]
+        assert set(attribution) == {
+            "mode", "header", "modeScope", "withoutHeader", "reason", "refusal", "costCenters",
+            "groupsKnown",
+        }
+        assert all(set(item) == {"id", "name", "code"} for item in attribution["costCenters"])
         assert connection["grantLimits"] == limits
         assert connection["publicationLimits"] == {
             "tokensPerMinute": 10000, "tokenQuota": None, "tokenQuotaPeriod": None,

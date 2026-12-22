@@ -9,6 +9,12 @@ from typing import Annotated, cast
 from fastapi import APIRouter, Header, Query, Request, Response, status
 
 from mosaic_api.api import Admin, PortalUser, _actor
+from mosaic_api.attribution import (
+    AttributionCheckRequest,
+    AttributionCheckResult,
+    AttributionPolicyUpdate,
+    AttributionPolicyView,
+)
 from mosaic_api.cost_center_directory import DirectoryOperationState
 from mosaic_api.cost_center_management import (
     CostCenterDirectoryMemberAdd,
@@ -25,6 +31,7 @@ from mosaic_api.cost_centers import (
     CostCenterUpdate,
     PortalCostCenter,
 )
+from mosaic_api.services.attribution import AttributionService
 from mosaic_api.services.cost_centers import CostCenterService
 
 cost_centers_router = APIRouter(prefix="/api/v1", tags=["admin"])
@@ -34,6 +41,10 @@ IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, ma
 
 def _cost_centers(request: Request) -> CostCenterService:
     return cast(CostCenterService, request.app.state.cost_center_service)
+
+
+def _attribution(request: Request) -> AttributionService:
+    return cast(AttributionService, request.app.state.attribution_service)
 
 
 @cost_centers_router.get("/cost-centers", response_model=list[CostCenterManagementView])
@@ -276,6 +287,31 @@ async def update_cost_center_settings(
     request: Request, auth: Admin, payload: CostCenterSettingsUpdate
 ) -> CostCenterSettings:
     return await _cost_centers(request).update_settings(_actor(auth), payload)
+
+
+@cost_centers_router.get("/cost-center-attribution", response_model=AttributionPolicyView)
+async def get_attribution_policy(request: Request, auth: Admin) -> AttributionPolicyView:
+    """What happens to a call that names no cost center. See ADR 0038."""
+
+    return await _attribution(request).get(_actor(auth))
+
+
+@cost_centers_router.put("/cost-center-attribution", response_model=AttributionPolicyView)
+async def update_attribution_policy(
+    request: Request, auth: Admin, payload: AttributionPolicyUpdate
+) -> AttributionPolicyView:
+    """Replace the policy over ``revision``. Affected grants stay as applied until an apply."""
+
+    return await _attribution(request).save(_actor(auth), payload)
+
+
+@cost_centers_router.post("/cost-center-attribution/check", response_model=AttributionCheckResult)
+async def check_attribution(
+    request: Request, auth: Admin, payload: AttributionCheckRequest
+) -> AttributionCheckResult:
+    """Who pays when one caller names no cost center, from the last applied policy."""
+
+    return await _attribution(request).check(_actor(auth), payload)
 
 
 @portal_cost_centers_router.get("/cost-centers", response_model=list[PortalCostCenter])

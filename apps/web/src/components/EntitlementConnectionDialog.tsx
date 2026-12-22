@@ -25,6 +25,7 @@ import type { Entitlement, KeySlot, McpConnection, ModelConnection } from '../ty
 import { ErrorState, Loading } from './AsyncState'
 import { ModelAccessRecovery } from './ModelAccessRecovery'
 import { CloudBadge } from './CloudBadge'
+import { CostCenterHeaderInfo } from './CostCenterHeaderInfo'
 import { useDialogFocusReturn } from './useDialogFocusReturn'
 import { useFocusAwareAnnounce } from './useFocusAwareAnnounce'
 import styles from '../pages/EntitlementsPage.module.css'
@@ -150,6 +151,11 @@ function McpConnectionDetails({ info }: { info: McpConnection }) {
         <div><dt>Server URL</dt><dd>{info.serverUrl ?? 'Not available'}</dd></div>
         <div><dt>Transport</dt><dd>{info.transport}</dd></div>
         <div><dt>Tenant</dt><dd>{info.tenantId}</dd></div>
+        {info.costCenter && <div><dt>Cost center</dt><dd>{info.costCenter.name} ({info.costCenter.code})</dd></div>}
+        {info.enforced && info.azureCloud !== 'government' && info.costCenterHeader && info.costCenter && <div>
+          <dt>Cost center header <CostCenterHeaderInfo attribution={info.attribution} resource="MCP server" /></dt>
+          <dd>{info.costCenterHeader}: {info.costCenter.code}</dd>
+        </div>}
         <div><dt>Runtime state</dt><dd>{info.runtime?.status ?? (info.enforced ? 'unknown' : 'recorded')}</dd></div>
         {info.resourceMetadataUrl && <div><dt>Resource metadata URL</dt><dd>{info.resourceMetadataUrl}</dd></div>}
         {info.entraAudience && <div><dt>MCP audience</dt><dd>{info.entraAudience}</dd></div>}
@@ -431,7 +437,7 @@ function ConnectionSession({
                   <div><dt>{isPool ? 'Model name to send' : 'Deployment'}</dt><dd>{modelInfo.deploymentName}</dd></div>
                   <div><dt>Tenant</dt><dd>{modelInfo.tenantId}</dd></div>
                   {modelInfo.costCenter && <div><dt>Cost center</dt><dd>{modelInfo.costCenter.name} ({modelInfo.costCenter.code})</dd></div>}
-                  {modelInfo.costCenterHeader && modelInfo.costCenter && <div><dt>Cost center header</dt><dd>{modelInfo.costCenterHeader}: {modelInfo.costCenter.code}</dd></div>}
+                  {modelInfo.costCenterHeader && modelInfo.costCenter && <div><dt>Cost center header{modelInfo.azureCloud !== 'government' && <> <CostCenterHeaderInfo attribution={modelInfo.attribution} resource="model" /></>}</dt><dd>{modelInfo.costCenterHeader}: {modelInfo.costCenter.code}</dd></div>}
                   <div><dt>Runtime state</dt><dd>{modelInfo.runtime?.status ?? 'unknown'}</dd></div>
                   <div><dt>Last applied methods</dt><dd>{describeAccessMethods(modelInfo.appliedMethods)}</dd></div>
                   {modelInfo.azureCloud !== 'government' && <><div><dt>Model-runtime audience</dt><dd>{modelInfo.entraAudience ?? 'Not configured'}</dd></div>

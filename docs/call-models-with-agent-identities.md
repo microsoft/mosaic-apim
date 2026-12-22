@@ -177,8 +177,9 @@ headers = {
 }
 ```
 
-Without the header, the gateway uses the agent's grant under its default cost center, then its
-other direct grants, oldest first, then grants it holds through security groups. A header naming a
+The header is optional unless the organization requires it. Without it, the gateway [chooses among
+the agent's own grants](cost-centers.md#decide-who-pays-without-the-header). An agent that must always
+charge one cost center should send the header or be given a priority. A header naming a
 cost center the agent holds no grant under is refused with 403. The gateway removes the header
 before the call reaches the model.
 

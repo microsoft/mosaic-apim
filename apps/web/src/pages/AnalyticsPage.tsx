@@ -636,10 +636,10 @@ function ConsumersTab({ report }: { report: AnalyticsConsumers }) {
         <Title3 as="h2">Grants</Title3>
         <div className="table-scroll">
           <table aria-label="Grant usage">
-            <thead><tr><th>Subject</th><th>Resource</th><th>Cost center</th><th>State</th><th>Requests</th><th>Key requests</th><th>Callers</th><th>Peak minute</th>{priced && <th>Cost</th>}</tr></thead>
+            <thead><tr><th>Subject</th><th>Resource</th><th>Cost center</th><th>State</th><th>Requests</th><th>Key requests</th><th>No cost center named</th><th>Callers</th><th>Peak minute</th>{priced && <th>Cost</th>}</tr></thead>
             <tbody>
               {report.grants.length === 0 ? <TableEmpty>No grants match these filters.</TableEmpty> : report.grants.map((row) => (
-                <tr key={row.key}><td>{row.subjectLabel}<Text block size={200}>{grantSubjectKindLabel(row)} · {row.subjectDetail ?? 'No detail'}</Text></td><td>{row.resourceLabel}<Text block size={200}>{row.gatewayName ?? 'No gateway'}</Text>{row.azureCloud && <CloudBadge cloud={row.azureCloud} />}</td><td>{row.costCenterName ?? '—'}<Text block size={200}>{row.costCenterCode ?? ''}</Text></td><td>{grantStateLabels[row.state]}</td><td>{formatNumber(row.requests)}</td><td>{formatNumber(row.keyRequests)}</td><td>{row.callers}</td><td>{row.peakMinuteTokens == null ? '—' : `${formatNumber(row.peakMinuteTokens)} tokens`}</td>{priced && <td>{costCell(row.cost, row.totalTokens)}</td>}</tr>
+                <tr key={row.key}><td>{row.subjectLabel}<Text block size={200}>{grantSubjectKindLabel(row)} · {row.subjectDetail ?? 'No detail'}</Text></td><td>{row.resourceLabel}<Text block size={200}>{row.gatewayName ?? 'No gateway'}</Text>{row.azureCloud && <CloudBadge cloud={row.azureCloud} />}</td><td>{row.costCenterName ?? '—'}<Text block size={200}>{row.costCenterCode ?? ''}</Text></td><td>{grantStateLabels[row.state]}</td><td>{formatNumber(row.requests)}</td><td>{formatNumber(row.keyRequests)}</td><td>{formatNumber(row.inferredRequests ?? 0)}</td><td>{row.callers}</td><td>{row.peakMinuteTokens == null ? '—' : `${formatNumber(row.peakMinuteTokens)} tokens`}</td>{priced && <td>{costCell(row.cost, row.totalTokens)}</td>}</tr>
               ))}
             </tbody>
           </table>

@@ -102,6 +102,8 @@ class GatewayCall:
     client_app: str = ""
     version: str = "1"
     traced: bool = True
+    # How the trace says the cost center was chosen; empty for a trace from before it said so.
+    source: str = ""
     # The trace's MCP call reference: on a model call, the MCP call an application named; on an
     # MCP call to a server with a model caller, its own request ID, beside that model caller.
     reference: str = ""
@@ -431,6 +433,9 @@ class FakeLogs:
                     "serverErrors": statuses.count("serverError"),
                     "backendThrottled": sum(1 for call in members if call.backend_code == 429),
                     "keyRequests": sum(1 for call in members if call.subscription),
+                    "inferredRequests": sum(
+                        1 for call in members if call.source in {"inferred", "ignored"}
+                    ),
                     "metered": sum(1 for _, _, total in tokens if total is not None),
                     "promptTokens": _sum(prompt for prompt, _, _ in tokens),
                     "completionTokens": _sum(completion for _, completion, _ in tokens),

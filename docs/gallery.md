@@ -449,6 +449,14 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
     </td>
   </tr>
   <tr>
+    <td colspan="2" valign="top">
+      <img src="images/screenshots/console-cost-center-attribution.png" alt="The Attribution tab: what the cost center header does, the order of cost centers, priorities for a person and a group, exceptions, and a check of who pays for one caller">
+      <p><b>Who pays without the header.</b> One tab decides where a call that names no cost center is
+      charged: whether the header is optional, the order of cost centers, priorities for people and
+      groups, and exceptions. <b>Who pays?</b> says what the gateway does for one caller, and why.</p>
+    </td>
+  </tr>
+  <tr>
     <td width="50%" valign="top">
       <img src="images/screenshots/console-cost-center-access.png" alt="A cost center's exact-resource access definitions with Automatic GPT-4o mini chat access, allowance, and saved caller settings">
       <p><b>Cost-center resource access.</b> Inspect Automatic, Request-only, or Not available
@@ -749,7 +757,7 @@ appearance menu; connection drawers and dialogs remain solid for readability.
       <p><b>Choosing a cost center.</b> Each grant names the cost center it charges and the
       <code>x-mosaic-cost-center</code> header that picks it on a call, with a copy-ready curl for a
       Microsoft Entra token and the response headers that say what's left of each limit. The
-      header lets the caller charge that grant instead of their default cost center.</p>
+      information button beside the heading explains the header.</p>
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/portal-requests.png" alt="Mixed request kinds with caller-owned recorded v3 governance answers expanded while v4 is active">
@@ -757,6 +765,14 @@ appearance menu; connection drawers and dialogs remain solid for readability.
       filterable history with context, status, and caller-owned historical form answers.
       Later form publication does not rewrite submitted answers, and withdrawal requires confirmation.</p>
     </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-cost-center-header.png" alt="A popover beside the Cost center header heading that says the header is optional, which cost center a call without it charges, and why">
+      <p><b>What the header does for you.</b> The header is optional. The popover names the cost center
+      a call without it charges for this person, says why, and lists how the gateway chooses.</p>
+    </td>
+    <td width="50%" valign="top"></td>
   </tr>
   <tr>
     <td width="50%" valign="top">

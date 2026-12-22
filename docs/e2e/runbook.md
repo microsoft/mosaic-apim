@@ -824,7 +824,7 @@ After the call, the verifier prints what finds it in the gateway's logs, and nev
 ```text
 INFO: On-behalf grant (M-agent) called ask_model between <start> and <end> UTC
 INFO: On-behalf grant (M-agent) was called by object ID <person>, through client <client ID>
-INFO: On-behalf grant (M-agent)'s MCP call trace reads: mosaic-attribution v=1 g=<grant key> m= a=<client ID> r=<request ID> i=<model caller>
+INFO: On-behalf grant (M-agent)'s MCP call trace reads: mosaic-attribution v=1 g=<grant key> m= a=<client ID> s=header w= r=<request ID> i=<model caller>
 ```
 
 `g=` is the key MOSAIC compiles into the policy for the grant. Search `TraceRecords` for it in that

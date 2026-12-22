@@ -456,6 +456,7 @@ _RESOLUTION = [
     "set mosaic-key-cost-center",
     "set mosaic-token-grant",
     "set mosaic-token-cost-center",
+    "set mosaic-cost-center-reason",
     "set mosaic-member",
     "set mosaic-pool-model",
     "models",
@@ -464,6 +465,7 @@ _SELECTION = [
     "refuse grant-mismatch",
     "set mosaic-grant",
     "set mosaic-cost-center",
+    "set mosaic-cost-center-source",
     "set mosaic-cost-center-id",
     "set mosaic-budget-key",
     "refuse budget-list",
@@ -745,6 +747,7 @@ def test_a_token_is_validated_then_matched_to_a_grant_for_the_named_model() -> N
             "set mosaic-token-match",
             "set mosaic-token-grant",
             "set mosaic-token-cost-center",
+            "set mosaic-cost-center-reason",
             "held",
         ]
         # Each model's lookup knows only the grants to that model.
@@ -1544,6 +1547,8 @@ _ATTRIBUTION_MESSAGE = (
     '@("mosaic-attribution v=1 g=" + (string)context.Variables["mosaic-grant"]'
     ' + " m=" + (string)context.Variables["mosaic-member"]'
     ' + " a=" + (string)context.Variables["mosaic-client"]'
+    ' + " s=" + (string)context.Variables["mosaic-cost-center-source"]'
+    ' + " w=" + (string)context.Variables["mosaic-cost-center-reason"]'
     ' + " r=" + (string)context.Variables["mosaic-mcp-call"])'
 )
 _ON_BEHALF = "x-mosaic-on-behalf-of"
@@ -1588,6 +1593,8 @@ def test_a_pool_records_the_mcp_call_an_applications_model_call_names() -> None:
         "mosaic-grant",
         "mosaic-member",
         "mosaic-client",
+        "mosaic-cost-center-source",
+        "mosaic-cost-center-reason",
         "mosaic-mcp-call",
     ]
     # A reference is recorded, never acted on: no condition reads it.
