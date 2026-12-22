@@ -107,16 +107,19 @@ export function PricingCatalogWorkspace({ draftId, stage, onSelectDraft, onShowU
   const [offset, setOffset] = useState(0)
   const updateButton = useRef<HTMLButtonElement>(null)
   const { online, check } = usePublicCatalogUpdates()
-  const status = useQuery({
+  // The rows always describe the newest page. Paging changes only the open panel.
+  const status = useQuery({ queryKey: ['pricing', 'catalog', 0], queryFn: () => api.getPublicCatalog(0) })
+  const older = useQuery({
     queryKey: ['pricing', 'catalog', offset], queryFn: () => api.getPublicCatalog(offset),
     placeholderData: (previous) => previous,
   })
   if (status.isPending) return <Loading label="Loading the public catalog" />
   if (status.isError) return <><ErrorState error={status.error} /><Button onClick={() => { void status.refetch() }}>Try again</Button></>
   const data = status.data
+  const page = older.data ?? data
   const { updates } = data
   const problem = online.error ?? check.error
-  const toggle = (name: 'history' | 'sources') => setPanel(panel === name ? null : name)
+  const toggle = (name: 'history' | 'sources') => { setPanel(panel === name ? null : name); setOffset(0) }
   const open = (id: string) => onSelectDraft(id, 'validate')
   return <div className={styles.stack}>
     <div className={styles.top}>
@@ -140,15 +143,16 @@ export function PricingCatalogWorkspace({ draftId, stage, onSelectDraft, onShowU
       <Row label="Where prices come from" action={<Button aria-expanded={panel === 'sources'} onClick={() => toggle('sources')}>{panel === 'sources' ? 'Hide' : 'Show'}</Button>}>
         <span>{plural(data.sources.length, 'source')}, {plural(data.definitions, 'model definition')}</span></Row>
     </dl>
-    {panel === 'history' && <History data={data} onOpen={open} />}
+    {panel === 'history' && <History data={page} onOpen={open} />}
     {panel === 'sources' && <section className={styles.panel} aria-labelledby="catalog-sources">
       <h3 id="catalog-sources">Where prices come from</h3>
       <Sources sources={data.sources} />
-      <details className={styles.fold}><summary>Models MOSAIC can price from Azure’s list ({data.definitions})</summary><Mappings mappings={data.mappings} label="Model definitions" /></details>
+      <details className={styles.fold}><summary>Models MOSAIC can price from Azure’s list ({data.definitions})</summary><Mappings key={offset} mappings={page.mappings} label="Model definitions" /></details>
     </section>}
-    {panel && (data.nextOffset !== null || offset > 0) && <div className={styles.actions}>
-      <Button size="small" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 100))}>Newer</Button>
-      <Button size="small" disabled={data.nextOffset === null} onClick={() => { if (data.nextOffset !== null) setOffset(data.nextOffset) }}>Older</Button></div>}
+    {panel && (page.nextOffset !== null || offset > 0) && <div className={styles.actions}>
+      <Button size="small" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 100))}>Previous page</Button>
+      <Button size="small" disabled={page.nextOffset === null || older.isPlaceholderData} onClick={() => { if (page.nextOffset !== null) setOffset(page.nextOffset) }}>Next page</Button></div>}
+    {older.isError && <ErrorState error={older.error} />}
     <PricingCatalogUpdate open={choosing || Boolean(draftId)} status={data} draftId={draftId} stage={stage} fallbackRef={updateButton}
       onSelectDraft={onSelectDraft} onClose={() => { setChoosing(false); if (draftId) onSelectDraft(null) }} />
   </div>

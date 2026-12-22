@@ -211,6 +211,21 @@ describe('Public catalog page', () => {
     expect(api.activatePublicCatalog).not.toHaveBeenCalled()
   })
 
+  it('pages through a long history without losing what is in use', async () => {
+    const user = userEvent.setup()
+    api.getPublicCatalog.mockImplementation(async (offset: number) => offset === 0
+      ? { ...status, nextOffset: 100 }
+      : { ...status, drafts: [], history: [{ ...status.history[1], id: 'oldest', note: 'First prices' }] })
+    renderWorkspace()
+    await user.click(await screen.findByRole('button', { name: 'History' }))
+    await user.click(screen.getByRole('button', { name: 'Next page' }))
+    expect(await screen.findByText('First prices')).toBeVisible()
+    expect(screen.getByText('Prices your administrators reviewed, since Oct 5, 2026')).toBeVisible()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled())
+    await user.click(screen.getByRole('button', { name: 'Previous page' }))
+    expect(within(await screen.findByRole('table', { name: 'Prices used' })).getByText('September prices')).toBeVisible()
+  })
+
   it('lets someone return to prices they imported and left', async () => {
     const user = userEvent.setup()
     renderWorkspace()
