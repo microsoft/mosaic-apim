@@ -3164,7 +3164,7 @@ SelfHostedCheckName = Literal[
 ]
 SelfHostedOutcome = Literal["confirmed", "failed", "notRun"]
 # How far a plan opens a self-hosted publication: to nobody, to the administrator proving it, or
-# to anyone else. See ADR 0038.
+# to anyone else. See ADR 0035.
 SelfHostedStage = Literal["closed", "qualifying", "open"]
 # A kind of limit a policy enforces. A runtime skips a policy it doesn't support without an error,
 # so each kind has to be seen refusing a call before a publication that relies on it opens.
