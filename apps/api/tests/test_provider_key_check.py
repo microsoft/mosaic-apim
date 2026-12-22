@@ -369,6 +369,8 @@ def test_the_button_is_the_only_route_that_sends_a_provider_key(
         "mosaic_api.azure_connections",
         "mosaic_api.integrations.anthropic",
         "mosaic_api.integrations.anthropic_key_check",
+        "mosaic_api.integrations.openai_api",
+        "mosaic_api.integrations.openai_key_check",
         "mosaic_api.integrations.provider_key_check",
         "mosaic_api.integrations.aoai",
         "mosaic_api.integrations.apim.model_apis",

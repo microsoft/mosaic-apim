@@ -82,7 +82,7 @@ configurations have no credentials, remain **Untested**, and make no provider ca
 worker and all source schedules stay disabled. This demonstrates review and evidence, not live
 provider connectivity, automatic activation, or a markup feature.
 
-The Anthropic API registration shot is filled in and never submitted. The endpoint shot saves one
+The Anthropic API and OpenAI API registration shots are filled in and never submitted. The endpoint shot saves one
 fictional endpoint through the normal loopback demo API and never chooses **Check key**. The demo has
 no client that could send a key to Anthropic, so the key stays **Not checked yet**.
 
@@ -472,6 +472,8 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-register-bedrock-government` | Console | The same tab for **Azure Government gateways**, with a connection, a GovCloud host and an Azure Government Key Vault secret, filled in and never submitted | Light | Register Bedrock for Azure Government |
 | `console-register-anthropic` | Console | `/models?register=1`, **Anthropic API** tab with a pasted, masked key and two model IDs, filled in and never submitted | Light | Register the Anthropic API |
 | `console-anthropic-endpoint` | Console | `/models?tab=endpoints`, fictional Claude research endpoint saved through the loopback demo API, with **Check key** never chosen and US processing required | Dark | Anthropic API endpoint |
+| `console-register-openai` | Console | `/models?register=1`, **OpenAI API** tab with the Europe region, a pasted, masked key and two model IDs, filled in and never submitted | Light | Register the OpenAI API |
+| `console-register-openai-mobile` | Console | The same OpenAI registration at 390px | Dark | Register the OpenAI API on a phone |
 | `console-register-vertex` | Console | `/models?register=1`, **Google Vertex AI**, the data-leaves-Azure warning and fictional sign-in fields; never submitted | Light | Register Google Vertex AI |
 | `console-register-vertex-mobile` | Console | The same Vertex registration at 390px | Dark | Register on a phone |
 | `console-register-custom-chat` | Console | `/models?register=1`, **OpenAI compatible**, the data-leaves-Azure warning, an address with a base path, an exact model ID and a Key Vault reference; never submitted | Light | Register an OpenAI-compatible endpoint |

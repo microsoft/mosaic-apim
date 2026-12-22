@@ -51,6 +51,8 @@ from test_pool_policy_governed import _pool
 from test_pool_policy_governed import _render as _render_pool
 from test_pool_policy_governed import _snapshot as _pool_snapshot
 
+OPENAI_ORIGIN = "https://api.openai.com"
+
 CONNECTION = "government-connection"
 GOVERNMENT: dict[str, Any] = {"azure_cloud": "government", "azure_connection_id": CONNECTION}
 GOVERNMENT_SECRET_URI = "https://kv-contoso-gov.vault.usgovcloudapi.net/secrets/fabrikam-key"
@@ -166,6 +168,20 @@ class TestPublishing:
         with pytest.raises(ValidationError, match=IDENTITY_REQUIRED):
             await harness.publish(CHAT_MODEL, governed_access=KEYS_ONLY)
 
+    async def test_the_openai_api_cant_be_published(self) -> None:
+        harness = await _chat_harness()
+        gateways = harness.world.gateway_repository.gateways
+        gateways[harness.gateway_id] = gateways[harness.gateway_id].model_copy(update=GOVERNMENT)
+        _change_endpoint(
+            harness,
+            provider=ModelProvider.OPENAI,
+            compatible_chat=False,
+            endpoint=OPENAI_ORIGIN,
+            **GOVERNMENT,
+        )
+        with pytest.raises(ValidationError, match=IDENTITY_REQUIRED):
+            await harness.publish(CHAT_MODEL, governed_access=KEYS_ONLY)
+
     async def test_a_commercial_bedrock_endpoint_cant_serve_a_government_gateway(self) -> None:
         # Its key is in a Commercial Key Vault, which a Government gateway's identity can't read.
         harness = await _harness(
@@ -259,6 +275,7 @@ class TestPolicies:
             ModelProvider.OPENAI_COMPATIBLE,
             ModelProvider.GOOGLE_VERTEX,
             ModelProvider.ANTHROPIC,
+            ModelProvider.OPENAI,
         ],
     )
     def test_a_publication_policy_never_sends_an_azure_backend_a_key(
@@ -393,6 +410,26 @@ class TestEndpoints:
                         "name": "Fictional Claude",
                         "credential_secret_uri": GOVERNMENT_SECRET_URI,
                         "deployments": [CLAUDE],
+                        **cloud,
+                    }
+                ),
+            )
+        _nothing_happened(world)
+
+    @pytest.mark.parametrize("cloud", [GOVERNMENT, {"azure_cloud": "government"}])
+    async def test_the_openai_api_cant_be_registered(
+        self, world: KeyWorld, cloud: dict[str, Any]
+    ) -> None:
+        with pytest.raises((ValidationError, SchemaError), match=r"connection|Government"):
+            await world.service.register(
+                ACTOR,
+                ModelEndpointCreate.model_validate(
+                    {
+                        "endpoint": OPENAI_ORIGIN,
+                        "provider": ModelProvider.OPENAI,
+                        "name": "Fictional assistant",
+                        "environment": "development",
+                        "credential_secret_uri": GOVERNMENT_SECRET_URI,
                         **cloud,
                     }
                 ),
