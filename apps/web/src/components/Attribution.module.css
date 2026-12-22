@@ -19,6 +19,7 @@
   border: 1px solid var(--mosaic-border);
   border-radius: 8px;
   background: var(--mosaic-surface);
+  box-shadow: var(--mosaic-shadow);
 }
 .card h2 { margin: 0; }
 .card h3 { margin: 0; font-size: 14px; }

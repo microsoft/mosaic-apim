@@ -360,7 +360,7 @@ export function AttributionPolicy({ costCenters }: { costCenters: CostCenter[] }
         <Field label="When nothing decides between two cost centers">
           <Select value={value.undecided} disabled={save.isPending}
             onChange={(_, data) => change({ undecided: data.value as Policy['undecided'] })}>
-            <option value="pick">Pick the oldest individual grant, then the most generous group grant</option>
+            <option value="pick">Pick the oldest grant, then the most generous</option>
             <option value="refuse">Refuse the call and name the header</option>
           </Select>
         </Field>
