@@ -3729,6 +3729,49 @@ export interface GatewayTelemetry {
   rollup: RollupStatus | null
 }
 
+export type RuntimeUsageState = 'notCounted' | 'starting' | 'counted' | 'failing'
+
+export interface InsightsResource {
+  resourceId: string
+  name: string
+}
+
+/** Whether a self-hosted gateway's calls are counted, and what it reported lately. */
+export interface RuntimeUsage {
+  gatewayId: string
+  runtimeId: string
+  state: RuntimeUsageState
+  /** Whether this deployment counts usage from telemetry at all. */
+  canCount: boolean
+  source: InsightsResource | null
+  sourceSetAt: string | null
+  historyDays: number
+  /** At least this much: the gateway can lose calls. */
+  totals: { days: number; requests: number; totalTokens: number; lastCallAt: string | null } | null
+  rollup: RollupStatus | null
+}
+
+/** The resources API Management sends to, or why MOSAIC found none. */
+export interface RuntimeUsageResources {
+  resources: InsightsResource[]
+  problem: string | null
+}
+
+export interface RuntimeUsageCheck {
+  id: 'access' | 'calls' | 'tokens' | 'sampling'
+  status: 'ok' | 'warning' | 'error' | 'unknown'
+  title: string
+  detail: string
+  command?: string | null
+}
+
+export interface RuntimeUsageChecks {
+  source: InsightsResource
+  ready: boolean
+  checkedAt: string
+  checks: RuntimeUsageCheck[]
+}
+
 export interface AnalyticsUnpricedUse {
   key: string
   kind: 'deployment' | 'api' | 'grant'
