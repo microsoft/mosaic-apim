@@ -2295,7 +2295,7 @@ SHOTS: list[Shot] = [
     ),
     Shot(
         "console-anthropic-endpoint", "console", "/models?tab=endpoints", "dark",
-        "Model endpoints", actions=(open_anthropic_endpoint,), height=1500,
+        "Model endpoints", actions=(open_anthropic_endpoint,), height=2000,
     ),
     # Register the fictional edge parent after the provider reviews.
     Shot(

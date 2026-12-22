@@ -100,8 +100,9 @@ themselves to the gateway, and a caller's credential must never reach the provid
 
 A credential check also belongs here. MOSAIC tests an Azure key with a request that runs no model.
 It tests an Anthropic key the same way, but only when an administrator chooses **Check key**, because
-that sends the key outside Azure. A provider that lists models at `GET /v1/models` can reuse it: add a
-`ProviderKeyCheck` to `PROVIDER_KEY_CHECKS` in `services/model_endpoints.py`, and its company name to
+that sends the key outside Azure. A provider that lists models at `GET /v1/models` can reuse it.
+Describe the check in its own file, as `integrations/anthropic_key_check.py` does, add it to
+`PROVIDER_KEY_CHECKS` in `services/model_endpoints.py`, and add the company's name to
 `provider-key-check.ts` in the console. If a provider has no such request, as for Bedrock, report the
 key as *not confirmed* rather than making a billed call.
 

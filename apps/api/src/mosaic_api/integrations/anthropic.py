@@ -7,7 +7,7 @@ a policy that strips the published one, serves all three from one API.
 
 Everything here is shared by standalone publications and model pools, which call it from their own
 renderers. Nothing here sends a request: ``provider_key_check`` sends the one MOSAIC makes, when an
-administrator asks for it.
+administrator asks for it, as ``anthropic_key_check`` describes.
 """
 
 import xml.etree.ElementTree as ET
@@ -28,7 +28,6 @@ from mosaic_api.domain import (
     PolicySection,
     Publication,
 )
-from mosaic_api.integrations.provider_key_check import ProviderKeyCheck
 
 ANTHROPIC_HOST = "api.anthropic.com"
 ANTHROPIC_ORIGIN = f"https://{ANTHROPIC_HOST}"
@@ -66,25 +65,6 @@ ANTHROPIC_ENDPOINT_NOTES: tuple[str, ...] = (
 KEY_NOT_CHECKED_MESSAGE = (
     "This endpoint's API key hasn't been checked with Anthropic yet. Choose Check key on the "
     "endpoint, or the first request will show whether Anthropic accepts it."
-)
-# ``GET /v1/models`` runs no model, and Anthropic lists no charge for it. The key is sent as the
-# gateway sends it. What each answer means is from Anthropic's pages on API keys, errors and the
-# IP allowlist, read 22 December 2026.
-ANTHROPIC_KEY_CHECK = ProviderKeyCheck(
-    provider="Anthropic",
-    hosts=frozenset({ANTHROPIC_HOST}),
-    headers=lambda key: {"x-api-key": key, "anthropic-version": "2023-06-01"},
-    hints={
-        400: (
-            "A key scoped to the whole organization gets this answer. Use a key scoped to one "
-            "workspace."
-        ),
-        401: "It may be wrong, expired or turned off. Replace the key, then check it again.",
-        403: (
-            "The key may lack permission, or your organization's IP allowlist may leave out "
-            "MOSAIC's address. A gateway calls from its own address, so its answer can differ."
-        ),
-    },
 )
 # A Claude Console administrator key manages the whole organization, and can't call a model.
 # https://platform.claude.com/docs/en/manage-claude/admin-api-keys, read 22 December 2026.

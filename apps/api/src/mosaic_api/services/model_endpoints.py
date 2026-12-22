@@ -87,13 +87,13 @@ from mosaic_api.integrations.anthropic import (
     ADMIN_KEY_MESSAGE,
     ANTHROPIC_ENDPOINT_NOTES,
     ANTHROPIC_HOST,
-    ANTHROPIC_KEY_CHECK,
     ANTHROPIC_LABEL,
     ANTHROPIC_ORIGIN,
     NO_DISCOVERY_MESSAGE,
     is_admin_key,
     stored_settings,
 )
+from mosaic_api.integrations.anthropic_key_check import ANTHROPIC_KEY_CHECK
 from mosaic_api.integrations.aoai import (
     CognitiveServicesClient,
     ModelInventoryCollector,

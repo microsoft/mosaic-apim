@@ -34,7 +34,6 @@ from mosaic_api.errors import ConflictError, ValidationError
 from mosaic_api.integrations.anthropic import (
     ADMIN_KEY_MESSAGE,
     ANTHROPIC_ENDPOINT_NOTES,
-    ANTHROPIC_KEY_CHECK,
     ANTHROPIC_ORIGIN,
     KEY_NOT_CHECKED_MESSAGE,
     PREFIXED_ROUTES,
@@ -44,6 +43,7 @@ from mosaic_api.integrations.anthropic import (
     is_anthropic_host,
     prefixed_backend_url,
 )
+from mosaic_api.integrations.anthropic_key_check import ANTHROPIC_KEY_CHECK
 from mosaic_api.integrations.apim.model_apis import shape_operations
 from mosaic_api.integrations.key_vault import STORED_KEY_PREFIX
 from pydantic import SecretStr

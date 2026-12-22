@@ -4,6 +4,8 @@ The provider is always a fake transport here. No test sends a request to a real 
 """
 
 import json
+import subprocess
+import sys
 
 import httpx
 import pytest
@@ -16,11 +18,11 @@ from mosaic_api.domain import (
 )
 from mosaic_api.integrations.anthropic import (
     ADMIN_KEY_MESSAGE,
-    ANTHROPIC_KEY_CHECK,
     ANTHROPIC_ORIGIN,
     KEY_NOT_CHECKED_MESSAGE,
     key_concern,
 )
+from mosaic_api.integrations.anthropic_key_check import ANTHROPIC_KEY_CHECK
 from mosaic_api.integrations.aoai.key_check import KeyCheckOutcome, KeyCheckResult
 from mosaic_api.integrations.provider_key_check import (
     ProviderKeyCheck,
@@ -338,3 +340,25 @@ def test_the_button_is_the_only_route_that_sends_a_provider_key(
     monkeypatch.setattr(service, "preflight", preflight)
     endpoint_client.post("/api/v1/model-endpoints/missing/preflight")
     assert asked == [True]
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        "mosaic_api.pricing",
+        "mosaic_api.azure_connections",
+        "mosaic_api.integrations.anthropic",
+        "mosaic_api.integrations.anthropic_key_check",
+        "mosaic_api.integrations.provider_key_check",
+        "mosaic_api.integrations.aoai",
+        "mosaic_api.integrations.apim.model_apis",
+        "mosaic_api.services.model_endpoints",
+    ],
+)
+def test_each_module_can_be_the_first_one_loaded(module: str) -> None:
+    """Pricing and policy import the provider's rules, so those can't import the check's client."""
+
+    loaded = subprocess.run(
+        [sys.executable, "-c", f"import {module}"], capture_output=True, text=True, check=False
+    )
+    assert loaded.returncode == 0, loaded.stderr

@@ -1193,6 +1193,16 @@ function ModelEndpoints({ onMessage, onReview }: {
     blankDeclaration('awsBedrock'),
   ])
   const [anthropic, setAnthropic] = useState<AnthropicDraft>(blankAnthropicDraft)
+  // On a phone the providers' tabs scroll sideways, so the chosen one is kept in view.
+  const providerTabs = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const tabs = providerTabs.current
+    const chosen = tabs?.querySelector<HTMLElement>('[aria-selected="true"]')
+    if (tabs && chosen) {
+      tabs.scrollLeft += chosen.getBoundingClientRect().left - tabs.getBoundingClientRect().left
+        - (tabs.clientWidth - chosen.offsetWidth) / 2
+    }
+  }, [mode, dialogOpen])
   // Set once Register was pressed, so a half-typed URL isn't called the wrong kind of endpoint.
   const [endpointUrlChecked, setEndpointUrlChecked] = useState(false)
   const [name, setName] = useState('')
@@ -1831,6 +1841,7 @@ function ModelEndpoints({ onMessage, onReview }: {
               <div className={styles.dialogForm}>
                 {mode === 'bedrock' && <GuidedReleaseProgress stage="register" />}
                 <TabList
+                  ref={providerTabs}
                   className={styles.registrationTabs}
                   selectedValue={mode}
                   onTabSelect={(_, data) => {
