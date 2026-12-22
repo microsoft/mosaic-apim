@@ -83,36 +83,35 @@ REFERENCE = "55555555-5555-5555-5555-555555555555"
 # What the trace's variables hold when it runs, for each way a call is authorized. A token without
 # exactly one azp claim records no client, as a key call doesn't. Only an application's model call
 # can name an MCP call, and a malformed reference records "!".
-KEY_CALL = {"mosaic-grant": GRANT, "mosaic-member": "", "mosaic-client": "", "mosaic-mcp-call": ""}
-TOKEN_CALL = {
-    "mosaic-grant": GRANT,
-    "mosaic-member": "",
-    "mosaic-client": CLIENT,
-    "mosaic-mcp-call": "",
-}
-TOKEN_WITHOUT_CLIENT = {
+KEY_CALL = {
     "mosaic-grant": GRANT,
     "mosaic-member": "",
     "mosaic-client": "",
+    "mosaic-cost-center-source": "key",
+    "mosaic-cost-center-reason": "",
     "mosaic-mcp-call": "",
 }
+# A call that named its cost center has no reason, because the gateway chose nothing.
+TOKEN_CALL = {**KEY_CALL, "mosaic-client": CLIENT, "mosaic-cost-center-source": "header"}
+TOKEN_WITHOUT_CLIENT = {**TOKEN_CALL, "mosaic-client": ""}
 GROUP_MEMBER_CALL = {
-    "mosaic-grant": GRANT,
+    **TOKEN_CALL,
     "mosaic-member": MEMBER,
-    "mosaic-client": CLIENT,
-    "mosaic-mcp-call": "",
+    "mosaic-cost-center-source": "inferred",
+    "mosaic-cost-center-reason": "generous",
 }
 REFERENCE_CALL = {**TOKEN_CALL, "mosaic-mcp-call": REFERENCE}
 MALFORMED_REFERENCE_CALL = {**TOKEN_CALL, "mosaic-mcp-call": "!"}
 CALLS = (KEY_CALL, TOKEN_CALL, TOKEN_WITHOUT_CLIENT, GROUP_MEMBER_CALL)
-MODEL_DIRECT = ("mosaic-grant", "mosaic-client", "mosaic-mcp-call")
-MODEL_WITH_GROUPS = ("mosaic-grant", "mosaic-member", "mosaic-client", "mosaic-mcp-call")
-MCP_WITH_GROUPS = ("mosaic-grant", "mosaic-member", "mosaic-client")
+CHOSEN = ("mosaic-cost-center-source", "mosaic-cost-center-reason")
+MODEL_DIRECT = ("mosaic-grant", "mosaic-client", *CHOSEN, "mosaic-mcp-call")
+MODEL_WITH_GROUPS = ("mosaic-grant", "mosaic-member", "mosaic-client", *CHOSEN, "mosaic-mcp-call")
+MCP_WITH_GROUPS = ("mosaic-grant", "mosaic-member", "mosaic-client", *CHOSEN)
 MCP_LINKED = (*MCP_WITH_GROUPS, "mosaic-mcp-call", "mosaic-model-caller")
 # The message keys each kind of trace carries, in order.
-MODEL_KEYS = ("g", "m", "a", "r")
-MCP_KEYS = ("g", "m", "a")
-LINKED_KEYS = ("g", "m", "a", "r", "i")
+MODEL_KEYS = ("g", "m", "a", "s", "w", "r")
+MCP_KEYS = ("g", "m", "a", "s", "w")
+LINKED_KEYS = ("g", "m", "a", "s", "w", "r", "i")
 
 
 def _read(expression: str) -> str:
@@ -167,14 +166,14 @@ def _usage_query_keys(traces: str) -> dict[str, str]:
             r'(\w+) = (?:tolower\()?extract\(@"((?:[^"]|"")*)", 1, \w+\)', query
         )
     }
-    assert {"attribution", "v", "g", "m", "a", "r", "i"} <= set(patterns)
+    assert {"attribution", "v", "g", "m", "a", "s", "r", "i"} <= set(patterns)
 
     def extract(name: str, text: str) -> str:
         match = patterns[name].search(text)
         return match.group(1) if match else ""
 
     attribution = extract("attribution", traces)
-    return {key: extract(key, attribution).lower() for key in ("v", "g", "m", "a", "r", "i")}
+    return {key: extract(key, attribution).lower() for key in ("v", "g", "m", "a", "s", "r", "i")}
 
 
 # How a usage reader from before ADR 0025 read an attribution, pattern for pattern. ADR 0025 added
@@ -285,6 +284,8 @@ def _expected_text(call: Mapping[str, str], keys: tuple[str, ...]) -> str:
         "g": call["mosaic-grant"],
         "m": call["mosaic-member"],
         "a": call["mosaic-client"],
+        "s": call["mosaic-cost-center-source"],
+        "w": call["mosaic-cost-center-reason"],
         "r": call["mosaic-mcp-call"],
         "i": MODEL_CALLER,
     }
@@ -391,10 +392,12 @@ def test_every_property_is_recorded_even_when_the_call_has_no_value_for_it(
                 "g": call["mosaic-grant"],
                 "m": call["mosaic-member"],
                 "a": call["mosaic-client"],
+                "s": call["mosaic-cost-center-source"],
                 "r": call["mosaic-mcp-call"] if "r" in keys else "",
                 "i": MODEL_CALLER if "i" in keys else "",
             }
-            # A reader from before ADR 0025 added r= and i= reads the rest as it always did.
+            # A reader from before ADR 0025 added r= and i=, and ADR 0038 s= and w=, reads the
+            # rest as it always did.
             assert _v1_reader_keys(traces) == {
                 "v": "1",
                 "g": call["mosaic-grant"],

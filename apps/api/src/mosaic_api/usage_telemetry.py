@@ -149,6 +149,10 @@ def _no_members(value: object) -> bool:
     return not value
 
 
+def _none_inferred(value: int) -> bool:
+    return value == 0
+
+
 class UsageMetrics(MosaicModel):
     """Additive call figures, plus busiest-minute peaks that combine by maximum.
 
@@ -175,6 +179,9 @@ class UsageMetrics(MosaicModel):
     backend_throttled: int = 0
     # Calls that presented an API Management subscription key rather than only a token.
     key_requests: int = 0
+    # Token calls whose cost center the gateway chose, because they named none or because a grant
+    # says never to follow the name. Left out when zero, so earlier figures hash as before.
+    inferred_requests: int = Field(default=0, exclude_if=_none_inferred)
     total_time_ms: int = 0
     backend_time_ms: int = 0
     latency: list[int] = Field(default_factory=_zero_latency)
@@ -210,6 +217,7 @@ class UsageMetrics(MosaicModel):
         self.server_errors += other.server_errors
         self.backend_throttled += other.backend_throttled
         self.key_requests += other.key_requests
+        self.inferred_requests += other.inferred_requests
         self.total_time_ms += other.total_time_ms
         self.backend_time_ms += other.backend_time_ms
         latency = list(self.latency)

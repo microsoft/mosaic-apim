@@ -41,8 +41,9 @@ workspace still holds. A re-read never lowers a day's figures, so days the works
 deleted keep what MOSAIC rolled up.
 
 Each call a governed policy authorizes carries a trace naming the grant it matched, the member
-for a security-group grant, and the calling client:
-`mosaic-attribution v=1 g=<grant> m=<object ID> a=<client ID>`. A call the policy refuses carries
+for a security-group grant, the calling client, and
+[how its cost center was chosen](#how-a-calls-cost-center-was-chosen):
+`mosaic-attribution v=1 g=<grant> m=<object ID> a=<client ID> s=<source> w=<reason>`. A call the policy refuses carries
 `mosaic-deny v=1 r=<reason>`, plus the caller's object ID and client once its token was validated.
 Both are API Management `trace` policies with source `mosaic` at `information` severity, which
 `ApiManagementGatewayLogs` records in `TraceRecords`. A call MOSAIC can link neither by its trace
@@ -51,6 +52,39 @@ Entra object and client IDs, which are personal data, so apply your retention an
 the workspace. The bootstrap gateway's Application Insights diagnostic logs at Information too, so
 each governed call also adds one trace there, whatever the sampling rate. To stop them, set that
 diagnostic's verbosity to Error.
+
+### How a call's cost center was chosen
+
+`s=` says who chose, and `w=` why the gateway did. Both are fixed words, never anything a caller sent.
+
+| `s=` | The cost center was |
+| --- | --- |
+| `header` | Named by the call |
+| `key` | The key's own |
+| `inferred` | Chosen by the gateway, because the call named none |
+| `ignored` | Chosen by the gateway, although the call named one, because a grant the caller holds [ignores the header](cost-centers.md#what-the-header-does) |
+
+| `w=` | The gateway chose it because |
+| --- | --- |
+| `priority` | An administrator put it first for the caller or one of their groups |
+| `default` | It's the caller's default, or the organization's |
+| `order` | It comes first in the organization's order |
+| `oldest` | It's the caller's oldest individual grant |
+| `generous` | It's the most generous of the caller's group grants |
+
+`w=` is empty when the call or its key chose. **Consumers > Grants** counts `inferred` and `ignored`
+calls under **No cost center named**, and the CSV under **Requests without a named cost center**. Calls
+from before a gateway was applied with this trace count as neither. `oldest` and `generous` are the
+ones nobody decided. To list who made them:
+
+```kusto
+ApiManagementGatewayLogs
+| where TimeGenerated > ago(7d)
+| extend trace = extract(@"mosaic-attribution ([^""\\]*)", 1, tostring(TraceRecords))
+| extend source = extract(@"(?:^| )s=([^ ]*)", 1, trace), reason = extract(@"(?:^| )w=([^ ]*)", 1, trace)
+| where source == "inferred" and reason in ("oldest", "generous")
+| summarize calls = count() by ApiId, reason, client = extract(@"(?:^| )a=([^ ]*)", 1, trace)
+```
 
 A governed [model pool](model-pools.md) traces its calls the same way. MOSAIC places each call on the
 member deployment that served it, from the backend the gateway logged, and prices it at that

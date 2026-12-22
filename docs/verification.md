@@ -197,6 +197,26 @@ The script prints neither tokens nor any tool's output. Do not report live MCP
 interoperability as passed when the APIM preview contract, consent, credentials or a test server
 are unavailable.
 
+### Check who pays without the header
+
+Neither verifier leaves the header out, so check it by hand on a non-production gateway after changing
+**Cost centers > Attribution**. Use a caller who holds one model under two cost centers, and apply the
+change first. These are model calls and cost money.
+
+1. Run **Who pays?** for the caller and the model, and note the answer.
+2. Call without `x-mosaic-cost-center`. In Log Analytics, the call's trace has `s=inferred`, `w=` the
+   reason shown, and `g=` the grant under that cost center. See
+   [how a call's cost center was chosen](analytics-reference.md#how-a-calls-cost-center-was-chosen).
+3. Call with the other cost center's code. The trace has `s=header`.
+4. Set the model to **Header required**, apply, and call without the header. The answer is `403` with
+   `x-mosaic-error: cost-center-required`, and lists both codes.
+5. Set it to **Chosen automatically only**, apply, and call with the other code. The first cost center
+   pays, with `s=ignored`.
+6. Remove the exception and apply again.
+
+Repeat for a pool and an MCP server if you use them, and with an application's token if applications
+hold access through a group. No live result is recorded for this yet.
+
 ## Models outside Azure
 
 Apply opens for an OpenAI-compatible endpoint or Vertex AI only when each check below has evidence

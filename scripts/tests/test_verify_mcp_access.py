@@ -3020,7 +3020,7 @@ class McpAccessVerifierTests(unittest.TestCase):
         key = verifier.grant_trace_key(TENANT, "mcppub-agent", "user-agent")
         self.assertIn(
             f"INFO: On-behalf grant (M-agent)'s MCP call trace reads: mosaic-attribution v=1 "
-            f"g={key} m= a={MODEL_CLIENT} r=<request ID> i={AGENT_OID}",
+            f"g={key} m= a={MODEL_CLIENT} s=header w= r=<request ID> i={AGENT_OID}",
             lines,
         )
         self.assertEqual(
@@ -3080,7 +3080,7 @@ class McpAccessVerifierTests(unittest.TestCase):
             lines,
         )
         trace = next(line for line in lines if "MCP call trace" in line)
-        self.assertTrue(trace.endswith(f"a={MODEL_CLIENT}"), trace)
+        self.assertTrue(trace.endswith(f"a={MODEL_CLIENT} s=header w="), trace)
 
     def test_attribution_is_awaited_in_the_person_s_usage_report(self) -> None:
         world = standard_world()

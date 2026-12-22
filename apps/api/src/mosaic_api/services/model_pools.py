@@ -23,6 +23,7 @@ from typing import Any, Literal
 
 import structlog
 
+from mosaic_api.attribution import group_overlap_warning
 from mosaic_api.deployment_capacity import CapacityType, ProcessingScope, classify_bedrock_model
 from mosaic_api.domain import (
     ApimResourceId,
@@ -61,7 +62,6 @@ from mosaic_api.domain import (
     RuntimeAccessReason,
     VerdictLevel,
     gateway_tier,
-    grant_precedence_key,
     new_id,
     subject_kind_for,
     utc_now,
@@ -2015,6 +2015,7 @@ class ModelPoolService:
                         keys_allowed=intent.keys_allowed,
                         revoked=entitlement.revocation is not None,
                         required_cost_center_group_id=intent.required_cost_center_group_id,
+                        attribution=intent.attribution,
                     )
                 )
                 if intent.pool is not None:
@@ -2031,22 +2032,12 @@ class ModelPoolService:
                 "grants to security groups."
             )
         for model in pool.models:
-            group_grants = [
-                grant
-                for grant in grants
-                if grant.enabled and grant.is_group_grant and grant.pool_model_id == model.id
-            ]
-            if len(group_grants) >= 2:
-                ordered = sorted(
-                    group_grants,
-                    key=lambda grant: grant_precedence_key(grant.enforcement, grant.entitlement_id),
-                )
-                warnings.append(
-                    "Members of more than one of these groups get only the most generous grant "
-                    f"to {model.public_name}: "
-                    f"{', '.join(grant.display_name for grant in ordered)}. "
-                    f"{ordered[0].display_name} wins."
-                )
+            overlap = group_overlap_warning(
+                (grant for grant in grants if grant.enabled and grant.pool_model_id == model.id),
+                model=f" to {model.public_name}",
+            )
+            if overlap:
+                warnings.append(overlap)
         # An applied grant this snapshot no longer has stays in it, off, so the apply takes its
         # access away and the key it shared is suspended rather than forgotten.
         included = {grant.entitlement_id for grant in grants}
