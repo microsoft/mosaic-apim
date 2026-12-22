@@ -481,8 +481,8 @@ join a Claude [model pool](model-pools.md#claude-on-the-anthropic-api). Requests
 prompts included, leave Azure, and Anthropic processes them.
 [ADR 0035](adr/0035-anthropic-api.md) records the design.
 
-1. **Create an API key** in the Claude Console, in the workspace whose models you want to serve. Don't
-   use an administrator key. It manages your whole organization and can't call a model. MOSAIC refuses
+1. **Create an API key** in the Claude Console, scoped to the one workspace whose models you want to
+   serve. A key scoped to the whole organization doesn't work here. Don't use an administrator key. It manages your whole organization and can't call a model. MOSAIC refuses
    a Console administrator key you paste, and flags one it reads from Key Vault. It can't recognize one
    made in claude.ai.
 2. **Register the endpoint.** On the Models page, **Register endpoint** > **Anthropic API**. Paste the
@@ -492,19 +492,35 @@ prompts included, leave Azure, and Anthropic processes them.
 3. **Declare the model IDs to serve**, such as `claude-sonnet-4-6`, up to 50.
 4. **Decide where requests are processed.** Turn on **Require US processing** to keep inference in the
    United States. It's off by default.
+5. **Check the key.** After you register, choose **Check key** on the endpoint.
 
 What MOSAIC does with it:
 
 - **It tells endpoints apart by name.** Every Anthropic customer shares one host, and a key belongs to
   one workspace. Register one endpoint for each workspace, such as production and development, and
   give each its own name.
-- **It never sends the key to Anthropic.** Registration and **Check access** only read the key from
-  Key Vault, and say so. A pool member on the endpoint is never more than *not confirmed*. The first
-  request through a gateway shows whether Anthropic accepts the key.
+- **It sends the key to Anthropic only when you choose Check key.** See [Check key](#check-key).
+- **It keeps callers in your workspace.** The gateway removes any key and any `anthropic-workspace-id`
+  header a caller sends.
 - **It accepts only Anthropic's host.** Any other address, port or path is refused, because the
   gateway sends that address a key.
 - **It leaves the price to an administrator**, under the `anthropic` cloud. See
   [prices for the Anthropic API](pricing.md#the-anthropic-api).
+
+### Check key
+
+Registering an endpoint or replacing its key only reads the key from Key Vault. The page then says
+**Key not checked yet**. **Check key** sends the key to Anthropic once, in a request that lists models
+and runs none. MOSAIC sends it, not your gateway.
+
+| The page says | What it means |
+| --- | --- |
+| **Anthropic accepts the key** | The key works. It isn't proof that the key may call a particular model |
+| **Anthropic refused the key** | It may be wrong, expired or turned off. With HTTP 403, it may lack permission, or your organization's IP allowlist may leave out MOSAIC |
+| **MOSAIC couldn't check the key** | Anthropic didn't answer, or its answer settled nothing. This isn't a refusal. HTTP 400 can mean that the key is scoped to the whole organization |
+
+A refusal doesn't stop you from publishing. If you use an IP allowlist, add your gateway's outbound
+address as well as MOSAIC's, because each calls from its own.
 
 ### Require US processing
 

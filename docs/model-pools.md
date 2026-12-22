@@ -176,9 +176,9 @@ cloud and adds a [price](analytics-reference.md#pricing).
 
 A Claude pool can also take models on
 [Anthropic API endpoints](model-endpoints.md#anthropic-api-endpoints), beside Foundry and AWS Bedrock.
-Each is reached with its endpoint's key, as a target of its own, and is never more than *not
-confirmed*. The plan says that Anthropic processes its requests outside Azure, and whether they stay
-in the United States.
+Each is reached with its endpoint's key, as a target of its own. It's *not confirmed* until
+[**Check key**](model-endpoints.md#check-key) shows that Anthropic accepts the key. The plan says that
+Anthropic processes its requests outside Azure, and whether they stay in the United States.
 
 - **Each member gets its provider's own path.** Anthropic serves `/v1/messages`, and Foundry and
   Bedrock serve `/anthropic/v1/messages`. Callers send the same path to every pool.
@@ -190,8 +190,8 @@ in the United States.
   [requires it](model-endpoints.md#require-us-processing) asks for it. If that attempt fails and the
   gateway tries a member elsewhere, it sends what the caller originally sent. To keep every request in
   the United States, check the other members too.
-- **Responses don't say who answered.** The gateway removes Anthropic's organization ID and request ID
-  headers from the pool's responses.
+- **Responses don't say who answered.** The gateway removes Anthropic's organization, workspace and
+  request ID headers from the pool's responses.
 
 A pool with no Anthropic API member is published exactly as before.
 

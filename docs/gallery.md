@@ -205,6 +205,20 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
+      <img src="images/screenshots/console-register-anthropic.png" alt="The Anthropic API tab of the Register model endpoint editor, with a masked key, two Claude model IDs and a switch to require US processing">
+      <p><b>Register the Anthropic API.</b> To serve Claude directly from Anthropic, an administrator
+      pastes a key, lists the model IDs, and decides whether requests must be processed in the United
+      States. Saving calls nobody and publishes nothing.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-anthropic-endpoint.png" alt="A Claude endpoint's page with a Check key button, US processing required, and a key that has not been checked yet">
+      <p><b>Anthropic API endpoint.</b> MOSAIC sends the key to Anthropic only when an administrator
+      chooses <b>Check key</b>, and says until then that it hasn't been checked. US processing is
+      changed here too.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
       <img src="images/screenshots/console-register-vertex.png" alt="Native Vertex registration with fixed US multi-region, independent authentication choices and explicit execution-evidence limitations">
       <p><b>Register native Vertex.</b> Declare the exact native Gemini route and authentication
       intent without contacting Google; registration does not establish gateway readiness or access.</p>

@@ -37,8 +37,23 @@ address a key.
 **Endpoints are told apart by name.** The host can't do it, and one organization may register a
 workspace for production and another for development.
 
-**The key is never sent to check it.** MOSAIC confirms that Key Vault holds it, and reports it as not
-confirmed. A Console administrator key is refused when pasted, and flagged when it's in Key Vault.
+**A key is checked only when an administrator asks.** **Check key** on the endpoint sends the key to
+Anthropic once, in a `GET /v1/models` request, which lists models and runs none. MOSAIC sends it, not
+the gateway. Until then the key is reported as not checked. Registering an endpoint, replacing its key
+and MOSAIC's own background work never send it.
+- A good answer means only that Anthropic accepts the key. It doesn't prove the key may call a listed
+  model, so MOSAIC doesn't say so, and doesn't keep the list.
+- A refusal is reported and blocks nothing. A gateway calls from another address, so an IP allowlist
+  can give it a different answer.
+- The check is a small shared piece, in `integrations/provider_key_check.py`. Another provider that
+  has such a request adds its host, its headers and what its answers mean.
+
+**A Console administrator key is refused** when it's pasted, and flagged when it's in Key Vault. The
+check never sends one.
+
+**Callers can't choose the workspace.** The gateway removes a caller's `anthropic-workspace-id` header,
+so usage stays in the workspace the administrator chose. A key scoped to the whole organization needs
+that header, so it doesn't work here.
 
 **A published model's key can't be used for another model.** The gateway refuses a request that names
 any other model, or whose body it can't read. Governed access and pools already checked the model.
@@ -66,8 +81,10 @@ no prices for it.
   provider, and one pool couldn't mix them.
 - **Always put the prefix in the backend URL.** One rule for everything, but every Claude publication
   and pool would need a new review for no benefit.
-- **Check a key with `GET /v1/models`.** It would catch a wrong key early. Anthropic's documentation
-  doesn't say whether the call is free, so it's left for a separate decision.
+- **Check the key at registration, or on a schedule.** It would catch a wrong key without a click, but
+  it sends a credential out of Azure when nobody asked for that. Anthropic's documentation lists no
+  charge for the request, and doesn't say outright that it's free.
+- **Check the key by calling a model.** It would prove more, but it's billed.
 - **Set the US default in the Anthropic workspace.** It works, and suits a customer who wants it for
   every key. MOSAIC can't see it or show it in a review.
 
@@ -96,4 +113,8 @@ no prices for it.
 
 Read on 22 December 2026: [data residency](https://platform.claude.com/docs/en/manage-claude/data-residency),
 [administrator keys](https://platform.claude.com/docs/en/manage-claude/admin-api-keys),
-[API overview](https://platform.claude.com/docs/en/api/overview).
+[API overview](https://platform.claude.com/docs/en/api/overview),
+[authentication](https://platform.claude.com/docs/en/manage-claude/authentication),
+[listing models](https://platform.claude.com/docs/en/api/models/list),
+[errors](https://platform.claude.com/docs/en/api/errors),
+[IP allowlists](https://platform.claude.com/docs/en/manage-claude/ip-allowlist).

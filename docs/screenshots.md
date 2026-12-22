@@ -66,6 +66,10 @@ configurations have no credentials, remain **Untested**, and make no provider ca
 worker and all source schedules stay disabled. This demonstrates review and evidence, not live
 provider connectivity, automatic activation, or a markup feature.
 
+The Anthropic API registration shot is filled in and never submitted. The endpoint shot saves one
+fictional endpoint through the normal loopback demo API and never chooses **Check key**. The demo has
+no client that could send a key to Anthropic, so the key stays **Not checked yet**.
+
 Vertex and custom-chat registration shots fill fictional drafts in the real console and never
 submit them. The fixed native route, three distinct Google authentication choices, public-HTTPS
 boundary and unresolved execution warnings are design/configuration evidence, not proof of Google
@@ -446,6 +450,8 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-catalog-summary-review` | Console | `/models`, GPT-4o mini **Edit catalog summary > Review summary**, before/after copy and exact-offering preview; never saved | Light | Review catalog copy |
 | `console-register-key-endpoint` | Console | `/models?register=1`, **Azure AI with an API key** tab with a pasted, masked key, filled in and never submitted | Light | Register with an API key |
 | `console-register-bedrock` | Console | `/models?register=1`, **AWS Bedrock** declaration-only registration with Guided release stages, never submitted | Light | Register Bedrock |
+| `console-register-anthropic` | Console | `/models?register=1`, **Anthropic API** tab with a pasted, masked key and two model IDs, filled in and never submitted | Light | Register the Anthropic API |
+| `console-anthropic-endpoint` | Console | `/models?tab=endpoints`, fictional Claude research endpoint saved through the loopback demo API, with **Check key** never chosen and US processing required | Dark | Anthropic API endpoint |
 | `console-register-vertex` | Console | `/models?register=1`, explicit **Google Vertex AI**, fixed native US multi-region and fictional federation fields; never submitted | Light | Register native Vertex |
 | `console-register-vertex-mobile` | Console | The same Vertex registration at 390px, wrapped stages and stacked unresolved-execution guidance | Dark | Register on mobile |
 | `console-register-custom-chat` | Console | `/models?register=1`, **OpenAI compatible**, public HTTPS origin, exact slash-qualified model and Key Vault reference; never submitted | Light | Register governed custom chat |

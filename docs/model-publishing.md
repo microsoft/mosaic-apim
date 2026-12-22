@@ -267,12 +267,15 @@ Claude on Foundry.
   `https://api.anthropic.com/v1/messages`. Token counting is mapped the same way.
 - **Only the published model can be called.** One key reaches every model in its Anthropic workspace,
   so the gateway answers `400` to a request that names another model, or whose body it can't read.
+- **Callers can't choose the workspace.** The gateway removes their `anthropic-workspace-id` header, and
+  any key they send.
 - **US processing follows the endpoint.** When the endpoint
   [requires it](model-endpoints.md#require-us-processing), the plan says so, and the gateway sets it on
   every message.
 - **Token limits need a v2 gateway**, as for every Claude model. On a classic tier, use call limits.
 - **The review says where requests go**: outside Azure, to Anthropic, and possibly outside the United
-  States. These are notices and never block the plan.
+  States. Until [**Check key**](model-endpoints.md#check-key) shows that Anthropic accepts the key, it
+  says that too. These are notices and never block the plan.
 
 A gateway in Azure Government can't use an Anthropic API endpoint, because MOSAIC doesn't use backend
 keys there yet.

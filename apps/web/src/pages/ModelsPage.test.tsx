@@ -3711,4 +3711,340 @@ describe('ModelsPage model endpoints', () => {
       ).not.toBeInTheDocument()
     })
   })
+
+  describe('an Anthropic API endpoint', () => {
+    const MODEL_ID = 'claude-opus-4-5-20251101'
+    const SECRET_URI = 'https://kv-contoso-ai.vault.azure.net/secrets/anthropic-research-key'
+    // Fictional, and recognisable, so a test can tell where it went.
+    const API_KEY = 'fictional-anthropic-KEY-for-tests-9012'
+    const NOT_CHECKED =
+      "MOSAIC read the API key from Key Vault, and hasn't checked it with Anthropic yet. Check " +
+      'key sends it there once, in a request that runs no model.'
+
+    function access(overrides: Partial<ModelEndpoint['access']> = {}): ModelEndpoint['access'] {
+      return {
+        ...CURRENT_CHECK,
+        canRead: false,
+        evaluation: 'notEvaluated',
+        checkedAt: '2026-09-01T12:00:00Z',
+        missingActions: [],
+        remediation: null,
+        message: NOT_CHECKED,
+        ...overrides,
+      }
+    }
+
+    function anthropicEndpoint(overrides: Partial<ModelEndpoint> = {}): ModelEndpoint {
+      return modelEndpoint({
+        id: 'endpoint_anthropic',
+        name: 'Claude research',
+        provider: 'anthropic',
+        endpoint: 'https://api.anthropic.com/',
+        azureResourceId: null,
+        subscriptionId: null,
+        resourceGroup: null,
+        accountName: null,
+        projectName: null,
+        authMode: 'apiKey',
+        credentialReferenceId: 'credential_anthropic',
+        keyStoredByMosaic: true,
+        status: 'pending',
+        declaredDeployments: [
+          {
+            deploymentName: MODEL_ID,
+            modelName: 'claude-opus-4-5',
+            apiShape: 'anthropicMessages',
+            declaredAt: '2026-09-01T12:00:00Z',
+            declaredBy: 'admin-object-id',
+          },
+        ],
+        access: access(),
+        runtimeAccess: [],
+        detailEvidence: { endpointSource: 'registeredUrl', providerSource: 'registrationHint' },
+        capabilities: { managementApiVersion: '2024-10-01', notes: [] },
+        inventory: {
+          deployments: 0,
+          availableModels: 0,
+          succeededDeployments: 0,
+          deprecatedDeployments: 0,
+        },
+        lastSyncedAt: null,
+        ...overrides,
+      })
+    }
+
+    async function openTab(user: ReturnType<typeof userEvent.setup>) {
+      renderPage('/models?register=1')
+      const dialog = await screen.findByRole('region', { name: 'Register model endpoint' })
+      await user.click(within(dialog).getByRole('tab', { name: 'Anthropic API' }))
+      return dialog
+    }
+
+    it('registers a pasted key and its models without asking for an address', { timeout: 10_000 }, async () => {
+      const user = userEvent.setup()
+      api.registerModelEndpoint.mockResolvedValue(anthropicEndpoint())
+      const dialog = await openTab(user)
+
+      expect(within(dialog).getByText('Requests leave Azure')).toBeVisible()
+      expect(within(dialog).getByText(/go to Anthropic, which processes them/)).toBeVisible()
+      // Anthropic has one address, and every model takes one API, so neither is asked for.
+      expect(within(dialog).queryByLabelText(/Endpoint URL/)).not.toBeInTheDocument()
+      expect(within(dialog).queryByRole('combobox', { name: /API/ })).not.toBeInTheDocument()
+      expect(within(dialog).getByRole('switch', { name: /Require US processing/ })).not.toBeChecked()
+
+      const key = within(dialog).getByLabelText(/^Anthropic API key/)
+      expect(key).toHaveAttribute('type', 'password')
+      expect(key).toHaveAttribute('autocomplete', 'new-password')
+      await user.click(key)
+      await user.paste(`  ${API_KEY}\n`)
+      await user.click(within(dialog).getByLabelText('Model 1 ID'))
+      await user.paste(` ${MODEL_ID} `)
+      await user.click(within(dialog).getByRole('button', { name: 'Add a model' }))
+      await user.type(within(dialog).getByLabelText('Model 2 ID'), 'claude-sonnet-5-6')
+      await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+
+      await waitFor(() => expect(api.registerModelEndpoint).toHaveBeenCalledTimes(1))
+      expect(api.registerModelEndpoint.mock.calls[0][0]).toEqual({
+        provider: 'anthropic',
+        apiKey: API_KEY,
+        name: undefined,
+        environment: 'development',
+        deployments: [
+          { deploymentName: MODEL_ID, modelName: 'claude-opus-4-5', apiShape: 'anthropicMessages' },
+          { deploymentName: 'claude-sonnet-5-6', modelName: 'claude-sonnet-5-6', apiShape: 'anthropicMessages' },
+        ],
+      })
+      // The key goes to Anthropic only when an administrator chooses Check key.
+      expect(api.preflightModelEndpoint).not.toHaveBeenCalled()
+    })
+
+    it('registers a key already in Key Vault, and requires US processing', async () => {
+      const user = userEvent.setup()
+      api.registerModelEndpoint.mockResolvedValue(anthropicEndpoint({ keyStoredByMosaic: false }))
+      const dialog = await openTab(user)
+
+      await user.click(within(dialog).getByRole('radio', { name: 'Use a key already in Key Vault' }))
+      expect(within(dialog).queryByLabelText(/^Anthropic API key/)).not.toBeInTheDocument()
+      await user.click(within(dialog).getByLabelText(/Key Vault secret URI/))
+      await user.paste(SECRET_URI)
+      await user.click(within(dialog).getByRole('switch', { name: /Require US processing/ }))
+      await user.click(within(dialog).getByLabelText('Display name'))
+      await user.paste('Claude research')
+      await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+
+      await waitFor(() => expect(api.registerModelEndpoint).toHaveBeenCalledTimes(1))
+      expect(api.registerModelEndpoint.mock.calls[0][0]).toEqual({
+        provider: 'anthropic',
+        credentialSecretUri: SECRET_URI,
+        anthropic: { usProcessingOnly: true },
+        name: 'Claude research',
+        environment: 'development',
+        deployments: [],
+      })
+    })
+
+    it('asks for the key before sending anything, and forgets it on another tab', async () => {
+      const user = userEvent.setup()
+      const dialog = await openTab(user)
+
+      await user.click(within(dialog).getByLabelText(/^Anthropic API key/))
+      await user.paste('   ')
+      await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+      expect(await within(dialog).findByText('Paste the Anthropic API key.')).toBeVisible()
+      expect(api.registerModelEndpoint).not.toHaveBeenCalled()
+
+      await user.click(within(dialog).getByLabelText(/^Anthropic API key/))
+      await user.paste(API_KEY)
+      await user.click(within(dialog).getByRole('tab', { name: 'AWS Bedrock' }))
+      expect(within(dialog).getByLabelText(/^Bedrock API key/)).toHaveValue('')
+      await user.click(within(dialog).getByRole('tab', { name: 'Anthropic API' }))
+      expect(within(dialog).getByLabelText(/^Anthropic API key/)).toHaveValue('')
+    })
+
+    it('sends an Anthropic URL on the API key tab to the Anthropic API tab', async () => {
+      const user = userEvent.setup()
+      renderPage('/models?register=1')
+      const dialog = await screen.findByRole('region', { name: 'Register model endpoint' })
+      await user.click(within(dialog).getByRole('tab', { name: 'Azure AI with an API key' }))
+      await user.click(within(dialog).getByLabelText(/Endpoint URL/))
+      await user.paste('https://api.anthropic.com/v1/messages')
+      expect(
+        within(dialog).getByText("That's the Anthropic API. Register it on the Anthropic API tab."),
+      ).toBeVisible()
+      await user.click(within(dialog).getByLabelText(/^API key/))
+      await user.paste(API_KEY)
+      await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+      expect(api.registerModelEndpoint).not.toHaveBeenCalled()
+    })
+
+    it('checks the key only when asked, and says only that Anthropic accepted it', async () => {
+      const user = userEvent.setup()
+      const checked = anthropicEndpoint({
+        status: 'connected',
+        access: access({
+          canRead: true,
+          evaluation: 'probe',
+          message: 'Anthropic accepted the API key.',
+        }),
+      })
+      api.listModelEndpoints.mockResolvedValueOnce([anthropicEndpoint()]).mockResolvedValue([checked])
+      api.preflightModelEndpoint.mockResolvedValue(checked)
+
+      renderPage()
+
+      const details = await screen.findByRole('region', { name: 'Model endpoint details' })
+      expect(within(details).getByText('Anthropic API')).toBeVisible()
+      expect(within(details).getByText('Key not checked yet')).toBeVisible()
+      expect(within(details).getByText(NOT_CHECKED)).toBeVisible()
+      expect(within(details).getByText(/only when you choose Check key/)).toBeVisible()
+      expect(within(details).queryByRole('button', { name: 'Check access' })).not.toBeInTheDocument()
+      expect(api.preflightModelEndpoint).not.toHaveBeenCalled()
+
+      await user.click(within(details).getByRole('button', { name: 'Check key' }))
+
+      await waitFor(() => expect(api.preflightModelEndpoint).toHaveBeenCalledTimes(1))
+      expect(api.preflightModelEndpoint.mock.calls[0][0]).toBe('endpoint_anthropic')
+      expect(await screen.findByText('Anthropic accepts the key')).toBeVisible()
+      expect(screen.getByText(/^Key check completed at .*Anthropic accepted the API key\./)).toBeVisible()
+      expect(screen.queryByText('MOSAIC access was observed.')).not.toBeInTheDocument()
+    })
+
+    it.each([
+      ['a refusal', 'unauthorized', 'probe', 'Anthropic refused the key'],
+      ['an answer that settles nothing', 'degraded', 'notEvaluated', "MOSAIC couldn't check the key"],
+      ['a provider it cannot reach', 'unreachable', 'notEvaluated', "MOSAIC couldn't check the key"],
+      ['a secret that is missing', 'degraded', 'probe', "MOSAIC can't use the key"],
+    ] as const)('names %s for what it is', async (_, status, evaluation, title) => {
+      api.listModelEndpoints.mockResolvedValue([
+        anthropicEndpoint({ status, access: access({ evaluation, message: 'What the API said.' }) }),
+      ])
+
+      renderPage()
+
+      expect(await screen.findByText(title)).toBeVisible()
+      expect(screen.getByText('What the API said.')).toBeVisible()
+    })
+
+    it('changes US processing on the endpoint, and says what must be applied again', async () => {
+      const user = userEvent.setup()
+      const required = anthropicEndpoint({ anthropic: { usProcessingOnly: true } })
+      api.listModelEndpoints.mockResolvedValueOnce([anthropicEndpoint()]).mockResolvedValue([required])
+      api.updateModelEndpoint.mockResolvedValue(required)
+
+      renderPage()
+
+      const us = await screen.findByRole('switch', { name: /Require US processing/ })
+      expect(us).not.toBeChecked()
+      expect(screen.getByText(/It charges 10% more/)).toBeVisible()
+      await user.click(us)
+
+      await waitFor(() =>
+        expect(api.updateModelEndpoint).toHaveBeenCalledWith('endpoint_anthropic', {
+          anthropic: { usProcessingOnly: true },
+        }),
+      )
+      expect(await screen.findByText('Saved, but not in use yet')).toBeVisible()
+      expect(
+        screen.getByText(/Review and apply each published model and pool that uses this endpoint/),
+      ).toBeVisible()
+      expect(screen.getByRole('switch', { name: /Require US processing/ })).toBeChecked()
+    })
+
+    it('keeps the setting as it was when MOSAIC refuses the change', async () => {
+      const user = userEvent.setup()
+      api.listModelEndpoints.mockResolvedValue([anthropicEndpoint()])
+      api.updateModelEndpoint.mockRejectedValue(new TestApiError('Someone else changed it.', 409, {}))
+
+      renderPage()
+
+      await user.click(await screen.findByRole('switch', { name: /Require US processing/ }))
+
+      expect(await screen.findByText("MOSAIC didn't save this setting")).toBeVisible()
+      expect(screen.getByRole('switch', { name: /Require US processing/ })).not.toBeChecked()
+      expect(screen.queryByText('Saved, but not in use yet')).not.toBeInTheDocument()
+    })
+
+    it('declares a model by its ID alone', async () => {
+      const user = userEvent.setup()
+      api.listModelEndpoints.mockResolvedValue([anthropicEndpoint()])
+      api.declareModelDeployment.mockResolvedValue(anthropicEndpoint())
+
+      renderPage()
+
+      const declared = await screen.findByRole('table', { name: 'Declared Claude models' })
+      expect(within(declared).getByText(MODEL_ID)).toBeVisible()
+      await user.click(screen.getByRole('button', { name: 'Declare a model' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Declare a model on Claude research' })
+      expect(within(dialog).queryByRole('combobox')).not.toBeInTheDocument()
+      await user.click(within(dialog).getByLabelText(/Model ID/))
+      await user.paste('claude-haiku-4-5-20251001')
+      await user.click(within(dialog).getByRole('button', { name: /^Declare/ }))
+
+      await waitFor(() =>
+        expect(api.declareModelDeployment).toHaveBeenCalledWith('endpoint_anthropic', {
+          deploymentName: 'claude-haiku-4-5-20251001',
+          modelName: 'claude-haiku-4-5',
+          apiShape: 'anthropicMessages',
+        }),
+      )
+    })
+
+    it('replaces the key, and leaves checking it to the administrator', async () => {
+      const user = userEvent.setup()
+      api.listModelEndpoints.mockResolvedValue([anthropicEndpoint()])
+      api.updateModelEndpoint.mockResolvedValue(anthropicEndpoint())
+
+      renderPage()
+
+      await user.click(await screen.findByRole('button', { name: 'Replace API key' }))
+      const dialog = await screen.findByRole('dialog', {
+        name: 'Replace the API key for Claude research',
+      })
+      expect(within(dialog).getByText(/sends it to Anthropic only when you choose Check key/)).toBeVisible()
+      await user.click(within(dialog).getByLabelText(/^New API key/))
+      await user.paste('  ')
+      await user.click(within(dialog).getByRole('button', { name: 'Store new key' }))
+      expect(await within(dialog).findByText('Paste the new Anthropic API key.')).toBeVisible()
+      await user.clear(within(dialog).getByLabelText(/^New API key/))
+      await user.paste(API_KEY)
+      await user.click(within(dialog).getByRole('button', { name: 'Store new key' }))
+
+      await waitFor(() =>
+        expect(api.updateModelEndpoint).toHaveBeenCalledWith('endpoint_anthropic', { apiKey: API_KEY }),
+      )
+      expect(
+        await screen.findByText(
+          'Stored the new key for Claude research. Choose Check key to see whether Anthropic ' +
+            'accepts it. API Management picks it up within four hours.',
+        ),
+      ).toBeVisible()
+      expect(api.preflightModelEndpoint).not.toHaveBeenCalled()
+    })
+
+    it('says removing the endpoint changes nothing at Anthropic', async () => {
+      const user = userEvent.setup()
+      api.listModelEndpoints.mockResolvedValue([anthropicEndpoint()])
+      api.deleteModelEndpoint.mockResolvedValue(undefined)
+
+      renderPage()
+
+      const details = await screen.findByRole('region', { name: 'Model endpoint details' })
+      await openRowMenu(user, details)
+      expect(screen.queryByRole('menuitem', { name: 'Sync models' })).not.toBeInTheDocument()
+      await user.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+      const dialog = await screen.findByRole('alertdialog', { name: 'Remove Claude research?' })
+      expect(dialog).toHaveTextContent(
+        'MOSAIC deletes its record of this endpoint and the 1 model declared on it, and the Key ' +
+          'Vault secret it keeps the API key in. Nothing changes at Anthropic: the key keeps ' +
+          'working there until you delete it.',
+      )
+      await user.click(within(dialog).getByRole('button', { name: 'Remove endpoint' }))
+
+      expect(
+        await screen.findByText(
+          'Removed Claude research from MOSAIC. Nothing changed in your Anthropic account.',
+        ),
+      ).toBeVisible()
+    })
+  })
 })

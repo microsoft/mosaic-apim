@@ -672,6 +672,34 @@ describe('PricingPage', { timeout: 15000 }, () => {
     }))
   })
 
+  it('says when a provider charges an endpoint more than the listed price', async () => {
+    api.listEndpointPricing.mockResolvedValue([
+      ...endpoints,
+      {
+        ...endpoints[1],
+        endpointId: 'endpoint-claude',
+        name: 'Claude research',
+        provider: 'anthropic',
+        host: 'api.anthropic.com',
+        cloud: 'anthropic',
+        cloudLabel: 'Anthropic API',
+        deployments: ['claude-opus-4-5', 'claude-sonnet-5-6'].map((deploymentName) => ({
+          ...endpoints[1].deployments[0],
+          deploymentName,
+          priceMultiplierReason: 'US-only processing costs 10% more',
+        })),
+      },
+    ])
+    renderPage('/pricing?tab=endpoints')
+
+    const table = await screen.findByRole('table', { name: 'Endpoint pricing' })
+    const row = (name: string) => within(within(table).getByText(name).closest('tr') as HTMLElement)
+    expect(
+      row('Claude research').getByText('US-only processing costs 10% more. MOSAIC adds it to the listed price.'),
+    ).toBeVisible()
+    expect(row('Fabrikam partner Foundry').queryByText(/adds it to the listed price/)).not.toBeInTheDocument()
+  })
+
   it('does not suggest adding prices to fix unknown inventory or deployment dates', async () => {
     api.getUnpricedDeployments.mockResolvedValue({
       ...unpriced,

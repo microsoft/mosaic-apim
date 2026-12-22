@@ -99,8 +99,11 @@ themselves to the gateway, and a caller's credential must never reach the provid
   - **No key.** NVIDIA NIM doesn't check a key, so the network or mutual TLS has to protect it.
 
 A credential check also belongs here. MOSAIC tests an Azure key with a request that runs no model.
-If a provider has no such request, or MOSAIC doesn't make it, report the key as *not confirmed*, as
-for Bedrock and the Anthropic API, rather than making a billed call.
+It tests an Anthropic key the same way, but only when an administrator chooses **Check key**, because
+that sends the key outside Azure. A provider that lists models at `GET /v1/models` can reuse it: add a
+`ProviderKeyCheck` to `PROVIDER_KEY_CHECKS` in `services/model_endpoints.py`, and its company name to
+`provider-key-check.ts` in the console. If a provider has no such request, as for Bedrock, report the
+key as *not confirmed* rather than making a billed call.
 
 ### 4. Usage, price and billing
 
