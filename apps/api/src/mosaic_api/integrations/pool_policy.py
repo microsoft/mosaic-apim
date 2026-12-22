@@ -52,7 +52,6 @@ from mosaic_api.integrations.access_policy import (
     _GUID,
     _HAS_KEY,
     _HAS_TOKEN,
-    _KEY_COST_CENTER,
     _KEY_GRANT,
     _KEYS_OFF,
     _RESOURCE_NAME,
@@ -60,9 +59,9 @@ from mosaic_api.integrations.access_policy import (
     _TOKEN_GRANT,
     COST_CENTER_DENIED,
     COST_CENTER_KEYS_OFF_DENIED,
-    COST_CENTER_MISMATCH_DENIED,
     MAX_FRAGMENT_BYTES,
     MCP_CALL,
+    _attributed_match,
     _code,
     _cost_center_ids,
     _credential_prelude,
@@ -71,13 +70,17 @@ from mosaic_api.integrations.access_policy import (
     _grant_counter_key,
     _grant_limits,
     _grant_token_limits,
+    _has_attribution,
+    _key_cost_center,
     _key_shape_check,
     _match,
     _pool_limits,
     _reject,
+    _reject_undecided,
     _requires_token_group_claims,
     _select_grant,
     _split_match,
+    _split_token_match,
     _token_groups_overage,
     _token_lookup,
     _token_member_lookup,
@@ -1024,16 +1027,30 @@ def _resolve_pool_token_grant(
     says nothing about grants the caller lacks.
     """
 
-    _variable(
-        parent,
-        "mosaic-token-match",
-        _token_lookup(
-            pool, grants, delegated_scope=delegated_scope, application_role=application_role
-        ),
-    )
-    _split_match(parent, "mosaic-token-match", "mosaic-token-grant", "mosaic-token-cost-center")
+    attributed = _has_attribution(grants)
+    if attributed:
+        _attributed_match(
+            parent,
+            pool,
+            grants,
+            delegated_scope=delegated_scope,
+            application_role=application_role,
+            keyed=True,
+        )
+    else:
+        _variable(
+            parent,
+            "mosaic-token-match",
+            _token_lookup(
+                pool, grants, delegated_scope=delegated_scope, application_role=application_role
+            ),
+        )
+    _split_token_match(parent, attributed=attributed)
     if any(grant.is_group_grant for grant in grants):
         _variable(parent, "mosaic-member", _token_member_lookup(pool, grants))
+    if attributed:
+        # The list of held grants already says whether the caller holds the model elsewhere.
+        return
     elsewhere = ET.SubElement(
         ET.SubElement(parent, "choose"),
         "when",
@@ -1114,7 +1131,7 @@ def _governed_fragment(
     if not (settings.keys_enabled or settings.entra_enabled):
         _deny(fragment, reason="access-off")
         return fragment
-    _credential_prelude(fragment, settings)
+    _credential_prelude(fragment, settings, grants)
 
     # The pool model the call names. One the pool doesn't serve leaves the model ID empty, and is
     # refused exactly like one the caller holds no grant to, so a refusal never says which
@@ -1155,14 +1172,8 @@ def _governed_fragment(
                 code=401,
                 message=COST_CENTER_KEYS_OFF_DENIED,
             )
-        # A key serves one cost center. A header naming another is refused rather than ignored.
-        _reject(
-            key,
-            f'@({_COST_CENTER_HEADER} != "" && {_COST_CENTER_HEADER} != {_KEY_COST_CENTER})',
-            reason="cost-center-mismatch",
-            message=COST_CENTER_MISMATCH_DENIED,
-        )
-        _variable(key, "mosaic-cc", f"@({_KEY_COST_CENTER})")
+        # A key serves one cost center.
+        _key_cost_center(key, pool, grants)
 
     if settings.entra_enabled:
         token = ET.SubElement(
@@ -1170,6 +1181,10 @@ def _governed_fragment(
         )
         _validate_token(token, tenant_id=pool.tenant_id, audience=snapshot.audience)
         _variable(token, "mosaic-token-held", "")
+        attributed = _has_attribution(grants)
+        if attributed:
+            _variable(token, "mosaic-held-codes", "")
+            _variable(token, "mosaic-cost-center-refusal", "")
         by_model: dict[str, list[PoolAccessGrant]] = defaultdict(list)
         for grant in grants:
             by_model[grant.pool_model_id].append(grant)
@@ -1188,6 +1203,9 @@ def _governed_fragment(
                     delegated_scope=delegated_scope,
                     application_role=application_role,
                 )
+        if attributed:
+            # Only for a model the caller holds, so these say nothing about any other.
+            _reject_undecided(token)
         # The refusals below apply to every model alike, so none can tell a model the pool
         # doesn't serve from one the caller doesn't hold, or which models have group grants.
         if _requires_token_group_claims(grants):
@@ -1204,6 +1222,7 @@ def _governed_fragment(
             reason="cost-center",
             with_caller=True,
             message=COST_CENTER_DENIED,
+            named=True,
         )
         _reject(token, f"@(String.IsNullOrEmpty({model_id}))", reason="model", with_caller=True)
         _reject(

@@ -1932,6 +1932,7 @@ class ModelPoolService:
                         keys_allowed=intent.keys_allowed,
                         revoked=entitlement.revocation is not None,
                         required_cost_center_group_id=intent.required_cost_center_group_id,
+                        attribution=intent.attribution,
                     )
                 )
                 if intent.pool is not None:

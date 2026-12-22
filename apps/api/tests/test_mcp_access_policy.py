@@ -37,7 +37,9 @@ SUBSCRIPTION_COUNTER = "@(context.Subscription.Id)"
 _ATTRIBUTION_MESSAGE = (
     '@("mosaic-attribution v=1 g=" + (string)context.Variables["mosaic-grant"]'
     ' + " m=" + (string)context.Variables["mosaic-member"]'
-    ' + " a=" + (string)context.Variables["mosaic-client"])'
+    ' + " a=" + (string)context.Variables["mosaic-client"]'
+    ' + " s=" + (string)context.Variables["mosaic-cost-center-source"]'
+    ' + " w=" + (string)context.Variables["mosaic-cost-center-reason"])'
 )
 # The application a server with a model caller calls models as, and what its trace records.
 MODEL_CALLER = "66666666-6666-6666-6666-666666666666"
@@ -45,6 +47,8 @@ _LINKED_ATTRIBUTION_MESSAGE = (
     '@("mosaic-attribution v=1 g=" + (string)context.Variables["mosaic-grant"]'
     ' + " m=" + (string)context.Variables["mosaic-member"]'
     ' + " a=" + (string)context.Variables["mosaic-client"]'
+    ' + " s=" + (string)context.Variables["mosaic-cost-center-source"]'
+    ' + " w=" + (string)context.Variables["mosaic-cost-center-reason"]'
     ' + " r=" + (string)context.Variables["mosaic-mcp-call"]'
     f' + " i=" + "{MODEL_CALLER}")'
 )
@@ -257,7 +261,14 @@ def test_grant_trace_is_after_authentication_before_limits_and_members_only_for_
     assert trace.findtext("message") == _ATTRIBUTION_MESSAGE
     metadata = {item.attrib["name"]: item.attrib["value"] for item in trace.findall("metadata")}
     assert metadata == {
-        name: _guarded_metadata(name) for name in ("mosaic-grant", "mosaic-member", "mosaic-client")
+        name: _guarded_metadata(name)
+        for name in (
+            "mosaic-grant",
+            "mosaic-member",
+            "mosaic-client",
+            "mosaic-cost-center-source",
+            "mosaic-cost-center-reason",
+        )
     }
     assert any(
         facet.element == "trace"
@@ -271,6 +282,8 @@ def test_grant_trace_is_after_authentication_before_limits_and_members_only_for_
     assert [item.attrib["name"] for item in direct_trace.findall("metadata")] == [
         "mosaic-grant",
         "mosaic-client",
+        "mosaic-cost-center-source",
+        "mosaic-cost-center-reason",
     ]
 
 

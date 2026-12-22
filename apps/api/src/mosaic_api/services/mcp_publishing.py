@@ -2027,6 +2027,7 @@ class McpPublishingService:
                     default_cost_center=intent.default_for_subject,
                     granted_at=entitlement.created_at,
                     required_cost_center_group_id=intent.required_cost_center_group_id,
+                    attribution=intent.attribution,
                 )
             )
             if intent.pool is not None and intent.pool.monthly_calls is not None:

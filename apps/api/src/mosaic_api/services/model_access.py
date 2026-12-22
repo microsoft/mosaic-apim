@@ -8,6 +8,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from mosaic_api.attribution import grant_attribution
 from mosaic_api.cost_centers import CostCenterBook, CostCenterResourceAccessMode, PooledQuota
 from mosaic_api.domain import (
     BindingSource,
@@ -17,6 +18,7 @@ from mosaic_api.domain import (
     EntitlementResourceKind,
     EntitlementRuntime,
     EntitlementSubjectKind,
+    GrantAttribution,
     McpConnection,
     ModelAccessGrant,
     ModelAccessSettings,
@@ -89,6 +91,8 @@ class CostCenterIntent:
     required_cost_center_group_id: str | None = None
     directory_tenant_id: str | None = None
     access_mode: CostCenterResourceAccessMode | None = None
+    # What the attribution policy says about the grant; None when it says nothing (ADR 0035).
+    attribution: GrantAttribution | None = None
 
     def payload(self) -> dict[str, Any]:
         return {
@@ -105,6 +109,12 @@ class CostCenterIntent:
                     "accessMode": self.access_mode,
                 }
                 if self.required_cost_center_group_id is not None
+                else {}
+            ),
+            # Only when set, so a tenant with no attribution policy keeps every applied digest.
+            **(
+                {"attribution": self.attribution.model_dump(mode="json")}
+                if self.attribution is not None
                 else {}
             ),
         }
@@ -156,13 +166,14 @@ def cost_center_intent(
         EntitlementSubjectKind.USER,
         EntitlementSubjectKind.APPLICATION,
     }
+    default_for_subject = bool(
+        direct and principal is not None and book.default_for(principal) == cost_center.id
+    )
     return CostCenterIntent(
         cost_center_id=cost_center.id,
         code=cost_center.code,
         keys_allowed=cost_center.keys_allowed,
-        default_for_subject=bool(
-            direct and principal is not None and book.default_for(principal) == cost_center.id
-        ),
+        default_for_subject=default_for_subject,
         inherited=(
             limit.person.enforcement()
             if entitlement.enforcement is None and limit is not None and limit.person is not None
@@ -179,6 +190,13 @@ def cost_center_intent(
         required_cost_center_group_id=group_id,
         directory_tenant_id=directory_tenant_id,
         access_mode=mode,
+        attribution=grant_attribution(
+            entitlement,
+            principal,
+            book.attribution,
+            default_for_subject=default_for_subject,
+            tenant_default_id=book.tenant_default_id,
+        ),
     )
 
 
@@ -663,6 +681,7 @@ def portal_model_connection(connection: ModelConnection) -> PortalModelConnectio
         via_group_name=connection.via_group_name,
         cost_center=connection.cost_center,
         cost_center_header=connection.cost_center_header,
+        attribution=connection.attribution,
         key_exists=connection.key_exists,
         keys_allowed_by_cost_center=connection.keys_allowed_by_cost_center,
         pool_id=connection.pool_id,
@@ -703,6 +722,7 @@ def portal_mcp_connection(connection: McpConnection) -> PortalMcpConnection:
         limits=_portal_enforcement(connection.limits),
         cost_center=connection.cost_center,
         cost_center_header=connection.cost_center_header,
+        attribution=connection.attribution,
     )
 
 

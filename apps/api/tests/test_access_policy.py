@@ -39,6 +39,8 @@ _ATTRIBUTION_MESSAGE = (
     '@("mosaic-attribution v=1 g=" + (string)context.Variables["mosaic-grant"]'
     ' + " m=" + (string)context.Variables["mosaic-member"]'
     ' + " a=" + (string)context.Variables["mosaic-client"]'
+    ' + " s=" + (string)context.Variables["mosaic-cost-center-source"]'
+    ' + " w=" + (string)context.Variables["mosaic-cost-center-reason"]'
     ' + " r=" + (string)context.Variables["mosaic-mcp-call"])'
 )
 ON_BEHALF = "x-mosaic-on-behalf-of"
@@ -346,7 +348,14 @@ def test_grant_trace_is_after_operation_guard_before_limits_and_members_only_for
     metadata = {item.attrib["name"]: item.attrib["value"] for item in trace.findall("metadata")}
     assert metadata == {
         name: _guarded_metadata(name)
-        for name in ("mosaic-grant", "mosaic-member", "mosaic-client", "mosaic-mcp-call")
+        for name in (
+            "mosaic-grant",
+            "mosaic-member",
+            "mosaic-client",
+            "mosaic-cost-center-source",
+            "mosaic-cost-center-reason",
+            "mosaic-mcp-call",
+        )
     }
     assert any(
         facet.element == "trace"
@@ -365,6 +374,8 @@ def test_grant_trace_is_after_operation_guard_before_limits_and_members_only_for
     assert [item.attrib["name"] for item in direct_trace.findall("metadata")] == [
         "mosaic-grant",
         "mosaic-client",
+        "mosaic-cost-center-source",
+        "mosaic-cost-center-reason",
         "mosaic-mcp-call",
     ]
 
@@ -769,9 +780,9 @@ def test_group_token_branch_follows_direct_grants_in_precedence_order() -> None:
     fragment = _fragment(_snapshot(grants=[limited, direct, generous]), publication)
     lookup = _variable_values(fragment, "mosaic-token-match")[-1]
 
-    direct_return = f'return "{grant_counter_identity(publication, direct)}|";'
-    generous_return = f'return "{grant_counter_identity(publication, generous)}|";'
-    limited_return = f'return "{grant_counter_identity(publication, limited)}|";'
+    direct_return = f'return "{grant_counter_identity(publication, direct)}||oldest";'
+    generous_return = f'return "{grant_counter_identity(publication, generous)}||generous";'
+    limited_return = f'return "{grant_counter_identity(publication, limited)}||generous";'
     assert lookup.index(direct_return) < lookup.index('jwt.Claims.ContainsKey("groups")')
     assert lookup.index(generous_return) < lookup.index(limited_return)
 
@@ -1018,8 +1029,9 @@ def test_exported_counter_identity_matches_both_auth_methods_and_native_grant_co
         ).hexdigest()
     )
     fragment = _fragment(_snapshot(grants=[grant]), publication)
-    for method in ("key", "token"):
-        assert f'return "{identity}|";' in _variable_values(fragment, f"mosaic-{method}-match")[-1]
+    for method, reason in (("key", ""), ("token", "|oldest")):
+        lookup = _variable_values(fragment, f"mosaic-{method}-match")[-1]
+        assert f'return "{identity}|{reason}";' in lookup
     assert all(identity in counter for counter in _counters(fragment)[:-1])
 
 
