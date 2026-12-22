@@ -302,6 +302,47 @@ async def test_a_check_says_when_groups_or_the_apply_are_missing(estate: Estate)
         await service(estate).check(ACTOR, check.model_copy(update={"principal_id": group.id}))
 
 
+async def test_a_check_names_nobody_where_tokens_are_refused(estate: Estate) -> None:
+    """Grants can stay applied on a resource that takes only keys."""
+
+    snapshot = (await estate.snapshots())[2]
+    keys_only = snapshot.settings.model_copy(update={"entra_enabled": False})
+    await estate.gateways.record_model_pool_state(
+        estate.pool.model_copy(
+            update={
+                "applied_access": snapshot.model_copy(update={"settings": keys_only}),
+                "access_state": "applied",
+            }
+        )
+    )
+    assert snapshot.grants
+    check = AttributionCheckRequest(principal_id=estate.person.id, resource=estate.resources[2])
+    result = await service(estate).check(ACTOR, check)
+    assert not result.tokens_accepted and result.charged is None and result.held == []
+
+
+async def test_a_check_sees_every_grant_a_center_is_held_through(estate: Estate) -> None:
+    """A direct and a group grant under one center: either can have the header ignored."""
+
+    direct = await estate.direct(estate.resources[0])
+    group = next(
+        item.id
+        for item in await estate.entitlements.list_entitlements(TENANT)
+        if item.resource == estate.resources[0]
+        and item.cost_center_id == CENTER
+        and item.id != direct.id
+    )
+    await save(
+        estate,
+        exceptions=[{"scope": "entitlement", "entitlement_id": group, "mode": "infer-only"}],
+    )
+    await estate.apply()
+    check = AttributionCheckRequest(principal_id=estate.person.id, resource=estate.resources[0])
+    result = await service(estate).check(ACTOR, check)
+    assert result.header_ignored
+    assert {item.code: item.mode for item in result.held}["RES"] == "infer-only"
+
+
 async def test_connection_details_say_who_pays_without_the_header(estate: Estate) -> None:
     keys = estate.keys()
     keys._directory_lookup = estate.graph

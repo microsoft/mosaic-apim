@@ -18,6 +18,7 @@ from mosaic_api.attribution import (
     AttributionException,
     AttributionPolicy,
     AttributionPriority,
+    describe_attribution,
     grant_attribution,
     ordered_grants,
     resolve,
@@ -281,6 +282,23 @@ def test_a_blocked_center_the_gateway_chose_says_how_to_charge_another(kind: Kin
     assert access.call(_member(INSIGHTS), "insights", named_values=blocked).allowed
     named = access.call(_member(INSIGHTS), "general", named_values=blocked)
     assert named.status == 403 and "header" not in named.body
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_blocked_center_never_offers_a_header_the_gateway_ignores(kind: Kind) -> None:
+    from mosaic_api.budgets import budget_key
+
+    policy = AttributionPolicy(order=[INSIGHTS], exceptions=[_center_mode(INSIGHTS, "infer-only")])
+    access = Access(kind, policy).automatic(INSIGHTS).person(GENERAL)
+    blocked = {"mosaic-blocked-cost-centers": budget_key(INSIGHTS)}
+    for header in (None, "general"):
+        refused = access.call(_member(INSIGHTS), header, named_values=blocked)
+        assert refused.trace["r"] == "budget"
+        assert "only an administrator can change it" in refused.body
+        assert "send the" not in refused.body
+    # Someone who isn't a member has their header followed, so it's still the way out.
+    general = {"mosaic-blocked-cost-centers": budget_key(GENERAL)}
+    assert "send the x-mosaic" in access.call(_member(), named_values=general).body
 
 
 # -- each path, with and without the header ------------------------------------------------------
@@ -560,6 +578,18 @@ def test_tokens_off_leaves_keys_alone() -> None:
     )
     answer = run_policy(fragment, Call(subscription=access.key(0)))
     assert answer.cost_center == "insights"
+
+
+def test_reordering_a_priority_shows_in_the_apply_review() -> None:
+    def described(*centers: str) -> list[str]:
+        policy = AttributionPolicy(priorities=[_priority(TEAM, *centers, group=True)])
+        access = Access("model", policy).automatic(INSIGHTS).automatic(SUPPORT)
+        return [describe_attribution(grant) for grant in access.grants]
+
+    before, after = described(INSIGHTS, SUPPORT), described(SUPPORT, INSIGHTS)
+    assert before != after
+    assert "position 1 in the priority for group" in before[0]
+    assert "position 2 in the priority for group" in after[0]
 
 
 def test_a_reviewed_policy_says_what_its_attribution_does() -> None:

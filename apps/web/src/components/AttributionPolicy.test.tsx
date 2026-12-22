@@ -152,7 +152,7 @@ describe('AttributionPolicy', () => {
       { id: 'support', name: 'Support', code: 'SUPPORT', mode: 'header-required' },
     ]
     api.checkAttribution.mockResolvedValue({
-      charged: held[0], reason: 'default', refusal: null, headerIgnored: false, held, groupsKnown: false, applied: true,
+      charged: held[0], reason: 'default', refusal: null, headerIgnored: false, held, groupsKnown: false, applied: true, tokensAccepted: true,
     })
     const user = open()
     const card = await screen.findByRole('region', { name: 'Who pays?' })
@@ -169,5 +169,11 @@ describe('AttributionPolicy', () => {
     expect(result).toHaveTextContent("couldn't read their groups")
     await user.selectOptions(within(card).getByRole('combobox', { name: 'Resource' }), 'Tickets · MCP server')
     expect(within(card).queryByRole('status')).not.toBeInTheDocument()
+
+    // A resource that takes only keys refuses the token, so no cost center is named.
+    api.checkAttribution.mockResolvedValue({ headerIgnored: false, held: [], groupsKnown: true, applied: true, tokensAccepted: false })
+    await user.click(within(card).getByRole('button', { name: 'Check' }))
+    expect(await within(card).findByText("This resource doesn't accept Microsoft Entra tokens.")).toBeVisible()
+    expect(within(card).getByRole('status')).not.toHaveTextContent('Without the header')
   })
 })

@@ -11,9 +11,14 @@ centers was the most generous group grant. Membership, exact-resource grants and
 
 A customer reported calls that failed, or were charged to the wrong cost center, when they left out
 `x-mosaic-cost-center` ([#206](https://github.com/microsoft/mosaic-apim/issues/206)). The report
-doesn't say which path, token or groups were involved. Every path was traced and run through the
-compiled policy instead. The policy did what ADR 0022 says. The documented order had stopped fitting
-how people hold access since ADR 0030 made a cost center's Automatic group grant the usual one:
+doesn't say which path, token or groups were involved, and we have no access to the customer's tenant,
+so **their own configuration isn't confirmed**. We built our own version instead: two teams with
+Automatic access, one person with an old grant under General and one without, each calling with only a
+token. `apps/api/tests/test_attribution_scenario.py` runs it through the services and the compiled
+policy, on a model, a pool and an MCP server. It produces both reported symptoms.
+
+The policy did what ADR 0022 says. The documented order had stopped fitting how people hold access
+since ADR 0030 made a cost center's Automatic group grant the usual one:
 
 | What happens without the header | Why |
 | --- | --- |
@@ -119,8 +124,8 @@ the person's own token. The console reads the directory, and says so when it can
   to the first. The Attribution tab warns about it.
 - A call isn't retried against another grant when its first is out of quota or blocked. It says how
   to name another.
-- An older API image can't read a saved policy, so it must be cleared and applied before a rollback.
-  See [upgrades](../upgrades.md#preserve-ownership-and-handle-non-downgradable-state).
+- An older API image can't read a saved policy, or usage rolled up from gateways applied with this
+  version. Clearing the policy fixes only the first, so a rollback needs an image that includes this. See [upgrades](../upgrades.md#preserve-ownership-and-handle-non-downgradable-state).
 - A default still doesn't order group grants. Use a priority, or the order.
 - The policy grows by a few characters per grant, and by a line per priority.
 

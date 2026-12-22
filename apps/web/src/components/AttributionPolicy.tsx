@@ -269,7 +269,10 @@ function WhoPays({ choices }: { choices: Choices }) {
     {result && <div className={styles.result} role="status">
       {!result.applied
         ? <Text weight="semibold">No access has been applied to this resource&apos;s gateway yet.</Text>
-        : <>
+        : !result.tokensAccepted ? <>
+          <Text weight="semibold">This resource doesn&apos;t accept Microsoft Entra tokens.</Text>
+          <Text size={200} className={styles.muted}>Only keys work here, and a key always charges its own cost center.</Text>
+        </> : <>
           <Text weight="semibold">
             Without the header: {result.charged ? result.charged.name
               : result.refusal ? REFUSAL_TEXT[result.refusal] ?? 'Refused.'

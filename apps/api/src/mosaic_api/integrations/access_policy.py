@@ -187,6 +187,13 @@ _CHOSEN_HINT = (
     f'({_SOURCE} == "inferred" ? " This call named no cost center, so the gateway chose it. To '
     f'charge another you hold a grant under, send the {COST_CENTER_HEADER} header." : "")'
 )
+# The same, where some grants make the gateway ignore the header: for a caller who holds one,
+# sending it would change nothing.
+_CHOSEN_OR_FIXED_HINT = (
+    f'({_SOURCE} == "key" || {_SOURCE} == "header" ? "" : ({_HELD}).Contains("|=i") ? " The '
+    'gateway chose this cost center and ignores the header for you, so only an administrator can '
+    f'change it." : {_CHOSEN_HINT})'
+)
 BUDGET_DENIED = (
     '@("Access denied. Cost center " + (string)context.Variables["mosaic-cost-center"] + '
     '" has used its monthly budget, so its calls are refused until an administrator raises the '
@@ -445,6 +452,14 @@ def _cost_center_ids(parent: ET.Element, grants: Sequence[AccessPolicyGrant]) ->
     _variable(parent, "mosaic-cost-center-id", _expression([*lines, 'return "";']))
 
 
+def _budget_message(message: str, grants: Sequence[AccessPolicyGrant]) -> str:
+    """A budget refusal that offers the header only to a caller whose header is followed."""
+
+    return (
+        message.replace(_CHOSEN_HINT, _CHOSEN_OR_FIXED_HINT) if _ignores_header(grants) else message
+    )
+
+
 def append_budget_check(
     parent: ET.Element,
     publication: AccessPolicyPublication,
@@ -491,7 +506,7 @@ def append_budget_check(
         ),
         reason="budget",
         with_caller=True,
-        message=BUDGET_DENIED,
+        message=_budget_message(BUDGET_DENIED, grants),
     )
     _append_person_budget_check(parent, publication, grants, pattern)
 
@@ -556,7 +571,7 @@ def _append_person_budget_check(
         ),
         reason="person-budget",
         with_caller=True,
-        message=PERSON_BUDGET_DENIED,
+        message=_budget_message(PERSON_BUDGET_DENIED, grants),
     )
 
 

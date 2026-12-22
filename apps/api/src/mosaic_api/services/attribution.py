@@ -6,6 +6,7 @@ MOSAIC explains is read from the last applied policy, never from what was saved 
 
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import structlog
@@ -40,8 +41,11 @@ from mosaic_api.domain import (
     EntitlementResource,
     EntitlementResourceKind,
     McpAccessGrant,
+    McpAccessSnapshot,
     ModelAccessGrant,
+    ModelAccessSnapshot,
     PoolAccessGrant,
+    PoolAccessSnapshot,
     Principal,
     PrincipalKind,
     utc_now,
@@ -73,36 +77,47 @@ _PRIORITY_KINDS: dict[PrincipalKind, PriorityKind] = {
 CHANGED = "The attribution settings changed since you opened them. Reload and try again."
 
 
-async def applied_grants(
-    gateways: GatewayRepository, tenant_id: str, resource: EntitlementResource
-) -> list[AppliedGrant] | None:
-    """The enabled grants the resource's gateway last applied; None when none ever were."""
+@dataclass(frozen=True)
+class AppliedAccess:
+    """What a resource's gateway last applied: its enabled grants, and whether it takes tokens."""
 
-    grants: Sequence[AppliedGrant]
+    grants: list[AppliedGrant]
+    tokens_accepted: bool
+
+
+async def applied_access(
+    gateways: GatewayRepository, tenant_id: str, resource: EntitlementResource
+) -> AppliedAccess | None:
+    """The access the resource's gateway last applied; None when none ever was."""
+
+    snapshot: ModelAccessSnapshot | PoolAccessSnapshot | McpAccessSnapshot | None = None
+    grants: Sequence[AppliedGrant] = []
     if resource.kind == EntitlementResourceKind.MODEL_API:
         model = await gateways.get_model_api(tenant_id, resource.id)
         if model is None or model.publication_id is None:
             return None
         publication = await gateways.get_publication(tenant_id, model.publication_id)
-        if publication is None or publication.applied_access is None:
-            return None
-        grants = publication.applied_access.grants
+        if publication is not None and publication.applied_access is not None:
+            snapshot = publication.applied_access
+            grants = snapshot.grants
     elif resource.kind == EntitlementResourceKind.POOL_MODEL:
         pool = await gateways.get_model_pool(tenant_id, resource.scope_id or "")
-        if pool is None or pool.applied_access is None:
-            return None
-        grants = pool.applied_access.grants_for(resource.id)
+        if pool is not None and pool.applied_access is not None:
+            snapshot = pool.applied_access
+            grants = pool.applied_access.grants_for(resource.id)
     elif resource.kind == EntitlementResourceKind.MCP_SERVER:
         server = await gateways.get_mcp_server(tenant_id, resource.id)
         if server is None or server.publication_id is None:
             return None
         mcp = await gateways.get_mcp_publication(tenant_id, server.publication_id)
-        if mcp is None or mcp.applied_access is None:
-            return None
-        grants = mcp.applied_access.grants
-    else:
+        if mcp is not None and mcp.applied_access is not None:
+            snapshot = mcp.applied_access
+            grants = mcp.applied_access.grants
+    if snapshot is None:
         return None
-    return [grant for grant in grants if grant.enabled]
+    return AppliedAccess(
+        [grant for grant in grants if grant.enabled], snapshot.settings.entra_enabled
+    )
 
 
 async def caller_from_directory(
@@ -378,31 +393,49 @@ class AttributionService:
                 "A security group never calls. Choose one of its members.",
                 details={"reason": "groupIsNotACaller"},
             )
-        grants = await applied_grants(self._gateways, actor.tenant_id, request.resource)
-        if grants is None:
+        access = await applied_access(self._gateways, actor.tenant_id, request.resource)
+        if access is None:
             return AttributionCheckResult(applied=False)
+        if not access.tokens_accepted:
+            # The gateway refuses a token before it looks for a grant, so nobody pays this way.
+            return AttributionCheckResult(tokens_accepted=False)
+        grants = access.grants
         book = await load_book(self._repository, actor.tenant_id)
         caller, groups_known = await caller_from_directory(self._lookup, principal, grants)
         outcome = resolve(grants, caller)
 
+        matched = [grant for grant, _ in held_grants(grants, caller)]
+
         def described(grant: AppliedGrant) -> AttributionCheckCostCenter:
             ref = book.ref(grant.cost_center_id)
+            # A caller can hold a center twice, directly and through a group, on different terms.
+            modes = {
+                attribution_mode(item)
+                for item in matched
+                if item.cost_center_id == grant.cost_center_id
+            }
             return AttributionCheckCostCenter(
                 id=grant.cost_center_id,
                 name=ref.name if ref else grant.cost_center_code,
                 code=ref.code if ref else grant.cost_center_code,
-                mode=attribution_mode(grant),
+                mode=(
+                    "infer-only"
+                    if "infer-only" in modes
+                    else "header-required"
+                    if modes == {"header-required"}
+                    else "header-optional"
+                ),
                 via_group_name=grant.display_name if grant.is_group_grant else None,
             )
 
         held: dict[str, AttributionCheckCostCenter] = {}
-        for grant, _ in held_grants(grants, caller):
+        for grant in matched:
             held.setdefault(grant.cost_center_id, described(grant))
         return AttributionCheckResult(
             charged=described(outcome.grant) if outcome.grant else None,
             reason=outcome.reason,
             refusal=outcome.refusal,
-            header_ignored=any(item.mode == "infer-only" for item in held.values()),
+            header_ignored=any(attribution_mode(grant) == "infer-only" for grant in matched),
             held=list(held.values()),
             groups_known=groups_known,
         )

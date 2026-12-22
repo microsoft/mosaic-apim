@@ -273,9 +273,16 @@ def describe_attribution(grant: AttributionGrant) -> str:
         parts.append(f"position {value.rank + 1} in the organization's order")
     if value.own_default:
         parts.append("the holder's own default goes first")
-    if value.preferences:
-        count = len(value.preferences)
-        parts.append(f"{count} person or group {'priority' if count == 1 else 'priorities'}")
+    # Whose priority, and where in it, so a review shows a reordering and not only a new rule.
+    parts += [
+        f"position {item.position + 1} in the priority for "
+        + (
+            f"caller {item.object_id}"
+            if item.kind == "caller"
+            else f"group {item.object_id}, group rule {item.order}"
+        )
+        for item in value.preferences
+    ]
     if value.refuse_undecided:
         parts.append("undecided calls are refused")
     return "; ".join(parts)
@@ -525,3 +532,5 @@ class AttributionCheckResult(MosaicModel):
     held: list[AttributionCheckCostCenter] = Field(default_factory=list)
     groups_known: bool = True
     applied: bool = True
+    # False when the resource takes keys only. A key charges its own cost center.
+    tokens_accepted: bool = True

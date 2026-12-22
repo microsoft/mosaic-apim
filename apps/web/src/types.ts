@@ -353,6 +353,8 @@ export interface AttributionCheckResult {
   held: AttributionCheckCostCenter[]
   groupsKnown: boolean
   applied: boolean
+  /** False when the resource takes keys only. */
+  tokensAccepted: boolean
 }
 
 export interface CostCenterSettings {

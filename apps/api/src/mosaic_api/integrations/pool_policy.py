@@ -1183,6 +1183,7 @@ def _governed_fragment(
         _variable(token, "mosaic-token-held", "")
         attributed = _has_attribution(grants)
         if attributed:
+            _variable(token, "mosaic-held", "")
             _variable(token, "mosaic-held-codes", "")
             _variable(token, "mosaic-cost-center-refusal", "")
         by_model: dict[str, list[PoolAccessGrant]] = defaultdict(list)
