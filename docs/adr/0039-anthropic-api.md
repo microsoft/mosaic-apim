@@ -104,8 +104,8 @@ no prices for it.
 ## Not included
 
 - **Token exchange** instead of a key. It should be built once for Google, OpenAI and Anthropic.
-- **Gateways in Azure Government.** MOSAIC doesn't use backend keys there yet
-  ([#243](https://github.com/microsoft/mosaic-apim/issues/243)).
+- **Gateways in Azure Government.** MOSAIC uses a backend key there only for AWS Bedrock
+  ([ADR 0041](0041-bedrock-from-azure-government.md)).
 - **Anthropic's usage and cost reports.** They need the administrator key, which has to stay away from
   the gateway.
 
