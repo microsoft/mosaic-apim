@@ -2221,7 +2221,7 @@ async def seed_estate(services: DemoServices, tenant_id: str) -> Estate:
     # Saved before the grants are applied, so the gateways already enforce what the console shows.
     policy = await services.attribution.get(admin)
     await services.attribution.save(
-        admin,
+        Actor(ADMIN.object_id, tenant_id, name=ADMIN.label),
         AttributionPolicyUpdate(
             revision=policy.revision,
             mode="header-optional",
