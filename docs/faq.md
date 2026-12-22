@@ -370,6 +370,21 @@ Management metadata, usage, and the separately stored management credential are 
 commercial hosting arrangement. This requires organizational approval and is not a sovereignty
 or compliance guarantee. See [Azure Government](azure-government.md).
 
+## Can an Azure Government gateway use Claude?
+
+Yes, through AWS Bedrock. Register the Bedrock host for Azure Government gateways, with its API key
+in an Azure Government Key Vault. You can then publish Claude Sonnet 5.5 in AWS GovCloud (US), or
+put other Claude models in a pool. Prompts leave Azure Government for AWS, and MOSAIC names the AWS
+region in every review. If you choose a commercial AWS region, MOSAIC warns you but doesn't stop
+you. Grants can limit calls, not tokens. See
+[For Azure Government gateways](model-endpoints.md#for-azure-government-gateways).
+
+## Why does MOSAIC refuse Bedrock's FIPS hosts?
+
+AWS documents the Messages API on its regular Bedrock hosts, and doesn't say whether a FIPS host
+serves it or accepts a Bedrock API key. MOSAIC won't send a key to a host on a guess. See
+[ADR 0041](adr/0041-bedrock-from-azure-government.md).
+
 ## What keeps working if MOSAIC is unavailable?
 
 Existing APIM routes continue using their applied configuration; MOSAIC is not a synchronous

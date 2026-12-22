@@ -286,7 +286,9 @@ def build_endpoint_service(
         secret_resolver=kwargs.pop("secret_resolver", None),
         key_probe=kwargs.pop("key_probe", None),
         vault_locator=kwargs.pop("vault_locator", None),
+        vault_locator_factory=kwargs.pop("vault_locator_factory", None),
         key_store=kwargs.pop("key_store", None),
+        connection_validator=kwargs.pop("connection_validator", None),
     )
 
 

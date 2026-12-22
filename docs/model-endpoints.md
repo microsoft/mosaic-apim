@@ -549,12 +549,17 @@ in Key Vault. Requests to these models, prompts included, leave Azure, and AWS p
 
 What MOSAIC does with it:
 
-- **It registers a host once.** Every AWS account in a region shares the region's hosts. To use
-  another key, replace the endpoint's key. The region comes from the host. FIPS, China, and
-  control-plane hosts are refused, and so is a model ARN, which provisioned throughput needs.
+- **It registers a host once for each Azure cloud.** Every AWS account in a region shares the
+  region's hosts. To use another key, replace the endpoint's key. The region comes from the host.
+  FIPS, China, and control-plane hosts are refused, and so is a model ARN, which provisioned
+  throughput needs. FIPS hosts are refused because AWS documents the Messages API only on
+  `bedrock-runtime` and `bedrock-mantle`, and doesn't say whether a FIPS host serves it or accepts
+  a Bedrock API key.
 - **Pools remain supported.** Standalone governed publication is also available for the exact
   `anthropic.claude-sonnet-5` declaration on `https://bedrock-mantle.us-east-1.api.aws`,
-  on an APIM v2 gateway. Other model/origin tuples are shown as not publishable with a reason.
+  on an APIM v2 gateway. An Azure Government gateway can also publish
+  `anthropic.claude-sonnet-5-5` on `https://bedrock-mantle.us-gov-west-1.api.aws`. Other
+  model/origin tuples are shown as not publishable with a reason.
   See [standalone Bedrock publication](model-publishing.md#standalone-bedrock).
 - **Registration never sends the key to AWS.** AWS has no unbilled request a Bedrock API key can make, so
   registration and **Check access** only read the key from Key Vault, and say so. A pool member on
@@ -572,6 +577,40 @@ What MOSAIC does with it:
 - **It warns that token counting may fail on `bedrock-runtime`.** AWS documents the Anthropic
   API's token counting only on `bedrock-mantle` hosts, so a pool's plan says a token count sent to
   a `bedrock-runtime` member may fail. A governed pool doesn't offer token counting.
+
+### For Azure Government gateways
+
+An Azure Government gateway can call Claude on Bedrock too. The key has to be in an Azure Government
+Key Vault, because the gateway reads it from there with its own identity.
+[ADR 0041](adr/0041-bedrock-from-azure-government.md) explains the design.
+
+1. **Connect Azure Government** if you haven't:
+   [Configure a management connection](azure-government.md#configure-a-management-connection).
+2. **Store the Bedrock API key** as a secret in an Azure Government Key Vault. For AWS GovCloud (US),
+   create the key in your GovCloud account.
+3. **Assign two roles on that vault.** Give each gateway's managed identity **Key Vault Secrets
+   User**, so it can read the key. Give the connection's service principal **Reader**, so MOSAIC can
+   check that the vault and secret exist and who can read them. Reader doesn't show secret values.
+4. **Register the host.** On the **AWS Bedrock** tab, answer **Which gateways will call this
+   endpoint?** with **Azure Government gateways**. Choose the connection, then give the host, the
+   secret's URI and the model IDs. Through the API, add `azureCloud` set to `government`,
+   `azureConnectionId` and `credentialSecretUri`.
+
+What's different:
+
+- **Prompts leave Azure Government.** The form, the endpoint's page and every review say which AWS
+  region they go to. With a cross-region model ID, such as `us-gov.anthropic.<model>`, AWS may
+  process them in other regions too. Any Bedrock region is accepted. If it's a commercial AWS
+  region, MOSAIC says so plainly and leaves the decision to you.
+- **MOSAIC never reads the key.** It can't take a pasted key, because its own vault is in commercial
+  Azure. **Check access** reports whether the secret exists, is enabled and can be read by each
+  gateway. It can't tell whether the value is right.
+- **You rotate the key in the vault.** Add a new version of the same secret, and allow for API
+  Management's refresh delay of up to four hours.
+- **You can limit calls, not tokens.** API Management counts Claude tokens only on v2 tiers, which
+  Azure Government doesn't have.
+- **AWS bills GovCloud usage through your standard AWS account.** See
+  [Pricing](pricing.md#connections-and-least-privilege).
 
 ## Anthropic API endpoints
 

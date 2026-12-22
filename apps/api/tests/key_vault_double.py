@@ -109,6 +109,10 @@ class FakeKeyVaultArm:
         # Whether a subscription-wide resource search finds the vault, as it does only for an
         # identity that can read it.
         self.searchable = True
+        # The secrets Resource Manager describes, and whether each is enabled. It never gives a
+        # secret's value, and neither does this.
+        self.secrets: dict[str, bool] = {}
+        self.secrets_readable = True
         self.requests: list[str] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
@@ -134,6 +138,16 @@ class FakeKeyVaultArm:
             return httpx.Response(
                 200,
                 json={"id": VAULT_ID, "name": VAULT_NAME, "properties": self.properties},
+            )
+        if path.casefold().startswith(f"{VAULT_ID}/secrets/".casefold()):
+            if not self.secrets_readable:
+                return _denied()
+            secret = path.rsplit("/", 1)[-1]
+            if secret not in self.secrets:
+                return httpx.Response(404, json={"error": {"code": "SecretNotFound"}})
+            attributes = {"enabled": self.secrets[secret]}
+            return httpx.Response(
+                200, json={"id": path, "name": secret, "properties": {"attributes": attributes}}
             )
         authorization = f"{VAULT_ID}/providers/Microsoft.Authorization/"
         if path.casefold().startswith(authorization.casefold()):
