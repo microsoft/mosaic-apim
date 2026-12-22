@@ -381,6 +381,13 @@ class FakeDeploymentServices(FakeCognitiveServices):
         self.operation_poll_status: int | None = None
         self._created_names: set[str] = set()
 
+    def _capabilities(self, wanted: dict[str, Any]) -> dict[str, Any]:
+        for item in self.models:
+            model = item.get("model", item)
+            if all(model.get(key) == wanted.get(key) for key in ("format", "name", "version")):
+                return dict(model.get("capabilities") or {})
+        return {}
+
     def handler(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path == "/operations/model-deployment":
@@ -413,6 +420,11 @@ class FakeDeploymentServices(FakeCognitiveServices):
                     "id": path, "name": name,
                     "type": "Microsoft.CognitiveServices/accounts/deployments",
                     **payload,
+                    # Azure adds the model's capabilities, which publishing depends on.
+                    "properties": {
+                        **payload["properties"],
+                        "capabilities": self._capabilities(payload["properties"]["model"]),
+                    },
                 })
                 self._created_names.add(name)
                 if self.timeout_after_write:

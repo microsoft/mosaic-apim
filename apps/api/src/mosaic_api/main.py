@@ -79,6 +79,7 @@ from mosaic_api.integrations.teams import (
 from mosaic_api.mcp_publishing_api import mcp_publishing_router
 from mosaic_api.model_deployments_api import model_deployments_router
 from mosaic_api.model_lifecycle_api import model_lifecycle_router
+from mosaic_api.model_onboarding_api import model_onboarding_router
 from mosaic_api.model_pools_api import model_pools_router
 from mosaic_api.notification_delivery_api import notification_delivery_router
 from mosaic_api.notification_inbox_api import notifications_router, portal_notifications_router
@@ -127,9 +128,12 @@ from mosaic_api.repositories import (
     UsageRollupRepository,
 )
 from mosaic_api.repositories.cosmos_approvals import CosmosApprovalRepository
+from mosaic_api.repositories.cosmos_model_onboarding import CosmosModelOnboardingRepository
 from mosaic_api.repositories.cosmos_notifications import CosmosNotificationRepository
 from mosaic_api.repositories.memory_approvals import InMemoryApprovalRepository
+from mosaic_api.repositories.memory_model_onboarding import InMemoryModelOnboardingRepository
 from mosaic_api.repositories.memory_notifications import InMemoryNotificationRepository
+from mosaic_api.repositories.model_onboarding import ModelOnboardingRepository
 from mosaic_api.repositories.notifications import NotificationPersistence
 from mosaic_api.services import (
     DirectoryService,
@@ -171,8 +175,10 @@ from mosaic_api.services.feature_readiness import (
 )
 from mosaic_api.services.mcp_endpoints import build_mcp_client_factory
 from mosaic_api.services.mcp_publishing import McpPublishingService
+from mosaic_api.services.model_advisor import ModelAdvisorService
 from mosaic_api.services.model_deployments import ModelDeploymentService
 from mosaic_api.services.model_lifecycle import ModelLifecycleService
+from mosaic_api.services.model_onboarding import build_model_onboarding
 from mosaic_api.services.model_pools import ModelPoolService
 from mosaic_api.services.notification_digests import (
     DigestNotificationDispatcher,
@@ -259,6 +265,7 @@ def create_app(
         approval_repository: InMemoryApprovalRepository | CosmosApprovalRepository
         notification_events: dict[tuple[str, str], NotificationEvent] = {}
         notification_repository: NotificationPersistence
+        onboarding_repository: ModelOnboardingRepository
         operation_source: NotificationRunSource
         retention_probes: tuple[CapabilityProbe, ...] = ()
         if app_settings.repository_backend is RepositoryBackend.MEMORY:
@@ -286,6 +293,9 @@ def create_app(
                 events=notification_events,
                 audit_events=repository.audit_events,
             )
+            onboarding_repository = InMemoryModelOnboardingRepository(
+                notification_events=notification_events
+            )
             operation_source = InMemoryNotificationRunSource(
                 gateway_repository.sync_runs,
                 gateway_repository.publish_runs,
@@ -295,6 +305,13 @@ def create_app(
         else:
             cosmos_client = CosmosClient(str(app_settings.cosmos_endpoint), credential=credential)
             approval_repository = CosmosApprovalRepository(
+                cosmos_client,
+                app_settings.cosmos_database,
+                app_settings.cosmos_desired_state_container,
+                app_settings.cosmos_audit_events_container,
+                owns_client=False,
+            )
+            onboarding_repository = CosmosModelOnboardingRepository(
                 cosmos_client,
                 app_settings.cosmos_database,
                 app_settings.cosmos_desired_state_container,
@@ -874,6 +891,26 @@ def create_app(
         )
         app.state.pricing_repository = pricing_repository
         app.state.pricing_service = pricing_service
+        model_onboarding_service = build_model_onboarding(
+            onboarding_repository,
+            tenant_id=app_settings.tenant_id,
+            lifecycle=app.state.model_lifecycle_service,
+            endpoints=endpoint_repository,
+            gateways=gateway_repository,
+            environments=environment_repository,
+            executors=(model_deployment_service,),
+            pricing=pricing_service,
+            publishing=publishing_service,
+            pools=model_pool_service,
+            hosting_verified=app_settings.scheduled_workers_always_on,
+        )
+        app.state.model_onboarding_repository = onboarding_repository
+        app.state.model_onboarding_service = model_onboarding_service
+        app.state.model_advisor_service = ModelAdvisorService(
+            onboarding_repository,
+            endpoints=endpoint_repository,
+            assistant=approval_ai_service,
+        )
         app.state.billing_pricing_scheduler = billing_pricing_scheduler
         app.state.usage_rollup_repository = rollup_repository
         app.state.telemetry_service = telemetry_service
@@ -1256,6 +1293,17 @@ def create_app(
                 ),
             )
         ]
+        # Not a notification worker: it runs whether or not notifications are on. It does nothing
+        # until an administrator turns watching on or saves a policy.
+        onboarding_worker = ScheduledFeatureWorker(
+            notification_repository,
+            gateway_repository,
+            model_onboarding_service.run_once,
+            tenant_id=app_settings.tenant_id,
+            name="modelOnboarding",
+            interval_seconds=60,
+            timeout_seconds=600,
+        )
         # Budgets are judged from rolled-up usage, so the check runs only where there is some.
         budget_loop = app_settings.budgets_enabled and uses_rollups
         app.state.authenticator = authenticator
@@ -1312,6 +1360,11 @@ def create_app(
         if notification_loops:
             for worker in feature_workers:
                 worker.start()
+        if (
+            app_settings.model_onboarding_enabled
+            and app_settings.environment is not Environment.TEST
+        ):
+            onboarding_worker.start()
         notification_task = (
             asyncio.create_task(
                 notification_service.run(
@@ -1355,8 +1408,9 @@ def create_app(
                 notification_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await notification_task
-            for worker in feature_workers:
+            for worker in (*feature_workers, onboarding_worker):
                 await worker.aclose()
+            await model_onboarding_service.aclose()
             if approval_task is not None:
                 approval_task.cancel()
                 with suppress(asyncio.CancelledError):
@@ -1527,6 +1581,7 @@ def create_app(
     app.include_router(model_pools_router)
     app.include_router(model_deployments_router)
     app.include_router(model_lifecycle_router)
+    app.include_router(model_onboarding_router)
     app.include_router(directory_router)
     app.include_router(analytics_router)
     app.include_router(pricing_router)

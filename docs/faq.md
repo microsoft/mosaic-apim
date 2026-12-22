@@ -337,11 +337,21 @@ caller at any time. See
 
 ## Does MOSAIC deploy new model versions by itself?
 
-No. **Model discovery** shows new and changed versions when an administrator runs it on a registered
-Azure account. The administrator can save a draft for a version, but deploying, publishing and
-granting access each stay a separate reviewed step. A listed version isn't deployed, and a deployed
-version isn't available to anyone yet. See
-[Discover model changes](model-endpoints.md#discover-model-changes).
+Not unless you tell it to. MOSAIC can check your Azure accounts for new models, and an onboarding
+policy can prepare a deployment for you to approve with one click. A policy can also deploy without
+asking, but only after you turn on automatic deployment, and only inside limits you set: environment,
+hours, price, and how many in 30 days. Anything outside them waits for you.
+
+It never upgrades, resizes or replaces a deployment you already have. A new version is always a new
+deployment beside the old one, and nobody can call it until you give a cost center access. See
+[Onboard new models](model-onboarding.md).
+
+## Can a policy spend more than I expect?
+
+An automatic policy needs a known price. It won't deploy a model that isn't on the price list, one that
+costs more than your ceiling, or provisioned capacity unless you set a monthly limit. Pay-as-you-go
+deployments cost nothing until someone calls them. Budgets still apply to every call. See
+[Deploy without asking](model-onboarding.md#deploy-without-asking).
 
 ## Does a model have to belong to a cost center?
 

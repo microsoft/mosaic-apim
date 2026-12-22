@@ -22,6 +22,11 @@ The model-discovery shot compares two complete reads of the fictional Azure Open
 Between them the fixture adds two versions, deprecates one and withdraws one, then saves a draft for
 one new version with three cost centers. It does not deploy, apply, grant, or call a model.
 
+The new-models shots use the real onboarding service over the same fictional accounts. It finds the
+models, applies two policies and prepares two plans. One finished plan is recorded, not run: deploying
+and publishing another model would change the figures on every other page. The reads are dated to a
+weekday morning, and the AI summary is fixed text, not a model's answer.
+
 The User-only console handoff shots render the real access gate and theme in the isolated
 `scripts/screenshots/console-access` fixture. Only that tooling aliases MSAL to the fictional demo
 user and intercepts the role check; neither product build gains a preview route or authentication
@@ -481,6 +486,10 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-endpoint-evidence` | Console | `/models?tab=endpoints`, fictional Contoso AI Lab selected, with unconfirmed URL/provider facts and a dated check saved under an older readiness-rule revision | Light | Endpoint facts and saved access evidence |
 | `console-model-discovery` | Console | Model endpoints → **Model discovery**, every version with its change, catalog, deployment, publication, access and draft | Light | Discover model changes |
 | `console-model-discovery-draft` | Console | The same page filtered to **New or changed**, one version open with a saved draft for three cost centers | Dark | Draft a rollout |
+| `console-new-models` | Console | `/models?tab=newModels`, the plan for fictional gpt-4.1 waiting for approval, with its checks, AI summary and history | Light | New models |
+| `console-new-model-stopped` | Console | The same section with Phi-4-mini-instruct selected: an automatic policy stopped because the price list has no price | Dark | Automation that stops when unsure |
+| `console-onboarding-policies` | Console | `/models?tab=newModels&view=policies`, the automatic **Foundry open models** policy selected | Dark | Onboarding policies |
+| `console-onboarding-policy-limits` | Console | That policy's editor with the **Safety limits** pop-up open, never saved | Light | Safety limits |
 | `console-deployment-readiness` | Console | `/models?tab=endpoints`, fictional Contoso Azure OpenAI selected with simulated missing deployment write and an empty subscription quota response; no roles changed | Dark | Deployment readiness |
 | `console-deploy-model` | Console | `/models?tab=endpoints`, **Deploy model** on the fictional Azure OpenAI account; deployment readiness, management opt-in, version/SKU/quota configuration, no Azure create | Light | Deploy an Azure model |
 | `console-deploy-model-review` | Console | The same workflow's **Review deployment** step with exact target, native capacity, quota, billing/residency warnings, and unsubmitted **Deploy to Azure** action | Dark | Review before Azure creation |

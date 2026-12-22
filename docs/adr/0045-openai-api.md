@@ -1,4 +1,4 @@
-# ADR (next free number): GPT models from the OpenAI API
+# ADR 0045: GPT models from the OpenAI API
 
 **Status:** Accepted. Tested offline against doubles of Key Vault and API Management. No call has been
 made to OpenAI. Apply stays off until a real gateway has

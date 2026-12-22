@@ -8,11 +8,13 @@ import asyncio
 import hashlib
 import json
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from itertools import batched
 from uuid import UUID
+
+import structlog
 
 from mosaic_api.cost_centers import CostCenterBook
 from mosaic_api.domain import (
@@ -59,6 +61,10 @@ from mosaic_api.repositories import (
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.environments import load_environment_catalog
 
+logger = structlog.get_logger()
+
+DiscoveryListener = Callable[[ModelEndpoint, DiscoveryRun, list[DiscoveryRow]], Awaitable[None]]
+
 _TIMEOUT = timedelta(minutes=5)
 # A publisher that only one side names isn't a conflict. These two must be equal: they say where a
 # customer's own model came from, so a missing value means a different model.
@@ -71,6 +77,24 @@ def _digest(obj: object) -> str:
 
 def _triple(model: DeploymentModelRef) -> tuple[str, str, str]:
     return model.model_format, model.model_name, model.model_version
+
+
+def _model_key(model: DeploymentModelRef) -> tuple[str, str]:
+    return model.model_format.casefold(), model.model_name.casefold()
+
+
+def _added_skus(old: DiscoveryRow, new: DiscoveryRow) -> list[str]:
+    """Types this version gained, kept from read to read until it loses them again.
+
+    A read from before MOSAIC recorded types says nothing about them, so it adds none.
+    """
+    if old.sku_names is None or new.sku_names is None:
+        return []
+    before = {name.casefold() for name in old.sku_names}
+    kept = {name.casefold() for name in old.added_sku_names}
+    return [
+        name for name in new.sku_names if name.casefold() not in before or name.casefold() in kept
+    ]
 
 
 def _same_model(left: DeploymentModelRef, right: DeploymentModelRef) -> bool:
@@ -125,6 +149,7 @@ def compare_reading(
 ) -> tuple[list[DiscoveryRow], list[str], bool]:
     """Compare one complete read with the last. Returns rows, findings, and whether it's usable."""
     previous = {row.proposal_id: row for row in baseline}
+    known_models = {_model_key(row.model) for row in baseline}
     current: dict[str, DiscoveryRow] = {}
     by_triple: dict[tuple[str, str, str], list[DiscoveryRow]] = defaultdict(list)
 
@@ -147,6 +172,9 @@ def compare_reading(
             return [], ["The catalog repeated an exact version. Review it manually."], False
         candidate.lifecycle_status = listing.lifecycle_status
         candidate.catalog_digest = listing.facts_digest
+        candidate.capabilities = listing.capabilities
+        candidate.sku_names = listing.sku_names
+        candidate.is_default_version = listing.is_default_version
         old = previous.get(candidate.proposal_id)
         if old is not None and old.listed:
             if old.catalog_digest != candidate.catalog_digest:
@@ -155,6 +183,11 @@ def compare_reading(
                 candidate.change = old.change
             else:
                 candidate.change = "unchanged"
+            candidate.introduces = old.introduces if candidate.change == "new" else None
+            candidate.added_sku_names = _added_skus(old, candidate)
+        elif candidate.change == "new":
+            known = _model_key(listing.model) in known_models
+            candidate.introduces = "version" if known else "model"
         current[candidate.proposal_id] = candidate
         by_triple[_triple(listing.model)].append(candidate)
 
@@ -235,6 +268,24 @@ class ModelLifecycleService:
         self._environments = environments
         self._cost_centers = cost_centers
         self._sources = tuple(sources)
+        self._listeners: list[DiscoveryListener] = []
+
+    def add_listener(self, listener: DiscoveryListener) -> None:
+        """Call ``listener`` after each complete read is saved, whoever asked for the read."""
+        self._listeners.append(listener)
+
+    def supports(self, endpoint: ModelEndpoint) -> bool:
+        return self._source(endpoint) is not None
+
+    async def latest_reads(
+        self, endpoint: ModelEndpoint
+    ) -> tuple[DiscoveryRun | None, DiscoveryRun | None]:
+        """The last attempt and the last complete read, without reading the provider."""
+        _, latest, complete, _ = await self._snapshot(endpoint)
+        return latest, complete
+
+    async def rows(self, endpoint: ModelEndpoint, run: DiscoveryRun) -> list[DiscoveryRow]:
+        return await self._repository.list_discovery_rows(endpoint.tenant_id, run.id)
 
     def _source(self, endpoint: ModelEndpoint) -> LifecycleSource | None:
         return next((item for item in self._sources if item.supports(endpoint)), None)
@@ -409,6 +460,13 @@ class ModelLifecycleService:
             [run, claimed_head],
             self._audit(actor, f"modelDiscovery.{run.status}", endpoint_id, run.id),
         )
+        if run.status == "complete":
+            for listener in self._listeners:
+                try:
+                    await listener(current, run, rows)
+                except Exception:
+                    # The read stands. A listener works from saved rows, so the next one catches up.
+                    logger.exception("model_discovery_listener_failed", run_id=run.id)
         return run
 
     async def _retry(self, endpoint: ModelEndpoint, run_id: str) -> DiscoveryRun:

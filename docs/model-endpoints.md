@@ -157,8 +157,11 @@ A save names the read it was based on (`evidenceRunId`, `evidenceDigest`) and th
 replaces (`expectedRevision`). It's refused if either has moved on.
 
 Removing a registration hides its discovery records, and registering the account again starts a new
-baseline. There's no scheduled detection or automatic onboarding;
-[#209](https://github.com/microsoft/mosaic-apim/issues/209) tracks those.
+baseline.
+
+To have MOSAIC read the catalog on a schedule, tell administrators what is new, and prepare the
+deployment, see [Onboard new models](model-onboarding.md). A read here and a scheduled one save the
+same records, so either finds the same models.
 
 ## Deploy a new Azure model
 
@@ -683,7 +686,7 @@ Claude Console.
 MOSAIC can use models directly from OpenAI, with a project's API key held in Key Vault. A model can be
 [published on its own](model-publishing.md#models-from-the-openai-api), but not added to a model pool.
 Requests to these models, prompts included, leave Azure, and OpenAI processes them.
-The [decision record](adr/next-openai-api.md) explains the design.
+[ADR 0045](adr/0045-openai-api.md) explains the design.
 
 1. **Create an API key** in the OpenAI project whose models you want to serve. Don't use an
    administrator key. It manages your whole organization and can't call a model. MOSAIC refuses one you

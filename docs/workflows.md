@@ -47,6 +47,20 @@ separately. A model can serve several cost centers, and publishing it needs none
 See [model endpoints](model-endpoints.md#discover-model-changes) and the
 [walkthrough](walkthroughs/new-model-version.md).
 
+## Onboard new models by policy
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/workflow-model-onboarding-dark.png">
+  <img src="images/diagrams/workflow-model-onboarding.png" width="100%" alt="Onboard a new model. 1 A scheduled check reads the account's catalog. 2 Something new becomes an event, and administrators are told. 3 A policy that covers it prepares a plan from live quota, price and permission. The plan then goes one of two ways: 4 an administrator approves it, or 5 an automatic policy starts it when every safety limit is met. Either way MOSAIC checks again, then 6 creates the deployment in Azure and 7 publishes it on a gateway or adds it to a pool. 8 Giving a cost center access stays a separate step.">
+</picture>
+
+Watching and automatic deployment are separate switches, and both start off. A plan whose facts have
+changed is never applied: MOSAIC shows the new one instead. An automatic policy that isn't sure hands
+its plan to a person. Existing deployments are never changed.
+
+See [Onboard new models](model-onboarding.md) and the
+[walkthrough](walkthroughs/onboard-new-models.md).
+
 ## Set up an Entra-backed cost center
 
 This is the custom-center workflow. General is exempt from the mandatory group; Government

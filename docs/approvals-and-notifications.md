@@ -209,11 +209,16 @@ The reviewer sees that exclusion and must inspect the recorded answers themselve
 advisory evidence, including optional justification, retains its current allowlist. No question
 or answer is copied into notification delivery, audit/log payloads, or a new answer export.
 
+The same configured model can also [summarise a new model](model-onboarding.md#the-ai-summary) for the
+administrator reviewing its onboarding plan. That call has its own instructions and answer format, and
+sees no access request.
+
 ## Choose personal notifications
 
 Administrators and portal users have separate preferences, even when the same person has both
 roles. Configure request changes, access changes, operational issues where authorized, usage and
-budgets, and integration health independently.
+budgets, and integration health independently. [New models and their plans](model-onboarding.md#notifications-and-audit)
+come under operational issues.
 
 In-app notifications start on. Email, private Teams, and recurring summaries start off. For each
 available external channel, choose off, immediate, or an explicitly scheduled digest. Set the
@@ -316,6 +321,7 @@ enforcement: existing dollar budgets remain monthly and reset at the UTC calenda
 | `MOSAIC_NOTIFICATION_INTERVAL_SECONDS` | `30` | Notification/source polling interval, 10-3,600 seconds. |
 | `MOSAIC_APPROVAL_EVALUATOR_ENABLED` | `true` | Enable evaluation of explicitly enabled approval policies. No policy is enabled by this switch alone. |
 | `MOSAIC_APPROVAL_INTERVAL_SECONDS` | `60` | Policy polling interval, 10-3,600 seconds. |
+| `MOSAIC_MODEL_ONBOARDING_ENABLED` | `true` | Run the worker that [checks for new models](model-onboarding.md) and moves their plans along. Watching and automatic deployment stay off until an administrator turns them on. |
 | `MOSAIC_SCHEDULED_WORKERS_ALWAYS_ON` | `false` | Deployment declaration only. Verify actual Always On/minimum replicas and heartbeat evidence. |
 | `MOSAIC_FRONTEND_URL` | None | Administrator-console origin without credentials, path, query, or fragment; HTTPS in Azure. |
 | `MOSAIC_PORTAL_URL` | None | Portal origin without credentials, path, query, or fragment; HTTPS in Azure. |
