@@ -728,15 +728,8 @@ class ModelEndpointService:
                 ],
             )
             endpoint = self._external_registered(endpoint)
-            if credential is not None:
-                await self._repository.save_credential(
-                    credential, self._audit(actor, "credentialReference.recorded", credential.id)
-                )
-            return await self._repository.create_endpoint(
-                endpoint,
-                self._audit(
-                    actor, "modelEndpoint.registered", endpoint.id, _approval_details(private)
-                ),
+            return await self._save_keyed(
+                actor, endpoint, credential, details=_approval_details(private)
             )
 
     @staticmethod
@@ -1275,7 +1268,12 @@ class ModelEndpointService:
             )
 
     async def _save_keyed(
-        self, actor: Actor, endpoint: ModelEndpoint, credential: CredentialReference
+        self,
+        actor: Actor,
+        endpoint: ModelEndpoint,
+        credential: CredentialReference | None,
+        *,
+        details: dict[str, Any] | None = None,
     ) -> ModelEndpoint:
         """Record a registration, unless another one took its place since it was checked.
 
@@ -1293,11 +1291,12 @@ class ModelEndpointService:
                     f"This model endpoint is already registered, as {existing.name}.",
                     details={"id": existing.id, "name": existing.name},
                 )
-            await self._repository.save_credential(
-                credential, self._audit(actor, "credentialReference.recorded", credential.id)
-            )
+            if credential is not None:
+                await self._repository.save_credential(
+                    credential, self._audit(actor, "credentialReference.recorded", credential.id)
+                )
             return await self._repository.create_endpoint(
-                endpoint, self._audit(actor, "modelEndpoint.registered", endpoint.id)
+                endpoint, self._audit(actor, "modelEndpoint.registered", endpoint.id, details)
             )
 
     async def _register_compatible(

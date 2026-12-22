@@ -336,8 +336,9 @@ no other gateway may call it. See [Self-hosted vLLM and NVIDIA NIM](self-hosted-
 ## Why does MOSAIC refuse my model server's address?
 
 MOSAIC accepts one exact HTTPS address on your network: a full DNS name, or a private IP address in its
-usual form. It always refuses plain HTTP, the gateway's own machine, cloud metadata addresses, public IP
-addresses and one-word names. Approval can't override those. See
+usual form. It always refuses plain HTTP, names and addresses such as `localhost` that mean the gateway's
+own machine, cloud metadata addresses, public IP addresses and one-word names. Approval can't override
+those. See
 [Addresses MOSAIC never allows](self-hosted-models.md#addresses-mosaic-never-allows).
 
 ## Why can't I open a self-hosted gateway to callers yet?

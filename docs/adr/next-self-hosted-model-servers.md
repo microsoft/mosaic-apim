@@ -36,13 +36,14 @@ written to the audit log.
 
 ### Some addresses can't be approved
 
-Loopback, link-local and cloud metadata addresses, the Kubernetes API, API Management gateways, public
-IP addresses and plain HTTP are always refused. The address is checked as it was typed, before a URL
+Loopback, link-local and cloud metadata addresses, the Kubernetes API by its names, API Management
+gateways, public IP addresses and plain HTTP are always refused. The address is checked as it was typed, before a URL
 parser can turn a form such as `0x7f.1` into the address it means. IPv6 forms that carry an IPv4
 address are refused, and so are names that DNS services turn into whatever address they spell.
 
-MOSAIC can't check where an approved name leads, because it isn't on that network. The guide tells
-administrators to let the gateway's outbound rules reach only the approved address.
+MOSAIC can't check where an approved name leads, because it isn't on that network. Nor can it recognise
+the private address of the gateway's own machine or of the Kubernetes API, which look like any other. The
+guide tells administrators to let the gateway's outbound rules reach only the approved address.
 
 ### Each server says what keeps other callers out
 

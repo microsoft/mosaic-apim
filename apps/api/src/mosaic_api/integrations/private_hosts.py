@@ -8,7 +8,9 @@ decision record is ``docs/adr/next-self-hosted-model-servers.md``.
 An address is read as text and accepted only in its one plain spelling, because URL parsers
 disagree about the others: some read ``0x7f.1`` or ``2130706433`` as loopback. Names are never
 resolved. MOSAIC can't see the customer's DNS, so what it found would say nothing about what the
-gateway will find, and the review says that instead.
+gateway will find, and the review says that instead. For the same reason, the gateway's machine and
+the Kubernetes API are refused only by the names and addresses they always have. Their private
+addresses look like any other, and only the gateway's outbound rules can keep it from those.
 """
 
 import ipaddress
@@ -61,8 +63,8 @@ NOT_AN_ADDRESS = (
     "a query or encoded characters"
 )
 NEVER_ALLOWED = (
-    "MOSAIC never lets a gateway call this address, approved or not. It points at the gateway's "
-    "own machine, a link-local or cloud metadata address, or the Kubernetes API"
+    "MOSAIC never lets a gateway call this address, approved or not. It's a name or address of the "
+    "gateway's own machine, a link-local or cloud metadata service, or the Kubernetes API"
 )
 SPELLS_AN_ADDRESS = (
     "This name spells an IP address, and some DNS services answer with whatever address a name "

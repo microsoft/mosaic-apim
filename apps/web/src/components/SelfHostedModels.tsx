@@ -137,7 +137,7 @@ export function SelfHostedModelFields({ draft, checked, onChange }: {
       <ul>
         <li>This machine: <code>localhost</code>, <code>127.x.x.x</code>, <code>::1</code></li>
         <li>Link-local and cloud metadata, such as <code>169.254.169.254</code></li>
-        <li>The Kubernetes API, a gateway’s own address, and public IP addresses</li>
+        <li>The Kubernetes API by its names, a gateway’s own address, and public IP addresses</li>
         <li>Plain HTTP, and anything with a user name, a query or a wildcard</li>
       </ul>
     </details>

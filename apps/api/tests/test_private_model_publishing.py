@@ -5,6 +5,7 @@ that gate confirm the proofs themselves, so they show MOSAIC's side of the path 
 Management double. They are not evidence about a real gateway.
 """
 
+import asyncio
 import html
 import json
 import xml.etree.ElementTree as ET
@@ -43,7 +44,11 @@ from mosaic_api.repositories.observation_writes import (
     MODEL_ENDPOINT_AUTHORED_FIELDS,
     merge_observation,
 )
-from mosaic_api.services.model_access import ENVIRONMENTS_SCOPE, gateway_mutation_scope
+from mosaic_api.services.model_access import (
+    ENVIRONMENTS_SCOPE,
+    endpoint_mutation_scope,
+    gateway_mutation_scope,
+)
 from mosaic_api.services.self_hosted import (
     CERTIFICATE_WARNING,
     PRIVATE_CHAT_BOUNDARY_RULES,
@@ -448,7 +453,7 @@ async def test_only_the_approved_gateway_can_publish_the_model(plant: Plant) -> 
 async def test_registering_takes_its_locks_in_the_order_every_change_does(
     plant: Plant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Environments, then the gateway, so two changes never each hold what the other needs."""
+    """So two changes never each hold what the other needs."""
 
     gateways = plant.harness.gateways
     taken: list[str] = []
@@ -464,10 +469,47 @@ async def test_registering_takes_its_locks_in_the_order_every_change_does(
 
     monkeypatch.setattr(gateways, "acquire_scope_lease", leased)
     monkeypatch.setattr(gateways, "acquire_publication_lock", locked)
-    await plant.register(VLLM)
+    endpoint = await plant.register(VLLM)
 
-    assert taken == [ENVIRONMENTS_SCOPE, gateway_mutation_scope(plant.gateway.id)]
+    assert taken == [
+        ENVIRONMENTS_SCOPE,
+        gateway_mutation_scope(plant.gateway.id),
+        endpoint_mutation_scope(endpoint.id),
+    ]
     assert not gateways.scope_leases and not gateways.publication_locks
+
+
+async def test_two_registrations_at_once_leave_only_the_accepted_ones_key(
+    plant: Plant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    endpoints = plant.harness.endpoints
+    listed = endpoints.list_endpoints
+
+    async def slowly(tenant_id: str) -> list[ModelEndpoint]:
+        """Leaves time for the other registration to start its own check."""
+
+        found = await listed(tenant_id)
+        await asyncio.sleep(0.02)
+        return found
+
+    monkeypatch.setattr(endpoints, "list_endpoints", slowly)
+    secrets = [f"{SECRET_URI}-{number}" for number in (1, 2)]
+    results = await asyncio.gather(
+        *(plant.register(VLLM, credentialSecretUri=secret) for secret in secrets),
+        return_exceptions=True,
+    )
+
+    [(endpoint, secret)] = [
+        (result, secret)
+        for result, secret in zip(results, secrets, strict=True)
+        if isinstance(result, ModelEndpoint)
+    ]
+    [refused] = [result for result in results if isinstance(result, BaseException)]
+    assert isinstance(refused, ConflictError) and refused.details["id"] == endpoint.id
+    assert list(endpoints.endpoints) == [endpoint.id]
+    assert {item.id: str(item.secret_uri) for item in endpoints.credentials.values()} == {
+        endpoint.credential_reference_id: secret
+    }
 
 
 # -- past the gate, offline ---------------------------------------------------------------------

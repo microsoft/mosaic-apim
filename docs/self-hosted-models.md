@@ -241,14 +241,21 @@ Nothing changes on the server.
 
 Approval can't override these:
 
-- The gateway's own machine: `localhost`, `127.x.x.x`, `::1`, and names that mean the same
+- The gateway's own machine, by its usual names and addresses: `localhost`, `127.x.x.x`, `::1`, and
+  names that mean the same
 - Link-local and cloud metadata addresses, such as `169.254.169.254`
-- The Kubernetes API, and an address of an API Management gateway
+- The Kubernetes API, by its names, such as `kubernetes.default.svc`
+- An address of an API Management gateway
 - Public IP addresses, and names that spell an IP address, such as `10.0.0.5.nip.io`
 - Unusual spellings of an IP address, such as `0x7f.1` or `2130706433`
 - One-word names, such as `vllm`, which can mean a different machine on each network
 - Plain HTTP, and addresses with a user name, a query or a wildcard
 
 The gateway never follows a redirect, so an approved server can't send a call on to another address.
+
+> **Your outbound rules have to cover the rest.** The gateway's machine and the Kubernetes API also have
+> ordinary private addresses. On Azure Kubernetes Service, for example, the API is usually at `10.0.0.1`.
+> MOSAIC can't tell those from a model server's, or see that a name leads to one. Let the gateway reach
+> only the approved address.
 
 [The decision record](adr/next-self-hosted-model-servers.md) explains why it works this way.
