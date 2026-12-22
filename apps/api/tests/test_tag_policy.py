@@ -29,7 +29,6 @@ from mosaic_api.integrations.tag_policy import (
     describe_tag,
     tag_policy_bytes,
 )
-from mosaic_api.integrations.trace_keys import TRACE_KEYS, trace_pairs
 from mosaic_api.tags import read_tags, recorded_tags, recorded_value
 from policy_double import Answer, Call, run_policy
 from test_access_policy import _publication as _model_publication
@@ -54,6 +53,7 @@ from test_mcp_access_policy import _render as _render_mcp
 from test_mcp_access_policy import _snapshot as _mcp_snapshot
 from test_pool_policy_governed import _render as _render_pool
 from test_pool_policy_governed import _snapshot as _pool_snapshot
+from test_trace_keys import check_trace_keys, trace_messages
 
 
 def tag(key: str, claim: str | None = None, **values: Any) -> AppliedTag:
@@ -365,33 +365,12 @@ def test_no_other_module_names_the_tags_variable() -> None:
     assert readers == {"integrations/tag_policy.py"}
 
 
-# -- the trace's keys ------------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("kind", KINDS)
-def test_each_rendered_trace_has_each_key_once_and_only_listed_ones(kind: Kind) -> None:
-    tagged = Tagged(_everything(kind, POLICIES["refuse"]), tag("department"))
-    messages = [
-        message.text or ""
-        for document in (tagged.documents.fragment_xml, tagged.documents.api_policy_xml)
-        for message in ET.fromstring(document).iterfind(".//trace/message")
-    ]
-    assert any("mosaic-attribution" in message for message in messages)
-    for message in messages:
-        found = re.search(r"mosaic-([a-z]+) v=1", message)
-        assert found is not None, message
-        keys = re.findall(r'["\s]([a-z]+)=', message)
-        assert len(set(keys)) == len(keys), message
-        assert set(keys) <= set(TRACE_KEYS[found[1]]), message  # type: ignore[index]
-
-
-def test_a_trace_refuses_a_key_twice_or_one_nobody_listed() -> None:
-    with pytest.raises(ValueError, match="already has"):
-        trace_pairs("attribution", [("w", '""'), ("w", '""')])
-    with pytest.raises(ValueError, match="already has"):
-        trace_pairs("attribution", [("v", '""')])
-    with pytest.raises(ValueError, match="no key"):
-        trace_pairs("attribution", [("zz", '""')])
+def test_a_tagged_trace_has_each_key_once_and_only_listed_ones(kind: Kind) -> None:
+    documents = Tagged(_everything(kind, POLICIES["refuse"]), tag("department")).documents
+    messages = trace_messages(documents.fragment_xml, documents.api_policy_xml)
+    assert any('" t=" + ' in message for message in messages)
+    assert "attribution" in check_trace_keys(messages)
 
 
 # -- what it costs ---------------------------------------------------------------------------------
