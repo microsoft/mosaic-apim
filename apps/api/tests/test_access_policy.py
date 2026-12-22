@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import xml.etree.ElementTree as ET
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from apim_double import expression_error, policy_expression_error
@@ -1144,8 +1145,9 @@ def test_request_quotas_are_utc_calendar_keys_not_rolling_30_day_months(
     assert "var now = DateTime.UtcNow;" in counter
     assert f'.ToString("u").Substring(0, {date_length})' in counter
     assert "CultureInfo" not in counter
+    assert "DayOfWeek" not in counter
     if period == "Weekly":
-        assert "now.Date.AddDays(-(((int)now.DayOfWeek + 6) % 7))" in counter
+        assert "now.Date.AddDays(-(now.Ticks / 864000000000L % 7))" in counter
     else:
         assert "AddDays" not in counter
     assert "2592000" not in result.fragment_xml
@@ -1153,6 +1155,68 @@ def test_request_quotas_are_utc_calendar_keys_not_rolling_30_day_months(
     assert "UTC calendar" in facet.summary
     assert "0 seconds" not in facet.summary
     assert facet.attributes["calendar-period"] == period
+
+
+_WEEK_START = re.compile(r"now\.Date\.AddDays\(-\(now\.Ticks / (\d+)L % (\d+)\)\)")
+
+
+def _ticks(now: datetime) -> int:
+    """.NET's DateTime.Ticks: 100-nanosecond intervals since 0001-01-01T00:00:00."""
+
+    elapsed = now - datetime(1, 1, 1, tzinfo=UTC)
+    return (elapsed.days * 86_400 + elapsed.seconds) * 10_000_000 + elapsed.microseconds * 10
+
+
+def _rendered_week_start(now: datetime) -> date:
+    """The generated week start, evaluated with the numbers in the expression MOSAIC emits."""
+
+    counter = access_policy._calendar_counter("grant", "Weekly", per_member=False)
+    match = _WEEK_START.search(counter)
+    assert match is not None, counter
+    ticks_per_day, days_per_week = map(int, match.groups())
+    return now.date() - timedelta(days=_ticks(now) // ticks_per_day % days_per_week)
+
+
+def _day_of_week_week_start(now: datetime) -> date:
+    """The week start before #52: AddDays(-(((int)now.DayOfWeek + 6) % 7)), where Sunday is 0."""
+
+    return now.date() - timedelta(days=(now.isoweekday() % 7 + 6) % 7)
+
+
+@pytest.mark.parametrize(
+    ("now", "monday"),
+    [
+        ("0001-01-01T00:00:00", "0001-01-01"),
+        ("2024-02-29T12:00:00", "2024-02-26"),
+        ("2024-12-29T23:59:59.999999", "2024-12-23"),
+        ("2024-12-30T00:00:00", "2024-12-30"),
+        ("2026-12-27T23:59:59.999999", "2026-12-21"),
+        ("2026-12-28T00:00:00", "2026-12-28"),
+        ("2026-12-31T23:59:59.999999", "2026-12-28"),
+        ("2027-01-01T00:00:00", "2026-12-28"),
+        ("2027-01-04T00:00:00", "2027-01-04"),
+        ("2028-02-29T00:00:00", "2028-02-28"),
+    ],
+)
+def test_weekly_quota_starts_a_new_count_at_monday_midnight_utc(now: str, monday: str) -> None:
+    instant = datetime.fromisoformat(now).replace(tzinfo=UTC)
+    assert _rendered_week_start(instant) == date.fromisoformat(monday)
+
+
+def test_weekly_quota_keeps_the_counters_of_the_day_of_week_expression() -> None:
+    # The week start is the only part of the key that changed, so a count part-way through its
+    # week carries over only if both expressions find the same Monday. 2020 to 2035 covers every
+    # weekday a year can end on, and four leap days.
+    now = datetime(2020, 1, 1, tzinfo=UTC)
+    counter = access_policy._calendar_counter("grant", "Weekly", per_member=False)
+    match = _WEEK_START.search(counter)
+    assert match is not None and match.groups() == (str(24 * 60 * 60 * 10_000_000), "7")
+    while now.year < 2036:
+        for instant in (now, now + timedelta(days=1, microseconds=-1)):
+            monday = _rendered_week_start(instant)
+            assert monday == _day_of_week_week_start(instant), instant
+            assert monday.weekday() == 0
+        now += timedelta(days=1)
 
 
 @pytest.mark.parametrize("seconds", [1, 60, 300])

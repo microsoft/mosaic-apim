@@ -916,8 +916,9 @@ def test_quota_periods_are_utc_calendar_keys(period: QuotaPeriod) -> None:
 
     assert f":{period}:" in counter
     assert "var now = DateTime.UtcNow;" in counter
+    assert "DayOfWeek" not in counter
     if period == "Weekly":
-        assert "now.Date.AddDays(-(((int)now.DayOfWeek + 6) % 7))" in counter
+        assert "now.Date.AddDays(-(now.Ticks / 864000000000L % 7))" in counter
     else:
         assert "AddDays" not in counter
 
