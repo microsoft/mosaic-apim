@@ -190,6 +190,7 @@ from mosaic_api.services.pool_health import PoolHealthService
 from mosaic_api.services.portal_access import PortalAccessService
 from mosaic_api.services.pricing import PricingService
 from mosaic_api.services.role_budgets import RoleBudgetService
+from mosaic_api.services.runtime_usage import RuntimeUsageService, usage_sources
 from mosaic_api.services.scheduled_features import ScheduledFeatureWorker
 from mosaic_api.services.self_hosted import recorded_evidence
 from mosaic_api.services.teams import TeamsChannelDispatcher, TeamsPersonalDispatcher, TeamsService
@@ -799,13 +800,16 @@ def create_app(
                 backfill_max_days=app_settings.usage_rollup_backfill_max_days,
                 cost_center_repository=cost_center_repository,
                 endpoint_repository=endpoint_repository,
+                runtime_sources=usage_sources(gateway_repository),
             )
             if log_client is not None and app_settings.usage_rollup_enabled
             else None
         )
         usage_source: UsageSource = (
             RollupUsageSource(
-                rollup_repository, interval_seconds=app_settings.usage_rollup_interval_seconds
+                rollup_repository,
+                interval_seconds=app_settings.usage_rollup_interval_seconds,
+                gateway_repository=gateway_repository,
             )
             if uses_rollups
             else SimulatedUsageSource(environment_repository=environment_repository)
@@ -858,6 +862,16 @@ def create_app(
         app.state.telemetry_service = telemetry_service
         app.state.pool_health_service = pool_health_service
         app.state.usage_rollup_service = rollup_service
+        app.state.runtime_usage_service = RuntimeUsageService(
+            gateway_repository=gateway_repository,
+            rollup_repository=rollup_repository,
+            telemetry=telemetry_service,
+            client_factory=lambda resource: ApimClient(azure_clients.arm_for(resource), resource),
+            logs=log_client,
+            logs_factory=azure_clients.logs_for if uses_rollups else None,
+            rollups=rollup_service,
+            history_days=app_settings.usage_rollup_backfill_max_days,
+        )
         app.state.usage_service = UsageService(
             app.state.portal_service,
             source=usage_source,

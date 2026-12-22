@@ -42,8 +42,9 @@ from mosaic_api.integrations.apim.client import JsonObject, self_hosted_gateway_
 from mosaic_api.repositories import GatewayRepository
 
 SELF_HOSTED_IMAGE = "2.13.2"
-RUNTIME_RULES = "self-hosted-chat/1"
-MCP_RUNTIME_RULES = "self-hosted-mcp/1"
+# Version 2 added the traces and token metric MOSAIC counts usage from. See ADR 0036.
+RUNTIME_RULES = "self-hosted-chat/2"
+MCP_RUNTIME_RULES = "self-hosted-mcp/2"
 CHECKS = {
     "ingress": "The approved local TLS ingress and Azure-ingress denial are unconfirmed.",
     "backend": "Runtime workload identity and backend reachability are unconfirmed.",
@@ -255,7 +256,10 @@ def fingerprint(value: object) -> str:
 
 
 def runtime_fingerprint(runtime: SelfHostedGateway) -> str:
-    return fingerprint(runtime.model_dump(mode="json", exclude={"mcp_discovery_link", "etag"}))
+    # Where usage is counted from changes nothing a proof run measured.
+    return fingerprint(
+        runtime.model_dump(mode="json", exclude={"mcp_discovery_link", "usage_source", "etag"})
+    )
 
 
 @dataclass(frozen=True)

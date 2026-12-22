@@ -346,6 +346,11 @@ class Scope:
             return bool(self._best_effort_in_scope())
         return bool(self.best_effort_grants())
 
+    def best_effort_sources(self) -> list[UsageRollupState | None]:
+        """The state of each source those APIs' calls are read from. None where there's none."""
+
+        return [self.best_effort_apis[name] for name in self._best_effort_in_scope()]
+
     def _best_effort_in_scope(self) -> set[tuple[str, str]]:
         return {
             (gateway_id, api_name)

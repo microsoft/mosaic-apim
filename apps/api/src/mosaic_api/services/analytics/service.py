@@ -99,7 +99,7 @@ from mosaic_api.services.directory import Actor
 from mosaic_api.services.environments import load_environment_catalog
 from mosaic_api.services.model_access import with_inherited_limits
 from mosaic_api.services.pricing import PricingService
-from mosaic_api.services.telemetry import published_apis
+from mosaic_api.services.telemetry import published_apis, rollup_failing
 from mosaic_api.services.usage import (
     UsageFreshness,
     current_window,
@@ -169,6 +169,13 @@ HOURS_NOTE = (
 MONTHS_NOTE = "Ranges longer than 92 days are shown by whole calendar month."
 MAY_MISS_NOTE = (
     "“At least” marks figures that include a self-hosted gateway, whose calls can go unreported."
+)
+NOT_COUNTED_NOTE = (
+    "Calls through a self-hosted gateway aren't counted yet. Set up its usage reporting on its "
+    "page under Gateways."
+)
+NOT_READ_NOTE = (
+    "MOSAIC couldn't read a self-hosted gateway's latest calls. Its page under Gateways says why."
 )
 HYGIENE_NOTE = "Access hygiene always covers the last 30 days, whatever range is chosen."
 NO_PRICES = "This deployment has no price list, so MOSAIC can't put a cost on usage."
@@ -955,6 +962,11 @@ class AnalyticsService:
         best_effort = scope.best_effort()
         if best_effort:
             notes.append(MAY_MISS_NOTE)
+            sources = scope.best_effort_sources()
+            if any(state is None for state in sources):
+                notes.append(NOT_COUNTED_NOTE)
+            if any(state is not None and rollup_failing(state) for state in sources):
+                notes.append(NOT_READ_NOTE)
         base = {
             "data_source": self._source,
             "generated_at": now,

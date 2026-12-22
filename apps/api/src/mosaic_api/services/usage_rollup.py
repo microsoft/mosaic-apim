@@ -1050,6 +1050,20 @@ class UsageRollupService:
         self.wake()
         return saved
 
+    async def read_runtime_again(self, gateway: Gateway, runtime_id: str) -> None:
+        """Read a self-hosted gateway's newly chosen source now, as far back as MOSAIC reads."""
+
+        today = self._clock().astimezone(UTC).date()
+        await self._repository.update_rollup_state(
+            gateway.tenant_id,
+            gateway.id,
+            lambda state: self._with_backfill(state, today, self._backfill_max_days).model_copy(
+                update={"last_error": None, "last_error_at": None}
+            ),
+            runtime_id,
+        )
+        self.wake()
+
     @staticmethod
     def _with_backfill(state: UsageRollupState, today: date, days: int) -> UsageRollupState:
         """Start a backfill of ``days``, newest first. One still going keeps its older days."""
@@ -1214,7 +1228,12 @@ class UsageRollupService:
             try:
                 fold = await self._roll_up_day(gateway, apis, resolver, day, now, source)
             except LogQueryAccessError as failure:
-                error = failure.message
+                error = (
+                    failure.message
+                    if source is None
+                    else "MOSAIC's identity needs Monitoring Reader on the Application Insights "
+                    "resource this gateway reports to"
+                )
                 break
             except DomainError as failure:
                 error = failure.message

@@ -346,7 +346,8 @@ async def test_a_failing_source_leaves_the_managed_gateway_alone(edge: RuntimeHa
     [runtime] = await edge.base.rollups.list_runtime_rollup_states(TENANT)
     assert gateway.last_error is None and gateway.last_success_at is not None
     assert runtime.runtime_id == RUNTIME and runtime.last_success_at is None
-    assert runtime.last_error == "MOSAIC can't read this resource"
+    assert runtime.last_error is not None
+    assert "Monitoring Reader on the Application Insights resource" in runtime.last_error
     assert await edge.base.total_requests(DAY) == 1
 
 

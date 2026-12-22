@@ -11,7 +11,7 @@ import csv
 import io
 import json
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -512,6 +512,25 @@ async def test_a_report_explains_its_marks_only_when_it_has_some(edge: Edge) -> 
     assert "“At least” marks figures" in notes("overview", range="30d")
     assert "“At least”" not in notes("overview", range="30d", resourceId="model-api-chat")
     assert "never listed as unused" in notes("hygiene")
+    assert "aren't counted yet" not in notes("overview") + notes("cost")
+    assert "couldn't read" not in notes("overview") + notes("cost")
+
+
+def _notes(estate: Edge, **filters: str) -> str:
+    return " ".join(estate.harness.get("/api/v1/analytics/overview", **filters)["notes"])
+
+
+async def test_a_report_says_when_a_self_hosted_gateway_isnt_counted(unread: Edge) -> None:
+    assert "aren't counted yet" in _notes(unread)
+    assert "aren't counted yet" not in _notes(unread, resourceId="model-api-chat")
+
+
+async def test_a_report_says_when_a_self_hosted_gateway_cant_be_read(edge: Edge) -> None:
+    edge.runtime.failure = LogQueryAccessError("no")
+    edge.harness.now += timedelta(minutes=15)
+    await edge.job.run_cycle()
+    assert "couldn't read a self-hosted gateway's latest calls" in _notes(edge)
+    assert "couldn't read" not in _notes(edge, resourceId="model-api-chat")
 
 
 async def test_an_api_moved_off_the_managed_gateway_isnt_shown_as_removed(edge: Edge) -> None:

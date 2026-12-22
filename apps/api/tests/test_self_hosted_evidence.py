@@ -355,7 +355,7 @@ async def test_only_a_fresh_report_of_the_applied_configuration_is_recorded(
         ({"checked_at": utc_now() + timedelta(hours=1)}, ValidationError, "within an hour"),
         ({"checked_at": utc_now() - timedelta(minutes=30)}, ConflictError, "Run it again"),
         ({"evidence_scope": "0" * 64}, ConflictError, "different configuration"),
-        ({"rules_revision": "self-hosted-mcp/1"}, ValidationError, "different version"),
+        ({"rules_revision": "self-hosted-mcp/2"}, ValidationError, "different version"),
     ):
         with pytest.raises(error, match=match):
             await runtime.record(CLOSED, **changes)

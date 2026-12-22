@@ -364,6 +364,15 @@ def _problem_text(routing: LogRouting) -> str:
     return "Gateway and LLM logs go to a Log Analytics workspace as resource-specific tables."
 
 
+def rollup_failing(state: UsageRollupState) -> bool:
+    """Whether the last attempt to roll up a source failed."""
+
+    return bool(state.last_error) and (
+        state.last_success_at is None
+        or (state.last_error_at is not None and state.last_error_at > state.last_success_at)
+    )
+
+
 def _error_reason(error: DomainError) -> str:
     reason = error.details.get("reason") if error.details else None
     return f"{error.message}: {reason}" if isinstance(reason, str) and reason else error.message
@@ -412,6 +421,15 @@ class TelemetryService:
             logger.warning("telemetry_identity_lookup_failed")
         return self._principal_id
 
+    async def principal_for(self, gateway: Gateway) -> str | None:
+        """The identity MOSAIC reads a gateway's telemetry with."""
+
+        if self._gateway_identity_resolver:
+            return await self._gateway_identity_resolver(gateway)
+        if gateway.azure_cloud == "commercial" and not gateway.azure_connection_id:
+            return await self._principal()
+        return None
+
     async def _gateway(self, actor: Actor, gateway_id: str) -> Gateway:
         gateway = await self._gateways.get_gateway(actor.tenant_id, gateway_id)
         if gateway is None:
@@ -428,13 +446,7 @@ class TelemetryService:
         resource = gateway.arm_resource()
         client = self._client_factory(resource)
         apis = (await governed_apis(self._gateways, actor.tenant_id, now=now)).get(gateway.id, [])
-        principal = (
-            await self._gateway_identity_resolver(gateway)
-            if self._gateway_identity_resolver
-            else await self._principal()
-            if gateway.azure_cloud == "commercial" and not gateway.azure_connection_id
-            else None
-        )
+        principal = await self.principal_for(gateway)
         state = await self._rollups.get_rollup_state(actor.tenant_id, gateway.id)
         published = any(api.publication_id is not None for api in apis)
         (logger_check, routing_check, routing), access, api_rows = await asyncio.gather(
@@ -471,7 +483,7 @@ class TelemetryService:
             checks=checks,
             apis=api_rows,
             probe=probe,
-            rollup=self._rollup_status(state, now),
+            rollup=self.rollup_status(state, now),
         )
 
     async def _routing_checks(
@@ -737,10 +749,7 @@ class TelemetryService:
                 title=title,
                 detail="MOSAIC hasn't rolled up this gateway's telemetry yet.",
             )
-        if state.last_error and (
-            state.last_success_at is None
-            or (state.last_error_at is not None and state.last_error_at > state.last_success_at)
-        ):
+        if rollup_failing(state):
             return TelemetryCheck(
                 id="rollups",
                 status="error",
@@ -764,7 +773,7 @@ class TelemetryService:
         )
 
     @staticmethod
-    def _rollup_status(state: UsageRollupState | None, now: datetime) -> RollupStatus | None:
+    def rollup_status(state: UsageRollupState | None, now: datetime) -> RollupStatus | None:
         if state is None:
             return None
         lag = (

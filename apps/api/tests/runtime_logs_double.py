@@ -32,6 +32,8 @@ class TraceRow:
     time: datetime
     message: str
     table: str = "AppTraces"
+    # How many traces the row stands for, once Application Insights has sampled some out.
+    items: int = 1
 
 
 @dataclass
@@ -174,6 +176,8 @@ class FakeRuntimeLogs:
         self.queries.append((kind, resource_id))
         if self.failure is not None and self.failing in (None, kind):
             raise self.failure
+        if kind == "probe":
+            return self._probe(start, end, _RUNTIME.search(query).group(1))  # type: ignore[union-attr]
         since, until = (
             datetime.fromisoformat(pattern.search(query).group(1).replace("Z", "+00:00"))  # type: ignore[union-attr]
             for pattern in (_START, _END)
@@ -193,11 +197,39 @@ class FakeRuntimeLogs:
 
     @staticmethod
     def _kind(query: str) -> str:
+        if "sampled = countif" in query:
+            return "probe"
         if "by link, hour" in query:
             return "peaks"
         if "by hour = hourofday(minute), g, api" in query:
             return "tokens"
         return "denials" if "| where isnotempty(reason)" in query else "calls"
+
+    def _probe(self, start: datetime, end: datetime, runtime: str) -> list[Row]:
+        traces = [
+            row
+            for row in self.traces
+            if start < row.time <= end
+            and (match := _KIND.search(row.message))
+            and _keys(match.group(2)).get("w", "").lower() == runtime
+        ]
+        totals = [
+            row
+            for row in self.metrics
+            if start < row.time <= end
+            and row.name == "Total Tokens"
+            and row.dimensions.get("Runtime", "").lower() == runtime
+        ]
+        return [
+            {
+                "source": source,
+                "rows": len(rows),
+                "sampled": sum(getattr(row, "items", 1) > 1 for row in rows),
+                "lastSeen": max(row.time for row in rows),
+            }
+            for source, rows in (("calls", traces), ("tokens", totals))
+            if rows
+        ]
 
     def _calls(self, since: datetime, until: datetime, apis: set[str], runtime: str) -> list[_Call]:
         found: dict[tuple[str, str], _Call] = {}
