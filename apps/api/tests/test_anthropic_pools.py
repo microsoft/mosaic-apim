@@ -19,6 +19,7 @@ from mosaic_api.domain import (
     EndpointAuthMode,
     ModelAccessSettings,
     ModelEndpoint,
+    ModelEndpointStatus,
     ModelProvider,
     PublishRunStatus,
 )
@@ -27,8 +28,9 @@ from mosaic_api.integrations.anthropic import (
     ANTHROPIC_ORIGIN,
     ANTHROPIC_RESPONSE_HEADERS,
     CALLER_GEO_VARIABLE,
-    KEY_NOT_CONFIRMED_MESSAGE,
+    KEY_NOT_CHECKED_MESSAGE,
     READDRESSED_WARNING,
+    WORKSPACE_HEADER,
 )
 from mosaic_api.integrations.backend_keys import backend_key_name
 from mosaic_api.model_pools import ModelPool
@@ -170,6 +172,11 @@ async def test_every_member_is_sent_its_providers_own_path(estate: Estate) -> No
     assert sent["bedrock-east"]["messages"] == f"{BEDROCK_URL}/anthropic/v1/messages"
     assert sent["foundry-east"]["messages"].endswith("/anthropic/v1/messages")
     assert sent["foundry-east"]["messages"].count("/anthropic/v1") == 1
+    assert [
+        header.get("exists-action")
+        for header in fragment.iter("set-header")
+        if header.get("name") == WORKSPACE_HEADER
+    ] == ["delete"]
     # Each published route is rewritten once, before a member is chosen.
     assert len(list(fragment.iter("rewrite-uri"))) == 2
     assert list(_api_policy(estate, pool).iter("rewrite-uri")) == []
@@ -221,8 +228,36 @@ async def test_the_review_informs_and_never_blocks(estate: Estate) -> None:
     views = {member.endpoint_name: member for member in detail.models[0].members}
     assert (views["anthropic-api"].readiness, views["anthropic-api"].readiness_message) == (
         "notConfirmed",
-        KEY_NOT_CONFIRMED_MESSAGE,
+        KEY_NOT_CHECKED_MESSAGE,
     )
+
+
+async def test_a_member_is_ready_once_anthropic_accepted_its_key(estate: Estate) -> None:
+    pool = await _pool(estate, FOUNDRY, DIRECT, DIRECT_US)
+    for name, accepted, message in (
+        ("anthropic-api", True, "Anthropic accepted the API key."),
+        ("anthropic-us", False, "Anthropic refused the API key (HTTP 401)."),
+    ):
+        endpoint = await estate.endpoint_repository.get_endpoint(
+            ACTOR.tenant_id, _endpoint_id(name)
+        )
+        assert endpoint is not None
+        access = endpoint.access.model_copy(update={"can_read": accepted, "message": message})
+        status = ModelEndpointStatus.CONNECTED if accepted else ModelEndpointStatus.UNAUTHORIZED
+        await estate.endpoint_repository.record_endpoint_state(
+            endpoint.model_copy(update={"access": access, "status": status})
+        )
+
+    detail = await estate.service.detail(ACTOR, pool.id)
+
+    views = {member.endpoint_name: member for member in detail.models[0].members}
+    assert views["anthropic-api"].readiness == "ready"
+    # A refused key is said plainly, and still doesn't stop the pool from being published.
+    assert (views["anthropic-us"].readiness, views["anthropic-us"].readiness_message) == (
+        "notConfirmed",
+        "Anthropic refused the API key (HTTP 401).",
+    )
+    assert detail.problems == []
 
 
 async def test_us_processing_is_asked_of_the_member_that_requires_it(estate: Estate) -> None:

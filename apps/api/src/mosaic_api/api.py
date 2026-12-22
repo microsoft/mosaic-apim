@@ -766,7 +766,9 @@ async def delete_model_endpoint(request: Request, auth: Admin, endpoint_id: str)
 async def preflight_model_endpoint(
     request: Request, auth: Admin, endpoint_id: str
 ) -> ModelEndpointView:
-    return model_endpoint_view(await _endpoints(request).preflight(_actor(auth), endpoint_id))
+    return model_endpoint_view(
+        await _endpoints(request).preflight(_actor(auth), endpoint_id, check_provider_key=True)
+    )
 
 
 @router.post(

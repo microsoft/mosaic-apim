@@ -63,6 +63,7 @@ from mosaic_api.integrations.graph.notifications import GraphNotificationDirecto
 from mosaic_api.integrations.key_vault import KeyVaultSecretWriter
 from mosaic_api.integrations.loganalytics import LogAnalyticsClient
 from mosaic_api.integrations.mcp import EntraTokenProvider, KeyVaultSecretReader
+from mosaic_api.integrations.provider_key_check import ProviderKeyProbe
 from mosaic_api.integrations.retail_prices import RetailPricesAdapter
 from mosaic_api.integrations.teams import (
     BotTokenSource,
@@ -484,6 +485,8 @@ def create_app(
         # A key-authenticated endpoint's key goes only to its own Azure AI host, over a client
         # that follows no redirects and shares nothing with the ARM pool.
         endpoint_key_probe = EndpointKeyProbe()
+        # A named provider's key goes only to that provider, when an administrator asks for it.
+        provider_key_probe = ProviderKeyProbe()
         subscription_scanner = SubscriptionScanner(arm_client)
         # Every gateway MOSAIC manages holds the list of cost centers whose budgets block their
         # calls, which every governed policy reads. See ADR 0023.
@@ -507,6 +510,7 @@ def create_app(
             environment_repository=environment_repository,
             secret_resolver=key_vault_reader.read,
             key_probe=endpoint_key_probe.check,
+            provider_key_probe=provider_key_probe.check,
             vault_locator=KeyVaultLocator(
                 arm_client,
                 scanner=subscription_scanner,
@@ -1314,6 +1318,7 @@ def create_app(
             if key_vault_writer is not None:
                 await key_vault_writer.close()
             await endpoint_key_probe.close()
+            await provider_key_probe.close()
             await email_client.close()
             await email_credential.close()
             await mcp_http_client.aclose()

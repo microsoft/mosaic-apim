@@ -1,7 +1,8 @@
 """The Anthropic API as a named provider: registering it, and publishing a model on its own.
 
 MOSAIC registers ``api.anthropic.com`` with the Key Vault secret that holds a workspace's API key,
-reads the key only to confirm it's there, and never sends it to Anthropic. It publishes a declared
+reads the key only to confirm it's there, and doesn't send it to Anthropic. Only **Check key** does,
+which ``test_provider_key_check`` covers. It publishes a declared
 Claude model at the same path as Foundry and AWS Bedrock, and maps that path to Anthropic's own.
 
 These drive the real endpoint and publishing services against the Key Vault, Cognitive Services
@@ -33,10 +34,12 @@ from mosaic_api.errors import ConflictError, ValidationError
 from mosaic_api.integrations.anthropic import (
     ADMIN_KEY_MESSAGE,
     ANTHROPIC_ENDPOINT_NOTES,
+    ANTHROPIC_KEY_CHECK,
     ANTHROPIC_ORIGIN,
-    KEY_NOT_SENT_MESSAGE,
+    KEY_NOT_CHECKED_MESSAGE,
     PREFIXED_ROUTES,
     PUBLISHED_PREFIX,
+    WORKSPACE_HEADER,
     AnthropicEndpointUrl,
     is_anthropic_host,
     prefixed_backend_url,
@@ -220,7 +223,7 @@ class TestRegistration:
         assert endpoint.status == ModelEndpointStatus.PENDING
         assert endpoint.access.can_read is False
         assert endpoint.access.evaluation == AccessEvaluation.NOT_EVALUATED
-        assert endpoint.access.message == KEY_NOT_SENT_MESSAGE
+        assert endpoint.access.message == ANTHROPIC_KEY_CHECK.not_checked_message
 
     async def test_the_address_and_name_are_optional(self, world: KeyWorld) -> None:
         endpoint = await world.service.register(
@@ -448,13 +451,40 @@ async def test_requiring_us_processing_overrides_the_caller_and_says_so() -> Non
             assert when.find("set-body") is None
 
 
+async def test_a_caller_cant_choose_the_workspace() -> None:
+    harness = await _harness()
+    _, fragment = await _published(harness, await harness.publish(SONNET))
+
+    removed = [
+        header.get("exists-action")
+        for header in fragment.iter("set-header")
+        if header.get("name") == WORKSPACE_HEADER
+    ]
+    assert removed == ["delete"]
+
+
+async def test_the_review_drops_the_key_notice_once_anthropic_accepted_it() -> None:
+    harness = await _harness()
+    publication_id = await harness.publish(SONNET)
+    [endpoint] = await harness.world.endpoint_repository.list_endpoints(ACTOR.tenant_id)
+    access = endpoint.access.model_copy(update={"can_read": True})
+    await harness.world.endpoint_repository.record_endpoint_state(
+        endpoint.model_copy(update={"access": access, "status": ModelEndpointStatus.CONNECTED})
+    )
+
+    plan = await harness.service.plan(ACTOR, publication_id)
+
+    assert KEY_NOT_CHECKED_MESSAGE not in plan.warnings
+    assert any("outside Azure" in item for item in plan.warnings)
+
+
 async def test_the_review_says_where_requests_go_without_blocking() -> None:
     harness = await _harness()
     plan = await harness.service.plan(ACTOR, await harness.publish(SONNET))
 
     [notice] = [item for item in plan.warnings if "outside Azure" in item]
     assert "may be processed outside the United States" in notice
-    assert any("doesn't send the key to Anthropic" in item for item in plan.warnings)
+    assert KEY_NOT_CHECKED_MESSAGE in plan.warnings
     assert not any("FedRAMP" in item for item in plan.warnings)
 
 
@@ -524,6 +554,7 @@ async def test_a_claude_model_on_foundry_is_published_as_before() -> None:
     fragment = ET.fromstring(harness.fragment(CLAUDE_API))
     assert list(fragment.iter("rewrite-uri")) == []
     assert "inference_geo" not in harness.fragment(CLAUDE_API)
+    assert WORKSPACE_HEADER not in harness.fragment(CLAUDE_API)
     url = harness.apim.written[f"backends/{CLAUDE_API}"]["properties"]["url"]
     assert not url.endswith("/v1")
     assert prefixed_backend_url(ANTHROPIC_ORIGIN) == f"{ANTHROPIC_ORIGIN}/v1"

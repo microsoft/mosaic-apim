@@ -87,9 +87,9 @@ from mosaic_api.integrations.anthropic import (
     ADMIN_KEY_MESSAGE,
     ANTHROPIC_ENDPOINT_NOTES,
     ANTHROPIC_HOST,
+    ANTHROPIC_KEY_CHECK,
     ANTHROPIC_LABEL,
     ANTHROPIC_ORIGIN,
-    KEY_NOT_SENT_MESSAGE,
     NO_DISCOVERY_MESSAGE,
     is_admin_key,
     stored_settings,
@@ -123,6 +123,7 @@ from mosaic_api.integrations.key_vault import (
     KeyStore,
     stored_key_name,
 )
+from mosaic_api.integrations.provider_key_check import ProviderKeyCheck, key_check_verdict
 from mosaic_api.integrations.rbac import permits
 from mosaic_api.model_deployments import deployment_lock_scope
 from mosaic_api.model_pools import ModelPool
@@ -156,6 +157,9 @@ IdentityResolver = Callable[[], Awaitable[str | None]]
 SecretResolver = Callable[[str], Awaitable[str]]
 # Checks an Azure AI resource accepts a key, with an unbilled read: (origin, key) -> result.
 KeyProbe = Callable[[str, str], Awaitable[KeyCheckResult]]
+SendProviderKey = Callable[[ProviderKeyCheck, str, str], Awaitable[KeyCheckResult]]
+# Providers whose key is checked only when an administrator chooses Check key.
+PROVIDER_KEY_CHECKS: dict[str, ProviderKeyCheck] = {ModelProvider.ANTHROPIC: ANTHROPIC_KEY_CHECK}
 
 STALE_RUN_MESSAGE = "The API restarted while this sync was running; its result is unknown."
 
@@ -354,6 +358,7 @@ class ModelEndpointService:
         environment_repository: EnvironmentRepository | None = None,
         secret_resolver: SecretResolver | None = None,
         key_probe: KeyProbe | None = None,
+        provider_key_probe: SendProviderKey | None = None,
         vault_locator: KeyVaultLocator | None = None,
         key_store: KeyStore | None = None,
         connection_validator: ConnectionValidator | None = None,
@@ -375,6 +380,7 @@ class ModelEndpointService:
         # MOSAIC couldn't evaluate them rather than guessing.
         self._secret_resolver = secret_resolver
         self._key_probe = key_probe
+        self._provider_key_probe = provider_key_probe
         self._vault_locator = vault_locator
         # None where this deployment has no Key Vault of its own: an administrator then gives the
         # URI of a secret they stored, and MOSAIC refuses to take a key.
@@ -1480,7 +1486,15 @@ class ModelEndpointService:
             },
         )
 
-    async def preflight(self, actor: Actor, endpoint_id: str) -> ModelEndpoint:
+    async def preflight(
+        self, actor: Actor, endpoint_id: str, *, check_provider_key: bool = False
+    ) -> ModelEndpoint:
+        """Check an endpoint's access again.
+
+        ``check_provider_key`` is set only when an administrator asked for this check. A provider
+        in ``PROVIDER_KEY_CHECKS`` is sent its key then, and at no other time.
+        """
+
         endpoint = await self.get_endpoint(actor, endpoint_id)
         if endpoint.is_governed_external():
             recorded = await self._repository.record_endpoint_state(
@@ -1497,7 +1511,7 @@ class ModelEndpointService:
                 "verification is not implemented for endpoints registered this way.",
                 details={"id": endpoint.id, "reason": "accessCheckUnsupported"},
             )
-        checked = await self._apply_preflight(endpoint)
+        checked = await self._apply_preflight(endpoint, check_provider_key=check_provider_key)
         recorded = await self._repository.record_endpoint_state(checked)
         if recorded is None:
             raise NotFoundError("Model endpoint was not found", details={"id": endpoint_id})
@@ -1674,13 +1688,17 @@ class ModelEndpointService:
                 ),
             )
 
-    async def _apply_preflight(self, endpoint: ModelEndpoint) -> ModelEndpoint:
+    async def _apply_preflight(
+        self, endpoint: ModelEndpoint, *, check_provider_key: bool = False
+    ) -> ModelEndpoint:
         """Verify control-plane access, or retain offline external configuration blockers."""
         if endpoint.is_governed_external():
             return self._external_readiness(endpoint)
 
         if endpoint.uses_backend_key():
-            return await self._apply_key_preflight(endpoint)
+            return await self._apply_key_preflight(
+                endpoint, check_provider_key=check_provider_key
+            )
         if endpoint.auth_mode == EndpointAuthMode.API_KEY or not endpoint.azure_resource_id:
             # A key-based endpoint has no ARM surface to preflight. Its access is proven or
             # disproven by discovery itself, so it is left pending rather than claimed connected.
@@ -1752,7 +1770,11 @@ class ModelEndpointService:
             return None
 
     async def _apply_key_preflight(
-        self, endpoint: ModelEndpoint, secret: KeyVaultSecretId | None = None
+        self,
+        endpoint: ModelEndpoint,
+        secret: KeyVaultSecretId | None = None,
+        *,
+        check_provider_key: bool = False,
     ) -> ModelEndpoint:
         """Check a key-authenticated endpoint the only ways it can be checked (ADR 0018).
 
@@ -1761,7 +1783,8 @@ class ModelEndpointService:
         read the key too. The key lives in a local for the length of that one call. Every failure
         is recorded rather than raised, so a registration survives a vault that was briefly
         unreachable. AWS has no unbilled read a Bedrock API key can make, so a Bedrock key is read
-        but never sent (ADR 0024). An Anthropic key isn't sent either.
+        but never sent (ADR 0024). An Anthropic key is sent only when an administrator chooses
+        Check key (ADR 0035).
         """
 
         if endpoint.azure_cloud == "government":
@@ -1774,7 +1797,9 @@ class ModelEndpointService:
             if secret is not None and self._vault_locator is not None
             else None
         )
-        access, status = await self._key_access(endpoint, secret, principal_id, vault_id)
+        access, status = await self._key_access(
+            endpoint, secret, principal_id, vault_id, check_provider_key=check_provider_key
+        )
         runtime = await self._key_runtime_access(endpoint.tenant_id, secret, vault_id)
         notes = BEDROCK_ENDPOINT_NOTES if endpoint.is_bedrock() else KEYED_ENDPOINT_NOTES
         if endpoint.is_anthropic_api():
@@ -1798,6 +1823,8 @@ class ModelEndpointService:
         secret: KeyVaultSecretId | None,
         principal_id: str | None,
         vault_id: str | None,
+        *,
+        check_provider_key: bool,
     ) -> tuple[EndpointAccess, ModelEndpointStatus]:
         """Whether MOSAIC can read the key, and whether the resource accepts it."""
 
@@ -1817,8 +1844,10 @@ class ModelEndpointService:
             secret.vault_name, vault_id, principal_id=principal_id, mosaic=True
         )
         bedrock = endpoint.is_bedrock()
-        never_sent = bedrock or endpoint.is_anthropic_api()
-        if self._secret_resolver is None or (self._key_probe is None and not never_sent):
+        provider_check = PROVIDER_KEY_CHECKS.get(endpoint.provider)
+        if self._secret_resolver is None or (
+            self._key_probe is None and not bedrock and provider_check is None
+        ):
             return (
                 EndpointAccess(
                     can_read=False,
@@ -1909,14 +1938,19 @@ class ModelEndpointService:
                     ),
                     ModelEndpointStatus.DEGRADED,
                 )
-            if endpoint.is_anthropic_api():
-                return (
-                    EndpointAccess(
-                        can_read=False,
-                        evaluation=AccessEvaluation.NOT_EVALUATED,
-                        message=KEY_NOT_SENT_MESSAGE,
-                    ),
-                    ModelEndpointStatus.PENDING,
+            if provider_check is not None:
+                if self._provider_key_probe is None or not check_provider_key:
+                    return (
+                        EndpointAccess(
+                            can_read=False,
+                            evaluation=AccessEvaluation.NOT_EVALUATED,
+                            message=provider_check.not_checked_message,
+                        ),
+                        ModelEndpointStatus.PENDING,
+                    )
+                return key_check_verdict(
+                    provider_check,
+                    await self._provider_key_probe(provider_check, str(endpoint.endpoint), key),
                 )
             assert self._key_probe is not None
             result = await self._key_probe(str(endpoint.endpoint).rstrip("/"), key)

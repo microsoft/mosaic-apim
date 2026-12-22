@@ -6,7 +6,8 @@ Anthropic serves it at ``/v1/messages``. A backend URL that carries the provider
 a policy that strips the published one, serves all three from one API.
 
 Everything here is shared by standalone publications and model pools, which call it from their own
-renderers. Nothing here sends a request.
+renderers. Nothing here sends a request: ``provider_key_check`` sends the one MOSAIC makes, when an
+administrator asks for it.
 """
 
 import xml.etree.ElementTree as ET
@@ -20,12 +21,14 @@ from mosaic_api.deployment_capacity import ProcessingScope
 from mosaic_api.domain import (
     AnthropicSettings,
     ModelEndpoint,
+    ModelEndpointStatus,
     ModelProvider,
     PolicyFacet,
     PolicyFacetKind,
     PolicySection,
     Publication,
 )
+from mosaic_api.integrations.provider_key_check import ProviderKeyCheck
 
 ANTHROPIC_HOST = "api.anthropic.com"
 ANTHROPIC_ORIGIN = f"https://{ANTHROPIC_HOST}"
@@ -54,20 +57,34 @@ CALLER_GEO_VARIABLE = "mosaic-caller-inference-geo"
 
 ANTHROPIC_ENDPOINT_NOTES: tuple[str, ...] = (
     "MOSAIC reaches the Anthropic API with a key from Key Vault. It stores only the secret's "
-    "identifier, and reads the key only to confirm it's there. API Management reads the key from "
-    "Key Vault itself.",
-    "MOSAIC doesn't send the key to Anthropic to check it, so the first request through a gateway "
-    "shows whether Anthropic accepts it.",
+    "identifier, and API Management reads the key from Key Vault itself.",
+    "MOSAIC sends the key to Anthropic only when an administrator chooses Check key, in one "
+    "request that lists models and runs none. That shows whether Anthropic accepts the key, not "
+    "which models it can call.",
     "Models are declared by their Anthropic model ID.",
 )
-KEY_NOT_SENT_MESSAGE = (
-    "MOSAIC read the API key from Key Vault. It doesn't send keys to Anthropic to check them, so "
-    "the first request through a gateway shows whether Anthropic accepts it."
+KEY_NOT_CHECKED_MESSAGE = (
+    "This endpoint's API key hasn't been checked with Anthropic yet. Choose Check key on the "
+    "endpoint, or the first request will show whether Anthropic accepts it."
 )
-KEY_NOT_CONFIRMED_MESSAGE = (
-    "The gateway can read this endpoint's API key from Key Vault, but MOSAIC doesn't send keys to "
-    "Anthropic, so it can't confirm that Anthropic accepts it. The first request through the pool "
-    "shows whether it does."
+# ``GET /v1/models`` runs no model, and Anthropic lists no charge for it. The key is sent as the
+# gateway sends it. What each answer means is from Anthropic's pages on API keys, errors and the
+# IP allowlist, read 22 December 2026.
+ANTHROPIC_KEY_CHECK = ProviderKeyCheck(
+    provider="Anthropic",
+    hosts=frozenset({ANTHROPIC_HOST}),
+    headers=lambda key: {"x-api-key": key, "anthropic-version": "2023-06-01"},
+    hints={
+        400: (
+            "A key scoped to the whole organization gets this answer. Use a key scoped to one "
+            "workspace."
+        ),
+        401: "It may be wrong, expired or turned off. Replace the key, then check it again.",
+        403: (
+            "The key may lack permission, or your organization's IP allowlist may leave out "
+            "MOSAIC's address. A gateway calls from its own address, so its answer can differ."
+        ),
+    },
 )
 # A Claude Console administrator key manages the whole organization, and can't call a model.
 # https://platform.claude.com/docs/en/manage-claude/admin-api-keys, read 22 December 2026.
@@ -77,8 +94,8 @@ ADMIN_KEY_MESSAGE = (
     "model, so a gateway must never hold it. Use an API key from the workspace instead."
 )
 NO_DISCOVERY_MESSAGE = (
-    "MOSAIC doesn't list Anthropic's models, because it never sends them the key. Declare the "
-    "model IDs to serve instead, and check access again to re-read the key."
+    "MOSAIC doesn't add models from Anthropic's list, because a listed model isn't proof that the "
+    "key can call it. Declare the model IDs to serve instead."
 )
 _US_ONLY_NOTICE = (
     "Requests are sent with US-only processing, which costs 10% more. Models before Claude 4.6 "
@@ -98,9 +115,17 @@ INVALID_REQUEST_BODY = (
     'model is the one this API publishes."}}'
 )
 
+# The header that picks the workspace a request is billed to and governed by. Which workspace a
+# published model uses is the administrator's choice, made with the key, so a caller's is removed.
+WORKSPACE_HEADER = "anthropic-workspace-id"
+
 # Response headers that would tell a pool's caller that Anthropic answered, or whose organization
-# the key belongs to. A pool removes them only when it has an Anthropic API member.
-ANTHROPIC_RESPONSE_HEADERS: tuple[str, ...] = ("anthropic-organization-id", "request-id")
+# and workspace the key belongs to. A pool removes them only when it has an Anthropic API member.
+ANTHROPIC_RESPONSE_HEADERS: tuple[str, ...] = (
+    "anthropic-organization-id",
+    WORKSPACE_HEADER,
+    "request-id",
+)
 
 
 def is_anthropic_host(host: str | None) -> bool:
@@ -174,14 +199,24 @@ def _where(us_processing: bool) -> str:
     return _US_ONLY_NOTICE if us_processing else _ANYWHERE_NOTICE
 
 
+def key_concern(endpoint: ModelEndpoint) -> str | None:
+    """Why the key might not work, as of its last check, or None once Anthropic accepted it."""
+
+    if endpoint.access.can_read:
+        return None
+    if endpoint.status == ModelEndpointStatus.PENDING:
+        return KEY_NOT_CHECKED_MESSAGE
+    return endpoint.access.message or KEY_NOT_CHECKED_MESSAGE
+
+
 def publication_notices(endpoint: ModelEndpoint) -> list[str]:
     """What an administrator is told before publishing a model from the Anthropic API."""
 
+    concern = key_concern(endpoint)
     return [
         "Anthropic processes this API's requests outside Azure, prompts included. "
         + _where(requires_us_processing(endpoint)),
-        "MOSAIC doesn't send the key to Anthropic to check it, so the first request shows whether "
-        "Anthropic accepts it.",
+        *([concern] if concern else []),
     ]
 
 
@@ -238,6 +273,10 @@ def append_prefix_rewrites(fragment: ET.Element) -> None:
             rewrites, "when", {"condition": f"@(context.Operation.Id == {_literal(operation)})"}
         )
         ET.SubElement(when, "rewrite-uri", {"template": route, "copy-unmatched-params": "true"})
+
+
+def _remove_workspace_choice(fragment: ET.Element) -> None:
+    ET.SubElement(fragment, "set-header", {"name": WORKSPACE_HEADER, "exists-action": "delete"})
 
 
 def append_us_processing(parent: ET.Element) -> None:
@@ -300,6 +339,7 @@ def append_publication_route(fragment: ET.Element, publication: Publication) -> 
     if not serves_from_anthropic(publication):
         return
     append_prefix_rewrites(fragment)
+    _remove_workspace_choice(fragment)
     if publication.us_processing_only:
         append_us_processing(fragment)
 
@@ -364,6 +404,7 @@ def append_pool_route(fragment: ET.Element, marks: Sequence[Mark]) -> None:
     if not any(marks):
         return
     append_prefix_rewrites(fragment)
+    _remove_workspace_choice(fragment)
     if _requires_us(marks):
         ET.SubElement(
             fragment,

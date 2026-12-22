@@ -72,9 +72,9 @@ from mosaic_api.errors import ConflictError, NotFoundError, ValidationError
 from mosaic_api.integrations.access_policy import validate_cloud_access
 from mosaic_api.integrations.anthropic import (
     ANTHROPIC_ORIGIN,
-    KEY_NOT_CONFIRMED_MESSAGE,
     READDRESSED_WARNING,
     AnthropicTarget,
+    key_concern,
     member_disclosure,
     prefixed_backend_url,
     processing_scope,
@@ -476,15 +476,15 @@ def _readiness(endpoint: ModelEndpoint, gateway_id: str) -> tuple[Readiness, str
 
     That's its managed identity calling the endpoint, or for an endpoint registered with an API
     key, its managed identity reading the key from Key Vault. Something MOSAIC couldn't read is
-    never presented as a denial, and AWS Bedrock and the Anthropic API, which MOSAIC never sends a
-    key to, are never presented as ready.
+    never presented as a denial. AWS Bedrock, which MOSAIC never sends a key to, is never presented
+    as ready, and the Anthropic API is only once it has accepted the key.
     """
 
     readiness, message = _gateway_readiness(endpoint, gateway_id)
     if readiness == "ready" and endpoint.is_bedrock():
         return "notConfirmed", _BEDROCK_NOT_CONFIRMED
-    if readiness == "ready" and endpoint.is_anthropic_api():
-        return "notConfirmed", KEY_NOT_CONFIRMED_MESSAGE
+    if readiness == "ready" and endpoint.is_anthropic_api() and (concern := key_concern(endpoint)):
+        return "notConfirmed", concern
     return readiness, message
 
 
