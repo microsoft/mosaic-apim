@@ -1133,8 +1133,9 @@ class ModelEndpointService:
     ) -> ModelEndpoint:
         """Record a registration, unless another one took its place since it was checked.
 
-        Both would share one credential reference. The later one would point it at its own secret,
-        then delete that secret when it was refused, and leave the earlier endpoint without a key.
+        Both would share one credential reference. The later one would point it at its own secret
+        before it was refused, and leave the earlier endpoint using a key it wasn't given, or none
+        once MOSAIC deleted a key it had stored for the refused one.
         """
 
         async with scope_lease(
@@ -1205,18 +1206,8 @@ class ModelEndpointService:
                     request.environment,
                 )
                 endpoint = endpoint.model_copy(update={"environment": request.environment})
-                await self._repository.save_credential(
-                    credential, self._audit(actor, "credentialReference.recorded", credential.id)
-                )
-                return await self._repository.create_endpoint(
-                    endpoint, self._audit(actor, "modelEndpoint.registered", endpoint.id)
-                )
-        await self._repository.save_credential(
-            credential, self._audit(actor, "credentialReference.recorded", credential.id)
-        )
-        return await self._repository.create_endpoint(
-            endpoint, self._audit(actor, "modelEndpoint.registered", endpoint.id)
-        )
+                return await self._save_keyed(actor, endpoint, credential)
+        return await self._save_keyed(actor, endpoint, credential)
 
     async def update(
         self, actor: Actor, endpoint_id: str, request: ModelEndpointUpdate
