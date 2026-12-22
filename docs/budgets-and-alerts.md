@@ -96,7 +96,9 @@ $80, and Engineer at $100. Each person who holds a role gets those amounts to th
 optional, and the cost center's shared budget still covers everyone together: whichever is reached
 first applies.
 
-Open the cost center under **Cost centers**, then **Budget**, and use **Budgets by role**.
+Open the cost center under **Cost centers**, then **Budget**, and use **Budgets by role**. For a
+worked example with $50, $80 and $100 roles, see the
+[role budgets walkthrough](walkthroughs/role-budgets.md).
 
 | Field | What it is |
 | --- | --- |
