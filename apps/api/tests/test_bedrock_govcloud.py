@@ -234,7 +234,7 @@ class TestRegistration:
         assert commercial.id == deterministic_id("endpoint", ACTOR.tenant_id, "bedrock", host)
         assert government.id != commercial.id
         assert government.credential_reference_id != commercial.credential_reference_id
-        with pytest.raises(ConflictError, match="change that endpoint's Key Vault secret URI"):
+        with pytest.raises(ConflictError, match="a new version of that endpoint's Key Vault secret"):
             await world.register(name="Again")
         with pytest.raises(ConflictError, match="replace that endpoint's key"):
             await world.register(

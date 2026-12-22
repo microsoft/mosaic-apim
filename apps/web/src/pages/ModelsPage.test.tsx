@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider, useMutation } from '@tanstack/react-q
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createMemoryRouter, type LoaderFunction, RouterProvider, useLocation, useNavigate } from 'react-router-dom'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ModelsPage } from './ModelsPage'
 import { accessPlan, modelPublication } from '../test/model-access'
 import { anthropicPool, draftPool, poolGateway } from '../test/pool-fixtures'
@@ -3331,6 +3331,134 @@ describe('ModelsPage model endpoints', () => {
         ],
       })
     })
+
+    describe('for Azure Government gateways', () => {
+      const GOV_URL = 'https://bedrock-mantle.us-gov-west-1.api.aws'
+      const GOV_SECRET_URI = 'https://kv-contoso-gov.vault.usgovcloudapi.net/secrets/bedrock-key'
+      const HOST = {
+        id: 'host', name: 'Host managed identity', azureCloud: 'commercial' as const,
+        azureTenantId: 'tenant-test', authentication: 'managedIdentity', clientId: null,
+        status: 'ready', statusMessage: null, revision: 1, inUse: true,
+      }
+      const GOVERNMENT = {
+        ...HOST, id: 'connection_gov', name: 'Government management',
+        azureCloud: 'government' as const, authentication: 'servicePrincipal',
+      }
+
+      async function chooseGovernment(user: ReturnType<typeof userEvent.setup>) {
+        const dialog = await openTab(user, 'AWS Bedrock')
+        expect(within(dialog).getByRole('radio', { name: /^Azure Commercial gateways/ })).toBeChecked()
+        await waitFor(() => expect(api.listAzureConnections).toHaveBeenCalled())
+        await user.click(within(dialog).getByRole('radio', { name: /^Azure Government gateways/ }))
+        return dialog
+      }
+
+      afterEach(() => {
+        api.listAzureConnections.mockImplementation(async () => [HOST])
+      })
+
+      it('registers a key in an Azure Government vault, and never takes a pasted one', async () => {
+        const user = userEvent.setup()
+        api.listAzureConnections.mockResolvedValue([HOST, GOVERNMENT])
+        api.registerModelEndpoint.mockResolvedValue(bedrockEndpoint({ azureCloud: 'government', keyStoredByMosaic: false }))
+        const dialog = await chooseGovernment(user)
+
+        expect(within(dialog).queryByRole('radio', { name: 'Paste the Bedrock API key' })).not.toBeInTheDocument()
+        expect(within(dialog).queryByLabelText(/^Bedrock API key/)).not.toBeInTheDocument()
+        expect(within(dialog).getByText('Requests leave Azure Government')).toBeVisible()
+        expect(within(dialog).getByText(/MOSAIC never reads the key or sends it to AWS/)).toBeVisible()
+        await user.selectOptions(
+          within(dialog).getByRole('combobox', { name: /Azure Government connection/ }), 'connection_gov',
+        )
+        await user.click(within(dialog).getByLabelText(/Endpoint URL/))
+        await user.paste(GOV_URL)
+        expect(within(dialog).getByText('Requests leave Azure Government for AWS GovCloud (US)')).toBeVisible()
+        await user.click(within(dialog).getByLabelText(/Key Vault secret URI/))
+        await user.paste(GOV_SECRET_URI)
+        await user.click(within(dialog).getByLabelText('Model 1 ID'))
+        await user.paste('anthropic.claude-sonnet-5-5')
+        await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+
+        await waitFor(() => expect(api.registerModelEndpoint).toHaveBeenCalledTimes(1))
+        expect(api.registerModelEndpoint.mock.calls[0][0]).toEqual({
+          endpoint: GOV_URL,
+          provider: 'awsBedrock',
+          azureCloud: 'government',
+          azureConnectionId: 'connection_gov',
+          credentialSecretUri: GOV_SECRET_URI,
+          name: undefined,
+          environment: 'development',
+          deployments: [{
+            deploymentName: 'anthropic.claude-sonnet-5-5', modelName: 'claude-sonnet-5-5',
+            apiShape: 'anthropicMessages',
+          }],
+        })
+      })
+
+      it('says plainly when prompts would go to a commercial AWS region, and still allows it', async () => {
+        const user = userEvent.setup()
+        api.listAzureConnections.mockResolvedValue([HOST, GOVERNMENT])
+        const dialog = await chooseGovernment(user)
+        await user.click(within(dialog).getByLabelText(/Endpoint URL/))
+        await user.paste(BEDROCK_URL)
+        expect(within(dialog).getByText(
+          'Requests leave Azure Government for a commercial AWS region (us-east-1)',
+        )).toBeVisible()
+        expect(within(dialog).getByText(/It isn't AWS GovCloud\./)).toBeVisible()
+        expect(within(dialog).getByRole('button', { name: 'Register' })).toBeEnabled()
+      })
+
+      it('needs a connection, and says so', async () => {
+        const user = userEvent.setup()
+        const dialog = await chooseGovernment(user)
+        expect(await within(dialog).findByText(/Add one in Settings first/)).toBeVisible()
+        await user.click(within(dialog).getByLabelText(/Endpoint URL/))
+        await user.paste(GOV_URL)
+        await user.click(within(dialog).getByLabelText(/Key Vault secret URI/))
+        await user.paste(GOV_SECRET_URI)
+        await user.click(within(dialog).getByLabelText('Model 1 ID'))
+        await user.paste('anthropic.claude-sonnet-5-5')
+        await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+        expect(api.registerModelEndpoint).not.toHaveBeenCalled()
+      })
+
+      it('never carries a key entered for one cloud to the other', async () => {
+        const user = userEvent.setup()
+        api.listAzureConnections.mockResolvedValue([HOST, GOVERNMENT])
+        const dialog = await openTab(user, 'AWS Bedrock')
+        await user.click(within(dialog).getByLabelText(/^Bedrock API key/))
+        await user.paste(API_KEY)
+        await user.click(within(dialog).getByRole('radio', { name: /^Azure Government gateways/ }))
+        await user.click(within(dialog).getByLabelText(/Key Vault secret URI/))
+        await user.paste(GOV_SECRET_URI)
+        await user.click(within(dialog).getByRole('radio', { name: /^Azure Commercial gateways/ }))
+        expect(within(dialog).getByLabelText(/^Bedrock API key/)).toHaveValue('')
+        await user.click(within(dialog).getByRole('radio', { name: 'Use a key already in Key Vault' }))
+        expect(within(dialog).getByLabelText(/Key Vault secret URI/)).toHaveValue('')
+      })
+
+      it('shows where a registered endpoint sends requests, and that its key is never read', async () => {
+        api.listModelEndpoints.mockResolvedValue([bedrockEndpoint({
+          azureCloud: 'government', keyStoredByMosaic: false, endpoint: `${GOV_URL}/`,
+        })])
+        renderPage()
+        expect(await screen.findByText("MOSAIC doesn't read keys kept in Azure Government")).toBeVisible()
+        expect(screen.getByText('Requests leave Azure Government for AWS GovCloud (US)')).toBeVisible()
+        expect(screen.getByText(/checks that the secret exists and never reads it/)).toBeVisible()
+      })
+    })
+
+    it.each(['Azure Commercial gateways', 'Azure Government gateways'])(
+      'refuses a FIPS host with the reason, for %s', async (gateways) => {
+        const user = userEvent.setup()
+        const dialog = await openTab(user, 'AWS Bedrock')
+        await user.click(within(dialog).getByRole('radio', { name: new RegExp(`^${gateways}`) }))
+        await user.click(within(dialog).getByLabelText(/Endpoint URL/))
+        await user.paste('https://bedrock-runtime-fips.us-gov-west-1.amazonaws.com')
+        expect(within(dialog).getByText(/doesn't say whether a FIPS host serves it/)).toBeVisible()
+        await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+        expect(api.registerModelEndpoint).not.toHaveBeenCalled()
+      })
 
     it('offers the model an ID serves, and never replaces a name the administrator typed', async () => {
       const user = userEvent.setup()

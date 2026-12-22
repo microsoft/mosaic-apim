@@ -761,7 +761,7 @@ class ModelEndpointService:
                     f"{url.host} is already registered, as {existing.name}. To use another "
                     "Bedrock API key, "
                     + (
-                        "change that endpoint's Key Vault secret URI."
+                        "store it as a new version of that endpoint's Key Vault secret."
                         if cloud == "government"
                         else "replace that endpoint's key."
                     ),
