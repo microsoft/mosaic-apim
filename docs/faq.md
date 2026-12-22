@@ -176,9 +176,18 @@ to the backend. A subscription key already selects its cost center; a conflictin
 rejected. Neither a personal default nor the tenant default adds anyone to a custom center's
 Entra group or creates resource permission.
 
-The header is optional. For token calls without one, selection prefers a direct grant under the
-caller's default center, then other direct grants oldest first, then matching group grants by
-precedence. Limits and attribution follow the selected grant. See [cost-center selection](cost-centers.md#choose-a-cost-center-on-a-call).
+Limits and attribution follow the selected grant. See [cost-center selection](cost-centers.md#choose-a-cost-center-on-a-call).
+
+## Who pays when a call doesn't name a cost center?
+
+The header is optional, so the gateway chooses among the grants the caller already holds. It uses a
+priority you set for them, their own default, your order of cost centers, your organization's default,
+then their oldest individual grant and their most generous group grant. If you set none of these, a
+member of two cost centers with Automatic access is charged to the more generous one.
+
+You can require the header, or ignore it, for everyone or for one model, cost center or grant. Set it
+all on **Cost centers > Attribution**, and use **Who pays?** there to check one caller. See
+[Decide who pays without the header](cost-centers.md#decide-who-pays-without-the-header).
 
 ## Are the dashboard and portal querying KQL on every page view?
 

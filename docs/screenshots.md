@@ -479,6 +479,7 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-model-access-settings` | Console | `/entitlements?tab=settings`, GPT-4o selected | Dark | Model access settings |
 | `console-overlapping-grants` | Console | `/entitlements?tab=effective`, **Overlapping grants** | Dark | Overlapping grants |
 | `console-cost-centers` | Console | `/cost-centers`, selected detail beside the compact list | Light | Cost centers |
+| `console-cost-center-attribution` | Console | `/cost-centers?tab=attribution`, saved fictional order, priorities and exceptions, with **Who pays?** checked for Megan Bowen on GPT-4o; nothing saved | Light | Who pays without the header |
 | `console-new-cost-center` | Console | `/cost-centers?mode=new`, **Create with MOSAIC** preview and optional directory permissions, never saved | Dark | New cost center |
 | `console-cost-center-detail` | Console | Customer Insights detail, **Members** section with actual paginated Entra members and durable directory operations | Dark | Cost center members |
 | `console-cost-center-access` | Console | Customer Insights detail, **Resource access**, exact Automatic GPT-4o mini chat offering selected | Light | Cost-center resource access |
@@ -525,6 +526,7 @@ to include both the daily trend and the complete last-24-hours chart.
 | `portal-request-form-questions` | Portal | `/catalog`, Questions for Commercial GPT-4o mini, with single-choice Other and multiple selections plus a fictional write-in, never submitted | Light | Flexible request questions |
 | `portal-access` | Portal | `/access`, grouped model rows and an exact grant's **Connection details** open in a drawer | Light | My access |
 | `portal-connection-cost-center` | Portal | `/access`, the GPT-4o grant under General with **Connection details** open, scrolled to **Cost center header** | Light | Choosing a cost center |
+| `portal-cost-center-header` | Portal | The same GPT-4o grant under General with the popover beside **Cost center header** open and its order expanded | Dark | What the header does for you |
 | `portal-pool-connection` | Portal | `/access`, Claude Sonnet 4.5 selected, **Connection details** drawer scrolled to **Authentication** and the shared-key note | Dark | Models that share a key |
 | `portal-mcp-connection` | Portal | `/access`, Automatic Customer Insights MCP access with token-only **Connection details** open | Dark | MCP connection |
 | `portal-government-connection` | Portal | `/access`, exact AzGov GPT-4o mini direct grant under General, **Connection details** open | Light | Government key access |

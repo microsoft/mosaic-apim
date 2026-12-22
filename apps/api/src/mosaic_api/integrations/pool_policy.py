@@ -1379,14 +1379,14 @@ def _governed_facets(
                 "Security-group grants accept Microsoft Entra tokens only; they have no APIM "
                 "subscription key path.",
                 "Security-group grant limits apply separately to each validated member object ID.",
-                "A direct user or application grant to the caller wins before any group grant is "
-                "considered.",
+                "Under one cost center, a direct user or application grant to the caller wins "
+                "before any group grant is considered.",
             ]
         )
         attributes["security-group-grants"] = str(group_grants)
     if settings.entra_enabled:
         details.extend(cost_center_group_details(enabled))
-    details.extend(cost_center_details())
+    details.extend(cost_center_details(enabled))
     attributes["cost-centers"] = str(len({grant.cost_center_id for grant in enabled}))
     summary = f"Requires {' or '.join(methods)}." if methods else "All model access is denied."
     facets = [

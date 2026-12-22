@@ -304,10 +304,11 @@ fragment removes an `x-mosaic-on-behalf-of` a caller sends. See
 
 Once a caller's grant matches, and before call limits, the enforcement fragment emits an API
 Management `trace` with source `mosaic` at `information` severity. Its message reads
-`mosaic-attribution v=1 g=<grant> m=<object ID> a=<client ID>`. `g` names the grant. For a
+`mosaic-attribution v=1 g=<grant> m=<object ID> a=<client ID> s=<source> w=<reason>`. `g` names the grant. For a
 security-group grant, `m` carries the caller's validated object ID, so each member's usage can be
 counted separately; otherwise it's empty. `a` is the client application ID the validated token
-names. Application Insights also gets the grant as the property `mosaic-grant`, the client as
+names. `s` and `w` say [how the cost center was
+chosen](analytics-reference.md#how-a-calls-cost-center-was-chosen). Application Insights also gets the grant as the property `mosaic-grant`, the client as
 `mosaic-client`, and when the server has security-group grants, the object ID as `mosaic-member`.
 A property the call has no value for, such as `mosaic-member` for a direct grant, reads `-`,
 because API Management fails a call when a trace property is empty. Each refusal records its

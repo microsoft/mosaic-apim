@@ -32,6 +32,7 @@ The examples use a fictional organization, Contoso, and a cost center named Rese
 | [Give each person a monthly budget by role](role-budgets.md) | $50, $80 and $100 a month for daily users, power users and engineers, each person blocked only when their own budget runs out |
 | [Cap a team's monthly spend](shared-budget.md) | A cost center budget with email warnings and blocking at 100%, and an organization-wide budget |
 | [Limit how fast and how much someone can call](grant-limits.md) | Call-rate limits and token quotas on a grant, and a quota a team shares |
+| [Charge the right cost center when a call names none](charge-calls-without-the-header.md) | Calls without the header charged where you decided, and a check that proves it |
 | [See who spent what and charge it back](chargeback.md) | Spend by cost center and by person, every deployment priced, and an export for finance |
 
 ## Which one do I need?

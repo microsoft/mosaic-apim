@@ -1,0 +1,40 @@
+# Who pays when a call names no cost center (ADR 0035).
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/cost-center-attribution.yaml --out docs/images/diagrams --theme both
+name: cost-center-attribution
+title: >-
+  How the gateway decides which cost center a call charges: it lists the grants the token matches, follows the header
+  when one is sent and no held grant ignores it, otherwise tries a priority, the caller's own default, the organization's
+  order, the organization's default, then the oldest individual and most generous group grant, and charges or refuses.
+canvas: {width: 2000, height: 960, icon_size: 92}
+
+nodes:
+  - {id: caller, x: 160, y: 440, icon: users, badge: 1, title: Call with a token, caption: "Header optional"}
+  - {id: held, x: 520, y: 440, icon: apim, badge: 2, title: List held grants, caption: "Only those the\ntoken matches"}
+  - {id: charge, x: 1770, y: 300, icon: log-analytics, badge: 3, title: Charge and record,
+     caption: "The grant's cost center,\nwho chose it, and why"}
+  - {id: refuse, x: 1770, y: 700, icon: users, badge: 4, title: "Refuse with 403",
+     caption: "Says which header to send\nand the codes that work"}
+
+diamonds:
+  - {id: header, x: 880, y: 440, w: 240, h: 190, text: "Header sent\nand followed?"}
+
+boxes:
+  - {id: named, x: 1090, y: 90, w: 420, h: 130, badge: A,
+     heading: The named cost center, text: "If the caller holds a grant under it"}
+  - {id: chosen, x: 1090, y: 290, w: 420, h: 300, badge: B, align: left,
+     heading: The gateway chooses the first of,
+     text: "1. A priority for the caller, then\n    for their groups\n2. The caller's own default\n3. The organization's order\n4. The organization's default\n5. The oldest individual grant, then\n    the most generous group grant"}
+
+labels:
+  - {x: 40, y: 925, size: 21, color: muted,
+     text: "A key always charges its own cost center. Grants that require the header are never chosen at B. Nothing here adds a grant the token doesn't match."}
+
+edges:
+  - {from: caller.e, to: held.w}
+  - {from: held.e, to: header.w}
+  - {from: header.n, to: named.w, label: "Yes"}
+  - {from: header.e, to: chosen.w, label: "No"}
+  - {from: named.e, to: charge.w, mid: 1600}
+  - {from: chosen.e, to: charge.w, mid: 1600}
+  - {from: chosen.e, to: refuse.w, mid: 1600}

@@ -206,8 +206,9 @@ center's `code`. The code is compared without case. In VS Code, add it to the se
 }
 ```
 
-Without the header, the gateway uses your grant under your default cost center, then your other
-direct grants, oldest first, then the grants you hold through security groups. A header naming a
+The header is optional unless your organization requires it. Without it, the gateway [chooses one of
+your grants](cost-centers.md#decide-who-pays-without-the-header), and connection details say which. A
+refusal names the header and the codes you can send. A header naming a
 cost center you hold no grant under is refused with 403. The gateway removes the header before the
 call reaches the MCP server. The header and personal/tenant defaults select among authorized
 grants; they do not add anyone to the group or authorize a resource.

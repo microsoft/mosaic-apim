@@ -456,6 +456,12 @@ unknown/locked. Refetch the publication and review a fresh plan before restoring
 ownership boundary applies to [pools](model-pools.md#publishing-and-ownership) and
 [MCP publications](publish-mcp-servers.md); never infer ownership from a resource's name.
 
+An image from before [ADR 0035](adr/0035-cost-center-attribution.md) refuses to load cost-center
+settings or applied grants that carry an attribution policy. Before going back to one, set
+**Cost centers > Attribution** to its defaults (header optional, no order, priorities or exceptions),
+save, and apply every model, pool and MCP server it affected. A tenant that never saved a policy there
+has nothing to undo.
+
 Earlier internal-managed-group cost centers have an explicit
 [old-MVP reconfiguration boundary](development.md#cost-center-development-and-old-mvp-data), not a
 production migration or silent member copy. An old image cannot undo real Entra membership edits

@@ -31,7 +31,10 @@ from mosaic_api.domain import (
     Principal,
     PrincipalKind,
 )
-from mosaic_api.integrations.access_policy import grant_counter_identity
+from mosaic_api.integrations.access_policy import (
+    grant_counter_identity,
+    render_governed_policy,
+)
 from mosaic_api.model_pools import pool_key_name
 from policy_double import Answer, Call, run_policy
 from test_access_policy import _fragment as _model_fragment
@@ -557,3 +560,19 @@ def test_tokens_off_leaves_keys_alone() -> None:
     )
     answer = run_policy(fragment, Call(subscription=access.key(0)))
     assert answer.cost_center == "insights"
+
+
+def test_a_reviewed_policy_says_what_its_attribution_does() -> None:
+    def described(policy: AttributionPolicy | None) -> str:
+        access = _everything("model", policy)
+        rendered = render_governed_policy(
+            _model_publication(), _model_snapshot(grants=access.grants)
+        )
+        return " ".join(detail for facet in rendered.facets for detail in facet.details)
+
+    assert "under their default cost center applies" in described(None)
+    chosen = described(POLICIES["mixed"])
+    assert "an administrator's priority" in chosen
+    assert "2 of 8 grants are charged only when the call names their cost center" in chosen
+    assert "The header is ignored for anyone who holds a grant" in chosen
+    assert "nothing decides between two cost centers" in described(POLICIES["refuse"])

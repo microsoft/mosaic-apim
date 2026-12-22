@@ -592,9 +592,10 @@ def _facets(
                 f"Delegated tokens require {snapshot.delegated_scope} in scp.",
                 f"Application tokens require {snapshot.application_role} in roles with no real "
                 "scp claim.",
-                "Direct user and application grants are checked before security-group grants.",
+                "Under one cost center, direct user and application grants are checked before "
+                "security-group grants.",
                 *cost_center_group_details(grants),
-                *cost_center_details(),
+                *cost_center_details(grants),
             ],
             attributes={
                 "enabled-grants": str(len(grants)),
@@ -652,7 +653,7 @@ def _facets(
         facets[0].details = [
             "Bearer tokens are refused; no commercial OAuth discovery or fallback is available.",
             "Shared, product, all-API and unrelated subscriptions grant no access.",
-            *cost_center_details(),
+            *cost_center_details(grants),
         ]
     for grant in grants:
         if grant.enforcement is None:

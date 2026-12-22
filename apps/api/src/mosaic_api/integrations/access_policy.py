@@ -2075,15 +2075,42 @@ def cost_center_group_details(grants: Sequence[AccessPolicyGrant]) -> list[str]:
     ]
 
 
-def cost_center_details() -> list[str]:
+def cost_center_details(grants: Sequence[AccessPolicyGrant]) -> list[str]:
     """How the policy picks a call's cost center, for the authorization facet."""
 
+    enabled = [grant for grant in grants if grant.enabled]
+    chosen = (
+        [
+            "Without the header, the gateway chooses among the caller's grants: an administrator's "
+            "priority, the caller's own default cost center, the organization's order, the "
+            "organization's default, then the oldest direct grant and the most generous group "
+            "grant.",
+        ]
+        if _has_attribution(enabled)
+        else [
+            "Without the header, the caller's direct grant under their default cost center "
+            "applies, then their other direct grants oldest first, then their group grants by "
+            "precedence.",
+        ]
+    )
+    required = sum(attribution_mode(grant) == "header-required" for grant in enabled)
+    if required:
+        chosen.append(
+            f"{required} of {len(enabled)} grants are charged only when the call names their cost "
+            "center. A caller who holds nothing else is refused with 403 without the header."
+        )
+    if _ignores_header(enabled):
+        chosen.append("The header is ignored for anyone who holds a grant that says to ignore it.")
+    if refuses_undecided(enabled):
+        chosen.append(
+            "A call that nothing decides between two cost centers is refused with 403, naming the "
+            "header, rather than charged by age or limits."
+        )
     return [
         f"A call names the cost center it charges with the {COST_CENTER_HEADER} header, "
         "compared without case. It selects among the caller's grants under that cost center "
         "and is removed before the call reaches the backend.",
-        "Without the header, the caller's direct grant under their default cost center applies, "
-        "then their other direct grants oldest first, then their group grants by precedence.",
+        *chosen,
         "A malformed header, or one naming a cost center the caller holds no grant under, is "
         "refused with 403; so is a key presented with a different cost center's header.",
     ]
@@ -2235,14 +2262,14 @@ def _facets(
                 "Security-group grants accept Microsoft Entra tokens only; they have no "
                 "APIM subscription key path.",
                 "Security-group grant limits apply separately to each validated member object ID.",
-                "A direct user or application grant to the caller wins before any group grant is "
-                "considered.",
+                "Under one cost center, a direct user or application grant to the caller wins "
+                "before any group grant is considered.",
             ]
         )
         auth_attributes["security-group-grants"] = str(enabled_group_grants)
     if snapshot.settings.entra_enabled:
         auth_details.extend(cost_center_group_details(snapshot.grants))
-    auth_details.extend(cost_center_details())
+    auth_details.extend(cost_center_details(snapshot.grants))
     cost_centers = {grant.cost_center_id for grant in snapshot.grants if grant.enabled}
     auth_attributes["cost-centers"] = str(len(cost_centers))
     facets = [
