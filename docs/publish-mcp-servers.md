@@ -19,9 +19,10 @@ The Association map reviews the native API and the separate shared OAuth discove
 The first self-hosted profile requires all MCP publications on the parent to select the same
 runtime so the gateway doesn't expose another target's discovery operations. Removing one MCP
 server leaves the shared discovery attachment in place while another server uses it. Both the
-OAuth challenge and portal use the verified local ingress. Apply stays blocked unless runtime
-policy, ingress, auth, discovery, metering and budget evidence are current. The local path has
-offline coverage, but still needs a separately approved live non-production qualification.
+OAuth challenge and portal use the verified local ingress. You can attach the server closed first.
+Opening it to callers needs current evidence for its ingress, topology, backend identity, policy,
+attribution and OAuth discovery; see [the stages](self-hosted-gateways.md#from-closed-to-open). The
+local path has offline coverage, but still needs a separately approved live non-production proof.
 
 ## Prerequisites
 

@@ -41,6 +41,7 @@ from mosaic_api.domain import (
     PublishRun,
     RequestFormHead,
     RequestFormRevision,
+    SelfHostedEvidence,
     SelfHostedGateway,
 )
 from mosaic_api.environments import EnvironmentCatalog, EnvironmentUsage
@@ -189,6 +190,16 @@ class GatewayRepository(Protocol):
     async def save_self_hosted_gateway(
         self, runtime: SelfHostedGateway, audit_event: AuditEvent
     ) -> None: ...
+
+    async def add_self_hosted_evidence(
+        self, evidence: SelfHostedEvidence, audit_event: AuditEvent
+    ) -> SelfHostedEvidence: ...
+
+    async def list_self_hosted_evidence(
+        self, tenant_id: str, *, runtime_id: str | None = None, scope: str | None = None
+    ) -> list[SelfHostedEvidence]:
+        """Recorded proof runs, oldest measurement first. ``scope`` also matches a fence scope."""
+        ...
 
     async def save_sync_run(self, run: GatewaySyncRun) -> GatewaySyncRun: ...
 

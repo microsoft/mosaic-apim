@@ -1,0 +1,40 @@
+# How a self-hosted publication goes from attached closed to open.
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/workflow-self-hosted-qualification.yaml --out docs/images/diagrams --theme both
+name: workflow-self-hosted-qualification
+title: >-
+  Qualifying a self-hosted gateway: register it, attach the API closed, prove its ingress and topology,
+  prove traffic with the administrator's own grant, then open it to callers and renew every 30 days.
+canvas: {width: 2000, height: 900, icon_size: 84}
+
+groups:
+  - {x: 30, y: 40, w: 760, h: 620, title: Closed, subtitle: "The runtime refuses every caller"}
+  - {x: 830, y: 40, w: 700, h: 620, title: Qualifying, subtitle: "Only the administrator's own grant"}
+  - {x: 1570, y: 40, w: 400, h: 620, style: green, title: Open, subtitle: "Any reviewed grant"}
+
+nodes:
+  - {id: register, x: 190, y: 250, icon: apim, title: Register, caption: "Local address and\nimage digest", badge: 1}
+  - {id: attach, x: 590, y: 250, icon: app-service, title: Apply closed, caption: "Nobody can call;\nno evidence needed", badge: 2}
+  - {id: first, x: 590, y: 510, size: 74, icon: "text:RUN", title: Closed stage, caption: "Local ingress, Azure\nrefusal, one replica", badge: 3}
+  - {id: own, x: 1000, y: 250, icon: users, title: Grant yourself, caption: "Reviewed and\napplied", badge: 4}
+  - {id: second, x: 1000, y: 510, size: 74, icon: "text:RUN", title: Traffic stage, caption: "Chat or tools, refusals,\nlimits, attribution", badge: 5}
+  - {id: open, x: 1770, y: 430, icon: users, title: Grant callers, caption: "They get the local\naddress", badge: 6}
+
+diamonds:
+  - {id: gate, x: 1360, y: 430, w: 250, h: 150, text: "Every check\nconfirmed?"}
+
+labels:
+  - {x: 30, y: 800, size: 21, color: muted,
+     text: "RUN is the self-hosted verifier. It runs where the local ingress is reachable, and an administrator records its report in MOSAIC."}
+  - {x: 30, y: 832, size: 21, color: muted,
+     text: "Removing access never needs evidence. Unpublishing needs a proof run showing that the gateway refuses its former callers."}
+
+edges:
+  - {from: register.e, to: attach.w}
+  - {from: [590, 402], to: first.n}
+  - {from: first.e, to: own.w, mid: 810, label: "Ingress and\ntopology", label_at: [655, 446], label_align: left}
+  - {from: [1000, 402], to: second.n}
+  - {from: second.e, to: gate.w, mid: 1190}
+  - {from: gate.e, to: open.w, label: "Yes"}
+  - {from: gate.n, to: own.e, style: dashed, label: "No: fix it and run again", label_at: [1080, 236], label_align: left}
+  - {from: [1770, 580], to: [1000, 650], via: [[1770, 715], [1000, 715]], style: feedback, label: "Renew every 30 days"}

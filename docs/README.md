@@ -28,6 +28,7 @@ to understand the boundaries, then follow the guide for the task you need to per
 | Register gateways, inspect APIs, import resources, or register an MCP server | [Gateway onboarding and inventory](gateways.md) |
 | Register endpoints, check runtime readiness, or explicitly create an Azure model deployment | [Model endpoints](model-endpoints.md) |
 | Publish or unpublish an individual model through a reviewed plan | [Model publishing](model-publishing.md) |
+| Run a gateway in a private network, on-premises or in another cloud, and prove it before opening it | [Self-hosted gateways](self-hosted-gateways.md) |
 | Route compatible models across multiple deployments and regions | [Model pools](model-pools.md) |
 | Classify resources and enforce publication compatibility | [Environments](environments.md) |
 | Manage Government resources from commercial MOSAIC | [Azure Government](azure-government.md) |

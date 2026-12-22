@@ -63,6 +63,34 @@ class ScreenshotEstateTests(unittest.TestCase):
             all(item["entitlement"]["runtime"]["status"] == "applied" for item in grants)
         )
 
+    def test_fictional_runtime_reaches_each_stage_by_mosaics_own_rules(self) -> None:
+        # A second estate: the shared one must stay as other tests expect it.
+        with TestClient(build_demo_app(15173, 15174)) as client:
+            parent = client.post("/_demo/self-hosted-parent").json()["id"]
+            runtime = client.post(f"/api/v1/gateways/{parent}/self-hosted", json={
+                "gatewayName": "plant-edge", "ingressOrigin": "https://plant.edge.example.test",
+                "imageVersion": "2.13.2", "imageDigest": f"sha256:{'a' * 64}",
+            }).json()
+            for stage, expected, confirmed in (
+                ("qualifying", "qualifying", 2), ("opening", "open", 5),
+            ):
+                publication = client.post(f"/_demo/self-hosted-stage/{stage}")
+                publication.raise_for_status()
+                identifier = publication.json()["publicationId"]
+                plan = client.post(f"/api/v1/publications/{identifier}/plan")
+                plan.raise_for_status()
+                review = plan.json()["runtimeReview"]
+                self.assertEqual((review["stage"], review["blockers"]), (expected, []))
+                self.assertEqual(
+                    sum(item["state"] == "confirmed" for item in review["checks"]), confirmed
+                )
+            client.post("/_demo/self-hosted-stage/open").raise_for_status()
+            evidence = client.get(
+                f"/api/v1/gateways/{parent}/self-hosted/{runtime['id']}/evidence"
+            ).json()
+            self.assertEqual(evidence["publications"][0]["stage"], "open")
+            self.assertEqual(len(evidence["records"]), 2)
+
     def test_unapplied_model_review_is_captured_last(self) -> None:
         capture = Path(__file__).parents[1] / "screenshots" / "capture.py"
         source = ast.parse(capture.read_text(encoding="utf-8"))
@@ -82,6 +110,7 @@ class ScreenshotEstateTests(unittest.TestCase):
         mutation_actions = {
             "review_demo_changes", "review_vertex_release", "review_bedrock_release",
             "_fictional_edge", "_review_fictional_edge", "_review_fictional_edge_mcp",
+            "self_hosted_stage", "_review_self_hosted_stage",
         }
         mutates_estate = [
             any(

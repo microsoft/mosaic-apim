@@ -1,0 +1,72 @@
+# ADR 0034: Recorded evidence opens a self-hosted gateway in stages
+
+**Status:** Accepted. The live proof of the first profile is still to be recorded.
+
+## Context
+
+An administrator can publish a model or MCP server to a self-hosted API Management gateway. Its
+ingress, identity, replica count and telemetry are facts about the customer's cluster, and MOSAIC
+can't read any of them from Azure. It usually can't reach the local address either. A self-hosted
+gateway also skips a policy it doesn't support without an error, so a successful write proves nothing
+about enforcement.
+
+The first version refused Apply until current runtime evidence existed for the exact compiled policy.
+Nothing supplied that evidence, and nothing could:
+
+- The API has to be attached to the runtime before anything can be measured, and attaching it needed
+  the evidence.
+- The compiled policy changes with every grant, so each new person would have needed a new proof.
+
+## Decision
+
+**Evidence is a recorded proof run.** `scripts/verify_self_hosted_runtime.py` measures the runtime
+from a machine that can reach it. An administrator records its report, which is stored in
+`desired-state` with an audit event. Reports hold fixed result codes. A record is never edited, and
+the newest result for a check wins, including a failure.
+
+**A publication opens in stages, by who the plan lets in.**
+
+| Stage | The plan enables | Needs |
+| --- | --- | --- |
+| Closed | Nobody | No runtime evidence |
+| Qualifying | Only the administrator applying it, with their own user grant | `ingress` and `topology` |
+| Open | Anyone else | Every check, and every kind of limit in the policy |
+
+The closed stage is safe without evidence because the policy that's written refuses every call. The
+qualifying stage exposes the runtime to one person, who is already trusted to apply changes to it.
+
+**Evidence is bound to the configuration, not to the grants.** Its scope covers the runtime record
+(address, image version and digest), rules revision, backend, API path, inherited policy and binding.
+The plan digest still pins the exact policy, so what was reviewed is what's applied. Limits are bound
+by kind: call limit, call quota, tokens per minute and token quota. MOSAIC reads the kinds from the
+policy and accepts only ones a run saw refuse a call.
+
+**Evidence expires after 30 days.** Expiry stops new access and withholds connection details. It
+doesn't write to API Management or stop traffic.
+
+**Taking access away never needs evidence.** A plan that leaves the remaining callers exactly as
+applied, and adds nobody, can always be applied.
+
+**Unpublishing needs a fence.** A gateway that can't reach Azure can keep serving a cached
+configuration, so a policy written in Azure doesn't show that callers are refused. Cleanup needs a
+proof run from the last hour in which the runtime refused a former caller. MOSAIC checks this before
+it claims the run, so a refusal leaves nothing to recover.
+
+## Consequences
+
+- The administrator is trusted to record what the verifier produced. The hash and the audit event say
+  who recorded what, but MOSAIC can't tell whether a report is genuine. That matches the trust an
+  administrator already has: they can grant and apply access.
+- Changing the image digest, address or inherited policy needs a new proof.
+- Usage and spending on self-hosted gateways stay unmeasured, because
+  [ADR 0019](0019-usage-telemetry.md) reads resource logs that these gateways don't send. The console
+  says so in each review.
+
+## Alternatives considered
+
+- **Qualify the image once, for everyone.** Address, identity, replicas and telemetry differ in every
+  cluster, so this would claim something nobody checked.
+- **Let an administrator tick each check.** It asks for a statement about something nobody measured.
+- **Have MOSAIC probe the runtime.** It would need a route into private networks, and
+  [ADR 0001](0001-apim-runtime-boundary.md) keeps MOSAIC out of the traffic path.
+- **Keep the policy hash in the scope.** Every new grant would need a proof before it could be applied.

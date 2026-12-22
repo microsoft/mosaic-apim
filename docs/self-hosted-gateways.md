@@ -1,0 +1,172 @@
+# Self-hosted gateways
+
+[Documentation](README.md) | [Gateways](gateways.md) | [Architecture](architecture.md)
+
+- [How it fits together](#how-it-fits-together)
+- [What's supported](#whats-supported)
+- [From closed to open](#from-closed-to-open)
+- [The checks](#the-checks)
+- [Run the verifier](#run-the-verifier)
+- [Record a proof run](#record-a-proof-run)
+- [Renew, revoke and unpublish](#renew-revoke-and-unpublish)
+- [What MOSAIC doesn't measure](#what-mosaic-doesnt-measure)
+
+A self-hosted gateway is the API Management runtime running in your own Kubernetes cluster. You
+publish to it when callers, or the servers they call, sit on a network that traffic shouldn't
+leave. MOSAIC still manages one API Management service. The self-hosted gateway is one of the
+places that service's APIs can run.
+
+> **Proof status.** This path is covered by offline tests against fictional services. It hasn't been
+> proven on a live runtime yet. [The proof record](e2e/self-hosted-proof.md) says what has been run.
+
+## How it fits together
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/hybrid-self-hosted-gateways-dark.png">
+  <img src="images/diagrams/hybrid-self-hosted-gateways.png" width="100%" alt="Hybrid architecture. In Azure, MOSAIC applies reviewed plans to one APIM service, and that service's Azure-managed gateway serves cloud callers, reaching Azure models and Amazon Bedrock and refusing APIs published to a self-hosted gateway. Below it are three sites: a private Azure network on AKS, whose live proof is pending, and on-premises and another cloud, which follow the same pattern and aren't proven. At each site, local callers use a self-hosted gateway with a local HTTPS ingress, which reaches a local MCP server, pulls its configuration outbound from the APIM service, and calls Azure models with its own workload identity.">
+</picture>
+
+- **Callers stay local.** They call the local HTTPS address. The gateway checks their Entra token,
+  grant and limits itself, without calling MOSAIC.
+- **Configuration is pulled.** The gateway connects outbound to API Management for its
+  configuration. Nothing in Azure connects in to it.
+- **There's no fallback.** An API published to a self-hosted gateway is refused on the Azure-managed
+  gateway, even when the self-hosted one is down.
+- **The runtime has its own identity.** It calls Azure models with its Kubernetes workload identity,
+  not with API Management's managed identity and not with a key.
+
+## What's supported
+
+| Part | First profile |
+| --- | --- |
+| Parent service | Azure Commercial, Developer tier, in **Manage** mode |
+| Runtime | One replica of image `2.13.2`, identified by its digest |
+| Where it runs | Private AKS. Other Kubernetes clusters with an OIDC issuer follow the same pattern, on-premises or in another cloud, but nobody has proven them |
+| Models | Azure OpenAI chat completions, API version `2024-10-21`, JSON or streaming |
+| MCP servers | Streamable HTTP, with a workload identity audience |
+| Callers | People, and for MCP also applications, with their own grant and an Entra token |
+
+Caller keys, backend keys, security-group grants, custom service-level policies, model pools and
+several replicas are outside this profile. MOSAIC refuses them rather than guessing.
+
+## From closed to open
+
+A runtime can only be measured once the API is attached to it. So MOSAIC attaches the API while it
+refuses everyone, and opens it in steps as you prove each part.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/workflow-self-hosted-qualification-dark.png">
+  <img src="images/diagrams/workflow-self-hosted-qualification.png" width="100%" alt="Qualifying a self-hosted gateway in six steps. Closed, while the runtime refuses every caller: 1 register the local address and image digest, 2 apply closed, which needs no evidence, 3 run the verifier's closed stage for the local ingress, the Azure refusal and one replica. Qualifying, with only the administrator's own grant: 4 grant yourself and apply, 5 run the traffic stage for chat or tools, refusals, limits and attribution. When every check is confirmed, open: 6 grant callers, who get the local address. If a check isn't confirmed, fix it and run again. Renew every 30 days.">
+</picture>
+
+| Stage | Who can call | What Apply needs |
+| --- | --- | --- |
+| **Attached closed** | Nobody | Nothing from the runtime |
+| **Qualifying** | Only the administrator who applies | Local ingress and topology |
+| **Open to callers** | Anyone the plan grants | Every check, and every kind of limit the policy uses |
+
+The review of each plan shows its stage, each check with the day it was measured and the day it
+expires, and what still blocks Apply. Apply reads the evidence again before it opens the API.
+
+If the administrator who applies isn't the one in the grant, the plan counts as open. One
+administrator can't use another's grant to skip the checks.
+
+## The checks
+
+| Check | What it means | Needed to |
+| --- | --- | --- |
+| Local ingress | The local address answers over TLS, and the Azure-managed gateway refuses this API | Qualify |
+| Topology | Exactly one replica runs the image digest you registered | Qualify |
+| Backend identity | The runtime reaches the model or server with its own identity | Open |
+| Policy | Calls, streaming and refusals behave on this runtime | Open |
+| Attribution | Served and refused calls are traced to grants, and a budget block arrives | Open |
+| OAuth discovery | MCP clients are sent to the local address to sign in. MCP servers only | Open |
+
+A self-hosted gateway skips a policy it doesn't support, without an error. So a limit counts only
+after a proof run has seen it refuse a call. If a plan uses a kind of limit nobody has seen working
+there, such as a token quota, the review names it and Apply stays blocked.
+
+## Run the verifier
+
+`scripts/verify_self_hosted_runtime.py` makes the measurements. Run it from a machine that can reach
+the local address. It changes nothing, and its report holds result codes only: no token, name,
+address or model output.
+
+Set the tokens as environment variables, as for the
+[other verifiers](verification.md#verifying-a-real-gateway):
+
+| Variable | Whose token |
+| --- | --- |
+| `MOSAIC_SMOKE_ADMIN_CONTROL_TOKEN` | Yours, for the MOSAIC API |
+| `MOSAIC_SMOKE_USER_RUNTIME_TOKEN` | Yours, for models. For an MCP server, `MOSAIC_SMOKE_MCP_USER_RUNTIME_TOKEN` |
+| `MOSAIC_SMOKE_UNGRANTED_USER_RUNTIME_TOKEN` | Someone with no grant. For an MCP server, `MOSAIC_SMOKE_MCP_UNGRANTED_USER_RUNTIME_TOKEN` |
+| `MOSAIC_SMOKE_APPLICATION_INSIGHTS_TOKEN` | Yours, for `https://api.applicationinsights.io`, to look for traces |
+
+**Closed stage.** It makes no model call.
+
+```powershell
+kubectl get pods -l app=<gateway-label> -o json > pods.json
+python scripts\verify_self_hosted_runtime.py --stage closed `
+  --api-base-url https://<mosaic-api-host> --gateway-id <gateway-id> `
+  --runtime <self-hosted-gateway-name> --publication <api-name> `
+  --ingress-origin https://<local-host> --pods-json pods.json --record
+```
+
+**Traffic stage.** It calls the model, so it needs `--send-model-requests`. Each call asks for at
+most 16 output tokens, and `--max-model-calls` caps the run at 12 unless you change it.
+
+```powershell
+python scripts\verify_self_hosted_runtime.py --stage traffic `
+  --api-base-url https://<mosaic-api-host> --gateway-id <gateway-id> `
+  --runtime <self-hosted-gateway-name> --publication <api-name> `
+  --ingress-origin https://<local-host> --entitlement <your-grant-id> `
+  --send-model-requests --prove-limit `
+  --application-insights-app-id <application-id> --await-budget-block 900 --record
+```
+
+- `--prove-limit` calls until the gateway's own limit refuses. Each run sees the first limit it
+  reaches, so give your grant a small limit of the kind you want to prove, and run once per kind.
+- `--await-budget-block` waits while you block the grant's cost center, and reports how long the
+  block took to reach the runtime.
+- `--connect-to 127.0.0.1:8443` reaches a private address through a port-forward. The certificate is
+  still checked against the real name.
+- `--ca-bundle` adds the certificate authority that signed the local certificate.
+
+If the verifier can't connect, it reports the step as not run, not as failed. A wrong answer is a
+failure, and recording it withdraws an earlier confirmation of the same check.
+
+## Record a proof run
+
+`--record` sends the report to MOSAIC. You can also select **Record proof run** in the publication's
+review, or on the runtime under **Gateways**, **Self-hosted gateways**, and choose the file.
+
+MOSAIC doesn't call the local gateway to repeat the measurements, because it usually can't reach it.
+Recording a report is an administrator's statement that the verifier produced it, and it's audited
+under their name. MOSAIC refuses a report that:
+
+- is more than an hour old, or older than the publication's last apply
+- measured a different runtime, image digest, address, backend or service-level policy
+- claims proven traffic while no caller was enabled
+- comes from a verifier with different rules
+
+## Renew, revoke and unpublish
+
+- **Renew.** Confirmations last 30 days. When they expire, traffic keeps flowing and nothing is
+  written to API Management. New callers can't be added, and connection details are withheld, until
+  you run the verifier again.
+- **Revoke.** Removing access never waits for evidence. A plan that only takes grants away can be
+  applied when every check has expired.
+- **Unpublish.** A gateway that has lost contact with Azure can keep serving its last configuration.
+  So disable the grants, apply, then run `--stage fence` with the token of someone who used to have
+  access. Unpublish within an hour of recording that they're refused.
+
+## What MOSAIC doesn't measure
+
+- **Usage and spending.** The self-hosted gateway doesn't send resource logs to Azure, which is where
+  MOSAIC reads usage from. Its calls are missing from the dashboards, the portal's usage report and
+  budget totals. A budget block that other traffic causes does reach it.
+- **Exact totals across gateways.** Each gateway counts its own limits. Someone with access through
+  two gateways has each gateway's limit.
+- **Exact streaming tokens.** API Management estimates them.
+
+[ADR 0034](adr/0034-self-hosted-evidence.md) records why the gate works this way.

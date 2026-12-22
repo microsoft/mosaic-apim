@@ -17,6 +17,7 @@ this cannot be pointed at a deployed MOSAIC.
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 from collections.abc import AsyncIterator, Iterable
@@ -84,8 +85,11 @@ from mosaic_api.domain import (
     EntitlementCreate,
     EntitlementEnforcement,
     EntitlementResource,
+    EntitlementResourceKind,
     EntitlementSubject,
+    EntitlementSubjectKind,
     GatewayCreate,
+    GatewayRuntimeChoice,
     GatewayUpdate,
     GroupCreate,
     ImportRequest,
@@ -109,6 +113,7 @@ from mosaic_api.domain import (
     RequestFormDefinition,
     RequestFormPublishInput,
     RequestFormSubmission,
+    SelfHostedEvidenceCreate,
     TokenEnforcement,
     deterministic_id,
     entitlement_id,
@@ -221,6 +226,7 @@ from mosaic_api.services.pool_health import PoolHealthService
 from mosaic_api.services.portal_access import PortalAccessService
 from mosaic_api.services.pricing import PricingService
 from mosaic_api.services.role_budgets import RoleBudgetService
+from mosaic_api.services.self_hosted import RUNTIME_RULES, recorded_evidence
 from mosaic_api.services.teams import TeamsChannelDispatcher, TeamsPersonalDispatcher, TeamsService
 from mosaic_api.services.telemetry import TelemetryService, member_host
 from mosaic_api.services.usage import RollupUsageSource
@@ -924,6 +930,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
     )
     publishing = PublishingService(
         state.gateway_repository,
+        self_hosted_evidence=recorded_evidence(state.gateway_repository),
         endpoint_repository=state.model_endpoint_repository,
         client_factory=lambda resource: ApimClient(gateway_client(resource), resource),
         writer_factory=lambda resource: ApimWriter(gateway_client(resource), resource),
@@ -936,6 +943,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
     )
     mcp_publishing = McpPublishingService(
         state.gateway_repository,
+        self_hosted_evidence=recorded_evidence(state.gateway_repository),
         mcp_endpoint_repository=state.mcp_endpoint_repository,
         entitlement_repository=state.entitlement_repository,
         directory_repository=state.repository,
@@ -1005,6 +1013,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         model_runtime_client_id=settings.model_runtime_client_id,
         model_client_id=settings.model_client_id,
         key_manager_factory=lambda resource: ApimKeyManager(gateway_client(resource), resource),
+        self_hosted_evidence=recorded_evidence(state.gateway_repository),
     )
     state.portal_access_service = portal_access
     state.approval_ai_service._portal = portal_access
@@ -1478,6 +1487,85 @@ async def _publish(services: DemoServices, actor: Actor, publication_id: str, la
     finished = await services.publishing.get_run(actor, run.id)
     if finished.status != PublishRunStatus.SUCCEEDED:
         raise SeedError(f"Publishing {label} ended {finished.status}: {finished.model_dump()}")
+
+
+SelfHostedDemoStage = Literal["qualifying", "opening", "open"]
+
+
+async def advance_self_hosted(
+    services: DemoServices, estate: Estate, gateway_id: str, runtime_id: str,
+    stage: SelfHostedDemoStage,
+) -> str:
+    """Take gpt-4o-mini on the fictional runtime to ``stage`` through MOSAIC's own services.
+
+    The proof runs are invented, like everything else here: no runtime exists to measure. They go
+    through the same recording rules as a real report, so a capture can't show a state MOSAIC
+    itself would refuse. ``opening`` leaves the colleague's grant unapplied, for its review.
+    """
+
+    admin = Actor(ADMIN.object_id, TENANT_ID)
+    choice = GatewayRuntimeChoice(kind="selfHosted", runtime_id=runtime_id)
+
+    async def find() -> Publication | None:
+        return next((
+            item for item in await services.publishing.list_publications(admin)
+            if item.runtime_target == choice and item.deployment_name == "gpt-4o-mini"
+        ), None)
+
+    draft = await find()
+    if draft is None:
+        draft = await services.publishing.create(admin, PublicationCreate(
+            gateway_id=gateway_id, model_endpoint_id=estate.aoai_endpoint_id,
+            deployment_name="gpt-4o-mini", display_name="Plant assistant (gpt-4o-mini)",
+            enforcement=TokenEnforcement(
+                counter_key_expression="@(context.Subscription.Id)", tokens_per_minute=12_000,
+            ),
+            governed_access=ModelAccessSettings(keys_enabled=False, entra_enabled=True),
+            runtime_target=choice,
+        ))
+    publication_id, label = draft.id, draft.display_name
+
+    async def current() -> Publication:
+        return await services.publishing.get_publication(admin, publication_id)
+
+    async def record(checks: tuple[str, ...]) -> None:
+        applied = (await current()).applied_runtime
+        if applied is None:
+            raise SeedError("The fictional runtime has nothing applied to measure")
+        await services.gateways.record_self_hosted_evidence(
+            admin, gateway_id, runtime_id, SelfHostedEvidenceCreate.model_validate({
+                "publication_id": publication_id, "rules_revision": RUNTIME_RULES,
+                "evidence_scope": applied.evidence_scope, "checked_at": utc_now(),
+                "results": dict.fromkeys(checks, "confirmed"), "observed_limits": applied.limits,
+                "report_sha256": hashlib.sha256("|".join(checks).encode()).hexdigest(),
+                "verifier_version": "1.0",
+            }),
+        )
+
+    async def grant(person: Person) -> None:
+        model_id = (await current()).model_api_id
+        await services.entitlements.create_entitlement(admin, EntitlementCreate(
+            subject=EntitlementSubject(
+                kind=EntitlementSubjectKind.USER, id=estate.principals[person.label]
+            ),
+            resource=EntitlementResource(kind=EntitlementResourceKind.MODEL_API, id=model_id or ""),
+            cost_center_id=general_cost_center_id(TENANT_ID),
+        ))
+
+    applied = draft.applied_runtime
+    if applied is None:
+        await _publish(services, admin, publication_id, label)
+        await record(("ingress", "topology"))
+        await grant(ADMIN)
+    if stage == "qualifying":
+        return publication_id
+    if applied is None or applied.stage == "closed":
+        await _publish(services, admin, publication_id, label)
+        await record(("ingress", "topology", "backend", "policy", "telemetry"))
+        await grant(PORTAL_USER)
+    if stage == "open" and (applied is None or applied.stage != "open"):
+        await _publish(services, admin, publication_id, label)
+    return publication_id
 
 
 async def _publish_mcp(
@@ -3920,10 +4008,22 @@ def build_demo_app(console_port: int, portal_port: int) -> FastAPI:
             await service.update(admin, existing.id, GatewayUpdate(management_mode="manage"))
         return {"id": existing.id}
 
+    @app.post("/_demo/self-hosted-stage/{stage}")
+    async def set_self_hosted_stage(request: Request, stage: SelfHostedDemoStage) -> dict[str, str]:
+        services: DemoServices = request.app.state.demo_services
+        admin = Actor(ADMIN.object_id, TENANT_ID)
+        parent = next(item for item in await services.gateways.list_gateways(admin)
+                      if item.azure_resource_id == EDGE_GATEWAY_RESOURCE_ID)
+        runtime = (await services.gateways.self_hosted_gateways(admin, parent.id))[0]
+        return {"publicationId": await advance_self_hosted(
+            services, request.app.state.demo_estate, parent.id, runtime.id, stage,
+        )}
+
     @asynccontextmanager
     async def demo_lifespan(demo_app: FastAPI) -> AsyncIterator[None]:
         async with production_lifespan(demo_app):
             services = install_demo_services(demo_app, portal_origins)
+            demo_app.state.demo_services = services
             try:
                 estate = await seed_estate(services, TENANT_ID)
                 admin = Actor(ADMIN.object_id, TENANT_ID)

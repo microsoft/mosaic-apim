@@ -4,26 +4,40 @@ import hashlib
 import json
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass
-from datetime import datetime
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Literal, cast
 from urllib.parse import urlsplit
 
 from mosaic_api.domain import (
     MCP_METADATA_API_NAME,
     ApiShape,
     AppliedSelfHostedRuntime,
+    EntitlementSubjectKind,
     Gateway,
     GatewayRuntimeChoice,
+    McpAccessSnapshot,
     McpPublication,
     ModelAccessSettings,
+    ModelAccessSnapshot,
     ModelProvider,
     Publication,
+    SelfHostedCheckName,
+    SelfHostedCheckState,
+    SelfHostedEvidence,
+    SelfHostedEvidenceCreate,
     SelfHostedGateway,
     SelfHostedGatewayCandidate,
+    SelfHostedLimitKind,
+    SelfHostedPublicationEvidence,
+    SelfHostedStage,
+    deterministic_id,
+    mcp_server_url,
     utc_now,
 )
 from mosaic_api.errors import ConflictError, ValidationError
+from mosaic_api.integrations.access_policy import governed_operations
 from mosaic_api.integrations.apim.client import JsonObject, self_hosted_gateway_segment
 from mosaic_api.repositories import GatewayRepository
 
@@ -43,6 +57,20 @@ MCP_CHECKS = {
     "telemetry": "MCP grant attribution, call limits and budget propagation are unconfirmed.",
     "discovery": "Local OAuth discovery and the native authentication challenge are unconfirmed.",
 }
+# Provable while nobody can call the API, so these come first; the rest need a caller.
+QUALIFYING_CHECKS = ("ingress", "topology")
+CHECK_ORDER = ("ingress", "topology", "backend", "policy", "telemetry", "discovery")
+LIMIT_LABELS = {
+    "callLimit": "a call limit",
+    "callQuota": "a call quota",
+    "tokenLimit": "a tokens-per-minute limit",
+    "tokenQuota": "a token quota",
+}
+EVIDENCE_LIFETIME = timedelta(days=30)
+# A fence only has to outlast the cleanup it permits.
+FENCE_LIFETIME = timedelta(hours=1)
+REPORT_MAX_AGE = timedelta(hours=1)
+CLOCK_SKEW = timedelta(minutes=2)
 RUNTIME_ACTIONS = (
     "Microsoft.ApiManagement/service/gateways/read",
     *(
@@ -232,38 +260,386 @@ def runtime_fingerprint(runtime: SelfHostedGateway) -> str:
 
 @dataclass(frozen=True)
 class RuntimeEvidence:
+    """What has been measured for one scope. ``None`` limits mean every kind was observed."""
+
     scope: str
     rules_revision: str
     checked_at: datetime
     expires_at: datetime
     confirmed: frozenset[str]
+    limits: frozenset[str] | None = None
+    states: Mapping[str, SelfHostedCheckState] = field(default_factory=dict)
 
 
-# Deliberately not connected to an admin request, a cloud client or an environment flag.
-# The offline estate and tests can inject evidence. A later fixture must qualify the real source.
-EvidenceReader = Callable[[str], Awaitable[RuntimeEvidence | None]]
+# Reads by tenant and scope. Production reads recorded proof runs (``recorded_evidence``); MOSAIC
+# never calls a local ingress itself, because it usually can't reach one.
+EvidenceReader = Callable[[str, str], Awaitable[RuntimeEvidence | None]]
+
+
+def check_labels(rules: str) -> dict[str, str]:
+    return MCP_CHECKS if rules == MCP_RUNTIME_RULES else CHECKS
+
+
+def recorded_evidence(repo: GatewayRepository) -> EvidenceReader:
+    async def read(tenant_id: str, scope: str) -> RuntimeEvidence | None:
+        records = await repo.list_self_hosted_evidence(tenant_id, scope=scope)
+        return combine_evidence(records, scope, utc_now())
+
+    return read
+
+
+def combine_evidence(
+    records: Sequence[SelfHostedEvidence], scope: str, now: datetime
+) -> RuntimeEvidence | None:
+    """Reduce proof runs, oldest first, to each check's latest result.
+
+    A run that didn't make a check leaves the earlier result alone; one that failed it replaces an
+    earlier confirmation, so re-running after a change can only be used to find out, never to hide.
+    """
+
+    if not records:
+        return None
+    states: dict[str, SelfHostedCheckState] = {}
+    limits: dict[str, datetime] = {}
+    for record in records:
+        fence = record.fence_scope == scope
+        results: dict[str, str] = (
+            dict.fromkeys(QUALIFYING_CHECKS, record.fence) if fence
+            else {str(name): str(outcome) for name, outcome in record.results.items()}
+        )
+        expires = record.fence_expires_at if fence else record.expires_at
+        for check, outcome in results.items():
+            if outcome == "notRun" or expires is None:
+                continue
+            live: Literal["confirmed", "failed", "expired"] = (
+                "failed" if outcome == "failed" else "confirmed" if now < expires else "expired"
+            )
+            states[check] = SelfHostedCheckState(
+                check=cast(SelfHostedCheckName, check),
+                state=live,
+                needed_for="qualifying" if check in QUALIFYING_CHECKS else "open",
+                checked_at=record.checked_at,
+                expires_at=expires if live != "failed" else None,
+            )
+            if check == "policy":
+                if outcome == "failed":
+                    limits.clear()
+                else:
+                    limits.update(dict.fromkeys(record.observed_limits, expires))
+    return RuntimeEvidence(
+        scope=scope,
+        rules_revision=records[-1].rules_revision,
+        checked_at=records[-1].checked_at,
+        # Each check carries its own expiry above, so the set as a whole never lapses.
+        expires_at=datetime.max.replace(tzinfo=now.tzinfo),
+        confirmed=frozenset(name for name, item in states.items() if item.state == "confirmed"),
+        limits=frozenset(kind for kind, until in limits.items() if now < until),
+        states=states,
+    )
+
+
+def policy_limits(*documents: str | None) -> list[SelfHostedLimitKind]:
+    """The kinds of limit these policies enforce, whoever they enforce them on."""
+
+    found: set[SelfHostedLimitKind] = set()
+    for document in documents:
+        for element in ET.fromstring(document).iter() if document else ():
+            if element.tag == "rate-limit-by-key":
+                found.add("callLimit")
+            elif element.tag == "quota-by-key":
+                found.add("callQuota")
+            elif element.tag == "llm-token-limit":
+                if "tokens-per-minute" in element.attrib:
+                    found.add("tokenLimit")
+                if "token-quota" in element.attrib:
+                    found.add("tokenQuota")
+    return sorted(found)
+
+
+AccessSnapshot = ModelAccessSnapshot | McpAccessSnapshot
+
+
+def _callers(snapshot: AccessSnapshot | None) -> dict[str, tuple[str, str]]:
+    if snapshot is None or not (
+        snapshot.settings.entra_enabled or snapshot.settings.keys_enabled
+    ):
+        return {}
+    return {
+        grant.entitlement_id: (grant.object_id.casefold(), grant.intent_digest)
+        for grant in snapshot.grants if grant.enabled
+    }
+
+
+def serves_callers(snapshot: AccessSnapshot | None) -> bool:
+    return bool(_callers(snapshot))
+
+
+def publication_stage(snapshot: AccessSnapshot | None, actor_object_id: str) -> SelfHostedStage:
+    callers = _callers(snapshot)
+    if snapshot is None or not callers:
+        return "closed"
+    own = all(
+        grant.subject.kind == EntitlementSubjectKind.USER
+        and grant.object_id.casefold() == actor_object_id.casefold()
+        for grant in snapshot.grants if grant.enabled
+    )
+    return "qualifying" if own else "open"
+
+
+def only_narrows(
+    publication: Publication | McpPublication, snapshot: AccessSnapshot | None, scope: str,
+    limits: Iterable[str],
+) -> bool:
+    """Whether a plan leaves every remaining caller exactly as applied and adds nobody.
+
+    Taking access away must never wait for evidence: an administrator revoking a grant after the
+    evidence expired is making the runtime safer, not trusting it further.
+    """
+
+    applied, before = publication.applied_runtime, publication.applied_access
+    if (
+        applied is None or before is None or snapshot is None
+        or publication.access_state != "applied" or applied.evidence_scope != scope
+        or snapshot.settings != before.settings or snapshot.pools != before.pools
+        or getattr(snapshot, "publication_enforcement", None)
+        != getattr(before, "publication_enforcement", None)
+        or not set(limits) <= set(applied.limits)
+    ):
+        return False
+    remaining, previous = _callers(snapshot), _callers(before)
+    return bool(remaining) and len(remaining) < len(previous) and all(
+        previous.get(entitlement) == caller for entitlement, caller in remaining.items()
+    )
+
+
+@dataclass(frozen=True)
+class Qualification:
+    """What a plan needs from a runtime, and what has been measured there."""
+
+    stage: SelfHostedStage
+    narrowing: bool
+    required: list[SelfHostedCheckName]
+    limits: list[SelfHostedLimitKind]
+    observed_limits: list[SelfHostedLimitKind]
+    checks: list[SelfHostedCheckState]
+    blockers: list[str]
+
+
+def required_checks(stage: str, rules: str) -> list[SelfHostedCheckName]:
+    names: Iterable[str] = (
+        () if stage == "closed"
+        else QUALIFYING_CHECKS if stage == "qualifying"
+        else check_labels(rules)
+    )
+    return [cast(SelfHostedCheckName, name) for name in names]
+
+
+async def qualify(
+    reader: EvidenceReader | None, publication: Publication | McpPublication,
+    snapshot: AccessSnapshot | None, actor_object_id: str, scope: str, *,
+    rules: str, limits: list[SelfHostedLimitKind],
+) -> Qualification:
+    stage = publication_stage(snapshot, actor_object_id)
+    narrowing = stage != "closed" and only_narrows(publication, snapshot, scope, limits)
+    required = [] if narrowing else required_checks(stage, rules)
+    evidence = await reader(publication.tenant_id, scope) if reader is not None else None
+    return Qualification(
+        stage=stage, narrowing=narrowing, required=required, limits=limits,
+        observed_limits=(
+            [] if evidence is None else limits if evidence.limits is None
+            else [kind for kind in limits if kind in evidence.limits]
+        ),
+        checks=check_states(evidence, rules),
+        blockers=missing_checks(evidence, scope, required, rules=rules, limits=limits),
+    )
+
+
+def check_states(evidence: RuntimeEvidence | None, rules: str) -> list[SelfHostedCheckState]:
+    states = []
+    for name in sorted(check_labels(rules), key=CHECK_ORDER.index):
+        known = evidence.states.get(name) if evidence else None
+        if known is None:
+            confirmed = evidence is not None and name in evidence.confirmed
+            known = SelfHostedCheckState(
+                check=cast(SelfHostedCheckName, name),
+                state="confirmed" if confirmed else "unproven",
+                needed_for="qualifying" if name in QUALIFYING_CHECKS else "open",
+                checked_at=evidence.checked_at if evidence and confirmed else None,
+                expires_at=evidence.expires_at if evidence and confirmed else None,
+            )
+        states.append(known)
+    return states
+
+
+def missing_checks(
+    evidence: RuntimeEvidence | None, scope: str, required: Iterable[str], *,
+    rules: str, limits: Iterable[str] = (),
+) -> list[str]:
+    required = list(required)
+    if not required:
+        return []
+    labels = check_labels(rules)
+    if evidence is None:
+        return [labels[check] for check in required]
+    now = utc_now()
+    if (
+        evidence.scope != scope
+        or evidence.rules_revision != rules
+        or not evidence.checked_at <= now < evidence.expires_at
+    ):
+        return ["The selected runtime's evidence is stale or no longer matches this plan."]
+    missing = [labels[check] for check in required if check not in evidence.confirmed]
+    if "policy" in required and "policy" in evidence.confirmed and evidence.limits is not None:
+        missing.extend(
+            f"No proof run has seen this runtime enforce {LIMIT_LABELS[kind]}."
+            for kind in limits if kind not in evidence.limits
+        )
+    return missing
 
 
 async def missing_evidence(
-    reader: EvidenceReader | None,
-    scope: str,
-    checks: Iterable[str] = CHECKS,
-    *,
-    rules: str = RUNTIME_RULES,
+    reader: EvidenceReader | None, tenant_id: str, scope: str, required: Iterable[str], *,
+    rules: str, limits: Iterable[str] = (),
 ) -> list[str]:
-    labels = MCP_CHECKS if rules == MCP_RUNTIME_RULES else CHECKS
-    evidence = await reader(scope) if reader is not None else None
-    if evidence is not None:
-        now = utc_now()
+    evidence = await reader(tenant_id, scope) if reader is not None else None
+    return missing_checks(evidence, scope, required, rules=rules, limits=limits)
+
+
+def teardown_scope(publication: Publication | McpPublication, runtime: SelfHostedGateway) -> str:
+    return fingerprint({"teardown": publication.id, "runtime": runtime_fingerprint(runtime)})
+
+
+async def require_fenced_ingress(
+    reader: EvidenceReader | None, publication: Publication | McpPublication,
+    runtime: SelfHostedGateway,
+) -> None:
+    """Refuse cleanup until the local ingress was seen refusing the callers it used to serve.
+
+    A cached allow can survive loss of cloud connectivity, so an ARM deny isn't a fence.
+    """
+
+    if publication.access_state == "applied" and serves_callers(publication.applied_access):
+        raise ConflictError(
+            "This publication still serves callers on its self-hosted gateway. Disable its "
+            "grants and apply, then record a proof run that shows the gateway refuses them.",
+            details={"reason": "localGatewayNotFenced"},
+        )
+    rules = MCP_RUNTIME_RULES if isinstance(publication, McpPublication) else RUNTIME_RULES
+    if await missing_evidence(
+        reader, publication.tenant_id, teardown_scope(publication, runtime),
+        QUALIFYING_CHECKS, rules=rules,
+    ):
+        raise ConflictError(
+            "The local ingress is not confirmed fenced. Record a proof run from the last hour "
+            "that shows the gateway refuses its former callers, then try again.",
+            details={"reason": "localGatewayNotFenced"},
+        )
+
+
+def evidence_record(
+    runtime: SelfHostedGateway, publication: Publication | McpPublication,
+    payload: SelfHostedEvidenceCreate, recorded_by: str,
+) -> SelfHostedEvidence:
+    """Check a proof run against what is applied now, and bound what it can confirm."""
+
+    now = utc_now()
+    is_mcp = isinstance(publication, McpPublication)
+    rules = MCP_RUNTIME_RULES if is_mcp else RUNTIME_RULES
+    if payload.rules_revision != rules:
+        raise ValidationError(
+            "This report was made for a different version of the checks. Run the verifier that "
+            "ships with this MOSAIC."
+        )
+    if not now - REPORT_MAX_AGE <= payload.checked_at <= now + CLOCK_SKEW:
+        raise ValidationError("Record a proof run within an hour of running it.")
+    if not set(payload.results) <= set(check_labels(rules)):
+        raise ValidationError("The report contains a check this publication doesn't have.")
+    made = {name: outcome for name, outcome in payload.results.items() if outcome != "notRun"}
+    if not made and payload.fence == "notRun":
+        raise ValidationError("The report doesn't contain any result to record.")
+    applied = publication.applied_runtime
+    if publication.last_applied_at and payload.checked_at < publication.last_applied_at:
+        raise ConflictError("The publication was applied after this proof run. Run it again.")
+    if made:
         if (
-            evidence.scope != scope
-            or evidence.rules_revision != rules
-            or not evidence.checked_at <= now < evidence.expires_at
+            applied is None or publication.access_state != "applied"
+            or applied.runtime_id != runtime.id
+            or applied.runtime_fingerprint != runtime_fingerprint(runtime)
         ):
-            return ["The selected runtime's evidence is stale or no longer matches this plan."]
-    return [
-        labels[check] for check in checks if evidence is None or check not in evidence.confirmed
-    ]
+            raise ConflictError("Apply this publication to the self-hosted gateway first.")
+        if payload.evidence_scope != applied.evidence_scope:
+            raise ConflictError(
+                "This report measured a different configuration from the one applied now. "
+                "Run it again."
+            )
+        if applied.stage == "closed" and any(
+            outcome == "confirmed" and name in {"backend", "policy", "telemetry"}
+            for name, outcome in made.items()
+        ):
+            raise ConflictError(
+                "No caller was enabled on this publication, so its traffic can't have been proven."
+            )
+    fenced = payload.fence != "notRun"
+    if payload.fence == "confirmed" and (
+        publication.access_state == "applied" and serves_callers(publication.applied_access)
+    ):
+        raise ConflictError("Callers are still enabled, so the ingress isn't fenced.")
+    applied_limits = set(applied.limits) if applied else set()
+    return SelfHostedEvidence(
+        # One report is one record, however often it's sent.
+        id=deterministic_id("evidence", runtime.tenant_id, publication.id, payload.report_sha256),
+        tenant_id=runtime.tenant_id,
+        parent_gateway_id=runtime.parent_gateway_id,
+        runtime_id=runtime.id,
+        publication_id=publication.id,
+        target="mcp" if is_mcp else "model",
+        rules_revision=rules,
+        evidence_scope=payload.evidence_scope if made else None,
+        fence_scope=teardown_scope(publication, runtime) if fenced else None,
+        checked_at=payload.checked_at,
+        expires_at=payload.checked_at + EVIDENCE_LIFETIME,
+        fence_expires_at=payload.checked_at + FENCE_LIFETIME if fenced else None,
+        results=made,
+        fence=payload.fence,
+        # Only limits the applied policy really has can have been seen working.
+        observed_limits=sorted(set(payload.observed_limits) & applied_limits),
+        steps=payload.steps,
+        report_sha256=payload.report_sha256,
+        verifier_version=payload.verifier_version,
+        recorded_by=recorded_by,
+    )
+
+
+def _operation_path(publication: Publication | McpPublication) -> str:
+    if isinstance(publication, McpPublication):
+        return mcp_server_url("", publication.api_path)
+    operation = governed_operations(publication)[0]
+    return f"/{publication.api_path.strip('/')}/{operation.url_template.lstrip('/')}"
+
+
+async def publication_evidence(
+    reader: EvidenceReader | None, publication: Publication | McpPublication
+) -> SelfHostedPublicationEvidence:
+    applied = publication.applied_runtime if publication.access_state == "applied" else None
+    is_mcp = isinstance(publication, McpPublication)
+    rules = MCP_RUNTIME_RULES if is_mcp else RUNTIME_RULES
+    evidence = (
+        await reader(publication.tenant_id, applied.evidence_scope)
+        if reader is not None and applied is not None else None
+    )
+    limits = applied.limits if applied else []
+    return SelfHostedPublicationEvidence(
+        publication_id=publication.id, target="mcp" if is_mcp else "model",
+        display_name=publication.display_name, api_name=publication.api_name,
+        api_path=publication.api_path, operation_path=_operation_path(publication),
+        stage=applied.stage if applied else None,
+        rules_revision=rules, evidence_scope=applied.evidence_scope if applied else None,
+        checks=check_states(evidence, rules), limits=limits,
+        observed_limits=[
+            kind for kind in limits
+            if evidence is not None and (evidence.limits is None or kind in evidence.limits)
+        ],
+    )
 
 
 async def require_applied_ingress(
@@ -271,6 +647,7 @@ async def require_applied_ingress(
     gateway: Gateway,
     publication: Publication | McpPublication,
     reader: EvidenceReader | None,
+    actor_object_id: str,
 ) -> str:
     applied = publication.applied_runtime
     choice = publication.runtime_target
@@ -287,6 +664,7 @@ async def require_applied_ingress(
     expected = {association, metadata}
     owned = {item.resource_id for item in publication.created_resources()}
     is_mcp = isinstance(publication, McpPublication)
+    rules = MCP_RUNTIME_RULES if is_mcp else RUNTIME_RULES
     if is_mcp:
         discovery = f"{parent}/gateways/{runtime.gateway_name}/apis/{MCP_METADATA_API_NAME}"
         if runtime.mcp_discovery_link != discovery:
@@ -297,21 +675,35 @@ async def require_applied_ingress(
         or applied.ingress_origin == str(gateway.capabilities.gateway_url).rstrip("/").lower()
         or applied.runtime_fingerprint != runtime_fingerprint(runtime)
         or not expected <= owned
+        # A closed publication serves nobody; a qualifying one, only whoever is proving it.
+        or applied.stage == "closed"
+        or (
+            applied.stage == "qualifying"
+            and (applied.qualifier_object_id or "").casefold() != actor_object_id.casefold()
+        )
         or await missing_evidence(
             reader,
+            publication.tenant_id,
             applied.evidence_scope,
-            MCP_CHECKS if is_mcp else CHECKS,
-            rules=MCP_RUNTIME_RULES if is_mcp else RUNTIME_RULES,
+            required_checks(applied.stage, rules),
+            rules=rules,
+            limits=applied.limits,
         )
     ):
         raise ConflictError(unavailable, details={"reason": "localGatewayNotReady"})
     return applied.ingress_origin
 
 
-def applied_runtime_snapshot(runtime: SelfHostedGateway, scope: str) -> AppliedSelfHostedRuntime:
+def applied_runtime_snapshot(
+    runtime: SelfHostedGateway, scope: str, qualification: Qualification, actor_object_id: str,
+) -> AppliedSelfHostedRuntime:
     return AppliedSelfHostedRuntime(
         runtime_id=runtime.id,
         ingress_origin=runtime.ingress_origin,
         runtime_fingerprint=runtime_fingerprint(runtime),
         evidence_scope=scope,
+        stage=qualification.stage,
+        qualifier_object_id=actor_object_id if qualification.stage == "qualifying" else None,
+        limits=qualification.limits,
+        required_checks=qualification.required,
     )
