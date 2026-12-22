@@ -199,9 +199,13 @@ FIND_SENSITIVE_TEXT = """
     })
   // A fixed or sticky bar, such as each app's top bar, paints over the page scrolled beneath it.
   // A region it hides is cut back as one behind a dialog is, but only where the bar is opaque and
-  // really on top at that spot, so text it doesn't hide is still blurred.
+  // really on top at that spot, so text it doesn't hide is still blurred. The frosted top bar
+  // counts too: its backdrop blur is at least as strong as the blur applied here, so text
+  // beneath it is already unreadable, and blurring it again would only smear the bar.
   const opaque = (style) => {
     if (style.visibility !== 'visible' || Number(style.opacity) < 0.99) return false
+    const frost = style.backdropFilter.match(/blur\\((\\d+(?:\\.\\d+)?)px\\)/)
+    if (frost && Number(frost[1]) >= 16) return true
     const match = style.backgroundColor.match(/^rgba?\\(([^)]*)\\)$/)
     if (!match) return false
     const channels = match[1].split(/[\\s,/]+/).filter(Boolean)
@@ -580,6 +584,14 @@ def fill_textbox(name: str, text: str) -> Action:
         page.get_by_role("textbox", name=name, exact=True).filter(visible=True).first.fill(text)
 
     return act
+
+
+def open_custom_colors(page: Page) -> None:
+    """Open the portal's own-colors dialog from the account menu. Nothing in it reaches the API."""
+
+    page.get_by_role("button", name=re.compile("^Account menu for ")).filter(visible=True).click()
+    page.get_by_role("menuitem", name="Custom colors", exact=True).click()
+    page.get_by_role("dialog", name="Your custom colors").wait_for()
 
 
 def fill_labelled(pattern: str, text: str) -> Action:
@@ -1166,7 +1178,6 @@ SHOTS: list[Shot] = [
         actions=(
             click_button("Anthropic Claude"),
             click_button("Collapse Pools sections"),
-            click_button("Collapse navigation"),
             click_tab("Models and deployments"),
             scroll_to_text("served by 5 active deployments", margin=160),
         ),
@@ -1184,7 +1195,6 @@ SHOTS: list[Shot] = [
         actions=(
             click_button("Anthropic Claude"),
             click_button("Collapse Pools sections"),
-            click_button("Collapse navigation"),
             click_tab("Access and connection"),
             wait_for_text("Grants in force"),
             scroll_to_text("Who can call it", margin=110),
@@ -1204,7 +1214,6 @@ SHOTS: list[Shot] = [
         actions=(
             click_button("Anthropic Claude"),
             click_button("Collapse Pools sections"),
-            click_button("Collapse navigation"),
             click_tab("Health"),
             wait_for_text("Breaker tripped"),
             scroll_to_text("calls to each model ended", margin=168),
@@ -1811,6 +1820,27 @@ SHOTS: list[Shot] = [
         "console-environments", "console", "/settings", "light", "needs classification", height=1178
     ),
     Shot(
+        "console-appearance",
+        "console",
+        "/settings?tab=appearance",
+        "dark",
+        "Organization colors",
+        actions=(
+            # A person's own colors stay in the browser, so saving them changes nothing in the
+            # shared demo API. The organization's colors are left as they are.
+            fill_textbox("Accent", "#f0603f"),
+            fill_textbox("Page background", "#160b08"),
+            fill_textbox("Panels", "#2a1611"),
+            fill_textbox("Borders", "#5a3329"),
+            fill_textbox("Text", "#fdf3ef"),
+            fill_textbox("Secondary text", "#e0b9ad"),
+            click_button("Save and use my colors"),
+            wait_for_text("Preference: custom. Resolved theme: dark."),
+            scroll_to_text("Your custom colors", margin=96),
+        ),
+        height=1000,
+    ),
+    Shot(
         "console-azure-connections",
         "console",
         "/settings?tab=connections",
@@ -1912,6 +1942,20 @@ SHOTS: list[Shot] = [
         "Categories & channels",
         actions=(scroll_to_text("Digest schedules", margin=105),),
         height=1430,
+    ),
+    Shot(
+        "portal-custom-colors",
+        "portal",
+        "/catalog",
+        "light",
+        "Docs search MCP",
+        actions=(
+            open_custom_colors,
+            # A draft only: the dialog is never saved, so the portal behind it keeps its colors.
+            fill_textbox("Accent", "#0f9d8a"),
+            fill_textbox("Page background", "#e9f5f2"),
+            fill_textbox("Borders", "#bfd9d3"),
+        ),
     ),
     Shot(
         "portal-request-access",
@@ -2352,11 +2396,17 @@ def _blur(
         if right <= left or bottom <= top:
             continue
         region = image.crop((left, top, right, bottom))
+        # Taller text needs coarser cells: at the size that hides body text, a large heading still
+        # keeps its word shapes. No region is left more than three cells high.
+        cell = max(8, (bottom - top) // 3)
+        # Cells are twice as wide as they are high. A monospaced letter is about one cell high and
+        # wide, so with square cells each letter keeps a column of its own and can be guessed.
         small = region.resize(
-            (max((right - left) // 8, 1), max((bottom - top) // 8, 1)), Image.Resampling.BILINEAR
+            (max((right - left) // (cell * 2), 1), max((bottom - top) // cell, 1)),
+            Image.Resampling.BILINEAR,
         )
         smeared = small.resize(region.size, Image.Resampling.BILINEAR)
-        image.paste(smeared.filter(ImageFilter.GaussianBlur(3)), (left, top))
+        image.paste(smeared.filter(ImageFilter.GaussianBlur(max(3, cell // 3))), (left, top))
     return image
 
 
@@ -2504,9 +2554,38 @@ def _capture_one(
     return target
 
 
+# The built-in palettes' solid panel color, which dialogs, drawers, and every fallback use.
+SOLID_PANEL: dict[Theme, str] = {"light": "rgb(255, 255, 255)", "dark": "rgb(27, 34, 51)"}
+
+# Reads an element's paint, the bar drawn in its ::before, and what the shell's tokens resolve to.
+SHELL_PAINT = """element => {
+  const resolve = token => {
+    const probe = document.createElement('span');
+    probe.style.backgroundColor = `var(${token})`;
+    element.append(probe);
+    const color = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return color;
+  };
+  const style = getComputedStyle(element);
+  return {
+    blur: style.backdropFilter, background: style.backgroundColor, radius: style.borderRadius,
+    padding: style.padding, bar: getComputedStyle(element, '::before').backgroundColor,
+    glass: resolve('--mosaic-glass'), surface: resolve('--mosaic-surface'),
+    solid: resolve('--mosaic-surface-solid'), rail: resolve('--mosaic-rail'),
+    page: resolve('--mosaic-bg'),
+  };
+}"""
+
+
+def _translucent(color: str) -> bool:
+    channels = re.findall(r"[\d.]+", color)
+    return len(channels) == 4 and 0 < float(channels[3]) < 1
+
+
 def _check_portal_appearance(page: Page, theme: Theme) -> None:
     origin = "/".join(page.url.split("/")[:3])
-    expected = "rgb(255, 255, 255)" if theme == "light" else "rgb(28, 37, 49)"
+    expected = SOLID_PANEL[theme]
     session = page.context.new_cdp_session(page)
     try:
         page.goto(origin + "/cost-centers?view=discover")
@@ -2515,18 +2594,19 @@ def _check_portal_appearance(page: Page, theme: Theme) -> None:
         join_route = join_link.get_attribute("href")
         if not join_route:
             raise CaptureError("portal: the fictional published center has no join route")
+        routes = (
+            ("/usage", ".usage-kpi-card"),
+            ("/catalog", ".resource-list"),
+            ("/access", ".resource-list"),
+            ("/requests", ".request-card"),
+            ("/cost-centers", ".cost-center-list"),
+            ("/cost-centers?view=discover", ".cost-center-list"),
+            ("/cost-centers/new", ".request-form-section"),
+            (join_route, ".request-form-section"),
+        )
         for width, height in ((1440, 900), (390, 844)):
             page.set_viewport_size({"width": width, "height": height})
-            for route, surface in (
-                ("/usage", ".usage-kpi-card"),
-                ("/catalog", ".resource-list"),
-                ("/access", ".resource-list"),
-                ("/requests", ".request-card"),
-                ("/cost-centers", ".cost-center-list"),
-                ("/cost-centers?view=discover", ".cost-center-list"),
-                ("/cost-centers/new", ".request-form-section"),
-                (join_route, ".request-form-section"),
-            ):
+            for route, surface in routes:
                 page.goto(origin + route)
                 _settle(page)
                 page.locator(surface).first.wait_for()
@@ -2556,49 +2636,41 @@ def _check_portal_appearance(page: Page, theme: Theme) -> None:
                         raise CaptureError(
                             f"portal: join action contrast {contrast:.2f} is below 4.5 in {theme}"
                         )
-                for selector in (".sidebar", ".topbar"):
-                    chrome = page.locator(selector).evaluate(
-                        """element => {
-                          const style = getComputedStyle(element);
-                          const probe = document.createElement('span');
-                          probe.style.backgroundColor = 'var(--mosaic-glass)';
-                          element.append(probe);
-                          const glass = getComputedStyle(probe).backgroundColor;
-                          probe.remove();
-                          return { blur: style.backdropFilter, background: style.backgroundColor,
-                            glass };
-                        }"""
+                # The top bar is a band that blurs what scrolls beneath it, with the glass bar
+                # drawn inside it. The rail is a solid color of its own.
+                topbar = page.locator(".topbar").evaluate(SHELL_PAINT)
+                if (
+                    topbar["blur"] != "blur(20px) saturate(1.4)"
+                    or topbar["bar"] != topbar["glass"]
+                    or not _translucent(topbar["glass"])
+                ):
+                    raise CaptureError(
+                        f"portal: {route} top bar does not use {theme} glass chrome: {topbar}"
                     )
-                    if (
-                        chrome["blur"] != "blur(20px) saturate(1.4)"
-                        or chrome["background"] != chrome["glass"]
-                    ):
-                        raise CaptureError(
-                            f"portal: {route} {selector} does not use {theme} glass chrome: "
-                            f"{chrome}"
-                        )
-                for selector in (surface, ".fui-FluentProvider"):
-                    style = page.locator(selector).first.evaluate(
-                        """element => {
-                          const style = getComputedStyle(element);
-                          return {background: style.backgroundColor, radius: style.borderRadius,
-                            padding: style.padding};
-                        }"""
+                rail = page.locator(".sidebar").evaluate(SHELL_PAINT)
+                if rail["blur"] != "none" or rail["background"] != rail["rail"]:
+                    raise CaptureError(
+                        f"portal: {route} rail is not the solid {theme} rail: {rail}"
                     )
-                    if style["background"] != expected:
-                        raise CaptureError(
-                            f"portal: {route} {selector} is not an opaque {theme} surface"
-                        )
-                    if selector == surface and style["radius"] != "12px":
-                        raise CaptureError(f"portal: {route} does not use rounded panels")
-                    if (
-                        surface in (".usage-kpi-card", ".request-card")
-                        and selector == surface
-                        and (style["padding"] != "20px")
-                    ):
-                        raise CaptureError(
-                            f"portal: {route} Fluent card styles override panel spacing"
-                        )
+                panel = page.locator(surface).first.evaluate(SHELL_PAINT)
+                if panel["background"] != panel["surface"] or not _translucent(panel["surface"]):
+                    raise CaptureError(
+                        f"portal: {route} {surface} is not a {theme} glass panel: {panel}"
+                    )
+                if panel["solid"] != expected:
+                    raise CaptureError(
+                        f"portal: {route} does not use the built-in {theme} panel color: {panel}"
+                    )
+                if panel["radius"] != "20px":
+                    raise CaptureError(f"portal: {route} does not use rounded panels")
+                if surface in (".usage-kpi-card", ".request-card") and panel["padding"] != "20px":
+                    raise CaptureError(
+                        f"portal: {route} Fluent card styles override panel spacing"
+                    )
+                # Fluent paints menus, dialogs, and drawers from its provider, which stays solid.
+                provider = page.locator(".fui-FluentProvider").first.evaluate(SHELL_PAINT)
+                if provider["background"] != expected:
+                    raise CaptureError(f"portal: {route} Fluent surfaces are not solid in {theme}")
             page.goto(origin + "/catalog")
             _settle(page)
             page.get_by_role("button", name=re.compile("^View access options for ")).first.click()
@@ -2610,27 +2682,44 @@ def _check_portal_appearance(page: Page, theme: Theme) -> None:
             page.keyboard.press("Escape")
             drawer.wait_for(state="hidden")
 
+        page.set_viewport_size({"width": 1440, "height": 900})
+        page.goto(origin + "/usage")
+        _settle(page)
+
+        def solid_everywhere(reason: str) -> None:
+            topbar = page.locator(".topbar").evaluate(SHELL_PAINT)
+            if topbar["blur"] != "none":
+                raise CaptureError(f"portal: {reason} did not disable the top bar's blur")
+            if topbar["background"] != topbar["page"] or topbar["bar"] != expected:
+                raise CaptureError(f"portal: {reason} left the top bar translucent: {topbar}")
+            rail = page.locator(".sidebar").evaluate(SHELL_PAINT)
+            if rail["blur"] != "none" or _translucent(rail["background"]):
+                raise CaptureError(f"portal: {reason} left the rail translucent: {rail}")
+            for selector in (".content", ".usage-kpi-card"):
+                panel = page.locator(selector).first.evaluate(SHELL_PAINT)
+                if panel["background"] != expected:
+                    raise CaptureError(f"portal: {reason} left {selector} translucent: {panel}")
+
         for feature, value in (
             ("prefers-reduced-transparency", "reduce"),
+            ("prefers-contrast", "more"),
             ("forced-colors", "active"),
         ):
             session.send(
                 "Emulation.setEmulatedMedia",
                 {"features": [{"name": feature, "value": value}]},
             )
-            for selector in (".sidebar", ".topbar"):
-                style = page.locator(selector).evaluate(
-                    """element => {
-                      const style = getComputedStyle(element);
-                      return {blur: style.backdropFilter, background: style.backgroundColor};
-                    }"""
-                )
-                if style["blur"] != "none":
-                    raise CaptureError(f"portal: {feature} did not disable {selector} blur")
-                if feature == "prefers-reduced-transparency" and style["background"] != expected:
-                    raise CaptureError(f"portal: reduced transparency left {selector} translucent")
+            if feature != "forced-colors":
+                solid_everywhere(feature)
+            else:
+                # Forced colors replace every background, so only the blur is ours to check.
+                for selector in (".sidebar", ".topbar"):
+                    if page.locator(selector).evaluate(SHELL_PAINT)["blur"] != "none":
+                        raise CaptureError(f"portal: {feature} did not disable {selector} blur")
             session.send("Emulation.setEmulatedMedia", {"features": []})
 
+        # Stand in for a browser without blur: drop the rules that need it, and apply the ones that
+        # are only for its absence.
         page.evaluate(
             """() => {
               for (const sheet of document.styleSheets) {
@@ -2638,31 +2727,30 @@ def _check_portal_appearance(page: Page, theme: Theme) -> None:
                   const rule = sheet.cssRules[index];
                   if (rule instanceof CSSSupportsRule &&
                       rule.conditionText.includes('backdrop-filter')) {
+                    const absent = rule.conditionText.trim().startsWith('not')
+                      ? [...rule.cssRules].map(inner => inner.cssText) : [];
                     sheet.deleteRule(index);
+                    for (const text of absent.reverse()) sheet.insertRule(text, index);
                   }
                 }
               }
             }"""
         )
-        for selector in (".sidebar", ".topbar"):
-            style = page.locator(selector).evaluate(
-                """element => {
-                  const style = getComputedStyle(element);
-                  return {blur: style.backdropFilter, background: style.backgroundColor};
-                }"""
-            )
-            if style["blur"] != "none" or style["background"] != expected:
-                raise CaptureError(f"portal: unsupported blur did not leave {selector} solid")
+        solid_everywhere("unsupported blur")
     finally:
         session.send("Emulation.setEmulatedMedia", {"features": []})
         session.detach()
-    print(f"verified portal {theme} glass, solid surfaces, mobile reflow, and blur fallbacks")
+    print(f"verified portal {theme} glass, solid fallbacks, mobile reflow, and blur fallbacks")
 
 
 def _check_navigation(page: Page, app: App) -> None:
     """Exercise shell geometry and focus using the same fictional estate as the captures."""
     origin = "/".join(page.url.split("/")[:3])
     original_preference = page.evaluate("localStorage.getItem('mosaic-theme')")
+    # The rail starts compact. These checks exercise both states from the expanded one, so expand
+    # it the way a person's stored choice would.
+    rail_key = "mosaic.portal.primary.collapsed" if app == "portal" else "mosaic.primary.collapsed"
+    page.evaluate("key => localStorage.setItem(key, 'false')", rail_key)
     page.set_viewport_size({"width": 1440, "height": 900})
     page.goto(origin + ("/catalog" if app == "portal" else "/dashboard"))
     _settle(page)
@@ -2941,7 +3029,11 @@ def _check_identity_workspace(page: Page) -> None:
         ).click()
         page.get_by_role("dialog", name="Discard unsaved changes?", exact=True).wait_for()
         page.get_by_role("button", name="Discard changes", exact=True).click()
-        page.wait_for_function("new URLSearchParams(location.search).get('tab') === 'agents'")
+        # A function, not a bare expression: the apps' Content-Security-Policy forbids the eval a
+        # bare expression needs.
+        page.wait_for_function(
+            "() => new URLSearchParams(location.search).get('tab') === 'agents'"
+        )
         page.locator("[data-workspace-editor]").wait_for(state="hidden")
         if page.get_by_role("dialog", name="Discard unsaved changes?", exact=True).count():
             raise CaptureError("console: discarding a section draft left the confirmation open")

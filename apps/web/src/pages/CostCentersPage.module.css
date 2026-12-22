@@ -37,7 +37,8 @@
 
 .defaultSettings {
   padding: 20px;
-  border-top: 1px solid var(--mosaic-border-soft);
+  border: 1px solid var(--mosaic-edge);
+  border-radius: var(--mosaic-radius-panel);
   background: var(--mosaic-surface);
 }
 
@@ -60,6 +61,7 @@
   padding: 0;
   border: 0;
   border-radius: 0;
+  background: none;
   box-shadow: none;
 }
 

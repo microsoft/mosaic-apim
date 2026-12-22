@@ -1,4 +1,5 @@
 from .base import (
+    AppearanceRepository,
     BudgetRepository,
     CostCenterRepository,
     DirectoryRepository,
@@ -13,6 +14,7 @@ from .base import (
     UsageRollupRepository,
 )
 from .cosmos import CosmosDirectoryRepository, CosmosRepositoryBase
+from .cosmos_appearance import CosmosAppearanceRepository
 from .cosmos_budgets import CosmosBudgetRepository
 from .cosmos_cost_centers import CosmosCostCenterRepository
 from .cosmos_endpoint_state import CosmosEndpointStateBase
@@ -24,6 +26,7 @@ from .cosmos_mcp_endpoints import CosmosMcpEndpointRepository
 from .cosmos_pricing import CosmosPricingRepository
 from .cosmos_usage import CosmosUsageRollupRepository
 from .memory import InMemoryDirectoryRepository
+from .memory_appearance import InMemoryAppearanceRepository
 from .memory_budgets import InMemoryBudgetRepository
 from .memory_cost_centers import InMemoryCostCenterRepository
 from .memory_endpoint_state import InMemoryEndpointStateBase
@@ -36,7 +39,9 @@ from .memory_pricing import InMemoryPricingRepository
 from .memory_usage import InMemoryUsageRollupRepository
 
 __all__ = [
+    "AppearanceRepository",
     "BudgetRepository",
+    "CosmosAppearanceRepository",
     "CosmosBudgetRepository",
     "CosmosCostCenterRepository",
     "CosmosDirectoryRepository",
@@ -55,6 +60,7 @@ __all__ = [
     "EntitlementRepository",
     "EnvironmentRepository",
     "GatewayRepository",
+    "InMemoryAppearanceRepository",
     "InMemoryBudgetRepository",
     "InMemoryCostCenterRepository",
     "InMemoryDirectoryRepository",
