@@ -82,6 +82,9 @@ from mosaic_api.domain import (
     RequestFormResolution,
     RequestFormRevision,
     ResolvedEntitlement,
+    SelfHostedEvidence,
+    SelfHostedEvidenceCreate,
+    SelfHostedEvidenceSummary,
     SelfHostedGateway,
     SelfHostedGatewayCandidate,
     SelfHostedGatewayCreate,
@@ -565,6 +568,30 @@ async def register_self_hosted_gateway(
     request: Request, auth: Admin, gateway_id: str, payload: SelfHostedGatewayCreate
 ) -> SelfHostedGateway:
     return await _gateways(request).register_self_hosted(_actor(auth), gateway_id, payload)
+
+
+@router.get(
+    "/gateways/{gateway_id}/self-hosted/{runtime_id}/evidence",
+    response_model=SelfHostedEvidenceSummary,
+)
+async def list_self_hosted_evidence(
+    request: Request, auth: Admin, gateway_id: str, runtime_id: str
+) -> SelfHostedEvidenceSummary:
+    return await _gateways(request).self_hosted_evidence(_actor(auth), gateway_id, runtime_id)
+
+
+@router.post(
+    "/gateways/{gateway_id}/self-hosted/{runtime_id}/evidence",
+    response_model=SelfHostedEvidence,
+    status_code=status.HTTP_201_CREATED,
+)
+async def record_self_hosted_evidence(
+    request: Request, auth: Admin, gateway_id: str, runtime_id: str,
+    payload: SelfHostedEvidenceCreate,
+) -> SelfHostedEvidence:
+    return await _gateways(request).record_self_hosted_evidence(
+        _actor(auth), gateway_id, runtime_id, payload
+    )
 
 
 @router.delete("/gateways/{gateway_id}/self-hosted/{runtime_id}", status_code=204)

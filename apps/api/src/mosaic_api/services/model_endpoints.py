@@ -1784,7 +1784,7 @@ class ModelEndpointService:
         is recorded rather than raised, so a registration survives a vault that was briefly
         unreachable. AWS has no unbilled read a Bedrock API key can make, so a Bedrock key is read
         but never sent (ADR 0024). An Anthropic key is sent only when an administrator chooses
-        Check key (ADR 0035).
+        Check key (ADR 0037).
         """
 
         if endpoint.azure_cloud == "government":

@@ -1,4 +1,4 @@
-# ADR 0035: Claude from the Anthropic API
+# ADR 0037: Claude from the Anthropic API
 
 **Status:** Accepted. Tested offline against doubles of Key Vault and API Management. No call has been
 made to Anthropic.

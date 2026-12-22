@@ -558,7 +558,7 @@ MOSAIC can use Claude directly from Anthropic, at `https://api.anthropic.com`, w
 Key Vault. A model can be [published on its own](model-publishing.md#claude-from-the-anthropic-api) or
 join a Claude [model pool](model-pools.md#claude-on-the-anthropic-api). Requests to these models,
 prompts included, leave Azure, and Anthropic processes them.
-[ADR 0035](adr/0035-anthropic-api.md) records the design.
+[ADR 0037](adr/0037-anthropic-api.md) records the design.
 
 1. **Create an API key** in the Claude Console, scoped to the one workspace whose models you want to
    serve. A key scoped to the whole organization doesn't work here. Don't use an administrator key. It manages your whole organization and can't call a model. MOSAIC refuses
