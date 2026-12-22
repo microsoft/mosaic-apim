@@ -757,16 +757,26 @@ class UsageRollupRepository(Protocol):
     async def close(self) -> None: ...
 
     async def get_rollup_state(
-        self, tenant_id: str, gateway_id: str
+        self, tenant_id: str, gateway_id: str, runtime_id: str | None = None
     ) -> UsageRollupState | None: ...
 
-    async def list_rollup_states(self, tenant_id: str) -> list[UsageRollupState]: ...
+    async def list_rollup_states(self, tenant_id: str) -> list[UsageRollupState]:
+        """Each API Management service's state: at most one per gateway ID.
+
+        Self-hosted gateways share their service's gateway ID, so their states are listed apart.
+        """
+        ...
+
+    async def list_runtime_rollup_states(self, tenant_id: str) -> list[UsageRollupState]:
+        """Each self-hosted gateway's own state."""
+        ...
 
     async def update_rollup_state(
         self,
         tenant_id: str,
         gateway_id: str,
         change: Callable[[UsageRollupState], UsageRollupState],
+        runtime_id: str | None = None,
     ) -> UsageRollupState:
         """Apply ``change`` to a gateway's state as currently saved, or to a new one, and save it.
 
