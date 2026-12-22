@@ -285,12 +285,22 @@ interchangeable. See [model pools](model-pools.md).
 No. Inventory detection, deployment discovery, publication, token metering, and pricing are
 different capabilities. Current publishing paths distinguish Azure OpenAI, Foundry model
 inference, and Anthropic Messages shapes; Claude on AWS Bedrock is available as a key-authenticated
-pool-member path. Anthropic token metering needs an eligible v2 APIM tier; classic tiers can use
+pool-member path, and Claude from the Anthropic API can be published on its own or in a pool. Anthropic token metering needs an eligible v2 APIM tier; classic tiers can use
 call limits instead.
 
 Creating an Azure model deployment is another distinct, explicit, potentially billable operation:
 it does not automatically publish it, grant access, or add it to a pool. See
 [model endpoints](model-endpoints.md), [publishing](model-publishing.md), and [pools](model-pools.md).
+
+## Can I use Claude directly from Anthropic?
+
+Yes. Register the [Anthropic API](model-endpoints.md#anthropic-api-endpoints) with a key kept in Key
+Vault, then publish its models or add them to a Claude pool. Callers use the same address as for
+Claude on Foundry.
+
+Anthropic processes those requests outside Azure. By default it may process them outside the United
+States. Turn on **Require US processing** on the endpoint to prevent that, for 10% more. See
+[model providers](model-providers.md#what-works-today) for its FedRAMP status.
 
 ## Can models and MCP servers run on-premises or in another cloud?
 

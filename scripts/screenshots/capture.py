@@ -156,6 +156,7 @@ REDACTION_PATTERNS = [
     r"graph\.microsoft\.us|trafficmanager\.net)\b",
     r"\b(?:graph\.microsoft\.(?:com|us)|dod-graph\.microsoft\.us|"
     r"microsoftgraph\.chinacloudapi\.cn)\b",
+    r"\bapi\.anthropic\.com\b",
     r"\bbedrock-(?:mantle\.[a-z0-9-]+\.api\.aws|runtime\.[a-z0-9-]+\.amazonaws\.com)\b",
     r"//iam\.googleapis\.com/[^\s\"'<>]+",
     r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.googleapis\.com\b",
@@ -1049,6 +1050,37 @@ def _review_declared_release(
     if vertex and apply.is_enabled():
         raise CaptureError("Unproved Vertex execution must remain blocked")
     verify_guided_workspace(page)
+
+
+# Fictional. The console masks it, and the demo has nothing that could send it to Anthropic.
+ANTHROPIC_DEMO_KEY = "demo-anthropic-key-not-a-real-key-0000"
+
+
+def open_anthropic_endpoint(page: Page) -> None:
+    """Register a fictional Anthropic endpoint through the normal API. Never choose Check key."""
+
+    api = page.evaluate("window.__MOSAIC_CONFIG__.apiBaseUrl")
+    if not isinstance(api, str) or not re.fullmatch(r"http://127\.0\.0\.1:\d+", api):
+        raise CaptureError("The Anthropic fixture requires the injected loopback demo API")
+    name = "Claude research"
+    endpoints = page.request.get(f"{api}/api/v1/model-endpoints")
+    if not endpoints.ok:
+        raise CaptureError(f"Fictional Anthropic fixture read failed: {endpoints.status}")
+    if not any(item["name"] == name for item in endpoints.json()):
+        saved = page.request.post(f"{api}/api/v1/model-endpoints", data={
+            "provider": "anthropic", "apiKey": ANTHROPIC_DEMO_KEY,
+            "name": name, "environment": "production",
+            "anthropic": {"usProcessingOnly": True},
+            "deployments": [
+                {"deploymentName": model, "modelName": model, "apiShape": "anthropicMessages"}
+                for model in ("claude-opus-5-6", "claude-sonnet-5-6")
+            ],
+        })
+        if not saved.ok:
+            raise CaptureError(f"Fictional Anthropic fixture save failed: {saved.status}")
+    page.reload()
+    click_button(name)(page)
+    wait_for_text("Key not checked yet")(page)
 
 
 SHOTS: list[Shot] = [
@@ -2356,6 +2388,20 @@ SHOTS: list[Shot] = [
         actions=(click_tab("AWS Bedrock"),), height=1500,
     ),
     Shot(
+        "console-register-anthropic", "console", "/models?register=1", "light",
+        "Register model endpoint",
+        # Filled in and never submitted.
+        actions=(
+            click_tab("Anthropic API"),
+            fill_labelled(r"^Anthropic API key", ANTHROPIC_DEMO_KEY),
+            fill_text("Model 1 ID", "claude-opus-5-6"),
+            click_button("Add a model"),
+            fill_text("Model 2 ID", "claude-sonnet-5-6"),
+            fill_textbox("Display name", "Claude research"),
+        ),
+        height=1240,
+    ),
+    Shot(
         "console-register-vertex", "console", "/models?register=1", "light",
         "Register model endpoint",
         actions=(
@@ -2407,6 +2453,10 @@ SHOTS: list[Shot] = [
     Shot(
         "console-bedrock-release-mobile", "console", "/models", "dark", "Publish a model",
         actions=(review_bedrock_release,), width=390, height=1600,
+    ),
+    Shot(
+        "console-anthropic-endpoint", "console", "/models?tab=endpoints", "dark",
+        "Model endpoints", actions=(open_anthropic_endpoint,), height=2000,
     ),
     # Register the fictional edge parent after the provider reviews.
     Shot(

@@ -1016,6 +1016,9 @@ function EndpointsTab({ clouds, focus }: { clouds: PricingCloud[]; focus: string
                           {endpoint.deployments.filter((deployment) => !deployment.priced).map((deployment) => deployment.deploymentName).join(', ')} unpriced
                         </Text>
                       )}
+                      {endpoint.deployments[0]?.priceMultiplierReason && (
+                        <Text block size={200} className={styles.muted}>{endpoint.deployments[0].priceMultiplierReason}. MOSAIC adds it to the listed price.</Text>
+                      )}
                     </td>
                     <td className={styles.actions}>
                       <Button size="small" aria-expanded={open} onClick={() => setEditing(open ? null : endpoint.endpointId)}>

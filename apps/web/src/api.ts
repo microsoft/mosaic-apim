@@ -589,6 +589,7 @@ export interface MosaicApi extends AdminApi {
     provider?: ModelProvider
     vertex?: import('./types').VertexConfiguration
     compatibleChat?: boolean
+    anthropic?: import('./types').AnthropicSettings
     name?: string
     environmentLabel?: string
     credentialSecretUri?: string
@@ -607,6 +608,7 @@ export interface MosaicApi extends AdminApi {
       /** A new key for an endpoint whose key MOSAIC keeps. Never returned. */
       apiKey?: string
       managementMode?: ManagementMode
+      anthropic?: import('./types').AnthropicSettings
     },
   ): Promise<ModelEndpoint>
   deleteModelEndpoint(endpointId: string): Promise<void>
