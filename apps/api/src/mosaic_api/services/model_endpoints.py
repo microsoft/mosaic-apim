@@ -780,9 +780,9 @@ class ModelEndpointService:
         """Register the Anthropic API, reached with an Anthropic API key held in Key Vault.
 
         Every customer shares its one host, and a key belongs to one Anthropic workspace, so a
-        workspace each for production and development is two endpoints, told apart by name. MOSAIC
-        never sends the key to Anthropic: the first request through a gateway tells whether
-        Anthropic accepts it.
+        workspace each for production and development is two endpoints, told apart by name.
+        Registering never sends the key to Anthropic. Check key does, when an administrator
+        chooses it.
         """
 
         name = (request.name or ANTHROPIC_LABEL).strip()
