@@ -368,7 +368,7 @@ feature branch → development → staging → main
 - **`development`** is the default branch. Every change starts from it and returns to it through a
   pull request, merged by squash so it lands as one commit.
 - **`staging`** takes promotions from `development`. A maintainer deploys it to a test estate and
-  runs the [live verification](verification.md) before promoting it further.
+  runs the [live verification](verification.md) before [promoting it further](#promote-a-batch).
 - **`main`** takes promotions from `staging`, and hotfixes. It holds released code, and releases
   are tagged from it.
 
@@ -399,18 +399,55 @@ reach them only through pull requests.
   It merges with a merge commit. It doesn't have to be up to date: the merge commit a promotion
   adds never reaches `development`, so that rule would block every later promotion. CI tests the
   pull request's merge result instead.
-- **Require review** adds one approval on all three branches, from someone with write access. A new
-  push dismisses earlier approvals. [Code owners](../.github/CODEOWNERS) are asked to review each
-  pull request. Repository administrators can bypass this ruleset, and only this one, when merging
-  a pull request. That lets a sole maintainer merge their own work, and GitHub records each bypass.
+- **Require review** asks for one approval on all three branches, from someone with write access,
+  and a new push dismisses earlier approvals. It's in evaluate mode: GitHub records whether each
+  merge would have met it, but doesn't block one that has no approval. If it's made active,
+  repository administrators can still bypass it, and only it, when merging a pull request, so a
+  sole maintainer can merge their own work. Either way, [code owners](../.github/CODEOWNERS) are
+  asked to review each pull request.
 
 [`Branch flow`](../.github/workflows/branch-flow.yml) fails a pull request into `staging` unless it
 comes from this repository's `development`, and one into `main` unless it comes from `staging` or
-a `hotfix/*` branch. Editing a pull request, which includes changing its base branch, runs it
-again. Like CI, it runs the pull request's own copy of its workflow, so the required approval is
-what catches a pull request that edits it. GitHub blocks `pull_request_target`, which would run the
-default branch's copy instead, by default in public repositories.
+a `hotfix/*` branch. It also fails a promotion from `staging` into `main` whose description doesn't
+[record the staging deployment and live checks](#promote-a-batch). It accepts "not deployed" or
+"not run" with the reason, and can't tell whether a record is true.
+
+Editing a pull request, which includes changing its base branch, runs `Branch flow` again. Like CI,
+it runs the pull request's own copy of its workflow, so a maintainer's review is what catches a pull
+request that edits it. GitHub blocks `pull_request_target`, which would run the default branch's
+copy instead, by default in public repositories.
 
 CodeQL scans the default branch on every push and weekly, and also scans pull requests into it
-opened from branches in this repository. It doesn't gate merging, because it doesn't scan pull
-requests from forks.
+opened from branches in this repository. It doesn't scan `staging`, `main`, or pull requests into
+them. A promotion carries commits already scanned on `development`, but a hotfix isn't scanned
+until its second pull request brings it into `development`. CodeQL doesn't gate merging, because it
+doesn't scan pull requests from forks.
+
+### Promote a batch
+
+Both promotions are a maintainer's job. Merge each one with **Create a merge commit**.
+
+1. Open a pull request from `development` into `staging`, and merge it once its checks pass.
+2. Deploy `staging` to a test estate, as [Upgrades](upgrades.md) describes, and note the commit.
+3. Run the [live checks for the batch](verification.md#verifying-a-promotion).
+4. Open a pull request from `staging` into `main` with the
+   [promotion template](../.github/PULL_REQUEST_TEMPLATE/promotion.md). GitHub fills in the default
+   template unless you name this one, in either of these ways:
+
+   - Open
+     <https://github.com/microsoft/mosaic-apim/compare/main...staging?expand=1&template=promotion.md>.
+   - Run the GitHub CLI, which opens your editor on the template:
+
+     ```shell
+     gh pr create --repo microsoft/mosaic-apim --base main --head staging --title "Staging to main: <batch>" --template promotion.md --editor
+     ```
+
+5. Complete **Staging verification**, preferably before you open the pull request, because each
+   later edit runs CI again. Record the commit deployed, when, and each check's result. If you
+   didn't deploy `staging`, or didn't run a check, say so and give the reason. If `staging` moves
+   while the pull request is open, update the record.
+6. Merge it, then edit and publish the draft release.
+
+The repository is public, so give the estate a nickname and leave out identifiers, host names,
+people and credentials. `Branch flow` fails until both lines have an answer. A hotfix goes straight
+into `main` and doesn't need the record.
