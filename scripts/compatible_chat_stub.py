@@ -9,7 +9,6 @@ file, or pass its source to a plain Python image.
 import hashlib
 import json
 import os
-import re
 import sys
 import threading
 import time
@@ -37,11 +36,13 @@ def digest(text: str) -> str:
 def without_added_options(text: str) -> str:
     """A body as it was before stream_options was put in front of it, to compare as text."""
 
-    front = re.match(r'\s*\{\s*"stream_options"\s*:\s*', text)
-    if front is None:
-        return text
-    _, end = json.JSONDecoder().raw_decode(text, front.end())
-    return "{" + text[end:].lstrip().removeprefix(",")
+    rest = text.lstrip()
+    for part in ("{", '"stream_options"', ":"):
+        if not rest.startswith(part):
+            return text
+        rest = rest.removeprefix(part).lstrip()
+    _, end = json.JSONDecoder().raw_decode(rest)
+    return "{" + rest[end:].lstrip().removeprefix(",")
 
 
 class Stub(ThreadingHTTPServer):
