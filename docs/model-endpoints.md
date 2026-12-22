@@ -669,6 +669,10 @@ for. [Anthropic charges 10% more](https://platform.claude.com/docs/en/manage-cla
 for it, and MOSAIC adds that to its estimates. Models before Claude 4.6 refuse the setting, so calls to
 them fail while it's on. Token counts don't take it.
 
+The gateway changes nothing else in a message. It refuses one with a `400` if it names a top-level field
+twice, or if its JSON has comments or single quotes, because Anthropic could read it differently from the
+gateway. Bodies written by an SDK or a JSON library aren't affected.
+
 When it's off, Anthropic follows its workspace's own default, which is anywhere unless you changed it,
 and a caller who sends `inference_geo` gets what they asked for. MOSAIC says requests may leave the
 United States when a model is reviewed, and doesn't block it.

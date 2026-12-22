@@ -13,6 +13,10 @@ to each exact pool model, including its pool scope. Automatic uses a stable grou
 not per-member entitlements or inherited keys. Individual token grants also require the center
 group claim. General is exempt; Government is excluded from that new workflow.
 
+**Request-body amendment, 22 December 2026:** the gateway sets a member's model inside the caller's own
+text, instead of writing the body back from parsed JSON, and refuses a body that could be read two
+ways. See [Setting a field in a request body](#setting-a-field-in-a-request-body).
+
 Phases 1 to 4 are implemented. Administrators create, publish, unpublish, and recover breaker,
 linear, and preferential pools, and the console lists and shows them. A pool's members are Azure
 deployments, reached with the gateway's Microsoft Entra ID or with a key, and Claude models on AWS
@@ -434,6 +438,45 @@ was reviewed. For example, a member's priority comes from its capacity type.
 
 The policy resolves the requested model from the body's `model`. For the Azure OpenAI shape, it
 resolves the model from the route instead.
+
+#### Setting a field in a request body
+
+A pool sets `model` when its deployments have names of their own, and `inference_geo` for a member that
+requires US processing ([ADR 0039](0039-anthropic-api.md)). Every other character has to reach the
+provider as the caller sent it.
+
+The policy used to read the body as JSON, set the field, and write the result back. That could change a
+prompt. API Management's JSON library reads a message that is only a timestamp as a date, and writes it
+in another form: `2026-12-22T10:00:00.000Z` became `2026-12-22T10:00:00Z`. It changed numbers and
+spacing too, and dropped the first of two fields with one name.
+
+Now the policy finds the field in the caller's own text and changes only that. It reads the body as JSON
+to decide and to check, and never writes it back. `integrations/body_fields.py` is the one place that
+does this, and US-only processing on a published model and OpenAI's streamed calls
+([ADR 0045](0045-openai-api.md)) use it as well.
+
+A body that two servers could read differently is refused with `400`. Otherwise the gateway could check
+one model while the provider ran another. A body is refused when it has:
+
+- two top-level fields with one name;
+- a top-level name with an escape in it, or without double quotes;
+- a name that differs only by case from one the gateway sets, such as `Model` beside `model`;
+- a comment, a single quote or a parenthesis outside a string. API Management's library accepts them,
+  and strict JSON doesn't.
+
+The work is done once, before the first attempt, because an attempt can't refuse a call. Each attempt
+then puts two texts together: MOSAIC's own fields, and the rest of the caller's body. A retry starts
+from the same text, so a setting for one member never follows the call to another. If one of a pool's
+models needs this, every call to the pool is checked. A pool that sets no field isn't affected.
+
+**Cost.** The body is read as JSON twice, and its text is kept until the call ends. A pool with a member
+that requires US processing does both twice. Attempts no longer read or write JSON. On a workstation, a
+10 MB body took about a quarter of a second and 270 MB of short-lived memory, once per call, or twice
+with such a member. Writing it back took about 0.15 seconds and 125 MB for every attempt. A gateway's
+own figures are still to be measured.
+
+**Not covered.** A policy that sets no field still decides from API Management's reading, which keeps
+the last of two fields with one name, and forwards both.
 
 On the way in, after authorization, the policy removes what a caller sent that could authenticate
 to or steer the backend:
@@ -965,6 +1008,9 @@ Phase 1:
 - How an exhausted backend pool's 503 can be told apart from a member's 503.
 - Whether `retry` sees connection failures and timeouts, or only responses.
 - `set-body` and `set-header` for each attempt, inside `retry` in the backend section.
+- Setting a field in the caller's own text: that every other character arrives as it was sent, on the
+  first attempt and on a retry, that API Management runs the expression's `for` and `while` loops, and
+  what a body of about 10 MB costs in time and memory. [How to check it](../verification.md#pools-and-us-only-models-that-set-a-field).
 - `rewrite-uri` with deployment-path backend URLs for the Azure OpenAI shape, including the query
   string.
 - Streaming through `retry` with `buffer-response="false"`.

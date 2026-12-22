@@ -349,6 +349,26 @@ only. Approved rates use immutable effective-dated versions and one committed pu
 partial preparation must never appear as an approved price list. Backdating or seed/calculation
 changes can change reported spend and budget decisions. Missing/unpriced evidence is not zero cost.
 
+### Apply pools and US-only models again
+
+An upgrade doesn't change a policy that's already on a gateway. One change in December 2026 matters
+enough to apply again. Until then, a policy that set `model` or `inference_geo` could alter the rest of
+the request. For example, a message that was only `2026-12-22T10:00:00.000Z` reached the model as
+`2026-12-22T10:00:00Z`.
+
+MOSAIC doesn't flag the ones that need it. Review and apply each of these once:
+
+- a pool of Claude or Foundry models where a deployment's name differs from the name callers use. Open
+  the pool and compare the two;
+- a pool or a published model that uses an Anthropic API endpoint with **US processing** on.
+
+Azure OpenAI pools take the model from the address, so they never changed the request.
+
+After you apply one, it refuses a request that names a field twice, or whose JSON has comments or single
+quotes. [What changes in a request](model-pools.md#runtime-request-handling) has the details.
+
+### After the checks
+
 Resume only the intended controls once the corresponding checks pass. Verify renewed successful
 worker activity, backlog, unresolved receipts, and budget blocks again. Configuration alone is
 not proof that work resumed or an external provider delivered anything.

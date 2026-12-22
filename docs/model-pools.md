@@ -124,6 +124,17 @@ attempt gets a generic error that names no member, and keeps its `Retry-After`. 
 isn't offered, because a stored response lives in one account and a later call could reach
 another, and neither is the model information route, which describes one deployment.
 
+**What changes in a request.** If a deployment's name differs from the name callers use, the gateway
+puts the deployment's name in `model`. It sends on everything else exactly as the caller wrote it. If a
+pool sets the model for its deployments, a request that names `model` more than once gets a `400`,
+because the gateway and the provider could each read a different one. So does one that names any other
+top-level field twice, or whose JSON has comments or single quotes. The same applies to a pool with a
+member that [requires US processing](model-endpoints.md#require-us-processing). Bodies written by an SDK
+or a JSON library aren't affected.
+
+Pools applied before this rule keep changing more of the request until they're
+[applied again](upgrades.md#apply-pools-and-us-only-models-again).
+
 ## Publishing and ownership
 
 Applying a pool creates, in dependency order:

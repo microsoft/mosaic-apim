@@ -6,8 +6,8 @@ Anthropic API member, every backend URL carries its provider's own prefix. These
 each member is really sent, and that US-only processing never follows a retry to another provider.
 """
 
+import html
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable
 
 import pytest
 from key_vault_double import SECRET_URI
@@ -27,15 +27,15 @@ from mosaic_api.errors import ConflictError
 from mosaic_api.integrations.anthropic import (
     ANTHROPIC_ORIGIN,
     ANTHROPIC_RESPONSE_HEADERS,
-    CALLER_GEO_VARIABLE,
     KEY_NOT_CHECKED_MESSAGE,
     READDRESSED_WARNING,
     WORKSPACE_HEADER,
 )
 from mosaic_api.integrations.backend_keys import backend_key_name
+from mosaic_api.integrations.pool_policy import BODY_VARIABLE
 from mosaic_api.model_pools import ModelPool
 from mosaic_api.services.publishing import DENY_ALL_POLICY
-from test_anthropic_api import _condition, _us_bodies, reached
+from test_anthropic_api import US_FIELD, _condition, _us_bodies, reached
 from test_bedrock_endpoints import BEDROCK_ID, BEDROCK_URL, _add_bedrock
 from test_model_pools import (
     ACTOR,
@@ -133,10 +133,6 @@ def _attempts(route: ET.Element) -> list[ET.Element]:
         return [route]
     return [when for when in route.findall("choose/when") if when.find("set-backend-service")
             is not None]
-
-
-def _restores(parents: Iterable[ET.Element]) -> list[bool]:
-    return [any('body.Remove("inference_geo")' in body for body in _bodies(p)) for p in parents]
 
 
 async def test_the_anthropic_api_joins_the_models_it_shares_a_name_with(estate: Estate) -> None:
@@ -264,16 +260,12 @@ async def test_us_processing_is_asked_of_the_member_that_requires_it(estate: Est
     pool = await _pool(estate, DIRECT_US, BEDROCK, pool_type="linear")
     await estate.publish(pool.id)
 
-    variables = {
-        item.get("name"): item.get("value") or ""
-        for item in _xml(_fragment(estate, pool)).iter("set-variable")
-    }
-    assert '["inference_geo"]' in variables[CALLER_GEO_VARIABLE]
     first, second = _attempts(_route(_api_policy(estate, pool), pool.models[0].id))
     assert len(_us_bodies(first)) == 1
-    # AWS Bedrock doesn't take the field, so the retry puts back what the caller sent.
+    # AWS Bedrock doesn't take the field, so the retry starts again from what the caller sent.
     assert _us_bodies(second) == []
-    assert _restores([first, second]) == [False, True]
+    [body] = _bodies(second)
+    assert body.endswith(f'context.Variables["{BODY_VARIABLE}"])') and "inference_geo" not in body
 
 
 async def test_a_member_tried_before_it_never_sees_the_us_requirement(estate: Estate) -> None:
@@ -355,7 +347,7 @@ async def test_a_failed_governed_apply_restores_the_route_and_the_us_requirement
     await governed.publish(pool.id)
     api_policy = f"apis/{pool.api_name}/policies/policy"
     applied = _policy(governed.apim, api_policy)
-    assert 'body["inference_geo"] = "us"' in applied
+    assert US_FIELD in html.unescape(applied)
     await governed.grant(pool, await governed.principal("Grace"))
     governed.apim.fail_write(f"products/{pool.product_name}")
 
@@ -365,7 +357,7 @@ async def test_a_failed_governed_apply_restores_the_route_and_the_us_requirement
     restored = _policy(governed.apim, api_policy)
     assert restored != DENY_ALL_POLICY
     # The members keep the addresses the apply wrote, so the restored policy has to match them.
-    assert 'body["inference_geo"] = "us"' in restored
+    assert US_FIELD in html.unescape(restored)
     fragment = _xml(_fragment(governed, pool))
     assert reached(fragment, _urls(governed, pool)["anthropic-us"])["messages"] == (
         "https://api.anthropic.com/v1/messages"
