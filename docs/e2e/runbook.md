@@ -847,22 +847,24 @@ leaves an address that anyone can call without a key, which returns only a fixed
 | --- | --- |
 | Creates | One API, `i52-weekly-probe`, with one operation and one policy |
 | Deletes | That API, and its operation and policy with it |
-| Leaves | A quota counter for each key tried, named `i52-probe-…`. API Management can't delete one, and it matches no grant |
-| Costs | Five gateway calls for each key tried, and no new billed resource |
+| Leaves | A quota counter for each key tried, named `i52-probe-…` with a random ID. API Management can't delete one, and it matches no grant |
+| Costs | Six gateway calls for each key tried, and no new billed resource |
 
 1. From the repository root, write the policy with the key MOSAIC generates. A second file has the
-   key from before the fix for #52, to record whether API Management would have refused it:
+   key from before the fix for #52, to record whether API Management would have refused it. Write
+   the files again for every run: each has a new counter, and one already spent this week would
+   refuse the first call:
 
    ```powershell
    @'
-   import json, xml.etree.ElementTree as ET
+   import json, uuid, xml.etree.ElementTree as ET
    from mosaic_api.integrations.access_policy import _calendar_counter
    from mosaic_api.integrations.policy import _serialize
 
    new_start = "-(now.Ticks / 864000000000L % 7)"
    old_start = "-(((int)now.DayOfWeek + 6) % 7)"
    for name in ("new", "old"):
-       key = _calendar_counter(f"i52-probe-{name}", "Weekly", per_member=False)
+       key = _calendar_counter(f"i52-probe-{name}-{uuid.uuid4().hex}", "Weekly", per_member=False)
        assert new_start in key
        if name == "old":
            key = key.replace(new_start, old_start)
@@ -879,7 +881,7 @@ leaves an address that anyone can call without a key, which returns only a fixed
        body = {"properties": {"format": "xml", "value": _serialize(root)}}
        with open(f"i52-{name}.json", "w", encoding="utf-8") as file:
            json.dump(body, file)
-   '@ | uv run python -
+   '@ | uv run --package mosaic-api python -
    ```
 
 2. Name the approved gateway, and check its tier. Stop if it's Consumption, which has no
@@ -900,32 +902,33 @@ leaves an address that anyone can call without a key, which returns only a fixed
      --api-id i52-weekly-probe --operation-id ping --display-name ping --method GET --url-template /ping
    ```
 
-4. Apply the new key's policy, wait a minute for the gateway to load it, and call it five times.
-   Record API Management's message if it refuses the policy:
+4. Apply the new key's policy, wait a minute for the gateway to load it, and call it six
+   times. Record API Management's message if it refuses the policy. `--output-file` is needed
+   because `az` can fail to print the reply, though the policy was saved:
 
    ```powershell
    $id = "/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.ApiManagement/service/$apim"
    $url = az apim show --subscription $sub -g $rg -n $apim --query gatewayUrl -o tsv
-   az rest --method put --body "@i52-new.json" `
+   az rest --method put --body "@i52-new.json" --output-file i52-reply.txt `
      --url "https://management.azure.com$id/apis/i52-weekly-probe/policies/policy?api-version=2024-05-01"
    Start-Sleep 60
-   1..5 | ForEach-Object {
+   1..6 | ForEach-Object {
      $r = Invoke-WebRequest "$url/i52-weekly-probe/ping" -SkipHttpErrorCheck
      "$($r.StatusCode) $($r.Content)"
    }
    ```
 
-   A pass is three 200s, whose body ends in this week's Monday in UTC, then the quota's 403. API
-   Management's distributed counters can let one or two calls past the limit. A 500 means that it
-   saved the expression but couldn't run it.
+   A pass is three 200s, whose body ends in this week's Monday in UTC, then the quota's 403 for the
+   rest. API Management's distributed counters can let one or two calls past the limit, so the sixth
+   call at least must get the 403. A 500 means that it saved the expression but couldn't run it.
 5. Repeat step 4 with `i52-old.json`.
-6. Whatever happened, delete the API and the two files, and check that the API is gone:
+6. Whatever happened, delete the API and the files, and check that the API is gone:
 
    ```powershell
    az apim api delete --subscription $sub -g $rg --service-name $apim --api-id i52-weekly-probe --yes
    az apim api list --subscription $sub -g $rg --service-name $apim `
      --query "[?name=='i52-weekly-probe']"
-   Remove-Item i52-new.json, i52-old.json
+   Remove-Item i52-*.json, i52-reply.txt
    ```
 
 7. Record in O28, for each key, whether API Management saved it, whether it ran, and whether the
