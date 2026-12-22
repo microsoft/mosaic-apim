@@ -1,6 +1,7 @@
 <!--
 Open pull requests into `development`. Maintainers promote changes to `staging` and `main`.
 CONTRIBUTING.md explains how changes flow and what a pull request needs.
+Promoting `staging` to `main`? Use PULL_REQUEST_TEMPLATE/promotion.md instead of this template.
 -->
 
 ## What changed and why
