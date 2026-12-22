@@ -208,6 +208,15 @@ FX, or percentage/fixed-dollar markup policy. Billing data can arrive late even 
 a changed extract needs a new review, not a silent historical rewrite. See [pricing](pricing.md) and
 [Microsoft's cost-data timing guidance](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/understand-cost-mgt-data).
 
+## How current are MOSAIC's model prices?
+
+As current as your release, or the last public catalog an administrator activated. MOSAIC's
+repository rereads Azure's public prices every week, and a maintainer reviews what changed. To use
+those prices before you upgrade, import
+[the published package](pricing.md#the-published-package) in **Pricing > Public catalog**. Nothing
+activates by itself, and your manual and billing-derived prices are kept. A new model has no price
+until someone reviews which meters it's billed on.
+
 ## Can each person have their own budget?
 
 Yes. A cost center, General included, can define roles, such as Daily user at $50 a month and Engineer

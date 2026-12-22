@@ -37,6 +37,9 @@ jobs:
         run: >-
           uv run --no-sync ruff check apps/api e2e/mcp-servers
           scripts/deploy_terraform.py scripts/tests/test_deploy_terraform.py
+          scripts/price_seed.py scripts/price_refresh.py scripts/public_catalog.py
+          scripts/tests/test_price_seed.py scripts/tests/test_price_refresh.py
+          scripts/tests/test_public_catalog.py
       - name: Type-check
         run: uv run --no-sync mypy apps/api/src
       - name: Test the API

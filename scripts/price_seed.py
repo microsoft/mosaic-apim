@@ -10,6 +10,9 @@ days it covered keep their price. See docs/pricing.md::
     python -m scripts.price_seed            # rebuild the seed from today's prices
     python -m scripts.price_seed --check    # report what changed, and write nothing
 
+The weekly refresh, ``scripts/price_refresh.py``, runs the same build and also writes the published
+package and the list of meters no definition reads.
+
 Run it from the repository root with the workspace's virtual environment, which has
 ``mosaic_api`` installed.
 """
@@ -17,13 +20,18 @@ Run it from the repository root with the workspace's virtual environment, which 
 import argparse
 import json
 import sys
+import time
 import urllib.parse
-import urllib.request
-from collections.abc import Sequence
+from collections import defaultdict
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
+from mosaic_api.errors import UpstreamError
+from mosaic_api.integrations.email.graph import _retry_after as parse_retry_after
+from mosaic_api.integrations.retail_prices import validate_retail_url
 from mosaic_api.pricing import PriceSeed, seed_json_schema
 from mosaic_api.pricing_catalog import packaged_models
 from mosaic_api.retail_catalog import (
@@ -152,6 +160,8 @@ CATALOG: list[Model] = packaged_models()
 # Provisioned throughput is billed per PTU an hour, the same for every model a product sells.
 
 LEARN_SIZING = "learn-ptu-sizing"
+# Pages a person reads: no script fetches them. Change ``retrievedOn`` only when you have reread
+# the page and brought what's copied from it, such as ``THROUGHPUT``, up to date.
 DOCUMENT_SOURCES = [
     {
         "id": LEARN_SIZING,
@@ -159,6 +169,7 @@ DOCUMENT_SOURCES = [
         "output-to-input ratio by model",
         "url": "https://learn.microsoft.com/azure/foundry/openai/how-to/"
         "provisioned-throughput-sizing",
+        "retrievedOn": "2026-09-30",
     },
     {
         "id": LEARN_BILLING,
@@ -166,6 +177,7 @@ DOCUMENT_SOURCES = [
         "billed by the hour whether or not a deployment takes calls",
         "url": "https://learn.microsoft.com/azure/foundry/openai/concepts/"
         "provisioned-throughput-billing",
+        "retrievedOn": "2026-09-30",
     },
 ]
 # Microsoft Learn's per-model PTU throughput, for utilization. Copied from the sizing page's tables.
@@ -185,41 +197,125 @@ THROUGHPUT = [
 ]
 
 
-def fetch(product: str, cache: Path | None) -> list[Row]:
-    """Every consumption meter of one product in every region, following the API's pages."""
+SERVICE_FILTER = f"serviceName eq '{SERVICE}' and priceType eq 'Consumption'"
+SERVICE_URL = f"{RETAIL_PRICES}?$filter={urllib.parse.quote(SERVICE_FILTER, safe=chr(39))}"
+CACHE_FILE = "foundry-models.json"
 
-    cached = cache / f"{source_id(product)}.json" if cache else None
+ATTEMPTS = 6
+MAX_WAIT_SECONDS = 120
+# The service lists about 51,000 rows, 1,000 to a page.
+MAX_PAGES = 500
+TRANSIENT = frozenset({429, 500, 502, 503, 504})
+
+
+class RetailReadError(RuntimeError):
+    """The Retail Prices API couldn't be read completely, so nothing is built from it."""
+
+
+def _page(client: httpx.Client, url: str, sleep: Callable[[float], None]) -> dict[str, Any]:
+    """One page, retried while the API throttles or fails for a moment."""
+
+    failure = ""
+    for attempt in range(ATTEMPTS):
+        wait = float(2 ** (attempt + 1))
+        try:
+            response = client.get(url)
+        except httpx.TransportError as exc:
+            failure = type(exc).__name__
+        else:
+            if response.status_code == 200:
+                try:
+                    page = response.json()
+                except ValueError as exc:
+                    raise RetailReadError("The API returned a page that isn't JSON") from exc
+                if (
+                    not isinstance(page, dict)
+                    or not isinstance(page.get("Items"), list)
+                    or not page["Items"]
+                    or "NextPageLink" not in page
+                ):
+                    raise RetailReadError("The API returned an empty or incomplete page")
+                return page
+            failure = f"HTTP {response.status_code}"
+            if response.status_code not in TRANSIENT:
+                break
+            asked = parse_retry_after(response.headers.get("retry-after"))
+            if asked is not None:
+                if asked > MAX_WAIT_SECONDS:
+                    raise RetailReadError(f"{failure}, and the API asked to wait {asked} seconds")
+                wait = max(1.0, float(asked))
+        if attempt + 1 < ATTEMPTS:
+            print(f"{failure}; trying again in {wait:.0f} seconds", file=sys.stderr)
+            sleep(wait)
+    raise RetailReadError(f"The API couldn't be read: {failure}")
+
+
+def fetch_service(
+    cache: Path | None = None,
+    *,
+    client: httpx.Client | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, list[Row]]:
+    """Every consumption meter of the Foundry Models service, by product, following the pages.
+
+    One query for the whole service, because a query for each product a definition names would
+    never show a product that no definition names yet.
+    """
+
+    cached = cache / CACHE_FILE if cache else None
     if cached and cached.exists():
-        return list(json.loads(cached.read_text(encoding="utf-8")))
-    url: str | None = product_url(product)
-    rows: list[Row] = []
-    while url:
-        with urllib.request.urlopen(url, timeout=120) as response:
-            page = json.load(response)
-        rows.extend(page.get("Items", []))
-        url = page.get("NextPageLink")
-    if cached:
-        cached.parent.mkdir(parents=True, exist_ok=True)
-        cached.write_text(json.dumps(rows), encoding="utf-8")
-    return rows
+        rows = list(json.loads(cached.read_text(encoding="utf-8")))
+    else:
+        rows = []
+        seen: set[str] = set()
+        url: str | None = SERVICE_URL
+        with client or httpx.Client(timeout=120, follow_redirects=False) as session:
+            while url:
+                try:
+                    validate_retail_url(url)
+                except UpstreamError as exc:
+                    raise RetailReadError(exc.message) from exc
+                if url in seen or len(seen) >= MAX_PAGES:
+                    raise RetailReadError(f"Paging repeated or passed {MAX_PAGES} pages")
+                seen.add(url)
+                page = _page(session, url, sleep)
+                rows.extend(page["Items"])
+                url = page["NextPageLink"] or None
+        if cached:
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            cached.write_text(json.dumps(rows), encoding="utf-8")
+    products: dict[str, list[Row]] = defaultdict(list)
+    for row in rows:
+        if (
+            row.get("currencyCode") != "USD"
+            or row.get("type") != "Consumption"
+            or row.get("serviceName") != SERVICE
+        ):
+            raise RetailReadError("The API returned a different currency, service or price type")
+        products[str(row["productName"])].append(row)
+    return dict(products)
 
 
-def build(today: date, cache: Path | None = None) -> dict[str, Any]:
-    return build_with_index(today, cache)[0]
+def queried_products() -> list[str]:
+    """The products a price can come from: those the definitions name, and those that sell PTUs."""
 
-
-def build_with_index(today: date, cache: Path | None = None) -> tuple[dict[str, Any], Index]:
-    """The seed, and the API's rows it was built from, which a refresh reads regions' starts
-    from."""
-
-    products = sorted(
+    return sorted(
         {model.product for model in CATALOG}
         | {meters.product for model in CATALOG for meters in model.types.values() if meters.product}
         | set(PROVISIONED_PRODUCTS.values())
     )
+
+
+def build_with_index(today: date, listed: dict[str, list[Row]]) -> tuple[dict[str, Any], Index]:
+    """The seed, and the API's rows it was built from, which a refresh reads regions' starts
+    from. ``listed`` is every row the API lists, by product."""
+
+    products = queried_products()
     index = Index(today)
     for product in products:
-        index.add(product, fetch(product, cache))
+        if not listed.get(product):
+            raise RetailReadError(f"The API lists nothing for {product}, which definitions read")
+        index.add(product, listed[product])
     prices: list[dict[str, Any]] = []
     for model in CATALOG:
         prices.extend(model_prices(model, index))
@@ -236,7 +332,7 @@ def build_with_index(today: date, cache: Path | None = None) -> tuple[dict[str, 
         for product in products
         if source_id(product) in cited
     ]
-    sources.extend({**source, "retrievedOn": today.isoformat()} for source in DOCUMENT_SOURCES)
+    sources.extend(dict(source) for source in DOCUMENT_SOURCES)
     seed = {
         "$schema": "./model_prices.schema.json",
         "schemaVersion": 1,
@@ -258,6 +354,12 @@ def build_with_index(today: date, cache: Path | None = None) -> tuple[dict[str, 
     return seed, index
 
 
+def write_seed(seed: dict[str, Any]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    SEED_PATH.write_text(_dump(seed), encoding="utf-8", newline="\n")
+    SCHEMA_PATH.write_text(_dump(seed_json_schema()), encoding="utf-8", newline="\n")
+
+
 # The order a price's fields are written in, so a carried price reads like a rebuilt one.
 # What a carried price's ID adds to the ID it had when it was listed.
 
@@ -268,14 +370,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--cache",
         type=Path,
-        help="Keep each product's query results here, and reuse them on the next run",
+        help="Keep the query's results here, and reuse them on the next run",
     )
     parser.add_argument(
         "--date", type=date.fromisoformat, help="The day to record as retrieved, UTC today if unset"
     )
     args = parser.parse_args(argv)
     today = args.date or datetime.now(UTC).date()
-    rebuilt, index = build_with_index(today, args.cache)
+    rebuilt, index = build_with_index(today, fetch_service(args.cache))
     current = json.loads(SEED_PATH.read_text(encoding="utf-8")) if SEED_PATH.exists() else {}
     kept = carry_forward(current, rebuilt, index)
     PriceSeed.model_validate(rebuilt)
@@ -285,9 +387,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(change)
         print(f"{len(changes)} price changes against {SEED_PATH.name}")
         return 1 if changes else 0
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    SEED_PATH.write_text(_dump(rebuilt), encoding="utf-8", newline="\n")
-    SCHEMA_PATH.write_text(_dump(seed_json_schema()), encoding="utf-8", newline="\n")
+    write_seed(rebuilt)
     print(f"Wrote {len(rebuilt['prices'])} prices to {SEED_PATH.relative_to(REPO_ROOT)}")
     for change in [*changes, *kept]:
         print(f"  {change}")
