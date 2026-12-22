@@ -469,17 +469,31 @@ class Proof:
         return "The field was added, the rest arrived unchanged as text, and counts came back."
 
     async def keeps_other_options(self) -> str:
-        for sent in ({"include_usage": False}, {"include_obfuscation": False}):
-            expected = {**sent, "include_usage": True}
-            response, arrived = await self.raw(
-                _body(f'"stream": true, "stream_options": {json.dumps(sent)}, ')
-            )
+        def text(options: str) -> str:
+            return _body(f'"stream": true, "stream_options": {options}, ')
+
+        cases = {
+            '{"include_usage": false}': '{"include_usage": true}',
+            '{"include_obfuscation": false}': (
+                '{"include_usage":true,"include_obfuscation": false}'
+            ),
+            "null": '{"include_usage":true}',
+        }
+        for sent, expected in cases.items():
+            response, arrived = await self.raw(text(sent))
             require(response.status_code == 200, f"A streamed call got {response.status_code}.")
             require(
-                len(arrived) == 1 and arrived[0]["streamOptions"] == expected,
-                f"Stream options {json.dumps(sent)} didn't arrive as they should.",
+                len(arrived) == 1 and arrived[0]["streamOptions"] == json.loads(expected),
+                f"Stream options {sent} didn't arrive as they should.",
             )
-        return "A caller's other stream options arrived, and turning the counts off didn't work."
+            require(
+                arrived[0]["body"] == digest(text(expected)),
+                f"With stream options {sent}, something else in the call changed.",
+            )
+        return (
+            "A caller's other stream options arrived, turning the counts off didn't work, and the "
+            "rest arrived unchanged as text."
+        )
 
     async def leaves_other_calls_alone(self) -> str:
         cases = {

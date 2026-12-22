@@ -101,11 +101,13 @@ from mosaic_api.integrations.policy import (
     shape_removed_headers,
 )
 from mosaic_api.integrations.stream_usage import (
+    STREAM_BODY_VARIABLE,
     STREAM_USAGE_REFUSED,
     append_stream_usage,
     asks_for_stream_usage,
+    stream_usage_body,
     stream_usage_facet,
-    stream_usage_guard,
+    stream_usage_refused,
 )
 from mosaic_api.role_budgets import BLOCKED_PEOPLE_NAMED_VALUES
 
@@ -2533,9 +2535,10 @@ def render_governed_policy(
                 message=CHAT_REQUEST_REFUSED,
             )
         if asks_for_stream_usage(publication):
+            _variable(fragment, STREAM_BODY_VARIABLE, _expression(stream_usage_body()))
             _reject(
                 fragment,
-                _expression(stream_usage_guard()),
+                stream_usage_refused(),
                 reason="request",
                 code=400,
                 with_caller=True,

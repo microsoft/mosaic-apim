@@ -4,13 +4,18 @@ An in-process stand-in for the part of API Management that decides who a call be
 fragment's elements up to its attribution trace, and the C# subset its expressions use. Anything
 outside that subset raises, so a policy that starts using more fails here rather than being
 skipped. It isn't a gateway: token validation is assumed to pass, and limits aren't counted.
+
+JSON is held as JSON.NET holds it, including its habit of reading a timestamp as a date: writing a
+body back with ``ToString`` can change what a caller wrote (:func:`json_net_text`).
 """
 
 import hashlib
+import json
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any
 
@@ -47,6 +52,77 @@ class _Named:
     members: dict[str, Any]
 
 
+_TIMESTAMP = re.compile(
+    r"(\d{4}-\d\d-\d\dT)(\d\d)(:\d\d:\d\d)(?:\.(\d{1,7}))?(Z|[+-]\d\d(?::?\d\d)?)?"
+)
+
+
+def json_net_text(text: str) -> str:
+    """What a string is once JSON.NET has read it and written it back, on a gateway set to UTC.
+
+    A string that is only a timestamp becomes a date. Written back, it loses its fraction's trailing
+    zeros, and one with an offset is given in the gateway's own zone. Compared with JSON.NET 13 on
+    22 December 2026. Its older ``/Date(0)/`` form isn't modelled.
+    """
+
+    found = _TIMESTAMP.fullmatch(text)
+    if found is None:
+        return text
+    day, hour, rest, fraction, zone = found.groups()
+    try:
+        # Midnight can be written as hour 24 of the day before.
+        moment = datetime.fromisoformat(day + ("00" if hour == "24" else hour) + rest)
+    except ValueError:
+        return text
+    moment += timedelta(days=hour == "24")
+    if zone not in {None, "Z"}:
+        minutes = int(zone[1:3]) * 60 + int(zone[3:].lstrip(":") or 0)
+        offset = timedelta(minutes=-minutes if zone[0] == "-" else minutes)
+        moment = moment.replace(tzinfo=timezone(offset)).astimezone(UTC).replace(tzinfo=None)
+        zone = "+00:00"
+    digits = (fraction or "").rstrip("0")
+    return moment.isoformat() + (f".{digits}" if digits else "") + (zone or "")
+
+
+@dataclass
+class _Json:
+    """A JSON value, as the policies read one through ``JObject`` and ``JToken``."""
+
+    value: Any
+
+    @classmethod
+    def parse_object(cls, text: str) -> "_Json":
+        value = json.loads(text)
+        if not isinstance(value, dict):
+            raise ValueError("JObject reads only an object")
+        return cls(value)
+
+    @property
+    def kind(self) -> str:
+        kinds = {type(None): "Null", bool: "Boolean", dict: "Object", list: "Array", str: "String"}
+        return kinds.get(type(self.value), "Number")
+
+    def __getitem__(self, name: str) -> "_Json | None":
+        if not isinstance(self.value, dict):
+            raise TypeError(f"{self.kind} has no member {name!r}")
+        return _Json(self.value[name]) if name in self.value else None
+
+    def written(self) -> str:
+        def changed(value: Any) -> Any:
+            if isinstance(value, dict):
+                return {name: changed(item) for name, item in value.items()}
+            if isinstance(value, list):
+                return [changed(item) for item in value]
+            return json_net_text(value) if isinstance(value, str) else value
+
+        return json.dumps(changed(self.value), indent=2, ensure_ascii=False)
+
+
+@dataclass
+class _Body:
+    text: str
+
+
 def _same(left: str | None, right: str | None, how: str = "Ordinal") -> bool:
     if left is None or right is None:
         return left is right
@@ -78,15 +154,18 @@ _DICT: dict[str, Callable[..., Any]] = {
     "ContainsKey": lambda items, key: key in items,
     "GetValueOrDefault": lambda items, key, default="": _first(items, key, default),
 }
+
+
 def _first(items: Mapping[str, Any], key: str, default: str) -> Any:
     value = items[key] if key in items else default
     return value if isinstance(value, str) else ",".join(value)
 
 
-# The two generic calls the policies make, whose type arguments change nothing here.
+# The generic calls the policies make, written without their type arguments.
 _GENERIC = {
     "GetValueOrDefault<string>": "GetValueOrDefault",
     "As<JObject>(preserveContent: true)": "AsJObject()",
+    "As<string>(preserveContent: true)": "AsText()",
 }
 _HASH = _Named(
     {"Create": lambda: _Named({"ComputeHash": lambda data: hashlib.sha256(data).digest()})}
@@ -101,6 +180,9 @@ _STATICS: Scope = {
         }
     ),
     "StringComparison": _Named({"Ordinal": "Ordinal", _IGNORE_CASE: _IGNORE_CASE}),
+    "Char": _Named({"IsWhiteSpace": str.isspace}),
+    "JObject": _Named({"Parse": _Json.parse_object}),
+    "JTokenType": _Named({kind: kind for kind in ("Null", "Boolean", "Object", "Array", "String")}),
     "BitConverter": _Named({"ToString": lambda data: data.hex("-").upper()}),
     "System": _Named(
         {
@@ -123,6 +205,15 @@ def _member(target: Any, name: str) -> Any:
         return target.members[name]
     if isinstance(target, Jwt):
         return getattr(target, name)
+    if isinstance(target, _Body):
+        return {
+            "AsJObject": lambda: _Json.parse_object(target.text),
+            "AsText": lambda: target.text,
+        }[name]
+    if isinstance(target, _Json):
+        return {"Type": target.kind, "HasValues": bool(target.value), "ToString": target.written}[
+            name
+        ]
     if name == "Length":
         return len(target)
     if name == "ToString":
@@ -157,6 +248,10 @@ def _truth(value: Any) -> bool:
 
 def _added(left: Any, right: Any) -> Any:
     return ("" if left is None else left) + ("" if right is None else right)
+
+
+def _cast(value: Any) -> Any:
+    return value.value if isinstance(value, _Json) else value
 
 
 def _joined(left: Node, right: Node, do: Callable[..., Any]) -> Node:
@@ -260,6 +355,20 @@ class _Parser:
                         break
 
             return loop
+        if self._take("for"):
+            self._need("(")
+            first = self._assignment()
+            self._need(";")
+            going = self.expression()
+            self._need(";")
+            advance = self._assignment()
+            self._need(")")
+            return self._repeated(first, going, advance, self.block())
+        if self._take("while"):
+            self._need("(")
+            going = self.expression()
+            self._need(")")
+            return self._repeated(None, going, None, self.block())
         if self._take("try"):
             attempt = self.block()
             self._need("catch")
@@ -290,12 +399,40 @@ class _Parser:
                     raise signal
 
                 return jump
+        change = self._assignment()
+        self._need(";")
+        return change
+
+    @staticmethod
+    def _repeated(first: Node | None, going: Node, advance: Node | None, body: Node) -> Node:
+        def loop(scope: Scope) -> None:
+            if first is not None:
+                first(scope)
+            while _truth(going(scope)):
+                try:
+                    body(scope)
+                except _Continue:
+                    pass
+                except _Break:
+                    break
+                if advance is not None:
+                    advance(scope)
+
+        return loop
+
+    def _assignment(self) -> Node:
         if self._peek() in {"var", *_TYPES} and self._peek(1) not in {".", "("}:
             self._next()
         name = self._next()
+        for symbol, by in (("+", 1), ("-", -1)):
+            if self._take(symbol, symbol):
+
+                def count(scope: Scope, by: int = by) -> None:
+                    scope[name] += by
+
+                return count
         self._need("=")
         value = self.expression()
-        self._need(";")
 
         def assign(scope: Scope) -> None:
             scope[name] = value(scope)
@@ -347,9 +484,13 @@ class _Parser:
 
     def _sum(self) -> Node:
         left = self._unary()
-        while self._take("+"):
-            left = _joined(left, self._unary(), lambda a, b: _added(a(), b()))
-        return left
+        while True:
+            if self._take("+"):
+                left = _joined(left, self._unary(), lambda a, b: _added(a(), b()))
+            elif self._take("-"):
+                left = _joined(left, self._unary(), lambda a, b: a() - b())
+            else:
+                return left
 
     def _unary(self) -> Node:
         if self._peek() == "!" and self._peek(1) != "=":
@@ -358,7 +499,8 @@ class _Parser:
             return lambda scope: not _truth(operand(scope))
         if self._peek() == "(" and self._peek(1) in _TYPES and self._peek(2) == ")":
             self._at += 3
-            return self._unary()
+            operand = self._unary()
+            return lambda scope: _cast(operand(scope))
         return self._postfix(self._primary())
 
     def _arguments(self, end: str) -> list[Node]:
@@ -452,6 +594,7 @@ class Call:
     operation: str = "chat-completions"
     # Variables the test decides itself, such as the pool model a request body names.
     given: Mapping[str, str] = field(default_factory=dict)
+    body: str = "{}"
 
 
 @dataclass
@@ -462,6 +605,8 @@ class Answer:
     # The denial or attribution trace's key=value pairs.
     trace: dict[str, str] = field(default_factory=dict)
     variables: dict[str, Any] = field(default_factory=dict)
+    # The request body as the steps that ran left it.
+    forwarded: str = ""
 
     @property
     def allowed(self) -> bool:
@@ -494,6 +639,7 @@ def run_policy(
     if call.subscription is not None:
         headers["ocp-apim-subscription-key"] = ["key"]
     variables: dict[str, Any] = {}
+    request_body = _Body(call.body)
     context = _Named(
         {
             "Variables": variables,
@@ -505,6 +651,7 @@ def run_policy(
                 {
                     "Headers": headers,
                     "Method": "POST",
+                    "Body": request_body,
                     "Url": _Named({"Query": {}}),
                     "OriginalUrl": _Named(
                         {"Scheme": "https", "Host": "gateway.example", "Port": 443}
@@ -544,7 +691,16 @@ def run_policy(
                     # API Management fails the whole call on an empty metadata value.
                     assert evaluate(item.attrib["value"], context, values)
                 if message.startswith("mosaic-attribution"):
-                    raise _Answered(Answer(200, trace=dict(trace), variables=variables))
+                    raise _Answered(
+                        Answer(
+                            200,
+                            trace=dict(trace),
+                            variables=variables,
+                            forwarded=request_body.text,
+                        )
+                    )
+            case "set-body":
+                request_body.text = text(element)
             case "return-response":
                 status = element.find("set-status")
                 assert status is not None

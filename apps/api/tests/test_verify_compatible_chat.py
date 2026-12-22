@@ -84,11 +84,18 @@ class FakeGateway(httpx.AsyncBaseTransport):
                 return httpx.Response(400)
             if self.broken == "rewrites":
                 text = json.dumps({**body, "stream_options": {"include_usage": True}})
-            elif options is None:
+            elif "stream_options" not in body:
                 text = '{ "stream_options": { "include_usage": true },' + text.split("{", 1)[1]
-            elif options.get("include_usage") is not True:
-                kept = {} if self.broken == "drops" else options
-                text = json.dumps({**body, "stream_options": {**kept, "include_usage": True}})
+            elif options is None:
+                text = text.replace("null", '{"include_usage":true}', 1)
+            elif "include_usage" in options:
+                text = text.replace('"include_usage": false', '"include_usage": true')
+            elif self.broken == "drops":
+                text = json.dumps({**body, "stream_options": {"include_usage": True}})
+            else:
+                text = text.replace(
+                    '"stream_options": {', '"stream_options": {"include_usage":true,'
+                )
         elif self.asks and self.broken == "always":
             text = json.dumps(body)
         if key == KEYS[proof_module.TIGHT]:
@@ -204,6 +211,7 @@ async def test_the_streamed_usage_steps_pass_against_a_gateway_that_asks(
         ("", False, "asks_for_counts", "wasn't asked"),
         # Reading the JSON and writing it back is the change this looks for.
         ("rewrites", True, "asks_for_counts", "Something else in the call changed"),
+        ("rewrites", True, "keeps_other_options", "something else in the call changed"),
         ("drops", True, "keeps_other_options", "include_obfuscation"),
         ("always", True, "leaves_other_calls_alone", "didn't arrive as it was sent"),
     ],

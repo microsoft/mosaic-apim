@@ -57,13 +57,11 @@ that MOSAIC doesn't edit a request body, so it's kept narrow:
 - It applies only to providers in `STREAM_USAGE_PROVIDERS`. A generic compatible endpoint's calls are
   forwarded as they were sent.
 - A call that isn't streamed, or that already asks, isn't changed.
-- Where the caller sent no `stream_options`, the field is added to the front of their text, and the rest
-  isn't parsed and written again.
-- Where the caller sent other stream options, they're kept. The body is then written again as JSON, so its
-  spacing changes. Reading and writing JSON can also change the form of a message that is only a date and
-  time.
-- A streamed call the gateway can't add the field to is refused with `400`. It's never forwarded
-  uncounted.
+- Otherwise the field is set inside the caller's own text, and every other character is forwarded as they
+  sent it, including any other stream options.
+- A streamed call the gateway can't set the field on is refused with `400`. It's never forwarded
+  uncounted. That includes one that names `stream_options` or `include_usage` twice, or writes either name
+  with escapes, because OpenAI might read it differently from the gateway.
 
 **Apply waits for proof of that step.** The [recorded gateway run](../verification.md#compatible-chat-proof-2026-12-22)
 confirmed forwarding, key safety and token counting, with bodies forwarded unchanged. It didn't cover
@@ -80,6 +78,10 @@ prices for them.
 - **Refuse a streamed call that doesn't ask for usage.** It leaves the body alone, but breaks most
   existing clients until each is changed.
 - **Leave streamed usage unknown.** Budgets and cost reports would silently miss it.
+- **Set the field on the parsed body, and write that back.** It's shorter, but it can change the prompt.
+  API Management's JSON library reads a message that is only a timestamp as a date and writes it in another
+  form: `2026-12-22T10:00:00.000Z` becomes `2026-12-22T10:00:00Z`, and an offset can move to the gateway's
+  time zone. So the gateway reads the body as JSON only to decide and to check.
 - **Offer only the regions that also process requests.** Safer by default, but it makes the customer's
   decision for them.
 - **Apply now, on the recorded run.** The step that edits the body is the part that run didn't cover.

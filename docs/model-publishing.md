@@ -328,8 +328,8 @@ The fourth, **Streamed calls report their tokens**, [hasn't been run](verificati
 on a real gateway, so the review says **Not proven** and Apply stays off.
 
 **Streamed calls are counted.** OpenAI leaves token counts out of a stream unless the caller asks. When
-a caller streams and hasn't asked, the gateway sets `stream_options.include_usage` for them. It keeps
-any other stream options they sent.
+a caller streams and hasn't asked, the gateway sets `stream_options.include_usage` for them. Everything
+else in the call, including the prompt and any other stream options, is sent on exactly as they wrote it.
 
 > **Tell callers who stream.** The stream ends with one more chunk, which has `usage` and an empty
 > `choices` list. Code that reads `choices[0]` from every chunk fails on it, so it has to check that the
