@@ -605,6 +605,23 @@ describe('AnalyticsPage', () => {
     expect(within(screen.getByRole('list', { name: 'Top models' })).getByText('153 calls · $4,355.25')).toBeVisible()
   })
 
+  it('says why a deployment costs more than the listed price', async () => {
+    api.getAnalyticsCost.mockResolvedValue({
+      ...costFixture,
+      deployments: costFixture.deployments.map((row) =>
+        row.deploymentName === 'chat'
+          ? { ...row, priceMultiplierReason: 'US-only processing costs 10% more' }
+          : row,
+      ),
+    })
+    renderPage('/analytics?tab=cost')
+
+    const deployments = await screen.findByRole('table', { name: 'Deployment cost' })
+    const row = (name: string) => within(within(deployments).getByText(name).closest('tr') as HTMLElement)
+    expect(row('chat').getByText('US-only processing costs 10% more')).toBeVisible()
+    expect(row('reserved').queryByText(/US-only processing/)).not.toBeInTheDocument()
+  })
+
   it('prices the range and projects the month on the Cost tab', async () => {
     renderPage('/analytics?tab=cost')
 

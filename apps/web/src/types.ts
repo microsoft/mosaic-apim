@@ -1626,7 +1626,12 @@ export interface GatewayPolicyView {
   mosaicManagedCount: number
 }
 
-export type ModelProvider = 'azureOpenAi' | 'azureAiFoundry' | 'openAiCompatible' | 'awsBedrock' | 'googleVertex'
+export type ModelProvider = 'azureOpenAi' | 'azureAiFoundry' | 'openAiCompatible' | 'awsBedrock' | 'googleVertex' | 'anthropic'
+/** What an administrator decided about an endpoint on the Anthropic API. */
+export interface AnthropicSettings {
+  /** Every message must be processed in the United States, which costs 10% more. */
+  usProcessingOnly: boolean
+}
 export type EndpointAuthMode = 'managedIdentity' | 'apiKey'
 export interface VertexConfiguration {
   projectId: string
@@ -1820,12 +1825,14 @@ export interface ModelEndpoint {
   credentialReferenceId?: string | null
   vertex?: VertexConfiguration | null
   compatibleChat?: boolean
+  /** Present only on an Anthropic API endpoint that requires something. */
+  anthropic?: AnthropicSettings | null
   /**
    * True when MOSAIC keeps this endpoint's API key in its own Key Vault, because an administrator
    * gave MOSAIC the key. MOSAIC replaces it on request and deletes it with the endpoint.
    */
   keyStoredByMosaic?: boolean
-  /** Present only on an endpoint registered with an API key: an Azure resource or AWS Bedrock. */
+  /** Present only on an endpoint registered with an API key, on Azure or elsewhere. */
   declaredDeployments?: DeclaredDeployment[]
   status: ModelEndpointStatus
   access: EndpointAccess
@@ -3893,6 +3900,8 @@ export interface AnalyticsCostDeploymentRow {
   inputPerMillion?: number | null
   cachedInputPerMillion?: number | null
   outputPerMillion?: number | null
+  /** Why the rates are higher than the price list's, when they are. */
+  priceMultiplierReason?: string | null
   ptuHourly?: number | null
   monthlyAmount?: number | null
   capacity?: number | null
@@ -4241,6 +4250,8 @@ export interface DeploymentPricingView {
   declared: boolean
   priced: boolean
   priceId?: string | null
+  /** Why the provider charges this deployment more than its listed price, when it does. */
+  priceMultiplierReason?: string | null
   reason?: UnpricedReason | null
   message?: string | null
 }

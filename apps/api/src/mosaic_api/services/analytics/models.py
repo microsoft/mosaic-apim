@@ -666,6 +666,8 @@ class AnalyticsCostDeploymentRow(MosaicModel):
     input_per_million: float | None = None
     cached_input_per_million: float | None = None
     output_per_million: float | None = None
+    # Why those rates are higher than the listed price they come from, if they are.
+    price_multiplier_reason: str | None = None
     ptu_hourly: float | None = None
     monthly_amount: float | None = None
     capacity: int | None = None

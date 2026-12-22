@@ -176,9 +176,9 @@ See [workflows](workflows.md) and [budgets](budgets-and-alerts.md).
 Every entity contains `tenantId`; this initial deployment is single-tenant but the data contract is
 not. The domain distinguishes:
 
-- `ModelEndpoint`: a registered Azure OpenAI, Azure AI Foundry, AWS Bedrock, or OpenAI-compatible
-  endpoint, its verified control-plane access, per-gateway runtime readiness, and, for an endpoint
-  reached with an API key, the deployments or Bedrock model IDs an administrator declared on it
+- `ModelEndpoint`: a registered Azure OpenAI, Azure AI Foundry, AWS Bedrock, Anthropic API, or
+  OpenAI-compatible endpoint, its verified control-plane access, per-gateway runtime readiness, and, for an endpoint
+  reached with an API key, the deployments or model IDs an administrator declared on it
 - `ModelEndpointSyncRun`: the outcome of one model discovery run
 - `CatalogModel`: provider model identity/version
 - `ModelDeployment`: callable deployed endpoint

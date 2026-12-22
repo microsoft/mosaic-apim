@@ -317,13 +317,14 @@ Azure AI host family:
 | --- | --- |
 | `.azure.us` or `.usgovcloudapi.net` | Azure Government |
 | `.azure.com` | Azure Commercial |
+| `api.anthropic.com`, the whole host | Anthropic API, whose key is `anthropic` |
 | Anything else | None until an administrator names one |
 
 On the **Endpoint facts** tab, an administrator can override the cloud MOSAIC detected for an
 endpoint, or name one for an endpoint whose host doesn't say. A cloud other than Azure Commercial or
 Azure Government is a custom one, such as `openai` for an OpenAI-compatible provider, or a name for
 another sovereign cloud. Its key is up to 40 lowercase letters, digits, and hyphens. MOSAIC ships no
-prices for custom clouds, so their prices are entered like any other.
+prices for custom clouds or for the Anthropic API, so their prices are entered like any other.
 
 These overrides affect prices only. They never change a resource's Azure management connection,
 credential authority, runtime cloud, or same-cloud publishing rules.
@@ -332,6 +333,21 @@ The same tab can override an endpoint's region, which MOSAIC otherwise reads fro
 Choosing the cloud MOSAIC detected clears the override. If another administrator saves an
 endpoint's facts after you open its form, your save is refused rather than undoing theirs. Choose
 **Load the latest** to see what they saved, then make your change again.
+
+### The Anthropic API
+
+Enter [Anthropic's standard price](https://platform.claude.com/docs/en/about-claude/pricing) for each
+model, for the `anthropic` cloud and every deployment type. Don't add the surcharge for US processing
+yourself. While an endpoint [requires US processing](model-endpoints.md#require-us-processing), MOSAIC
+multiplies its token prices by 1.1, and shows why beside the rates. A price from billing data isn't
+multiplied, because it's what was charged.
+
+Three things make the estimate differ from Anthropic's bill:
+- Turning the requirement on or off re-estimates past days too, because MOSAIC doesn't store costs or
+  when the setting changed.
+- While it's off, a caller or the Anthropic workspace's own default can still ask for US processing.
+  MOSAIC doesn't see that, so it estimates those calls without the extra 10%.
+- MOSAIC doesn't price cache reads and writes separately.
 
 ## How a deployment finds its price
 

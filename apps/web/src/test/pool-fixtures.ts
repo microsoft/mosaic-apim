@@ -172,6 +172,16 @@ export const opusBedrockUsEast1 = deployment({
   provider: 'awsBedrock',
 })
 
+/** Claude Opus on the Anthropic API: declared by its dated ID, and reached with an Anthropic key. */
+export const opusAnthropicApi = deployment({
+  ...opusBedrockUsEast1,
+  modelEndpointId: 'endpoint_anthropic_api',
+  endpointName: 'claude-research',
+  region: null,
+  deploymentName: 'claude-opus-4-5-20251101',
+  provider: 'anthropic',
+})
+
 export const poolCandidates: PoolCandidates = {
   gatewayId: poolGateway.id,
   gatewayEnvironment: 'production',

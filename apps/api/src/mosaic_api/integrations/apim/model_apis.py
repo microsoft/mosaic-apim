@@ -36,6 +36,11 @@ from mosaic_api.domain import (
     shape_fits_provider,
 )
 from mosaic_api.errors import ValidationError
+from mosaic_api.integrations.anthropic import (
+    ANTHROPIC_ORIGIN,
+    is_anthropic_host,
+    prefixed_backend_url,
+)
 from mosaic_api.integrations.apim.policy_capabilities import (
     assess_gateway_policy_capabilities,
     policy_support_on_tier,
@@ -314,7 +319,7 @@ def anthropic_origin(endpoint: str) -> str:
     ARM reports the ``cognitiveservices.azure.com`` host as the account's endpoint. Both carry the
     account's custom subdomain, so the one is derived from the other. A host that carries no
     subdomain this way, such as a regional endpoint, is refused rather than guessed at. An AWS
-    Bedrock host serves the Anthropic Messages API itself.
+    Bedrock host serves the Anthropic Messages API itself, and so does Anthropic's own.
     """
 
     host = (urlsplit(endpoint).hostname or "").casefold()
@@ -325,6 +330,8 @@ def anthropic_origin(endpoint: str) -> str:
         )
     if bedrock_region(host) is not None:
         return f"https://{host}"
+    if is_anthropic_host(host):
+        return ANTHROPIC_ORIGIN
     for suffix in _FOUNDRY_HOST_SUFFIXES:
         subdomain = host.removesuffix(suffix)
         if subdomain != host and subdomain and "." not in subdomain:
@@ -347,6 +354,17 @@ def backend_origin(shape: str | None, endpoint: str) -> str:
         # path, and the published policy adds only the operation to it.
         return custom_base_url(endpoint)
     return backend_url(endpoint)
+
+
+def standalone_backend_url(shape: str | None, endpoint: str) -> str:
+    """The URL of a standalone publication's backend.
+
+    It's the origin, except on the Anthropic API, whose routes have a shorter prefix than the
+    published ones. There the backend carries that prefix and the policy strips the published one.
+    """
+
+    origin = backend_origin(shape, endpoint)
+    return prefixed_backend_url(origin) if origin == ANTHROPIC_ORIGIN else origin
 
 
 @dataclass(frozen=True)
@@ -537,7 +555,7 @@ def classify_deployment(
 
 
 def _anthropic_fit(endpoint: str, gateway_sku: str | None) -> DeploymentFit:
-    """Whether and how a Claude deployment on Foundry or AWS Bedrock is served through a gateway."""
+    """Whether and how a Claude deployment is served through a gateway, whoever serves the model."""
 
     chat = DeploymentCapability.CHAT
     try:
@@ -625,6 +643,11 @@ def assess_declared_deployment(
             reason = (
                 "MOSAIC reaches AWS Bedrock only through its Anthropic Messages API, so it can't "
                 "serve this model with the API it was declared with."
+            )
+        elif provider == ModelProvider.ANTHROPIC:
+            reason = (
+                "The Anthropic API serves only the Anthropic Messages API, so MOSAIC can't serve "
+                "this model with the API it was declared with."
             )
         else:
             reason = (

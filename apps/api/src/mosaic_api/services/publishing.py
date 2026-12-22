@@ -86,6 +86,11 @@ from mosaic_api.environments import (
 )
 from mosaic_api.errors import ConflictError, NotFoundError, ValidationError
 from mosaic_api.integrations.access_policy import governed_operations, validate_cloud_access
+from mosaic_api.integrations.anthropic import (
+    publication_notices,
+    serves_from_anthropic,
+    with_endpoint_settings,
+)
 from mosaic_api.integrations.apim import ApimClient
 from mosaic_api.integrations.apim.client import gateway_api_segment
 from mosaic_api.integrations.apim.model_apis import (
@@ -94,10 +99,10 @@ from mosaic_api.integrations.apim.model_apis import (
     OperationSpec,
     assess_declared_deployment,
     assess_deployment,
-    backend_origin,
     default_names,
     display_name_for,
     operations_for,
+    standalone_backend_url,
     suggested_names,
     token_limits_note,
 )
@@ -1072,7 +1077,9 @@ class PublishingService:
                 gateway_id=publication.gateway_id,
                 api_name=publication.api_name,
                 ai_kind=(
-                    AiBackendKind.AZURE_OPENAI
+                    AiBackendKind.ANTHROPIC
+                    if serves_from_anthropic(publication)
+                    else AiBackendKind.AZURE_OPENAI
                     if publication.provider == ModelProvider.AZURE_OPENAI
                     else AiBackendKind.AZURE_AI_FOUNDRY
                 ),
@@ -1203,6 +1210,7 @@ class PublishingService:
         external = endpoint.is_governed_external()
         if _external_blockers(endpoint):
             return await self._plan_external(actor, publication, endpoint)
+        publication = with_endpoint_settings(publication, endpoint)
         gateway = await self._load_gateway(actor, publication.gateway_id)
         if external:
             self._require_external_environment(endpoint, gateway)
@@ -1705,7 +1713,7 @@ class PublishingService:
             raise ValidationError(
                 "Government model backends require the gateway's managed identity."
             )
-        origin = backend_origin(publication.api_shape, str(endpoint.endpoint))
+        origin = standalone_backend_url(publication.api_shape, str(endpoint.endpoint))
         if publication.backend_key_name is None:
             if endpoint.uses_backend_key():
                 raise ConflictError(
@@ -2234,6 +2242,8 @@ class PublishingService:
         warnings: list[str] = []
         if endpoint.is_bedrock():
             warnings.extend(BEDROCK_NOTES)
+        if endpoint.is_anthropic_api():
+            warnings.extend(publication_notices(endpoint))
         if is_external_chat(publication):
             warnings.append(boundary_notice(endpoint.provider, str(endpoint.endpoint)))
             warnings.extend(CHAT_PLAN_NOTES)
@@ -2377,6 +2387,7 @@ class PublishingService:
         self._require_external_execution(endpoint)
         if publication.access_state == "unknown":
             raise ConflictError("Recover this publication's interrupted apply before applying")
+        publication = with_endpoint_settings(publication, endpoint)
         gateway = await self._load_gateway(actor, publication.gateway_id)
         external = endpoint.is_governed_external()
         if external:

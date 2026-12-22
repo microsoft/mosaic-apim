@@ -1,0 +1,62 @@
+.models {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.models legend {
+  padding: 0;
+  font-weight: var(--fontWeightSemibold);
+}
+
+.modelRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  max-width: 560px;
+}
+
+.muted {
+  color: var(--colorNeutralForeground3);
+}
+
+.usProcessing {
+  display: grid;
+  gap: 8px;
+  max-width: 72ch;
+}
+
+.technical summary {
+  cursor: pointer;
+  color: var(--colorNeutralForeground2);
+}
+
+.technical dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 16px;
+  margin: 12px 0 0;
+}
+
+.technical dt {
+  color: var(--colorNeutralForeground3);
+}
+
+.technical dd {
+  margin: 0;
+}
+
+@media (max-width: 640px) {
+  .technical dl {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+
+  .technical dd {
+    margin-bottom: 8px;
+  }
+}

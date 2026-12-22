@@ -449,6 +449,7 @@ function chargedBy(row: AnalyticsCostDeploymentRow) {
     <>
       {`${formatRate(row.inputPerMillion)} in · ${formatRate(row.outputPerMillion)} out per 1M`}
       <Text block size={200} className={styles.kpiDetail}>{[row.deploymentType, row.cloudLabel, row.region].filter(Boolean).join(' · ')}</Text>
+      {row.priceMultiplierReason && <Text block size={200} className={styles.kpiDetail}>{row.priceMultiplierReason}</Text>}
     </>
   )
 }
