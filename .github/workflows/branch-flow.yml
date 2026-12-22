@@ -6,8 +6,12 @@ name: Branch flow
 # requires it. Editing a pull request, which includes changing its base branch, runs it again, so a
 # result for one base branch never stands for another.
 #
+# A promotion from staging into main must also record its staging deployment and live checks in its
+# description. "Not deployed" and "not run", with the reason, are valid records: the check looks for
+# an answer, not a pass, and can't tell whether the answer is true. Hotfixes are exempt.
+#
 # Like CI, it runs the pull request's own copy of this file, so a pull request that edits the file
-# can change the result; the required approval is what catches that. pull_request_target would run
+# can change the result; a maintainer's review is what catches that. pull_request_target would run
 # the default branch's copy instead, but GitHub blocks that event by default in public repositories.
 on:
   pull_request:
@@ -60,3 +64,52 @@ jobs:
               echo "Pull requests into $BASE_BRANCH can come from any branch."
               ;;
           esac
+
+      - name: Check that a promotion into main records its staging verification
+        if: github.base_ref == 'main' && github.head_ref == 'staging'
+        shell: python
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          import os
+          import re
+          import sys
+
+          body = os.environ["PR_BODY"].replace("\r\n", "\n") + "\n"
+          body = re.sub(r"<!--.*?(-->|\Z)", "", body, flags=re.DOTALL)
+          section = re.search(
+              r"^## +Staging verification[ \t]*\n(.*?)(?=^## |\Z)",
+              body,
+              re.DOTALL | re.IGNORECASE | re.MULTILINE,
+          )
+          text = section.group(1) if section else ""
+
+          missing = []
+          for label in ("Staging deployment", "Live checks"):
+              answer = re.search(rf"^[ \t*-]*{label}[ \t*]*:(.*)$", text, re.IGNORECASE | re.MULTILINE)
+              if not (answer and re.search(r"\w", answer.group(1))):
+                  missing.append(label)
+
+          if not missing:
+              print("The description records the staging deployment and the live checks.")
+              sys.exit()
+
+          print("Add this section to the pull request description, with an answer on each line:")
+          print()
+          print("## Staging verification")
+          print()
+          print("- **Staging deployment:** Deployed <commit> to <estate nickname> on <date>.")
+          print("- **Live checks:** <each check and its result>")
+          print()
+          print("If staging wasn't deployed or a check wasn't run, record that instead, for example:")
+          print()
+          print("- **Staging deployment:** Not deployed: <reason>")
+          print("- **Live checks:** Not run: <reason>")
+          print()
+          print("Saving the description runs this check again.")
+          print(
+              "::error::The description needs a '## Staging verification' section with an answer after "
+              + " and ".join(f"'{label}:'" for label in missing)
+              + ". 'Not deployed: <reason>' and 'Not run: <reason>' are accepted. See this step's log for text to copy."
+          )
+          sys.exit(1)

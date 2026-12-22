@@ -33,11 +33,11 @@ param apimPublisherName string = ''
 @description('Publisher email for an explicitly requested API Management deployment.')
 param apimPublisherEmail string = ''
 
-@description('The Entra tenant identifier.')
-param tenantId string
+@description('The Entra tenant identifier. Required; the azd preprovision hook sets it.')
+param tenantId string = ''
 
-@description('The MOSAIC API application (client) ID.')
-param apiAppClientId string
+@description('The MOSAIC API application (client) ID. Required; the azd preprovision hook sets it.')
+param apiAppClientId string = ''
 
 @description('Optional GUID audience of the separate model-runtime API. Must differ from the MOSAIC control-plane API client ID.')
 param modelRuntimeClientId string = ''
@@ -48,20 +48,20 @@ param modelClientId string = ''
 @description('Whether Entra bootstrap should configure group claims for MOSAIC audiences.')
 param entraGroupClaims string = 'true'
 
-@description('The MOSAIC API service principal object ID.')
-param apiServicePrincipalObjectId string
+@description('The MOSAIC API service principal object ID. Required; the azd preprovision hook sets it.')
+param apiServicePrincipalObjectId string = ''
 
-@description('The MOSAIC SPA application (client) ID.')
-param spaAppClientId string
+@description('The MOSAIC SPA application (client) ID. Required; the azd preprovision hook sets it.')
+param spaAppClientId string = ''
 
-@description('The MOSAIC portal application (client) ID.')
-param portalAppClientId string
+@description('The MOSAIC portal application (client) ID. Required; the azd preprovision hook sets it.')
+param portalAppClientId string = ''
 
-@description('The exposed application ID URI for the MOSAIC API.')
-param apiApplicationIdUri string
+@description('The exposed application ID URI for the MOSAIC API. Required; the azd preprovision hook sets it.')
+param apiApplicationIdUri string = ''
 
-@description('The delegated scope exposed by the MOSAIC API.')
-param apiScope string
+@description('The delegated scope exposed by the MOSAIC API. Required; the azd preprovision hook sets it.')
+param apiScope string = ''
 
 @description('Allowed development origins for browser-based access.')
 param localhostOrigins array = [
@@ -119,6 +119,17 @@ param teamsBotSecretReference string = ''
 @description('Existing user-assigned bot identity to attach to the API host for managedIdentity OAuth.')
 param teamsBotManagedIdentityResourceId string = ''
 
+// `azd up` resolves parameters before it runs the preprovision hook, and prompts for any without a
+// default. The hook sets these values, so they default to empty and are checked here instead.
+var missingIdentityHint = 'is empty: the azd preprovision hook did not set it. Run "azd hooks run preprovision", then "azd provision". Without azd, pass the value yourself.'
+var requiredTenantId = empty(tenantId) ? fail('tenantId ${missingIdentityHint}') : tenantId
+var requiredApiAppClientId = empty(apiAppClientId) ? fail('apiAppClientId ${missingIdentityHint}') : apiAppClientId
+var requiredApiServicePrincipalObjectId = empty(apiServicePrincipalObjectId) ? fail('apiServicePrincipalObjectId ${missingIdentityHint}') : apiServicePrincipalObjectId
+var requiredSpaAppClientId = empty(spaAppClientId) ? fail('spaAppClientId ${missingIdentityHint}') : spaAppClientId
+var requiredPortalAppClientId = empty(portalAppClientId) ? fail('portalAppClientId ${missingIdentityHint}') : portalAppClientId
+var requiredApiApplicationIdUri = empty(apiApplicationIdUri) ? fail('apiApplicationIdUri ${missingIdentityHint}') : apiApplicationIdUri
+var requiredApiScope = empty(apiScope) ? fail('apiScope ${missingIdentityHint}') : apiScope
+
 var normalizedEnv = toLower(replace(replace(environmentName, '_', '-'), '.', '-'))
 var envLabel = startsWith(normalizedEnv, 'mosaic-') ? substring(normalizedEnv, 7) : normalizedEnv
 var envToken = toLower(replace(envLabel, '-', ''))
@@ -152,7 +163,7 @@ var apiUrl = 'https://${apiWebAppName}.azurewebsites.net'
 var webUrl = 'https://${webWebAppName}.azurewebsites.net'
 var portalUrl = 'https://${portalWebAppName}.azurewebsites.net'
 var apimGatewayUrl = empty(bootstrapApimName) ? '' : 'https://${bootstrapApimName}.azure-api.net'
-var authorityUrl = uri(environment().authentication.loginEndpoint, tenantId)
+var authorityUrl = uri(environment().authentication.loginEndpoint, requiredTenantId)
 // Where MOSAIC queries gateway logs for usage. Each sovereign cloud has its own query endpoint.
 var logAnalyticsQueryEndpoints = {
   AzureChinaCloud: 'https://api.loganalytics.azure.cn'
@@ -202,11 +213,11 @@ var apiAppSettings = [
   }
   {
     name: 'MOSAIC_TENANT_ID'
-    value: tenantId
+    value: requiredTenantId
   }
   {
     name: 'MOSAIC_API_CLIENT_ID'
-    value: apiAppClientId
+    value: requiredApiAppClientId
   }
   {
     name: 'MOSAIC_MODEL_RUNTIME_CLIENT_ID'
@@ -222,15 +233,15 @@ var apiAppSettings = [
   }
   {
     name: 'MOSAIC_SPA_CLIENT_ID'
-    value: spaAppClientId
+    value: requiredSpaAppClientId
   }
   {
     name: 'MOSAIC_API_APPLICATION_ID_URI'
-    value: apiApplicationIdUri
+    value: requiredApiApplicationIdUri
   }
   {
     name: 'MOSAIC_API_SCOPE'
-    value: apiScope
+    value: requiredApiScope
   }
   {
     name: 'MOSAIC_FRONTEND_URL'
@@ -312,15 +323,15 @@ var webAppSettings = [
   }
   {
     name: 'MOSAIC_ENTRA_TENANT_ID'
-    value: tenantId
+    value: requiredTenantId
   }
   {
     name: 'MOSAIC_ENTRA_CLIENT_ID'
-    value: spaAppClientId
+    value: requiredSpaAppClientId
   }
   {
     name: 'MOSAIC_ENTRA_API_SCOPE'
-    value: apiScope
+    value: requiredApiScope
   }
   {
     name: 'MOSAIC_APPLICATIONINSIGHTS_CONNECTION_STRING'
@@ -334,15 +345,15 @@ var portalAppSettings = [
   }
   {
     name: 'MOSAIC_ENTRA_TENANT_ID'
-    value: tenantId
+    value: requiredTenantId
   }
   {
     name: 'MOSAIC_ENTRA_CLIENT_ID'
-    value: portalAppClientId
+    value: requiredPortalAppClientId
   }
   {
     name: 'MOSAIC_ENTRA_API_SCOPE'
-    value: apiScope
+    value: requiredApiScope
   }
   {
     name: 'MOSAIC_APPLICATIONINSIGHTS_CONNECTION_STRING'
@@ -394,7 +405,7 @@ module keyVault './modules/key-vault.bicep' = {
     location: location
     name: keyVaultName
     tags: backingResourceTags
-    tenantId: tenantId
+    tenantId: requiredTenantId
   }
 }
 
@@ -404,7 +415,7 @@ module managementKeyVault './modules/key-vault.bicep' = {
     location: location
     name: managementKeyVaultName
     tags: backingResourceTags
-    tenantId: tenantId
+    tenantId: requiredTenantId
   }
 }
 
@@ -928,11 +939,11 @@ output LOG_ANALYTICS_WORKSPACE_ID string = monitoring.outputs.workspaceId
 output APPLICATION_INSIGHTS_NAME string = monitoring.outputs.appInsightsName
 output APPLICATION_INSIGHTS_RESOURCE_ID string = monitoring.outputs.appInsightsId
 output APPLICATION_INSIGHTS_CONNECTION_STRING string = monitoring.outputs.connectionString
-output MOSAIC_TENANT_ID string = tenantId
-output MOSAIC_API_CLIENT_ID string = apiAppClientId
+output MOSAIC_TENANT_ID string = requiredTenantId
+output MOSAIC_API_CLIENT_ID string = requiredApiAppClientId
 output MOSAIC_MODEL_RUNTIME_CLIENT_ID string = modelRuntimeClientId
 output MOSAIC_MODEL_CLIENT_ID string = modelClientId
-output MOSAIC_API_SCOPE string = apiScope
-output MOSAIC_SPA_CLIENT_ID string = spaAppClientId
-output MOSAIC_PORTAL_CLIENT_ID string = portalAppClientId
-output MOSAIC_API_SERVICE_PRINCIPAL_OBJECT_ID string = apiServicePrincipalObjectId
+output MOSAIC_API_SCOPE string = requiredApiScope
+output MOSAIC_SPA_CLIENT_ID string = requiredSpaAppClientId
+output MOSAIC_PORTAL_CLIENT_ID string = requiredPortalAppClientId
+output MOSAIC_API_SERVICE_PRINCIPAL_OBJECT_ID string = requiredApiServicePrincipalObjectId

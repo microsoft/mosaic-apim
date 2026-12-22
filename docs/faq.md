@@ -250,6 +250,14 @@ Creating an Azure model deployment is another distinct, explicit, potentially bi
 it does not automatically publish it, grant access, or add it to a pool. See
 [model endpoints](model-endpoints.md), [publishing](model-publishing.md), and [pools](model-pools.md).
 
+## Can I use a provider that isn't listed, or any OpenAI-compatible one?
+
+Not for live calls yet. You can register an OpenAI-compatible endpoint with a public HTTPS address, a
+Key Vault secret and exact model names, but MOSAIC can't forward calls to it until
+[#130](https://github.com/microsoft/mosaic-apim/issues/130) is done. After that, such a provider
+won't need its own adapter. See [model providers](model-providers.md) for what works today, and
+[ADR 0034](adr/0034-next-model-providers.md) for which providers come next.
+
 ## Can commercial MOSAIC manage Azure Government?
 
 Yes, through an explicitly configured Government management identity. Government model and MCP
@@ -280,6 +288,13 @@ remains setup-required. Legacy local group IDs are not Entra object IDs, and MOS
 silently copy old members, broaden individual grants, delete data, or move charges to General.
 There is no production migration or upgrade wizard. See
 [earlier records](cost-centers.md#earlier-mvp-records-and-historical-proposals).
+
+## Why does `azd up` ask for `apiAppClientId`?
+
+Your copy of the template predates the fix. `azd up` reads infrastructure parameters before the
+hook that creates the Entra registrations has run. Don't type a value: cancel, run
+`azd hooks run preprovision`, then `azd provision` and `azd deploy`. See
+[If `azd up` asks for an identity value](deployment.md#if-azd-up-asks-for-an-identity-value).
 
 ## Who operates and supports MOSAIC?
 
