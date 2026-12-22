@@ -3879,6 +3879,189 @@ describe('ModelsPage model endpoints', () => {
     })
   })
 
+  describe('an OpenAI API endpoint', () => {
+    const MODEL_ID = 'gpt-4.1-2025-04-14'
+    // Fictional, and recognisable, so a test can tell where it went.
+    const API_KEY = 'fictional-openai-KEY-for-tests-3456'
+    const WAITING = ['Streamed calls report their tokens']
+
+    function openAiEndpoint(overrides: Partial<ModelEndpoint> = {}): ModelEndpoint {
+      return modelEndpoint({
+        id: 'endpoint_openai',
+        name: 'Support assistant',
+        provider: 'openAi',
+        endpoint: 'https://eu.api.openai.com/',
+        azureResourceId: null,
+        subscriptionId: null,
+        resourceGroup: null,
+        accountName: null,
+        projectName: null,
+        authMode: 'apiKey',
+        credentialReferenceId: 'credential_openai',
+        keyStoredByMosaic: true,
+        status: 'pending',
+        declaredDeployments: [
+          {
+            deploymentName: MODEL_ID,
+            modelName: MODEL_ID,
+            apiShape: 'openAiChat',
+            declaredAt: '2026-09-01T12:00:00Z',
+            declaredBy: 'admin-object-id',
+          },
+        ],
+        access: {
+          ...CURRENT_CHECK,
+          canRead: false,
+          evaluation: 'notEvaluated',
+          checkedAt: '2026-09-01T12:00:00Z',
+          missingActions: [],
+          remediation: null,
+          message: "MOSAIC hasn't checked the key with OpenAI yet.",
+          unprovenChecks: WAITING,
+        },
+        runtimeAccess: [],
+        detailEvidence: { endpointSource: 'registeredUrl', providerSource: 'registrationHint' },
+        capabilities: { managementApiVersion: '2024-10-01', notes: [] },
+        inventory: {
+          deployments: 0,
+          availableModels: 0,
+          succeededDeployments: 0,
+          deprecatedDeployments: 0,
+        },
+        lastSyncedAt: null,
+        ...overrides,
+      })
+    }
+
+    async function openTab(user: ReturnType<typeof userEvent.setup>) {
+      renderPage('/models?register=1')
+      const dialog = await screen.findByRole('region', { name: 'Register model endpoint' })
+      await user.click(within(dialog).getByRole('tab', { name: 'OpenAI API' }))
+      return dialog
+    }
+
+    it('registers a region, a pasted key and model IDs without asking for an address', { timeout: 10_000 }, async () => {
+      const user = userEvent.setup()
+      api.registerModelEndpoint.mockResolvedValue(openAiEndpoint())
+      const dialog = await openTab(user)
+
+      expect(within(dialog).getByText('Requests leave Azure')).toBeVisible()
+      expect(within(dialog).queryByLabelText(/Endpoint URL/)).not.toBeInTheDocument()
+      const region = within(dialog).getByRole('combobox', { name: 'OpenAI region' })
+      expect(region).toHaveValue('api.openai.com')
+      expect(within(dialog).getByText(/doesn't promise a country/)).toBeVisible()
+      await user.selectOptions(region, 'Canada (storage only)')
+      expect(within(dialog).getByText(/may process requests in other countries/)).toBeVisible()
+      await user.selectOptions(region, 'Europe')
+      expect(within(dialog).getByText(/stores and processes these requests in this region: Europe/)).toBeVisible()
+
+      const key = within(dialog).getByLabelText(/^OpenAI project key/)
+      expect(key).toHaveAttribute('type', 'password')
+      await user.click(key)
+      await user.paste('   ')
+      await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+      expect(await within(dialog).findByText('Paste the OpenAI project key.')).toBeVisible()
+      expect(api.registerModelEndpoint).not.toHaveBeenCalled()
+
+      await user.click(key)
+      await user.paste(` ${API_KEY}\n`)
+      await user.click(within(dialog).getByLabelText('Model 1 ID'))
+      await user.paste(` ${MODEL_ID} `)
+      await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+
+      await waitFor(() => expect(api.registerModelEndpoint).toHaveBeenCalledTimes(1))
+      expect(api.registerModelEndpoint.mock.calls[0][0]).toEqual({
+        provider: 'openAi',
+        endpoint: 'https://eu.api.openai.com',
+        apiKey: API_KEY,
+        name: undefined,
+        environment: 'development',
+        deployments: [{ deploymentName: MODEL_ID, modelName: MODEL_ID, apiShape: 'openAiChat' }],
+      })
+      // The key goes to OpenAI only when an administrator chooses Check key.
+      expect(api.preflightModelEndpoint).not.toHaveBeenCalled()
+    })
+
+    it.each(['Azure AI with an API key', 'OpenAI compatible'])('sends an OpenAI URL on the %s tab to its own', async (tab) => {
+      const user = userEvent.setup()
+      renderPage('/models?register=1')
+      const dialog = await screen.findByRole('region', { name: 'Register model endpoint' })
+      await user.click(within(dialog).getByRole('tab', { name: tab }))
+      await user.click(within(dialog).getByLabelText(/Endpoint URL/))
+      await user.paste('https://api.openai.com/v1')
+      expect(within(dialog).getByText("That's the OpenAI API. Register it on the OpenAI API tab.")).toBeVisible()
+      await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+      expect(api.registerModelEndpoint).not.toHaveBeenCalled()
+    })
+
+    it('shows what publishing waits for beside a key it can already check', async () => {
+      const user = userEvent.setup()
+      const checked = openAiEndpoint({
+        status: 'connected',
+        access: {
+          ...openAiEndpoint().access,
+          canRead: true,
+          evaluation: 'probe',
+          message: 'OpenAI accepted the API key.',
+        },
+      })
+      api.listModelEndpoints.mockResolvedValueOnce([openAiEndpoint()]).mockResolvedValue([checked])
+      api.preflightModelEndpoint.mockResolvedValue(checked)
+
+      renderPage()
+
+      const details = await screen.findByRole('region', { name: 'Model endpoint details' })
+      expect(within(details).getByText('OpenAI API')).toBeVisible()
+      expect(within(details).getByText('1 gateway check not proven')).toBeVisible()
+      expect(within(details).getByText('Key not checked yet')).toBeVisible()
+      expect(within(details).getByRole('table', { name: 'Declared OpenAI models' })).toBeVisible()
+      expect(within(details).getByText(/Model pools can't use them yet/)).toBeVisible()
+
+      await user.click(within(details).getByRole('button', { name: 'Check key' }))
+
+      expect(await screen.findByText('OpenAI accepts the key')).toBeVisible()
+      expect(screen.getByText('1 gateway check not proven')).toBeVisible()
+    })
+
+    it('declares a model by its ID alone', async () => {
+      const user = userEvent.setup()
+      api.listModelEndpoints.mockResolvedValue([openAiEndpoint()])
+      api.declareModelDeployment.mockResolvedValue(openAiEndpoint())
+
+      renderPage()
+
+      await user.click(await screen.findByRole('button', { name: 'Declare a model' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Declare a model on Support assistant' })
+      expect(within(dialog).getByText(/exactly as OpenAI writes it/)).toBeVisible()
+      expect(within(dialog).queryByRole('combobox')).not.toBeInTheDocument()
+      await user.click(within(dialog).getByLabelText(/Model ID/))
+      await user.paste('ft:gpt-4.1-mini:contoso::Abc123')
+      await user.click(within(dialog).getByRole('button', { name: /^Declare/ }))
+
+      await waitFor(() =>
+        expect(api.declareModelDeployment).toHaveBeenCalledWith('endpoint_openai', {
+          deploymentName: 'ft:gpt-4.1-mini:contoso::Abc123',
+          modelName: 'ft:gpt-4.1-mini:contoso::Abc123',
+          apiShape: 'openAiChat',
+        }),
+      )
+    })
+
+    it('says removing the endpoint changes nothing at OpenAI', async () => {
+      const user = userEvent.setup()
+      api.listModelEndpoints.mockResolvedValue([openAiEndpoint()])
+
+      renderPage()
+
+      const details = await screen.findByRole('region', { name: 'Model endpoint details' })
+      await openRowMenu(user, details)
+      await user.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+      const dialog = await screen.findByRole('alertdialog', { name: 'Remove Support assistant?' })
+      expect(within(dialog).getByText(/Nothing changes at OpenAI: the key keeps working there/)).toBeVisible()
+      expect(within(dialog).queryByText(/model pool/)).not.toBeInTheDocument()
+    })
+  })
+
   describe('an Anthropic API endpoint', () => {
     const MODEL_ID = 'claude-opus-4-5-20251101'
     const SECRET_URI = 'https://kv-contoso-ai.vault.azure.net/secrets/anthropic-research-key'
