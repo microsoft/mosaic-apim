@@ -1138,7 +1138,7 @@ class MosaicEntraTests(unittest.TestCase):
         self.assertIn(
             "name: 'MOSAIC_MODEL_RUNTIME_CLIENT_ID'\n    value: modelRuntimeClientId", template
         )
-        self.assertIn("name: 'MOSAIC_API_CLIENT_ID'\n    value: apiAppClientId", template)
+        self.assertIn("name: 'MOSAIC_API_CLIENT_ID'\n    value: requiredApiAppClientId", template)
         self.assertIn(
             "output MOSAIC_MODEL_RUNTIME_CLIENT_ID string = modelRuntimeClientId", template
         )
