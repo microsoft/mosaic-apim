@@ -110,11 +110,12 @@ from mosaic_api.integrations.apim.policy_capabilities import (
 from mosaic_api.integrations.apim.writer import DEFAULT_SUBSCRIPTION_KEY_NAMES, ApimWriter
 from mosaic_api.integrations.backend_keys import backend_key_name
 from mosaic_api.integrations.bedrock import (
-    BEDROCK_NOTES,
     inherited_policy_digest,
     is_standalone,
+    standalone_notes,
     standalone_reason,
 )
+from mosaic_api.integrations.bedrock_govcloud import government_key_refused, require_vault_cloud
 from mosaic_api.integrations.policy import PublicationPolicy, render_publication_policy
 from mosaic_api.integrations.rbac import permits as arm_permits
 from mosaic_api.observed import ObservedApi, ObservedModelDeployment
@@ -655,7 +656,7 @@ class PublishingService:
             raise ValidationError(
                 "A gateway and its model backend must be in the same Azure cloud."
             )
-        if gateway.azure_cloud == "government" and endpoint.uses_backend_key():
+        if government_key_refused(gateway, endpoint):
             raise ValidationError(
                 "Government model backends require the gateway's managed identity."
             )
@@ -1638,7 +1639,7 @@ class PublishingService:
             raise ValidationError(
                 "A gateway and its model backend must be in the same Azure cloud."
             )
-        if gateway.azure_cloud == "government" and endpoint.uses_backend_key():
+        if government_key_refused(gateway, endpoint):
             raise ValidationError(
                 "Government model backends require the gateway's managed identity."
             )
@@ -1674,6 +1675,8 @@ class PublishingService:
                 "again, then plan again.",
                 details={"publicationId": publication.id, "modelEndpointId": endpoint.id},
             ) from None
+        if endpoint.is_bedrock():
+            require_vault_cloud(secret, endpoint.azure_cloud)
         return _Backend(origin, secret.versionless)
 
     async def _bedrock_review(
@@ -2162,7 +2165,7 @@ class PublishingService:
 
         warnings: list[str] = []
         if endpoint.is_bedrock():
-            warnings.extend(BEDROCK_NOTES)
+            warnings.extend(standalone_notes(publication))
         runtime = next(
             (item for item in endpoint.runtime_access if item.gateway_id == gateway.id), None
         )

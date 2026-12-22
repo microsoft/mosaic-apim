@@ -14,9 +14,14 @@ from mosaic_api.domain import (
 )
 from mosaic_api.errors import ValidationError
 from mosaic_api.integrations.apim.client import ApimClient
+from mosaic_api.integrations.bedrock_govcloud import (
+    SONNET_5,
+    government_standalone_notes,
+    government_standalone_reason,
+)
 
-STANDALONE_ORIGIN = "https://bedrock-mantle.us-east-1.api.aws"
-STANDALONE_MODEL = "anthropic.claude-sonnet-5"
+STANDALONE_ORIGIN = SONNET_5.origin
+STANDALONE_MODEL = SONNET_5.model
 MESSAGES_PATH = "/anthropic/v1/messages"
 BEDROCK_NOTES = (
     "AWS processes prompts, images and tool content outside Azure, in us-east-1 for this route.",
@@ -37,7 +42,19 @@ def is_standalone(publication: Publication) -> bool:
     return publication.provider == ModelProvider.AWS_BEDROCK
 
 
+def standalone_notes(publication: Publication) -> tuple[str, ...]:
+    """What the review says about the route, for the cloud the gateway is in."""
+
+    if publication.azure_cloud == "government":
+        return government_standalone_notes(publication.deployment_name)
+    return BEDROCK_NOTES
+
+
 def standalone_reason(endpoint: ModelEndpoint, model: str, gateway: Gateway) -> str | None:
+    if gateway.azure_cloud != endpoint.azure_cloud:
+        return "A gateway and its model backend must be in the same Azure cloud."
+    if gateway.azure_cloud == "government":
+        return government_standalone_reason(endpoint, model, gateway)
     if str(endpoint.endpoint).rstrip("/") != STANDALONE_ORIGIN or model != STANDALONE_MODEL:
         return (
             "Standalone Bedrock publication currently supports only anthropic.claude-sonnet-5 "

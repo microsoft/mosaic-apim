@@ -106,6 +106,7 @@ from mosaic_api.integrations.backend_keys import (
     set_backend_key,
     strip_caller_credentials,
 )
+from mosaic_api.integrations.bedrock_govcloud import pool_keys_refused
 from mosaic_api.integrations.policy import (
     METRIC_NAMESPACE,
     PublicationPolicy,
@@ -414,10 +415,10 @@ def _authenticate(
     attempt sets its own member's credential. A pool reached only with keys acquires no token.
     """
 
+    if not _uses_identity(routes):
+        return
     attributes = {"resource": managed_identity_resource(shape, azure_cloud=azure_cloud)}
     if _keyed(routes):
-        if not _uses_identity(routes):
-            return
         attributes["output-token-variable-name"] = TOKEN_VARIABLE
     ET.SubElement(fragment, "authentication-managed-identity", attributes)
 
@@ -840,13 +841,29 @@ def _validate_pool(
     snapshot: PoolAccessSnapshot,
     routes: Sequence[PoolRoute],
     safeguard: PoolSafeguard | None,
+    *,
+    shape: str,
+    government_keys: frozenset[str],
 ) -> None:
     if pool.azure_cloud != snapshot.azure_cloud:
         raise ValidationError("The pool and applied access snapshot must use the same cloud.")
-    if snapshot.azure_cloud == "government" and any(
-        target.key_named_value for route in routes for target in route.targets
-    ):
+    keyed = [
+        target.backend_name
+        for route in routes
+        for target in route.targets
+        if target.key_named_value
+    ]
+    if snapshot.azure_cloud == "government" and pool_keys_refused(shape, keyed, government_keys):
         raise ValidationError("Government pool backends require Government managed identity.")
+    if (
+        snapshot.azure_cloud == "government"
+        and shape == ApiShape.ANTHROPIC_MESSAGES
+        and _uses_identity(routes)
+    ):
+        raise ValidationError(
+            "Calling Claude with a gateway's managed identity isn't verified in Azure Government. "
+            "Use only AWS Bedrock members for this pool's Claude models."
+        )
     validate_cloud_access(
         snapshot.azure_cloud,
         snapshot.settings,
@@ -1431,17 +1448,21 @@ def render_governed_pool_policy(
     safeguard: PoolSafeguard | None,
     delegated_scope: str = "Models.Invoke",
     application_role: str = "Models.Invoke.Application",
+    government_keys: frozenset[str] = frozenset(),
 ) -> PublicationPolicy:
     """Author a governed pool's fragment and API policy; reject unsafe intent with ValidationError.
 
     ``snapshot``, rather than the pool's saved access settings or its grants' current state, is
     the authority for what the fragment enforces. Only the pool's identity and resource names are
-    read from ``pool``.
+    read from ``pool``. ``government_keys`` names the backends a Government gateway may send a key,
+    which are AWS Bedrock's. Any other keyed target on Government is refused.
     """
 
     if not routes:
         raise ValueError("A pool policy needs at least one model")
-    _validate_pool(pool, snapshot, routes, safeguard)
+    _validate_pool(
+        pool, snapshot, routes, safeguard, shape=shape, government_keys=government_keys
+    )
     operations = governed_pool_operations(shape)
     grants = sorted(
         (grant for grant in snapshot.grants if grant.enabled),

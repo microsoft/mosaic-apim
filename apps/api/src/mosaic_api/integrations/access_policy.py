@@ -59,7 +59,12 @@ from mosaic_api.integrations.backend_keys import (
     set_backend_key,
     strip_caller_credentials,
 )
-from mosaic_api.integrations.bedrock import BEDROCK_NOTES, MESSAGES_PATH, is_standalone
+from mosaic_api.integrations.bedrock import MESSAGES_PATH, is_standalone, standalone_notes
+from mosaic_api.integrations.bedrock_govcloud import (
+    StandaloneContract,
+    key_allowed_on_government,
+    standalone_contract,
+)
 from mosaic_api.integrations.policy import (
     METRIC_NAMESPACE,
     PublicationPolicy,
@@ -690,7 +695,11 @@ def _validate(publication: Publication, snapshot: ModelAccessSnapshot) -> None:
         raise ValidationError(
             "The publication and applied access snapshot must use the same cloud."
         )
-    if snapshot.azure_cloud == "government" and publication.backend_key_name is not None:
+    if (
+        snapshot.azure_cloud == "government"
+        and publication.backend_key_name is not None
+        and not key_allowed_on_government(publication.provider, publication.api_shape)
+    ):
         raise ValidationError("Government model backends require Government managed identity.")
     validate_cloud_access(
         snapshot.azure_cloud,
@@ -1960,8 +1969,9 @@ def governed_operations(publication: Publication) -> tuple[OperationSpec, ...]:
     return operations
 
 
-def _bedrock_request_guard(fragment: ET.Element) -> None:
-    # Sonnet 5's documented 128K provider bound is not a MOSAIC generation default.
+def _bedrock_request_guard(fragment: ET.Element, contract: StandaloneContract) -> None:
+    # The model's documented provider bound is not a MOSAIC generation default.
+    maximum, thinking = contract.max_output_tokens, contract.thinking
     _reject(
         fragment,
         _expression([
@@ -1974,13 +1984,13 @@ def _bedrock_request_guard(fragment: ET.Element) -> None:
             "{ return true; }",
             'var maximum = body["max_tokens"];',
             "if (maximum == null || maximum.Type != JTokenType.Integer ||",
-            "    (decimal)maximum <= 0 || (decimal)maximum > 128000) { return true; }",
+            f"    (decimal)maximum <= 0 || (decimal)maximum > {maximum}) {{ return true; }}",
             'var stream = body["stream"];',
             "if (stream != null && stream.Type != JTokenType.Boolean) { return true; }",
             'var thinking = body["thinking"];',
             'if (thinking != null && (!(thinking is JObject) || '
-            '((string)thinking["type"] != "adaptive" && '
-            '(string)thinking["type"] != "disabled") || '
+            f'((string)thinking["type"] != "{thinking[0]}" && '
+            f'(string)thinking["type"] != "{thinking[1]}") || '
             'thinking["budget_tokens"] != null)) { return true; }',
             'var tier = body["service_tier"];',
             'if (tier != null) { return true; }',
@@ -2005,7 +2015,7 @@ def _bedrock_request_guard(fragment: ET.Element) -> None:
         with_caller=True,
         message=(
             "Invalid or unsupported Bedrock Messages request. Use max_tokens from 1 to "
-            "128000, native client tools, adaptive/disabled thinking, omit service_tier "
+            f"{maximum}, native client tools, {'/'.join(thinking)} thinking, omit service_tier "
             "and anthropic-version 2023-06-01 without beta headers."
         ),
     )
@@ -2051,7 +2061,7 @@ def render_governed_policy(
         )
         _operation_guard(fragment, publication, operations)
         if is_standalone(publication):
-            _bedrock_request_guard(fragment)
+            _bedrock_request_guard(fragment, standalone_contract(publication.deployment_name))
         _variable(
             fragment,
             "mosaic-mcp-call",
@@ -2209,7 +2219,7 @@ def render_governed_policy(
             element="forward-request",
             section=PolicySection.BACKEND,
             summary="Owns one unbuffered Bedrock inference forward; redirects are refused.",
-            details=list(BEDROCK_NOTES),
+            details=list(standalone_notes(publication)),
             attributes={"buffer-response": "false", "follow-redirects": "false",
                         "inherited-backend": "intentionally replaced"},
             managed_by_mosaic=True,
