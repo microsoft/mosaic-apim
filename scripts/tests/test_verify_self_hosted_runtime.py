@@ -9,11 +9,18 @@ import socket
 import ssl
 import tempfile
 import unittest
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Thread
 from typing import Any
 from unittest.mock import patch
 
 import httpx
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
 from scripts import verify_model_access as model
 from scripts import verify_self_hosted_runtime as verifier
@@ -407,7 +414,57 @@ class PrivateEstate(Estate):
         return httpx.Response(200, json=body)
 
 
+def server_certificate() -> tuple[bytes, bytes]:
+    """A fictional server's own certificate, which is also its CA's, and its key."""
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Fictional plant CA")])
+    now = datetime.now(UTC)
+    certificate = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name)
+        .public_key(key.public_key()).serial_number(1)
+        .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName("vllm.plant.internal")]), False)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), True)
+        .sign(key, hashes.SHA256())
+    )
+    return certificate.public_bytes(serialization.Encoding.PEM), key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption())
+
+
+@contextlib.contextmanager
+def tls_server(ca: Path, key: Path, *, wants_certificate: bool) -> Iterator[tuple[str, int]]:
+    """A TLS server on this machine that hangs up as soon as the handshake is over."""
+
+    context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    context.load_cert_chain(ca, key)
+    if wants_certificate:
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_verify_locations(ca)
+    with socket.create_server(("127.0.0.1", 0)) as listening:
+        def serve() -> None:
+            with contextlib.suppress(OSError):
+                while True:
+                    accepted, _ = listening.accept()
+                    with contextlib.suppress(ssl.SSLError), context.wrap_socket(
+                        accepted, server_side=True):
+                        pass
+
+        Thread(target=serve, daemon=True).start()
+        yield listening.getsockname()
+
+
 class PrivateServerVerifierTests(VerifierCase):
+    certificate: bytes
+    key: bytes
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        # Each test clears the environment, and on Windows a key can't be made without it.
+        cls.certificate, cls.key = server_certificate()
+
     def private(
         self, estate: PrivateEstate, *extra: str, connect: Any = None
     ) -> tuple[int, dict[str, Any], str]:
@@ -449,10 +506,51 @@ class PrivateServerVerifierTests(VerifierCase):
                 self.assertEqual(report["steps"]["S7"], "confirmed")
 
     def test_a_missing_client_certificate_can_be_refused_in_the_handshake_or_after(self) -> None:
-        for answer in (httpx.Response(400), httpx.ReadError("alert certificate required"),
-                       httpx.ConnectTimeout("no route")):
+        alert = ssl.SSLError(1, "tlsv13 alert certificate required")
+        alert.reason = "TLSV13_ALERT_CERTIFICATE_REQUIRED"
+        refused = httpx.ReadError("closed")
+        refused.__cause__ = alert
+        for answer in (httpx.Response(400), refused):
             code, report, output = self.private(PrivateEstate(direct=answer))
             self.assertEqual((code, report["results"]["backend"]), (0, "confirmed"), output)
+            self.assertEqual(self.tried, [])
+
+    def test_a_certificate_the_server_asks_for_is_heard_even_if_the_call_just_drops(self) -> None:
+        ca, key = self.folder / "ca.pem", self.folder / "key.pem"
+        ca.write_bytes(self.certificate)
+        key.write_bytes(self.key)
+        dropped = httpx.RemoteProtocolError("Server disconnected without sending a response.")
+        for wanted, expected in ((True, (0, "confirmed")), (False, (1, "notRun"))):
+            with (self.subTest(wanted=wanted),
+                  tls_server(ca, key, wants_certificate=wanted) as address):
+                code, report, output = self.private(
+                    PrivateEstate(direct=dropped), "--ca-bundle", str(ca),
+                    connect=lambda _address, timeout, to=address: socket.create_connection(
+                        to, timeout))
+                self.assertEqual((code, report["results"]["backend"]), expected, output)
+
+    def test_a_keyed_server_out_of_reach_from_here_is_measured(self) -> None:
+        for error in (httpx.ConnectTimeout("no route"), httpx.ConnectError("refused")):
+            code, report, output = self.private(PrivateEstate(direct=error))
+            self.assertEqual((code, report["results"]["backend"]), (0, "confirmed"), output)
+            self.assertEqual(self.tried, [("vllm.plant.internal", 8443)])
+
+    def test_a_call_that_fails_for_another_reason_measures_nothing(self) -> None:
+        def unknown(_address: tuple[str, int], _timeout: float) -> socket.socket:
+            raise socket.gaierror
+
+        lookup = httpx.ConnectError("getaddrinfo failed")
+        code, report, output = self.private(PrivateEstate(direct=lookup), connect=unknown)
+        self.assertEqual((code, report["results"]["backend"]), (1, "notRun"))
+        self.assertIn("--model-server-connect-to", output)
+
+        # The server was reached once, so not reaching it a moment later isn't being kept out.
+        for error in (httpx.ReadTimeout("slow"), httpx.ReadError("reset"),
+                      httpx.RemoteProtocolError("disconnected")):
+            with self.subTest(error=type(error).__name__):
+                code, report, output = self.private(PrivateEstate(direct=error))
+                self.assertEqual((code, report["results"]["backend"]), (1, "notRun"))
+                self.assertIn("didn't answer", output)
 
     def test_an_untrusted_server_certificate_measures_nothing(self) -> None:
         error = httpx.ConnectError("certificate")

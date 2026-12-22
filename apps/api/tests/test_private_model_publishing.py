@@ -288,9 +288,16 @@ async def test_only_a_gateway_that_could_call_the_server_can_be_approved(plant: 
         await register(ACTOR, plant.request(VLLM, environment="production"))
     # A gateway sent to itself, or to its neighbour or parent, would call itself until it ran out.
     parent = str(plant.gateway.capabilities.gateway_url).rstrip("/")
-    for own in (LOCAL, plant.other.ingress_origin, parent):
+    # So would one sent to any other gateway MOSAIC knows, whatever its domain is.
+    elsewhere = "https://ai.contoso.com"
+    plant.harness.gateways.gateways["gateway-elsewhere"] = plant.gateway.model_copy(update={
+        "id": "gateway-elsewhere",
+        "capabilities": plant.gateway.capabilities.model_copy(update={"gateway_url": elsewhere}),
+    })
+    for own in (LOCAL, plant.other.ingress_origin, parent, elsewhere):
         host = own.removeprefix("https://")
-        with pytest.raises(ValidationError, match="gateway's own address"):
+        # Azure's own names are refused as the request is read, the others once it's looked up.
+        with pytest.raises((ValidationError, ValueError), match="gateway's own address"):
             await register(
                 ACTOR,
                 plant.request(VLLM, endpoint=own, selfHosted={"approvedAddress": f"{host}:443"}),

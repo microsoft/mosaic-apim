@@ -97,6 +97,13 @@ KUBERNETES_API = [
     "kubernetes.default.svc",
     "kubernetes.default.svc.cluster.local",
 ]
+API_MANAGEMENT = [
+    "other-service.azure-api.net",
+    "OTHER-SERVICE.AZURE-API.NET",
+    "other-service.privatelink.azure-api.net",
+    "other-service.azure-api.us",
+    "other-service.azure-api.cn",
+]
 THIS_MACHINE = ["host.docker.internal", "gateway.docker.internal", "host.containers.internal"]
 SPECIAL = ["0.0.0.0", "[::]", "224.0.0.1", "255.255.255.255", "[ff02::1]", "100.64.0.1"]
 PUBLIC = ["8.8.8.8", "[2001:4860:4860::8888]", "192.0.2.1", "172.32.0.1", "192.169.0.1"]
@@ -187,8 +194,8 @@ MALFORMED = [
 @pytest.mark.parametrize(
     "host",
     [
-        *LOOPBACK, *LINK_LOCAL, *METADATA, *KUBERNETES_API, *THIS_MACHINE, *SPECIAL, *PUBLIC,
-        *SPELLED, *IPV6_EMBEDDING, *IPV6_SPELLINGS, *LOOKALIKES, *MALFORMED,
+        *LOOPBACK, *LINK_LOCAL, *METADATA, *KUBERNETES_API, *API_MANAGEMENT, *THIS_MACHINE,
+        *SPECIAL, *PUBLIC, *SPELLED, *IPV6_EMBEDDING, *IPV6_SPELLINGS, *LOOKALIKES, *MALFORMED,
     ],
 )
 @pytest.mark.parametrize("port", ["", ":8443"])

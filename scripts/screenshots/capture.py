@@ -552,7 +552,9 @@ def _review_private_server(page: Page) -> None:
     click_button(re.compile(r"^Configure$"))(page)
     click_button("Save publication draft")(page)
     click_button("Review publication")(page)
-    _visible_text(page, "Only plant-edge is approved to call this address.").wait_for()
+    review = page.get_by_role("region", name="Offline publication review", exact=True)
+    review.get_by_text("Approved address", exact=True).wait_for()
+    review.get_by_text(PRIVATE_SERVER, exact=True).wait_for()
     page.evaluate("window.scrollTo(0, 0)")
 
 

@@ -57,6 +57,9 @@ SERVER_ADDRESS = re.compile(r"(?:[A-Za-z0-9.-]{1,253}|\[[0-9A-Fa-f:]{2,39}\]):[0
 # What a model server, or the proxy in front of it, answers a call that brings no key or
 # certificate. nginx says 400 when a client certificate is missing.
 UNINVITED = {400, 401, 403}
+# How TLS says that a client certificate is missing. A TLS 1.2 server built on OpenSSL says only
+# that the handshake failed, which has other causes, so that isn't here.
+CERTIFICATE_MISSING = {"TLSV13_ALERT_CERTIFICATE_REQUIRED", "SSLV3_ALERT_BAD_CERTIFICATE"}
 CONNECT_SECONDS = 10
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
@@ -521,7 +524,7 @@ class Verifier:
             if self.args.model_server_connect_to else (host.strip("[]"), port)
         )
 
-        def unreachable() -> None:
+        def opens() -> bool:
             try:
                 self.connect(reach, CONNECT_SECONDS).close()
             except socket.gaierror:
@@ -531,8 +534,30 @@ class Verifier:
                     "--model-server-connect-to"
                 ) from None
             except OSError:
-                return
-            raise VerificationFailed("this machine can open a connection to the model server")
+                return False
+            return True
+
+        def wants_certificate() -> bool:
+            """Connect, send nothing, and hear whether the server asks for a certificate.
+
+            With TLS 1.3 it says so only once this side has finished the handshake. A request sent
+            by then can hide the answer behind a dropped connection.
+            """
+
+            try:
+                with (
+                    self.connect(reach, CONNECT_SECONDS) as opened,
+                    trusted_roots(self.args).wrap_socket(
+                        opened, server_hostname=host.strip("[]")) as secured,
+                ):
+                    secured.recv(1)
+            except OSError as error:
+                return certificate_missing(error)
+            return False
+
+        def unreachable() -> None:
+            if opens():
+                raise VerificationFailed("this machine can open a connection to the model server")
 
         def unanswered() -> None:
             self.spend()
@@ -546,7 +571,18 @@ class Verifier:
                     raise NotMeasured(
                         "the server's certificate isn't trusted here. Add its CA to --ca-bundle"
                     ) from None
-                return
+                if certificate_missing(error):
+                    return
+                if isinstance(error, httpx.ConnectError | httpx.ConnectTimeout) and not opens():
+                    return
+                if wants_certificate():
+                    return
+                # A slow, broken or restarting server gives no answer either.
+                raise NotMeasured(
+                    "the server took the connection but didn't answer, so nothing shows that it "
+                    "wants a key or a certificate. Over TLS 1.3 a server says when a certificate "
+                    "is missing"
+                ) from None
             if response.status_code not in UNINVITED:
                 raise VerificationFailed(
                     f"without a key or certificate the server answered HTTP {response.status_code}"
@@ -555,7 +591,7 @@ class Verifier:
         if self.target.boundary:
             self.report.step("S16", "callers can't reach the model server directly", unreachable)
         else:
-            self.report.step("S16", "the model server refuses a call without its key or "
+            self.report.step("S16", "nobody here can use the model server without its key or "
                              "certificate", unanswered)
 
     def limit(self, token: str) -> None:
@@ -828,7 +864,17 @@ def untrusted(error: BaseException | None) -> bool:
     return False
 
 
-def build_transport(args: argparse.Namespace) -> httpx.BaseTransport:
+def certificate_missing(error: BaseException | None) -> bool:
+    """Whether a server ended a connection because it was offered no client certificate."""
+
+    while error is not None:
+        if isinstance(error, ssl.SSLError) and error.reason in CERTIFICATE_MISSING:
+            return True
+        error = error.__cause__ or error.__context__
+    return False
+
+
+def trusted_roots(args: argparse.Namespace) -> ssl.SSLContext:
     context = ssl.create_default_context()
     if args.ca_bundle:
         try:
@@ -836,7 +882,11 @@ def build_transport(args: argparse.Namespace) -> httpx.BaseTransport:
             context.load_verify_locations(cafile=args.ca_bundle)
         except (OSError, ssl.SSLError):
             raise VerificationFailed("--ca-bundle isn't a readable PEM certificate file") from None
-    transport: httpx.BaseTransport = httpx.HTTPTransport(verify=context)
+    return context
+
+
+def build_transport(args: argparse.Namespace) -> httpx.BaseTransport:
+    transport: httpx.BaseTransport = httpx.HTTPTransport(verify=trusted_roots(args))
     if args.connect_to:
         host = urlsplit(model.https_origin(args.ingress_origin)).hostname or ""
         transport = LocalIngress(transport, host, connect_to(args.connect_to))

@@ -51,6 +51,9 @@ _LOOPBACK_SUFFIXES = (".localhost", ".localdomain")
 _METADATA_LABELS = frozenset({"metadata", "instance-data"})
 # Names a container runtime gives the machine it runs on, so each machine means itself by them.
 _THIS_MACHINE_SUFFIXES = (".docker.internal", ".containers.internal")
+# API Management's names in each Azure cloud. A gateway there isn't a model server, and would be
+# sent the prompts and the key meant for one.
+_API_MANAGEMENT_SUFFIXES = (".azure-api.net", ".azure-api.us", ".azure-api.cn")
 # Public DNS services that answer with loopback, or with whatever address a name spells.
 _ADDRESS_NAME_SERVICES = (
     "nip.io", "sslip.io", "xip.io", "traefik.me", "localtest.me", "lvh.me", "vcap.me",
@@ -63,8 +66,12 @@ NOT_AN_ADDRESS = (
     "a query or encoded characters"
 )
 NEVER_ALLOWED = (
-    "MOSAIC never lets a gateway call this address, approved or not. It's a name or address of the "
-    "gateway's own machine, a link-local or cloud metadata service, or the Kubernetes API"
+    "MOSAIC never lets a gateway call this address, approved or not. It's a name or address of "
+    "the gateway's own machine, a link-local or cloud metadata service, or the Kubernetes API"
+)
+A_GATEWAY = (
+    "This is an API Management gateway's own address, not a model server's. Give the model "
+    "server's address"
 )
 SPELLS_AN_ADDRESS = (
     "This name spells an IP address, and some DNS services answer with whatever address a name "
@@ -161,6 +168,8 @@ def _name_or_ipv4(host: str) -> str:
         or f"{host}.".startswith("kubernetes.default.")
     ):
         raise ValueError(NEVER_ALLOWED)
+    if host.endswith(_API_MANAGEMENT_SUFFIXES):
+        raise ValueError(A_GATEWAY)
     if _spells_refused_address(host) or any(
         host == name or host.endswith(f".{name}") for name in _ADDRESS_NAME_SERVICES
     ):

@@ -195,12 +195,15 @@ key or a certificate:
 
 | Protection | What has to happen |
 | --- | --- |
-| API key, or client certificate | The server refuses the call |
+| API key, or client certificate | The server refuses the call, or the verifier can't open a connection at all |
 | Network only | The verifier can't open a connection at all |
 
 **Run the verifier where your callers are**, not in the gateway's cluster and not through a
 port-forward to the server. From anywhere else, this check says nothing about your callers. If the
 server's name isn't in DNS there, add `--model-server-connect-to <IP address>:<port>`.
+
+A call that fails any other way, such as one that times out, shows nothing. The verifier reports the
+check as not run.
 
 ### The network boundary check
 
@@ -245,7 +248,7 @@ Approval can't override these:
   names that mean the same
 - Link-local and cloud metadata addresses, such as `169.254.169.254`
 - The Kubernetes API, by its names, such as `kubernetes.default.svc`
-- An address of an API Management gateway
+- An API Management gateway: any `azure-api.net` name, or the address of a gateway in MOSAIC
 - Public IP addresses, and names that spell an IP address, such as `10.0.0.5.nip.io`
 - Unusual spellings of an IP address, such as `0x7f.1` or `2130706433`
 - One-word names, such as `vllm`, which can mean a different machine on each network
