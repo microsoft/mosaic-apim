@@ -1,56 +1,79 @@
-"""The keys in the trace messages MOSAIC's gateway policies write.
+"""The keys of each trace MOSAIC's policies write, in one place.
 
-A message is its prefix and then ``key=value`` pairs split by spaces, so a key means one thing and
-appears once in a message. ``access_policy.py`` and ``pool_policy.py`` write the pairs, a
-self-hosted gateway's policy adds more to the same messages (``runtime_usage_policy.py``), and
-``loganalytics`` reads them all.
-
-A new pair is listed here first. A letter another kind uses is only safe while the two never share a
-message, and an attribution or denial trace always shares its message with ``PLACED_KEYS``.
+A trace is ``mosaic-<kind> v=1`` followed by space-separated ``key=value`` pairs. The queries in
+``integrations/loganalytics`` take the first pair with a key, so a key written twice in one message
+hides the second value. Every key a policy writes is listed here, and :func:`trace_pairs` refuses
+one that isn't, or that a message already has.
 """
 
-# What a self-hosted gateway's policy adds to every trace that names a call: the call's own ID, the
-# API's name, and the gateway the call came from, as ``runtime_kql.served_by`` names it.
+from collections.abc import Mapping, Sequence
+from typing import Literal
+
+TraceKind = Literal["attribution", "deny", "attempt", "outcome"]
+
+# What a self-hosted gateway's policy adds to its traces, so MOSAIC can tell whose call each is
+# without resource logs. ``runtime_kql.served_by`` says how the gateway is named.
 CALL_KEY = "c"
 API_KEY = "n"
 SERVED_BY_KEY = "f"
-PLACED_KEYS = (CALL_KEY, API_KEY, SERVED_BY_KEY)
+PLACED_KEYS: Mapping[str, str] = {
+    CALL_KEY: "the call's own ID",
+    API_KEY: "API",
+    SERVED_BY_KEY: "gateway the call came from",
+}
 
-TRACE_KEYS: dict[str, dict[str, str]] = {
-    "attribution": {
+
+def _placed(keys: Mapping[str, str]) -> Mapping[str, str]:
+    """A kind a self-hosted gateway writes: its own keys, and the ones its policy adds."""
+
+    if shared := set(keys) & set(PLACED_KEYS):
+        raise ValueError(f"A self-hosted gateway's policy already adds {sorted(shared)}")
+    return {**keys, **PLACED_KEYS}
+
+
+TRACE_KEYS: Mapping[TraceKind, Mapping[str, str]] = {
+    "attribution": _placed({
         "v": "version",
         "g": "grant",
-        "m": "member",
+        "m": "security-group member",
         "a": "client application",
-        "s": "what named the cost center",
-        "w": "why the gateway chose the cost center",
+        "s": "how the cost center was chosen",
+        "w": "why the gateway chose it",
         "r": "MCP call",
-        "i": "model caller's application",
-    },
-    "deny": {
-        "v": "version",
-        "r": "reason",
-        "o": "caller",
-        "a": "client application",
-    },
-    "outcome": {
-        "v": "version",
-        "s": "status the caller got",
-        "b": "backend's status",
-        "t": "milliseconds the call took",
-        "d": "milliseconds the backend took",
-        "e": "what raised the error",
-    },
+        "i": "MCP server's model caller",
+    }),
+    "deny": _placed({"v": "version", "r": "reason", "o": "caller", "a": "client application"}),
     "attempt": {
         "v": "version",
         "m": "pool model",
         "n": "attempt",
         "b": "backend",
         "s": "status",
-        "e": "capacity exhausted",
+        "e": "exhausted",
         "h": "host",
         "p": "path",
     },
+    # Only a self-hosted gateway writes this one, as the call ends.
+    "outcome": _placed({
+        "v": "version",
+        "s": "status the caller got",
+        "b": "backend's status",
+        "t": "milliseconds the call took",
+        "d": "milliseconds the backend took",
+        "e": "what raised the error",
+    }),
 }
-# The kinds a self-hosted gateway's policy adds ``PLACED_KEYS`` to. It has no pools.
-PLACED_KINDS = ("attribution", "deny", "outcome")
+
+
+def trace_pairs(kind: TraceKind, pairs: Sequence[tuple[str, str]]) -> list[str]:
+    """Each pair as a C# expression that appends it, after the message's ``v=1``."""
+
+    known = TRACE_KEYS[kind]
+    seen = {"v"}
+    for key, _ in pairs:
+        if key not in known:
+            raise ValueError(f"The {kind} trace has no key {key!r}; add it to TRACE_KEYS")
+        if key in seen:
+            raise ValueError(f"The {kind} trace already has the key {key!r}")
+        seen.add(key)
+    return [f'" {key}=" + {expression}' for key, expression in pairs]

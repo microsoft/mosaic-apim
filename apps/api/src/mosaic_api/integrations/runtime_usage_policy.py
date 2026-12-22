@@ -24,7 +24,12 @@ from mosaic_api.integrations.loganalytics.runtime_kql import (
     OUTCOME_TRACE_PREFIX,
     SERVED_BY_DIMENSION,
 )
-from mosaic_api.integrations.trace_keys import API_KEY, CALL_KEY, SERVED_BY_KEY
+from mosaic_api.integrations.trace_keys import (
+    API_KEY,
+    CALL_KEY,
+    SERVED_BY_KEY,
+    trace_pairs,
+)
 
 # The kinds of trace that name a call. The outcome trace is written here with the same keys.
 _PLACED = ("mosaic-attribution v=1", "mosaic-deny v=1")
@@ -102,11 +107,13 @@ def add_outcome_traces(api_policy: ET.Element, api_name: str, gateway_id: str) -
         ET.SubElement(trace, "message").text = "@(" + " + ".join([
             f'"{OUTCOME_TRACE_PREFIX}"',
             _place(api_name, gateway_id),
-            f'" s=" + {_STATUS}',
-            f'" b=" + {backend_status or _literal("")}',
-            f'" t=" + {_ELAPSED}.ToString()',
-            f'" d=" + {_BACKEND_TIME}',
-            f'" e=" + {error or _literal("")}',
+            *trace_pairs("outcome", [
+                ("s", _STATUS),
+                ("b", backend_status or _literal("")),
+                ("t", f"{_ELAPSED}.ToString()"),
+                ("d", _BACKEND_TIME),
+                ("e", error or _literal("")),
+            ]),
         ]) + ")"
 
 

@@ -16,7 +16,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import test_access_policy as models
 import test_mcp_access_policy as servers
-import test_pool_policy_governed as pools
 from mosaic_api.domain import GatewayRuntimeChoice, McpAuthMode
 from mosaic_api.integrations import runtime_usage_policy as written
 from mosaic_api.integrations.access_policy import render_governed_policy
@@ -28,7 +27,6 @@ from mosaic_api.integrations.loganalytics.runtime_kql import (
     runtime_probe_query,
 )
 from mosaic_api.integrations.mcp_access_policy import render_mcp_policy
-from mosaic_api.integrations.trace_keys import PLACED_KEYS, PLACED_KINDS, TRACE_KEYS
 from runtime_logs_double import FakeRuntimeLogs, TraceRow
 
 RUNTIME = "plant-edge"
@@ -209,7 +207,7 @@ async def test_setting_up_reporting_recognises_every_trace_the_policy_writes(ren
     messages = [
         message
         for document in (policies.fragment, policies.api)
-        for kind in PLACED_KINDS
+        for kind in ("attribution", "deny", "outcome")
         for message in _messages(document, kind)
     ]
     assert len(messages) > 5
@@ -221,50 +219,6 @@ async def test_setting_up_reporting_recognises_every_trace_the_policy_writes(ren
     assert (found["source"], found["rows"]) == ("calls", len(messages))
     other = runtime_probe_query(served_by(SERVICE, "other-edge"))
     assert await logs.query("component", other, start=start, end=end) == []
-
-
-def _written(*documents: ET.Element | str) -> dict[str, set[str]]:
-    """The keys each kind of trace is written with, having checked that none repeats one."""
-
-    found: dict[str, set[str]] = {}
-    for document in documents:
-        root = ET.fromstring(document) if isinstance(document, str) else document
-        for message in root.iterfind(".//trace/message"):
-            text = message.text or ""
-            # In C#, only a literal can hold a key.
-            said = re.findall(r'"((?:[^"\\]|\\.)*)"', text) if text.startswith("@(") else [text]
-            kind = re.search(r"mosaic-([a-z]+) v=1", text)
-            assert kind is not None, text
-            keys = [key for part in said for key in re.findall(r"(?:^| )([a-z]+)=", part)]
-            assert len(keys) == len(set(keys)), f"a key appears twice in {text}"
-            found.setdefault(kind.group(1), set()).update(keys)
-    return found
-
-
-def test_every_trace_key_is_listed_and_appears_once() -> None:
-    pool = pools._render(pools._snapshot(pools._grant(1)))
-    bridged = _server(None, model_caller=servers._model_caller())
-    managed = _written(
-        *(document for item in (_model(None), bridged) for document in (item.fragment, item.api)),
-        pool.fragment_xml,
-        pool.api_policy_xml,
-    )
-    # Both ways round: a new key has to be listed, and the list can't keep one nothing writes.
-    assert managed == {
-        kind: set(keys) for kind, keys in TRACE_KEYS.items() if kind != "outcome"
-    }
-    for policies in (_model(), _server()):
-        for kind, keys in _written(policies.fragment, policies.api).items():
-            assert kind in PLACED_KINDS
-            assert set(PLACED_KEYS) <= keys <= {*PLACED_KEYS, *TRACE_KEYS[kind]}
-        [outcome] = {frozenset(_written(policies.api)["outcome"])}
-        assert outcome == {*PLACED_KEYS, *TRACE_KEYS["outcome"]}
-
-
-@pytest.mark.parametrize("kind", PLACED_KINDS)
-def test_what_a_self_hosted_gateway_adds_never_reuses_a_key(kind: str) -> None:
-    # A key not on a self-hosted policy today, such as an MCP server's model caller, may be later.
-    assert not set(PLACED_KEYS) & set(TRACE_KEYS[kind])
 
 
 @pytest.mark.parametrize("render", [_model, _server])

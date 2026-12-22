@@ -1,4 +1,4 @@
-"""Where a self-hosted gateway's calls are counted from, and whether they arrive. See ADR 0043.
+"""Where a self-hosted gateway's calls are counted from, and whether they arrive. See ADR 0044.
 
 A self-hosted gateway sends no resource logs, so MOSAIC counts its calls from the Application
 Insights resource it reports to. An administrator names that resource. MOSAIC suggests the one API

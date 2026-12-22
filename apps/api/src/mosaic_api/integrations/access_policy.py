@@ -104,6 +104,7 @@ from mosaic_api.integrations.runtime_usage_policy import (
     add_token_dimensions,
     place_traces,
 )
+from mosaic_api.integrations.trace_keys import trace_pairs
 from mosaic_api.role_budgets import BLOCKED_PEOPLE_NAMED_VALUES
 
 MAX_FRAGMENT_BYTES = 512 * 1024
@@ -639,15 +640,20 @@ def append_grant_attribution_trace(
     # properties, so the message carries every value and the metadata repeats them there. The
     # message keeps an empty m= or a= for a value the call doesn't have; the metadata can't.
     trace = ET.SubElement(fragment, "trace", {"source": "mosaic", "severity": "information"})
-    parts = [
-        f'"{GRANT_ATTRIBUTION_TRACE_PREFIX} g=" + {_GRANT}',
-        f'" m=" + {_MEMBER}',
-        f'" a=" + {_CLIENT}',
-        f'" s=" + {_SOURCE}',
-        f'" w=" + {_REASON}',
-        *(f'" {key}=" + {expression}' for key, expression, _ in keys),
-    ]
-    ET.SubElement(trace, "message").text = "@(" + " + ".join(parts) + ")"
+    parts = trace_pairs(
+        "attribution",
+        [
+            ("g", _GRANT),
+            ("m", _MEMBER),
+            ("a", _CLIENT),
+            ("s", _SOURCE),
+            ("w", _REASON),
+            *((key, expression) for key, expression, _ in keys),
+        ],
+    )
+    # The first pair joins the prefix, as one literal.
+    message = f'"{GRANT_ATTRIBUTION_TRACE_PREFIX}{parts[0][1:]}'
+    ET.SubElement(trace, "message").text = "@(" + " + ".join([message, *parts[1:]]) + ")"
     append_trace_metadata(trace, "mosaic-grant", _GRANT)
     if any(grant.enabled and grant.is_group_grant for grant in grants):
         append_trace_metadata(trace, "mosaic-member", _MEMBER)
