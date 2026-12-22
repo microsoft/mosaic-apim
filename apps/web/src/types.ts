@@ -280,7 +280,7 @@ export interface CostCenter {
   defaultFor: number
 }
 
-/** How a grant treats the cost-center header on a token call. See ADR 0035. */
+/** How a grant treats the cost-center header on a token call. See ADR 0038. */
 export type AttributionMode = 'header-optional' | 'header-required' | 'infer-only'
 export type AttributionReason = 'priority' | 'default' | 'order' | 'oldest' | 'generous'
 

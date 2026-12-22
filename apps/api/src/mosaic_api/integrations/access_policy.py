@@ -140,7 +140,7 @@ _GROUPS_OVERAGE_DENIED = (
     "centers still require cost-center membership."
 )
 # The response header that carries a cost-center refusal's code. Only those refusals set it: the
-# others share one body on purpose, and a code would tell them apart. See ADR 0035.
+# others share one body on purpose, and a code would tell them apart. See ADR 0038.
 ERROR_HEADER = "x-mosaic-error"
 _HELD = '(string)context.Variables["mosaic-held"]'
 _HELD_CODES = '(string)context.Variables["mosaic-held-codes"]'
@@ -154,9 +154,15 @@ _NAME_ONE = (
 COST_CENTER_REQUIRED_DENIED = (
     '@("Access denied. This call must name the cost center it is charged to. "' + _NAME_ONE + ")"
 )
+_GROUPS_MISSING = '(bool)context.Variables["mosaic-groups-missing"]'
+# A priority can't settle a token that lists no groups, and the header can't where it's ignored.
 COST_CENTER_AMBIGUOUS_DENIED = (
-    '@("Access denied. You hold this under more than one cost center and nothing decides which '
-    'one to charge. "' + _NAME_ONE + ' + " An administrator can also set a priority for you.")'
+    f'@("Access denied. " + ({_GROUPS_MISSING} ? "Your token does not list your groups, so the '
+    'gateway cannot tell which cost center to charge. " : "You hold this under more than one cost '
+    f'center and nothing decides which one to charge. ") + (({_HELD}).Contains("|=i") ? "The '
+    f'gateway ignores the {COST_CENTER_HEADER} header for you, so only an administrator can change '
+    f'this." : ""{_NAME_ONE} + ({_GROUPS_MISSING} ? "" : " An administrator can also set a '
+    'priority for you.")))'
 )
 COST_CENTER_UNHELD_DENIED = (
     '@("Access denied. You hold no grant under the cost center the '
@@ -1217,7 +1223,7 @@ def _attributed_match(
     application_role: str,
     keyed: bool,
 ) -> None:
-    """Match a token to a grant under an attribution policy. See ADR 0035.
+    """Match a token to a grant under an attribution policy. See ADR 0038.
 
     First list every grant the token matches, in the order :func:`ordered_grants` gives, as
     ``;identity|code|reason|=mode``. Everything after reads only that list, so the header, a
@@ -1343,6 +1349,8 @@ def _choose_lines(*, refuse: bool, keyed: bool) -> list[str]:
         *each("parts[1] == cc", 'return parts[0] + "|" + parts[1] + "|";', "    "),
         '    return "";',
         "}",
+        # Before any priority: a group the token leaves out could have put another center first.
+        *([f'if ({_GROUPS_MISSING}) {{ return ""; }}'] if refuse else []),
         "foreach (var preferred in "
         "((string)context.Variables[\"mosaic-preferred\"]).Split(';')) {",
         *each(
@@ -1360,7 +1368,6 @@ def _choose_lines(*, refuse: bool, keyed: bool) -> list[str]:
         ]
     return [
         *lines,
-        'if ((bool)context.Variables["mosaic-groups-missing"]) { return ""; }',
         'var first = "";',
         'var code = "";',
         "var decided = false;",

@@ -1,4 +1,4 @@
-"""Reads, saves and explains the organization's attribution policy. See ADR 0035.
+"""Reads, saves and explains the organization's attribution policy. See ADR 0038.
 
 Saving is a change of intent: each grant it affects is pending until its gateway is applied. What
 MOSAIC explains is read from the last applied policy, never from what was saved since.

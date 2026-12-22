@@ -8,7 +8,7 @@ historical. Custom centers now require a verified exclusive Entra group; default
 eligible grants but do not grant membership. General is exempt by built-in identity. Charging,
 exact-grant selection, limits, and reporting remain unless explicitly amended.
 
-**Amended by [ADR 0035](0035-cost-center-attribution.md), 2026-12-22:** An administrator can set the
+**Amended by [ADR 0038](0038-cost-center-attribution.md), 2026-12-22:** An administrator can set the
 order the gateway tries grants in without the header, require the header, or have it ignored. The
 order below applies when they set nothing.
 

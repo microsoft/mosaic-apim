@@ -7,7 +7,7 @@ their dedicated center group, including individual grants. Directory lookup rema
 optional group creation/member management is a separate API-identity capability. General is
 exempt from the mandatory group; Government is excluded from that new workflow.
 
-**Amended by [ADR 0035](0035-cost-center-attribution.md):** Precedence across cost centers follows the
+**Amended by [ADR 0038](0038-cost-center-attribution.md):** Precedence across cost centers follows the
 administrator's priorities and order when they set them. Within one cost center it stays as below.
 
 **Update:** Security-group grants can now be linked to usage. A group grant has no APIM

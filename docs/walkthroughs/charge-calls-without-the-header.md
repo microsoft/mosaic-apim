@@ -1,6 +1,6 @@
 # Charge the right cost center when a call names none
 
-[Walkthroughs](README.md) | [Cost centers](../cost-centers.md#decide-who-pays-without-the-header) | [ADR 0035](../adr/0035-cost-center-attribution.md) | [FAQ](../faq.md)
+[Walkthroughs](README.md) | [Cost centers](../cost-centers.md#decide-who-pays-without-the-header) | [ADR 0038](../adr/0038-cost-center-attribution.md) | [FAQ](../faq.md)
 
 People often call a model with only their token and never send `x-mosaic-cost-center`. In this
 walkthrough you decide where those calls are charged. Contoso has two cost centers, Research and

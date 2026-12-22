@@ -1,4 +1,4 @@
-# ADR 0035: Who pays when a call names no cost center
+# ADR 0038: Who pays when a call names no cost center
 
 **Status:** Accepted, 2026-12-22
 
@@ -107,7 +107,7 @@ the person's own token. The console reads the directory, and says so when it can
 | A client library or proxy adds the header | It can't widen access. The trace records the header and the client application. `infer-only` ignores it |
 | The header reaches the model or MCP server | It's removed before the call is forwarded, as before |
 | A token still lists a group the person has left | It matches until it expires, like any group claim (ADR 0030). Priorities don't extend that: they only order grants the token still matches |
-| Too many groups, so the token lists none | Group grants, custom cost centers and group priorities don't match. There's no directory call. If the organization refuses undecided calls, such a token must name its cost center, because a group it can't show might have come first |
+| Too many groups, so the token lists none | Group grants, custom cost centers and group priorities don't match. There's no directory call. If the organization refuses undecided calls, such a token must name its cost center, because a group it can't show might have come first. That's decided before any priority: a caller's own priority can put first a custom cost center the token can't show they belong to |
 | An application's token reaches a person's grant | An app-only token matches only grants to applications and its own groups. An agent user's token, or one exchanged on a person's behalf, is that person's |
 | An on-behalf reference changes who pays | It's read for usage only. It never chooses a grant |
 | A key is used to charge someone else | A key names one grant, or one pool and cost center, whatever the mode or header |

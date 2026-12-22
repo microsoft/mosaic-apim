@@ -295,7 +295,7 @@ function WhoPays({ choices }: { choices: Choices }) {
   </section>
 }
 
-/** The whole attribution policy: what happens to a call that names no cost center. ADR 0035. */
+/** The whole attribution policy: what happens to a call that names no cost center. ADR 0038. */
 export function AttributionPolicy({ costCenters }: { costCenters: CostCenter[] }) {
   const api = useMosaicApi()
   const client = useQueryClient()

@@ -43,7 +43,7 @@ export type PortalResourceKind = 'modelApi' | 'mcpServer' | 'poolModel'
 /** What serves a model: reserved throughput, pay-as-you-go, or reserved with overflow. */
 export type ModelCapacity = 'provisioned' | 'payAsYouGo' | 'provisionedWithOverflow'
 
-/** How a grant treats the cost-center header on a token call. See ADR 0035. */
+/** How a grant treats the cost-center header on a token call. See ADR 0038. */
 export type AttributionMode = 'header-optional' | 'header-required' | 'infer-only'
 export type AttributionReason = 'priority' | 'default' | 'order' | 'oldest' | 'generous'
 

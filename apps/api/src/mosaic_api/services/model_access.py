@@ -91,7 +91,7 @@ class CostCenterIntent:
     required_cost_center_group_id: str | None = None
     directory_tenant_id: str | None = None
     access_mode: CostCenterResourceAccessMode | None = None
-    # What the attribution policy says about the grant; None when it says nothing (ADR 0035).
+    # What the attribution policy says about the grant; None when it says nothing (ADR 0038).
     attribution: GrantAttribution | None = None
 
     def payload(self) -> dict[str, Any]:

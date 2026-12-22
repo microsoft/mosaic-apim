@@ -349,7 +349,7 @@ that does not validate to the same grant. It strips the header before forwarding
 ## Decide who pays without the header
 
 When someone holds a resource under more than one cost center and names none, the gateway chooses.
-**Cost centers > Attribution** decides how. [ADR 0035](adr/0035-cost-center-attribution.md) records
+**Cost centers > Attribution** decides how. [ADR 0038](adr/0038-cost-center-attribution.md) records
 the design and its threat model, and the
 [walkthrough](walkthroughs/charge-calls-without-the-header.md) goes through it step by step.
 
@@ -397,7 +397,8 @@ General comes before their team's cost center.
 
 Step 5 goes by age and limits, not by anything you chose. To have the gateway refuse those calls
 instead, choose **Refuse the call and name the header**. A caller in too many groups for the token to
-list is then refused too, unless they name a cost center or have a priority of their own.
+list is then refused too, unless they name a cost center. A priority doesn't help them: it can put
+first a cost center their token can't show they belong to.
 
 ### When a change takes effect
 
@@ -414,7 +415,7 @@ send, and lists the cost centers the caller can name.
 | `x-mosaic-error` | Why | Fix |
 | --- | --- | --- |
 | `cost-center-required` | The call named no cost center, and every grant the caller holds here requires it | Send the header |
-| `cost-center-ambiguous` | The call named none, and nothing decides between the caller's cost centers | Send the header, or ask for a priority |
+| `cost-center-ambiguous` | The call named none, and nothing decides between the caller's cost centers | Send the header, or ask for a priority. If the token lists no groups, only the header helps |
 | `cost-center` | The header isn't a code, or names a cost center the caller holds no grant under | Send a code from connection details |
 | `cost-center-mismatch` | A key was sent with another cost center's header | Drop the header, or use that cost center's key |
 

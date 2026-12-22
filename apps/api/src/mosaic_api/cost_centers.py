@@ -435,7 +435,7 @@ class CostCenterSettings(Entity):
     default_cost_center_id: str
     creation_requests_enabled: bool = True
     membership_requests_enabled: bool = False
-    # What happens to a call that names no cost center; None is today's order. See ADR 0035.
+    # What happens to a call that names no cost center; None is today's order. See ADR 0038.
     attribution: AttributionPolicy | None = Field(default=None, exclude_if=_unset)
 
 

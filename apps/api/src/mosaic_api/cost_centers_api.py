@@ -291,7 +291,7 @@ async def update_cost_center_settings(
 
 @cost_centers_router.get("/cost-center-attribution", response_model=AttributionPolicyView)
 async def get_attribution_policy(request: Request, auth: Admin) -> AttributionPolicyView:
-    """What happens to a call that names no cost center. See ADR 0035."""
+    """What happens to a call that names no cost center. See ADR 0038."""
 
     return await _attribution(request).get(_actor(auth))
 

@@ -1,4 +1,4 @@
-"""Which cost center a call is charged to when it names none. See ADR 0035.
+"""Which cost center a call is charged to when it names none. See ADR 0038.
 
 An administrator's :class:`AttributionPolicy` is kept with the tenant's cost-center settings. It
 compiles onto each grant as a :class:`GrantAttribution`, which the gateway policy enforces. This
@@ -404,6 +404,15 @@ def resolve[G: AttributionGrant](
         refusal = None if found is not None else COST_CENTER_REFUSED
         return AttributionOutcome(found, source, refusal=refusal, codes=codes)
     candidates = [item for item in held if attribution_mode(item[0]) != "header-required"]
+    if not candidates:
+        return AttributionOutcome(
+            None, source, refusal=COST_CENTER_REQUIRED if held else None, codes=codes
+        )
+    refuse = refuses_undecided(grants)
+    # Groups the token leaves out could have put another cost center first, whatever the caller's
+    # own priority says: it can list a custom cost center the token can't show they belong to.
+    if refuse and caller.groups_missing and depends_on_groups(grants):
+        return AttributionOutcome(None, source, refusal=COST_CENTER_AMBIGUOUS, codes=codes)
     groups = (
         frozenset()
         if caller.groups_missing
@@ -419,17 +428,10 @@ def resolve[G: AttributionGrant](
             for grant, _ in candidates:
                 if grant.cost_center_code.casefold() == code:
                     return AttributionOutcome(grant, source, "priority", codes=codes)
-    if not candidates:
-        return AttributionOutcome(
-            None, source, refusal=COST_CENTER_REQUIRED if held else None, codes=codes
-        )
     grant, reason = candidates[0]
-    if refuses_undecided(grants):
-        others = {item.cost_center_code.casefold() for item, _ in candidates}
-        undecided = reason in {"oldest", "generous"} and len(others) > 1
-        # Groups the token leaves out could have put another cost center first.
-        if undecided or (caller.groups_missing and depends_on_groups(grants)):
-            return AttributionOutcome(None, source, refusal=COST_CENTER_AMBIGUOUS, codes=codes)
+    others = {item.cost_center_code.casefold() for item, _ in candidates}
+    if refuse and reason in {"oldest", "generous"} and len(others) > 1:
+        return AttributionOutcome(None, source, refusal=COST_CENTER_AMBIGUOUS, codes=codes)
     return AttributionOutcome(grant, source, reason, codes=codes)
 
 

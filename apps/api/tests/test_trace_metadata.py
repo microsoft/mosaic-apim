@@ -396,7 +396,7 @@ def test_every_property_is_recorded_even_when_the_call_has_no_value_for_it(
                 "r": call["mosaic-mcp-call"] if "r" in keys else "",
                 "i": MODEL_CALLER if "i" in keys else "",
             }
-            # A reader from before ADR 0025 added r= and i=, and ADR 0035 s= and w=, reads the
+            # A reader from before ADR 0025 added r= and i=, and ADR 0038 s= and w=, reads the
             # rest as it always did.
             assert _v1_reader_keys(traces) == {
                 "v": "1",

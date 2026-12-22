@@ -3156,7 +3156,7 @@ SelfHostedCheckName = Literal[
 ]
 SelfHostedOutcome = Literal["confirmed", "failed", "notRun"]
 # How far a plan opens a self-hosted publication: to nobody, to the administrator proving it, or
-# to anyone else. See ADR 0035.
+# to anyone else. See ADR 0038.
 SelfHostedStage = Literal["closed", "qualifying", "open"]
 # A kind of limit a policy enforces. A runtime skips a policy it doesn't support without an error,
 # so each kind has to be seen refusing a call before a publication that relies on it opens.
@@ -3299,7 +3299,7 @@ class AppliedCostCenterPool(MosaicModel):
 
 _DIRECTORY_GROUP_ID_PATTERN = r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
 
-# How a grant treats the cost-center header on a token call. See ADR 0035.
+# How a grant treats the cost-center header on a token call. See ADR 0038.
 AttributionMode = Literal["header-optional", "header-required", "infer-only"]
 DEFAULT_ATTRIBUTION_MODE: AttributionMode = "header-optional"
 # Why a call that names no cost center was charged where it was, as the gateway records it.

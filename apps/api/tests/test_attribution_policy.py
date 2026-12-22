@@ -444,6 +444,40 @@ def test_group_overage_fails_closed_under_every_mode(kind: Kind) -> None:
 
 
 @pytest.mark.parametrize("kind", KINDS)
+def test_a_priority_does_not_settle_a_token_that_lists_no_groups(kind: Kind) -> None:
+    """Megan's first choice needs a group, so charging the second would be a quiet guess."""
+
+    missing = AttributionCaller(MEGAN, groups_missing=True)
+    priorities = [_priority(MEGAN, INSIGHTS, GENERAL)]
+    refuse = AttributionPolicy(undecided="refuse", priorities=priorities)
+    access = Access(kind, refuse).automatic(INSIGHTS).person(GENERAL, default=True)
+    refused = access.call(missing)
+    assert (refused.status, refused.headers["x-mosaic-error"]) == (403, "cost-center-ambiguous")
+    assert "does not list your groups" in refused.body
+    assert "Send the x-mosaic-cost-center header" in refused.body
+    assert "set a priority" not in refused.body
+    assert access.call(missing, "general").cost_center == "general"
+    # With her groups in the token, the priority decides.
+    assert access.call(_member(INSIGHTS)).trace["w"] == "priority"
+    # An organization that lets the gateway pick still gets the next one she holds.
+    pick = AttributionPolicy(priorities=priorities)
+    picks = Access(kind, pick).automatic(INSIGHTS).person(GENERAL, default=True)
+    assert picks.call(missing).cost_center == "general"
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_an_undecided_refusal_never_offers_a_header_the_gateway_ignores(kind: Kind) -> None:
+    policy = AttributionPolicy(
+        undecided="refuse", exceptions=[_center_mode(INSIGHTS, "infer-only")]
+    )
+    access = Access(kind, policy).automatic(INSIGHTS).automatic(SUPPORT)
+    refused = access.call(_member(INSIGHTS, SUPPORT), "insights")
+    assert refused.headers["x-mosaic-error"] == "cost-center-ambiguous"
+    assert "only an administrator can change this" in refused.body
+    assert "Send the" not in refused.body
+
+
+@pytest.mark.parametrize("kind", KINDS)
 def test_a_refusal_lists_only_centers_the_callers_token_matches(kind: Kind) -> None:
     policy = AttributionPolicy(order=[INSIGHTS, SUPPORT, FINANCE])
     access = Access(kind, policy).automatic(INSIGHTS).automatic(FINANCE).person(SUPPORT, OTHER)
@@ -464,6 +498,10 @@ POLICIES = {
     "infer-only": AttributionPolicy(mode="infer-only", order=[INSIGHTS]),
     "refuse": AttributionPolicy(undecided="refuse"),
     "refuse-ordered": AttributionPolicy(undecided="refuse", order=[GENERAL]),
+    # Megan holds the first only through its group, which a token can leave out.
+    "refuse-priority": AttributionPolicy(
+        undecided="refuse", priorities=[_priority(MEGAN, INSIGHTS, GENERAL)]
+    ),
     "mixed": AttributionPolicy(
         order=[FINANCE, INSIGHTS],
         priorities=[_priority(TEAM, SUPPORT, INSIGHTS, group=True), _priority(MEGAN, GENERAL)],

@@ -456,7 +456,7 @@ unknown/locked. Refetch the publication and review a fresh plan before restoring
 ownership boundary applies to [pools](model-pools.md#publishing-and-ownership) and
 [MCP publications](publish-mcp-servers.md); never infer ownership from a resource's name.
 
-An image from before [ADR 0035](adr/0035-cost-center-attribution.md) refuses to load cost-center
+An image from before [ADR 0038](adr/0038-cost-center-attribution.md) refuses to load cost-center
 settings or applied grants that carry an attribution policy. Before going back to one, set
 **Cost centers > Attribution** to its defaults (header optional, no order, priorities or exceptions),
 save, and apply every model, pool and MCP server it affected.
@@ -464,7 +464,7 @@ save, and apply every model, pool and MCP server it affected.
 That isn't enough once usage has been rolled up. A gateway applied with this version records which calls
 named no cost center, and the rollup stores that count in `usage-rollups` for every tenant, whether or not
 a policy was ever saved. An older image refuses those records too, and clearing the policy doesn't remove
-them. So after the first rollup, go back only to an image that includes ADR 0035, or follow the
+them. So after the first rollup, go back only to an image that includes ADR 0038, or follow the
 [recovery procedure](#restore-state-only-through-a-separate-recovery-procedure).
 
 Earlier internal-managed-group cost centers have an explicit

@@ -1,4 +1,4 @@
-# Who pays when a call names no cost center (ADR 0035).
+# Who pays when a call names no cost center (ADR 0038).
 # Rendered with the local architecture-diagrams kit:
 #   python <kit>/render.py docs/diagrams/cost-center-attribution.yaml --out docs/images/diagrams --theme both
 name: cost-center-attribution
