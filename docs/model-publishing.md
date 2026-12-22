@@ -5,6 +5,7 @@
 - [Publishing models](#publishing-models)
 - [Publication targets](#publication-targets)
 - [Standalone Bedrock](#standalone-bedrock)
+- [Claude from the Anthropic API](#claude-from-the-anthropic-api)
 - [Catalog summaries](#catalog-summaries)
 - [Unpublishing](#unpublishing)
 
@@ -111,7 +112,7 @@ and capability ([ADR 0012](adr/0012-format-aware-model-publishing.md)):
 | --- | --- | --- |
 | Azure OpenAI | Azure OpenAI chat, responses, completion, embeddings, image and transcription models | Chat completions, completions, embeddings, image generations, audio transcriptions and translations, and responses |
 | Foundry Models | Foundry (AI Services) chat and embeddings models | The Foundry Models inference routes under `/models` |
-| Anthropic Messages | Claude models on Foundry; the bounded standalone Bedrock routes below | `/anthropic/v1/messages` and `/anthropic/v1/messages/count_tokens`; governed access exposes Messages only |
+| Anthropic Messages | Claude models on Foundry or the Anthropic API; the bounded standalone Bedrock routes below | `/anthropic/v1/messages` and `/anthropic/v1/messages/count_tokens`; governed access exposes Messages only |
 | OpenAI-compatible chat | Declared models on an OpenAI-compatible endpoint | `/v1/chat/completions`, with governed access only |
 
 Deployments no shape can serve, such as realtime, video and text-to-speech models, are listed as not
@@ -288,6 +289,29 @@ Sources: [AWS native Messages](https://docs.aws.amazon.com/bedrock/latest/usergu
 [AWS API keys](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html),
 [APIM forward-request](https://learn.microsoft.com/azure/api-management/forward-request-policy)
 and [APIM LLM token limits](https://learn.microsoft.com/azure/api-management/llm-token-limit-policy).
+
+## Claude from the Anthropic API
+
+Any model declared on an [Anthropic API endpoint](model-endpoints.md#anthropic-api-endpoints) can be
+published on its own, with governed access or without. Callers use the same base URL and paths as for
+Claude on Foundry.
+
+- **The path is mapped.** Callers send `/anthropic/v1/messages`, and the gateway sends
+  `https://api.anthropic.com/v1/messages`. Token counting is mapped the same way.
+- **Only the published model can be called.** One key reaches every model in its Anthropic workspace,
+  so the gateway answers `400` to a request that names another model, or whose body it can't read.
+- **Callers can't choose the workspace.** The gateway removes their `anthropic-workspace-id` header, and
+  any key they send.
+- **US processing follows the endpoint.** When the endpoint
+  [requires it](model-endpoints.md#require-us-processing), the plan says so, and the gateway sets it on
+  every message.
+- **Token limits need a v2 gateway**, as for every Claude model. On a classic tier, use call limits.
+- **The review says where requests go**: outside Azure, to Anthropic, and possibly outside the United
+  States. Until [**Check key**](model-endpoints.md#check-key) shows that Anthropic accepts the key, it
+  says that too. These are notices and never block the plan.
+
+A gateway in Azure Government can't use an Anthropic API endpoint. There, MOSAIC uses a backend key
+only for [AWS Bedrock](model-endpoints.md#for-azure-government-gateways).
 
 ## Catalog summaries
 

@@ -80,8 +80,8 @@ applied runtime enforcement, and measured reporting are deliberately different c
   API, so callers see one base URL and the pool's model names and never the deployments behind
   them. Breaker and preferential pools balance their deployments with API Management backend pools
   and circuit breakers; linear pools try them in order. A member can also be reached with an API key
-  from Key Vault, on an Azure endpoint registered with one or, for Claude, on AWS Bedrock, and is
-  then tried on its own. A pool is published, unpublished, and recovered through the same reviewed
+  from Key Vault, on an Azure endpoint registered with one or, for Claude, on AWS Bedrock or the
+  Anthropic API, and is then tried on its own. A pool is published, unpublished, and recovered through the same reviewed
   plan and explicit apply as a publication. A governed pool admits only callers granted one of its
   models under a cost center, with one key per person and cost center for all of the pool's models
   they hold, and its calls count toward cost center limits, budgets, Analytics, pricing, and the
@@ -296,7 +296,7 @@ inventory above describes current capabilities; the boundaries above distinguish
      Pools reuse cost center limits, budget blocking, and grant attribution, each call is priced at
      the member deployment that served it, and the portal lists a pool's models rather than its
      deployments. A pool's members can be reached with an API key, on an Azure endpoint registered
-     with one or, for Claude, on AWS Bedrock. Each pool shows how its deployments answered, a
+     with one or, for Claude, on AWS Bedrock or the Anthropic API. Each pool shows how its deployments answered, a
      re-plan warns about drift, and the console suggests pools and lists those with problems on the
      Dashboard. See [Model pools](model-pools.md).
    - Next: a model router pool type, once API Management's unified model API is generally

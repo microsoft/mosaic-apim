@@ -40,6 +40,8 @@ import {
   suggestedShape,
   type DeclarationDraft,
 } from '../key-endpoint'
+import { anthropicModelName } from '../anthropic'
+import { keyCheckCompany, keyReplacedMessage } from '../provider-key-check'
 import type { ApiShape, ModelEndpoint, ModelProvider } from '../types'
 import styles from './KeyEndpoint.module.css'
 
@@ -235,7 +237,9 @@ function DeclareDeploymentDialog({
   const surfaceRef = useRef<HTMLDivElement>(null)
   const motion = useDialogFocusReturn({ open, surfaceRef })
   const bedrock = endpoint.provider === 'awsBedrock'
-  const external = endpoint.provider === 'googleVertex' || endpoint.compatibleChat === true
+  const anthropic = endpoint.provider === 'anthropic'
+  // These declare one model ID, and its name and API follow from it.
+  const external = anthropic || endpoint.provider === 'googleVertex' || endpoint.compatibleChat === true
   const [deploymentName, setDeploymentName] = useState('')
   const [modelName, setModelName] = useState('')
   const [apiShape, setApiShape] = useState<ApiShape | null>(null)
@@ -299,7 +303,7 @@ function DeclareDeploymentDialog({
                 <AnnounceProvider value={announcement}><div ref={errorRef} tabIndex={-1}>
                   <ErrorState
                     title={
-                      bedrock
+                      bedrock || anthropic
                         ? "MOSAIC didn't declare this model"
                         : "MOSAIC didn't declare this deployment"
                     }
@@ -338,7 +342,9 @@ function DeclareDeploymentDialog({
               ) : (
                 <>
                   <Text size={200} className={styles.muted}>
-                    {external
+                    {anthropic
+                      ? "Enter the model ID exactly as Anthropic writes it. MOSAIC doesn't check it, so a wrong ID shows up when a request reaches it."
+                      : external
                       ? 'Declare an exact model ID. This saves intent only; upstream execution and publication eligibility remain separate.'
                       : "Use the deployment's name exactly as the resource shows it. MOSAIC can't confirm it exists without calling the model, so a wrong name shows up as a 404 when the published API is called."}
                   </Text>
@@ -347,9 +353,9 @@ function DeclareDeploymentDialog({
                       value={deploymentName}
                       onChange={(_, data) => {
                         setDeploymentName(data.value)
-                        if (external) setModelName(data.value)
+                        if (external) setModelName(anthropic ? anthropicModelName(data.value) : data.value)
                       }}
-                      placeholder="claude-sonnet-4-5"
+                      placeholder={anthropic ? 'claude-sonnet-5-6' : 'claude-sonnet-4-5'}
                     />
                   </Field>
                   {!external && <Field label="Model" required>
@@ -359,7 +365,7 @@ function DeclareDeploymentDialog({
                       placeholder="claude-sonnet-4-5"
                     />
                   </Field>}
-                  <Field label="API" hint="The API MOSAIC publishes this deployment through.">
+                  {!anthropic && <Field label="API" hint="The API MOSAIC publishes this deployment through.">
                     <Select
                       value={shape}
                       onChange={(event) => setApiShape(event.target.value as ApiShape)}
@@ -370,7 +376,7 @@ function DeclareDeploymentDialog({
                         </option>
                       ))}
                     </Select>
-                  </Field>
+                  </Field>}
                 </>
               )}
             </DialogContent>
@@ -434,6 +440,7 @@ function ReplaceKeyDialog({
   const surfaceRef = useRef<HTMLDivElement>(null)
   const motion = useDialogFocusReturn({ open, surfaceRef })
   const bedrock = endpoint.provider === 'awsBedrock'
+  const company = keyCheckCompany(endpoint.provider)
   // Held only while the dialog is open, and cleared when it closes.
   const [apiKey, setApiKey] = useState('')
   const [touched, setTouched] = useState(false)
@@ -443,7 +450,9 @@ function ReplaceKeyDialog({
     onSuccess: async (updated) => {
       await queryClient.invalidateQueries({ queryKey: ['model-endpoints'] })
       onReplaced(
-        bedrock
+        company
+          ? keyReplacedMessage(updated, company)
+          : bedrock
           ? updated.status === 'pending' && updated.access.evaluation === 'notEvaluated'
             ? `Stored the new key for ${endpoint.name}. MOSAIC doesn't check keys with AWS, so ` +
               'the next authorized request through a publication or model pool tells whether AWS accepts it. API ' +
@@ -507,7 +516,14 @@ function ReplaceKeyDialog({
                   <ErrorState title="MOSAIC didn't replace the key" error={replace.error} />
                 </div></AnnounceProvider>
               )}
-              {bedrock ? (
+              {company ? (
+                <Text size={200} className={styles.muted}>
+                  MOSAIC stores the new key as the next version of the same Key Vault secret and
+                  never shows it again. It sends it to {company} only when you choose Check key.
+                  API Management picks it up within four hours, so keep the old key working until
+                  then, and delete it at {company} afterwards.
+                </Text>
+              ) : bedrock ? (
                 <Text size={200} className={styles.muted}>
                   MOSAIC stores the new key as the next version of the same Key Vault secret and
                   never shows it again. It doesn&apos;t send the key to AWS. API Management picks it
@@ -529,6 +545,8 @@ function ReplaceKeyDialog({
                   touched && !apiKey.trim()
                     ? bedrock
                       ? 'Paste the new Bedrock API key.'
+                      : company
+                      ? `Paste the new ${company} API key.`
                       : "Paste the resource's new API key."
                     : undefined
                 }
@@ -575,7 +593,8 @@ export function DeclaredDeploymentsCard({
   const [status, setStatus] = useState<string | null>(null)
   const declared = endpoint.declaredDeployments ?? []
   const bedrock = endpoint.provider === 'awsBedrock'
-  const external = endpoint.provider === 'googleVertex' || endpoint.compatibleChat === true
+  const anthropic = endpoint.provider === 'anthropic'
+  const external = anthropic || endpoint.provider === 'googleVertex' || endpoint.compatibleChat === true
   const endpointPools = useEndpointPools(endpoint.id)
   const deploymentPools = useMemo(
     () => (endpointPools.data ? poolsByDeployment(endpointPools.data) : undefined),
@@ -589,7 +608,7 @@ export function DeclaredDeploymentsCard({
     onSuccess: async (_, deploymentName) => {
       setStatus(
         `Removed ${deploymentName} from ${endpoint.name}. Nothing changed in ` +
-          `${bedrock ? 'AWS' : external ? 'the provider' : 'Azure'}.`,
+          `${anthropic ? 'your Anthropic account' : bedrock ? 'AWS' : external ? 'the provider' : 'Azure'}.`,
       )
       await queryClient.invalidateQueries({ queryKey: ['model-endpoints'] })
       await queryClient.invalidateQueries({ queryKey: ['publishable-models'] })
@@ -614,6 +633,10 @@ export function DeclaredDeploymentsCard({
               You declared these: a Bedrock API key can&apos;t list models. Model pools remain supported.
               Sonnet 5 on Mantle in us-east-1 also supports standalone governed publication.
               Registration does not check model availability with AWS or grant caller access.
+            </Text>
+          ) : anthropic ? (
+            <Text size={200} className={styles.muted}>
+              You declared these by model ID. Each can be published on its own or in a model pool.
             </Text>
           ) : external ? (
             <Text size={200} className={styles.muted}>
@@ -647,16 +670,16 @@ export function DeclaredDeploymentsCard({
         <div ref={errorRef} tabIndex={-1}>
           <ErrorState
             title={
-              bedrock ? "MOSAIC didn't remove this model" : "MOSAIC didn't remove this deployment"
+              bedrock || anthropic ? "MOSAIC didn't remove this model" : "MOSAIC didn't remove this deployment"
             }
             error={remove.error}
           />
         </div>
       )}
       {declared.length === 0 ? (
-        bedrock ? (
+        bedrock || anthropic ? (
           <EmptyState title="No models declared">
-            Declare the Bedrock model IDs you want to serve.
+            Declare the {bedrock ? 'Bedrock' : 'Claude'} model IDs you want to serve.
           </EmptyState>
         ) : (
           <EmptyState title="No deployments declared">
@@ -664,7 +687,7 @@ export function DeclaredDeploymentsCard({
           </EmptyState>
         )
       ) : (
-        <Table aria-label={bedrock ? 'Declared Bedrock models' : 'Declared model deployments'}>
+        <Table aria-label={bedrock ? 'Declared Bedrock models' : anthropic ? 'Declared Claude models' : 'Declared model deployments'}>
           <TableHeader>
             <TableRow>
               <TableHeaderCell>{bedrock || external ? 'Model ID' : 'Deployment'}</TableHeaderCell>

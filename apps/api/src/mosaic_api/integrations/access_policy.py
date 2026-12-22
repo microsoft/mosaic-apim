@@ -57,6 +57,7 @@ from mosaic_api.domain import (
     model_access_subscription_name,
 )
 from mosaic_api.errors import ValidationError
+from mosaic_api.integrations.anthropic import append_publication_route, publication_facets
 from mosaic_api.integrations.apim.model_apis import OperationSpec, operations_for
 from mosaic_api.integrations.apim.policy_semantics import analyze_policy
 from mosaic_api.integrations.backend_keys import (
@@ -2565,6 +2566,7 @@ def render_governed_policy(
                 fragment, "rewrite-uri",
                 {"template": MESSAGES_PATH, "copy-unmatched-params": "false"},
             )
+        append_publication_route(fragment, publication)
         if external_chat:
             append_chat_route(fragment)
         if key_name is not None:
@@ -2649,6 +2651,7 @@ def render_governed_policy(
             ET.SubElement(ET.SubElement(policies, section), "base")
     api_policy_xml = _serialize(policies)
     facets, unrecognized = _facets(publication, snapshot, fragment, policies, operations)
+    facets = publication_facets(facets, publication)
     if is_standalone(publication) or external_chat:
         facets.append(PolicyFacet(
             kind=PolicyFacetKind.AUTHORIZATION,

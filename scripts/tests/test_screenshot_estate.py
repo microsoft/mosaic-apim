@@ -110,6 +110,7 @@ class ScreenshotEstateTests(unittest.TestCase):
         mutation_actions = {
             "review_demo_changes", "review_vertex_release", "review_compatible_release",
             "review_bedrock_release",
+            "open_anthropic_endpoint",
             "_fictional_edge", "_review_fictional_edge", "_review_fictional_edge_mcp",
             "self_hosted_stage", "_review_self_hosted_stage",
         }

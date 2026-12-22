@@ -32,7 +32,7 @@ import hashlib
 import re
 import xml.etree.ElementTree as ET
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from mosaic_api.clouds import AzureCloud
@@ -100,6 +100,13 @@ from mosaic_api.integrations.access_policy import (
     validate_cloud_access,
 )
 from mosaic_api.integrations.access_policy import _literal as _safe_literal
+from mosaic_api.integrations.anthropic import (
+    AnthropicTarget,
+    append_attempt_processing,
+    append_pool_route,
+    pool_facets,
+    pool_response_headers,
+)
 from mosaic_api.integrations.apim.model_apis import OperationSpec, shape_operations
 from mosaic_api.integrations.apim.policy_semantics import analyze_policy
 from mosaic_api.integrations.backend_keys import (
@@ -243,6 +250,8 @@ class PoolTarget:
     # names when the target answers.
     served_model: str | None = None
     tier: int | None = None
+    # Set only for a member on the Anthropic API, which takes the request at a path of its own.
+    anthropic: AnthropicTarget | None = None
 
     def __post_init__(self) -> None:
         if self.attempts < 1 or (self.attempts > 1 and not self.balanced):
@@ -288,6 +297,29 @@ class PoolRoute:
         """Whether the route is a fallback chain, whose response names the model that served it."""
 
         return any(target.served_model is not None for target in self.targets)
+
+
+def with_anthropic_targets(
+    routes: list[PoolRoute], members: Mapping[str, AnthropicTarget]
+) -> list[PoolRoute]:
+    """The routes, with the targets on the Anthropic API marked, by backend name."""
+
+    if not members:
+        return routes
+    return [
+        replace(
+            route,
+            targets=tuple(
+                replace(target, anthropic=members.get(target.backend_name))
+                for target in route.targets
+            ),
+        )
+        for route in routes
+    ]
+
+
+def _anthropic(routes: Sequence[PoolRoute]) -> list[AnthropicTarget | None]:
+    return [target.anthropic for route in routes for target in route.targets]
 
 
 def body_routed(shape: str) -> bool:
@@ -472,6 +504,7 @@ def _fragment(
     ET.SubElement(refusal, "set-status", {"code": "404", "reason": "Not Found"})
     _json_response(refusal, NOT_FOUND_BODY)
     _append_rewrites(fragment, shape, pool_operations(shape))
+    append_pool_route(fragment, _anthropic(routes))
     return fragment
 
 
@@ -749,8 +782,11 @@ def _api_policy(
                     (ET.SubElement(attempts, "when", {"condition": f"@({condition})"}), target)
                 )
                 start = end + 1
-        for parent, target in placements:
+        for index, (parent, target) in enumerate(placements):
             _target(parent, target, rewrite=rewrite)
+            append_attempt_processing(
+                parent, target.anthropic, [item.anthropic for item in route.targets[:index]]
+            )
             if keyed:
                 _credential(parent, target, shape, drop_token=identity, drop_key=route_keyed)
     ET.SubElement(
@@ -762,7 +798,7 @@ def _api_policy(
 
     outbound = ET.SubElement(policies, "outbound")
     ET.SubElement(outbound, "base")
-    for header in MEMBER_RESPONSE_HEADERS:
+    for header in (*MEMBER_RESPONSE_HEADERS, *pool_response_headers(_anthropic(routes))):
         ET.SubElement(outbound, "set-header", {"name": header, "exists-action": "delete"})
     # A member's error names its deployment, region, or tier. Retry-After survives.
     answered = ET.SubElement(outbound, "choose")
@@ -797,7 +833,7 @@ def render_pool_policy(
     fragment_analysis = analyze_policy(fragment_xml)
     api_analysis = analyze_policy(api_policy_xml)
     _describe_attempt_traces(api_analysis.facets)
-    facets = [*fragment_analysis.facets, *api_analysis.facets]
+    facets = [*fragment_analysis.facets, *api_analysis.facets, *pool_facets(_anthropic(routes))]
     _describe_credentials(facets, shape)
     return PublicationPolicy(
         fragment_xml=fragment_xml,
@@ -1303,6 +1339,7 @@ def _governed_fragment(
     add_shape_headers(fragment, shape)
     _authenticate(fragment, shape, routes, azure_cloud=snapshot.azure_cloud)
     _append_rewrites(fragment, shape, operations)
+    append_pool_route(fragment, _anthropic(routes))
     return fragment
 
 
@@ -1517,6 +1554,7 @@ def render_governed_pool_policy(
         delegated_scope=delegated_scope,
         application_role=application_role,
     )
+    facets.extend(pool_facets(_anthropic(routes)))
     return PublicationPolicy(
         fragment_xml=fragment_xml,
         api_policy_xml=api_policy_xml,
@@ -1557,4 +1595,5 @@ __all__ = [
     "render_governed_pool_policy",
     "render_pool_policy",
     "template_parameters",
+    "with_anthropic_targets",
 ]

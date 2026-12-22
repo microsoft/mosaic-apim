@@ -29,6 +29,7 @@ from mosaic_api.domain import (
 )
 from mosaic_api.errors import ValidationError
 from mosaic_api.integrations.access_policy import render_governed_policy
+from mosaic_api.integrations.anthropic import ANTHROPIC_ORIGIN
 from mosaic_api.integrations.apim import ApimClient, ApimWriter
 from mosaic_api.integrations.backend_keys import backend_key_name
 from mosaic_api.integrations.pool_policy import PoolRoute, PoolTarget
@@ -149,6 +150,14 @@ class TestPublishing:
         with pytest.raises(ValidationError, match=SAME_CLOUD):
             await harness.publish()
 
+    async def test_the_anthropic_api_cant_be_published(self) -> None:
+        # It has Bedrock's API shape and a key, but no Azure Government exception.
+        harness = await _harness(
+            provider=ModelProvider.ANTHROPIC, endpoint=ANTHROPIC_ORIGIN, **GOVERNMENT
+        )
+        with pytest.raises(ValidationError, match=IDENTITY_REQUIRED):
+            await harness.publish(governed_access=KEYS_ONLY)
+
     async def test_an_openai_compatible_endpoint_cant_be_published(self) -> None:
         harness = await _chat_harness()
         gateways = harness.world.gateway_repository.gateways
@@ -197,6 +206,18 @@ class TestPools:
         with pytest.raises(ValidationError, match=IDENTITY_REQUIRED):
             await estate.create("Keyed", _model(_member("aoai-key", CLAUDE.deployment_name)))
 
+    async def test_an_anthropic_api_member_cant_be_added(self, estate: Estate) -> None:
+        await estate.update_gateway(**GOVERNMENT)
+        await estate.update_endpoint(
+            "aoai-key",
+            provider=ModelProvider.ANTHROPIC,
+            endpoint=ANTHROPIC_ORIGIN,
+            declared_deployments=[DeclaredDeployment(**CLAUDE.model_dump(by_alias=False))],
+            **GOVERNMENT,
+        )
+        with pytest.raises(ValidationError, match=IDENTITY_REQUIRED):
+            await estate.create("Keyed", _model(_member("aoai-key", CLAUDE.deployment_name)))
+
     async def test_a_saved_pool_with_one_cant_be_planned(self, estate: Estate) -> None:
         pool = await _moved_pool(estate)
         with pytest.raises(ValidationError, match=IDENTITY_REQUIRED):
@@ -237,6 +258,7 @@ class TestPolicies:
             ModelProvider.AZURE_OPENAI,
             ModelProvider.OPENAI_COMPATIBLE,
             ModelProvider.GOOGLE_VERTEX,
+            ModelProvider.ANTHROPIC,
         ],
     )
     def test_a_publication_policy_never_sends_an_azure_backend_a_key(
@@ -351,6 +373,27 @@ class TestEndpoints:
                         "endpoint": "https://models.example.com/v1",
                         "credential_secret_uri": GOVERNMENT_SECRET_URI,
                         **GOVERNMENT,
+                    }
+                ),
+            )
+        _nothing_happened(world)
+
+    @pytest.mark.parametrize("cloud", [GOVERNMENT, {"azure_cloud": "government"}])
+    async def test_the_anthropic_api_cant_be_registered(
+        self, world: KeyWorld, cloud: dict[str, Any]
+    ) -> None:
+        # The request schema refuses its connection, and the service refuses it without one.
+        with pytest.raises((ValidationError, SchemaError), match="connection|Government"):
+            await world.service.register(
+                ACTOR,
+                ModelEndpointCreate.model_validate(
+                    {
+                        "endpoint": ANTHROPIC_ORIGIN,
+                        "provider": ModelProvider.ANTHROPIC,
+                        "name": "Fictional Claude",
+                        "credential_secret_uri": GOVERNMENT_SECRET_URI,
+                        "deployments": [CLAUDE],
+                        **cloud,
                     }
                 ),
             )
