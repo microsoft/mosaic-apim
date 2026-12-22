@@ -119,7 +119,7 @@ function NoticeHint() {
   const requests = preferences.data?.categories.find((item) => item.category === 'requestLifecycle')
   if (!requests || requests.email.mode !== 'off' || requests.teams.mode !== 'off') return null
   return <MessageBar intent="info"><MessageBarBody>
-    New requests appear in your MOSAIC notifications. To also get them by email or Teams, turn on request changes in{' '}
+    New requests appear in your MOSAIC notifications. To also get them by email or Teams, turn on access requests in{' '}
     <Link to="/notification-preferences">Notification preferences</Link>.
   </MessageBarBody></MessageBar>
 }

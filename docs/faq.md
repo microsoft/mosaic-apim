@@ -215,6 +215,20 @@ at $100, and assign them through Entra groups. Amounts are in dollars or tokens,
 month, and a role can block only the person who used theirs up. The cost center's shared budget still
 applies to everyone together. See [budgets by role](budgets-and-alerts.md#budgets-by-role).
 
+## What can a cost center's contact see and change?
+
+They see their own cost centers' spend, budgets and limits, including each person's name and use, and
+decide who joins and who gets resources. They change nothing else themselves: a budget or setting change
+is a request that an administrator approves. Being a contact gives no access to a model. See
+[what a contact can see and ask for](cost-centers.md#what-a-contact-can-see-and-ask-for).
+
+## Why didn't a contact get an email about a request?
+
+Email and Teams messages start off for everyone. The contact turns them on for **Access requests** in
+**Notification preferences**, and an administrator must have that channel set up. The request is in the
+portal inbox and queue either way. See
+[notices to cost-center contacts](approvals-and-notifications.md#notices-to-cost-center-contacts).
+
 ## Is a dollar budget a hard spending cap?
 
 No. Dollar budgets are evaluated from delayed priced rollups. A blocking cost-center budget writes

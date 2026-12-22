@@ -57,6 +57,7 @@ left out, including an agent's calls on someone's behalf, which are charged to t
 
 **People see only their own.** The portal shows a person their role, amounts, use, and reset dates.
 Administrators see everyone's in the cost center.
+[ADR 0036](0036-cost-center-contacts.md) later let a cost center's contacts see theirs too.
 
 ## Consequences
 

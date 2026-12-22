@@ -49,10 +49,16 @@ replayed. Directory-confirmed membership can still need propagation and a fresh 
 Automatic access works. Joining does not create keys or individual resource grants.
 
 Queue totals, type filters, exact request links, personal notifications, and administrator
-notifications distinguish all three request kinds. Membership decisions are manual; scheduled
+notifications distinguish every request kind. Membership decisions are manual; scheduled
 resource approval policies, advisory AI, and bulk resource approval do not approve joins.
 See [self-service settings](cost-centers.md#my-cost-centers-and-self-service-settings) for
 persisted switches and opt-in discovery.
+
+A **cost-center change request** comes from a cost center's contact, not from someone who wants
+access. It proposes a budget amount or describes another setting. Only an administrator decides it,
+one at a time; policies, AI and bulk approval don't touch it. Approving a budget change applies it. If
+applying fails, the request stays in Pending, marked **Not applied yet**, until an administrator
+applies it again or closes it. See [ask for a budget change](workflows.md#ask-for-a-budget-change).
 
 ## Automatic inheritance is not scheduled approval
 
@@ -122,7 +128,7 @@ use the configured local time zone; a Weekly call quota instead starts Monday at
   no-form/legacy requests and policy revisions remain unchanged.
 
 Answer-based deterministic conditions and their policy revision/preview semantics are not part of
-form publication. Delegated cost-center POC authority is governed separately.
+form publication. A cost center's contacts have [their own authority](cost-centers.md#delegated-cost-center-review).
 Before enabling a required form, deploy compatible API/worker readers and admission writers;
 an old writer that ignores the form is unsafe even before any populated snapshot exists.
 See the [upgrade boundary](access.md#governance-questions-on-access-requests).
@@ -168,6 +174,23 @@ usage through an old message.
 Delivery rechecks current eligibility and preferences before sending. A changed preference can
 suppress work not yet accepted by a provider; it cannot recall a message already accepted.
 Unavailable channels explain their missing prerequisites rather than silently forwarding content.
+
+### Notices to cost-center contacts
+
+When someone asks to join a cost center, or for a resource under it, its contacts are told that it
+needs their review. Administrators still get their own notice, and a cost center without contacts
+leaves the review to them. The person who asked is never told to review their own request.
+
+- **Where:** the portal inbox at once. Email and private Teams follow each contact's own **Access
+  requests** preference, which starts off. The contact's page reminds them.
+- **The link** opens the exact request in the portal. Someone signed out signs in first and then lands
+  on it. The page checks that they're the cost center's contact, and nothing can be decided from the
+  message itself.
+- **Afterwards:** the requester and administrators are told the outcome, and whether a contact made the
+  decision. For a change request, administrators are told when it's asked, and the cost center's
+  contacts when it's decided.
+- **Removing a contact** drops messages still waiting to be sent to them and blanks the ones already in
+  their inbox. Someone made a contact later sees waiting requests in their queue, without a notice.
 
 ## Administrator routing
 

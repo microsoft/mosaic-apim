@@ -852,13 +852,49 @@ appearance menu; connection drawers and dialogs remain solid for readability.
   <tr>
     <td width="50%" valign="top">
       <img src="images/screenshots/portal-approval-queue.png" alt="An approval queue scoped to the reviewer's assigned cost center">
-      <p><b>Delegated queue.</b> Choose an assigned center and find membership and resource-access
-      requests without entering the administrator console.</p>
+      <p><b>Requests to decide.</b> A cost center's contact finds its membership and resource-access
+      requests beside its figures, without entering the administrator console.</p>
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/portal-approval-review.png" alt="A center-first request review with recorded answers, decision consequences and a reason field">
       <p><b>Review a request.</b> Read the original answers and record one shared decision. Approving
       resource access saves a grant; it does not apply the gateway plan.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-managed-center.png" alt="A contact's cost center with this month's spend, its shared budget and what is waiting">
+      <p><b>A cost center you look after.</b> A contact sees this month's spend and
+      forecast, the shared budget, and the requests waiting for them or for an administrator.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-managed-center-usage.png" alt="Spend by day, by caller and by resource for one cost center">
+      <p><b>Who and what is spending.</b> Spend by day, then by person, application
+      and agent, and by model or MCP server, for this cost center only.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-managed-center-budgets.png" alt="A shared budget, budgets by role with each person's use, and pooled quotas in dark theme">
+      <p><b>Budgets and limits.</b> The shared budget, where each person stands against
+      their role's budget, and how much of each pooled quota is used.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-change-request.png" alt="A form asking for a larger shared budget, with today's amount, spend and forecast">
+      <p><b>Ask for a change.</b> A contact proposes a budget and says why. Nothing changes
+      until an administrator approves.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-change-requests.png" alt="One change request waiting for an administrator and one approved and applied">
+      <p><b>Follow a change request.</b> Each request shows what was asked, the decision, who made
+      it, and whether it has been applied.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-change-request-review.png" alt="An administrator review comparing today's budget with the amount asked for">
+      <p><b>Review a budget change.</b> An administrator compares the request with today's budget
+      and spend, approves this amount or another, or denies it with a reason.</p>
     </td>
   </tr>
   <tr>

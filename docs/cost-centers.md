@@ -265,8 +265,33 @@ approval uses the existing Entra operation; administrators handle failed or unce
 operations. The decision, reason, and outcome are shared with the console, and removing an
 assignment blocks future decisions and access to old review links.
 
-POC-specific reporting, configuration and budget requests, and Teams/email delivery are not
-part of this milestone.
+### What a contact can see and ask for
+
+A contact opens **Cost centers I manage** in the portal. Technical and billing contacts get the same
+things, for their own cost centers only:
+
+| Section | What it shows |
+| --- | --- |
+| Overview | This month's spend, forecast, calls and tokens, the shared budget, and what's waiting |
+| Usage | Spend by day, by person, application and agent, and by model or MCP server |
+| Budgets | The shared budget, each person against their [role's budget](budgets-and-alerts.md#budgets-by-role), and limits with this month's pooled use |
+| Approvals | Membership and resource-access requests they can decide |
+| Change requests | What they, or another contact, asked an administrator to change |
+
+A contact sees the names of the people in their cost center and what each has used. They never see
+email addresses, object IDs, who is in a role, or anything about another cost center. Being a contact
+gives no access to a model or MCP server.
+
+**Request a change** asks an administrator for a new shared budget, new amounts for one role, or
+another setting in words. The request changes nothing by itself. An administrator reviews it in
+**Entitlements > Requests** beside today's value, and can approve a different shared amount. Approval
+applies a budget change at once and records who decided and why. Other settings are made by hand. See
+[the workflow](workflows.md#ask-for-a-budget-change) and
+[the walkthrough](walkthroughs/contact-reviews-a-cost-center.md).
+
+Contacts are [told when a request needs their review](approvals-and-notifications.md#notices-to-cost-center-contacts).
+Removing a contact ends all of this straight away, including through links they already have.
+[ADR 0036](adr/0036-cost-center-contacts.md) records the design.
 
 ## Removing a member
 
@@ -383,6 +408,7 @@ set of models that such a key authorizes.
 - **Portal:** Usage & cost shows the caller's own attributed use. Shared center totals and pooled
   quotas are labeled shared and do not disclose the roster or a per-person spending breakdown.
   A shared total can still allow inference about another person's use in a very small cohort.
+  A cost center's contacts see [its full figures](#what-a-contact-can-see-and-ask-for), by name.
 - **Budgets:** a center's monthly budget can notify its responsible contacts and block calls
   asynchronously. See [budgets and alerts](budgets-and-alerts.md).
 - **Budgets by role:** beneath that shared budget, a center can give each person their own amount in
@@ -443,6 +469,18 @@ Membership discovery and requests use separate, owner-scoped routes:
 | GET | `/portal/approvals?centerId=…` | List scoped review requests by status |
 | GET | `/portal/approvals/{kind}/{id}` | Read scoped request evidence and decision context |
 | POST | `/portal/approvals/{kind}/{id}/{approve\|deny}` | Decide the shared request with a reviewed revision and reason |
+| GET | `/portal/contact-centers` | List the cost centers the caller is a contact for |
+| GET | `/portal/contact-centers/{id}/summary` | This month's figures, forecast and shared budget |
+| GET | `/portal/contact-centers/{id}/usage?range=…` | Spend by day, caller and resource over `7d`, `30d` or `90d` |
+| GET | `/portal/contact-centers/{id}/budgets` | The shared budget, budgets by role with each person's use, and limits |
+| GET, POST | `/portal/contact-centers/{id}/change-requests` | List the center's change requests, or submit one with an `idempotencyKey` |
+| GET | `/portal/contact-centers/{id}/change-requests/{requestId}` | Read one change request and its outcome |
+| POST | `/portal/contact-centers/{id}/change-requests/{requestId}/withdraw` | Withdraw the caller's own pending change request |
+| GET | `/cost-center-change-requests` | Administrators: list change requests, optionally by state |
+| GET | `/cost-center-change-requests/{id}` | Administrators: read one beside today's value, with the `revision` a decision needs |
+| POST | `/cost-center-change-requests/{id}/approve` | Record approval with an optional different `amount`, then apply it |
+| POST | `/cost-center-change-requests/{id}/deny` | Decline with a required note |
+| POST | `/cost-center-change-requests/{id}/{apply\|close}` | Finish, or give up on, an approved change that wasn't applied |
 | GET | `/portal/my-cost-centers` | Page/search the caller's current memberships with separate token eligibility |
 | GET | `/portal/cost-center-directory` | Page/search administrator-published centers using safe public fields |
 | GET | `/portal/cost-center-directory/{id}` | Read a published center or the caller's own private membership |

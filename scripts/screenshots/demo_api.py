@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from io import BytesIO, StringIO
 from typing import Any, Literal, cast
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import httpx
 import uvicorn
@@ -56,6 +56,12 @@ from mosaic_api.config import (
     RepositoryBackend,
     Settings,
     UsageSourceMode,
+)
+from mosaic_api.cost_center_change_requests import (
+    ChangeApproval,
+    ChangeRequestCreate,
+    RoleBudgetChange,
+    SharedBudgetChange,
 )
 from mosaic_api.cost_center_requests import (
     CostCenterRequestApproval,
@@ -214,6 +220,8 @@ from mosaic_api.services.analytics import AnalyticsService
 from mosaic_api.services.approval_events import GrantNotificationRecipientResolver
 from mosaic_api.services.budget_gate import BlockedListGate
 from mosaic_api.services.budgets import BudgetService
+from mosaic_api.services.cost_center_change_requests import CostCenterChangeRequestService
+from mosaic_api.services.cost_center_contacts import CostCenterContactService
 from mosaic_api.services.cost_center_requests import CostCenterRequestService
 from mosaic_api.services.cost_centers import CostCenterService
 from mosaic_api.services.directory import Actor
@@ -1133,6 +1141,22 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
     budgets.use_roles(role_budgets)
     state.role_budget_service = role_budgets
     state.budget_service = budgets
+    # A contact reads and asks through the same services, so they follow the demo's own.
+    state.cost_center_contact_service = CostCenterContactService(
+        state.cost_center_delegation_service,
+        analytics=state.analytics_service,
+        budgets=budgets,
+        role_budgets=role_budgets,
+        usage=state.usage_service,
+        entitlements=state.entitlement_service,
+    )
+    state.cost_center_change_request_service = CostCenterChangeRequestService(
+        state.entitlement_repository,
+        state.cost_center_repository,
+        state.cost_center_delegation_service,
+        budgets=budgets,
+        role_budgets=role_budgets,
+    )
     teams_provider = DemoTeamsProvider()
     teams_vault = DemoTeamsVault()
     teams_http = httpx.AsyncClient(transport=httpx.MockTransport(teams_provider.handle))
@@ -4037,6 +4061,99 @@ async def seed_model_discovery(app: FastAPI, estate: Estate) -> None:
     )
 
 
+async def seed_contact_center(services: DemoServices, app: FastAPI) -> dict[str, str]:
+    """Make the fictional reviewer Customer Insights' contact, with one change made and one asked.
+
+    Contact captures add this on demand. It changes the center's roles and the pending count, so
+    the estate every other shot shows stays as it was.
+    """
+
+    admin = Actor(ADMIN.object_id, TENANT_ID, name=ADMIN.label)
+    contact = Actor(LIDIA.object_id, TENANT_ID, name=LIDIA.label)
+    changes: CostCenterChangeRequestService = app.state.cost_center_change_request_service
+    center_id = app.state.demo_estate.cost_centers["CI-204"]
+    center = await services.cost_centers.get_cost_center(admin, center_id)
+    if not center.pocs:
+        await services.cost_centers.assign_pocs(
+            admin,
+            center_id,
+            PocAssignmentsUpdate(
+                assignments=[
+                    PocSelection(role=role, object_id=LIDIA.object_id)
+                    for role in ("technical", "billing")
+                ],
+                revision=center.poc_revision or "",
+                reason="Fictional contact captures",
+            ),
+        )
+        roles = await services.role_budgets.save(
+            admin,
+            center_id,
+            RoleBudgetsUpdate(
+                action="continue",
+                roles=[
+                    BudgetRole(
+                        name="Power user",
+                        members=[
+                            RoleMember(
+                                kind="person", object_id=ISAIAH.object_id, name=ISAIAH.label
+                            )
+                        ],
+                        limits=[RoleLimit(unit="usd", period="month", amount=40)],
+                    ),
+                    BudgetRole(
+                        name="Analyst",
+                        default=True,
+                        limits=[
+                            RoleLimit(unit="usd", period="month", amount=15),
+                            RoleLimit(unit="tokens", period="day", amount=250_000),
+                        ],
+                    ),
+                ],
+            ),
+        )
+        analyst = roles.roles[1]
+        granted = await changes.submit(
+            contact,
+            center_id,
+            ChangeRequestCreate(
+                change=RoleBudgetChange(
+                    role_id=analyst.id,
+                    limits=[
+                        RoleLimit(unit="usd", period="month", amount=20),
+                        RoleLimit(unit="tokens", period="day", amount=250_000),
+                    ],
+                ),
+                justification="Analysts reach $15 in the third week of most months.",
+                idempotency_key=uuid5(NAMESPACE_URL, "demo-analyst-budget"),
+            ),
+        )
+        review = await changes.get_admin(admin, granted.id)
+        applied = await changes.approve(
+            admin,
+            granted.id,
+            ChangeApproval(revision=review.revision, note="Agreed for this quarter."),
+        )
+        if applied.apply_state != "applied":
+            raise SeedError("The fictional role change was not applied")
+    budget = await app.state.budget_service.get_budget(admin, center_id)
+    if budget is None:
+        raise SeedError("Customer Insights has no fictional budget to change")
+    asked = await changes.submit(
+        contact,
+        center_id,
+        ChangeRequestCreate(
+            change=SharedBudgetChange(amount=max(10.0, round(budget.amount * 1.45, -1))),
+            justification=(
+                "The market research agent pilot runs into next month. The forecast passes the "
+                "budget before this month ends, and calls would be blocked."
+            ),
+            idempotency_key=uuid5(NAMESPACE_URL, "demo-shared-budget"),
+        ),
+    )
+    return {"centerId": center_id, "changeRequestId": asked.id}
+
+
 def build_demo_app(console_port: int, portal_port: int) -> FastAPI:
     portal_origins = origins_for(portal_port)
     lookup = build_directory_lookup()
@@ -4076,6 +4193,10 @@ def build_demo_app(console_port: int, portal_port: int) -> FastAPI:
         return {"publicationId": await advance_self_hosted(
             services, request.app.state.demo_estate, parent.id, runtime.id, stage,
         )}
+
+    @app.post("/_demo/contact-center")
+    async def add_contact_center(request: Request) -> dict[str, str]:
+        return await seed_contact_center(request.app.state.demo_services, request.app)
 
     @asynccontextmanager
     async def demo_lifespan(demo_app: FastAPI) -> AsyncIterator[None]:
@@ -4119,6 +4240,7 @@ def build_demo_app(console_port: int, portal_port: int) -> FastAPI:
                 await seed_role_budgets(services, estate, TENANT_ID)
                 await seed_approvals_and_notifications(demo_app, estate, services)
                 demo_app.state.demo_estate = estate
+                demo_app.state.demo_services = services
                 print(
                     "MOSAIC demo estate ready: "
                     f"{len(estate.principals)} principals, {len(estate.groups)} generic groups, "
