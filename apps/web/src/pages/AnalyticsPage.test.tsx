@@ -634,6 +634,55 @@ describe('AnalyticsPage', () => {
     expect(within(screen.getByRole('list', { name: 'Cost by consumer' })).getByText('Bob')).toBeVisible()
   })
 
+  describe('with a self-hosted gateway', () => {
+    const LOSES = 'At least: a self-hosted gateway can lose calls'
+    const first = <T,>(rows: T[] | undefined) => (rows ?? []).map((row, index) => ({ ...row, bestEffort: index === 0 }))
+    const card = (label: string) => screen.getByText(label, { selector: '[class*=kpiLabel]' }).closest('.fui-Card') as HTMLElement
+    const marked = (table: string) => within(screen.getByRole('table', { name: table })).getAllByText(LOSES)
+
+    it('marks the totals and the ranked rows it is part of', async () => {
+      api.getAnalyticsOverview.mockResolvedValue({
+        ...pricedOverviewFixture, bestEffort: true, topApis: first(pricedOverviewFixture.topApis), topCallers: first(pricedOverviewFixture.topCallers),
+      })
+      renderPage()
+      await screen.findByText('Alice Admin')
+      for (const label of ['Requests', 'Tokens', 'Cost']) expect(card(label)).toHaveTextContent(/At least/)
+      // Neither a rate nor a latency is a minimum.
+      for (const label of ['Errors', 'P95 latency']) expect(card(label)).not.toHaveTextContent(/At least/)
+      expect(within(screen.getByRole('list', { name: 'Top APIs' })).getByText('At least 154 calls')).toBeVisible()
+      expect(screen.getByRole('list', { name: 'Top models' })).not.toHaveTextContent(/At least/)
+    })
+
+    it('marks spend, and each cost row it is part of', async () => {
+      api.getAnalyticsCost.mockResolvedValue({
+        ...costFixture, bestEffort: true, spend: { ...costFixture.spend!, bestEffort: true }, apis: first(costFixture.apis), deployments: first(costFixture.deployments),
+      })
+      renderPage('/analytics?tab=cost')
+      await screen.findByText('Spend this month')
+      for (const label of ['Spend this month', 'Cost in this range']) expect(card(label)).toHaveTextContent(/At least \$/)
+      expect(marked('Deployment cost')).toHaveLength(1)
+    })
+
+    it.each([
+      ['consumers', 'getAnalyticsConsumers', { ...consumersFixture, people: first(consumersFixture.people), grants: first(consumersFixture.grants) }, ['Consumers', 'Grant usage']],
+      ['models', 'getAnalyticsModels', { ...modelsFixture, apis: first(modelsFixture.apis), deployments: first(modelsFixture.deployments) }, ['Deployments', 'APIs and MCP servers']],
+      ['limits', 'getAnalyticsLimits', { ...limitsFixture, rows: first(limitsFixture.rows) }, ['Grant limit use']],
+    ] as const)('marks only the affected rows on the %s tab', async (tab, method, report, tables) => {
+      api[method].mockResolvedValue({ ...report, bestEffort: true })
+      renderPage(`/analytics?tab=${tab}`)
+      for (const table of tables) {
+        await screen.findByRole('table', { name: table })
+        expect(marked(table)).toHaveLength(1)
+      }
+    })
+
+    it.each(['overview', 'cost', 'consumers', 'models', 'reliability', 'limits'])('marks nothing on the %s tab without one', async (tab) => {
+      renderPage(`/analytics?tab=${tab}`)
+      await waitFor(() => expect(document.querySelectorAll('table, [class*=kpiCard]').length).toBeGreaterThan(0))
+      expect(document.body).not.toHaveTextContent(/At least/)
+    })
+  })
+
   it('waits for a day of figures before forecasting', async () => {
     api.getAnalyticsCost.mockResolvedValue({ ...costFixture, spend: { ...costFixture.spend!, forecast: null, daysElapsed: 0.2 } })
     renderPage('/analytics?tab=cost')

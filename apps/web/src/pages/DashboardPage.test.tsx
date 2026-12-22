@@ -370,6 +370,15 @@ describe('DashboardPage', () => {
     expect(within(spend).getByText('Projected $7,502.10 by Mar 31')).toBeVisible()
   })
 
+  it('shows figures that may be missing calls as minimums', async () => {
+    api.getAnalyticsOverview.mockResolvedValue({ ...pricedOverviewFixture, bestEffort: true, spend: { ...spendFixture, bestEffort: true } })
+    renderPage()
+
+    expect(await screen.findByText('At least $4,355.25')).toBeVisible()
+    expect(document.querySelector('[class*=heroValue]')).toHaveTextContent(/^At least /)
+    expect(screen.getByText('Error rate').closest('div')).not.toHaveTextContent(/At least/)
+  })
+
   it('keeps telemetry not-configured guidance without live data decoration', async () => {
     api.getAnalyticsOverview.mockResolvedValue(notConfiguredOverview)
     api.getAnalyticsStatus.mockResolvedValue({ ...statusFixture, dataSource: 'notConfigured', gateways: [] })
