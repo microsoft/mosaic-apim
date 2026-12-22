@@ -217,33 +217,53 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-register-vertex.png" alt="Native Vertex registration with fixed US multi-region, independent authentication choices and explicit execution-evidence limitations">
-      <p><b>Register native Vertex.</b> Declare the exact native Gemini route and authentication
-      intent without contacting Google; registration does not establish gateway readiness or access.</p>
+      <img src="images/screenshots/console-register-anthropic.png" alt="The Anthropic API tab of the Register model endpoint editor, with a masked key, two Claude model IDs and a switch to require US processing">
+      <p><b>Register the Anthropic API.</b> To serve Claude directly from Anthropic, an administrator
+      pastes a key, lists the model IDs, and decides whether requests must be processed in the United
+      States. Saving calls nobody and publishes nothing.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-register-custom-chat.png" alt="Governed custom chat registration with an exact model ID, a Key Vault reference and public HTTPS limitations">
-      <p><b>Register governed custom chat.</b> Review the approved origin, exact declared model and
-      external-processing boundary before saving configuration, separate from publication and grants.</p>
+      <img src="images/screenshots/console-anthropic-endpoint.png" alt="A Claude endpoint's page with a Check key button, US processing required, and a key that has not been checked yet">
+      <p><b>Anthropic API endpoint.</b> MOSAIC sends the key to Anthropic only when an administrator
+      chooses <b>Check key</b>, and says until then that it hasn't been checked. US processing is
+      changed here too.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-register-vertex.png" alt="The Google Vertex AI registration form, with a warning that data leaves Azure">
+      <p><b>Register Google Vertex AI.</b> Enter the Google project and sign-in
+      settings for Gemini. Registering saves them without contacting Google or giving anyone access.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-register-custom-chat.png" alt="The OpenAI-compatible registration form, with an address, a Key Vault secret and an exact model ID">
+      <p><b>Register an OpenAI-compatible endpoint.</b> Give a provider's address, the Key
+      Vault secret that holds its key, and the exact model IDs. The page warns that data leaves Azure.</p>
     </td>
   </tr>
   <tr>
     <td colspan="2" valign="top">
-      <img src="images/screenshots/console-register-vertex-mobile.png" alt="Native Vertex registration at 390 pixels in dark mode with wrapped Guided stages and stacked consequence guidance">
-      <p><b>Register on mobile.</b> The same four stages and unresolved execution warnings remain
-      visible in a stacked workspace; no Google call or publication is made.</p>
+      <img src="images/screenshots/console-register-vertex-mobile.png" alt="The Google Vertex AI registration form at 390 pixels in dark mode">
+      <p><b>Register on a phone.</b> The same four steps, warning and fields in one column.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-vertex-review.png" alt="A fictional native Vertex publication reviewed offline with explicit execution blockers and disabled Apply">
-      <p><b>Review Vertex without applying.</b> Inspect saved routing, authentication and access
-      consequences while unproved execution keeps Apply blocked; this is not a usable connection.</p>
+      <img src="images/screenshots/console-vertex-review.png" alt="A Vertex AI publish review listing three gateway checks that are not proven, with Apply turned off">
+      <p><b>See what Apply is waiting for.</b> The review lists each gateway check and
+      its state, where calls would go, and the saved settings. Apply stays off until every check is
+      proven.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-vertex-review-mobile.png" alt="The same blocked Vertex review at 390 pixels in dark mode">
-      <p><b>Keep blockers visible on mobile.</b> Review the same exact intent in a stacked workspace
-      without hiding the unavailable execution or creating gateway access.</p>
+      <img src="images/screenshots/console-vertex-review-mobile.png" alt="The same Vertex AI review at 390 pixels in dark mode">
+      <p><b>Review on a phone.</b> The same checks, warnings and settings in one column.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <img src="images/screenshots/console-compatible-release.png" alt="A publish review for an OpenAI-compatible model, starting with a warning that data leaves Azure">
+      <p><b>Review an OpenAI-compatible model.</b> The review starts with where the data goes and how
+      the key is protected, then lists what Apply would change.</p>
     </td>
   </tr>
   <tr>
@@ -467,6 +487,14 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       <p><b>Cost center members.</b> Add or remove real direct Entra relationships rather than
       editing a MOSAIC-local roster. Operation outcomes distinguish directory updates from token
       propagation and pending individual-key revoke/apply work.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <img src="images/screenshots/console-cost-center-attribution.png" alt="The Attribution tab: what the cost center header does, the order of cost centers, priorities for a person and a group, exceptions, and a check of who pays for one caller">
+      <p><b>Who pays without the header.</b> One tab decides where a call that names no cost center is
+      charged: whether the header is optional, the order of cost centers, priorities for people and
+      groups, and exceptions. <b>Who pays?</b> says what the gateway does for one caller, and why.</p>
     </td>
   </tr>
   <tr>
@@ -770,7 +798,7 @@ appearance menu; connection drawers and dialogs remain solid for readability.
       <p><b>Choosing a cost center.</b> Each grant names the cost center it charges and the
       <code>x-mosaic-cost-center</code> header that picks it on a call, with a copy-ready curl for a
       Microsoft Entra token and the response headers that say what's left of each limit. The
-      header lets the caller charge that grant instead of their default cost center.</p>
+      information button beside the heading explains the header.</p>
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/portal-requests.png" alt="Mixed request kinds with caller-owned recorded v3 governance answers expanded while v4 is active">
@@ -778,6 +806,14 @@ appearance menu; connection drawers and dialogs remain solid for readability.
       filterable history with context, status, and caller-owned historical form answers.
       Later form publication does not rewrite submitted answers, and withdrawal requires confirmation.</p>
     </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-cost-center-header.png" alt="A popover beside the Cost center header heading that says the header is optional, which cost center a call without it charges, and why">
+      <p><b>What the header does for you.</b> The header is optional. The popover names the cost center
+      a call without it charges for this person, says why, and lists how the gateway chooses.</p>
+    </td>
+    <td width="50%" valign="top"></td>
   </tr>
   <tr>
     <td width="50%" valign="top">
@@ -890,13 +926,49 @@ appearance menu; connection drawers and dialogs remain solid for readability.
   <tr>
     <td width="50%" valign="top">
       <img src="images/screenshots/portal-approval-queue.png" alt="An approval queue scoped to the reviewer's assigned cost center">
-      <p><b>Delegated queue.</b> Choose an assigned center and find membership and resource-access
-      requests without entering the administrator console.</p>
+      <p><b>Requests to decide.</b> A cost center's contact finds its membership and resource-access
+      requests beside its figures, without entering the administrator console.</p>
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/portal-approval-review.png" alt="A center-first request review with recorded answers, decision consequences and a reason field">
       <p><b>Review a request.</b> Read the original answers and record one shared decision. Approving
       resource access saves a grant; it does not apply the gateway plan.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-managed-center.png" alt="A contact's cost center with this month's spend, its shared budget and what is waiting">
+      <p><b>A cost center you look after.</b> A contact sees this month's spend and
+      forecast, the shared budget, and the requests waiting for them or for an administrator.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-managed-center-usage.png" alt="Spend by day, by caller and by resource for one cost center">
+      <p><b>Who and what is spending.</b> Spend by day, then by person, application
+      and agent, and by model or MCP server, for this cost center only.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-managed-center-budgets.png" alt="A shared budget, budgets by role with each person's use, and pooled quotas in dark theme">
+      <p><b>Budgets and limits.</b> The shared budget, where each person stands against
+      their role's budget, and how much of each pooled quota is used.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-change-request.png" alt="A form asking for a larger shared budget, with today's amount, spend and forecast">
+      <p><b>Ask for a change.</b> A contact proposes a budget and says why. Nothing changes
+      until an administrator approves.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-change-requests.png" alt="One change request waiting for an administrator and one approved and applied">
+      <p><b>Follow a change request.</b> Each request shows what was asked, the decision, who made
+      it, and whether it has been applied.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-change-request-review.png" alt="An administrator review comparing today's budget with the amount asked for">
+      <p><b>Review a budget change.</b> An administrator compares the request with today's budget
+      and spend, approves this amount or another, or denies it with a reason.</p>
     </td>
   </tr>
   <tr>

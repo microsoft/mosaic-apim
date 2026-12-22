@@ -51,7 +51,7 @@ Repeat permission, quota, catalogue, target, and name checks immediately before 
 Manual model lifecycle discovery and its context-only drafts are separate from this decision;
 see [Discover model changes](../model-endpoints.md#discover-model-changes). Discovery does not
 enable deployment management or produce an executable deployment plan. Onboarding policies
-([ADR 0037](0037-model-catalog-watcher-and-onboarding-policies.md)) run this plan and apply path
+([ADR 0042](0042-model-catalog-watcher-and-onboarding-policies.md)) run this plan and apply path
 unchanged, after an administrator's approval or inside an automatic policy's limits.
 
 Persist the plan and run in the existing sync-operations container, separate from inventory sync

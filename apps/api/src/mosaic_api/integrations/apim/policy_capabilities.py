@@ -22,6 +22,7 @@ from mosaic_api.domain import (
     gateway_tier,
 )
 from mosaic_api.errors import ValidationError
+from mosaic_api.integrations.generative_protocols import token_policies_confirmed
 
 MAXIMUM_RATE_WINDOW_SECONDS = 300
 PolicyBoundary = Literal["save", "plan", "apply"]
@@ -42,12 +43,20 @@ _MESSAGES: dict[PolicyBoundary, str] = {
 }
 
 
+def _token_schema_unproven(shape: ApiShape | None) -> bool:
+    """Whether only a document, not a gateway, says this format's tokens can be counted."""
+
+    return shape in {
+        ApiShape.VERTEX_GEMINI, ApiShape.OPENAI_CHAT
+    } and not token_policies_confirmed(shape)
+
+
 def policy_support_on_tier(
     policy: GatewayPolicyName, shape: ApiShape | None, tier: GatewayTier
 ) -> CapabilitySupport:
     if (
         policy in {"llm-token-limit", "llm-emit-token-metric"}
-        and shape in {ApiShape.VERTEX_GEMINI, ApiShape.OPENAI_CHAT}
+        and _token_schema_unproven(shape)
     ):
         return CapabilitySupport.UNKNOWN
     if tier == GatewayTier.CONSUMPTION and policy != "llm-emit-token-metric":
@@ -81,11 +90,11 @@ def _capability(
         "This does not verify live policy compilation or applied access."
     )
     token_policy = policy in {"llm-token-limit", "llm-emit-token-metric"}
-    if token_policy and shape in {ApiShape.VERTEX_GEMINI, ApiShape.OPENAI_CHAT}:
+    if token_policy and _token_schema_unproven(shape):
         support, reason, action = (CapabilitySupport.UNKNOWN, "unknownApiShape", "reviewResource")
         message = (
-            "The exact external model's APIM token schema, streaming accounting and required "
-            "enforcement are unproved. Saving declarations or reviewing intent is not proof."
+            "Microsoft documents token counting for this API format, but MOSAIC hasn't proven it "
+            "on a real gateway yet, so it won't rely on token limits here."
         )
     elif token_policy and (
         (resource is not None and resource.kind == "mcpServer")

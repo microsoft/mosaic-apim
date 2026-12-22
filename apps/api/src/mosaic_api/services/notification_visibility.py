@@ -7,7 +7,12 @@ from mosaic_api.domain import utc_now
 from mosaic_api.errors import DirectoryError
 from mosaic_api.integrations.graph.notifications import GraphNotificationDirectory
 from mosaic_api.notifications import NotificationEvent, NotificationPersona
-from mosaic_api.repositories.base import DirectoryRepository, EntitlementRepository
+from mosaic_api.repositories.base import (
+    CostCenterRepository,
+    DirectoryRepository,
+    EntitlementRepository,
+)
+from mosaic_api.services.contact_access import active_contact_ids
 
 
 def usage_role_authorizer(
@@ -74,7 +79,9 @@ class NotificationVisibility:
         grant_member: Callable[[NotificationEvent, str], Awaitable[bool]] | None = None,
         usage_authorizer: Callable[[NotificationEvent, str, NotificationPersona], Awaitable[bool]]
         | None = None,
+        cost_centers: CostCenterRepository | None = None,
     ) -> None:
+        self._cost_centers = cost_centers
         self._entitlements = entitlements
         self._directory = directory
         self._grant_recipients = grant_recipients
@@ -138,6 +145,37 @@ class NotificationVisibility:
             return await contains(event, object_id)
         return authorized
 
+    async def _is_contact(self, tenant_id: str, center_id: str | None, object_id: str) -> bool:
+        """Whether the person is this center's contact now, whenever the notice was addressed."""
+
+        if self._cost_centers is None or center_id is None:
+            return False
+        center = await self._cost_centers.get_cost_center(tenant_id, center_id)
+        return (
+            center is not None
+            and center.tenant_id == tenant_id
+            and object_id.casefold() in await active_contact_ids(self._entitlements, center)
+        )
+
+    async def _may_review(self, event: NotificationEvent, object_id: str) -> bool:
+        request_id = event.subject.request_id or ""
+        center_id: str | None
+        if event.subject.review_kind == "costCenterMembership":
+            membership = await self._entitlements.get_membership_request(
+                event.tenant_id, request_id
+            )
+            if membership is None:
+                return False
+            requester, center_id = membership.requester_object_id, membership.cost_center.id
+        else:
+            access = await self._entitlements.get_access_request(event.tenant_id, request_id)
+            if access is None:
+                return False
+            requester, center_id = access.requester_object_id, access.cost_center_id
+        return requester.casefold() != object_id.casefold() and await self._is_contact(
+            event.tenant_id, center_id, object_id
+        )
+
     async def _authorize(
         self,
         event: NotificationEvent,
@@ -153,7 +191,16 @@ class NotificationVisibility:
         if persona == "admin":
             return True
         subject = event.subject
+        if subject.review_kind is not None:
+            return await self._may_review(event, object_id)
         if subject.request_id:
+            if subject.request_kind == "costCenterChange":
+                change = await self._entitlements.get_change_request(
+                    event.tenant_id, subject.request_id
+                )
+                return change is not None and await self._is_contact(
+                    event.tenant_id, change.cost_center.id, object_id
+                )
             if subject.request_kind == "costCenterMembership":
                 membership_request = await self._entitlements.get_membership_request(
                     event.tenant_id,

@@ -10,6 +10,7 @@ feedback**. Moving through one does not automatically complete the others.
 - [Set up an Entra-backed cost center](#set-up-an-entra-backed-cost-center)
 - [Inherit Automatic access](#inherit-automatic-access)
 - [Request access and make it effective](#request-access-and-make-it-effective)
+- [Ask for a budget change](#ask-for-a-budget-change)
 - [Runtime call with an Entra security-group grant](#runtime-call-with-an-entra-security-group-grant)
 - [Remove a member and finish credential revocation](#remove-a-member-and-finish-credential-revocation)
 - [Usage, pricing, and dollar-budget feedback](#usage-pricing-and-dollar-budget-feedback)
@@ -129,6 +130,18 @@ MCP server and the server identity's grant to the model. One grant does not auth
 
 See [grants](access.md), [approvals](approvals-and-notifications.md), and
 [MCP servers that call models](mcp-servers-that-call-models.md).
+
+## Ask for a budget change
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/sequence-contact-budget-change-dark.png">
+  <img src="images/diagrams/sequence-contact-budget-change.png" width="100%" alt="Sequence for asking for a budget change, between a cost center's contact, the end-user portal, MOSAIC API, Cosmos DB and an administrator. 1 the contact opens the cost center and asks for an amount; 2 the portal submits the change and the reason; 3 the API checks that they are this center's contact right now; 4 saves the request and today's value in Cosmos DB, with one open request per budget. The budget hasn't changed. 5 the administrator gets a notice with a link to this request; 6 signs in and reviews it against today's budget; 7 approves at this amount or another; 8 the API refuses if the request or the budget changed since; 9 records the decision, who made it and why; 10 saves the budget once, as the administrator; 11 records it as applied, or why it wasn't. 12 the contact gets a notice of the decision with a link, and the portal shows whether it was applied.">
+</picture>
+
+A cost center's contact can ask, and only an administrator can change. The decision is saved before the
+budget is, so a failed apply leaves an approved request marked **not applied yet** rather than a lost or
+repeated change. Requests about other settings stop at the decision, because an administrator makes
+those by hand. See [what a contact can see and ask for](cost-centers.md#what-a-contact-can-see-and-ask-for).
 
 ## Runtime call with an Entra security-group grant
 

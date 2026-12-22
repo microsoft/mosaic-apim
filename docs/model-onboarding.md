@@ -180,6 +180,6 @@ Routes are under `/api/v1/model-onboarding`.
 | `MOSAIC_MODEL_ONBOARDING_ENABLED` | `true` | Run the background worker. It does nothing until you turn on watching or save a policy |
 | `MOSAIC_SCHEDULED_WORKERS_ALWAYS_ON` | `false` | Declares that an API instance is always running. Automatic deployment needs it |
 
-[ADR 0037](adr/0037-model-catalog-watcher-and-onboarding-policies.md) explains the design, and
+[ADR 0042](adr/0042-model-catalog-watcher-and-onboarding-policies.md) explains the design, and
 [Model providers](model-providers.md#5-discovery-and-deployment) says how another provider plugs in.
 Automatic deployment has been tested with test doubles, not against a live Azure account.

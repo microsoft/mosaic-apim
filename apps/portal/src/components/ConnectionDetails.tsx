@@ -34,6 +34,7 @@ import { useFocusHandoff, useFocusHandoffSource, type FocusHandoff } from '../fo
 import { runtimeConfig } from '../runtime-config'
 import { isAutomaticAccess } from '../portal-access'
 import type { Entitlement, McpConnection, ModelConnection, ResolvedEntitlement } from '../types'
+import { CostCenterHeaderInfo } from './CostCenterHeaderInfo'
 import { KeyReveal } from './KeyReveal'
 import { CloudBadge } from './CloudBadge'
 
@@ -89,9 +90,13 @@ function CostCenterHeaderSection({
     model && buildSamples(model)?.credential === 'key'
       ? (buildSamples(model, { credential: 'token' })?.curl ?? null)
       : null
+  const resource = kind === 'mcpServer' ? 'MCP server' : 'model'
   return (
     <section className="connection-section" aria-labelledby={headingId}>
-      <h3 id={headingId}>Cost center header</h3>
+      <div className="header-info-heading">
+        <h3 id={headingId}>Cost center header</h3>
+        <CostCenterHeaderInfo attribution={connection.attribution} resource={resource} />
+      </div>
       <dl className="fact-list">
         <div>
           <dt>Header name</dt>
@@ -103,11 +108,17 @@ function CostCenterHeaderSection({
         </div>
       </dl>
       <Text as="p" size={200} className="connection-note">
-        This grant charges {connection.costCenter.name}. When you hold this{' '}
-        {kind === 'mcpServer' ? 'MCP server' : 'model'} under more than one cost center, send{' '}
-        <code className="nowrap">{connection.costCenterHeader}: {connection.costCenter.code}</code>{' '}
-        with your Microsoft Entra token to charge a call here. Without the header, the gateway uses
-        your grant under your default cost center first.
+        This grant charges {connection.costCenter.name}.{' '}
+        {connection.attribution?.header === 'ignored' ? (
+          'The gateway ignores the header for you and chooses the cost center itself.'
+        ) : (
+          <>
+            Send{' '}
+            <code className="nowrap">{connection.costCenterHeader}: {connection.costCenter.code}</code>{' '}
+            with your Microsoft Entra token to charge a call here. The header is{' '}
+            {connection.attribution?.header === 'required' ? 'required' : 'optional'}.
+          </>
+        )}
         {kind === 'modelApi' && ' A key always charges its own grant, so a key needs no header.'}
       </Text>
       {tokenCurl && (
@@ -779,7 +790,7 @@ function SamplesSection({ connection }: { connection: ModelConnection }) {
             ) : (
               <>Set <code>MOSAIC_ACCESS_TOKEN</code> to an access token for the scope above</>
             )}
-            {samples.kind === 'messages' || connection.apiVersion ? (
+            {!samples.asksForApiVersion ? (
               '.'
             ) : (
               <>
@@ -789,6 +800,18 @@ function SamplesSection({ connection }: { connection: ModelConnection }) {
             )}
             {' '}Samples use placeholders and never include your key.
           </Text>
+          {connection.apiShape === 'openAiChat' && (
+            <Text as="p" size={200} className="connection-note">
+              {methods?.entraEnabled && (
+                <>
+                  With an OpenAI SDK, use <code>{operationUrl(connection.endpoint, 'v1')}</code> as the
+                  base URL and pass a token as <code>api_key</code>.{' '}
+                </>
+              )}
+              When you stream, set <code>stream_options.include_usage</code> so your usage is counted
+              exactly.
+            </Text>
+          )}
           {samples.kind === 'messages' && (
             <Text as="p" size={200} className="connection-note">
               This model uses the Anthropic Messages API, which takes no API version. The gateway

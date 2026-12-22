@@ -62,6 +62,7 @@ const api = {
   recheckCostCenter: vi.fn(),
   getCostCenterSettings: vi.fn(),
   updateCostCenterSettings: vi.fn(),
+  getAttributionPolicy: vi.fn(),
   listPrincipals: vi.fn(),
   listModelApis: vi.fn(),
   listMcpServers: vi.fn(),
@@ -117,6 +118,10 @@ describe('Cost centers pages', () => {
     api.listCostCenters.mockResolvedValue([general])
     api.getCostCenter.mockResolvedValue(general)
     api.getCostCenterSettings.mockResolvedValue({ id: 'settings', tenantId: 'tenant', defaultCostCenterId: general.id })
+    api.getAttributionPolicy.mockResolvedValue({
+      revision: null, mode: 'header-optional', undecided: 'pick', order: [], priorities: [], headerConflict: false,
+      exceptions: [{ scope: 'costCenter', costCenterId: 'cc-ready', mode: 'header-required' }],
+    })
     api.listPrincipals.mockResolvedValue([principal])
     api.listModelApis.mockResolvedValue([{ id: 'model-1', displayName: 'Chat' }])
     api.listMcpServers.mockResolvedValue([{ id: 'mcp-1', displayName: 'Ticket tools' }])

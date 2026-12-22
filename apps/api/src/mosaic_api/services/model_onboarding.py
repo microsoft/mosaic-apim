@@ -1,4 +1,4 @@
-"""Watch model catalogs, apply onboarding policies, and decide onboarding plans (ADR 0037).
+"""Watch model catalogs, apply onboarding policies, and decide onboarding plans (ADR 0042).
 
 Watching and automatic deployment are separate switches, and both start off. A policy that asks
 first only ever prepares a plan. An automatic policy starts one only when every limit it names is

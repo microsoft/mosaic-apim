@@ -1,3 +1,4 @@
+import type { AdminCostCenterChangeDetail, AdminCostCenterChangeRequest } from './cost-center-changes'
 import { useMsal } from '@azure/msal-react'
 import { useMemo } from 'react'
 import { runtimeConfig } from './runtime-config'
@@ -56,6 +57,9 @@ import type {
   CostCenterRequestApproval,
   RequestCounts,
   CostCenterLimit,
+  AttributionCheckResult,
+  AttributionPolicy,
+  AttributionPolicyUpdate,
   CostCenterSettings,
   CostCenterSettingsUpdate,
   AdminCostCenterMembershipRequest,
@@ -327,6 +331,15 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
   getAppearance(): Promise<AppearanceSettings>
   updateAppearance(payload: AppearanceSettings): Promise<AppearanceSettings>
   updateCostCenterSettings(payload: CostCenterSettingsUpdate): Promise<CostCenterSettings>
+  listCostCenterChangeRequests(): Promise<AdminCostCenterChangeRequest[]>
+  getCostCenterChangeRequest(id: string): Promise<AdminCostCenterChangeDetail>
+  approveCostCenterChangeRequest(id: string, payload: { revision: string; note?: string; amount?: number }): Promise<AdminCostCenterChangeDetail>
+  denyCostCenterChangeRequest(id: string, payload: { revision: string; note: string }): Promise<AdminCostCenterChangeDetail>
+  applyCostCenterChangeRequest(id: string, payload: { revision: string }): Promise<AdminCostCenterChangeDetail>
+  closeCostCenterChangeRequest(id: string, payload: { revision: string }): Promise<AdminCostCenterChangeDetail>
+  getAttributionPolicy(): Promise<AttributionPolicy>
+  updateAttributionPolicy(payload: AttributionPolicyUpdate): Promise<AttributionPolicy>
+  checkAttribution(payload: { principalId: string; resource: EntitlementResource }): Promise<AttributionCheckResult>
   listCostCenterMembershipRequests(state?: string): Promise<AdminCostCenterMembershipRequest[]>
   getCostCenterMembershipRequest(id: string): Promise<AdminCostCenterMembershipRequest>
   approveCostCenterMembershipRequest(id: string, payload: { note?: string; acknowledgeMembershipChanges: true }): Promise<AdminCostCenterMembershipRequest>
@@ -577,6 +590,7 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
     provider?: ModelProvider
     vertex?: import('./types').VertexConfiguration
     compatibleChat?: boolean
+    anthropic?: import('./types').AnthropicSettings
     name?: string
     environmentLabel?: string
     credentialSecretUri?: string
@@ -595,6 +609,7 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
       /** A new key for an endpoint whose key MOSAIC keeps. Never returned. */
       apiKey?: string
       managementMode?: ManagementMode
+      anthropic?: import('./types').AnthropicSettings
     },
   ): Promise<ModelEndpoint>
   deleteModelEndpoint(endpointId: string): Promise<void>
@@ -988,6 +1003,18 @@ export function useMosaicApi(): MosaicApi {
       getOrganizationAppearance: () => request<AppearanceSettings>('/api/v1/portal/appearance'),
       getAppearance: () => request<AppearanceSettings>('/api/v1/appearance', { cache: 'no-store' }),
       updateAppearance: (payload) => request<AppearanceSettings>('/api/v1/appearance', { method: 'PUT', body: payload }),
+      listCostCenterChangeRequests: () =>
+        request<AdminCostCenterChangeRequest[]>('/api/v1/cost-center-change-requests', { cache: 'no-store' }),
+      getCostCenterChangeRequest: (id) =>
+        request<AdminCostCenterChangeDetail>(`/api/v1/cost-center-change-requests/${encodeURIComponent(id)}`, { cache: 'no-store' }),
+      approveCostCenterChangeRequest: (id, payload) =>
+        request<AdminCostCenterChangeDetail>(`/api/v1/cost-center-change-requests/${encodeURIComponent(id)}/approve`, { method: 'POST', body: payload }),
+      denyCostCenterChangeRequest: (id, payload) =>
+        request<AdminCostCenterChangeDetail>(`/api/v1/cost-center-change-requests/${encodeURIComponent(id)}/deny`, { method: 'POST', body: payload }),
+      applyCostCenterChangeRequest: (id, payload) =>
+        request<AdminCostCenterChangeDetail>(`/api/v1/cost-center-change-requests/${encodeURIComponent(id)}/apply`, { method: 'POST', body: payload }),
+      closeCostCenterChangeRequest: (id, payload) =>
+        request<AdminCostCenterChangeDetail>(`/api/v1/cost-center-change-requests/${encodeURIComponent(id)}/close`, { method: 'POST', body: payload }),
       listCostCenterMembershipRequests: (state) =>
         request<AdminCostCenterMembershipRequest[]>(`/api/v1/cost-center-membership-requests${state ? `?state=${encodeURIComponent(state)}` : ''}`, { cache: 'no-store' }),
       getCostCenterMembershipRequest: (id) =>
@@ -1003,6 +1030,11 @@ export function useMosaicApi(): MosaicApi {
           method: 'PUT',
           body: payload,
         }),
+      getAttributionPolicy: () => request<AttributionPolicy>('/api/v1/cost-center-attribution'),
+      updateAttributionPolicy: (payload) =>
+        request<AttributionPolicy>('/api/v1/cost-center-attribution', { method: 'PUT', body: payload }),
+      checkAttribution: (payload) =>
+        request<AttributionCheckResult>('/api/v1/cost-center-attribution/check', { method: 'POST', body: payload }),
       getBudgets: () => request<BudgetOverview>('/api/v1/budgets'),
       checkBudgets: () => request<BudgetOverview>('/api/v1/budgets/check', { method: 'POST' }),
       getCostCenterBudget: (id) =>

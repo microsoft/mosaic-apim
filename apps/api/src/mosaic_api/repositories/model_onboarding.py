@@ -1,7 +1,7 @@
 """Onboarding records share the desired-state tenant partition with notification events.
 
 That is what lets a detected model, a staged plan, or a failed step commit together with its audit
-entry and the notification that tells administrators about it (ADR 0027, ADR 0037).
+entry and the notification that tells administrators about it (ADR 0027, ADR 0042).
 """
 
 from collections.abc import Sequence

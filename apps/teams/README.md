@@ -2,7 +2,8 @@
 
 This package is a **personal-only, one-way notification app**, not a conversational assistant.
 It has no approval, command, file, tool, or shared-channel capability. All links reopen
-authenticated MOSAIC. The shared-channel transport is separate and does not need this app.
+authenticated MOSAIC, including the one that asks a cost center's contact to review a request.
+The shared-channel transport is separate and does not need this app.
 All external sends and tenant changes below are explicit operator actions, not automated tests.
 Start with [Notification setup](../../docs/notification-setup.md), which covers Graph email too.
 The administrator console groups all three paths under **Settings > Notifications**; an end

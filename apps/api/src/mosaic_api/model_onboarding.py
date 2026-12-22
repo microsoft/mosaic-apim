@@ -1,4 +1,4 @@
-"""Catalog events, onboarding policies, and onboarding plans (ADR 0037).
+"""Catalog events, onboarding policies, and onboarding plans (ADR 0042).
 
 A *catalog event* says a provider newly lists something on one registered endpoint. An *onboarding
 policy* says what MOSAIC does about events like it. An *onboarding plan* is what that comes to for

@@ -32,7 +32,7 @@ import hashlib
 import re
 import xml.etree.ElementTree as ET
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from mosaic_api.clouds import AzureCloud
@@ -52,7 +52,6 @@ from mosaic_api.integrations.access_policy import (
     _GUID,
     _HAS_KEY,
     _HAS_TOKEN,
-    _KEY_COST_CENTER,
     _KEY_GRANT,
     _KEYS_OFF,
     _RESOURCE_NAME,
@@ -60,9 +59,9 @@ from mosaic_api.integrations.access_policy import (
     _TOKEN_GRANT,
     COST_CENTER_DENIED,
     COST_CENTER_KEYS_OFF_DENIED,
-    COST_CENTER_MISMATCH_DENIED,
     MAX_FRAGMENT_BYTES,
     MCP_CALL,
+    _attributed_match,
     _code,
     _cost_center_ids,
     _credential_prelude,
@@ -71,13 +70,17 @@ from mosaic_api.integrations.access_policy import (
     _grant_counter_key,
     _grant_limits,
     _grant_token_limits,
+    _has_attribution,
+    _key_cost_center,
     _key_shape_check,
     _match,
     _pool_limits,
     _reject,
+    _reject_undecided,
     _requires_token_group_claims,
     _select_grant,
     _split_match,
+    _split_token_match,
     _token_groups_overage,
     _token_lookup,
     _token_member_lookup,
@@ -97,6 +100,13 @@ from mosaic_api.integrations.access_policy import (
     validate_cloud_access,
 )
 from mosaic_api.integrations.access_policy import _literal as _safe_literal
+from mosaic_api.integrations.anthropic import (
+    AnthropicTarget,
+    append_attempt_processing,
+    append_pool_route,
+    pool_facets,
+    pool_response_headers,
+)
 from mosaic_api.integrations.apim.model_apis import OperationSpec, shape_operations
 from mosaic_api.integrations.apim.policy_semantics import analyze_policy
 from mosaic_api.integrations.backend_keys import (
@@ -239,6 +249,8 @@ class PoolTarget:
     # names when the target answers.
     served_model: str | None = None
     tier: int | None = None
+    # Set only for a member on the Anthropic API, which takes the request at a path of its own.
+    anthropic: AnthropicTarget | None = None
 
     def __post_init__(self) -> None:
         if self.attempts < 1 or (self.attempts > 1 and not self.balanced):
@@ -284,6 +296,29 @@ class PoolRoute:
         """Whether the route is a fallback chain, whose response names the model that served it."""
 
         return any(target.served_model is not None for target in self.targets)
+
+
+def with_anthropic_targets(
+    routes: list[PoolRoute], members: Mapping[str, AnthropicTarget]
+) -> list[PoolRoute]:
+    """The routes, with the targets on the Anthropic API marked, by backend name."""
+
+    if not members:
+        return routes
+    return [
+        replace(
+            route,
+            targets=tuple(
+                replace(target, anthropic=members.get(target.backend_name))
+                for target in route.targets
+            ),
+        )
+        for route in routes
+    ]
+
+
+def _anthropic(routes: Sequence[PoolRoute]) -> list[AnthropicTarget | None]:
+    return [target.anthropic for route in routes for target in route.targets]
 
 
 def body_routed(shape: str) -> bool:
@@ -468,6 +503,7 @@ def _fragment(
     ET.SubElement(refusal, "set-status", {"code": "404", "reason": "Not Found"})
     _json_response(refusal, NOT_FOUND_BODY)
     _append_rewrites(fragment, shape, pool_operations(shape))
+    append_pool_route(fragment, _anthropic(routes))
     return fragment
 
 
@@ -745,8 +781,11 @@ def _api_policy(
                     (ET.SubElement(attempts, "when", {"condition": f"@({condition})"}), target)
                 )
                 start = end + 1
-        for parent, target in placements:
+        for index, (parent, target) in enumerate(placements):
             _target(parent, target, rewrite=rewrite)
+            append_attempt_processing(
+                parent, target.anthropic, [item.anthropic for item in route.targets[:index]]
+            )
             if keyed:
                 _credential(parent, target, shape, drop_token=identity, drop_key=route_keyed)
     ET.SubElement(
@@ -758,7 +797,7 @@ def _api_policy(
 
     outbound = ET.SubElement(policies, "outbound")
     ET.SubElement(outbound, "base")
-    for header in MEMBER_RESPONSE_HEADERS:
+    for header in (*MEMBER_RESPONSE_HEADERS, *pool_response_headers(_anthropic(routes))):
         ET.SubElement(outbound, "set-header", {"name": header, "exists-action": "delete"})
     # A member's error names its deployment, region, or tier. Retry-After survives.
     answered = ET.SubElement(outbound, "choose")
@@ -793,7 +832,7 @@ def render_pool_policy(
     fragment_analysis = analyze_policy(fragment_xml)
     api_analysis = analyze_policy(api_policy_xml)
     _describe_attempt_traces(api_analysis.facets)
-    facets = [*fragment_analysis.facets, *api_analysis.facets]
+    facets = [*fragment_analysis.facets, *api_analysis.facets, *pool_facets(_anthropic(routes))]
     _describe_credentials(facets, shape)
     return PublicationPolicy(
         fragment_xml=fragment_xml,
@@ -1024,16 +1063,30 @@ def _resolve_pool_token_grant(
     says nothing about grants the caller lacks.
     """
 
-    _variable(
-        parent,
-        "mosaic-token-match",
-        _token_lookup(
-            pool, grants, delegated_scope=delegated_scope, application_role=application_role
-        ),
-    )
-    _split_match(parent, "mosaic-token-match", "mosaic-token-grant", "mosaic-token-cost-center")
+    attributed = _has_attribution(grants)
+    if attributed:
+        _attributed_match(
+            parent,
+            pool,
+            grants,
+            delegated_scope=delegated_scope,
+            application_role=application_role,
+            keyed=True,
+        )
+    else:
+        _variable(
+            parent,
+            "mosaic-token-match",
+            _token_lookup(
+                pool, grants, delegated_scope=delegated_scope, application_role=application_role
+            ),
+        )
+    _split_token_match(parent, attributed=attributed)
     if any(grant.is_group_grant for grant in grants):
         _variable(parent, "mosaic-member", _token_member_lookup(pool, grants))
+    if attributed:
+        # The list of held grants already says whether the caller holds the model elsewhere.
+        return
     elsewhere = ET.SubElement(
         ET.SubElement(parent, "choose"),
         "when",
@@ -1114,7 +1167,7 @@ def _governed_fragment(
     if not (settings.keys_enabled or settings.entra_enabled):
         _deny(fragment, reason="access-off")
         return fragment
-    _credential_prelude(fragment, settings)
+    _credential_prelude(fragment, settings, grants)
 
     # The pool model the call names. One the pool doesn't serve leaves the model ID empty, and is
     # refused exactly like one the caller holds no grant to, so a refusal never says which
@@ -1155,14 +1208,8 @@ def _governed_fragment(
                 code=401,
                 message=COST_CENTER_KEYS_OFF_DENIED,
             )
-        # A key serves one cost center. A header naming another is refused rather than ignored.
-        _reject(
-            key,
-            f'@({_COST_CENTER_HEADER} != "" && {_COST_CENTER_HEADER} != {_KEY_COST_CENTER})',
-            reason="cost-center-mismatch",
-            message=COST_CENTER_MISMATCH_DENIED,
-        )
-        _variable(key, "mosaic-cc", f"@({_KEY_COST_CENTER})")
+        # A key serves one cost center.
+        _key_cost_center(key, pool, grants)
 
     if settings.entra_enabled:
         token = ET.SubElement(
@@ -1170,6 +1217,11 @@ def _governed_fragment(
         )
         _validate_token(token, tenant_id=pool.tenant_id, audience=snapshot.audience)
         _variable(token, "mosaic-token-held", "")
+        attributed = _has_attribution(grants)
+        if attributed:
+            _variable(token, "mosaic-held", "")
+            _variable(token, "mosaic-held-codes", "")
+            _variable(token, "mosaic-cost-center-refusal", "")
         by_model: dict[str, list[PoolAccessGrant]] = defaultdict(list)
         for grant in grants:
             by_model[grant.pool_model_id].append(grant)
@@ -1188,6 +1240,9 @@ def _governed_fragment(
                     delegated_scope=delegated_scope,
                     application_role=application_role,
                 )
+        if attributed:
+            # Only for a model the caller holds, so these say nothing about any other.
+            _reject_undecided(token)
         # The refusals below apply to every model alike, so none can tell a model the pool
         # doesn't serve from one the caller doesn't hold, or which models have group grants.
         if _requires_token_group_claims(grants):
@@ -1204,6 +1259,7 @@ def _governed_fragment(
             reason="cost-center",
             with_caller=True,
             message=COST_CENTER_DENIED,
+            named=True,
         )
         _reject(token, f"@(String.IsNullOrEmpty({model_id}))", reason="model", with_caller=True)
         _reject(
@@ -1266,6 +1322,7 @@ def _governed_fragment(
     add_shape_headers(fragment, shape)
     _authenticate(fragment, shape, routes, azure_cloud=snapshot.azure_cloud)
     _append_rewrites(fragment, shape, operations)
+    append_pool_route(fragment, _anthropic(routes))
     return fragment
 
 
@@ -1360,14 +1417,14 @@ def _governed_facets(
                 "Security-group grants accept Microsoft Entra tokens only; they have no APIM "
                 "subscription key path.",
                 "Security-group grant limits apply separately to each validated member object ID.",
-                "A direct user or application grant to the caller wins before any group grant is "
-                "considered.",
+                "Under one cost center, a direct user or application grant to the caller wins "
+                "before any group grant is considered.",
             ]
         )
         attributes["security-group-grants"] = str(group_grants)
     if settings.entra_enabled:
         details.extend(cost_center_group_details(enabled))
-    details.extend(cost_center_details())
+    details.extend(cost_center_details(enabled))
     attributes["cost-centers"] = str(len({grant.cost_center_id for grant in enabled}))
     summary = f"Requires {' or '.join(methods)}." if methods else "All model access is denied."
     facets = [
@@ -1476,6 +1533,7 @@ def render_governed_pool_policy(
         delegated_scope=delegated_scope,
         application_role=application_role,
     )
+    facets.extend(pool_facets(_anthropic(routes)))
     return PublicationPolicy(
         fragment_xml=fragment_xml,
         api_policy_xml=api_policy_xml,
@@ -1516,4 +1574,5 @@ __all__ = [
     "render_governed_pool_policy",
     "render_pool_policy",
     "template_parameters",
+    "with_anthropic_targets",
 ]

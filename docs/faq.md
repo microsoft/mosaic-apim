@@ -186,9 +186,18 @@ to the backend. A subscription key already selects its cost center; a conflictin
 rejected. Neither a personal default nor the tenant default adds anyone to a custom center's
 Entra group or creates resource permission.
 
-The header is optional. For token calls without one, selection prefers a direct grant under the
-caller's default center, then other direct grants oldest first, then matching group grants by
-precedence. Limits and attribution follow the selected grant. See [cost-center selection](cost-centers.md#choose-a-cost-center-on-a-call).
+Limits and attribution follow the selected grant. See [cost-center selection](cost-centers.md#choose-a-cost-center-on-a-call).
+
+## Who pays when a call doesn't name a cost center?
+
+The header is optional, so the gateway chooses among the grants the caller already holds. It uses a
+priority you set for them, their own default, your order of cost centers, your organization's default,
+then their oldest individual grant and their most generous group grant. If you set none of these, a
+member of two cost centers with Automatic access is charged to the more generous one.
+
+You can require the header, or ignore it, for everyone or for one model, cost center or grant. Set it
+all on **Cost centers > Attribution**, and use **Who pays?** there to check one caller. See
+[Decide who pays without the header](cost-centers.md#decide-who-pays-without-the-header).
 
 ## Are the dashboard and portal querying KQL on every page view?
 
@@ -218,12 +227,35 @@ FX, or percentage/fixed-dollar markup policy. Billing data can arrive late even 
 a changed extract needs a new review, not a silent historical rewrite. See [pricing](pricing.md) and
 [Microsoft's cost-data timing guidance](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/understand-cost-mgt-data).
 
+## How current are MOSAIC's model prices?
+
+As current as your release, or the last public catalog an administrator activated. MOSAIC's
+repository rereads Azure's public prices every week, and a maintainer reviews what changed. To use
+those prices before you upgrade, import
+[the published package](pricing.md#the-published-package) in **Pricing > Public catalog**. Nothing
+activates by itself, and your manual and billing-derived prices are kept. A new model has no price
+until someone reviews which meters it's billed on.
+
 ## Can each person have their own budget?
 
 Yes. A cost center, General included, can define roles, such as Daily user at $50 a month and Engineer
 at $100, and assign them through Entra groups. Amounts are in dollars or tokens, per day, week or
 month, and a role can block only the person who used theirs up. The cost center's shared budget still
 applies to everyone together. See [budgets by role](budgets-and-alerts.md#budgets-by-role).
+
+## What can a cost center's contact see and change?
+
+They see their own cost centers' spend, budgets and limits, including each person's name and use, and
+decide who joins and who gets resources. They change nothing else themselves: a budget or setting change
+is a request that an administrator approves. Being a contact gives no access to a model. See
+[what a contact can see and ask for](cost-centers.md#what-a-contact-can-see-and-ask-for).
+
+## Why didn't a contact get an email about a request?
+
+Email and Teams messages start off for everyone. The contact turns them on for **Access requests** in
+**Notification preferences**, and an administrator must have that channel set up. The request is in the
+portal inbox and queue either way. See
+[notices to cost-center contacts](approvals-and-notifications.md#notices-to-cost-center-contacts).
 
 ## Is a dollar budget a hard spending cap?
 
@@ -253,12 +285,22 @@ interchangeable. See [model pools](model-pools.md).
 No. Inventory detection, deployment discovery, publication, token metering, and pricing are
 different capabilities. Current publishing paths distinguish Azure OpenAI, Foundry model
 inference, and Anthropic Messages shapes; Claude on AWS Bedrock is available as a key-authenticated
-pool-member path. Anthropic token metering needs an eligible v2 APIM tier; classic tiers can use
+pool-member path, and Claude from the Anthropic API can be published on its own or in a pool. Anthropic token metering needs an eligible v2 APIM tier; classic tiers can use
 call limits instead.
 
 Creating an Azure model deployment is another distinct, explicit, potentially billable operation:
 it does not automatically publish it, grant access, or add it to a pool. See
 [model endpoints](model-endpoints.md), [publishing](model-publishing.md), and [pools](model-pools.md).
+
+## Can I use Claude directly from Anthropic?
+
+Yes. Register the [Anthropic API](model-endpoints.md#anthropic-api-endpoints) with a key kept in Key
+Vault, then publish its models or add them to a Claude pool. Callers use the same address as for
+Claude on Foundry.
+
+Anthropic processes those requests outside Azure. By default it may process them outside the United
+States. Turn on **Require US processing** on the endpoint to prevent that, for 10% more. See
+[model providers](model-providers.md#what-works-today) for its FedRAMP status.
 
 ## Can models and MCP servers run on-premises or in another cloud?
 
@@ -302,11 +344,20 @@ don't belong to a team. See [Cost centers](cost-centers.md).
 
 ## Can I use a provider that isn't listed, or any OpenAI-compatible one?
 
-Not for live calls yet. You can register an OpenAI-compatible endpoint with a public HTTPS address, a
-Key Vault secret and exact model names, but MOSAIC can't forward calls to it until
-[#130](https://github.com/microsoft/mosaic-apim/issues/130) is done. After that, such a provider
-won't need its own adapter. See [model providers](model-providers.md) for what works today, and
+Yes, if the provider serves Chat Completions over public HTTPS. Register it as
+[OpenAI compatible](model-endpoints.md#openai-compatible-endpoints) with its address, a Key Vault
+secret and exact model names. It needs no adapter of its own. The gateway's part has been
+[proven with a pretend model](verification.md#compatible-chat-proof-2026-12-22), not with each
+provider, so try yours outside production first. Your data leaves Azure when you use one. See
+[model providers](model-providers.md) for what works today, and
 [ADR 0034](adr/0034-next-model-providers.md) for which providers come next.
+
+## Why does the review say a gateway check is "Not proven"?
+
+Some behavior can only be shown by a real gateway, such as counting a format's tokens or refusing a
+server with the wrong certificate. MOSAIC lists those checks in the review of a model outside Azure
+and keeps Apply off until each one has recorded evidence. You don't run them: they come with a
+MOSAIC release. The settings you saved stay as they are.
 
 ## Can commercial MOSAIC manage Azure Government?
 

@@ -8,7 +8,8 @@
 - [Endpoint and gateway access](#endpoint-and-gateway-access)
 - [Endpoints reached with an API key](#endpoints-reached-with-an-api-key)
 - [AWS Bedrock endpoints](#aws-bedrock-endpoints)
-- [Native Google Vertex AI and custom chat](#native-google-vertex-ai-and-custom-chat)
+- [Anthropic API endpoints](#anthropic-api-endpoints)
+- [Google Vertex AI and OpenAI-compatible endpoints](#native-google-vertex-ai-and-custom-chat)
 
 [Model providers](model-providers.md) compares what each provider supports today, and explains how to
 add one.
@@ -23,7 +24,8 @@ managed identity can't reach, such as one in another Microsoft Entra tenant, can
 registered by URL with an API key held in Key Vault; see
 [Endpoints reached with an API key](model-endpoints.md#endpoints-reached-with-an-api-key). A
 [model pool](model-pools.md) for Claude can also use Claude on
-[AWS Bedrock endpoints](model-endpoints.md#aws-bedrock-endpoints).
+[AWS Bedrock endpoints](model-endpoints.md#aws-bedrock-endpoints) and
+[Anthropic API endpoints](model-endpoints.md#anthropic-api-endpoints).
 
 Azure endpoints registered by resource ID have three separately checked access relationships:
 
@@ -221,23 +223,29 @@ the name between MOSAIC's last read and PUT. Avoid concurrent external deploymen
 account. Provisioning does not publish to APIM, create a grant, or add a pool member; batch
 deployments remain ineligible for synchronous publication and pools.
 
-API-key-only Azure registrations, AWS Bedrock, and OpenAI-compatible endpoints do not support this
-management workflow. Commercial and Government resources use their stored cloud and management
+API-key-only Azure registrations, AWS Bedrock, the Anthropic API, and OpenAI-compatible endpoints do
+not support this management workflow. Commercial and Government resources use their stored cloud and management
 connection throughout. See [ADR 0028](adr/0028-reviewed-azure-model-deployment.md).
 
-## Native Google Vertex AI and custom chat
+<a id="native-google-vertex-ai-and-custom-chat"></a>
 
-These are explicit, separately governed registration contracts, not Azure account discovery.
-**Register** saves endpoint, environment, exact declared models and credential references only.
-**Check configuration** is offline for these providers: it does not fetch credentials, resolve
-DNS, contact Google or test a key. A URL, declaration or successful synthetic protocol test is not
-proof that the gateway can invoke a model.
+## Google Vertex AI and OpenAI-compatible endpoints
 
-The shared Guided release keeps **Register**, **Review**, **Apply publication**, and **Grant and
-connect** separate. Saving publication intent does not create a plan. Explicit Review describes
-the route, authentication, gateway blockers and caller consequences without changing APIM.
-Unresolved execution evidence keeps Apply blocked on the server as well as in the console.
-Neither declaration, publication intent nor a saved grant means a usable connection.
+These models run outside Azure, so MOSAIC can't discover them. You register the address, the exact
+model IDs and, where one is needed, the Key Vault secret that holds the key.
+
+**Your data leaves Azure.** Prompts, images and function messages go to the provider you register.
+Azure's regions and compliance commitments don't cover them there. MOSAIC says so when you register
+and again in the review, and leaves the decision to you.
+
+**Register**, **Review**, **Apply publication**, and **Grant and connect** are separate steps.
+Registering saves settings only: it reads no key, contacts no provider and gives nobody access.
+
+Apply opens for a format only when MOSAIC has proven it on a real gateway. The review lists each
+check and whether it's **Confirmed** or **Not proven**, and the server refuses Apply until all of
+them are confirmed. These checks ship with MOSAIC; you don't run them.
+[ADR 0037](adr/0037-forwarding-to-openai-compatible-endpoints.md) explains them, and
+[verification](verification.md#models-outside-azure) records the evidence.
 
 ### Native Vertex contract
 
@@ -272,32 +280,46 @@ uses a separate operation; APIM token-policy documentation listing a schema is n
 recognition or counters for that operation. Missing accounting evidence means unknown, not zero
 cost or free usage.
 
-### Approved-public-HTTPS custom chat
+### OpenAI-compatible endpoints
 
-Choose **OpenAI compatible** to opt a new registration explicitly into the custom-chat contract.
-Supply an approved public HTTPS origin/base path, a Key Vault credential reference and exact
-case-sensitive model declarations. Only Chat Completions is in scope. Inline images and
-application-executed functions are allowed; remote media and server-executed tools are not.
-Slash-qualified model IDs remain body values and never become URL paths.
+Choose **OpenAI compatible** for any provider that serves Chat Completions over public HTTPS. Give:
 
-Equivalent default bases such as `https://chat.example.com` and
-`https://chat.example.com/v1` identify the same effective `/v1/chat/completions` destination
-within one environment. Distinct environments keep separate endpoint and credential IDs.
-Existing legacy IDs are not silently migrated. Case-only sibling declarations are rejected
-because downstream accounting keys cannot yet distinguish them, while request matching remains
-exact and case-sensitive.
+- **Endpoint URL.** The provider's address with its base path. MOSAIC adds `/chat/completions`, and
+  uses `/v1` if you give no path.
 
-Host admission rejects private/loopback/link-local/metadata addresses, non-HTTPS URLs,
-credentials in URLs, ambiguous encodings and unsupported ports. Public host syntax alone does
-not prove DNS-rebinding protection or constrained gateway egress. No registration probe is made;
-runtime stays unavailable until that execution boundary has controlled evidence. Eventual
-forwarding must remain unbuffered, accept only the reviewed operation/query and never follow
-credentialed redirects. Self-hosted APIM ingress/association work does not establish private
-model-backend reachability.
+  | Provider | Endpoint URL |
+  | --- | --- |
+  | Most servers | `https://models.example.com/v1` |
+  | Groq | `https://api.groq.com/openai/v1` |
+  | Fireworks AI | `https://api.fireworks.ai/inference/v1` |
+  | Cohere | `https://api.cohere.ai/compatibility/v1` |
 
-No live provider call, permission assignment, deployment or gateway change is part of these
-offline workflows. See the [Phase 10 gates](e2e/roadmap.md#phase-10-gemini-and-aws-bedrock)
-for the separate owner-approved live prerequisites.
+- **Key Vault secret URI.** The secret that holds the provider's key. MOSAIC stores the URI, never
+  the key.
+- **Model IDs.** Exactly as the provider spells them. A slash is fine. Two IDs that differ only in
+  case are refused, because usage couldn't be told apart.
+
+MOSAIC refuses private, local and metadata addresses, IP addresses, other ports, and addresses with
+a query or a credential. The same address can be registered once in each environment.
+
+**What callers can send.** Standard Chat Completions requests, with text, inline PNG or JPEG
+images, and function tools that the caller's own application runs. Remote images, audio, files,
+tools the provider runs, and fields outside the standard are refused with a 400. The Responses API
+and embeddings aren't included.
+
+**What the gateway does.** It removes every credential the caller sent, adds the provider's key,
+and sends the call only to the registered address. It checks that server's certificate before
+sending the key, and never follows a redirect.
+
+**Checking access.** MOSAIC confirms that it and each gateway can read the key from Key Vault. It
+doesn't send the key to the provider, so a wrong key or an unavailable model shows up on the first
+authorized call.
+
+**Streaming.** Ask callers to set `stream_options.include_usage`. Without it a stream can end with
+no token count, and MOSAIC records that call's usage as unknown, not zero.
+
+An endpoint registered before this option existed keeps working as a saved record. It can't be
+published until you opt it in.
 
 ## Endpoint and gateway access
 
@@ -391,10 +413,8 @@ Azure can take several minutes, and occasionally longer, to apply a new role. So
 for `Reader` on its own identity to read an endpoint or to scan subscriptions, it says so: if
 **Check access** or the scan still fails right after the grant, wait a few minutes and try again.
 
-OpenAI-compatible endpoints are registered with a Key Vault secret identifier the operator created.
-MOSAIC stores the URI only; discovery for those endpoints is not implemented yet. An explicit
-**Check access** request reports that verification is unsupported instead of recording a completed
-check. An Azure OpenAI or Foundry URL isn't registered as OpenAI-compatible: it takes the key path below.
+An Azure OpenAI or Foundry URL isn't registered as OpenAI-compatible: it takes the key path below.
+For other providers, see [OpenAI-compatible endpoints](#openai-compatible-endpoints).
 
 ## Endpoints reached with an API key
 
@@ -552,3 +572,70 @@ What MOSAIC does with it:
 - **It warns that token counting may fail on `bedrock-runtime`.** AWS documents the Anthropic
   API's token counting only on `bedrock-mantle` hosts, so a pool's plan says a token count sent to
   a `bedrock-runtime` member may fail. A governed pool doesn't offer token counting.
+
+## Anthropic API endpoints
+
+MOSAIC can use Claude directly from Anthropic, at `https://api.anthropic.com`, with an API key held in
+Key Vault. A model can be [published on its own](model-publishing.md#claude-from-the-anthropic-api) or
+join a Claude [model pool](model-pools.md#claude-on-the-anthropic-api). Requests to these models,
+prompts included, leave Azure, and Anthropic processes them.
+[ADR 0039](adr/0039-anthropic-api.md) records the design.
+
+1. **Create an API key** in the Claude Console, scoped to the one workspace whose models you want to
+   serve. A key scoped to the whole organization doesn't work here. Don't use an administrator key. It manages your whole organization and can't call a model. MOSAIC refuses
+   a Console administrator key you paste, and flags one it reads from Key Vault. It can't recognize one
+   made in claude.ai.
+2. **Register the endpoint.** On the Models page, **Register endpoint** > **Anthropic API**. Paste the
+   key, which MOSAIC keeps as it does an Azure key, or give the URI of the Key Vault secret that holds
+   it. The address is filled in, because there's only one. The same request is
+   `POST /api/v1/model-endpoints` with `provider` set to `anthropic`.
+3. **Declare the model IDs to serve**, such as `claude-sonnet-4-6`, up to 50.
+4. **Decide where requests are processed.** Turn on **Require US processing** to keep inference in the
+   United States. It's off by default.
+5. **Check the key.** After you register, choose **Check key** on the endpoint.
+
+What MOSAIC does with it:
+
+- **It tells endpoints apart by name.** Every Anthropic customer shares one host, and a key belongs to
+  one workspace. Register one endpoint for each workspace, such as production and development, and
+  give each its own name.
+- **It sends the key to Anthropic only when you choose Check key.** See [Check key](#check-key).
+- **It keeps callers in your workspace.** The gateway removes any key and any `anthropic-workspace-id`
+  header a caller sends.
+- **It accepts only Anthropic's host.** Any other address, port or path is refused, because the
+  gateway sends that address a key.
+- **It leaves the price to an administrator**, under the `anthropic` cloud. See
+  [prices for the Anthropic API](pricing.md#the-anthropic-api).
+
+### Check key
+
+Registering an endpoint or replacing its key only reads the key from Key Vault. The page then says
+**Key not checked yet**. **Check key** sends the key to Anthropic once, in a request that lists models
+and runs none. MOSAIC sends it, not your gateway.
+
+| The page says | What it means |
+| --- | --- |
+| **Anthropic accepts the key** | The key works. It isn't proof that the key may call a particular model |
+| **Anthropic refused the key** | It may be wrong, expired or turned off. With HTTP 403, it may lack permission, or your organization's IP allowlist may leave out MOSAIC |
+| **MOSAIC couldn't check the key** | Anthropic didn't answer, or its answer settled nothing. This isn't a refusal. HTTP 400 can mean that the key is scoped to the whole organization |
+
+A refusal doesn't stop you from publishing. If you use an IP allowlist, add your gateway's outbound
+address as well as MOSAIC's, because each calls from its own.
+
+### Require US processing
+
+When this is on, the gateway sets `inference_geo` to `us` on every message, whatever the caller asked
+for. [Anthropic charges 10% more](https://platform.claude.com/docs/en/manage-claude/data-residency)
+for it, and MOSAIC adds that to its estimates. Models before Claude 4.6 refuse the setting, so calls to
+them fail while it's on. Token counts don't take it.
+
+When it's off, Anthropic follows its workspace's own default, which is anywhere unless you changed it,
+and a caller who sends `inference_geo` gets what they asked for. MOSAIC says requests may leave the
+United States when a model is reviewed, and doesn't block it.
+
+Changing the setting changes nothing on a gateway by itself. Review and apply each publication and
+pool that uses the endpoint again. Until then, they keep the setting they were last applied with.
+Estimates change straight away, for past days too.
+
+It covers where Anthropic runs the model. Where Anthropic stores data is a workspace setting in the
+Claude Console.

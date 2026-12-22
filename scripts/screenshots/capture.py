@@ -156,12 +156,15 @@ REDACTION_PATTERNS = [
     r"graph\.microsoft\.us|trafficmanager\.net)\b",
     r"\b(?:graph\.microsoft\.(?:com|us)|dod-graph\.microsoft\.us|"
     r"microsoftgraph\.chinacloudapi\.cn)\b",
+    r"\bapi\.anthropic\.com\b",
     r"\bbedrock-(?:mantle\.[a-z0-9-]+\.api\.aws|runtime\.[a-z0-9-]+\.amazonaws\.com)\b",
     r"//iam\.googleapis\.com/[^\s\"'<>]+",
     r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.googleapis\.com\b",
     r"\bfictional-vertex-project\b",
     r"\bFictional (?:Vertex US|Gemini review)\b",
     r"\bfictional-vertex-us[a-z0-9._/-]*\b",
+    r"\bFictional (?:compatible provider|chat release)\b",
+    r"\bfictional-compatible-provider[a-z0-9._/-]*",
     # IPv4 addresses, such as gateway egress addresses.
     r"\b\d{1,3}(?:\.\d{1,3}){3}\b",
     # MOSAIC record IDs and the APIM names derived from them, such as modelApi_<32 hex>,
@@ -437,6 +440,37 @@ def _fictional_edge(page: Page) -> None:
     _settle(page)
 
 
+def open_contact_center(path: str) -> Action:
+    """Add the fictional contact's second center, then open a page about it.
+
+    ``{center}`` and ``{change}`` in the path are its ID and its waiting change request's.
+    """
+
+    def act(page: Page) -> None:
+        api = page.evaluate("window.__MOSAIC_CONFIG__.apiBaseUrl")
+        if not isinstance(api, str) or not re.fullmatch(r"http://127\.0\.0\.1:\d+", api):
+            raise CaptureError("Contact captures require the local fictional API.")
+        added = page.request.post(f"{api}/_demo/contact-center")
+        if not added.ok:
+            raise CaptureError("The fictional contact's cost center was not available.")
+        ids = added.json()
+        target = path.format(center=ids["centerId"], change=ids["changeRequestId"])
+        page.goto(page.evaluate("window.location.origin") + target)
+        _settle(page)
+
+    return act
+
+
+def draft_change_request(page: Page) -> None:
+    """Fill the change form. Nothing is sent."""
+
+    page.get_by_role("spinbutton", name="New shared budget").fill("200")
+    page.get_by_role("textbox", name="Why").fill(
+        "The research pilot runs into next month, and the forecast passes the "
+        "budget before this month ends."
+    )
+
+
 def _review_fictional_edge(page: Page) -> None:
     _fictional_edge(page)
     click_button("Publish a model")(page)
@@ -685,6 +719,24 @@ def open_automatic_access(model: str, cost_center: str, *, connection: bool = Fa
     return act
 
 
+def explain_cost_center_header(page: Page) -> None:
+    page.get_by_role("button", name="About the cost center header", exact=True).click()
+    info = page.get_by_role("dialog", name="About the cost center header", exact=True)
+    info.get_by_text(re.compile(r"^Why: ")).wait_for()
+    info.get_by_text("How the cost center is chosen", exact=True).click()
+
+
+def check_who_pays(caller: str, resource: str) -> Action:
+    def act(page: Page) -> None:
+        card = page.get_by_role("region", name="Who pays?", exact=True)
+        card.get_by_role("combobox", name="Caller", exact=True).select_option(label=caller)
+        card.get_by_role("combobox", name="Resource", exact=True).select_option(label=resource)
+        card.get_by_role("button", name="Check", exact=True).click()
+        card.get_by_text(re.compile(r"^Without the header: ")).wait_for()
+
+    return act
+
+
 def select_access_offering(cloud: str) -> Action:
     def act(page: Page) -> None:
         select = page.get_by_role("dialog").get_by_role(
@@ -889,14 +941,20 @@ def verify_guided_workspace(page: Page) -> None:
 
 
 def review_bedrock_release(page: Page) -> None:
-    _review_declared_release(page, vertex=False)
+    _review_declared_release(page, "bedrock")
 
 
 def review_vertex_release(page: Page) -> None:
-    _review_declared_release(page, vertex=True)
+    _review_declared_release(page, "vertex")
 
 
-def _review_declared_release(page: Page, *, vertex: bool) -> None:
+def review_compatible_release(page: Page) -> None:
+    _review_declared_release(page, "compatible")
+
+
+def _review_declared_release(
+    page: Page, release: Literal["bedrock", "vertex", "compatible"]
+) -> None:
     """Create only fictional saved intent through the normal API; never apply the review."""
 
     api_base = page.evaluate("window.__MOSAIC_CONFIG__.apiBaseUrl")
@@ -916,9 +974,16 @@ def _review_declared_release(page: Page, *, vertex: bool) -> None:
         return response.json()
 
     endpoints = get("/api/v1/model-endpoints")
-    endpoint_name = "Fictional Vertex US" if vertex else "Fictional Bedrock East"
-    publication_name = "Fictional Gemini review" if vertex else "Fictional Claude release"
-    model_id = "gemini-3.8-flash" if vertex else "anthropic.claude-sonnet-5"
+    vertex = release == "vertex"
+    endpoint_name, publication_name, model_id = {
+        "bedrock": (
+            "Fictional Bedrock East", "Fictional Claude release", "anthropic.claude-sonnet-5",
+        ),
+        "vertex": ("Fictional Vertex US", "Fictional Gemini review", "gemini-3.8-flash"),
+        "compatible": (
+            "Fictional compatible provider", "Fictional chat release", "fictional/Exact-Model",
+        ),
+    }[release]
     endpoint = next((item for item in endpoints if item["name"] == endpoint_name), None)
     if endpoint is None:
         registration: dict[str, object] = {
@@ -944,6 +1009,17 @@ def _review_declared_release(page: Page, *, vertex: bool) -> None:
                 },
                 "deployments": [{
                     "deploymentName": model_id, "modelName": model_id, "apiShape": "vertexGemini",
+                }],
+            }
+        elif release == "compatible":
+            registration = {
+                "provider": "openAiCompatible", "compatibleChat": True,
+                "endpoint": "https://models.contoso.com/openai/v1",
+                "credentialSecretUri":
+                    "https://kv-contoso-ai.vault.azure.net/secrets/demo-custom-key",
+                "name": endpoint_name, "environment": "production",
+                "deployments": [{
+                    "deploymentName": model_id, "modelName": model_id, "apiShape": "openAiChat",
                 }],
             }
         endpoint = post("/api/v1/model-endpoints", registration)
@@ -974,6 +1050,37 @@ def _review_declared_release(page: Page, *, vertex: bool) -> None:
     if vertex and apply.is_enabled():
         raise CaptureError("Unproved Vertex execution must remain blocked")
     verify_guided_workspace(page)
+
+
+# Fictional. The console masks it, and the demo has nothing that could send it to Anthropic.
+ANTHROPIC_DEMO_KEY = "demo-anthropic-key-not-a-real-key-0000"
+
+
+def open_anthropic_endpoint(page: Page) -> None:
+    """Register a fictional Anthropic endpoint through the normal API. Never choose Check key."""
+
+    api = page.evaluate("window.__MOSAIC_CONFIG__.apiBaseUrl")
+    if not isinstance(api, str) or not re.fullmatch(r"http://127\.0\.0\.1:\d+", api):
+        raise CaptureError("The Anthropic fixture requires the injected loopback demo API")
+    name = "Claude research"
+    endpoints = page.request.get(f"{api}/api/v1/model-endpoints")
+    if not endpoints.ok:
+        raise CaptureError(f"Fictional Anthropic fixture read failed: {endpoints.status}")
+    if not any(item["name"] == name for item in endpoints.json()):
+        saved = page.request.post(f"{api}/api/v1/model-endpoints", data={
+            "provider": "anthropic", "apiKey": ANTHROPIC_DEMO_KEY,
+            "name": name, "environment": "production",
+            "anthropic": {"usProcessingOnly": True},
+            "deployments": [
+                {"deploymentName": model, "modelName": model, "apiShape": "anthropicMessages"}
+                for model in ("claude-opus-5-6", "claude-sonnet-5-6")
+            ],
+        })
+        if not saved.ok:
+            raise CaptureError(f"Fictional Anthropic fixture save failed: {saved.status}")
+    page.reload()
+    click_button(name)(page)
+    wait_for_text("Key not checked yet")(page)
 
 
 SHOTS: list[Shot] = [
@@ -1618,6 +1725,16 @@ SHOTS: list[Shot] = [
         height=1350,
     ),
     Shot(
+        "console-cost-center-attribution",
+        "console",
+        "/cost-centers?tab=attribution",
+        "light",
+        "When a call names no cost center",
+        # Checking reads the last applied policy. Nothing here is saved.
+        actions=(check_who_pays("Megan Bowen", "GPT-4o"),),
+        height=1900,
+    ),
+    Shot(
         "console-cost-center-detail",
         "console",
         "/cost-centers",
@@ -2114,6 +2231,21 @@ SHOTS: list[Shot] = [
         height=1240,
     ),
     Shot(
+        "portal-cost-center-header",
+        "portal",
+        "/access",
+        "dark",
+        "My access",
+        # The same grant, with what the header does for Megan and who pays without it.
+        actions=(
+            open_grant_connection("gpt-4o", "General"),
+            wait_for_text("Cost center header"),
+            scroll_to_text("Cost center header", margin=96),
+            explain_cost_center_header,
+        ),
+        height=1000,
+    ),
+    Shot(
         "portal-pool-connection",
         "portal",
         "/access",
@@ -2203,12 +2335,14 @@ SHOTS: list[Shot] = [
         height=1450,
     ),
     Shot(
-        "portal-approval-queue", "portal", "/approvals", "light", "Approval queue",
-        actions=(wait_for_text("Customer Support"), wait_for_text("GPT-4o mini")),
+        "portal-approval-queue", "portal", "/managed-cost-centers?tab=approvals", "light",
+        "Customer Support",
+        actions=(wait_for_text("GPT-4o mini"),),
         delegated_reviewer=True,
     ),
     Shot(
-        "portal-approval-review", "portal", "/approvals", "light", "Approval queue",
+        "portal-approval-review", "portal", "/managed-cost-centers?tab=approvals", "light",
+        "Customer Support",
         actions=(
             click_link("GPT-4o mini"),
             wait_for_text("Recorded form v3"),
@@ -2307,6 +2441,20 @@ SHOTS: list[Shot] = [
         actions=(click_tab("AWS Bedrock"),), height=1500,
     ),
     Shot(
+        "console-register-anthropic", "console", "/models?register=1", "light",
+        "Register model endpoint",
+        # Filled in and never submitted.
+        actions=(
+            click_tab("Anthropic API"),
+            fill_labelled(r"^Anthropic API key", ANTHROPIC_DEMO_KEY),
+            fill_text("Model 1 ID", "claude-opus-5-6"),
+            click_button("Add a model"),
+            fill_text("Model 2 ID", "claude-sonnet-5-6"),
+            fill_textbox("Display name", "Claude research"),
+        ),
+        height=1240,
+    ),
+    Shot(
         "console-register-vertex", "console", "/models?register=1", "light",
         "Register model endpoint",
         actions=(
@@ -2331,7 +2479,7 @@ SHOTS: list[Shot] = [
         "Register model endpoint",
         actions=(
             click_tab("OpenAI compatible"),
-            fill_textbox("Endpoint URL", "https://models.contoso.com/v1"),
+            fill_textbox("Endpoint URL", "https://models.contoso.com/openai/v1"),
             fill_textbox("Key Vault secret URI",
                          "https://kv-contoso-ai.vault.azure.net/secrets/demo-custom-key"),
             fill_text("Model 1 ID", "fictional/Exact-Model"),
@@ -2348,12 +2496,20 @@ SHOTS: list[Shot] = [
         "Publish a model", actions=(review_vertex_release,), width=390, height=3400,
     ),
     Shot(
+        "console-compatible-release", "console", "/models", "light", "Publish a model",
+        actions=(review_compatible_release,), height=2300,
+    ),
+    Shot(
         "console-bedrock-release", "console", "/models", "light", "Publish a model",
         actions=(review_bedrock_release,), height=1700,
     ),
     Shot(
         "console-bedrock-release-mobile", "console", "/models", "dark", "Publish a model",
         actions=(review_bedrock_release,), width=390, height=1600,
+    ),
+    Shot(
+        "console-anthropic-endpoint", "console", "/models?tab=endpoints", "dark",
+        "Model endpoints", actions=(open_anthropic_endpoint,), height=2000,
     ),
     # Register the fictional edge parent after the provider reviews.
     Shot(
@@ -2393,6 +2549,88 @@ SHOTS: list[Shot] = [
             wait_for_text("Publications on this runtime"),
         ),
         height=1100,
+    ),
+    # These add a contact, two roles and a waiting request to Customer Insights, so they follow
+    # every shot that shows that center or the pending count.
+    Shot(
+        "portal-managed-center",
+        "portal",
+        "/managed-cost-centers",
+        "light",
+        "Only this cost center is shown",
+        actions=(
+            open_contact_center("/managed-cost-centers/{center}"),
+            wait_for_text("An administrator reviews it."),
+            wait_for_text("Notification preferences"),
+            wait_for_text("Spend by day"),
+        ),
+        height=1050,
+        delegated_reviewer=True,
+    ),
+    Shot(
+        "portal-managed-center-usage",
+        "portal",
+        "/managed-cost-centers",
+        "light",
+        "Only this cost center is shown",
+        actions=(
+            open_contact_center("/managed-cost-centers/{center}?tab=usage"),
+            wait_for_text("What it is spent on"),
+        ),
+        height=1450,
+        delegated_reviewer=True,
+    ),
+    Shot(
+        "portal-managed-center-budgets",
+        "portal",
+        "/managed-cost-centers",
+        "dark",
+        "Only this cost center is shown",
+        actions=(
+            open_contact_center("/managed-cost-centers/{center}?tab=budgets"),
+            wait_for_text("Where each person stands"),
+        ),
+        height=1450,
+        delegated_reviewer=True,
+    ),
+    Shot(
+        "portal-change-request",
+        "portal",
+        "/managed-cost-centers",
+        "light",
+        "Only this cost center is shown",
+        actions=(
+            open_contact_center("/managed-cost-centers/{center}/change"),
+            draft_change_request,
+            wait_for_text("You are asking for"),
+        ),
+        delegated_reviewer=True,
+    ),
+    Shot(
+        "portal-change-requests",
+        "portal",
+        "/managed-cost-centers",
+        "light",
+        "Only this cost center is shown",
+        actions=(
+            open_contact_center("/managed-cost-centers/{center}?tab=changes"),
+            wait_for_text("Approved and applied"),
+        ),
+        delegated_reviewer=True,
+    ),
+    Shot(
+        "console-change-request-review",
+        "console",
+        "/entitlements?tab=requests",
+        "light",
+        "Requests",
+        actions=(
+            open_contact_center(
+                "/entitlements?tab=requests&selected={change}"
+                "&requestKind=costCenterChange&mode=review"
+            ),
+            wait_for_text("Approve a different amount"),
+        ),
     ),
     # Keep the unapplied key-setting change last, after provider reviews and connection shots.
     Shot(

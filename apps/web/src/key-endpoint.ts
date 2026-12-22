@@ -24,7 +24,7 @@ export const API_SHAPE_SHORT_LABELS: Record<ApiShape, string> = {
 
 /**
  * Whether MOSAIC and its gateways reach this endpoint with an API key from Key Vault: an Azure AI
- * resource registered with a key, or AWS Bedrock.
+ * resource registered with a key, AWS Bedrock, or the Anthropic API.
  */
 export function usesBackendKey(endpoint: ModelEndpoint): boolean {
   return endpoint.authMode === 'apiKey' && endpoint.provider !== 'googleVertex'
@@ -33,6 +33,12 @@ export function usesBackendKey(endpoint: ModelEndpoint): boolean {
 
 export function usesDeclaredModels(endpoint: ModelEndpoint): boolean {
   return usesBackendKey(endpoint) || endpoint.provider === 'googleVertex'
+}
+
+/** Whether nothing from this endpoint can be applied yet, because no real gateway has shown it works. */
+export function awaitsGatewayProof(endpoint: ModelEndpoint): boolean {
+  return endpoint.provider === 'googleVertex'
+    || (endpoint.compatibleChat === true && (endpoint.access.unprovenChecks?.length ?? 0) > 0)
 }
 
 export function isExternalModelProvider(provider: string | undefined): boolean {
@@ -88,12 +94,12 @@ export function bedrockModelName(modelId: string): string {
 
 /**
  * Every Azure AI resource serves the Azure OpenAI API; only a Foundry resource serves the rest.
- * MOSAIC reaches AWS Bedrock only through its Anthropic Messages API.
+ * MOSAIC reaches AWS Bedrock and the Anthropic API only through the Anthropic Messages API.
  */
 export function shapesFor(provider: ModelProvider | null): ApiShape[] {
   if (provider === 'googleVertex') return ['vertexGemini']
   if (provider === 'openAiCompatible') return ['openAiChat']
-  if (provider === 'awsBedrock') return ['anthropicMessages']
+  if (provider === 'awsBedrock' || provider === 'anthropic') return ['anthropicMessages']
   return provider === 'azureOpenAi'
     ? ['azureOpenAi']
     : ['azureOpenAi', 'foundryModels', 'anthropicMessages']
@@ -104,7 +110,7 @@ export function suggestedShape(modelName: string, provider: ModelProvider | null
   if (provider === 'googleVertex') return 'vertexGemini'
   if (provider === 'openAiCompatible') return 'openAiChat'
   if (provider === 'azureOpenAi') return 'azureOpenAi'
-  if (provider === 'awsBedrock') return 'anthropicMessages'
+  if (provider === 'awsBedrock' || provider === 'anthropic') return 'anthropicMessages'
   return modelName.trim().toLowerCase().startsWith('claude') ? 'anthropicMessages' : 'foundryModels'
 }
 

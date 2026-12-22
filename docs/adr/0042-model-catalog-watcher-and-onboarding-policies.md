@@ -1,4 +1,4 @@
-# ADR 0037: Watching model catalogs and onboarding new models by policy
+# ADR 0042: Watching model catalogs and onboarding new models by policy
 
 **Status:** Accepted
 

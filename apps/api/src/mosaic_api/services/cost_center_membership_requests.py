@@ -37,9 +37,13 @@ from mosaic_api.errors import (
 from mosaic_api.integrations.graph import DirectoryLookup
 from mosaic_api.integrations.graph.membership import UserMembershipEvidence, parse_object_id
 from mosaic_api.repositories.base import CostCenterRepository, EntitlementRepository
+from mosaic_api.services.contact_access import active_contact_ids
 from mosaic_api.services.cost_centers import CostCenterService
 from mosaic_api.services.directory import Actor
-from mosaic_api.services.notification_events import membership_request_event
+from mosaic_api.services.notification_events import (
+    membership_request_event,
+    review_needed_events,
+)
 
 SAFE_MEMBERSHIP_ERROR = (
     "Membership verification is unavailable. Try again later; membership is unknown."
@@ -310,7 +314,16 @@ class CostCenterMembershipService:
                 saved = await self._repository.create_membership_request(
                     request,
                     self._audit(actor, request, "submitted"),
-                    [membership_request_event(request)],
+                    [
+                        membership_request_event(request),
+                        *review_needed_events(
+                            request,
+                            request.cost_center,
+                            await active_contact_ids(
+                                self._repository, current, excluding=actor.object_id
+                            ),
+                        ),
+                    ],
                 )
         except ConflictError:
             existing = await self._repository.get_membership_request(actor.tenant_id, request_id)
@@ -441,7 +454,7 @@ class CostCenterMembershipService:
         self, actor: Actor, request: MembershipRequest, center_guard: CostCenter | None,
     ) -> MembershipRequest:
         audit = self._audit(actor, request, str(request.state))
-        events = [membership_request_event(request)]
+        events = [membership_request_event(request, by_contact=center_guard is not None)]
         if center_guard is None:
             return await self._repository.save_membership_request(request, audit, events)
         audit.details.update(delegated_audit(center_guard, actor.object_id, request.decision_note))

@@ -304,6 +304,9 @@ def _deployment_rows(
                 input_per_million=price.input_per_million if price else None,
                 cached_input_per_million=price.cached_input_per_million if price else None,
                 output_per_million=price.output_per_million if price else None,
+                price_multiplier_reason=(
+                    facts.price_multiplier_reason if facts and rate.kind == "tokens" else None
+                ),
                 ptu_hourly=price.ptu_hourly if price else None,
                 monthly_amount=price.monthly_amount if price else None,
                 capacity=facts.capacity if facts and facts.provisioned else None,

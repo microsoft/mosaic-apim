@@ -591,6 +591,19 @@
   max-width: 100%;
 }
 
+/* One provider a tab. On a phone they stay in one row that scrolls sideways, so the form stays near. */
+@media (max-width: 640px) {
+  .registrationTabs.registrationTabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  .registrationTabs.registrationTabs > * {
+    flex: none;
+  }
+}
+
 .vertexAuthSelect.vertexAuthSelect {
   width: 100%;
   min-width: 0;
@@ -600,4 +613,17 @@
 .vertexAuthSelect select {
   min-width: 0;
   max-width: 100%;
+}
+
+.readinessLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.executionReadiness {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
 }

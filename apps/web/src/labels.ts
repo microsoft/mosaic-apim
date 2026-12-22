@@ -5,6 +5,7 @@ import type {
   FreshnessStatus,
   GrantOverlapKind,
   ManagementMode,
+  ModelProvider,
   PrincipalKind,
   EnvironmentAssignment,
   RollupStatus,
@@ -21,6 +22,16 @@ export function plural(count: number, noun: string): string {
 export const MANAGEMENT_MODE_LABELS: Record<ManagementMode, string> = {
   observe: 'Observe',
   manage: 'Manage',
+}
+
+/** Providers a model pool can use whose requests leave Azure, by the name a member's badge shows. */
+const OUTSIDE_AZURE_LABELS: Partial<Record<ModelProvider, string>> = {
+  awsBedrock: 'AWS Bedrock',
+  anthropic: 'Anthropic API',
+}
+
+export function outsideAzureLabel(provider?: ModelProvider | null): string | null {
+  return (provider && OUTSIDE_AZURE_LABELS[provider]) || null
 }
 
 /** Display names for model providers, shared by every surface that shows a detection result. */

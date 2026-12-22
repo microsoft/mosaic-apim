@@ -95,7 +95,12 @@ class NotificationSubject(MosaicModel):
 
     resource: EntitlementResource | None = None
     request_id: Identifier | None = None
-    request_kind: Literal["resource", "costCenter", "costCenterMembership"] | None = Field(
+    request_kind: (
+        Literal["resource", "costCenter", "costCenterMembership", "costCenterChange"] | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
+    # Set only on a notice asking a cost-center contact to review a request. It names the review
+    # page's kind, so links and authorization never mistake the contact for the requester.
+    review_kind: Literal["resourceAccess", "costCenterMembership"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     entitlement_id: Identifier | None = None
@@ -111,7 +116,7 @@ class NotificationSubject(MosaicModel):
     grant_subject: EntitlementSubject | None = None
     grant_subject_object_id: Identifier | None = None
     integration: str | None = Field(default=None, max_length=100)
-    # A newly listed model and its onboarding plan (ADR 0037). Left out of every other event.
+    # A newly listed model and its onboarding plan (ADR 0042). Left out of every other event.
     catalog_event_id: Identifier | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

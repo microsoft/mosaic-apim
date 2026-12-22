@@ -122,6 +122,27 @@ class ScreenshotEstateTests(unittest.TestCase):
             self.assertEqual(evidence["publications"][0]["stage"], "open")
             self.assertEqual(len(evidence["records"]), 2)
 
+    def test_fictional_contact_sees_two_centers_and_one_waiting_change(self) -> None:
+        with TestClient(build_demo_app(15173, 15174)) as client:
+            ids = client.post("/_demo/contact-center").json()
+            self.assertEqual(client.post("/_demo/contact-center").json(), ids)
+            reviewer = {"Origin": "http://localhost:15174"}
+            base = f"/api/v1/portal/contact-centers/{ids['centerId']}"
+            names = {
+                item["center"]["name"]
+                for item in client.get("/api/v1/portal/contact-centers", headers=reviewer).json()
+            }
+            self.assertEqual(names, {"Customer Insights", "Customer Support"})
+            requests = client.get(f"{base}/change-requests", headers=reviewer).json()
+            self.assertEqual(
+                {(item["state"], item["applyState"]) for item in requests},
+                {("pending", "notApplicable"), ("approved", "applied")},
+            )
+            people = client.get(f"{base}/budgets", headers=reviewer).json()["roleBudgets"]["people"]
+            self.assertTrue(people)
+            # The portal's ordinary fictional user isn't a contact.
+            self.assertEqual(client.get(f"{base}/summary", headers=PORTAL_HEADERS).status_code, 404)
+
     def test_unapplied_model_review_is_captured_last(self) -> None:
         capture = Path(__file__).parents[1] / "screenshots" / "capture.py"
         source = ast.parse(capture.read_text(encoding="utf-8"))
@@ -139,9 +160,11 @@ class ScreenshotEstateTests(unittest.TestCase):
         assert isinstance(last.args[0], ast.Constant)
         self.assertEqual(last.args[0].value, "console-model-change-review")
         mutation_actions = {
-            "review_demo_changes", "review_vertex_release", "review_bedrock_release",
+            "review_demo_changes", "review_vertex_release", "review_compatible_release",
+            "review_bedrock_release",
+            "open_anthropic_endpoint",
             "_fictional_edge", "_review_fictional_edge", "_review_fictional_edge_mcp",
-            "self_hosted_stage", "_review_self_hosted_stage",
+            "self_hosted_stage", "_review_self_hosted_stage", "open_contact_center",
         }
         mutates_estate = [
             any(
@@ -180,6 +203,7 @@ class ScreenshotEstateTests(unittest.TestCase):
                 "pendingResourceCount": 1,
                 "pendingCostCenterCount": 1,
                 "pendingMembershipCount": 1,
+                "pendingChangeCount": 0,
                 "pendingCount": 3,
             },
         )

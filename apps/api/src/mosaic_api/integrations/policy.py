@@ -12,6 +12,11 @@ from mosaic_api.domain import (
     TokenEnforcement,
 )
 from mosaic_api.errors import ValidationError
+from mosaic_api.integrations.anthropic import (
+    append_model_guard,
+    append_publication_route,
+    publication_facets,
+)
 from mosaic_api.integrations.apim.policy_semantics import analyze_policy
 from mosaic_api.integrations.backend_keys import (
     describe_backend_key,
@@ -157,10 +162,11 @@ def render_publication_policy(publication: Publication) -> PublicationPolicy:
 
     if publication.api_shape in {ApiShape.VERTEX_GEMINI, ApiShape.OPENAI_CHAT}:
         raise ValidationError(
-            "External model execution policies are unproved. Use offline draft review; "
-            "no forwarding policy can be rendered for this contract."
+            "A model outside Azure is published only with governed access. "
+            "MOSAIC writes no forwarding policy without it."
         )
     fragment = ET.Element("fragment")
+    append_model_guard(fragment, publication)
     key_name = publication.backend_key_name
     if key_name is not None:
         strip_caller_credentials(
@@ -178,6 +184,7 @@ def render_publication_policy(publication: Publication) -> PublicationPolicy:
                 publication.api_shape, azure_cloud=publication.azure_cloud
             )},
         )
+    append_publication_route(fragment, publication)
     ET.SubElement(fragment, "set-backend-service", {"backend-id": publication.backend_name})
     # Without enforcement the shape can't be token-metered on this gateway's tier, and neither
     # can it emit token metrics: both policies share the same tier support.
@@ -213,7 +220,7 @@ def render_publication_policy(publication: Publication) -> PublicationPolicy:
         fragment_xml=fragment_xml,
         api_policy_xml=api_policy_xml,
         content_sha256=combined,
-        facets=[*analysis.facets, *include_analysis.facets],
+        facets=[*publication_facets(analysis.facets, publication), *include_analysis.facets],
         unrecognized_elements=sorted(
             set(analysis.unrecognized_elements) | set(include_analysis.unrecognized_elements)
         ),

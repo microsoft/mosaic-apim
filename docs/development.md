@@ -63,7 +63,8 @@ To move a line, change these together in one pull request:
 
 - **Dockerfiles:** the tag and digest on every `FROM` line that uses the image.
 - **CI:** `python-version`, `node-version` and the `--python` arguments in
-  [`ci.yml`](../.github/workflows/ci.yml).
+  [`ci.yml`](../.github/workflows/ci.yml), and `python-version` in
+  [`price-catalog.yml`](../.github/workflows/price-catalog.yml).
 - **Python tool settings:** `requires-python` in both `pyproject.toml` files, the ruff and mypy targets in
   the [root one](../pyproject.toml), and the ruff targets in `demo/federal/ruff.toml` and
   `e2e/mcp-servers/ruff.toml`.
@@ -314,6 +315,8 @@ Run from the repository root after installing the application dependencies:
 ```powershell
 uv run ruff check apps/api e2e/mcp-servers
 uv run ruff check scripts/deploy_terraform.py scripts/tests/test_deploy_terraform.py
+uv run ruff check scripts/price_seed.py scripts/price_refresh.py scripts/public_catalog.py `
+  scripts/tests/test_price_seed.py scripts/tests/test_price_refresh.py scripts/tests/test_public_catalog.py
 uv run mypy apps/api/src
 uv run pytest apps/api/tests
 
@@ -450,6 +453,16 @@ Editing a pull request, which includes changing its base branch, runs `Branch fl
 it runs the pull request's own copy of its workflow, so a maintainer's review is what catches a pull
 request that edits it. GitHub blocks `pull_request_target`, which would run the default branch's
 copy instead, by default in public repositories.
+
+The [Price catalog refresh](../.github/workflows/price-catalog.yml) workflow runs on `development`
+every Monday, and on demand. When Azure's public prices or meters changed, it pushes
+`automation/price-catalog-refresh` and opens or updates one pull request into `development`. When
+they match `development` again, it closes that pull request and deletes the branch.
+GitHub Actions can open it only if **Allow GitHub Actions to create and approve pull requests** is
+on in the repository's Actions settings. If it's off, the run ends with a link that opens it
+instead. GitHub doesn't start CI for a branch a workflow pushes, so close and reopen the pull
+request if CI hasn't run on its latest commit. See
+[Review the weekly price refresh](walkthroughs/review-price-refresh.md).
 
 CodeQL scans the default branch on every push and weekly, and also scans pull requests into it
 opened from branches in this repository. It doesn't scan `staging`, `main`, or pull requests into

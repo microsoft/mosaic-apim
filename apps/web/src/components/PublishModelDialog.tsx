@@ -58,7 +58,7 @@ import { PolicyFacetItem } from './PolicyFacets'
 import { ModelAccessReview } from './ModelAccessReview'
 import { ModelAccessRecovery } from './ModelAccessRecovery'
 import { GuidedRelease } from './GuidedRelease'
-import { ExternalEndpointGuidance } from './ExternalEndpointFields'
+import { ExecutionReadiness, ExternalEndpointGuidance } from './ExternalEndpointFields'
 import { isExternalModelProvider } from '../key-endpoint'
 import { WorkspaceDialog, WorkspaceDialogActions, WorkspaceDialogContent } from './WorkspaceDialog'
 import styles from './ImportFromGatewayDialog.module.css'
@@ -626,6 +626,14 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
     plan && plan.steps.length > 0 && plan.steps.every((planStep) => planStep.action === 'noChange'),
   )
 
+  // Where calls go outside Azure is the first thing to know, so there that warning leads.
+  const planWarnings = (plan?.warnings ?? []).filter(warning => !executionBlocked
+    || !plan?.executionBlockedReasons?.includes(warning)).map((warning) => (
+    <MessageBar key={warning} intent="warning" layout="multiline">
+      <MessageBarBody><MessageBarTitle>Plan warning</MessageBarTitle>{warning}</MessageBarBody>
+    </MessageBar>
+  ))
+
   const title = executionBlocked ? 'Offline review'
     : initialReview?.plan.accessSnapshot ? 'Review model access' : initialReview ? 'Review model changes' : 'Publish a model'
   const pending = createAndPlan.isPending || reviewSaved.isPending || apply.isPending
@@ -670,7 +678,7 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
               </>}>
             <div className={styles.intro}>
               <Text>{executionBlocked
-                ? 'Review saved configuration and unresolved execution evidence. This review cannot change the gateway or caller access.'
+                ? 'Review the saved settings and what Apply is waiting for.'
                 : 'Preview the changes MOSAIC would apply. Nothing changes until you apply all pending changes.'}</Text>
               {runtimeConfig.authMode === 'local' && (
                 <Text>Local development mode: responses may be simulated and do not prove a live APIM change.</Text>
@@ -931,25 +939,12 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
                   </MessageBar>
                 )}
                 {executionBlocked && (
-                  <MessageBar intent="warning">
-                    <MessageBarBody>
-                      <MessageBarTitle>Offline review only - Apply is blocked</MessageBarTitle>
-                      {(plan.executionBlockedReasons?.length ? plan.executionBlockedReasons
-                        : ['Executable gateway evidence is missing. Request a fresh review.']).map(reason => (
-                        <Text block key={reason}>{reason}</Text>
-                      ))}
-                      <Text block>No APIM changes or caller access result from this review.</Text>
-                    </MessageBarBody>
-                  </MessageBar>
+                  <ExecutionReadiness plan={plan} />
                 )}
+                {external && planWarnings.slice(0, 1)}
                 <ChangeReview plan={plan} context={editContext}
                   onEvidenceRecorded={() => refreshEvidence.mutate()} />
-                {plan.warnings.filter(warning => !executionBlocked
-                  || !plan.executionBlockedReasons?.includes(warning)).map((warning) => (
-                  <MessageBar key={warning} intent="warning" layout="multiline">
-                    <MessageBarBody><MessageBarTitle>Plan warning</MessageBarTitle>{warning}</MessageBarBody>
-                  </MessageBar>
-                ))}
+                {planWarnings.slice(external ? 1 : 0)}
                 {missingAccessReview && (
                   <MessageBar intent="error">
                     <MessageBarBody>The governed-access snapshot is missing. Close and request a fresh model plan; access changes cannot be applied without reviewing all target grants.</MessageBarBody>

@@ -34,8 +34,16 @@ The examples use a fictional organization, Contoso, and a cost center named Rese
 | --- | --- |
 | [Give each person a monthly budget by role](role-budgets.md) | $50, $80 and $100 a month for daily users, power users and engineers, each person blocked only when their own budget runs out |
 | [Cap a team's monthly spend](shared-budget.md) | A cost center budget with email warnings and blocking at 100%, and an organization-wide budget |
+| [Look after a cost center as its contact](contact-reviews-a-cost-center.md) | A contact who knows what their cost center spends, and a budget change asked for, approved and applied |
 | [Limit how fast and how much someone can call](grant-limits.md) | Call-rate limits and token quotas on a grant, and a quota a team shares |
+| [Charge the right cost center when a call names none](charge-calls-without-the-header.md) | Calls without the header charged where you decided, and a check that proves it |
 | [See who spent what and charge it back](chargeback.md) | Spend by cost center and by person, every deployment priced, and an export for finance |
+
+## Maintain MOSAIC
+
+| Walkthrough | What you end up with |
+| --- | --- |
+| [Review the weekly price refresh](review-price-refresh.md) | Azure's latest public prices checked, merged, and ready to import |
 
 ## Which one do I need?
 

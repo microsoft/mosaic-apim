@@ -1114,6 +1114,9 @@ These gates summarize it rather than replace it.
   Registration and no-write review are bounded offline work, **not completion of usable runtime**.
   Gateway signer/federation/key acceptance, constrained egress, native streaming/token counters
   and complete accounting remain unproved; unresolved execution blocks Apply, not draft Save.
+  OpenAI-compatible forwarding, the bearer key header, base paths and the proof table are built and
+  proven on a Developer-tier gateway with a pretend model
+  ([evidence](../verification.md#compatible-chat-proof-2026-12-22)). Vertex sign-in is not built.
 - [ ] **GM3, separately approved live proof:** approve the exact non-production account/project,
   region, model, least-privilege auth/storage and dedicated MOSAIC grant, bounded call budget and
   rollback first. Then prove discovery/declaration, reviewed publication, portal guidance,
@@ -2028,7 +2031,11 @@ blanket approval.
 4. **Model pools (A19, R15 to R18).** Approve the test resources, dedicated grants, capacity
    changes and billed-call bounds first. These live journeys are unrun; built source and
    Bedrock API-key member support do not prove failover, governance, metering or health.
-5. **Gemini and Bedrock, independently.** Proceed with the separate Phase 10 design tracks
+5. **Cost-center contacts.** Unrun live: a review notice reaching a contact by Graph email and by the
+   private Teams app, and its link returning a signed-out contact to the exact request. Offline tests
+   cover the audience, the link, the sign-in return address and removal. Each needs its own send and
+   recipient approval.
+6. **Gemini and Bedrock, independently.** Proceed with the separate Phase 10 design tracks
    [#130](https://github.com/microsoft/mosaic-apim/issues/130) and
    [#131](https://github.com/microsoft/mosaic-apim/issues/131), then offline implementation and
    coverage. GM3 and BR3 each require their own least-privilege non-production live approval,

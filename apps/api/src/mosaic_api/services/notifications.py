@@ -131,6 +131,12 @@ _TITLES = {
 def notification_title(event: NotificationEvent) -> str:
     if event.event_type in _TITLES:
         return _TITLES[event.event_type]
+    if event.subject.review_kind == "costCenterMembership":
+        return "MOSAIC: Cost center membership request needs your review"
+    if event.subject.review_kind == "resourceAccess":
+        return "MOSAIC: Resource-access request needs your review"
+    if event.subject.request_kind == "costCenterChange":
+        return "MOSAIC: Cost center change " + str(event.event_type).replace(".", " ")
     if event.subject.request_kind == "costCenterMembership":
         return "MOSAIC: Cost center membership " + str(event.event_type).replace(".", " ")
     if event.subject.request_kind == "costCenter":

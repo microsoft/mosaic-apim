@@ -19,13 +19,15 @@ import {
   useAnnounce,
   useRestoreFocusTarget,
 } from '@fluentui/react-components'
-import { AddRegular, BuildingRegular, MoneyRegular, PeopleRegular, SettingsRegular, GaugeRegular } from '@fluentui/react-icons'
+import { AddRegular, ArrowRoutingRegular, BuildingRegular, MoneyRegular, PeopleRegular, SettingsRegular, GaugeRegular } from '@fluentui/react-icons'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link as RouterLink, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { ApiError, useMosaicApi } from '../api'
+import { ATTRIBUTION_MODES } from '../attribution'
 import { BUDGET_LEVEL_LABELS, budgetBadgeColor } from '../budgets'
 import { EmptyState, ErrorState, Loading } from '../components/AsyncState'
+import { AttributionPolicy } from '../components/AttributionPolicy'
 import { PolicyCapabilityError } from '../components/PolicyCapabilityFeedback'
 import { BudgetDetails, BudgetForm, BudgetMeter } from '../components/BudgetEditor'
 import { RoleBudgets } from '../components/RoleBudgets'
@@ -132,11 +134,25 @@ function CostCenterBadges({ costCenter, showKeys = true }: { costCenter: CostCen
   )
 }
 
+/** What the header does for this cost center's grants. It's set on the Attribution tab. */
+function CenterHeaderMode({ costCenterId }: { costCenterId: string }) {
+  const api = useMosaicApi()
+  const policy = useQuery({ queryKey: ['cost-center-attribution'], queryFn: () => api.getAttributionPolicy() })
+  if (!policy.data) return <>{policy.isError ? 'Unavailable' : 'Loading…'}</>
+  const own = policy.data.exceptions.find((item) => item.scope === 'costCenter' && item.costCenterId === costCenterId)
+  return <>
+    {ATTRIBUTION_MODES.find((item) => item.value === (own?.mode ?? policy.data.mode))?.label}{' '}
+    {own ? 'for this cost center' : '· same as the organization'} ·{' '}
+    <RouterLink to="/cost-centers?tab=attribution">Attribution</RouterLink>
+  </>
+}
+
 export function CostCentersPage() {
   const focusFallback = useRef<HTMLElement>(null)
   const sections = [
     { value: 'centers', label: 'Cost centers', icon: <BuildingRegular /> },
     { value: 'organization', label: 'Organization-wide budget', icon: <MoneyRegular />, description: 'Aggregate monthly spending across all cost centers and gateways. Warn-only: this budget never blocks calls.' },
+    { value: 'attribution', label: 'Attribution', icon: <ArrowRoutingRegular />, description: 'Which cost center a call is charged to when it names none, and who decides.' },
   ]
   const [section, selectSection] = usePageSection(sections)
   const workbench = useWorkbenchLocation({ section })
@@ -231,7 +247,8 @@ export function CostCentersPage() {
                 </MessageBar>
               )}
               <Text className={styles.muted}>
-                This is a charging preference for eligible principals. Choosing a custom center never grants group membership. General retains its legacy eligibility rules; changing the default may require individual grant rechecks.
+                This is a charging preference for eligible principals. Choosing a custom center never grants group membership. General retains its legacy eligibility rules; changing the default may require individual grant rechecks. A call that names no cost center uses this default unless{' '}
+                <RouterLink to="/cost-centers?tab=attribution">Attribution</RouterLink> puts another first.
               </Text>
               <Field label="Default cost center">
                 <Select value={defaultCostCenterId} onChange={(_, data) => setDefaultCostCenterId(data.value)}>
@@ -248,6 +265,9 @@ export function CostCentersPage() {
           </div>
         )
       )}
+      {section === 'attribution' && costCenters.isPending && <Loading label="Loading cost centers" />}
+      {section === 'attribution' && costCenters.isError && <ErrorState error={costCenters.error} />}
+      {section === 'attribution' && costCenters.data && <AttributionPolicy costCenters={costCenters.data} />}
       {section === 'organization' && <div className={styles.card}>
         <div className={styles.cardHeader}>
           <Title3 as="h2">Organization-wide budget</Title3>
@@ -552,6 +572,7 @@ function CostCenterWorkspace({ costCenterId, embedded = false, fallbackFocusRef 
           <dl className={styles.detailList}>
             <div><dt>Status</dt><dd><CostCenterBadges costCenter={data} /></dd></div>
             <div><dt>Grants</dt><dd>{data.enabledGrantCount} enabled of {data.grantCount}</dd></div>
+            <div><dt>Cost center header</dt><dd><CenterHeaderMode costCenterId={data.id} /></dd></div>
             <div><dt>Contact owners</dt><dd>{ownerText(data)} · Does not assign group ownership or membership</dd></div>
             {!data.builtIn && (Object.entries(pocRoles) as [keyof typeof pocRoles, string][]).map(([role, label]) => (
               <div key={role}><dt>{label}</dt><dd>{data.pocs?.filter(p => p.role === role).map(p => p.displayName).join(', ') || 'Not assigned'}</dd></div>

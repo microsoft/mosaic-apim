@@ -12,6 +12,7 @@ from mosaic_api.errors import DirectoryError, DirectoryForbiddenError
 from mosaic_api.integrations.email import EmailMessage, EmailSender
 from mosaic_api.notifications import NotificationDelivery, NotificationEvent
 from mosaic_api.repositories.base import BudgetRepository
+from mosaic_api.services.notification_links import request_path
 from mosaic_api.services.notifications import (
     NotificationDispatchResult,
     notification_summary,
@@ -23,21 +24,13 @@ MailboxResolver = Callable[[NotificationDelivery], Awaitable[str | None]]
 
 def _notification_path(delivery: NotificationDelivery, event: NotificationEvent) -> str:
     subject = event.subject
-    kind_query = (
-        "&requestKind=" + subject.request_kind
-        if subject.request_kind in {"costCenter", "costCenterMembership"}
-        else ""
-    )
+    request = request_path(subject, delivery.persona)
+    if request is not None:
+        return request
     if delivery.persona == "portal":
-        if subject.request_id:
-            path = "/requests?request=" + quote(subject.request_id, safe="")
-            return path + kind_query
         if subject.entitlement_id:
             return "/access?grant=" + quote(subject.entitlement_id, safe="")
         return "/notifications"
-    if subject.request_id:
-        path = "/entitlements?tab=requests&selected=" + quote(subject.request_id, safe="")
-        return path + kind_query
     if subject.entitlement_id:
         return "/entitlements?tab=grants&selected=" + quote(subject.entitlement_id, safe="")
     if subject.catalog_event_id or subject.integration == "modelCatalog":

@@ -24,11 +24,14 @@ NAMED_VALUE_SUFFIX = "-key"
 
 # The header each curated shape authenticates with. Azure OpenAI and the Foundry Models API take
 # ``api-key``. Microsoft documents ``x-api-key`` for Claude in Foundry, as Anthropic's API does.
+# OpenAI-compatible servers take the key as a bearer token.
 BACKEND_KEY_HEADERS: dict[str, str] = {
     ApiShape.AZURE_OPENAI: "api-key",
     ApiShape.FOUNDRY_MODELS: "api-key",
     ApiShape.ANTHROPIC_MESSAGES: "x-api-key",
+    ApiShape.OPENAI_CHAT: "Authorization",
 }
+BACKEND_KEY_PREFIXES: dict[str, str] = {ApiShape.OPENAI_CHAT: "Bearer "}
 
 # Every credential a caller could present that an Azure AI endpoint might honour: its own key
 # headers, a bearer token, and the Cognitive Services subscription key, which shares its header
@@ -107,7 +110,8 @@ def set_backend_key(parent: ET.Element, *, shape: str | None, named_value: str) 
         "set-header",
         {"name": backend_key_header(shape), "exists-action": "override"},
     )
-    ET.SubElement(header, "value").text = named_value_reference(named_value)
+    prefix = BACKEND_KEY_PREFIXES.get(shape or "", "")
+    ET.SubElement(header, "value").text = prefix + named_value_reference(named_value)
 
 
 def is_backend_key_facet(facet: PolicyFacet, shape: str | None) -> bool:
