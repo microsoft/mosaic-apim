@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider, useMutation } from '@tanstack/react-query'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createMemoryRouter, type LoaderFunction, RouterProvider, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -3066,6 +3066,7 @@ describe('ModelsPage model endpoints', () => {
     const secret = 'https://fictional-vault.vault.azure.net/secrets/fictional-reference'
     const account = 'fictional@fictional-proof-project.iam.gserviceaccount.com'
     const audience = '//iam.googleapis.com/projects/000000000000/locations/global/workloadIdentityPools/fictional/providers/fictional'
+    const entraAudience = 'api://00000000-1111-2222-3333-444444444444'
 
     async function pasteField(user: ReturnType<typeof userEvent.setup>, workspace: HTMLElement, name: string, value: string) {
       await user.click(within(workspace).getByRole('textbox', { name }))
@@ -3086,7 +3087,7 @@ describe('ModelsPage model endpoints', () => {
         vertex: {
           projectId: 'fictional-proof-project', location: 'us', apiVersion: 'v1',
           authMode: 'workloadIdentityFederation', serviceAccount: account,
-          workloadIdentityAudience: audience,
+          workloadIdentityAudience: audience, entraAudience,
         },
       })
       api.registerModelEndpoint.mockResolvedValue(saved)
@@ -3096,8 +3097,9 @@ describe('ModelsPage model endpoints', () => {
       await pasteField(user, workspace, 'Google Cloud project ID', 'fictional-proof-project')
       await user.click(within(workspace).getByRole('textbox', { name: 'Google service account' }))
       await user.paste(account)
-      await user.click(within(workspace).getByRole('textbox', { name: 'Google federation audience' }))
-      await user.paste(audience)
+      await pasteField(user, workspace, 'Google identity provider', audience)
+      await pasteField(user, workspace, 'Microsoft Entra application ID URI', entraAudience)
+      expect(within(workspace).getByText('Your data leaves Azure')).toBeVisible()
       expect(within(workspace).queryByLabelText('Key Vault secret URI')).not.toBeInTheDocument()
       await user.click(within(workspace).getByRole('button', { name: 'Register' }))
       await waitFor(() => expect(api.registerModelEndpoint).toHaveBeenCalledOnce())
@@ -3106,7 +3108,7 @@ describe('ModelsPage model endpoints', () => {
         vertex: {
           projectId: 'fictional-proof-project', location: 'us', apiVersion: 'v1',
           authMode: 'workloadIdentityFederation', serviceAccount: account,
-          workloadIdentityAudience: audience,
+          workloadIdentityAudience: audience, entraAudience,
         },
         name: undefined, environment: 'development',
         deployments: [{
@@ -3122,26 +3124,22 @@ describe('ModelsPage model endpoints', () => {
       expect(screen.getByTestId('location').textContent).not.toContain('fictional-proof-project')
     })
 
-    it.each(['serviceAccountKey', 'apiKey'])('keeps Vertex %s references distinct from federation', async (authMode) => {
+    it('offers only keyless sign-in, and calls a stored Google credential unsupported', async () => {
       const user = userEvent.setup()
-      api.registerModelEndpoint.mockResolvedValue(modelEndpoint({ provider: 'googleVertex' }))
+      const saved = modelEndpoint({
+        provider: 'googleVertex', status: 'pending',
+        vertex: { projectId: 'fictional-proof-project', location: 'us', apiVersion: 'v1', authMode: 'serviceAccountKey', serviceAccount: account },
+        access: { canRead: false, evaluation: 'notEvaluated', missingActions: [], message: 'It can’t be published.' },
+      })
+      api.listModelEndpoints.mockResolvedValue([saved])
       const workspace = await openExternal(user, 'Google Vertex AI')
-      await pasteField(user, workspace, 'Google Cloud project ID', 'fictional-proof-project')
-      await user.selectOptions(within(workspace).getByLabelText('Google authentication'), authMode)
-      if (authMode === 'serviceAccountKey') {
-        await pasteField(user, workspace, 'Google service account', account)
-      }
-      const label = authMode === 'serviceAccountKey' ? 'Signing credential Key Vault secret URI' : 'Key Vault secret URI'
-      await pasteField(user, workspace, label, secret)
-      expect(within(workspace).getByText(/Gateway authentication, native streaming and accounting remain unverified/)).toBeVisible()
-      await user.click(within(workspace).getByRole('button', { name: 'Register' }))
-      await waitFor(() => expect(api.registerModelEndpoint).toHaveBeenCalledOnce())
-      const payload = api.registerModelEndpoint.mock.calls[0][0]
-      expect(payload.vertex).toMatchObject({ authMode, location: 'us', apiVersion: 'v1' })
-      expect(payload.vertex.workloadIdentityAudience).toBeUndefined()
-      expect(payload.credentialSecretUri).toBe(secret)
-      expect(payload.apiKey).toBeUndefined()
-      expect(api.createPublishPlan).not.toHaveBeenCalled()
+      expect(within(workspace).queryByLabelText('Google authentication')).not.toBeInTheDocument()
+      expect(within(workspace).queryByRole('textbox', { name: /Key Vault/ })).not.toBeInTheDocument()
+      cleanup()
+      renderPage('/models?tab=endpoints')
+      expect(await screen.findByText('Stored Google credential (not supported)')).toBeVisible()
+      expect(screen.getByRole('heading', { name: 'Ready to publish?' })).toBeVisible()
+      expect(screen.getByText('It can’t be published.')).toBeVisible()
     })
 
     it('opts custom chat in explicitly and preserves slash-qualified model IDs as JSON values', async () => {
@@ -3196,16 +3194,13 @@ describe('ModelsPage model endpoints', () => {
       expect(screen.queryByRole('heading', { name: 'Ready to publish?' })).not.toBeInTheDocument()
     })
 
-    it('clears credential references when changing provider or Google authentication mode', async () => {
+    it('drops a credential reference when changing provider', async () => {
       const user = userEvent.setup()
       const workspace = await openExternal(user, 'OpenAI compatible')
       await pasteField(user, workspace, 'Key Vault secret URI', secret)
       await user.click(within(workspace).getByRole('tab', { name: 'Google Vertex AI' }))
-      await user.selectOptions(within(workspace).getByLabelText('Google authentication'), 'apiKey')
+      await user.click(within(workspace).getByRole('tab', { name: 'OpenAI compatible' }))
       expect(within(workspace).getByRole('textbox', { name: 'Key Vault secret URI' })).toHaveValue('')
-      await pasteField(user, workspace, 'Key Vault secret URI', secret)
-      await user.selectOptions(within(workspace).getByLabelText('Google authentication'), 'serviceAccountKey')
-      expect(within(workspace).getByRole('textbox', { name: 'Signing credential Key Vault secret URI' })).toHaveValue('')
       expect(api.registerModelEndpoint).not.toHaveBeenCalled()
       expect(screen.getByTestId('location').textContent).not.toContain('fictional-reference')
     })

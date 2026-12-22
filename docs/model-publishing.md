@@ -80,7 +80,7 @@ Applying creates, in dependency order:
 | 3 | `mosaic-*` policy fragment | Backend authentication (the gateway's managed identity, or the endpoint's key from the named value), routing to the backend, and, where the gateway's tier supports them, token limit and token metric |
 | 4 | API | The route, created with no `serviceUrl` so removing the fragment fails closed |
 | 5 | Operations | A curated, versioned set per API shape |
-| 6 | API policy | A thin `<include-fragment>` of the MOSAIC fragment |
+| 6 | API policy | A thin `<include-fragment>` of the MOSAIC fragment. For Vertex AI, the sign-in to Google follows it |
 | 7 | Product | Carries the API |
 | 8 | Product/API link | |
 | 9 | Subscription | Only when the publication requires one |
@@ -100,7 +100,8 @@ that it couldn't read the secret, saying what to grant. Its fragment first remov
 a caller could send (`api-key`, `x-api-key`, `Authorization`, `Ocp-Apim-Subscription-Key`, and the
 `api-key` and `subscription-key` query parameters), then sets the backend's key header from the
 named value: `api-key` for the Azure OpenAI and Foundry Models APIs, `x-api-key` for the Anthropic
-Messages API, and `Authorization: Bearer` for an OpenAI-compatible endpoint. A caller can neither supply nor override the key, and none of their credentials reach
+Messages API, and `Authorization: Bearer` for an OpenAI-compatible endpoint. Vertex AI has no key:
+the gateway signs in with [a token exchange](adr/0043-token-exchange-for-other-clouds.md). A caller can neither supply nor override the key, and none of their credentials reach
 the backend. The plan's digest covers the secret, so pointing the endpoint at another secret needs a
 new review.
 
@@ -115,6 +116,7 @@ and capability ([ADR 0012](adr/0012-format-aware-model-publishing.md)):
 | Foundry Models | Foundry (AI Services) chat and embeddings models | The Foundry Models inference routes under `/models` |
 | Anthropic Messages | Claude models on Foundry or the Anthropic API; the bounded standalone Bedrock routes below | `/anthropic/v1/messages` and `/anthropic/v1/messages/count_tokens`; governed access exposes Messages only |
 | OpenAI-compatible chat | Declared models on the OpenAI API or an OpenAI-compatible endpoint | `/v1/chat/completions`, with governed access only |
+| Vertex Gemini | Gemini 3.8 Flash on Google Vertex AI | `generateContent` and `streamGenerateContent`, with governed access only |
 
 Deployments no shape can serve, such as realtime, video and text-to-speech models, are listed as not
 publishable with a reason, and creating a publication for one is refused. A publication also records

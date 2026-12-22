@@ -252,8 +252,8 @@ field to.
 | OpenAI-compatible | Token limits and usage | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
 | OpenAI API | The three checks above, which it shares | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
 | OpenAI API | Streamed calls report their tokens | Not run |
-| Vertex AI | Calls reach only Google | Not run; the policy isn't built |
-| Vertex AI | Keyless sign-in to Google | Not run; the policy isn't built |
+| Vertex AI | Calls reach only Google | Not run |
+| Vertex AI | Keyless sign-in to Google | Not run |
 | Vertex AI | Token limits and usage | Not run |
 
 <a id="compatible-chat-proof-2026-12-22"></a>

@@ -1375,6 +1375,11 @@ class VertexConfiguration(MosaicModel):
     auth_mode: Literal["workloadIdentityFederation", "serviceAccountKey", "apiKey"]
     service_account: str | None = Field(default=None, exclude_if=_unset)
     workload_identity_audience: str | None = Field(default=None, exclude_if=_unset)
+    # What the gateway asks Microsoft Entra for a token for, which Google's provider has to list.
+    # Federation can't run without it. Records saved before MOSAIC could sign in to Google lack it.
+    entra_audience: str | None = Field(
+        default=None, pattern=r"^api://[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$", exclude_if=_unset
+    )
 
     @model_validator(mode="after")
     def validate_authentication(self) -> Self:
@@ -1393,9 +1398,18 @@ class VertexConfiguration(MosaicModel):
                 self.workload_identity_audience,
             ):
                 raise ValueError("WIF requires an exact Google workload identity provider audience")
-        elif self.workload_identity_audience is not None:
-            raise ValueError("workloadIdentityAudience applies only to federation")
+        elif self.workload_identity_audience is not None or self.entra_audience is not None:
+            raise ValueError(
+                "workloadIdentityAudience and entraAudience apply only to federation"
+            )
         return self
+
+    def sign_in(self) -> str:
+        """The sign-in this configuration can do, for the publication gate to judge."""
+
+        if self.auth_mode == "workloadIdentityFederation" and self.entra_audience is None:
+            return "incompleteFederation"
+        return self.auth_mode
 
 
 class AnthropicSettings(MosaicModel):
@@ -3697,6 +3711,8 @@ class Publication(Entity):
     # Recorded when the publication is created. Records that predate shapes are filled from the
     # provider, which is exactly the shape they were published with.
     api_shape: ApiShape | None = None
+    # A Vertex AI publication's Google project and sign-in, copied from its endpoint. No secret.
+    vertex: VertexConfiguration | None = Field(default=None, exclude_if=_unset)
     status: PublicationStatus = PublicationStatus.DRAFT
     resources: list[PublishedResource] = Field(default_factory=list)
     last_plan_id: str | None = None
@@ -4245,6 +4261,11 @@ class ModelEndpointCreate(MosaicModel):
                 if str(self.endpoint).rstrip("/") != VERTEX_ORIGIN:
                     raise ValueError("Native Vertex uses only https://aiplatform.us.rep.googleapis.com")
                 needs_secret = self.vertex.auth_mode != "workloadIdentityFederation"
+                if not needs_secret and self.vertex.entra_audience is None:
+                    raise ValueError(
+                        "Federation needs entraAudience: the Microsoft Entra application ID URI "
+                        "your Google identity provider accepts, such as api://<application ID>"
+                    )
                 if needs_secret != (self.credential_secret_uri is not None):
                     raise ValueError("Key modes require credentialSecretUri; WIF must omit it")
             else:
