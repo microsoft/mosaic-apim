@@ -201,8 +201,8 @@ all on **Cost centers > Attribution**, and use **Who pays?** there to check one 
 
 ## Can I split spend by department or project without a cost center for each?
 
-Yes, with a tag. Give a cost center or a model a value yourself, or have the gateway read one claim of
-the caller's Microsoft Entra token, such as their department. Analytics then splits calls, tokens and
+Yes, with a tag. Give a cost center, model or MCP server a value yourself, or have the gateway read one
+claim of the caller's Microsoft Entra token, such as their department. Analytics then splits calls, tokens and
 cost by it. A tag only describes a call: it never decides access, who pays or a limit.
 
 The claim has to be in the access token. Department and project aren't there unless you add them, and

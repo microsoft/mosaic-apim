@@ -10,13 +10,35 @@ A tag is a label on a call. It never decides who gets in, who pays or what limit
 
 | | Static | From the sign-in token |
 | --- | --- | --- |
-| Where its value comes from | You set it, on each cost center or model | One claim of the caller's Microsoft Entra token |
+| Where its value comes from | You set it, on each cost center, model or MCP server | One claim of the caller's Microsoft Entra token |
 | Example | `program` is `apollo` for Customer Insights | `department` is whatever the caller's `department` claim says |
 | When it starts | At once, for past calls too | When you next apply each model, pool and MCP server it reaches |
 | When you change it | Past figures move with it | Past calls keep the value they recorded |
 
 Calls made with a key carry no token, so a tag from the token records its fallback for them. A model or
 MCP server that accepts only keys, such as one on an Azure Government gateway, records none.
+
+A model in a pool is tagged on its own, even when another pool offers the same one. MCP calls have no
+tokens or cost of their own, so a tag on an MCP server splits its calls only. A server or model you
+imported can have static tags, but none from the token, because MOSAIC doesn't write its gateway policy.
+
+## Add a tag
+
+You need the administrator role.
+
+1. Open **Cost centers > Tags** and choose **Add a tag**.
+2. Name it, and choose where its value comes from.
+   - **The caller's sign-in token:** enter the claim's exact name. Choose **Every call**, or the cost
+     centers, models and MCP servers to record it for. Use **Try a value** to see what a value from your
+     tokens would be recorded as.
+   - **I set it:** choose each place and give it a value.
+3. Choose **Add tag**. A static tag is ready at once.
+4. For a tag from the token, the page lists the gateway policies that still use the old tags. Open each,
+   choose **Review changes**, check the tag under **Telemetry**, and apply.
+
+Saving or applying a tag never changes anyone's access, and no grant shows as pending because of one.
+Turn off **Record tags on calls** to stop all of them, then apply the policies the page lists. Your tags
+are kept.
 
 ## Choose a claim
 
@@ -66,8 +88,8 @@ from the token itself is ever written down. Capital letters don't matter. Use a 
 ## Limits and cost
 
 - A tenant can define 20 tags, 8 of them from the token. Each can list 50 allowed values.
-- Tags may add at most 32 KB to one gateway policy. A tag adds about 1 KB, and each allowed value about
-  0.1 KB.
+- Tags may add at most 32 KB to one gateway policy. A tag adds about 1 KB, and each allowed value or
+  chosen place about 0.1 KB. **Privacy and limits** on the page shows the total.
 - Each tag adds up to 90 characters to a call's log row, which your Log Analytics workspace bills as
   ingestion.
 - Tags aren't sent as custom metric dimensions. API Management drops metrics silently once a namespace

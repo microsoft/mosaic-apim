@@ -1,4 +1,4 @@
-# ADR 0099: Tags on cost centers and models, from token claims
+# ADR 0099: Tags on cost centers, models and MCP servers
 
 **Status:** Accepted
 
@@ -22,13 +22,20 @@ Three things shape how:
 
 ## Decision
 
-**A tag is static or read from a claim.** A static tag gives a cost center or a model one value, such
-as `program=apollo`. MOSAIC adds it when it reports, and the gateway never sees it. A claim tag names
-one claim of the caller's validated token.
+**A tag is static or read from a claim.** A static tag gives a place one value, such as
+`program=apollo`. MOSAIC adds it when it reports, and the gateway never sees it. A claim tag names one
+claim of the caller's validated token.
+
+**A place is a cost center, or an exact model API, pool model or MCP server.** Cost centers matter most,
+because spend is charged there. A model's tag groups models that reports otherwise list one by one, and
+an MCP server's groups servers by owner or by the data they reach. MCP calls carry no tokens and so no
+cost of their own, so their tags split calls only. A pool serves several models through one policy, so
+that policy checks which model was called.
 
 **The definitions are the only claims MOSAIC reads.** An administrator lists them for the tenant and
-chooses where each is used: every governed call, or chosen cost centers and models. Nothing records a
-claim nobody listed.
+chooses where each is used: every governed call, or chosen places. Nothing records a claim nobody
+listed. All of it is on one page, **Cost centers > Tags**, so anyone can see everything the gateways
+record about callers. Each place shows its own tags and links there.
 
 - Claims that decide access (`groups`, `roles`, `scp`, `wids`), that MOSAIC records another way (`oid`,
   `sub`), or that differ in every token (`nonce`, `uti`, `exp` and others) are refused.
@@ -81,7 +88,7 @@ could make it lose tokens. Tags stay in the trace.
 | The first tag that accepts any value | About 1.3 KB |
 | Each further one | About 0.7 KB |
 | Each allowed value | About 0.1 KB |
-| Limiting a tag to cost centers | About 0.1 KB, and 33 bytes for each |
+| Limiting a tag to chosen places | About 0.1 KB, and 33 bytes for each cost center. A pool model takes about 90 |
 
 A fragment may be 512 KB. Tags may take 32 KB of it, checked when they're saved and when a policy is
 compiled. A tenant can define 20 tags, 8 of them from claims, each with up to 50 allowed values.
@@ -114,8 +121,10 @@ for each tag, which the workspace bills as ingestion.
 
 ## Alternatives considered
 
-- **Put tags on each cost center and model record.** Rejected: an older release couldn't read either,
-  and nobody could see in one place what the gateway records.
+- **Put tags on each cost center, model and server record.** Rejected: an older release couldn't read
+  them, and nobody could see in one place what the gateway records.
+- **Manage tags from Analytics, beside the report.** Rejected: settings that change gateways don't belong
+  on a page people open to read figures.
 - **Make tags part of each grant's intent, as attribution is.** Rejected: a change to a report could
   have switched off access after a failed apply.
 - **A trace field for each tag.** Rejected: a tag's key could collide with a field MOSAIC adds later.
