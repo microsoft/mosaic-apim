@@ -35,6 +35,9 @@ from mosaic_api.integrations.pool_policy import PoolRoute, PoolTarget
 from pydantic import SecretStr
 from pydantic import ValidationError as SchemaError
 from test_access_policy import _anthropic, _snapshot
+from test_external_chat_publishing import MODEL as CHAT_MODEL
+from test_external_chat_publishing import _harness as _chat_harness
+from test_external_chat_publishing import _publication as _chat_publication
 from test_government_runtime import _government_arm
 from test_key_endpoints import ACTOR, CLAUDE, GPT, KEY, KeyWorld
 from test_key_publishing import TOKENS, KeyHarness
@@ -146,6 +149,14 @@ class TestPublishing:
         with pytest.raises(ValidationError, match=SAME_CLOUD):
             await harness.publish()
 
+    async def test_an_openai_compatible_endpoint_cant_be_published(self) -> None:
+        harness = await _chat_harness()
+        gateways = harness.world.gateway_repository.gateways
+        gateways[harness.gateway_id] = gateways[harness.gateway_id].model_copy(update=GOVERNMENT)
+        _change_endpoint(harness, **GOVERNMENT)
+        with pytest.raises(ValidationError, match=IDENTITY_REQUIRED):
+            await harness.publish(CHAT_MODEL, governed_access=KEYS_ONLY)
+
     async def test_a_commercial_bedrock_endpoint_cant_serve_a_government_gateway(self) -> None:
         # Its key is in a Commercial Key Vault, which a Government gateway's identity can't read.
         harness = await _harness(
@@ -234,6 +245,11 @@ class TestPolicies:
         publication = _anthropic(
             azure_cloud="government", provider=provider, backend_key_name="fictional-key"
         )
+        with pytest.raises(ValidationError, match=IDENTITY_REQUIRED):
+            render_governed_policy(publication, _government_snapshot(publication))
+
+    def test_an_openai_compatible_policy_never_sends_a_key(self) -> None:
+        publication = _chat_publication(azure_cloud="government")
         with pytest.raises(ValidationError, match=IDENTITY_REQUIRED):
             render_governed_policy(publication, _government_snapshot(publication))
 
