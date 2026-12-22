@@ -47,10 +47,16 @@ class _Named:
     members: dict[str, Any]
 
 
+def _ordinal(text: str) -> str:
+    """Text as ``OrdinalIgnoreCase`` compares it: one character at a time, so "ß" isn't "ss"."""
+
+    return "".join(upper if len(upper := letter.upper()) == 1 else letter for letter in text)
+
+
 def _same(left: str | None, right: str | None, how: str = "Ordinal") -> bool:
     if left is None or right is None:
         return left is right
-    return left.casefold() == right.casefold() if how == _IGNORE_CASE else left == right
+    return _ordinal(left) == _ordinal(right) if how == _IGNORE_CASE else left == right
 
 
 def _index_of(text: str, wanted: str, how: str = "Ordinal") -> int:
@@ -107,7 +113,14 @@ _STATICS: Scope = {
             "Text": _Named(
                 {
                     "RegularExpressions": _Named(
-                        {"Regex": _Named({"IsMatch": lambda s, p: re.search(p, s) is not None})}
+                        {
+                            "Regex": _Named(
+                                {
+                                    "IsMatch": lambda s, p: re.search(p, s) is not None,
+                                    "Replace": lambda s, p, by: re.sub(p, lambda _: by, s),
+                                }
+                            )
+                        }
                     ),
                     "Encoding": _Named({"UTF8": _Named({"GetBytes": lambda s: s.encode()})}),
                 }
@@ -404,6 +417,8 @@ class _Parser:
                 ),
                 token[1:-1],
             )
+            # A character outside the basic plane is written as two escapes.
+            text = text.encode("utf-16", "surrogatepass").decode("utf-16", "surrogatepass")
             return lambda _scope: text
         if token.isdigit():
             return lambda _scope: int(token)
@@ -462,6 +477,8 @@ class Answer:
     # The denial or attribution trace's key=value pairs.
     trace: dict[str, str] = field(default_factory=dict)
     variables: dict[str, Any] = field(default_factory=dict)
+    # The attribution trace exactly as it was written.
+    message: str = ""
 
     @property
     def allowed(self) -> bool:
@@ -539,12 +556,19 @@ def run_policy(
             case "trace":
                 message = text(element.find("message"))
                 trace.clear()
-                trace.update(part.split("=", 1) for part in message.split(" ") if "=" in part)
+                for part in message.split(" "):
+                    key, given, value = part.partition("=")
+                    if given:
+                        # The queries read the first pair with a key, so a second is lost.
+                        assert key not in trace, f"{key!r} is in one trace twice: {message}"
+                        trace[key] = value
                 for item in element.findall("metadata"):
                     # API Management fails the whole call on an empty metadata value.
                     assert evaluate(item.attrib["value"], context, values)
                 if message.startswith("mosaic-attribution"):
-                    raise _Answered(Answer(200, trace=dict(trace), variables=variables))
+                    raise _Answered(
+                        Answer(200, trace=dict(trace), variables=variables, message=message)
+                    )
             case "return-response":
                 status = element.find("set-status")
                 assert status is not None

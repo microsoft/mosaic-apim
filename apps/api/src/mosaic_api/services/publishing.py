@@ -193,6 +193,8 @@ from mosaic_api.services.self_hosted import (
     runtime_fingerprint,
     simple_service_policy,
 )
+from mosaic_api.services.tags import load_tags
+from mosaic_api.tags import applied_tags
 
 logger = structlog.get_logger()
 
@@ -2015,6 +2017,11 @@ class PublishingService:
                 publication_enforcement=publication.enforcement,
                 grants=grants,
                 pools=sorted(pools.values(), key=lambda pool: pool.cost_center_id),
+                tags=applied_tags(
+                    await load_tags(self._cost_centers, publication.tenant_id),
+                    grants,
+                    model_api_id=publication.model_api_id,
+                ),
             ),
             warnings,
         )

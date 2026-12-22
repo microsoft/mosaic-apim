@@ -743,7 +743,10 @@ def _facets(
     analyzed: list[PolicyFacet] = []
     for element, analysis in zip((fragment, api, metadata), analyses, strict=True):
         for facet in classify_traces(
-            element, analysis.facets, has_group_grants=enabled_group_grants > 0
+            element,
+            analysis.facets,
+            has_group_grants=enabled_group_grants > 0,
+            tags=snapshot.tags,
         ):
             facet.managed_by_mosaic = True
             if (
@@ -807,9 +810,10 @@ def render_mcp_policy(
                 ("r", MCP_CALL, "mosaic-mcp-call"),
                 ("i", _literal(caller.object_id.lower()), "mosaic-model-caller"),
             ],
+            tags=snapshot.tags,
         )
     else:
-        append_grant_attribution_trace(fragment, grants)
+        append_grant_attribution_trace(fragment, grants, tags=snapshot.tags)
     _grant_limits(fragment, publication, grants, prefix=_COUNTER_PREFIX)
     codes = {grant.cost_center_code.casefold() for grant in grants}
     _pool_limits(

@@ -16,6 +16,7 @@ from mosaic_api.domain import (
     ReviewField,
     ReviewSnapshot,
 )
+from mosaic_api.integrations.tag_policy import describe_tag
 from mosaic_api.model_pools import ModelPool, is_fallback, tries_in_order
 
 Target = Publication | McpPublication | ModelPool
@@ -208,6 +209,8 @@ def review_snapshot(
                 )
             add(f"{key}/monthlyTokens", "Limits", f"{label} - tokens/month", quota.monthly_tokens)
             add(f"{key}/monthlyCalls", "Limits", f"{label} - calls/month", quota.monthly_calls)
+        for tag in access.tags:
+            add(f"tags/{tag.key}", "Telemetry", f"Tag {tag.key}", describe_tag(tag))
         if isinstance(access, McpAccessSnapshot) and access.model_caller:
             add(
                 "mcp/modelCaller",

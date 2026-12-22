@@ -151,6 +151,8 @@ from mosaic_api.services.self_hosted import (
     runtime_fingerprint,
     simple_service_policy,
 )
+from mosaic_api.services.tags import load_tags
+from mosaic_api.tags import applied_tags
 
 logger = structlog.get_logger()
 
@@ -2087,6 +2089,9 @@ class McpPublishingService:
                 grants=grants,
                 pools=sorted(pools.values(), key=lambda pool: pool.cost_center_id),
                 model_caller=model_caller,
+                tags=applied_tags(
+                    await load_tags(self._cost_centers, publication.tenant_id), grants
+                ),
             ),
             warnings,
         )

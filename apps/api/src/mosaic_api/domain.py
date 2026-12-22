@@ -1043,6 +1043,13 @@ def _unset(value: object) -> bool:
     return value is None or value == [] or value is False
 
 
+# A tag's key and value as the attribution trace carries them, ``key:value`` joined by commas. No
+# value can hold a space, "=", ":", "," or a quote, so none can end the field or start another.
+TAG_KEY_PATTERN = r"^[a-z][a-z0-9_-]{0,23}$"
+TAG_VALUE_PATTERN = r"^[a-z0-9._-]{1,64}$"
+MAX_TAG_VALUE_LENGTH = 64
+
+
 class EndpointAccess(MosaicModel):
     """Whether MOSAIC's own identity can enumerate models on an endpoint."""
 
@@ -3370,6 +3377,33 @@ class GrantAttribution(MosaicModel):
     preferences: list[AttributionPreference] = Field(default_factory=list)
 
 
+class AppliedTagValue(MosaicModel):
+    """One allowed value of a tag: the claim's text, and the value recorded for it."""
+
+    match: str
+    value: str = Field(pattern=TAG_VALUE_PATTERN)
+
+
+class AppliedTag(MosaicModel):
+    """A tag whose value the gateway reads from the caller's token, as an apply compiled it.
+
+    It only describes a call. No grant, limit or refusal reads it, so it isn't part of any grant's
+    intent. See ADR 0099.
+    """
+
+    key: str = Field(pattern=TAG_KEY_PATTERN)
+    claim: str
+    # What a call without exactly one value for the claim records, such as a key's.
+    fallback: str = Field(pattern=TAG_VALUE_PATTERN)
+    max_length: int = Field(ge=1, le=MAX_TAG_VALUE_LENGTH)
+    # When set, only these values are ever recorded, and anything else is ``other``.
+    values: list[AppliedTagValue] = Field(default_factory=list, exclude_if=_unset)
+    # The codes of the cost centers it's recorded for; empty for every call to the publication.
+    cost_center_codes: list[str] = Field(default_factory=list, exclude_if=_unset)
+    # The claim is one known to identify a person, so an administrator had to allow it.
+    personal: bool = Field(default=False, exclude_if=_unset)
+
+
 class ModelAccessGrant(MosaicModel):
     entitlement_id: str
     subject: EntitlementSubject
@@ -3430,6 +3464,8 @@ class ModelAccessSnapshot(MosaicModel):
     publication_enforcement: TokenEnforcement | None = None
     grants: list[ModelAccessGrant] = Field(default_factory=list)
     pools: list[AppliedCostCenterPool] = Field(default_factory=list)
+    # What the gateway records about each call from the caller's token. See ADR 0099.
+    tags: list[AppliedTag] = Field(default_factory=list, exclude_if=_unset)
 
 
 def model_access_subscription_name(
@@ -3515,6 +3551,8 @@ class McpAccessSnapshot(MosaicModel):
     # MCP servers carry no tokens, so their pools count calls only.
     pools: list[AppliedCostCenterPool] = Field(default_factory=list)
     model_caller: McpModelCaller | None = Field(default=None, exclude_if=_unset)
+    # What the gateway records about each call from the caller's token. See ADR 0099.
+    tags: list[AppliedTag] = Field(default_factory=list, exclude_if=_unset)
 
 
 class PoolAccessGrant(MosaicModel):
@@ -3595,6 +3633,8 @@ class PoolAccessSnapshot(MosaicModel):
     token_metering: bool = True
     grants: list[PoolAccessGrant] = Field(default_factory=list)
     quotas: list[PoolModelQuota] = Field(default_factory=list)
+    # What the gateway records about each call from the caller's token. See ADR 0099.
+    tags: list[AppliedTag] = Field(default_factory=list, exclude_if=_unset)
 
     def grants_for(self, pool_model_id: str) -> list[PoolAccessGrant]:
         return [grant for grant in self.grants if grant.pool_model_id == pool_model_id]

@@ -1,0 +1,353 @@
+"""Tags on cost centers and models, for splitting usage and spend. See ADR 0099.
+
+A **static** tag gives a cost center or a model one value, such as ``program=apollo``. MOSAIC adds
+it when it reports, so the gateway never sees it. A **claim** tag takes its value from one claim of
+the caller's validated token, such as ``department``. The gateway policy reads that claim, bounds it
+and records it in the attribution trace.
+
+Tags describe calls. Nothing here grants access, chooses a grant or changes a limit, and no tag is
+part of a grant's intent.
+
+The definitions are the only list of claims MOSAIC reads: a claim no administrator named here is
+never recorded. :func:`recorded_value` is what the compiled policy does to a claim, in Python. Tests
+hold the two to the same answer.
+"""
+
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Literal, Protocol, Self
+
+from pydantic import Field, field_validator, model_validator
+
+from mosaic_api.domain import (
+    MAX_TAG_VALUE_LENGTH,
+    TAG_KEY_PATTERN,
+    TAG_VALUE_PATTERN,
+    AppliedTag,
+    AppliedTagValue,
+    Entity,
+    MosaicModel,
+    deterministic_id,
+)
+
+MAX_TAGS = 20
+MAX_CLAIM_TAGS = 8
+MAX_ALLOWED_VALUES = 50
+MAX_TAG_USES = 500
+MAX_USES = 2000
+# What a call records when its claim holds nothing the tag may record.
+OTHER_VALUE = "other"
+DEFAULT_FALLBACK = "unknown"
+CLAIM_PATTERN = r"^[A-Za-z][A-Za-z0-9_.:/-]{0,119}$"
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_UNSAFE = re.compile(r"[^A-Za-z0-9._]+")
+_EDGE_DASH = re.compile(r"^-|-$")
+_PAIR = re.compile(rf"({TAG_KEY_PATTERN[1:-1]}):({TAG_VALUE_PATTERN[1:-1]})")
+
+# Claims no tag may read: what decides access, what MOSAIC records another way, and what is
+# different in every token, so it would never group anything.
+REFUSED_CLAIMS = frozenset(
+    {
+        *("groups", "group", "roles", "role", "scp", "scope", "wids", "hasgroups"),
+        *("oid", "objectidentifier", "sub", "nameidentifier"),
+        *("aud", "iss", "exp", "nbf", "iat", "nonce", "uti", "jti", "aio", "rh", "sid"),
+        *("_claim_names", "_claim_sources", "at_hash", "c_hash"),
+    }
+)
+# Claims known to identify a person, without the separators their names are written with.
+PERSONAL_CLAIMS = frozenset(
+    {
+        *("upn", "userprincipalname", "onpremisesuserprincipalname"),
+        *("uniquename", "preferredusername", "loginhint", "windowsaccountname"),
+        *("email", "emails", "emailaddress", "mail", "mailnickname", "othermails"),
+        *("verifiedprimaryemail", "verifiedsecondaryemail", "proxyaddresses"),
+        *("name", "displayname", "givenname", "familyname", "surname"),
+        *("samaccountname", "onpremsamaccountname", "onpremisessamaccountname"),
+        *("onpremsid", "onpremisessecurityidentifier", "primarysid", "puid", "employeeid"),
+        *("ipaddr", "phonenumber", "mobilephone", "telephonenumber", "address", "birthdate"),
+    }
+)
+# How a directory extension's own name is prefixed in a token.
+_EXTENSION = re.compile(r"^(?:extn\.|extension_(?:[0-9a-f]{32}_)?)")
+
+
+def _claim_name(claim: str) -> str:
+    """A claim's own name. Older tokens write some as addresses that end with it."""
+
+    return claim.casefold().rstrip("/").rpartition("/")[2]
+
+
+def is_refused_claim(claim: str) -> bool:
+    return _claim_name(claim) in REFUSED_CLAIMS
+
+
+def is_personal_claim(claim: str) -> bool:
+    """Whether a claim is known to identify a person. A custom claim's name may not say so."""
+
+    name = _EXTENSION.sub("", _claim_name(claim))
+    return re.sub(r"[_.:-]", "", name) in PERSONAL_CLAIMS
+
+
+def _same_ignoring_case(text: str) -> str:
+    """Text as .NET's ``OrdinalIgnoreCase`` compares it: each character on its own."""
+
+    return "".join(upper if len(upper := letter.upper()) == 1 else letter for letter in text)
+
+
+# -- what an administrator sets ------------------------------------------------------------------
+
+
+class TagUse(MosaicModel):
+    """One cost center or model API a tag is on, with the value a static tag has there."""
+
+    cost_center_id: str | None = Field(default=None, min_length=1, max_length=128)
+    model_api_id: str | None = Field(default=None, min_length=1, max_length=128)
+    value: str | None = Field(default=None, pattern=TAG_VALUE_PATTERN)
+
+    @model_validator(mode="after")
+    def names_one_place(self) -> Self:
+        if (self.cost_center_id is None) == (self.model_api_id is None):
+            raise ValueError("A tag is used on one cost center or one model")
+        return self
+
+    @property
+    def place(self) -> tuple[str, str]:
+        if self.cost_center_id is not None:
+            return "costCenter", self.cost_center_id
+        return "modelApi", self.model_api_id or ""
+
+
+class TagAllowedValue(MosaicModel):
+    """The text a claim must hold, compared without case, and the value recorded for it."""
+
+    match: str = Field(min_length=1, max_length=64)
+    value: str = Field(pattern=TAG_VALUE_PATTERN)
+
+    @field_validator("match")
+    @classmethod
+    def printable(cls, value: str) -> str:
+        if _CONTROL.search(value) or not value.strip():
+            raise ValueError("An allowed value must be printable text")
+        return value
+
+
+class TagDefinition(MosaicModel):
+    key: str = Field(pattern=TAG_KEY_PATTERN)
+    label: str = Field(min_length=1, max_length=80)
+    source: Literal["static", "claim"]
+    # On every governed call, not only those the uses below name. Claim tags only.
+    everywhere: bool = False
+    uses: list[TagUse] = Field(default_factory=list, max_length=MAX_TAG_USES)
+    # The token claim to read, for a claim tag.
+    claim: str | None = Field(default=None, pattern=CLAIM_PATTERN)
+    # What a call without exactly one value for the claim records.
+    fallback: str = Field(default=DEFAULT_FALLBACK, pattern=TAG_VALUE_PATTERN)
+    # How much of a value is kept, when any value is allowed.
+    max_length: int = Field(default=32, ge=1, le=MAX_TAG_VALUE_LENGTH)
+    # Empty when any value is allowed, once cleaned.
+    values: list[TagAllowedValue] = Field(default_factory=list, max_length=MAX_ALLOWED_VALUES)
+
+    @model_validator(mode="after")
+    def fits_its_source(self) -> Self:
+        if len({use.place for use in self.uses}) != len(self.uses):
+            raise ValueError(f"The tag {self.key} names each cost center and model once")
+        if self.source == "static":
+            if self.claim is not None or self.values or self.everywhere:
+                raise ValueError(f"The static tag {self.key} has a value wherever it's used")
+            if any(use.value is None for use in self.uses):
+                raise ValueError(f"The static tag {self.key} needs a value wherever it's used")
+            return self
+        if self.claim is None:
+            raise ValueError(f"The tag {self.key} needs the claim its value comes from")
+        if is_refused_claim(self.claim):
+            raise ValueError(
+                f"The claim {self.claim} can't be a tag: it decides access, is recorded another "
+                "way, or is different in every token"
+            )
+        if any(use.value is not None for use in self.uses):
+            raise ValueError(f"The tag {self.key} takes its value from the caller's token")
+        if len({_same_ignoring_case(item.match) for item in self.values}) != len(self.values):
+            raise ValueError(f"The tag {self.key} lists each allowed value once")
+        return self
+
+    @property
+    def personal(self) -> bool:
+        return self.claim is not None and is_personal_claim(self.claim)
+
+    def compiled(self, cost_center_codes: Iterable[str] = ()) -> AppliedTag:
+        """The tag as a gateway applies it, for calls charged to these cost centers or to any."""
+
+        if self.claim is None:
+            raise ValueError("A static tag never reaches a gateway")
+        return AppliedTag(
+            key=self.key,
+            claim=self.claim,
+            fallback=self.fallback,
+            max_length=self.max_length,
+            values=[AppliedTagValue(match=item.match, value=item.value) for item in self.values],
+            cost_center_codes=sorted({code.casefold() for code in cost_center_codes}),
+            personal=self.personal,
+        )
+
+
+class TagRules(MosaicModel):
+    """Every tag, where each is used, and whether claims that identify a person may be read."""
+
+    enabled: bool = True
+    personal_claims_allowed: bool = False
+    definitions: list[TagDefinition] = Field(default_factory=list, max_length=MAX_TAGS)
+
+    @model_validator(mode="after")
+    def fits_together(self) -> Self:
+        if len({item.key for item in self.definitions}) != len(self.definitions):
+            raise ValueError("Each tag has its own key")
+        if sum(item.source == "claim" for item in self.definitions) > MAX_CLAIM_TAGS:
+            raise ValueError(f"At most {MAX_CLAIM_TAGS} tags can come from the caller's token")
+        if sum(len(item.uses) for item in self.definitions) > MAX_USES:
+            raise ValueError(f"Tags can be used in at most {MAX_USES} places in all")
+        personal = [item.key for item in self.definitions if item.personal]
+        if personal and not self.personal_claims_allowed:
+            raise ValueError(
+                f"{', '.join(personal)} would record who the caller is. Allow claims that identify "
+                "a person first"
+            )
+        return self
+
+
+class TagSettings(TagRules, Entity):
+    """The tenant's tags, in ``desired-state``. Nothing older than them reads the document."""
+
+    entity_type: Literal["tagSettings"] = "tagSettings"
+
+
+def tag_settings_id(tenant_id: str) -> str:
+    return deterministic_id("tagSettings", tenant_id)
+
+
+def default_tag_settings(tenant_id: str) -> TagSettings:
+    return TagSettings(id=tag_settings_id(tenant_id), tenant_id=tenant_id)
+
+
+# -- what an apply compiles ----------------------------------------------------------------------
+
+
+class TaggedGrant(Protocol):
+    enabled: bool
+    cost_center_id: str
+    cost_center_code: str
+
+
+def applied_tags(
+    rules: TagRules | None, grants: Iterable[TaggedGrant], *, model_api_id: str | None = None
+) -> list[AppliedTag]:
+    """The claims a publication's policy records, given the grants it enforces.
+
+    Only a tag that can apply to one of its calls is included, so a publication no tag reaches
+    keeps the policy it had.
+    """
+
+    if rules is None or not rules.enabled:
+        return []
+    codes = {grant.cost_center_id: grant.cost_center_code for grant in grants if grant.enabled}
+    if not codes:
+        return []
+    tags: list[AppliedTag] = []
+    for item in rules.definitions:
+        if item.source != "claim":
+            continue
+        places = {use.place for use in item.uses}
+        if item.everywhere or ("modelApi", model_api_id or "") in places:
+            tags.append(item.compiled())
+        elif charged := [code for id_, code in codes.items() if ("costCenter", id_) in places]:
+            tags.append(item.compiled(charged))
+    return sorted(tags, key=lambda tag: tag.key)
+
+
+# -- what the gateway records --------------------------------------------------------------------
+
+
+def recorded_value(tag: AppliedTag, claims: Mapping[str, Sequence[str | None]] | None) -> str:
+    """The value a tag records for a token's claims, or for no token. It never fails."""
+
+    found = (claims or {}).get(tag.claim)
+    text = found[0] if found is not None and len(found) == 1 else None
+    if text is None or not text.strip():
+        return tag.fallback
+    if tag.values:
+        wanted = _same_ignoring_case(text)
+        return next(
+            (item.value for item in tag.values if _same_ignoring_case(item.match) == wanted),
+            OTHER_VALUE,
+        )
+    kept = _UNSAFE.sub("-", text)[: tag.max_length]
+    cleaned = _EDGE_DASH.sub("", kept).lower()
+    return cleaned if re.search(r"[a-z0-9]", cleaned) else OTHER_VALUE
+
+
+def recorded_tags(
+    tags: Iterable[AppliedTag],
+    claims: Mapping[str, Sequence[str | None]] | None,
+    cost_center_code: str,
+) -> str:
+    """The trace's ``t=`` value for one call: ``key:value`` pairs joined by commas."""
+
+    code = cost_center_code.casefold()
+    return ",".join(
+        f"{tag.key}:{recorded_value(tag, claims)}"
+        for tag in tags
+        if not tag.cost_center_codes or code in tag.cost_center_codes
+    )
+
+
+def read_tags(text: str) -> dict[str, str]:
+    """The pairs a trace's ``t=`` holds, without any that MOSAIC's policy couldn't have written."""
+
+    pairs = (_PAIR.fullmatch(part) for part in text.split(","))
+    return {pair[1]: pair[2] for pair in pairs if pair is not None}
+
+
+# -- API models ----------------------------------------------------------------------------------
+
+
+class TagSettingsUpdate(TagRules):
+    """Replaces every tag, over the revision that was read."""
+
+    revision: str | None = None
+
+
+class TagPublication(MosaicModel):
+    """A published model, pool or MCP server whose gateway should record tags, and whether it does.
+
+    A tag is outside each grant's intent, so grants never show as pending for one. This does.
+    """
+
+    kind: Literal["model", "pool", "mcp"]
+    id: str
+    name: str
+    gateway_id: str
+    # What its policy records now, and what it will once applied.
+    applied_keys: list[str]
+    wanted_keys: list[str]
+    waiting: bool
+
+
+class TagSettingsView(TagRules):
+    revision: str | None = None
+    # Tags whose claim is known to identify a person.
+    personal_keys: list[str] = Field(default_factory=list)
+    # What every claim tag adds to one policy at most, and how much it may.
+    policy_bytes: int = 0
+    policy_limit_bytes: int = 0
+    publications: list[TagPublication] = Field(default_factory=list)
+
+
+class TagPreviewRequest(MosaicModel):
+    """A tag, saved or not, and claim text to try it with. Nothing is stored or logged."""
+
+    definition: TagDefinition
+    text: str = Field(default="", max_length=2000)
+
+
+class TagPreview(MosaicModel):
+    value: str

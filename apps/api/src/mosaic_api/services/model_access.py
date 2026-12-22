@@ -768,6 +768,7 @@ def safe_access_snapshot(
         grants=grants,
         # A grant whose cost center's pool changed has a changed intent, so it's off above.
         pools=previous.pools,
+        tags=previous.tags,
     )
 
 

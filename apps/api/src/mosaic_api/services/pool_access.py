@@ -284,6 +284,7 @@ def safe_pool_access_snapshot(pool: ModelPool, target: PoolAccessSnapshot) -> Po
         grants=grants,
         # A grant whose cost center's quota changed has a changed intent, so it's off above.
         quotas=previous.quotas,
+        tags=previous.tags,
     )
 
 

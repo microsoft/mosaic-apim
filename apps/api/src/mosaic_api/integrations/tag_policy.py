@@ -1,0 +1,128 @@
+"""How a compiled policy reads the caller's tags. See ADR 0099.
+
+One ``set-variable`` puts every tag that applies to a call in ``mosaic-tags``, as ``key:value``
+pairs joined by commas. It runs after the call's grant is settled, just before the attribution
+trace, and only that trace and its Application Insights property read it. No lookup, counter, limit
+or refusal does, so a claim can describe a call and never decide one.
+
+:func:`mosaic_api.tags.recorded_tags` is the same decision in Python.
+"""
+
+import xml.etree.ElementTree as ET
+from collections.abc import Sequence
+
+from mosaic_api.domain import AppliedTag
+from mosaic_api.errors import ValidationError
+from mosaic_api.integrations.policy_text import _expression, _literal, _variable
+from mosaic_api.tags import OTHER_VALUE
+
+TAGS_VARIABLE = "mosaic-tags"
+TAGS = f'(string)context.Variables["{TAGS_VARIABLE}"]'
+# The trace's key for them, and the Application Insights property that repeats it.
+TAG_TRACE_KEY = ("t", TAGS, TAGS_VARIABLE)
+# How much of a fragment tags may take. A fragment may be 512 KB, and its grants need the room.
+MAX_TAG_BYTES = 32 * 1024
+_REGEX = "System.Text.RegularExpressions.Regex"
+
+
+def _tag_lines(tag: AppliedTag, index: int) -> list[str]:
+    """One tag's statements. Each access is checked first, so a token can't make one throw."""
+
+    claim, value = f"c{index}", f"v{index}"
+    name = _literal(tag.claim)
+    fallback, other = _literal(tag.fallback), _literal(OTHER_VALUE)
+    lines = [
+        f"var {claim} = claims == null || !claims.ContainsKey({name}) ? null : claims[{name}];",
+        f"var {value} = {claim} == null || {claim}.Length != 1"
+        f' || String.IsNullOrWhiteSpace({claim}[0]) ? "" : {claim}[0];',
+    ]
+    if tag.values:
+        # Only what the administrator wrote is ever recorded, never the claim's own text.
+        chosen = "".join(
+            f"String.Equals({value}, {_literal(item.match)}, StringComparison.OrdinalIgnoreCase)"
+            f" ? {_literal(item.value)} : "
+            for item in tag.values
+        )
+        lines.append(f'{value} = {value} == "" ? {fallback} : {chosen}{other};')
+    else:
+        # Cleaned before it's lowercased, so only ASCII letters ever change case. A run of unsafe
+        # characters becomes one dash, which keeps both patterns linear in the claim's length.
+        lines += [
+            f'if ({value} == "") {{',
+            f"{value} = {fallback};",
+            "} else {",
+            f'{value} = {_REGEX}.Replace({value}, "[^A-Za-z0-9._]+", "-");',
+            f"{value} = {value}.Length > {tag.max_length}"
+            f" ? {value}.Substring(0, {tag.max_length}) : {value};",
+            f'{value} = {_REGEX}.Replace({value}, "^-|-$", "").ToLowerInvariant();',
+            f'{value} = {_REGEX}.IsMatch({value}, "[a-z0-9]") ? {value} : {other};',
+            "}",
+        ]
+    lines.append(f"tags = tags + {_literal(f',{tag.key}:')} + {value};")
+    if tag.cost_center_codes:
+        charged = " || ".join(f"center == {_literal(code)}" for code in tag.cost_center_codes)
+        return [f"if ({charged}) {{", *lines, "}"]
+    return lines
+
+
+def _tags_expression(tags: Sequence[AppliedTag]) -> str:
+    lines = [
+        'var jwt = context.Variables.ContainsKey("mosaic-validated-token")'
+        ' ? context.Variables["mosaic-validated-token"] as Jwt : null;',
+        "var claims = jwt == null ? null : jwt.Claims;",
+        'var tags = "";',
+    ]
+    if any(tag.cost_center_codes for tag in tags):
+        lines.append('var center = (string)context.Variables["mosaic-cost-center"];')
+    for index, tag in enumerate(tags):
+        lines += _tag_lines(tag, index)
+    return _expression([*lines, 'return tags == "" ? "" : tags.Substring(1);'])
+
+
+def tag_policy_bytes(tags: Sequence[AppliedTag]) -> int:
+    """What these tags add to a fragment, in bytes, apart from the trace's own few."""
+
+    if not tags:
+        return 0
+    parent = ET.Element("fragment")
+    _variable(parent, TAGS_VARIABLE, _tags_expression(tags))
+    return len(ET.tostring(parent[0], encoding="utf-8"))
+
+
+def append_tags(parent: ET.Element, tags: Sequence[AppliedTag]) -> list[tuple[str, str, str]]:
+    """Read the call's tags, and return the trace key that records them. Nothing for no tags."""
+
+    if not tags:
+        return []
+    size = tag_policy_bytes(tags)
+    if size > MAX_TAG_BYTES:
+        raise ValidationError(
+            f"These tags would add {size:,} bytes to the policy; the most they may add is "
+            f"{MAX_TAG_BYTES:,}. Use fewer allowed values or cost centers.",
+            details={"reason": "tagsTooLarge", "bytes": size, "limit": MAX_TAG_BYTES},
+        )
+    _variable(parent, TAGS_VARIABLE, _tags_expression(tags))
+    return [TAG_TRACE_KEY]
+
+
+def describe_tags(tags: Sequence[AppliedTag]) -> list[str]:
+    """What the gateway records about a caller, for a policy's description and its review."""
+
+    return [f"Tag {tag.key}: {describe_tag(tag)}" for tag in tags]
+
+
+def describe_tag(tag: AppliedTag) -> str:
+    parts = [f"records the caller's {tag.claim} claim"]
+    if tag.personal:
+        parts.append("which identifies a person")
+    if tag.values:
+        allowed = ", ".join(sorted({item.value for item in tag.values}))
+        parts.append(f"as one of {allowed}, or {OTHER_VALUE}")
+    else:
+        parts.append(f"cleaned and cut to {tag.max_length} characters")
+    parts.append(f"or {tag.fallback} when the token has none")
+    if tag.cost_center_codes:
+        parts.append(f"for calls charged to {', '.join(tag.cost_center_codes)}")
+    else:
+        parts.append("for every call")
+    return "; ".join(parts)

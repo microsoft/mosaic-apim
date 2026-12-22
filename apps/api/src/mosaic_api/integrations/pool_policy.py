@@ -1293,7 +1293,9 @@ def _governed_fragment(
             else ""
         ),
     )
-    append_grant_attribution_trace(fragment, grants, keys=[("r", MCP_CALL, "mosaic-mcp-call")])
+    append_grant_attribution_trace(
+        fragment, grants, keys=[("r", MCP_CALL, "mosaic-mcp-call")], tags=snapshot.tags
+    )
     _grant_limits(fragment, pool, grants, prefix=_COUNTER_PREFIX)
     _grant_token_limits(fragment, pool, grants, prefix=_COUNTER_PREFIX)
     _model_limits(fragment, pool, snapshot, routes=routes, grants=grants, safeguard=safeguard)
@@ -1441,7 +1443,10 @@ def _governed_facets(
     ]
     limits = iter(element for element in fragment.iter() if element.tag in _LIMIT_ELEMENTS)
     fragment_facets = classify_traces(
-        fragment, fragment_analysis.facets, has_group_grants=group_grants > 0
+        fragment,
+        fragment_analysis.facets,
+        has_group_grants=group_grants > 0,
+        tags=snapshot.tags,
     )
     _describe_attempt_traces(api_analysis.facets)
     _describe_credentials([*fragment_facets, *api_analysis.facets], shape)
