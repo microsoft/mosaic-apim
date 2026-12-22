@@ -51,8 +51,9 @@ membership requests are off until an administrator enables them.
 
 Governance-form examples use only two exact existing Production model offerings. All other
 estate requests are seeded first through normal admission; the two designated pending examples
-are then submitted with explicit validated v3 answers, including multiple selections and a
-fictional write-in, before publishing v4. No missing answers
+are then submitted with explicit validated v3 answers, including multiple selections and, on one of
+them, a fictional write-in, before publishing v4. An approval policy that checks v3 answers is saved
+in between and stays off, so its preview and recheck warning come from the real evaluator. No missing answers
 are filled in, no guard is bypassed, and catalog/grant/request counts are not inflated for the
 screenshots. New request-form captures only navigate or edit local drafts; they never publish,
 submit a request, approve a grant, enable a worker, or apply a plan.
@@ -204,9 +205,9 @@ get the original estate back. Before committing, refresh every affected shot wit
 `--reuse-servers`; changes to shared navigation require the full gallery.
 
 Browser contexts isolate each shot's UI state, not the shared demo API. Keep mutation shots at
-the end of `SHOTS`. The Vertex and Bedrock review pairs save fictional endpoints and publications
-through the loopback demo API, and review without applying or granting access. The self-hosted
-shots run after both pairs so their fictional parent and publication drafts do not appear in the
+the end of `SHOTS`. The Vertex, OpenAI-compatible and Bedrock reviews save fictional endpoints and
+publications through the loopback demo API, and review without applying or granting access. The
+self-hosted shots run after them so their fictional parent and publication drafts do not appear in the
 provider views. Their later stages apply grants and record invented proof runs through MOSAIC's own
 services, on the fictional runtime only. `console-model-change-review` stays last: it saves unapplied GPT-4o access intent that would
 otherwise make connection shots show pending changes. No connection or estate-overview shots
@@ -459,11 +460,12 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-catalog-summary-review` | Console | `/models`, GPT-4o mini **Edit catalog summary > Review summary**, before/after copy and exact-offering preview; never saved | Light | Review catalog copy |
 | `console-register-key-endpoint` | Console | `/models?register=1`, **Azure AI with an API key** tab with a pasted, masked key, filled in and never submitted | Light | Register with an API key |
 | `console-register-bedrock` | Console | `/models?register=1`, **AWS Bedrock** declaration-only registration with Guided release stages, never submitted | Light | Register Bedrock |
-| `console-register-vertex` | Console | `/models?register=1`, explicit **Google Vertex AI**, fixed native US multi-region and fictional federation fields; never submitted | Light | Register native Vertex |
-| `console-register-vertex-mobile` | Console | The same Vertex registration at 390px, wrapped stages and stacked unresolved-execution guidance | Dark | Register on mobile |
-| `console-register-custom-chat` | Console | `/models?register=1`, **OpenAI compatible**, public HTTPS origin, exact slash-qualified model and Key Vault reference; never submitted | Light | Register governed custom chat |
-| `console-vertex-review` | Console | `/models`, saved fictional native Vertex publication, no-write Review, explicit execution blockers and disabled Apply | Light | Review Vertex without applying |
-| `console-vertex-review-mobile` | Console | The same blocked Vertex review at 390px with stacked release guidance | Dark | Keep blockers visible on mobile |
+| `console-register-vertex` | Console | `/models?register=1`, **Google Vertex AI**, the data-leaves-Azure warning and fictional sign-in fields; never submitted | Light | Register Google Vertex AI |
+| `console-register-vertex-mobile` | Console | The same Vertex registration at 390px | Dark | Register on a phone |
+| `console-register-custom-chat` | Console | `/models?register=1`, **OpenAI compatible**, the data-leaves-Azure warning, an address with a base path, an exact model ID and a Key Vault reference; never submitted | Light | Register an OpenAI-compatible endpoint |
+| `console-vertex-review` | Console | `/models`, saved fictional Vertex publication, its review with the gateway checks, and Apply turned off | Light | See what Apply is waiting for |
+| `console-compatible-release` | Console | `/models`, saved fictional OpenAI-compatible publication and its executable review; never applied | Light | Review an OpenAI-compatible model |
+| `console-vertex-review-mobile` | Console | The same Vertex review at 390px | Dark | Review on a phone |
 | `console-bedrock-release` | Console | `/models`, saved fictional Bedrock publication opened in the real reviewed Guided release workspace; no apply or grant | Light | Review Bedrock publication |
 | `console-bedrock-release-mobile` | Console | The same reviewed fictional publication at 390px, with stacked workspace and release stages | Dark | Review Bedrock on mobile |
 | `console-key-endpoint` | Console | `/models?tab=endpoints`, Fabrikam partner Foundry selected, scrolled to its **Access** card with **Replace API key** | Dark | Endpoint reached with an API key |
@@ -490,11 +492,12 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-entitlements` | Console | `/entitlements`, selected grant with detailed state and limits | Light | Entitlements |
 | `console-grant-call-quota` | Console | `/entitlements`, full-workspace **Edit grant** with a draft Weekly call quota beside the separate call rate and saved-versus-proposed decision summary; never saved | Dark | Grant call-quota authoring |
 | `console-gateway-limit-refusal` | Console | `/entitlements`, retained new-grant draft with separate grant-limit and shared-publication-safeguard refusals for historical unverified embeddings; never saved | Light | Gateway policy capability refusal |
-| `console-access-requests` | Console | `/entitlements?tab=requests`, pending queue with an unknown requester's captured identity in **Selected access request** detail | Light | Access requests |
+| `console-access-requests` | Console | `/entitlements?tab=requests`, pending queue with a request's reason and recorded v3 answers in **Selected access request** detail; **Technical details** closed | Light | Access requests |
 | `console-access-request-approval` | Console | `/entitlements?tab=requests`, unknown requester in full-workspace **Approve access request**, with initial label, sign-in snapshot, separate rate/quota controls and decision summary; never submitted | Light | Unknown requester approval |
 | `console-model-access-settings` | Console | `/entitlements?tab=settings`, GPT-4o selected | Dark | Model access settings |
 | `console-overlapping-grants` | Console | `/entitlements?tab=effective`, **Overlapping grants** | Dark | Overlapping grants |
 | `console-cost-centers` | Console | `/cost-centers`, selected detail beside the compact list | Light | Cost centers |
+| `console-cost-center-attribution` | Console | `/cost-centers?tab=attribution`, saved fictional order, priorities and exceptions, with **Who pays?** checked for Megan Bowen on GPT-4o; nothing saved | Light | Who pays without the header |
 | `console-new-cost-center` | Console | `/cost-centers?mode=new`, **Create with MOSAIC** preview and optional directory permissions, never saved | Dark | New cost center |
 | `console-cost-center-detail` | Console | Customer Insights detail, **Members** section with actual paginated Entra members and durable directory operations | Dark | Cost center members |
 | `console-cost-center-access` | Console | Customer Insights detail, **Resource access**, exact Automatic GPT-4o mini chat offering selected | Light | Cost-center resource access |
@@ -515,7 +518,9 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-request-form-authoring` | Console | `/entitlements?tab=requestForm`, Questions step of the full-workspace editor based on active v4, never published | Light | Request-form authoring |
 | `console-request-form-review` | Console | `/entitlements?tab=requests`, recorded v3 questions, original help and answers in Evidence despite active v4, never approved | Light | Recorded answer review |
 | `console-request-form-bulk` | Console | `/entitlements?tab=requests`, two explicit form-bearing requests in bulk Evidence with requester identities and separate recorded questions, help and answers, never approved | Dark | Guided bulk evidence |
-| `console-approval-policy` | Console | `/entitlements?tab=approvalPolicies`, disabled **Development office hours** policy with a draft Weekly call quota and decision summary in the full-workspace editor; never saved or enabled | Light | Scheduled approval policy |
+| `console-approval-policy` | Console | `/entitlements?tab=approvalPolicies`, **Synthetic data in production** policy, off, reading form v3 after v4 was published; never saved or turned on by the capture | Light | Approval policy |
+| `console-approval-policy-answers` | Console | The same policy, **Which answers are OK** pop-up, never saved | Light | Which answers are OK |
+| `console-approval-policy-preview` | Console | The same policy, **Preview** pop-up against the five pending resource requests; approves nothing | Light | Policy preview |
 | `console-notification-inbox` | Console | `/notifications`, category/unread filters and selected exact notification | Dark | Administrator inbox |
 | `console-notification-preferences` | Console | `/profile`, **Edit preferences** workspace with independent administrator channel/cadence and digest controls, never saved | Light | Administrator preferences |
 | `console-notification-readiness` | Console | `/settings?tab=notifications&notificationView=health`, evidence and remediation for storage, hosting, email, public links, and disabled workers | Dark | Notification readiness |
@@ -542,6 +547,7 @@ to include both the daily trend and the complete last-24-hours chart.
 | `portal-request-form-questions` | Portal | `/catalog`, Questions for Commercial GPT-4o mini, with single-choice Other and multiple selections plus a fictional write-in, never submitted | Light | Flexible request questions |
 | `portal-access` | Portal | `/access`, grouped model rows and an exact grant's **Connection details** open in a drawer | Light | My access |
 | `portal-connection-cost-center` | Portal | `/access`, the GPT-4o grant under General with **Connection details** open, scrolled to **Cost center header** | Light | Choosing a cost center |
+| `portal-cost-center-header` | Portal | The same GPT-4o grant under General with the popover beside **Cost center header** open and its order expanded | Dark | What the header does for you |
 | `portal-pool-connection` | Portal | `/access`, Claude Sonnet 4.5 selected, **Connection details** drawer scrolled to **Authentication** and the shared-key note | Dark | Models that share a key |
 | `portal-mcp-connection` | Portal | `/access`, Automatic Customer Insights MCP access with token-only **Connection details** open | Dark | MCP connection |
 | `portal-government-connection` | Portal | `/access`, exact AzGov GPT-4o mini direct grant under General, **Connection details** open | Light | Government key access |

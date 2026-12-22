@@ -6,8 +6,9 @@ import pytest
 from mosaic_api.cost_center_requests import CostCenterRequest
 from mosaic_api.cost_centers import CostCenter, CostCenterPoc
 from mosaic_api.domain import utc_now
+from mosaic_api.services.contact_access import shown_name
 from mosaic_api.services.cost_center_change_requests import CostCenterChangeRequestService
-from mosaic_api.services.cost_center_contacts import CostCenterContactService, shown_name
+from mosaic_api.services.cost_center_contacts import CostCenterContactService
 from test_budgets import OWNERS, Budgets, budgets
 from test_cost import ALICE, BOB, TENANT, Harness, _audit, harness, settings
 from test_cost_center_analytics import GENERAL, RESEARCH
@@ -228,8 +229,30 @@ async def test_contacts_of_an_unapproved_center_see_nothing(contacts: Contacts) 
         contacts.view(name, status=404)
 
 
+async def test_a_contact_is_not_told_about_blocks_elsewhere_or_a_cut_off_list(
+    contacts: Contacts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mosaic_api.services import cost_center_contacts
+    from mosaic_api.services.role_budgets import CHECKS_OFF
+
+    original = contacts.roles.service.view
+
+    async def with_estate_note(*args: Any) -> Any:
+        view = await original(*args)
+        view.notes = [CHECKS_OFF, "7 blocked people, across every cost center, don't fit."]
+        return view
+
+    monkeypatch.setattr(contacts.roles.service, "view", with_estate_note)
+    contacts.contact()
+    assert contacts.view("budgets")["roleBudgets"]["notes"] == [CHECKS_OFF]
+    assert contacts.view("usage")["truncated"] is False
+    monkeypatch.setattr(cost_center_contacts, "ROW_LIMIT", 1)
+    assert contacts.view("usage")["truncated"] is True
+
+
 def test_a_caller_without_a_display_name_is_never_shown_as_an_object_id() -> None:
     assert shown_name("Bob", BOB) == "Bob"
     assert shown_name(BOB.upper(), BOB) is None
     assert shown_name(CONTACT, "another-key") is None
     assert shown_name("  ", BOB) is None
+    assert shown_name("bob@contoso.com", BOB) is None

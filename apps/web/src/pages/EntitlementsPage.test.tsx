@@ -46,7 +46,7 @@ const api = {
   getEnvironmentCatalog: vi.fn(), listEntitlements: vi.fn(), listPrincipals: vi.fn(),
   listGroups: vi.fn(), listModelApis: vi.fn(), listModelPools: vi.fn(), listMcpServers: vi.fn(),
   listCostCenters: vi.fn(), getCostCenterSettings: vi.fn(), listMcpPublications: vi.fn(),
-  listGateways: vi.fn(), listModelEndpoints: vi.fn(), listAccessRequests: vi.fn(),
+  listGateways: vi.fn(), listModelEndpoints: vi.fn(), listAccessRequests: vi.fn(), getAccessRequest: vi.fn(),
   listPublications: vi.fn(), resolveEntitlements: vi.fn(), createEntitlement: vi.fn(),
   updateEntitlement: vi.fn(), deleteEntitlement: vi.fn(), getPublication: vi.fn(),
   createPublishPlan: vi.fn(), applyPublishPlan: vi.fn(), updatePublication: vi.fn(),
@@ -93,6 +93,12 @@ async function openApproval(user: ReturnType<typeof userEvent.setup>) {
 }
 async function menu(user: ReturnType<typeof userEvent.setup>, scope: HTMLElement) {
   await user.click(within(scope).getByRole('button', { name: /^More actions/ }))
+}
+
+/** Identifiers and sign-in evidence stay closed until someone asks for them. */
+async function openTechnicalDetails(user: ReturnType<typeof userEvent.setup>, detail: HTMLElement) {
+  expect(within(detail).queryByText('Request ID')).not.toBeInTheDocument()
+  await user.click(await within(detail).findByRole('button', { name: 'Technical details' }))
 }
 
 describe('Entitlements workbench', () => {
@@ -525,6 +531,7 @@ describe('Entitlements workbench', () => {
     const { params } = renderPage('/entitlements?tab=requests&selected=notification-target&custom=keep')
     const detail = await screen.findByRole('region', { name: 'Selected access request' })
     expect(await within(detail).findByText('Exact requested review')).toBeVisible()
+    await openTechnicalDetails(userEvent.setup(), detail)
     expect(within(detail).getByText('notification-target')).toBeVisible()
     expect(within(detail).queryByText('Wrong request')).not.toBeInTheDocument()
     expect(params().get('selected')).toBe('notification-target')
@@ -535,8 +542,9 @@ describe('Entitlements workbench', () => {
     api.listAccessRequests.mockImplementation(async (state?: string) => state === 'pending' ? [] : [{ ...request, state: 'approved', decisionNote: 'Already decided' }])
     renderPage('/entitlements?tab=requests&selected=request_1')
     const detail = await screen.findByRole('region', { name: 'Selected access request' })
-    expect(await within(detail).findByText('Already decided')).toBeVisible()
-    expect(within(detail).getByRole('button', { name: 'Approve' })).toBeDisabled()
+    expect(await within(detail).findByText('Note: Already decided')).toBeVisible()
+    expect(within(detail).queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
+    expect(within(detail).queryByRole('button', { name: 'Deny' })).not.toBeInTheDocument()
     expect(api.listAccessRequests).toHaveBeenCalledWith()
   })
 
@@ -721,7 +729,8 @@ describe('Entitlements workbench', () => {
     api.listAccessRequests.mockResolvedValue([request])
     renderPage('/entitlements?tab=requests&selected=request_1')
     const detail = await screen.findByRole('region', { name: 'Selected access request' })
-    expect(await within(detail).findByText('Ada Lovelace')).toBeVisible()
+    expect(await within(detail).findByRole('heading', { name: /^Ada Lovelace asked for / })).toBeVisible()
+    await openTechnicalDetails(userEvent.setup(), detail)
     expect(within(detail).getByText('USER-OBJECT-1')).toBeVisible()
   })
 
@@ -734,6 +743,7 @@ describe('Entitlements workbench', () => {
     expect(await within(list).findByText('Jordan Rowan')).toBeVisible()
     expect(within(list).getByText('jordan@example.invalid')).toBeVisible()
     const detail = screen.getByRole('region', { name: 'Selected access request' })
+    await openTechnicalDetails(user, detail)
     expect(within(detail).getByText('Label for new registration')).toBeVisible()
     const snapshot = within(detail).getByRole('region', { name: 'Sign-in identity at request time' })
     expect(within(snapshot).getByText('Jordan Rowan')).toBeVisible()
@@ -756,7 +766,10 @@ describe('Entitlements workbench', () => {
     api.listAccessRequests.mockResolvedValue([{ ...request, requesterName: 'Jordan Rowan', requesterUsername: 'jordan@example.invalid' }])
     renderPage('/entitlements?tab=requests&selected=request_1')
     const detail = await screen.findByRole('region', { name: 'Selected access request' })
-    expect(await within(detail).findByText('Ada Lovelace')).toBeVisible()
+    expect(await within(detail).findByRole('heading', { name: /^Ada Lovelace asked for / })).toBeVisible()
+    // A different sign-in name is visible before anything is opened.
+    expect(within(detail).getByText('jordan@example.invalid')).toBeVisible()
+    await openTechnicalDetails(userEvent.setup(), detail)
     expect(within(detail).getByText('MOSAIC label')).toBeVisible()
     const snapshot = within(detail).getByRole('region', { name: 'Sign-in identity at request time' })
     expect(within(snapshot).getByText('Jordan Rowan')).toBeVisible()
@@ -771,6 +784,7 @@ describe('Entitlements workbench', () => {
     api.listAccessRequests.mockResolvedValue([{ ...request, requesterPrincipalId: 'known-principal', requesterName: 'Jordan Rowan', requesterUsername: 'jordan@example.invalid' }])
     renderPage('/entitlements?tab=requests&selected=request_1')
     const detail = await screen.findByRole('region', { name: 'Selected access request' })
+    await openTechnicalDetails(userEvent.setup(), detail)
     expect(await within(detail).findByText('Checking MOSAIC registration...')).toBeVisible()
     expect(within(detail).queryByText('Label for new registration')).not.toBeInTheDocument()
     expect(within(detail).queryByText(/Not registered in MOSAIC/)).not.toBeInTheDocument()
@@ -797,6 +811,7 @@ describe('Entitlements workbench', () => {
     renderPage('/entitlements?tab=requests&selected=request_1')
     expect(await screen.findByText('Registry unavailable')).toBeVisible()
     const detail = screen.getByRole('region', { name: 'Selected access request' })
+    await openTechnicalDetails(userEvent.setup(), detail)
     expect(within(detail).getByText('MOSAIC registration status unavailable.')).toBeVisible()
     expect(within(detail).queryByText('Label for new registration')).not.toBeInTheDocument()
     expect(within(detail).queryByText(/Not registered in MOSAIC/)).not.toBeInTheDocument()
@@ -823,6 +838,7 @@ describe('Entitlements workbench', () => {
     api.previewBulkApprovals.mockResolvedValue({ items: [preview], unavailable: [] })
     const { queryClient } = renderPage('/entitlements?tab=requests&selected=request_1')
     let detail = await screen.findByRole('region', { name: 'Selected access request' })
+    await openTechnicalDetails(user, detail)
     expect(await within(detail).findByText('Label for new registration')).toBeVisible()
     if (view === 'single review') {
       detail = await openApproval(user)
@@ -860,9 +876,66 @@ describe('Entitlements workbench', () => {
     renderPage('/entitlements?tab=requests&selected=request_1')
     expect(await screen.findByText('Directory unavailable')).toBeVisible()
     const detail = screen.getByRole('region', { name: 'Selected access request' })
-    expect(await within(detail).findByText('USER-OBJECT-1')).toBeVisible()
+    expect(await within(detail).findByRole('heading', { name: /^Someone whose name is unavailable asked for / })).toBeVisible()
+    await openTechnicalDetails(userEvent.setup(), detail)
+    expect(within(detail).getByText('USER-OBJECT-1')).toBeVisible()
     expect(within(detail).getByRole('button', { name: 'Approve' })).toBeDisabled()
     expect(within(screen.getByRole('list', { name: 'Requests' })).getByText('Requester name unavailable')).toBeVisible()
+  })
+
+  it('says a policy decided, names it, and shows only the answers it checked', async () => {
+    const user = userEvent.setup()
+    const choice = (id: string, label: string) => ({ id, kind: 'singleChoice' as const, label, helpText: null, required: true, maxLength: null, options: [{ id: 'ok', label: `${label} OK` }, { id: 'no', label: 'No' }] })
+    const decided = {
+      ...request, state: 'approved' as const, decidedAt: request.createdAt, decidedByObjectId: 'system:approval-policies', grantedEntitlementId: 'grant',
+      requestFormSummary: { revision: 3, questionCount: 2, answerCount: 2 },
+      approvalProvenance: { origin: 'policy' as const, policyId: 'policy', policyRevision: 2, policyName: 'Synthetic data' },
+    }
+    api.listAccessRequests.mockResolvedValue([decided])
+    api.getAccessRequest.mockResolvedValue({
+      ...decided,
+      recordedForm: { formatVersion: 1, revision: 3, questions: [{ ...choice('data', 'Data class'), helpText: 'Fictional data only.' }, choice('region', 'Region')], answers: [{ questionId: 'data', value: 'ok' }, { questionId: 'region', value: 'ok' }] },
+      approvalProvenance: { ...decided.approvalProvenance, answerEvidence: { formRevision: 3, conditions: [{ questionId: 'data', operator: 'oneOf', optionIds: ['ok'] }] } },
+    })
+    renderPage('/entitlements?tab=requests&selected=request_1&requestStatus=approved')
+    const detail = await screen.findByRole('region', { name: 'Selected access request' })
+    expect(await within(detail).findByText('Approved automatically')).toBeVisible()
+    expect(within(detail).getByText('Synthetic data')).toBeVisible()
+    expect(within(detail).getByText(/No person reviewed it/)).toBeVisible()
+    const checked = await within(detail).findByRole('region', { name: 'Answers the policy checked' })
+    expect(await within(checked).findByText('Data class OK')).toBeVisible()
+    expect(within(checked).getByText('The policy accepts: Data class OK')).toBeVisible()
+    expect(within(checked).getByText('The form said: Fictional data only.')).toBeVisible()
+    expect(within(detail).queryByText('Region OK')).not.toBeInTheDocument()
+    expect(within(detail).queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
+    await user.click(within(detail).getByRole('button', { name: 'Other answers (1)' }))
+    expect(within(detail).getByText('Region OK')).toBeVisible()
+    await openTechnicalDetails(user, detail)
+    expect(within(detail).getByText('system:approval-policies')).toBeVisible()
+  })
+
+  it('loads the checks a policy relied on when an open request is approved in the background', async () => {
+    const waiting = { ...request, requestFormSummary: { revision: 3, questionCount: 1, answerCount: 1 } }
+    const recordedForm = {
+      formatVersion: 1, revision: 3, answers: [{ questionId: 'data', value: 'ok' }],
+      questions: [{ id: 'data', kind: 'singleChoice', label: 'Data class', helpText: null, required: true, maxLength: null, options: [{ id: 'ok', label: 'Public' }] }],
+    }
+    api.listAccessRequests.mockResolvedValue([waiting])
+    api.getAccessRequest.mockResolvedValue({ ...waiting, recordedForm })
+    const { queryClient } = renderPage('/entitlements?tab=requests&selected=request_1&requestStatus=all')
+    const detail = await screen.findByRole('region', { name: 'Selected access request' })
+    expect(await within(detail).findByRole('region', { name: 'Their answers' })).toBeVisible()
+    await within(detail).findByText('Public')
+
+    const approvalProvenance = { origin: 'policy', policyId: 'policy', policyRevision: 2, policyName: 'Synthetic data' }
+    const approved = { ...waiting, state: 'approved', decidedAt: '2026-12-22T10:00:00Z', updatedAt: '2026-12-22T10:00:00Z', approvalProvenance }
+    api.listAccessRequests.mockResolvedValue([approved])
+    api.getAccessRequest.mockResolvedValue({ ...approved, recordedForm, approvalProvenance: {
+      ...approvalProvenance, answerEvidence: { formRevision: 3, conditions: [{ questionId: 'data', operator: 'oneOf', optionIds: ['ok'] }] },
+    } })
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['access-requests'] }) })
+    const checked = await within(detail).findByRole('region', { name: 'Answers the policy checked' })
+    expect(await within(checked).findByText('The policy accepts: Public')).toBeVisible()
   })
 
   it('denies without creating a grant and invalidates the shell pending key', async () => {
@@ -872,8 +945,9 @@ describe('Entitlements workbench', () => {
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
     const detail = await screen.findByRole('region', { name: 'Selected access request' })
     await within(detail).findByText('Support bot evaluation')
-    await menu(user, detail)
-    await user.click(await screen.findByRole('menuitem', { name: 'Deny' }))
+    await user.click(within(detail).getByRole('button', { name: 'Deny' }))
+    expect(api.denyAccessRequest).not.toHaveBeenCalled()
+    await user.click(await screen.findByRole('button', { name: 'Deny request' }))
     expect(await screen.findByText('Denied the access request. No grant was created, and API Management is unchanged.')).toBeVisible()
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['access-requests'] })
     expect(api.createEntitlement).not.toHaveBeenCalled()

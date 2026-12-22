@@ -17,6 +17,7 @@ import './managed-cost-centers.css'
 
 type Kind = ProposedChange['kind']
 type Errors = Partial<Record<'amount' | 'role' | 'description' | 'why', string>>
+const REFUSED = new Set([400, 403, 404, 409, 422])
 const actionLabels: Record<BudgetAction, string> = {
   block: 'Block calls until the budget is raised or the month ends', continue: 'Let calls continue, and warn',
 }
@@ -66,8 +67,9 @@ function ChangeForm({ account, budgets: latest }: { account: string | undefined;
     mutationFn: (change: ProposedChange) => api.createContactChangeRequest(center.id, { change, justification: why.trim(), idempotencyKey }),
     retry: false,
     onSuccess: () => { void queryClient.invalidateQueries({ queryKey: contactCenterKey(account, center.id) }) },
-    // The server answered, so nothing was saved: an edited draft is a new submission.
-    onError: (error) => { if (error instanceof ApiError) setIdempotencyKey(crypto.randomUUID()) },
+    // A refusal saved nothing, so the edited draft is a new submission. After a server or network
+    // failure it may have been saved, and only the same key finds it again.
+    onError: (error) => { if (error instanceof ApiError && REFUSED.has(error.status)) setIdempotencyKey(crypto.randomUUID()) },
   })
   const dirty = !send.isSuccess && (Boolean(why || description) || amount !== (budget ? String(budget.amount) : '') ||
     action !== (budget?.action ?? 'continue') || Object.keys(roleAmounts).length > 0)

@@ -104,7 +104,7 @@ and unchanged-input retries retain their existing semantics.
 ## Approval policies
 
 Policies are explicit administrator-authored rules, disabled by default. They combine structured
-environment/resource/cost-center conditions, a bounded grant template, minimum request age, and
+environment/resource/cost-center conditions, optional checks on form answers, a bounded grant template, minimum request age, and
 weekly local-time approval windows. Preview a rule against pending requests before enabling it.
 The persistent evaluator starts paused. After verifying hosting and reviewing the rules, an
 administrator must explicitly resume it; the environment switch never resumes it automatically.
@@ -122,13 +122,67 @@ use the configured local time zone; a Weekly call quota instead starts Monday at
   older evaluations. Pausing the evaluator stops future evaluations, not already committed grants.
 - The decision records the policy and revision and attributes the system evaluator. It never
   impersonates the rule's author or applies a gateway plan.
-- Phase 1 form-bearing requests return `manualGovernanceReviewRequired` in automation preview,
-  dry-run, and policy execution. Their answers were not evaluated; they remain pending for a
-  person. A later form disable does not remove that recorded-evidence boundary. Existing
-  no-form/legacy requests and policy revisions remain unchanged.
+- A policy that checks no answers never approves a request that has them. Those requests return
+  `manualGovernanceReviewRequired` and wait for a person, even if the form is later disabled.
+- While the evaluator is paused, no policy approves anything, even one that is on.
 
-Answer-based deterministic conditions and their policy revision/preview semantics are not part of
-form publication. A cost center's contacts have [their own authority](cost-centers.md#delegated-cost-center-review).
+### Set up a policy
+
+Open **Entitlements > Approval policies** and select **New approval policy**, or select a policy and
+then **Edit policy**. The page describes the policy in plain sentences, one row for each part:
+
+| Row | What it sets |
+| --- | --- |
+| **Which requests** | Environments, what people can ask for, specific items, and cost centers. Production needs its own confirmation. |
+| **Which answers are OK** | The form answers the policy accepts. See [Check form answers](#check-form-answers). |
+| **What they get** | Limits, the cost center charged, and a note. At least one limit is required. |
+| **When it runs** | Approval hours, time zone, and how long to wait first |
+| **Preview** | What the policy would do with the requests waiting now |
+
+**Edit** opens one row in a pop-up. **Done** keeps the change on the page, and **Save** saves the
+policy. The switch at the top turns the policy on: it shows the whole policy and asks you to confirm.
+If you change a policy that's on, saving asks again.
+
+### Check form answers
+
+A policy can check a request's [form answers](access.md#governance-questions-on-access-requests) and
+approve it only when every answer you check is OK. This narrows the policy. The other conditions
+still apply, and their blockers come first.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/workflow-answer-approval-dark.png">
+  <img src="images/diagrams/workflow-answer-approval.png" width="100%" alt="Approve an access request from its form answers. A request with answers recorded on one form version goes through three checks. First: is it in scope, eligible, and is production allowed? Second: can the checked answers be read? Third: is every checked answer accepted, within approval hours? If all are yes, MOSAIC saves the grant and what was checked, and an administrator reviews and applies the plan as a separate step. If a check fails, or a checked answer is missing, typed in, or from another form version, the request stays pending and a person decides.">
+</picture>
+
+| Question type | The answer is OK when |
+| --- | --- |
+| Single choice | They picked an option you marked OK |
+| Multiple choice | They picked only options you marked OK |
+| Acknowledgment | They ticked the box. This is their own statement, not proof. |
+
+A policy can't check text questions. It can approve a request without anyone reading what was typed
+there, so if a text answer matters to the decision, don't let a policy approve those requests. The
+request waits for a person when:
+
+- it has no form answers;
+- a checked question wasn't asked or wasn't answered;
+- someone typed their own answer under **Other** to a checked question;
+- the answers were recorded on a different version of the form.
+
+**When the form changes, recheck the policy.** A policy checks one version of the form. After you
+publish a new version, requests sent on it wait for a person, and the policy shows a warning. Open
+**Which answers are OK**, select **Use the new form**, look over each question, and save. Checks
+carry over only where the question, its help text, and its options didn't change.
+
+**Preview** lists each waiting request with the result and the reason. It covers up to 100 requests
+and approves nothing.
+
+When a policy approves a request, the request's page says **Approved automatically**, names the
+policy, and lists the answers it checked and the options it accepts. The form version and policy
+revision are under **Technical details**. A request someone else decided, or one from before this
+feature, has no such list.
+
+A cost center's contacts have [their own authority](cost-centers.md#delegated-cost-center-review).
 Before enabling a required form, deploy compatible API/worker readers and admission writers;
 an old writer that ignores the form is unsafe even before any populated snapshot exists.
 See the [upgrade boundary](access.md#governance-questions-on-access-requests).
@@ -150,7 +204,7 @@ blockers. Request justification is untrusted input. A recommendation cannot invo
 limits, send messages, create a policy, or mutate a decision. Changed request/context/settings
 invalidate older recommendations.
 
-Structured governance question text and answers are not added to AI evidence in this phase.
+Structured governance question text and answers are not added to AI evidence.
 The reviewer sees that exclusion and must inspect the recorded answers themselves. Existing
 advisory evidence, including optional justification, retains its current allowlist. No question
 or answer is copied into notification delivery, audit/log payloads, or a new answer export.

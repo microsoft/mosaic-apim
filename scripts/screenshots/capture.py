@@ -162,6 +162,8 @@ REDACTION_PATTERNS = [
     r"\bfictional-vertex-project\b",
     r"\bFictional (?:Vertex US|Gemini review)\b",
     r"\bfictional-vertex-us[a-z0-9._/-]*\b",
+    r"\bFictional (?:compatible provider|chat release)\b",
+    r"\bfictional-compatible-provider[a-z0-9._/-]*",
     # IPv4 addresses, such as gateway egress addresses.
     r"\b\d{1,3}(?:\.\d{1,3}){3}\b",
     # MOSAIC record IDs and the APIM names derived from them, such as modelApi_<32 hex>,
@@ -550,14 +552,25 @@ def select_resource_request(page: Page) -> None:
         has=page.get_by_text("Jordan Rowan", exact=True)
     ).first.click()
 
-def review_form_request(page: Page) -> None:
+def select_form_request(page: Page) -> None:
     page.get_by_role("list", name="Requests", exact=True).get_by_role("button").filter(
         has=page.get_by_text("Resource access", exact=True)
     ).filter(
         has=page.get_by_text("Megan Bowen", exact=True)
     ).first.click()
+
+
+def review_form_request(page: Page) -> None:
+    select_form_request(page)
     click_button("Approve")(page)
     _visible_text(page, "Recorded form v3").wait_for()
+
+
+def open_answer_policy(page: Page) -> None:
+    click_button(re.compile("^Synthetic data in production"))(page)
+    click_button("Edit policy")(page)
+    _visible_text(page, "Data class: Public / synthetic").wait_for()
+    page.get_by_text(re.compile(r"^Would approve \d+ of the")).first.wait_for()
 
 
 def review_form_requests(page: Page) -> None:
@@ -701,6 +714,24 @@ def open_automatic_access(model: str, cost_center: str, *, connection: bool = Fa
         ).first.wait_for()
         if connection:
             dialog.get_by_role("button", name="Connection details", exact=True).click()
+
+    return act
+
+
+def explain_cost_center_header(page: Page) -> None:
+    page.get_by_role("button", name="About the cost center header", exact=True).click()
+    info = page.get_by_role("dialog", name="About the cost center header", exact=True)
+    info.get_by_text(re.compile(r"^Why: ")).wait_for()
+    info.get_by_text("How the cost center is chosen", exact=True).click()
+
+
+def check_who_pays(caller: str, resource: str) -> Action:
+    def act(page: Page) -> None:
+        card = page.get_by_role("region", name="Who pays?", exact=True)
+        card.get_by_role("combobox", name="Caller", exact=True).select_option(label=caller)
+        card.get_by_role("combobox", name="Resource", exact=True).select_option(label=resource)
+        card.get_by_role("button", name="Check", exact=True).click()
+        card.get_by_text(re.compile(r"^Without the header: ")).wait_for()
 
     return act
 
@@ -909,14 +940,20 @@ def verify_guided_workspace(page: Page) -> None:
 
 
 def review_bedrock_release(page: Page) -> None:
-    _review_declared_release(page, vertex=False)
+    _review_declared_release(page, "bedrock")
 
 
 def review_vertex_release(page: Page) -> None:
-    _review_declared_release(page, vertex=True)
+    _review_declared_release(page, "vertex")
 
 
-def _review_declared_release(page: Page, *, vertex: bool) -> None:
+def review_compatible_release(page: Page) -> None:
+    _review_declared_release(page, "compatible")
+
+
+def _review_declared_release(
+    page: Page, release: Literal["bedrock", "vertex", "compatible"]
+) -> None:
     """Create only fictional saved intent through the normal API; never apply the review."""
 
     api_base = page.evaluate("window.__MOSAIC_CONFIG__.apiBaseUrl")
@@ -936,9 +973,16 @@ def _review_declared_release(page: Page, *, vertex: bool) -> None:
         return response.json()
 
     endpoints = get("/api/v1/model-endpoints")
-    endpoint_name = "Fictional Vertex US" if vertex else "Fictional Bedrock East"
-    publication_name = "Fictional Gemini review" if vertex else "Fictional Claude release"
-    model_id = "gemini-3.8-flash" if vertex else "anthropic.claude-sonnet-5"
+    vertex = release == "vertex"
+    endpoint_name, publication_name, model_id = {
+        "bedrock": (
+            "Fictional Bedrock East", "Fictional Claude release", "anthropic.claude-sonnet-5",
+        ),
+        "vertex": ("Fictional Vertex US", "Fictional Gemini review", "gemini-3.8-flash"),
+        "compatible": (
+            "Fictional compatible provider", "Fictional chat release", "fictional/Exact-Model",
+        ),
+    }[release]
     endpoint = next((item for item in endpoints if item["name"] == endpoint_name), None)
     if endpoint is None:
         registration: dict[str, object] = {
@@ -964,6 +1008,17 @@ def _review_declared_release(page: Page, *, vertex: bool) -> None:
                 },
                 "deployments": [{
                     "deploymentName": model_id, "modelName": model_id, "apiShape": "vertexGemini",
+                }],
+            }
+        elif release == "compatible":
+            registration = {
+                "provider": "openAiCompatible", "compatibleChat": True,
+                "endpoint": "https://models.contoso.com/openai/v1",
+                "credentialSecretUri":
+                    "https://kv-contoso-ai.vault.azure.net/secrets/demo-custom-key",
+                "name": endpoint_name, "environment": "production",
+                "deployments": [{
+                    "deploymentName": model_id, "modelName": model_id, "apiShape": "openAiChat",
                 }],
             }
         endpoint = post("/api/v1/model-endpoints", registration)
@@ -1447,8 +1502,8 @@ SHOTS: list[Shot] = [
         "/entitlements?tab=requests",
         "light",
         "Requests",
-        actions=(select_resource_request,),
-        height=1750,
+        actions=(select_form_request, wait_for_text("Their answers")),
+        height=1420,
     ),
     Shot(
         "console-access-request-approval",
@@ -1499,15 +1554,35 @@ SHOTS: list[Shot] = [
         "console",
         "/entitlements?tab=approvalPolicies",
         "light",
-        "Development office hours",
+        "Synthetic data in production",
+        actions=(open_answer_policy,),
+        height=1120,
+    ),
+    Shot(
+        "console-approval-policy-answers",
+        "console",
+        "/entitlements?tab=approvalPolicies",
+        "light",
+        "Synthetic data in production",
         actions=(
-            click_button("Development office hours"),
-            click_button("Edit policy and dry-run"),
-            wait_for_text("Bounded grant template"),
-            fill_text("Call quota", "1000"),
-            select_option("Call quota period", "Weekly"),
+            open_answer_policy,
+            click_button("Edit which answers are ok"),
+            wait_for_text("OK if they picked:"),
         ),
-        height=3400,
+        height=1200,
+    ),
+    Shot(
+        "console-approval-policy-preview",
+        "console",
+        "/entitlements?tab=approvalPolicies",
+        "light",
+        "Synthetic data in production",
+        actions=(
+            open_answer_policy,
+            click_button("See preview"),
+            wait_for_text("All the answers are OK."),
+        ),
+        height=1200,
     ),
     Shot(
         "console-notification-inbox",
@@ -1563,6 +1638,16 @@ SHOTS: list[Shot] = [
         "Customer Insights",
         actions=(click_button("Customer Insights"),),
         height=1350,
+    ),
+    Shot(
+        "console-cost-center-attribution",
+        "console",
+        "/cost-centers?tab=attribution",
+        "light",
+        "When a call names no cost center",
+        # Checking reads the last applied policy. Nothing here is saved.
+        actions=(check_who_pays("Megan Bowen", "GPT-4o"),),
+        height=1900,
     ),
     Shot(
         "console-cost-center-detail",
@@ -2061,6 +2146,21 @@ SHOTS: list[Shot] = [
         height=1240,
     ),
     Shot(
+        "portal-cost-center-header",
+        "portal",
+        "/access",
+        "dark",
+        "My access",
+        # The same grant, with what the header does for Megan and who pays without it.
+        actions=(
+            open_grant_connection("gpt-4o", "General"),
+            wait_for_text("Cost center header"),
+            scroll_to_text("Cost center header", margin=96),
+            explain_cost_center_header,
+        ),
+        height=1000,
+    ),
+    Shot(
         "portal-pool-connection",
         "portal",
         "/access",
@@ -2280,7 +2380,7 @@ SHOTS: list[Shot] = [
         "Register model endpoint",
         actions=(
             click_tab("OpenAI compatible"),
-            fill_textbox("Endpoint URL", "https://models.contoso.com/v1"),
+            fill_textbox("Endpoint URL", "https://models.contoso.com/openai/v1"),
             fill_textbox("Key Vault secret URI",
                          "https://kv-contoso-ai.vault.azure.net/secrets/demo-custom-key"),
             fill_text("Model 1 ID", "fictional/Exact-Model"),
@@ -2295,6 +2395,10 @@ SHOTS: list[Shot] = [
     Shot(
         "console-vertex-review-mobile", "console", "/models", "dark",
         "Publish a model", actions=(review_vertex_release,), width=390, height=3400,
+    ),
+    Shot(
+        "console-compatible-release", "console", "/models", "light", "Publish a model",
+        actions=(review_compatible_release,), height=2300,
     ),
     Shot(
         "console-bedrock-release", "console", "/models", "light", "Publish a model",

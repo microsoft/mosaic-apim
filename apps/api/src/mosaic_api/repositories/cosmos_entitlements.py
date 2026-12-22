@@ -3,6 +3,7 @@ from typing import Any, TypeVar
 
 from azure.cosmos import exceptions
 
+from mosaic_api.approval_answers import require_policy_answer_evidence
 from mosaic_api.approvals import ApprovalDecisionProvenance, ApprovalPolicy
 from mosaic_api.cost_center_change_requests import (
     ChangeRequestGuard,
@@ -36,7 +37,6 @@ from mosaic_api.notifications import NotificationEvent, NotificationEventType
 from mosaic_api.repositories.access_request_writes import (
     form_head_id,
     form_revision_id,
-    require_human_form_review,
     require_unchanged_form,
 )
 from mosaic_api.repositories.change_request_writes import (
@@ -559,12 +559,15 @@ class CosmosEntitlementRepository(CosmosRepositoryBase):
         request: CostCenterChangeRequest,
         audit: AuditEvent,
         events: Sequence[NotificationEvent],
+        *,
+        center_guard: CostCenter | None = None,
     ) -> CostCenterChangeRequest:
         previous = await self.get_change_request(request.tenant_id, request.id)
         if not request.etag or previous is None or previous.etag != request.etag:
             raise ConflictError(CHANGE_REQUEST_CHANGED)
         validated = validate_change_write(request, audit, events, previous)
         operations = [
+            *self._center_guard(center_guard, request.tenant_id, request.cost_center.id),
             self._replace_operation(validated),
             ("create", (self._document(audit),)),
             *(("create", (self._document(event),)) for event in events),
@@ -689,9 +692,7 @@ class CosmosEntitlementRepository(CosmosRepositoryBase):
         policy_guard: ApprovalPolicy | None = None,
         center_guard: CostCenter | None = None,
     ) -> AccessRequest:
-        require_human_form_review(
-            request, policy=bool(policy_guard or (provenance and provenance.origin == "policy"))
-        )
+        require_policy_answer_evidence(request, provenance, policy_guard)
         access_request = request
         if provenance:
             access_request = request.model_copy(

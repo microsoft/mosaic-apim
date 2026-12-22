@@ -4,7 +4,7 @@ A contact proposes; an administrator decides. Approving a budget proposal applie
 same budget services administrators use, and the outcome is recorded here.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
@@ -24,6 +24,9 @@ from mosaic_api.role_budgets import RoleLimit
 # "closed" is an approved change an administrator gave up on applying, such as one for a role that
 # has since been removed.
 ChangeApplyState = Literal["notApplicable", "pending", "applied", "failed", "closed"]
+# How long an apply holds the request. The budget is written moments after it starts; one that
+# stopped partway can be finished or closed after this.
+APPLY_LEASE = timedelta(minutes=5)
 ChangeTopic = Literal["limits", "resourceAccess", "members", "other"]
 
 
@@ -104,6 +107,7 @@ class CostCenterChangeRequest(Entity):
     # Set only when an administrator approved a different shared amount than the one asked for.
     approved_amount: float | None = Field(default=None, gt=0, le=MAX_AMOUNT)
     apply_state: ChangeApplyState = "notApplicable"
+    apply_started_at: datetime | None = None
     applied_at: datetime | None = None
     apply_error: str | None = Field(default=None, max_length=2000)
 
@@ -121,6 +125,8 @@ class CostCenterChangeRequest(Entity):
             applies and self.change.kind == "sharedBudget"
         ):
             raise ValueError("Only an approved shared budget can carry a different amount")
+        if (self.apply_state == "pending") != (self.apply_started_at is not None):
+            raise ValueError("A change being applied records when that started")
         if (self.apply_state == "applied") != (self.applied_at is not None):
             raise ValueError("An applied change records when it was applied")
         if (self.apply_state == "failed") != (self.apply_error is not None):
@@ -144,6 +150,11 @@ class CostCenterChangeRequest(Entity):
     @property
     def needs_apply(self) -> bool:
         return self.apply_state in {"pending", "failed"}
+
+    def applying_at(self, now: datetime) -> bool:
+        """Whether an apply claimed this request and may still be writing the budget."""
+
+        return self.apply_started_at is not None and now - self.apply_started_at < APPLY_LEASE
 
     @property
     def target_amount(self) -> float | None:
@@ -207,6 +218,8 @@ class AdminChangeRequestDetail(AdminChangeRequest):
     changed_since_request: bool = False
     standing: ChangeStanding | None = None
     requester_is_contact: bool
+    # An apply is under way, so nobody can apply or close this yet.
+    applying: bool = False
     # Why approving or applying is refused right now, in words for the administrator.
     blocked_reason: str | None = None
     revision: str

@@ -222,7 +222,8 @@ limits stay as they are.
 
   The gateway's trace records `mosaic-deny v=1 r=budget`, which **Analytics > Reliability** counts
   as a denial reason. The same person's calls under another cost center still work: with a
-  Microsoft Entra token, `x-mosaic-cost-center` can name another cost center they hold.
+  Microsoft Entra token, `x-mosaic-cost-center` can name another cost center they hold. When the
+  gateway chose the blocked cost center because the call named none, the message says so.
 - If the list isn't one MOSAIC wrote, every governed call on that gateway is refused with `503`
   and `r=budget-list`, rather than risk letting a blocked cost center through. The next check
   writes it again.

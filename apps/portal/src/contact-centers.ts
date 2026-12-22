@@ -55,6 +55,8 @@ export interface ContactUsage {
   callers: ContactCaller[]
   unidentifiedRequests: number
   resources: ContactResource[]
+  /** Only the busiest callers are listed; the totals count everyone. */
+  truncated: boolean
   dataSource: 'logAnalytics' | 'notConfigured'
   notes: string[]
 }

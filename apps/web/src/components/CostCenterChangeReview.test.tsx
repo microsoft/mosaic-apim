@@ -76,6 +76,14 @@ describe('cost-center change review', () => {
     await waitFor(() => expect(back).toHaveBeenCalled())
   })
 
+  it('offers neither apply nor close while another apply is under way', async () => {
+    api.getCostCenterChangeRequest.mockResolvedValue({ ...approved, applyState: 'pending', needsAdministratorAttention: true, applying: true })
+    mount(<CostCenterChangeReview requestId="request_fictional_change" onBack={vi.fn()} />)
+    expect(await screen.findByText(/is being applied right now/)).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Apply again' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Close without applying' })).toBeDisabled()
+  })
+
   it('says what changed, who is gone, and what blocks approval', async () => {
     api.getCostCenterChangeRequest.mockResolvedValue({
       ...costCenterChangeRequest, requesterIsContact: false, blockedReason: 'This role no longer exists in the cost center.', current: null,

@@ -6,7 +6,6 @@ and passes the gate again before answering, so an assignment removed meanwhile w
 """
 
 import asyncio
-import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 
@@ -37,25 +36,24 @@ from mosaic_api.services.analytics.models import (
     AnalyticsFilters,
     AnalyticsKpis,
 )
+from mosaic_api.services.analytics.views import ROW_LIMIT
 from mosaic_api.services.budgets import BudgetService
-from mosaic_api.services.contact_access import contact_roles
+from mosaic_api.services.contact_access import contact_roles, shown_name
 from mosaic_api.services.cost_center_delegation import CostCenterDelegationService
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.entitlements import EntitlementService
-from mosaic_api.services.role_budgets import RoleBudgetService
+from mosaic_api.services.role_budgets import (
+    CHECKS_OFF,
+    NO_PRICES,
+    READ_FAILED,
+    RoleBudgetService,
+)
 from mosaic_api.services.usage import UsageService
 
 _AGENTS = {PrincipalKind.AGENT_IDENTITY, PrincipalKind.AGENT_USER}
-_OBJECT_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
-
-
-def shown_name(name: str | None, object_id: str) -> str | None:
-    """A display name, or None where the services would fall back to the object ID."""
-
-    text = (name or "").strip()
-    if not text or text.casefold() == object_id.casefold() or _OBJECT_ID.fullmatch(text):
-        return None
-    return text
+# Notes about the roles themselves. The administrator's view also counts blocked people across
+# every cost center, which is no contact's business.
+_ROLE_NOTES = {CHECKS_OFF, NO_PRICES, READ_FAILED}
 
 
 def _share(cost: float | None, total: float | None) -> float | None:
@@ -107,7 +105,7 @@ def _role_budgets(view: RoleBudgetsView) -> ContactRoleBudgets:
         people_total=view.people_total,
         uncovered=view.uncovered,
         unresolved=view.unresolved,
-        notes=view.notes,
+        notes=[note for note in view.notes if note in _ROLE_NOTES],
     )
 
 
@@ -211,6 +209,9 @@ class CostCenterContactService:
             ],
             callers=sorted(callers, key=lambda row: (-(row.cost or 0), -row.requests)),
             unidentified_requests=consumers.unidentified_requests,
+            truncated=any(
+                len(rows) >= ROW_LIMIT for rows in (consumers.people, consumers.applications)
+            ),
             resources=sorted(resources, key=lambda row: (-(row.cost or 0), -row.requests)),
             data_source=overview.data_source,
             notes=overview.notes,

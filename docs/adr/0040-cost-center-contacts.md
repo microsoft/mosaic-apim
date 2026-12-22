@@ -1,4 +1,4 @@
-# ADR 0036: What a cost center's contacts can see, ask for and be told
+# ADR 0040: What a cost center's contacts can see, ask for and be told
 
 **Status:** Accepted
 
@@ -33,8 +33,8 @@ budget by role, and limits with pooled use. ADR 0033 said people see only their 
 holds for everyone who isn't a contact.
 
 The read models are separate from the administrator's. They carry display names and figures, and never
-an object ID, email address, role member, gateway detail or grant ID. A caller MOSAIC can't name shows
-as "Name unavailable", not as an object ID.
+an object ID, email address, role member, gateway ID, grant ID or figure about another cost center. A
+caller MOSAIC can't name shows as "Name unavailable", not as an object ID or a sign-in address.
 
 **A contact asks, and an administrator decides.** `costCenterChange` is a fourth request kind. It never
 becomes an entitlement and gives contacts no write to a budget.
@@ -48,6 +48,9 @@ becomes an entitlement and gives contacts no write to a budget.
 - A failed apply leaves the request approved and not applied. The administrator applies it again or
   closes it. MOSAIC compares the budget with the approved value before each try, so a repeat never
   writes twice.
+- An apply claims the request before it writes the budget, and the first claim commits with the
+  decision. While the claim holds, five minutes at most, nobody can close the request or apply it
+  again, so a closed request never has its budget changed underneath it.
 - Other settings have nothing to apply. Approval records the decision, and the administrator makes the
   change by hand.
 

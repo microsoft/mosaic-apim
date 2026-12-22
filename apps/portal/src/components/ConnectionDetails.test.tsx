@@ -276,7 +276,8 @@ describe('ConnectionDetails', () => {
     const header = section('Cost center header')
     expect(fact(header, 'Header name')).toHaveTextContent('x-mosaic-cost-center')
     expect(fact(header, 'Header value')).toHaveTextContent('RES')
-    expect(header).toHaveTextContent(/Without the header, the gateway uses your grant under your default cost center first/)
+    expect(header).toHaveTextContent('Send x-mosaic-cost-center: RES with your Microsoft Entra token to charge a call here. The header is optional.')
+    expect(within(header).getByRole('button', { name: 'About the cost center header' })).toBeVisible()
     expect(header).toHaveTextContent('A key always charges its own grant, so a key needs no header.')
     expect(within(header).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
       'x-mosaic-remaining-tokens Your tokens this minute',
@@ -801,6 +802,22 @@ describe('ConnectionDetails', () => {
     )
     expect(screen.getByText(/uses the Anthropic Messages API/)).toHaveTextContent(
       `use ${claudeEndpoint}/anthropic as the base URL. The gateway removes x-api-key, so send a key in the Ocp-Apim-Subscription-Key header, or pass a token as auth_token.`,
+    )
+  })
+
+  it('tells an OpenAI-compatible model apart from Azure OpenAI', async () => {
+    const user = userEvent.setup()
+    renderDetails()
+    await openDetails(user, {
+      ...claudeConnection,
+      apiShape: 'openAiChat',
+      operations: [{ name: 'chat-completions', method: 'POST', path: '/v1/chat/completions' }],
+    })
+
+    expect(samples().join('\n')).not.toContain('api-version')
+    expect(section('Code samples')).not.toHaveTextContent('MOSAIC_API_VERSION')
+    expect(section('Code samples')).toHaveTextContent(
+      `With an OpenAI SDK, use ${claudeEndpoint}/v1 as the base URL and pass a token as api_key. When you stream, set stream_options.include_usage`,
     )
   })
 

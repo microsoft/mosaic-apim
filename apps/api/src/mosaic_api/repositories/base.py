@@ -736,6 +736,8 @@ class EntitlementRepository(Protocol):
         request: CostCenterChangeRequest,
         audit: AuditEvent,
         events: Sequence[NotificationEvent],
+        *,
+        center_guard: CostCenter | None = None,
     ) -> CostCenterChangeRequest: ...
 
     async def get_cost_center_request(

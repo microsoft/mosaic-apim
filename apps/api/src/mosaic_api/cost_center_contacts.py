@@ -86,6 +86,8 @@ class ContactUsage(MosaicModel):
     # Linked calls MOSAIC couldn't tie to one person or application.
     unidentified_requests: int = 0
     resources: list[ContactResource]
+    # Only the busiest callers are listed. The totals still count everyone.
+    truncated: bool = False
     data_source: str
     notes: list[str] = Field(default_factory=list)
 

@@ -30,9 +30,10 @@ from mosaic_api.cost_centers import CostCenter
 from mosaic_api.domain import AccessRequestState, AuditEvent, deterministic_id, new_id, utc_now
 from mosaic_api.errors import ConflictError, DomainError, NotFoundError, ValidationError
 from mosaic_api.repositories.base import CostCenterRepository, EntitlementRepository
+from mosaic_api.repositories.change_request_writes import CHANGE_APPLYING
 from mosaic_api.role_budgets import RoleBudgetsUpdate, RoleBudgetsView, RoleLimit
 from mosaic_api.services.budgets import BudgetService
-from mosaic_api.services.contact_access import active_contact_ids, contact_roles
+from mosaic_api.services.contact_access import active_contact_ids, contact_roles, shown_name
 from mosaic_api.services.cost_center_delegation import CostCenterDelegationService
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.notification_events import change_request_event, notification_record_id
@@ -151,12 +152,13 @@ class CostCenterChangeRequestService:
     async def get_for_contact(
         self, actor: Actor, center_id: str, request_id: str
     ) -> ContactChangeRequest:
-        return self._contact_view(actor, await self._mine(actor, center_id, request_id))
+        request, _ = await self._mine(actor, center_id, request_id)
+        return self._contact_view(actor, request)
 
     async def withdraw(
         self, actor: Actor, center_id: str, request_id: str
     ) -> ContactChangeRequest:
-        request = await self._mine(actor, center_id, request_id)
+        request, center = await self._mine(actor, center_id, request_id)
         if request.requester_object_id != actor.object_id.casefold():
             raise ConflictError("Only the contact who asked can withdraw this request")
         if request.state == AccessRequestState.WITHDRAWN:
@@ -164,18 +166,24 @@ class CostCenterChangeRequestService:
         if not request.pending:
             raise ConflictError("This change request has already been decided")
         saved = await self._save(
-            actor, self._closed(actor, request, AccessRequestState.WITHDRAWN, None), "withdrawn"
+            actor,
+            self._closed(actor, request, AccessRequestState.WITHDRAWN, None),
+            "withdrawn",
+            center_guard=center,
         )
         return self._contact_view(actor, saved)
 
     async def _mine(
         self, actor: Actor, center_id: str, request_id: str
-    ) -> CostCenterChangeRequest:
+    ) -> tuple[CostCenterChangeRequest, CostCenter]:
+        """The request and the center it was read under, checked again after the read."""
+
         center = await self._contacts.require_contact(actor, center_id)
         request = await self._repository.get_change_request(actor.tenant_id, request_id)
+        center = await self._contacts.require_contact(actor, center.id)
         if request is None or request.cost_center.id != center.id:
             raise NotFoundError("Change request not found")
-        return request
+        return request, center
 
     # -- administrators ---------------------------------------------------------------------
 
@@ -213,8 +221,12 @@ class CostCenterChangeRequestService:
         ).model_copy(
             update={
                 "approved_amount": payload.amount if payload.amount != asked else None,
-                "apply_state": (
-                    "notApplicable" if isinstance(request.change, OtherChange) else "pending"
+                # The decision and the claim to apply it commit together, so no one can close the
+                # request between the decision and the budget write.
+                **(
+                    {}
+                    if isinstance(request.change, OtherChange)
+                    else {"apply_state": "pending", "apply_started_at": utc_now()}
                 ),
             }
         )
@@ -250,9 +262,25 @@ class CostCenterChangeRequestService:
         self._require_reviewed(request, current, revision)
         if not request.needs_apply:
             raise ConflictError("There is nothing to apply for this request")
+        now = utc_now()
+        if request.applying_at(now):
+            raise ConflictError(CHANGE_APPLYING)
         if current.blocked is not None:
             raise ConflictError(current.blocked)
-        saved = await self._apply(actor, request, current, announce=True)
+        claimed = await self._save(
+            actor,
+            request.model_copy(
+                update={
+                    "apply_state": "pending",
+                    "apply_started_at": now,
+                    "apply_error": None,
+                    "updated_at": now,
+                }
+            ),
+            "applyStarted",
+            announce=False,
+        )
+        saved = await self._apply(actor, claimed, current, announce=True)
         return await self._detail(actor, saved, await self._current_of(actor, saved))
 
     async def close(
@@ -267,8 +295,16 @@ class CostCenterChangeRequestService:
         self._require_reviewed(request, current, revision)
         if not request.needs_apply:
             raise ConflictError("Only an approved change that hasn't been applied can be closed")
+        now = utc_now()
+        if request.applying_at(now):
+            raise ConflictError(CHANGE_APPLYING)
         closed = request.model_copy(
-            update={"apply_state": "closed", "apply_error": None, "updated_at": utc_now()}
+            update={
+                "apply_state": "closed",
+                "apply_started_at": None,
+                "apply_error": None,
+                "updated_at": now,
+            }
         )
         saved = await self._save(actor, closed, "closed")
         return await self._detail(actor, saved, current)
@@ -348,6 +384,7 @@ class CostCenterChangeRequestService:
         finished = request.model_copy(
             update={
                 "apply_state": "applied" if error is None else "failed",
+                "apply_started_at": None,
                 "applied_at": now if error is None else None,
                 "apply_error": error,
                 "updated_at": now,
@@ -424,6 +461,7 @@ class CostCenterChangeRequestService:
         outcome: str,
         *,
         announce: bool = True,
+        center_guard: CostCenter | None = None,
     ) -> CostCenterChangeRequest:
         events = []
         if announce:
@@ -436,7 +474,10 @@ class CostCenterChangeRequestService:
             events = [change_request_event(request, contacts)]
         reason = request.apply_error if outcome == "applyFailed" else request.decision_note
         return await self._repository.save_change_request(
-            request, self._audit(actor, request, outcome, reason), events
+            request,
+            self._audit(actor, request, outcome, reason),
+            events,
+            center_guard=center_guard,
         )
 
     @staticmethod
@@ -489,12 +530,14 @@ class CostCenterChangeRequestService:
             change=request.change,
             before=request.before,
             justification=request.justification,
-            requester_name=request.requester_name,
+            requester_name=shown_name(request.requester_name, request.requester_object_id),
             requested_by_you=request.requester_object_id == actor.object_id.casefold(),
             state=request.state,
             created_at=request.created_at,
             decided_at=request.decided_at,
-            decided_by_name=request.decided_by_name,
+            decided_by_name=shown_name(
+                request.decided_by_name, request.decided_by_object_id or ""
+            ),
             decision_note=request.decision_note,
             approved_amount=request.approved_amount,
             apply_state=request.apply_state,
@@ -528,6 +571,7 @@ class CostCenterChangeRequestService:
                 else None
             ),
             requester_is_contact=request.requester_object_id in contacts,
+            applying=request.applying_at(utc_now()),
             blocked_reason=(
                 current.blocked if request.pending or request.needs_apply else None
             ),

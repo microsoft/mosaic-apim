@@ -35,8 +35,7 @@ import { EntitlementConnectionDialog } from '../components/EntitlementConnection
 import { EnvironmentBadge } from '../components/EnvironmentBadge'
 import { PrincipalKindBadge } from '../components/PrincipalKindBadge'
 import { IdentityAvatar } from '../components/IdentityAvatar'
-import { AccessRequestRequester } from '../components/AccessRequestRequester'
-import { RecordedRequestForm } from '../components/RequestFormAnswers'
+import { AccessRequestDetail } from '../components/AccessRequestDetail'
 import { RequestFormEditor } from '../components/RequestFormEditor'
 import { ModelAccessSettingsPanel } from '../components/ModelAccessSettingsPanel'
 import { ApprovalPolicies } from '../components/ApprovalPolicies'
@@ -73,7 +72,7 @@ import {
   type LimitForm,
 } from '../entitlement-limits'
 import { entitlementResourceCloud, entitlementResourceEnvironment } from '../entitlement-environment'
-import { environmentLabel, useEnvironmentCatalog } from '../environments'
+import { useEnvironmentCatalog } from '../environments'
 import { holdsApi } from '../publication-state'
 import { runtimeConfig } from '../runtime-config'
 import { adminRequestKey, combineAdminRequests } from '../request-queue'
@@ -232,8 +231,8 @@ const grantRowId = (entitlementId: string) => `grant-${entitlementId}`
 const ACCESS_SECTIONS = [
   { value: 'grants', label: 'Grants', icon: <KeyRegular />, description: 'Saved grants describe desired access. Saving, disabling, or revoking a grant does not by itself apply gateway changes.' },
   { value: 'effective', label: 'Effective access & overlaps', icon: <ShieldCheckmarkRegular />, description: 'Inspect recorded access paths and precedence. This is desired state, not a live runtime authorization test.' },
-  { value: 'requests', label: 'Requests', icon: <PersonClockRegular />, description: 'Review resource-access and cost-center creation requests as distinct kinds. Directory setup and reviewed gateway apply remain separate.' },
-  { value: 'approvalPolicies', label: 'Approval policies', icon: <ShieldCheckmarkRegular />, description: 'Explicit, scheduled automatic approvals create bounded grant intent. Gateway plan review and apply remain separate.' },
+  { value: 'requests', label: 'Requests', icon: <PersonClockRegular />, description: 'People asking for access. Approving saves the decision; an administrator still applies the access afterward.' },
+  { value: 'approvalPolicies', label: 'Approval policies', icon: <ShieldCheckmarkRegular />, description: 'Policies can approve simple requests for you. An administrator still applies the access afterward.' },
   { value: 'requestForm', label: 'Request form', icon: <PersonClockRegular />, description: 'Versioned questions for individual portal resource requests. Answers are review context, never authority.' },
   { value: 'settings', label: 'Model access settings', icon: <SettingsRegular />, description: 'Choose a published model to configure its authentication methods and review all saved grants and settings together.' },
 ] as const
@@ -1041,7 +1040,8 @@ export function EntitlementsPage() {
         resources={resourceOptions.map(option => ({ label: option.label, resource: {
           kind: option.kind, id: option.id, scopeId: option.scopeId ?? null,
         } }))} />}
-      {activeSection === 'approvalPolicies' && <ApprovalPolicies />}
+      {activeSection === 'approvalPolicies' && <ApprovalPolicies
+        resources={resourceOptions.map(option => ({ label: option.label, resource: { kind: option.kind, id: option.id, scopeId: option.scopeId ?? null } }))} />}
       {activeSection === 'settings' && <Card className={styles.detailCard} id="governed-model-access">
         <Title3 as="h2">Model access settings</Title3>
         <Text>Choose a successfully published MOSAIC model. Direct grants to people, agents, and applications, and Entra security-group grants, are applied; MOSAIC groups and imported-only APIs are not orchestrated.</Text>
@@ -1473,7 +1473,7 @@ export function EntitlementsPage() {
       {activeSection === 'requests' &&
         <ResourceWorkbench<AdminRequest>
           title="Requests"
-          description="Resource approval creates grant intent; creation prepares one center. Membership requests require manual review of real group changes, not bulk or AI approval. No approval applies a gateway plan."
+          description="Access to models and MCP servers, new cost centers, and cost-center memberships. Policies, bulk review and AI advice cover access requests only."
           items={queueItems}
           getId={(item) => adminRequestKey(item.requestKind, item.request.id)}
           selectedId={selectedId ? adminRequestKey(selectedRequestKind, selectedId) : null}
@@ -1541,46 +1541,10 @@ export function EntitlementsPage() {
               onReview={selectedCenterRequest.isSuccess && !selectedCenterRequest.isFetching
                 ? () => updateLocation({ tab: 'requests', selected: item.request.id, requestKind: 'costCenter', mode: 'review' }) : undefined} />
           </div>
-            : ((accessRequest: AccessRequest) => <div className={styles.grantDetail}>
-            <Title3 as="h3">{requestResourceLabel(accessRequest, resourceLabel(accessRequest.resource))}</Title3>
-            <dl className={styles.detailList}>
-              <div><dt>Requester</dt><dd className={styles.cellStack}>
-                <AccessRequestRequester requester={requesterDisplay(accessRequest, requesterPrincipals)} registrationPending={principals.isPending} />
-              </dd></div>
-              <div><dt>Cost center</dt><dd>{accessRequest.costCenter ? `${accessRequest.costCenter.name} (${accessRequest.costCenter.code})` : 'Subject default'}</dd></div>
-              <div><dt>Requested environment</dt><dd><EnvironmentBadge azureCloud={accessRequest.resourceSnapshot?.azureCloud ?? 'commercial'} environment={accessRequest.requestedEnvironment ?? null} catalog={environmentCatalog.data} /></dd></div>
-              <div><dt>Current environment</dt><dd><EnvironmentBadge azureCloud={accessRequest.resourceSummary?.azureCloud ?? 'commercial'} environment={accessRequest.resourceSummary?.environment ?? null} catalog={environmentCatalog.data} />
-                {(accessRequest.requestedEnvironment ?? null) !== (accessRequest.resourceSummary?.environment ?? null) && <Text block>Now {environmentLabel(environmentCatalog.data, accessRequest.resourceSummary?.environment ?? null)}</Text>}
-              </dd></div>
-              <div><dt>Justification</dt><dd>{accessRequest.justification ?? 'No justification given'}</dd></div>
-              <div><dt>Status</dt><dd><Badge appearance="tint">{accessRequest.state}</Badge></dd></div>
-              <div><dt>Requested</dt><dd>{accessRequest.createdAt}</dd></div>
-              <div><dt>Updated</dt><dd>{accessRequest.updatedAt}</dd></div>
-              <div><dt>Request ID</dt><dd>{accessRequest.id}</dd></div>
-              {accessRequest.decidedAt && <div><dt>Decided</dt><dd>{accessRequest.decidedAt}</dd></div>}
-              {accessRequest.decidedByObjectId && <div><dt>Decided by</dt><dd>{accessRequest.decidedByObjectId}</dd></div>}
-              {accessRequest.decisionNote && <div><dt>Decision note</dt><dd>{accessRequest.decisionNote}</dd></div>}
-            </dl>
-            <RecordedRequestForm request={accessRequest} />
-            {accessRequest.resourceSummary?.available === false && <Text>No longer available</Text>}
-            {accessRequest.grantedEntitlementId && <Button onClick={() => showGrant(accessRequest.grantedEntitlementId!)}>Go to grant</Button>}
-                          <RowActions
-                            label={`More actions for request from ${requesterDisplay(accessRequest, requesterPrincipals).label}`}
-                            primary={<Button
-                              appearance="primary"
-                              size="small"
-                              disabled={accessRequest.state !== 'pending' || accessRequest.resourceSummary?.available === false || !approvalReady || approveMutation.isPending || denyMutation.isPending}
-                              onClick={() => openApproval(accessRequest)}
-                            >
-                              Approve
-                            </Button>}
-                            destructiveActions={[{
-                              label: 'Deny',
-                              disabled: accessRequest.state !== 'pending' || approveMutation.isPending || denyMutation.isPending,
-                              onClick: () => denyMutation.mutate(accessRequest.id),
-                            }]}
-                          />
-          </div>)(item.request)}
+            : <AccessRequestDetail key={item.request.id} request={item.request} resourceName={requestResourceLabel(item.request, resourceLabel(item.request.resource))}
+              principals={requesterPrincipals} principalsPending={principals.isPending} catalog={environmentCatalog.data}
+              canApprove={approvalReady && item.request.resourceSummary?.available !== false} busy={approveMutation.isPending || denyMutation.isPending}
+              onApprove={() => openApproval(item.request)} onDeny={() => denyMutation.mutate(item.request.id)} onShowGrant={showGrant} />}
         />}
 
         {activeSection === 'effective' && <Card className={styles.detailCard}>

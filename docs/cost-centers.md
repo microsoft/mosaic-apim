@@ -21,6 +21,7 @@ local-group experiment. See [workflow diagrams](workflows.md) for setup, access,
 - [Removing a member](#removing-a-member)
 - [Limits and pooled quotas](#limits-and-pooled-quotas)
 - [Choose a cost center on a call](#choose-a-cost-center-on-a-call)
+- [Decide who pays without the header](#decide-who-pays-without-the-header)
 - [Keys](#keys)
 - [Reports](#reports)
 - [API](#api)
@@ -278,8 +279,9 @@ things, for their own cost centers only:
 | Approvals | Membership and resource-access requests they can decide |
 | Change requests | What they, or another contact, asked an administrator to change |
 
-A contact sees the names of the people in their cost center and what each has used. They never see
-email addresses, object IDs, who is in a role, or anything about another cost center. Being a contact
+A contact sees the names of the people in their cost center and what each has used. The figures and
+change requests never show email addresses, object IDs, who is in a role, or anything about another
+cost center. A caller without a display name shows as **Name unavailable**. Being a contact
 gives no access to a model or MCP server.
 
 **Request a change** asks an administrator for a new shared budget, new amounts for one role, or
@@ -291,7 +293,7 @@ applies a budget change at once and records who decided and why. Other settings 
 
 Contacts are [told when a request needs their review](approvals-and-notifications.md#notices-to-cost-center-contacts).
 Removing a contact ends all of this straight away, including through links they already have.
-[ADR 0036](adr/0036-cost-center-contacts.md) records the design.
+[ADR 0040](adr/0040-cost-center-contacts.md) records the design.
 
 ## Removing a member
 
@@ -362,16 +364,91 @@ curl "$ENDPOINT/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-2
   -d '{"messages":[{"role":"user","content":"Hello"}]}'
 ```
 
-Without a header, APIM considers eligible grants in this order:
+The header is optional unless an administrator [requires it](#decide-who-pays-without-the-header).
+Connection details in the portal and the console say what it does for the caller, and which cost
+center a call without it charges.
 
-1. the caller's direct grant under their default center;
-2. other direct grants, oldest first;
-3. matching security-group grants, most generous first.
-
-These are selection preferences, not ways around a custom center's group requirement.
-A key belongs to one grant, or one pool and center, and always charges that center. APIM rejects
-an invalid/unauthorized code, a key with a conflicting center header, or a key/token combination
+A key belongs to one grant, or one pool and center, and always charges that center. APIM rejects an
+invalid or unauthorized code, a key with a conflicting center header, or a key/token combination
 that does not validate to the same grant. It strips the header before forwarding to the backend.
+
+## Decide who pays without the header
+
+When someone holds a resource under more than one cost center and names none, the gateway chooses.
+**Cost centers > Attribution** decides how. [ADR 0038](adr/0038-cost-center-attribution.md) records
+the design and its threat model, and the
+[walkthrough](walkthroughs/charge-calls-without-the-header.md) goes through it step by step.
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/cost-center-attribution-dark.png">
+  <img src="images/diagrams/cost-center-attribution.png" width="100%" alt="How the gateway decides which cost center a call charges: 1 a call arrives with a token and an optional header; 2 the gateway lists the grants the token matches; A it uses the named cost center when a header is sent and followed; B otherwise it chooses the first of a priority, the caller's own default, the organization's order, the organization's default, and the oldest individual or most generous group grant; 3 it charges that grant and records how it was chosen, or 4 refuses with 403 and names the header to send.">
+</picture>
+</p>
+
+The gateway only ever chooses among grants the caller's token already matches. Nothing on this tab
+gives anyone access, or gets round a custom center's group requirement.
+
+### What the header does
+
+| Setting | A token call without the header | A token call with it |
+| --- | --- | --- |
+| **Header optional** (default) | The gateway chooses | Charges the named cost center |
+| **Header required** | Never charged here. Refused if the caller holds nothing else | Charges the named cost center |
+| **Chosen automatically only** | The gateway chooses | The header is ignored, and the gateway chooses |
+
+Set it for the organization, then add **exceptions** for a model or MCP server, a cost center, or
+one grant. The most specific wins: a grant, then its cost center, then the resource, then the
+organization. **Chosen automatically only** covers the caller, not just the grant. If any grant they
+hold on the resource has it, the gateway ignores their header, so nobody can leave a cost center by
+naming another.
+
+Keys aren't affected. A key charges its own cost center whatever the setting.
+
+### The order the gateway tries
+
+The first match is charged:
+
+1. A **priority** you set for the caller, then for their security groups in the order you list them.
+2. The caller's own default cost center, for an individual grant. If their default is also the
+   organization's, it counts at step 4 instead.
+3. The **order of cost centers**, for individual and group grants alike.
+4. The organization's default cost center, for an individual grant.
+5. The oldest individual grant, then the most generous group grant.
+
+If you set nothing, the gateway uses the caller's default for an individual grant, then step 5. Set
+an order when people hold **Automatic** access, because a default doesn't order group grants: without
+one, a member of two centers is charged to the more generous, and someone's old individual grant under
+General comes before their team's cost center.
+
+Step 5 goes by age and limits, not by anything you chose. To have the gateway refuse those calls
+instead, choose **Refuse the call and name the header**. A caller in too many groups for the token to
+list is then refused too, unless they name a cost center. A priority doesn't help them: it can put
+first a cost center their token can't show they belong to.
+
+### When a change takes effect
+
+Saving changes nothing on a gateway. Grants the change affects show as pending until you review and
+apply their model, pool or MCP server, and each gateway keeps the old rules until then. **Who pays?**
+at the end of the tab checks one caller and resource against the last applied policy. It reads the
+caller's groups from Microsoft Entra ID, and says so when it can't.
+
+### Calls the gateway refuses
+
+Each of these is a `403` with the code in the `x-mosaic-error` response header. The body says what to
+send, and lists the cost centers the caller can name.
+
+| `x-mosaic-error` | Why | Fix |
+| --- | --- | --- |
+| `cost-center-required` | The call named no cost center, and every grant the caller holds here requires it | Send the header |
+| `cost-center-ambiguous` | The call named none, and nothing decides between the caller's cost centers | Send the header, or ask for a priority. If the token lists no groups, only the header helps |
+| `cost-center` | The header isn't a code, or names a cost center the caller holds no grant under | Send a code from connection details |
+| `cost-center-mismatch` | A key was sent with another cost center's header | Drop the header, or use that cost center's key |
+
+The gateway tries one grant. If its quota is spent or its budget is blocked, the call is refused even
+when another grant would work. A budget refusal says how to name another cost center.
+
+The trace of every call records [how its cost center was chosen](analytics-reference.md#how-a-calls-cost-center-was-chosen).
 
 ## Keys
 
@@ -438,6 +515,8 @@ success. Inspect the returned operation state, propagation warnings, and pending
 | GET, PUT, DELETE | `/cost-centers/{id}/budget` | Manage the monthly budget |
 | GET, PUT, DELETE | `/cost-centers/{id}/role-budgets` | Manage each person's own budget, by role |
 | GET, PUT | `/cost-center-settings` | Read/update the default selection preference and independent self-service switches |
+| GET, PUT | `/cost-center-attribution` | Read or replace the attribution settings, over the `revision` that was read |
+| POST | `/cost-center-attribution/check` | Say who pays when one caller names no cost center, from the last applied policy |
 | GET | `/entitlements?costCenter={id}` | List grants charged to a center |
 | GET | `/portal/cost-centers` | Caller-scoped eligible centers |
 | POST | `/portal/access-requests` | Request an available Request-only resource under an eligible center |

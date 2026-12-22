@@ -68,5 +68,5 @@ export const costCenterChangeRequest: AdminCostCenterChangeDetail = {
   decisionNote: null, approvedAmount: null, applyState: 'notApplicable', appliedAt: null, applyError: null,
   needsAdministratorAttention: false, createdAt: '2026-11-03T09:00:00Z', updatedAt: '2026-11-03T09:00:00Z',
   current: { amount: 140, action: 'block', roleName: null, limits: [] }, changedSinceRequest: false,
-  standing: { monthToDate: 122.5, forecast: 174.7, used: 0.875 }, requesterIsContact: true, blockedReason: null, revision: 'review-1',
+  standing: { monthToDate: 122.5, forecast: 174.7, used: 0.875 }, requesterIsContact: true, applying: false, blockedReason: null, revision: 'review-1',
 }

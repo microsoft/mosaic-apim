@@ -151,7 +151,7 @@ applied runtime enforcement, and measured reporting are deliberately different c
   Automatic uses one stable group JWT grant, not one entitlement or key per member. Individual
   token grants also require the center group; explicit individual keys remain where enabled.
   Technical and billing contacts see their center's spend and budgets in the portal, decide its
-  requests, and ask an administrator for changes ([ADR 0036](adr/0036-cost-center-contacts.md)).
+  requests, and ask an administrator for changes ([ADR 0040](adr/0040-cost-center-contacts.md)).
   General is exempt from the mandatory group. People choose an eligible center for a resource
   request or call; defaults and `x-mosaic-cost-center` do not create membership. Portal users can
   separately request a center without directory-write privileges.

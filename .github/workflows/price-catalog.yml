@@ -1,0 +1,146 @@
+name: Price catalog refresh
+
+# Every Monday, reads Azure's public prices and proposes what changed as one pull request into
+# development: the packaged prices, the published package, and the list of meters no definition
+# reads. A maintainer reviews it. It never adds a model, and never merges. When Azure's prices match
+# development again, it closes a proposal that is still open. docs/pricing.md explains the refresh,
+# and docs/walkthroughs/review-price-refresh.md the review.
+#
+# It uses no secret. The API needs no sign-in, and GitHub's own token pushes the branch.
+on:
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+    inputs:
+      allow_large_change:
+        description: Accept a read that no longer lists more than a quarter of today's prices
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    name: Refresh prices
+    # A fork has no reason to run this, and the pull request is always built from development.
+    if: github.repository == 'microsoft/mosaic-apim' && github.ref == 'refs/heads/development'
+    runs-on: ubuntu-latest
+    # One read is about 50 pages, and the API throttles: a page can wait minutes.
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.17"
+          python-version: "3.12"
+      - name: Install dependencies
+        run: uv sync --package mosaic-api --no-dev --locked
+      - name: Read prices and rebuild the files
+        id: refresh
+        env:
+          ALLOW_LARGE_CHANGE: ${{ inputs.allow_large_change }}
+        run: |
+          args=(--description "$RUNNER_TEMP/description.md" --output "$GITHUB_OUTPUT")
+          [ "$ALLOW_LARGE_CHANGE" = true ] && args+=(--allow-large-change)
+          uv run --no-sync python -m scripts.price_refresh "${args[@]}"
+      # The only step that holds the token.
+      - name: Open, update or close the pull request
+        env:
+          CHANGED: ${{ steps.refresh.outputs.changed }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: automation/price-catalog-refresh
+          TITLE: Refresh the Azure price catalog
+          DESCRIPTION: ${{ runner.temp }}/description.md
+          BOT_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "$BOT_EMAIL"
+          gh auth setup-git
+
+          # The branch is rebuilt from development each time, so find out first whether that would
+          # lose someone else's work. A merge commit counts, because it can hold resolved conflicts.
+          # So does a commit of this workflow that someone amended, which only the committer shows.
+          refs=$(git ls-remote origin "refs/heads/$BRANCH")
+          tip=${refs%%[[:space:]]*}
+          others=0
+          if [ -n "$tip" ]; then
+            git fetch --quiet origin "refs/heads/$BRANCH"
+            people=$(git log --format='%ae%n%ce' "HEAD..$tip")
+            others=$(grep -cvxF -e "$BOT_EMAIL" -e "" <<< "$people" || true)
+          fi
+          number=$(gh pr list --head "$BRANCH" --base development --state open \
+            --json number,isCrossRepository --jq '[.[] | select(.isCrossRepository | not)][0].number // empty')
+
+          if [ "$CHANGED" != true ]; then
+            echo "Azure's prices and meters match development. No pull request is needed." >> "$GITHUB_STEP_SUMMARY"
+            if [ "$others" -gt 0 ]; then
+              if [ -n "$number" ]; then
+                echo "::error::https://github.com/$GH_REPO/pull/$number is out of date: Azure's prices match development. It has commits this workflow didn't make, so it was left open. Close it, or keep only those commits."
+                exit 1
+              fi
+            elif [ -n "$tip" ]; then
+              # Deleting the branch closes its pull request. The lease stops this if someone pushed
+              # to the branch in the meantime.
+              git push --quiet --force-with-lease="refs/heads/$BRANCH:$tip" origin ":refs/heads/$BRANCH"
+              echo "The earlier proposal is out of date, so its branch was deleted." >> "$GITHUB_STEP_SUMMARY"
+              if [ -n "$number" ]; then
+                echo "::notice::Closed https://github.com/$GH_REPO/pull/$number"
+                gh pr comment "$number" --body "Closed because Azure's prices and meters match \`development\` again, so there's nothing left to propose: $RUN_URL" \
+                  || echo "::warning::The pull request was closed, but the comment that says why couldn't be added."
+              fi
+            fi
+            exit 0
+          fi
+
+          # Only the files this refresh owns may change.
+          git add -- catalog/public-catalog.json catalog/azure-unread-meters.json \
+            apps/api/src/mosaic_api/data/model_prices.json \
+            apps/api/src/mosaic_api/data/model_prices.schema.json
+          if [ -n "$(git diff --name-only)$(git ls-files --others --exclude-standard)" ]; then
+            git status --short
+            echo "::error::The refresh changed a file it doesn't own. Nothing was pushed."
+            exit 1
+          fi
+
+          # Someone else's commits are safe to replace once their pull request has merged.
+          if [ "$others" -gt 0 ]; then
+            merged=$(gh pr list --head "$BRANCH" --base development --state merged --limit 100 \
+              --json headRefOid --jq '.[].headRefOid' | grep -cxF "$tip" || true)
+            if [ "$merged" -eq 0 ]; then
+              echo "::error::$BRANCH has commits this workflow didn't make. Merge its pull request, or delete the branch, then run this again."
+              exit 1
+            fi
+          fi
+
+          git switch --quiet --create "$BRANCH"
+          git commit --quiet -m "$TITLE"
+          git push --quiet --force-with-lease="refs/heads/$BRANCH:$tip" origin "HEAD:refs/heads/$BRANCH"
+
+          cat "$DESCRIPTION" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ -n "$number" ]; then
+            gh api --silent -X PATCH "repos/$GH_REPO/pulls/$number" -F "body=@$DESCRIPTION"
+            echo "::notice::Updated https://github.com/$GH_REPO/pull/$number"
+          elif url=$(gh pr create --head "$BRANCH" --base development --title "$TITLE" --body-file "$DESCRIPTION"); then
+            echo "::notice::Opened $url"
+          else
+            # The repository doesn't let GitHub Actions open pull requests. The branch is ready, so
+            # a maintainer opens it from this link. The next run fills in its description.
+            title=$(jq -rn --arg text "$TITLE" '$text | @uri')
+            body=$(jq -rn --arg text "What changed, and how to review it: $RUN_URL" '$text | @uri')
+            link="https://github.com/$GH_REPO/compare/development...$BRANCH?quick_pull=1&title=$title&body=$body"
+            echo "::warning::The branch is ready, but GitHub Actions couldn't open the pull request. Open it here: $link"
+            printf '\n**[Open the pull request](%s)**\n' "$link" >> "$GITHUB_STEP_SUMMARY"
+          fi

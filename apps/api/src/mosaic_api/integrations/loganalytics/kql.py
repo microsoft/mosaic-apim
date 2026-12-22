@@ -187,7 +187,8 @@ _ATTRIBUTION_KEYS = """| extend v = extract(@"(?:^| )v=([^ ]*)", 1, attribution)
     m = tolower(extract(@"(?:^| )m=([^ ]*)", 1, attribution)),
     a = tolower(extract(@"(?:^| )a=([^ ]*)", 1, attribution)),
     r = tolower(extract(@"(?:^| )r=([^ ]*)", 1, attribution)),
-    i = tolower(extract(@"(?:^| )i=([^ ]*)", 1, attribution))
+    i = tolower(extract(@"(?:^| )i=([^ ]*)", 1, attribution)),
+    s = tolower(extract(@"(?:^| )s=([^ ]*)", 1, attribution))
 """
 
 
@@ -273,6 +274,7 @@ def calls_query(window: QueryWindow, apis: Iterable[str], pool_apis: Iterable[st
     serverErrors = countif(status == "serverError"),
     backendThrottled = countif(BackendResponseCode == 429),
     keyRequests = countif(isnotempty(subscription)),
+    inferredRequests = countif(s in ("inferred", "ignored")),
     metered = countif(isnotnull(totalTokens)),
     promptTokens = sum(promptTokens),
     completionTokens = sum(completionTokens),

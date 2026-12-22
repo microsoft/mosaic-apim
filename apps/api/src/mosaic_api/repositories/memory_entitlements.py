@@ -1,6 +1,7 @@
 from collections.abc import Iterable, Sequence
 from heapq import nlargest
 
+from mosaic_api.approval_answers import require_policy_answer_evidence
 from mosaic_api.approvals import ApprovalDecisionProvenance, ApprovalPolicy
 from mosaic_api.cost_center_change_requests import CostCenterChangeRequest, change_guard_id
 from mosaic_api.cost_center_delegation import (
@@ -25,7 +26,6 @@ from mosaic_api.domain import (
 from mosaic_api.errors import ConflictError
 from mosaic_api.notifications import NotificationEvent, NotificationEventType
 from mosaic_api.repositories.access_request_writes import (
-    require_human_form_review,
     require_unchanged_form,
 )
 from mosaic_api.repositories.base import DirectoryRepository
@@ -514,7 +514,10 @@ class InMemoryEntitlementRepository:
         request: CostCenterChangeRequest,
         audit: AuditEvent,
         events: Sequence[NotificationEvent],
+        *,
+        center_guard: CostCenter | None = None,
     ) -> CostCenterChangeRequest:
+        self._check_center(center_guard, request.tenant_id, request.cost_center.id)
         previous = self.change_requests.get((request.tenant_id, request.id))
         if not request.etag or previous is None or previous.etag != request.etag:
             raise ConflictError(CHANGE_REQUEST_CHANGED)
@@ -605,9 +608,7 @@ class InMemoryEntitlementRepository:
         provenance: ApprovalDecisionProvenance | None = None,
         policy_guard: ApprovalPolicy | None = None,
     ) -> AccessRequest:
-        require_human_form_review(
-            request, policy=bool(policy_guard or (provenance and provenance.origin == "policy"))
-        )
+        require_policy_answer_evidence(request, provenance, policy_guard)
         access_request = request
         if provenance:
             access_request = request.model_copy(

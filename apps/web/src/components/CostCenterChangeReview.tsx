@@ -133,13 +133,17 @@ export function CostCenterChangeReview({ requestId, onBack }: { requestId: strin
     pending={act.isPending} pendingLabel="Saving the decision…" error={act.error?.message}
     primaryAction={pending || request.needsAdministratorAttention ? {
       label: pending ? (byHand ? 'Approve request' : 'Approve and apply') : 'Apply again',
-      disabled: busy || amountError || Boolean(request.blockedReason), onClick: () => run(pending ? 'approve' : 'apply'),
+      disabled: busy || amountError || request.applying || Boolean(request.blockedReason), onClick: () => run(pending ? 'approve' : 'apply'),
     } : undefined}>
     <div className={styles.stack}>
       <Title3 as="h3">{changeTitle(request)}</Title3>
       <Badges request={request} />
       {request.applyState === 'failed' && <MessageBar intent="warning" layout="multiline"><MessageBarBody>
         <MessageBarTitle>Approved, but not applied</MessageBarTitle> {request.applyError} The decision is recorded. Apply it again, or close it if it&apos;s no longer needed.
+      </MessageBarBody></MessageBar>}
+      {request.applying && <MessageBar intent="info"><MessageBarBody>
+        This change is being applied right now. If it doesn&apos;t finish within five minutes, you can apply it again or close it.
+        {' '}<Button size="small" disabled={busy} onClick={() => void detail.refetch()}>Check again</Button>
       </MessageBarBody></MessageBar>}
       {request.blockedReason && <MessageBar intent="warning"><MessageBarBody>{request.blockedReason} {pending ? 'You can still deny the request.' : 'Close it without applying.'}</MessageBarBody></MessageBar>}
       {request.changedSinceRequest && !request.blockedReason && <MessageBar intent="warning"><MessageBarBody>
@@ -167,7 +171,7 @@ export function CostCenterChangeReview({ requestId, onBack }: { requestId: strin
         </div>
         <div><Button disabled={busy} onClick={() => run('deny')}>Deny request</Button></div>
       </>}
-      {request.needsAdministratorAttention && <div><Button disabled={busy} onClick={() => run('close')}>Close without applying</Button></div>}
+      {request.needsAdministratorAttention && <div><Button disabled={busy || request.applying} onClick={() => run('close')}>Close without applying</Button></div>}
       <Technical request={request} />
     </div>
   </WorkspaceEditorFrame>

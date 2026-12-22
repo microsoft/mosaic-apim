@@ -1,0 +1,29 @@
+# Workflow: refresh public prices weekly, and bring them into an installation.
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/workflow-price-refresh.yaml --out docs/images/diagrams --theme both
+name: workflow-price-refresh
+title: >-
+  Azure's public prices are read every week and proposed as one pull request, which a maintainer reviews and merges.
+  An administrator then imports the package, reviews what it would change, and activates it from a date.
+canvas: {width: 2000, height: 880, icon_size: 92}
+
+groups:
+  - {x: 40, y: 30, w: 1920, h: 370, title: In the MOSAIC repository, subtitle: "Every Monday, and on demand"}
+  - {x: 40, y: 470, w: 1920, h: 370, align: right, title: In your installation, subtitle: "When an administrator chooses, without an upgrade"}
+
+nodes:
+  - {id: s1, x: 300, y: 200, icon: cost, badge: 1, title: Read the prices, caption: "Azure Retail Prices API;\nno sign-in"}
+  - {id: s2, x: 750, y: 200, icon: workbook, badge: 2, title: Rebuild and validate, caption: "Prices, package and\nunread meters"}
+  - {id: s3, x: 1200, y: 200, icon: branch, badge: 3, title: Propose, caption: "One pull request, only\nwhen something changed"}
+  - {id: s4, x: 1650, y: 200, icon: users, badge: 4, title: Review and merge, caption: "A maintainer; new models\nneed their own definition"}
+  - {id: s5, x: 450, y: 640, icon: download, badge: 5, title: Import the package, caption: "public-catalog.json;\nnothing changes yet"}
+  - {id: s6, x: 1000, y: 640, icon: advisor, badge: 6, title: Review changes, caption: "Rates, coverage and gaps;\nyour own prices are kept"}
+  - {id: s7, x: 1550, y: 640, icon: scheduler, badge: 7, title: Activate, caption: "From a date you choose"}
+
+edges:
+  - {from: s1.e, to: s2.w}
+  - {from: s2.e, to: s3.w}
+  - {from: s3.e, to: s4.w}
+  - {from: s4.s, to: s5.w, via: [[1650, 435], [130, 435], [130, 640]]}
+  - {from: s5.e, to: s6.w}
+  - {from: s6.e, to: s7.w}

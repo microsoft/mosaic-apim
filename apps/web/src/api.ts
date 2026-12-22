@@ -56,6 +56,9 @@ import type {
   CostCenterRequestApproval,
   RequestCounts,
   CostCenterLimit,
+  AttributionCheckResult,
+  AttributionPolicy,
+  AttributionPolicyUpdate,
   CostCenterSettings,
   CostCenterSettingsUpdate,
   AdminCostCenterMembershipRequest,
@@ -333,6 +336,9 @@ export interface MosaicApi extends AdminApi {
   denyCostCenterChangeRequest(id: string, payload: { revision: string; note: string }): Promise<AdminCostCenterChangeDetail>
   applyCostCenterChangeRequest(id: string, payload: { revision: string }): Promise<AdminCostCenterChangeDetail>
   closeCostCenterChangeRequest(id: string, payload: { revision: string }): Promise<AdminCostCenterChangeDetail>
+  getAttributionPolicy(): Promise<AttributionPolicy>
+  updateAttributionPolicy(payload: AttributionPolicyUpdate): Promise<AttributionPolicy>
+  checkAttribution(payload: { principalId: string; resource: EntitlementResource }): Promise<AttributionCheckResult>
   listCostCenterMembershipRequests(state?: string): Promise<AdminCostCenterMembershipRequest[]>
   getCostCenterMembershipRequest(id: string): Promise<AdminCostCenterMembershipRequest>
   approveCostCenterMembershipRequest(id: string, payload: { note?: string; acknowledgeMembershipChanges: true }): Promise<AdminCostCenterMembershipRequest>
@@ -559,6 +565,7 @@ export interface MosaicApi extends AdminApi {
   listAccessRequests(state?: string): Promise<AccessRequest[]>
   getAccessRequest(id: string): Promise<AccessRequest>
   getRequestForm(): Promise<RequestFormConfiguration>
+  getRequestFormRevision(revision: number): Promise<RequestFormConfiguration>
   publishRequestForm(body: RequestFormPublishInput): Promise<RequestFormConfiguration>
   previewRequestForm(definition: RequestFormDefinition, resource: EntitlementResource): Promise<RequestFormResolution>
   getRequestCounts(): Promise<RequestCounts>
@@ -1019,6 +1026,11 @@ export function useMosaicApi(): MosaicApi {
           method: 'PUT',
           body: payload,
         }),
+      getAttributionPolicy: () => request<AttributionPolicy>('/api/v1/cost-center-attribution'),
+      updateAttributionPolicy: (payload) =>
+        request<AttributionPolicy>('/api/v1/cost-center-attribution', { method: 'PUT', body: payload }),
+      checkAttribution: (payload) =>
+        request<AttributionCheckResult>('/api/v1/cost-center-attribution/check', { method: 'POST', body: payload }),
       getBudgets: () => request<BudgetOverview>('/api/v1/budgets'),
       checkBudgets: () => request<BudgetOverview>('/api/v1/budgets/check', { method: 'POST' }),
       getCostCenterBudget: (id) =>
@@ -1481,6 +1493,7 @@ export function useMosaicApi(): MosaicApi {
         ),
       getAccessRequest: (id) => request<AccessRequest>(`/api/v1/access-requests/${encodeURIComponent(id)}`),
       getRequestForm: () => request<RequestFormConfiguration>('/api/v1/request-form'),
+      getRequestFormRevision: (revision) => request<RequestFormConfiguration>(`/api/v1/request-form/revisions/${revision}`),
       publishRequestForm: (body) => request<RequestFormConfiguration>('/api/v1/request-form', { method: 'PUT', body }),
       previewRequestForm: (definition, resource) => request<RequestFormResolution>(
         '/api/v1/request-form/preview', { method: 'POST', body: { definition, resource } },

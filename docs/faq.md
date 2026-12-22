@@ -31,6 +31,16 @@ states; the portal reports the connection state rather than treating approval as
 Importing an existing customer-owned API also does not install MOSAIC enforcement on it. See
 [grants](access.md), [approvals](approvals-and-notifications.md), and [publishing](model-publishing.md).
 
+## Can form answers approve a request on their own?
+
+Only if an administrator turns on an approval policy that checks them. The policy names the exact
+choices it accepts, on one version of the form, and its other conditions still apply. A person
+decides when an answer it checks is typed in, missing, or not on the list, or when the answers are
+from another form version. It can't check typed answers, so it can approve a request without anyone
+reading them. An answer is the requester's own statement, so it never proves who they are or that their data is safe.
+
+See [Check form answers](approvals-and-notifications.md#check-form-answers).
+
 ## Does APIM need Microsoft Graph permissions to check security groups?
 
 **No Graph directory-read consent is needed for this runtime check.** Entra issues the caller's
@@ -176,9 +186,18 @@ to the backend. A subscription key already selects its cost center; a conflictin
 rejected. Neither a personal default nor the tenant default adds anyone to a custom center's
 Entra group or creates resource permission.
 
-The header is optional. For token calls without one, selection prefers a direct grant under the
-caller's default center, then other direct grants oldest first, then matching group grants by
-precedence. Limits and attribution follow the selected grant. See [cost-center selection](cost-centers.md#choose-a-cost-center-on-a-call).
+Limits and attribution follow the selected grant. See [cost-center selection](cost-centers.md#choose-a-cost-center-on-a-call).
+
+## Who pays when a call doesn't name a cost center?
+
+The header is optional, so the gateway chooses among the grants the caller already holds. It uses a
+priority you set for them, their own default, your order of cost centers, your organization's default,
+then their oldest individual grant and their most generous group grant. If you set none of these, a
+member of two cost centers with Automatic access is charged to the more generous one.
+
+You can require the header, or ignore it, for everyone or for one model, cost center or grant. Set it
+all on **Cost centers > Attribution**, and use **Who pays?** there to check one caller. See
+[Decide who pays without the header](cost-centers.md#decide-who-pays-without-the-header).
 
 ## Are the dashboard and portal querying KQL on every page view?
 
@@ -207,6 +226,15 @@ evidence, mappings, and effective date before publishing. There is no automatic 
 FX, or percentage/fixed-dollar markup policy. Billing data can arrive late even after month end;
 a changed extract needs a new review, not a silent historical rewrite. See [pricing](pricing.md) and
 [Microsoft's cost-data timing guidance](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/understand-cost-mgt-data).
+
+## How current are MOSAIC's model prices?
+
+As current as your release, or the last public catalog an administrator activated. MOSAIC's
+repository rereads Azure's public prices every week, and a maintainer reviews what changed. To use
+those prices before you upgrade, import
+[the published package](pricing.md#the-published-package) in **Pricing > Public catalog**. Nothing
+activates by itself, and your manual and billing-derived prices are kept. A new model has no price
+until someone reviews which meters it's billed on.
 
 ## Can each person have their own budget?
 
@@ -296,11 +324,20 @@ don't belong to a team. See [Cost centers](cost-centers.md).
 
 ## Can I use a provider that isn't listed, or any OpenAI-compatible one?
 
-Not for live calls yet. You can register an OpenAI-compatible endpoint with a public HTTPS address, a
-Key Vault secret and exact model names, but MOSAIC can't forward calls to it until
-[#130](https://github.com/microsoft/mosaic-apim/issues/130) is done. After that, such a provider
-won't need its own adapter. See [model providers](model-providers.md) for what works today, and
+Yes, if the provider serves Chat Completions over public HTTPS. Register it as
+[OpenAI compatible](model-endpoints.md#openai-compatible-endpoints) with its address, a Key Vault
+secret and exact model names. It needs no adapter of its own. The gateway's part has been
+[proven with a pretend model](verification.md#compatible-chat-proof-2026-12-22), not with each
+provider, so try yours outside production first. Your data leaves Azure when you use one. See
+[model providers](model-providers.md) for what works today, and
 [ADR 0034](adr/0034-next-model-providers.md) for which providers come next.
+
+## Why does the review say a gateway check is "Not proven"?
+
+Some behavior can only be shown by a real gateway, such as counting a format's tokens or refusing a
+server with the wrong certificate. MOSAIC lists those checks in the review of a model outside Azure
+and keeps Apply off until each one has recorded evidence. You don't run them: they come with a
+MOSAIC release. The settings you saved stay as they are.
 
 ## Can commercial MOSAIC manage Azure Government?
 

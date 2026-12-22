@@ -6,6 +6,7 @@ from mosaic_api.errors import ConflictError
 from mosaic_api.notifications import NotificationEvent
 
 CHANGE_REQUEST_CHANGED = "The change request changed; reload it and try again"
+CHANGE_APPLYING = "This change is being applied right now. Reload it in a few minutes."
 CHANGE_REQUEST_OPEN = "A request about this is already waiting. Withdraw it before asking again."
 _IMMUTABLE = (
     "id",
@@ -67,6 +68,8 @@ def validate_change_write(
             raise ConflictError("This change request has already been decided")
         if not previous.needs_apply:
             raise ConflictError("This change request is finished")
+        if request.apply_state == "closed" and previous.applying_at(request.updated_at):
+            raise ConflictError(CHANGE_APPLYING)
     elif request.state != AccessRequestState.PENDING:
         if request.decided_by_object_id != audit.actor_object_id:
             raise ValueError("The decision must name its audited actor")

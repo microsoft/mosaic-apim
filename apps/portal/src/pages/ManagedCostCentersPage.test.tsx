@@ -44,7 +44,7 @@ const usage: ContactUsage = {
   scope: insights, range: '30d', totals: { requests: 13, totalTokens: 99, cost: 166 }, previous: null,
   trend: [{ start: '2026-12-01T00:00:00Z', requests: 3, totalTokens: 9, cost: 6 }, { start: '2026-12-02T00:00:00Z', requests: 10, totalTokens: 90, cost: 160 }],
   callers: [{ name: 'Market Research Agent', kind: 'agent', requests: 12, totalTokens: 90, cost: 150, costShare: 0.9 }],
-  unidentifiedRequests: 0,
+  unidentifiedRequests: 0, truncated: false,
   resources: [{ name: 'Docs Search', kind: 'mcp', gatewayName: 'Contoso', requests: 1, totalTokens: 0, cost: null, costShare: null }],
   dataSource: 'logAnalytics', notes: ['Refusals are left out.'],
 }
@@ -99,6 +99,12 @@ describe('cost centers a contact manages', () => {
     expect(within(screen.getByRole('region', { name: 'What it is spent on' })).getByText('No price')).toBeVisible()
     expect(screen.getByRole('img', { name: /Spend by day for Customer Insights, from Dec 1 to Dec 2\. Highest: \$160\.00/ })).toBeVisible()
     expect(mocks.getContactUsage).toHaveBeenCalledWith('insights', '7d')
+  })
+
+  it('says when a large center’s list is only its busiest callers', async () => {
+    mocks.getContactUsage.mockResolvedValue({ ...usage, truncated: true })
+    open('/managed-cost-centers/insights?tab=usage')
+    expect(await screen.findByText(/Only the busiest callers are listed/)).toBeVisible()
   })
 
   it('shows the shared budget, each person by role, and pooled use', async () => {
@@ -180,6 +186,27 @@ describe('change requests', () => {
       change: { kind: 'sharedBudget', amount: 200 }, justification: 'The pilot runs on.', idempotencyKey: expect.any(String),
     }))
     await waitFor(() => expect(router.state.location.search).toBe('?tab=changes'))
+  })
+
+  it('retries an uncertain failure with the same key, and a refusal with a new one', async () => {
+    const user = userEvent.setup()
+    mocks.createContactChangeRequest
+      .mockRejectedValueOnce(new ApiError('Saved, but can’t be read back.', 503))
+      .mockRejectedValueOnce(new ApiError('A request about this is already waiting.', 409))
+      .mockRejectedValueOnce(new ApiError('A request about this is already waiting.', 409))
+    open('/managed-cost-centers/insights/change')
+    const amount = await screen.findByRole('spinbutton', { name: /New shared budget/ })
+    await user.clear(amount)
+    await user.type(amount, '200')
+    await user.type(screen.getByRole('textbox', { name: /Why/ }), 'Pilot')
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      await user.click(screen.getByRole('button', { name: 'Send to administrators' }))
+      await waitFor(() => expect(mocks.createContactChangeRequest).toHaveBeenCalledTimes(attempt))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Send to administrators' })).toBeEnabled())
+    }
+    const keys = mocks.createContactChangeRequest.mock.calls.map(([, payload]) => payload.idempotencyKey)
+    expect(keys[1]).toBe(keys[0])
+    expect(keys[2]).not.toBe(keys[1])
   })
 
   it('asks for one role’s amounts and keeps the draft when the server refuses', async () => {

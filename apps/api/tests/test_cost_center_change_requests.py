@@ -317,6 +317,99 @@ async def test_a_failed_apply_keeps_the_decision_and_can_be_finished_or_closed(
     assert contacts.harness.get("/api/v1/request-counts")["pendingChangeCount"] == 0
 
 
+async def test_nobody_can_close_or_repeat_a_change_while_it_is_being_applied(
+    contacts: Contacts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import timedelta
+
+    from mosaic_api import cost_center_change_requests as domain
+    from mosaic_api.cost_center_change_requests import ChangeApproval
+    from mosaic_api.services.directory import Actor
+
+    original = contacts.budgets.service.set_budget
+    writing, release = asyncio.Event(), asyncio.Event()
+
+    async def slow(*args: Any, **values: Any) -> Any:
+        writing.set()
+        await release.wait()
+        return await original(*args, **values)
+
+    monkeypatch.setattr(contacts.budgets.service, "set_budget", slow)
+    asked = _ask(contacts, _shared(80))
+    first, second = Actor(ALICE, TENANT, name="Alice"), Actor(BOB, TENANT, name="Bob")
+    revision = _review(contacts, asked["id"])["revision"]
+    applying = asyncio.create_task(
+        contacts.changes.approve(first, asked["id"], ChangeApproval(revision=revision))
+    )
+    await writing.wait()
+    # A second administrator with a fresh review still can't close or apply it.
+    fresh = await contacts.changes.get_admin(second, asked["id"])
+    assert fresh.state == "approved" and fresh.applying is True
+    with pytest.raises(ConflictError, match="being applied right now"):
+        await contacts.changes.close(second, asked["id"], fresh.revision)
+    with pytest.raises(ConflictError, match="being applied right now"):
+        await contacts.changes.apply(second, asked["id"], fresh.revision)
+    release.set()
+    assert (await applying).apply_state == "applied"
+    assert _budget(contacts)["amount"] == 80
+    assert len(_audits(contacts, "budget.created")) == 1
+
+    # One that stopped partway can be finished once its hold runs out.
+    repository = contacts.state.entitlement_repository
+    stored = repository.change_requests[(TENANT, asked["id"])]
+    repository.change_requests[(TENANT, asked["id"])] = stored.model_copy(
+        update={
+            "apply_state": "pending",
+            "applied_at": None,
+            "apply_started_at": stored.applied_at - domain.APPLY_LEASE - timedelta(seconds=1),
+        }
+    )
+    assert _decide(contacts, asked["id"], "apply")["applyState"] == "applied"
+    assert len(_audits(contacts, "budget.created")) == 1
+
+
+async def test_a_removal_during_a_read_or_withdrawal_wins(
+    contacts: Contacts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = _ask(contacts, _shared(80))
+    repository = contacts.state.entitlement_repository
+    read, save = repository.get_change_request, repository.save_change_request
+
+    async def remove_after_read(*args: Any) -> Any:
+        found = await read(*args)
+        await contacts.assign(technical=[])
+        return found
+
+    monkeypatch.setattr(repository, "get_change_request", remove_after_read)
+    contacts.view(f"change-requests/{asked['id']}", status=404)
+    monkeypatch.setattr(repository, "get_change_request", read)
+
+    async def remove_before_save(*args: Any, **values: Any) -> Any:
+        await contacts.assign(technical=[])
+        return await save(*args, **values)
+
+    await contacts.assign(technical=[CONTACT])
+    monkeypatch.setattr(repository, "save_change_request", remove_before_save)
+    path = f"{BASE}/{RESEARCH}/change-requests/{asked['id']}/withdraw"
+    assert contacts.client.post(path).status_code == 409
+    monkeypatch.setattr(repository, "save_change_request", save)
+    assert _review(contacts, asked["id"])["state"] == "pending"
+
+
+async def test_contacts_never_see_a_sign_in_address_as_a_name(contacts: Contacts) -> None:
+    asked = _ask(contacts, _shared(80))
+    repository = contacts.state.entitlement_repository
+    key = (TENANT, asked["id"])
+    repository.change_requests[key] = repository.change_requests[key].model_copy(
+        update={"requester_name": "contact@contoso.com"}
+    )
+    contacts.contact()
+    seen = contacts.view(f"change-requests/{asked['id']}")
+    assert seen["requesterName"] is None
+    # Administrators keep the recorded address.
+    assert _review(contacts, asked["id"])["requesterName"] == "contact@contoso.com"
+
+
 async def test_an_apply_that_failed_after_saving_is_recorded_as_applied(
     contacts: Contacts, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -39,6 +39,8 @@ export interface AdminCostCenterChangeDetail extends AdminCostCenterChangeReques
   changedSinceRequest: boolean
   standing: { monthToDate: number | null; forecast: number | null; used: number | null } | null
   requesterIsContact: boolean
+  /** An apply is under way, so nobody can apply or close it yet. */
+  applying: boolean
   blockedReason: string | null
   revision: string
 }

@@ -1,10 +1,25 @@
 """Who is a cost-center contact right now. Every contact read, decision and notice asks here."""
 
+import re
 from typing import Protocol
 
 from mosaic_api.cost_center_requests import CostCenterRequest
 from mosaic_api.cost_centers import CostCenter, PocRole
 from mosaic_api.domain import AccessRequestState
+
+_OBJECT_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
+
+
+def shown_name(name: str | None, object_id: str) -> str | None:
+    """A display name a contact may see.
+
+    None where MOSAIC only has an object ID or a sign-in address to fall back on.
+    """
+
+    text = (name or "").strip()
+    if not text or "@" in text or text.casefold() == object_id.casefold():
+        return None
+    return None if _OBJECT_ID.fullmatch(text) else text
 
 
 class CreationRequests(Protocol):

@@ -35,6 +35,11 @@ from azure.core.credentials import AccessToken
 from azure.core.credentials_async import AsyncTokenCredential
 from fastapi import FastAPI, Request
 from mosaic_api.approvals import ApprovalPolicySaveInput
+from mosaic_api.attribution import (
+    AttributionExceptionUpdate,
+    AttributionPolicyUpdate,
+    AttributionPriorityUpdate,
+)
 from mosaic_api.auth import AuthContext
 from mosaic_api.azure_connections import (
     AzureConnection,
@@ -218,6 +223,7 @@ from mosaic_api.services import (
 )
 from mosaic_api.services.analytics import AnalyticsService
 from mosaic_api.services.approval_events import GrantNotificationRecipientResolver
+from mosaic_api.services.attribution import AttributionService
 from mosaic_api.services.budget_gate import BlockedListGate
 from mosaic_api.services.budgets import BudgetService
 from mosaic_api.services.cost_center_change_requests import CostCenterChangeRequestService
@@ -785,6 +791,7 @@ class DemoServices:
     usage_rollups: UsageRollupService
     pricing: PricingService
     cost_centers: CostCenterService
+    attribution: AttributionService
     portal_access: PortalAccessService
     analytics: AnalyticsService
     budgets: BudgetService
@@ -1192,6 +1199,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         usage_rollups=usage_rollups,
         pricing=pricing,
         cost_centers=state.cost_center_service,
+        attribution=state.attribution_service,
         portal_access=portal_access,
         analytics=state.analytics_service,
         budgets=budgets,
@@ -1351,6 +1359,57 @@ async def seed_approvals_and_notifications(
                 },
             }
         ),
+    )
+    # Saved while form v3 is active, then left behind by v4, so the editor shows both the answers
+    # recorded under v3 and the recheck warning. It stays off, and the evaluator never runs. Its
+    # hours cover the whole day, so the preview doesn't depend on when a capture runs.
+    forms = services.entitlements.request_forms
+    await state.approval_service.save_policy(
+        Actor(ADMIN.object_id, TENANT_ID),
+        ApprovalPolicySaveInput.model_validate(
+            {
+                "name": "Synthetic data in production",
+                "description": (
+                    "Production models for work that uses only public or synthetic data."
+                ),
+                "scope": {"environments": ["production"], "resourceKinds": ["modelApi"]},
+                "productionOptIn": True,
+                "schedule": {
+                    "timeZone": "UTC",
+                    "windows": [
+                        {"daysOfWeek": list(range(7)), "startTime": "00:00", "endTime": "12:00"},
+                        {"daysOfWeek": list(range(7)), "startTime": "12:00", "endTime": "00:00"},
+                    ],
+                },
+                "minimumRequestAgeSeconds": 0,
+                "grantTemplate": {
+                    "enforcement": {
+                        "requests": {
+                            "calls": 60,
+                            "renewalPeriodSeconds": 60,
+                            "counterKeyExpression": SUBSCRIPTION_COUNTER,
+                        }
+                    },
+                },
+                "answerRule": {
+                    "formRevision": 3,
+                    "conditions": [
+                        {"questionId": "data-class", "operator": "oneOf",
+                         "optionIds": ["synthetic"]},
+                        {"questionId": "use-cases", "operator": "onlyFrom",
+                         "optionIds": ["summarize", "classify"]},
+                        {"questionId": "data-policy", "operator": "acknowledged"},
+                    ],
+                },
+            }
+        ),
+    )
+    _, recorded = await forms.current(TENANT_ID)
+    revised_form = recorded.definition.model_copy(deep=True)
+    revised_form.questions[0].label = "Intended usage"
+    await services.entitlements.publish_request_form(
+        Actor(ADMIN.object_id, TENANT_ID),
+        RequestFormPublishInput(expected_revision=recorded.revision, definition=revised_form),
     )
     requests = list(state.entitlement_repository.access_requests.values())
     request = next(
@@ -2342,6 +2401,46 @@ async def seed_estate(services: DemoServices, tenant_id: str) -> Estate:
         await services.cost_centers.update_cost_center(
             admin, center_id, CostCenterUpdate(resource_access=access)
         )
+    # Saved before the grants are applied, so the gateways already enforce what the console shows.
+    policy = await services.attribution.get(admin)
+    await services.attribution.save(
+        Actor(ADMIN.object_id, tenant_id, name=ADMIN.label),
+        AttributionPolicyUpdate(
+            revision=policy.revision,
+            mode="header-optional",
+            undecided="pick",
+            order=[
+                estate.cost_centers[code]
+                for code in ("CI-204", "CS-110", "FIN-310", "CLM-520", "general")
+            ],
+            priorities=[
+                AttributionPriorityUpdate(
+                    principal_id=estate.principals[LIDIA.label],
+                    cost_center_ids=[
+                        estate.cost_centers["general"],
+                        estate.cost_centers["CI-204"],
+                    ],
+                ),
+                AttributionPriorityUpdate(
+                    principal_id=estate.principals[FINANCE_AI_PILOT.label],
+                    cost_center_ids=[estate.cost_centers["general"]],
+                ),
+            ],
+            exceptions=[
+                AttributionExceptionUpdate(
+                    scope="costCenter",
+                    cost_center_id=estate.cost_centers["FIN-310"],
+                    mode="header-required",
+                ),
+                AttributionExceptionUpdate(
+                    scope="resource",
+                    resource=EntitlementResource(kind="modelApi", id=phi4),
+                    mode="header-required",
+                ),
+            ],
+        ),
+    )
+
     cost_center_limits: dict[str, list[CostCenterLimit]] = {
         "CI-204": [
             CostCenterLimit(
@@ -2852,13 +2951,14 @@ async def seed_estate(services: DemoServices, tenant_id: str) -> Estate:
             expected_revision=2, definition=form, enable_confirmed=True
         )
     )
-    for person, resource_id, center_code, purpose, justification in (
+    for person, resource_id, center_code, purpose, justification, write_in in (
         (PORTAL_USER, estate.model_apis["foundry-inference"], "general",
          "Summarize synthetic claims for a fictional demonstration assistant.",
-         "Taking the claims summarization prototype to production."),
+         "Taking the claims summarization prototype to production.",
+         "Compare the results with mock review notes."),
         (PATTI, gpt4o_mini, "CS-110",
          "Evaluate email triage using only generated fictional messages.",
-         "Prototype for customer email triage."),
+         "Prototype for customer email triage.", None),
     ):
         center = await services.cost_centers.get_cost_center(admin, estate.cost_centers[center_code])
         group_ids = (
@@ -2882,18 +2982,13 @@ async def seed_estate(services: DemoServices, tenant_id: str) -> Estate:
                     {"questionId": "data-class", "value": {"optionIds": ["synthetic"]}},
                     {"questionId": "use-cases", "value": {
                         "optionIds": ["summarize", "classify"],
-                        "customText": "Compare the results with mock review notes.",
+                        **({"customText": write_in} if write_in else {}),
                     }},
                     {"questionId": "charge-reference", "value": "DEMO-167"},
                     {"questionId": "data-policy", "value": True},
                 ],
             }),
         )
-    revised_form = form.model_copy(deep=True)
-    revised_form.questions[0].label = "Intended usage"
-    await services.entitlements.publish_request_form(
-        admin, RequestFormPublishInput(expected_revision=3, definition=revised_form)
-    )
     return estate
 
 

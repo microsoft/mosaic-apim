@@ -122,6 +122,9 @@ export function SpendByDay({ usage }: { usage: ContactUsage }) {
 export function CenterUsageViews({ usage }: { usage: ContactUsage }) {
   return <>
     <SpendByDay usage={usage} />
+    {usage.truncated && <MessageBar intent="info"><MessageBarBody>
+      Only the busiest callers are listed below. The totals above count everyone.
+    </MessageBarBody></MessageBar>}
     <Section title="Who is spending" description="People, applications and agents charged to this cost center.">
       <SpendTable first="Caller" rows={usage.callers.map((row, index) => ({
         key: `${index}`, name: row.name ?? UNNAMED, note: callerKinds[row.kind], row,

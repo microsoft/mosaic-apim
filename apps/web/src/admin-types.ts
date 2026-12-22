@@ -20,12 +20,21 @@ export interface BulkApprovalItemResult {
 }
 export interface BulkApprovalResult { batchId: string; idempotencyKey: string; items: BulkApprovalItemResult[] }
 export interface WeeklyTimeWindow { daysOfWeek: number[]; startTime: string; endTime: string }
+export type ApprovalAnswerOperator = 'oneOf' | 'onlyFrom' | 'acknowledged'
+export interface ApprovalAnswerCondition { questionId: string; operator: ApprovalAnswerOperator; optionIds: string[] }
+/** Every condition must match answers recorded on this exact form version. */
+export interface ApprovalAnswerRule { formRevision: number; conditions: ApprovalAnswerCondition[] }
+export interface ApprovalAnswerEvaluation {
+  formRevision: number; recordedFormRevision?: number | null
+  conditions: { questionId: string; status: 'matched' | 'notMatched' | 'notAnswered' | 'writeIn' | 'invalid' }[]
+}
 export interface ApprovalPolicyInput {
   name: string; description?: string | null; enabled: boolean
   scope: { environments: string[]; resourceKinds: EntitlementResourceKind[]; resourceIds: string[]; costCenterIds: string[] }
   productionOptIn: boolean; schedule: { timeZone: string; windows: WeeklyTimeWindow[] }
   minimumRequestAgeSeconds: number
   grantTemplate: { enforcement: EntitlementEnforcement; costCenterId?: string | null; note?: string | null }
+  answerRule?: ApprovalAnswerRule | null
 }
 export interface ApprovalPolicy extends ApprovalPolicyInput, RecordMetadata {}
 export interface ApprovalPolicySaveInput extends ApprovalPolicyInput { expectedRevision?: number; enableConfirmed: boolean }
@@ -33,6 +42,7 @@ export interface ApprovalPolicyEvaluation {
   id: string; requestId: string; policyId: string; policyRevision: number
   outcome: 'eligible' | 'notMatched' | 'waiting' | 'blocked' | 'ambiguous'
   evaluatedAt: string; nextEligibleAt?: string | null; explanation: string; blockers: ApprovalBlocker[]
+  answers?: ApprovalAnswerEvaluation | null
 }
 export interface ApprovalEvaluatorState { paused: boolean; lastSucceededAt?: string | null; pendingCount: number; lastError?: string | null }
 export interface AiApprovalSettingsInput {

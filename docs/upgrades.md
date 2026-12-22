@@ -195,7 +195,7 @@ Use existing controls deliberately, retaining their previous values for later re
 
 | Work | Existing control and limitation |
 | --- | --- |
-| Approval policies | Disable new policies and pause evaluation through `PUT /api/v1/approval-evaluator` with `{"paused":true}` where required. `MOSAIC_APPROVAL_EVALUATOR_ENABLED` controls the hosted loop. Pausing does not revoke already approved grants or apply their access plans. |
+| Approval policies | An API or worker from before answer checks rejects a policy that has them instead of ignoring them. Deploy the API and workers everywhere before saving the first such policy, and remove the checks before rolling back. Disable new policies and pause evaluation through `PUT /api/v1/approval-evaluator` with `{"paused":true}` where required. `MOSAIC_APPROVAL_EVALUATOR_ENABLED` controls the hosted loop. Pausing does not revoke already approved grants or apply their access plans. |
 | Notification processing | `MOSAIC_NOTIFICATIONS_ENABLED` controls the new processing loops. Preserve delivery/provider IDs, unresolved outcomes, attempts, and budget-notice ownership. Follow the [feature rollback protocol](approvals-and-notifications.md#upgrade-operations-and-rollback). |
 | Billing retrieval | `MOSAIC_BILLING_REFRESH_ENABLED` controls background polling/schedules, not interactive **Check status** or a provider job already submitted. Stop new interactive work too. Persisted runs/renewable leases coordinate ownership; cancellation or ownership loss does not mean an external query/export stopped. |
 | Usage and budgets | `MOSAIC_USAGE_ROLLUP_ENABLED` and `MOSAIC_BUDGETS_ENABLED` control those loops. Suspending them delays freshness and enforcement; a block already written to APIM remains. Do not disable them casually or infer that existing calls are now unblocked. |
@@ -455,6 +455,17 @@ Confirmed recovery may deliberately deny access; failed safe-state establishment
 unknown/locked. Refetch the publication and review a fresh plan before restoring access. The same
 ownership boundary applies to [pools](model-pools.md#publishing-and-ownership) and
 [MCP publications](publish-mcp-servers.md); never infer ownership from a resource's name.
+
+An image from before [ADR 0038](adr/0038-cost-center-attribution.md) refuses to load cost-center
+settings or applied grants that carry an attribution policy. Before going back to one, set
+**Cost centers > Attribution** to its defaults (header optional, no order, priorities or exceptions),
+save, and apply every model, pool and MCP server it affected.
+
+That isn't enough once usage has been rolled up. A gateway applied with this version records which calls
+named no cost center, and the rollup stores that count in `usage-rollups` for every tenant, whether or not
+a policy was ever saved. An older image refuses those records too, and clearing the policy doesn't remove
+them. So after the first rollup, go back only to an image that includes ADR 0038, or follow the
+[recovery procedure](#restore-state-only-through-a-separate-recovery-procedure).
 
 Earlier internal-managed-group cost centers have an explicit
 [old-MVP reconfiguration boundary](development.md#cost-center-development-and-old-mvp-data), not a

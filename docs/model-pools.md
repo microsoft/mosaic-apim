@@ -199,7 +199,8 @@ General is exempt from the mandatory group; Government is excluded from the new 
   goes in `Ocp-Apim-Subscription-Key` or the `subscription-key` query parameter. Generic, product,
   all-API, and all-access keys don't work, and the pool's own subscription is suspended.
 - A key serves one cost center, so a call whose `x-mosaic-cost-center` names another is refused.
-  An Entra caller with grants under several cost centers names one in that header.
+  An Entra caller with grants under several cost centers names one in that header, or lets the
+  gateway [choose](cost-centers.md#decide-who-pays-without-the-header).
 - The policy finds the caller's grant for the model the call names. It then checks the cost center
   and its budget, the grant's limits, the cost center's pooled quota, and the safeguard, in that
   order, before it routes. It removes the caller's key, token, and cost center header, so no member

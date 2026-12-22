@@ -205,7 +205,7 @@ not. The domain distinguishes:
   optional group suggestion, and a link to the single center created by approval
 - `CostCenterChangeRequest`: a cost-center contact's proposal, the value it would replace, the
   administrator's decision, and whether it was applied; `CostCenterChangeGuard` keeps one open per
-  budget ([ADR 0036](adr/0036-cost-center-contacts.md))
+  budget ([ADR 0040](adr/0040-cost-center-contacts.md))
 - `CostCenter`: charging/resource policy, code, responsible contacts, verified exclusive Entra
   binding and setup state, exact-resource modes, keys switch, per-person defaults, and pooled
   quotas; `CostCenterSettings` names the tenant's default preference
