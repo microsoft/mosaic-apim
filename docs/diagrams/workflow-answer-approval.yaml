@@ -1,0 +1,33 @@
+# Workflow: approve an access request from its form answers.
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/workflow-answer-approval.yaml --out docs/images/diagrams --theme both
+name: workflow-answer-approval
+title: >-
+  Approve an access request from its form answers: existing checks come first, then whether the answers can be read,
+  then whether each is accepted. Anything else waits for a person, and an approval still needs a gateway apply.
+canvas: {width: 2000, height: 660}
+
+boxes:
+  - {id: request, x: 40, y: 180, w: 270, h: 120, text: "Request with answers\nrecorded on one\nform version"}
+  - {id: grant, x: 1400, y: 190, w: 240, h: 100, text: "Save the grant and\nwhat was checked"}
+  - {id: apply, x: 1720, y: 190, w: 240, h: 100, text: "Administrator reviews\nand applies the plan"}
+  - {id: person, x: 40, y: 540, w: 1600, h: 90, style: chip, size: 25,
+     text: "The request stays pending, and a person decides"}
+
+diamonds:
+  - {id: checks, x: 500, y: 240, w: 290, h: 230, text: "In scope,\neligible, and\nallowed?"}
+  - {id: usable, x: 840, y: 240, w: 250, h: 210, text: "Can the\nanswers be\nread?"}
+  - {id: accepted, x: 1180, y: 240, w: 250, h: 210, text: "Every answer\naccepted, in\nhours?"}
+
+labels:
+  - {x: 1840, y: 326, text: A separate step, size: 21, color: muted, align: center}
+
+edges:
+  - {from: request.e, to: checks.w}
+  - {from: checks.e, to: usable.w, label: "Yes"}
+  - {from: usable.e, to: accepted.w, label: "Yes"}
+  - {from: accepted.e, to: grant.w, label: "Yes"}
+  - {from: grant.e, to: apply.w, style: dashed}
+  - {from: checks.s, to: person.n, to_offset: -340, label: "No", label_at: [516, 470], label_align: left}
+  - {from: usable.s, to: person.n, to_offset: 0, label: "Missing, typed in, or\nanother form version", label_at: [856, 450], label_align: left}
+  - {from: accepted.s, to: person.n, to_offset: 340, label: "Not accepted,\nor not yet", label_at: [1196, 450], label_align: left}

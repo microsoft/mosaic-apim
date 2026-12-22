@@ -108,8 +108,12 @@ each requester's identity even when several requests name the same offering. Det
 only the selected record, with tenant and ownership checks before parsing caller evidence.
 Approval still saves individual grant intent, not gateway apply.
 
-Form-bearing requests require human review in Phase 1, even if all questions are optional or the
-form is later disabled. Existing no-form requests keep their current deterministic-policy behavior.
+A person reviews every form-bearing request, even if all questions are optional or the form is later
+disabled, unless an administrator has written an
+[approval policy that checks its answers](approvals-and-notifications.md#check-form-answers). Such a
+policy reads choices and acknowledgments, never typed text, on one version of the form. Publishing a
+new version sends new requests to a person until the policy is rechecked. Requests without answers
+keep their existing policy behavior.
 Answers do not establish identity, directory membership, cost-center eligibility, model/MCP access,
 resource scope, relaxed limits, or gateway readiness. Automatic center access, direct administrator
 grants, and cost-center creation/join requests retain their separate existing workflows.
@@ -125,7 +129,8 @@ The form configuration/history and administrator request detail require `Admin`;
 requires the existing portal role and current offering/charging eligibility, and portal detail
 requires ownership of that request. A guessed URL supplies no permission. The delegated approval
 desk shows recorded answers only through its separate, cost-center-scoped authorization.
-Answer-based approval conditions (Phase 2 of #167) are not part of this feature.
+A decision an approval policy made records the form version and the checks it relied on, which only
+the administrator's detail for that request returns.
 
 **Upgrade boundary:** deploy compatible API readers/writers and approval workers before first
 enablement. Deploy the console, portal, API, and workers that support form format 2 before

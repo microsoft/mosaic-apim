@@ -47,8 +47,9 @@ membership requests are off until an administrator enables them.
 
 Governance-form examples use only two exact existing Production model offerings. All other
 estate requests are seeded first through normal admission; the two designated pending examples
-are then submitted with explicit validated v3 answers, including multiple selections and a
-fictional write-in, before publishing v4. No missing answers
+are then submitted with explicit validated v3 answers, including multiple selections and, on one of
+them, a fictional write-in, before publishing v4. An approval policy that checks v3 answers is saved
+in between and stays off, so its preview and recheck warning come from the real evaluator. No missing answers
 are filled in, no guard is bypassed, and catalog/grant/request counts are not inflated for the
 screenshots. New request-form captures only navigate or edit local drafts; they never publish,
 submit a request, approve a grant, enable a worker, or apply a plan.
@@ -474,7 +475,7 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-entitlements` | Console | `/entitlements`, selected grant with detailed state and limits | Light | Entitlements |
 | `console-grant-call-quota` | Console | `/entitlements`, full-workspace **Edit grant** with a draft Weekly call quota beside the separate call rate and saved-versus-proposed decision summary; never saved | Dark | Grant call-quota authoring |
 | `console-gateway-limit-refusal` | Console | `/entitlements`, retained new-grant draft with separate grant-limit and shared-publication-safeguard refusals for historical unverified embeddings; never saved | Light | Gateway policy capability refusal |
-| `console-access-requests` | Console | `/entitlements?tab=requests`, pending queue with an unknown requester's captured identity in **Selected access request** detail | Light | Access requests |
+| `console-access-requests` | Console | `/entitlements?tab=requests`, pending queue with a request's reason and recorded v3 answers in **Selected access request** detail; **Technical details** closed | Light | Access requests |
 | `console-access-request-approval` | Console | `/entitlements?tab=requests`, unknown requester in full-workspace **Approve access request**, with initial label, sign-in snapshot, separate rate/quota controls and decision summary; never submitted | Light | Unknown requester approval |
 | `console-model-access-settings` | Console | `/entitlements?tab=settings`, GPT-4o selected | Dark | Model access settings |
 | `console-overlapping-grants` | Console | `/entitlements?tab=effective`, **Overlapping grants** | Dark | Overlapping grants |
@@ -498,7 +499,9 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-request-form-authoring` | Console | `/entitlements?tab=requestForm`, Questions step of the full-workspace editor based on active v4, never published | Light | Request-form authoring |
 | `console-request-form-review` | Console | `/entitlements?tab=requests`, recorded v3 questions, original help and answers in Evidence despite active v4, never approved | Light | Recorded answer review |
 | `console-request-form-bulk` | Console | `/entitlements?tab=requests`, two explicit form-bearing requests in bulk Evidence with requester identities and separate recorded questions, help and answers, never approved | Dark | Guided bulk evidence |
-| `console-approval-policy` | Console | `/entitlements?tab=approvalPolicies`, disabled **Development office hours** policy with a draft Weekly call quota and decision summary in the full-workspace editor; never saved or enabled | Light | Scheduled approval policy |
+| `console-approval-policy` | Console | `/entitlements?tab=approvalPolicies`, **Synthetic data in production** policy, off, reading form v3 after v4 was published; never saved or turned on by the capture | Light | Approval policy |
+| `console-approval-policy-answers` | Console | The same policy, **Which answers are OK** pop-up, never saved | Light | Which answers are OK |
+| `console-approval-policy-preview` | Console | The same policy, **Preview** pop-up against the five pending resource requests; approves nothing | Light | Policy preview |
 | `console-notification-inbox` | Console | `/notifications`, category/unread filters and selected exact notification | Dark | Administrator inbox |
 | `console-notification-preferences` | Console | `/profile`, **Edit preferences** workspace with independent administrator channel/cadence and digest controls, never saved | Light | Administrator preferences |
 | `console-notification-readiness` | Console | `/settings?tab=notifications&notificationView=health`, evidence and remediation for storage, hosting, email, public links, and disabled workers | Dark | Notification readiness |

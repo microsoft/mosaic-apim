@@ -53,8 +53,9 @@ as **Pending**. To take a request back before it's decided, select **Withdraw**.
 
 1. In the console, open **Entitlements > Requests**. The button above the tabs shows how many
    requests are pending.
-2. Select the request. Check the **Requester**, the **Cost center**, the environment and the
-   **Justification**.
+2. Select the request. The heading says who asked for what. Check the environment, the
+   **Cost center**, **Why they need it** and any answers. Object IDs and sign-in details are under
+   **Technical details**.
 3. Select **Approve**. **Approve access request** opens.
 4. If the request carries answers, the review has three steps: **Evidence**, **Grant** and
    **Confirm**. Read the recorded answers, then move on with **Next: Grant settings** and
@@ -64,7 +65,7 @@ as **Pending**. To take a request back before it's decided, select **Withdraw**.
 6. Select **Approve and create grant**.
 
 A banner says that the request was approved and that API Management is unchanged. To refuse a
-request instead, open the request's more-actions menu and choose **Deny**.
+request instead, select **Deny**, then **Deny request**.
 
 ## 4. Or approve it as a point of contact
 
@@ -140,12 +141,40 @@ The header is needed only when the person holds the same model under more than o
   details** offers **Create key** and then **Show primary key**. The key belongs to this one grant.
 - **Several requests at once:** in **Entitlements > Requests**, select **Bulk resource approval
   review**. See [Approve several requests](../approvals-and-notifications.md#approve-several-requests).
-- **Approval by rule:** an approval policy can approve requests that carry no answers. It doesn't
-  apply the gateway plan. See [Approval policies](../approvals-and-notifications.md#approval-policies).
+- **Approval by rule:** an approval policy can approve simple requests for you. See
+  [Let a policy approve simple requests](#let-a-policy-approve-simple-requests).
 - **Questions on the request:** author them under **Entitlements > Request form**. See
   [Governance questions](../access.md#governance-questions-on-access-requests).
 - **No request at all:** set the model to **Automatic** for the cost center. See
   [Set up a cost center for a team](cost-center-for-a-team.md).
+
+## Let a policy approve simple requests
+
+An administrator can write down which answers are fine, so that a person doesn't have to read every
+request. In this example Contoso approves production requests that use only public or synthetic data.
+
+1. Under **Entitlements > Request form**, publish a form with a single-choice question such as
+   `Data class`. A policy can check choices and acknowledgments, but not typed answers.
+2. Open **Entitlements > Approval policies** and select **New approval policy**. Name it
+   `Synthetic data in production`.
+3. Beside **Which requests**, select **Edit**. Choose **Production** and **Models**, confirm that the
+   policy may approve production access, and select **Done**.
+4. Beside **Which answers are OK**, select **Edit**. Switch on `Data class`, choose
+   `Public / synthetic`, and select **Done**.
+5. Set at least one limit in **What they get**, and the approval hours and waiting time in
+   **When it runs**.
+6. Beside **Preview**, select **See**. Each waiting request shows what would happen and why. Nothing
+   is approved.
+7. Turn on the switch at the top, read the summary, and select **Turn on**. Then select **Save**.
+8. If the evaluator at the top of **Approval policies** reads **Paused**, select
+   **Resume evaluator**. No policy approves anything while it's paused.
+
+To see a decision, open **Entitlements > Requests** and set **Request status** to **Approved**. The
+request reads **Approved automatically** and lists the answers the policy checked. You still apply the
+change to the gateway, as in step 5 above.
+
+When you publish a new version of the form, requests sent on it wait for a person. Open the policy,
+edit **Which answers are OK**, select **Use the new form**, and save.
 
 ## Good to know
 
@@ -153,8 +182,8 @@ The header is needed only when the person holds the same model under more than o
   know about it.
 - Under a custom cost center, a token must carry the cost center's group even for an approved
   grant. Approval doesn't add anyone to the group.
-- Answers to questions are context for the reviewer. They don't prove identity, membership or
-  permission.
+- Answers to questions are the requester's own statements. They don't prove identity, membership or
+  permission, even when a policy checks them.
 - A grant for an MCP server doesn't cover the models that server calls, and the reverse is also
   true.
 
