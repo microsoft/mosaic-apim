@@ -44,6 +44,22 @@ describe('Government connections', () => {
     expect(JSON.stringify(samples)).not.toContain('api-version')
   })
 
+  it('gives Gemini an example in its own format, with the model in the path', () => {
+    const samples = buildSamples({
+      ...connection,
+      apiShape: 'vertexGemini',
+      endpoint: 'https://gateway.example.test/mosaic/gemini',
+      deploymentName: 'gemini-3.8-flash',
+      operations: [
+        { name: 'stream-generate-content', method: 'POST', path: '/models/gemini-3.8-flash:streamGenerateContent' },
+        { name: 'generate-content', method: 'POST', path: '/models/gemini-3.8-flash:generateContent' },
+      ],
+    })
+    expect(samples?.curl).toContain('/mosaic/gemini/models/gemini-3.8-flash:generateContent')
+    expect(samples?.python).toContain('"contents": [{"role": "user", "parts": [{"text": "Hello"}]}]')
+    expect(JSON.stringify(samples)).not.toMatch(/api-version|\\"model\\"/)
+  })
+
   it('does not manufacture OAuth samples or fall back to a commercial token', () => {
     expect(buildTokenSample(government)).toBeNull()
     expect(buildSamples(government, { credential: 'token' })).toBeNull()
