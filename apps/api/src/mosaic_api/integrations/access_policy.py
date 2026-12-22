@@ -1486,7 +1486,10 @@ def _calendar_counter(
 ) -> str:
     key_prefix = _literal(f"{prefix}{namespace}:{identity}:{period}:")
     if period == "Weekly":
-        date = "now.Date.AddDays(-(((int)now.DayOfWeek + 6) % 7))"
+        # Days since Monday: 0001-01-01, where Ticks starts, was a Monday, and a day is
+        # 864000000000 ticks. APIM's expression allowlist has DateTime.DayOfWeek but not the
+        # System.DayOfWeek enum it returns, so the week start doesn't use it.
+        date = "now.Date.AddDays(-(now.Ticks / 864000000000L % 7))"
     else:
         date = "now"
     length = {"Hourly": 13, "Daily": 10, "Weekly": 10, "Monthly": 7, "Yearly": 4}[period]
