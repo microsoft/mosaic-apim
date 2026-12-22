@@ -93,6 +93,7 @@ class RuntimeProof:
 
 
 TOKEN_POLICIES_PROOF = "tokenPolicies"
+_CHAT_PROOF = "compatible-chat-proof-2026-12-22"
 RUNTIME_PROOFS: tuple[RuntimeProof, ...] = (
     RuntimeProof(
         "forwarding",
@@ -100,18 +101,21 @@ RUNTIME_PROOFS: tuple[RuntimeProof, ...] = (
         "Calls reach only the approved host",
         "The gateway forwards to the one approved address, and removes the caller's own key or "
         "token first.",
+        record=_CHAT_PROOF,
     ),
     RuntimeProof(
         "egress",
         "openAiChat",
         "The key can't be sent anywhere else",
         "A wrong certificate or a redirect stops the call, and the key isn't sent on.",
+        record=_CHAT_PROOF,
     ),
     RuntimeProof(
         TOKEN_POLICIES_PROOF,
         "openAiChat",
         "Token limits and usage",
         "The gateway counts tokens, streamed and not, so limits and cost reports work.",
+        record=_CHAT_PROOF,
     ),
     RuntimeProof(
         "forwarding",

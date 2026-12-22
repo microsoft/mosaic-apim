@@ -82,6 +82,12 @@ An address can have a base path of up to six plain segments, such as `/openai/v1
 MOSAIC uses `/v1`. Dots that climb, encoded characters, queries, ports and an address that already
 ends in `/chat/completions` are refused.
 
+## Evidence
+
+The three proofs for OpenAI-compatible chat were confirmed on 22 December 2026, on a Developer-tier
+gateway with a pretend model. [Verification](../verification.md#compatible-chat-proof-2026-12-22) has
+what was measured and what wasn't. Apply is open for that format, and still refused for Vertex AI.
+
 ## Consequences
 
 - A provider that speaks Chat Completions over public HTTPS needs no code in MOSAIC.

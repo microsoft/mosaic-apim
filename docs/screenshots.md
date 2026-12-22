@@ -198,9 +198,9 @@ get the original estate back. Before committing, refresh every affected shot wit
 `--reuse-servers`; changes to shared navigation require the full gallery.
 
 Browser contexts isolate each shot's UI state, not the shared demo API. Keep mutation shots at
-the end of `SHOTS`. The Vertex and Bedrock review pairs save fictional endpoints and publications
-through the loopback demo API, and review without applying or granting access. The self-hosted
-shots run after both pairs so their fictional parent and publication drafts do not appear in the
+the end of `SHOTS`. The Vertex, OpenAI-compatible and Bedrock reviews save fictional endpoints and
+publications through the loopback demo API, and review without applying or granting access. The
+self-hosted shots run after them so their fictional parent and publication drafts do not appear in the
 provider views. Their later stages apply grants and record invented proof runs through MOSAIC's own
 services, on the fictional runtime only. `console-model-change-review` stays last: it saves unapplied GPT-4o access intent that would
 otherwise make connection shots show pending changes. No connection or estate-overview shots
@@ -457,6 +457,7 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-register-vertex-mobile` | Console | The same Vertex registration at 390px | Dark | Register on a phone |
 | `console-register-custom-chat` | Console | `/models?register=1`, **OpenAI compatible**, the data-leaves-Azure warning, an address with a base path, an exact model ID and a Key Vault reference; never submitted | Light | Register an OpenAI-compatible endpoint |
 | `console-vertex-review` | Console | `/models`, saved fictional Vertex publication, its review with the gateway checks, and Apply turned off | Light | See what Apply is waiting for |
+| `console-compatible-release` | Console | `/models`, saved fictional OpenAI-compatible publication and its executable review; never applied | Light | Review an OpenAI-compatible model |
 | `console-vertex-review-mobile` | Console | The same Vertex review at 390px | Dark | Review on a phone |
 | `console-bedrock-release` | Console | `/models`, saved fictional Bedrock publication opened in the real reviewed Guided release workspace; no apply or grant | Light | Review Bedrock publication |
 | `console-bedrock-release-mobile` | Console | The same reviewed fictional publication at 390px, with stacked workspace and release stages | Dark | Review Bedrock on mobile |

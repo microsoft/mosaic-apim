@@ -282,11 +282,11 @@ don't belong to a team. See [Cost centers](cost-centers.md).
 
 ## Can I use a provider that isn't listed, or any OpenAI-compatible one?
 
-Almost. If the provider serves Chat Completions over public HTTPS, register it as
+Yes, if the provider serves Chat Completions over public HTTPS. Register it as
 [OpenAI compatible](model-endpoints.md#openai-compatible-endpoints) with its address, a Key Vault
-secret and exact model names. It needs no adapter of its own. MOSAIC writes the policy that forwards
-the calls, but Apply stays off until that policy has been
-[proven on a real gateway](verification.md#models-outside-azure). See
+secret and exact model names. It needs no adapter of its own. The gateway's part has been
+[proven with a pretend model](verification.md#compatible-chat-proof-2026-12-22), not with each
+provider, so try yours outside production first. Your data leaves Azure when you use one. See
 [model providers](model-providers.md) for what works today, and
 [ADR 0034](adr/0034-next-model-providers.md) for which providers come next.
 

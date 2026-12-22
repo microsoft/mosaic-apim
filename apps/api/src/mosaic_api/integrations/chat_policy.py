@@ -49,13 +49,19 @@ CHAT_REQUEST_REFUSED = (
     "Unsupported chat request. Send only standard Chat Completions fields, text or inline PNG "
     "and JPEG images, and function tools that your application runs."
 )
-CHAT_FORWARD_NOTES: tuple[str, ...] = (
-    "The gateway checks the server's certificate chain and name before it sends the key, and never "
-    "follows a redirect.",
+# What an administrator may have to act on, so it's a warning in the review.
+CHAT_PLAN_NOTES: tuple[str, ...] = (
     "MOSAIC doesn't send the key to the provider to check it, so an authorized gateway request is "
     "what tells whether the provider accepts it.",
     "Ask for usage when you stream, with stream_options.include_usage. Without it, a stream can "
     "end with no token count, and MOSAIC records that call's usage as unknown.",
+)
+
+
+CHAT_FORWARD_NOTES: tuple[str, ...] = (
+    "The gateway checks the server's certificate chain and name before it sends the key, and never "
+    "follows a redirect.",
+    *CHAT_PLAN_NOTES,
 )
 
 

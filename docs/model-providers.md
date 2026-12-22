@@ -19,18 +19,18 @@ providers are built. [ADR 0034](adr/0034-next-model-providers.md) records which 
 | Microsoft Foundry | Yes | Yes | Yes | Yes |
 | AWS Bedrock, Claude only | Yes | [One model and region](model-publishing.md#standalone-bedrock) | Yes | No |
 | Google Vertex AI, Gemini | Yes | Not yet | No | No |
-| OpenAI-compatible endpoint | Yes | Built, waiting for proof | No | No |
+| OpenAI-compatible endpoint | Yes | Yes | No | No |
 
 "Not yet" means MOSAIC saves the registration and lets you review a draft, but it can't write a
-policy that forwards calls. "Built, waiting for proof" means it can write the policy, and Apply stays
-off until a real gateway has [shown that it works](verification.md#models-outside-azure).
+policy that forwards calls. Apply opens for a format outside Azure only when a real gateway has
+[shown that it works](verification.md#models-outside-azure).
 [#130](https://github.com/microsoft/mosaic-apim/issues/130) tracks that work.
 
 ## The five extension points
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/provider-extension-points-dark.png">
-  <img src="images/diagrams/provider-extension-points.png" width="100%" alt="The five places a model provider connects to MOSAIC, with what works today and what isn't built. 1 Registration: Azure resource ID, host with an API key, and declared endpoint work. 2 API shape: Azure OpenAI, Foundry Models and Anthropic Messages work; Vertex Gemini is defined but doesn't forward calls; OpenAI Chat is built and waits for proof on a gateway. 3 Gateway authentication: managed identity and an API key in Key Vault work; token exchange and backends without a key aren't built. 4 Usage and price: gateway token logs, the price list, and Azure, AWS and GCP billing import work; provider cost APIs aren't built. 5 Discovery and deployment: Azure inventory, Azure deployments and models declared by name work; listing models from other providers isn't built.">
+  <img src="images/diagrams/provider-extension-points.png" width="100%" alt="The five places a model provider connects to MOSAIC, with what works today and what isn't built. 1 Registration: Azure resource ID, host with an API key, and declared endpoint work. 2 API shape: Azure OpenAI, Foundry Models and Anthropic Messages work; Vertex Gemini is defined but doesn't forward calls; OpenAI Chat works. 3 Gateway authentication: managed identity and an API key in Key Vault work; token exchange and backends without a key aren't built. 4 Usage and price: gateway token logs, the price list, and Azure, AWS and GCP billing import work; provider cost APIs aren't built. 5 Discovery and deployment: Azure inventory, Azure deployments and models declared by name work; listing models from other providers isn't built.">
 </picture>
 
 File paths below are relative to `apps/api/src/mosaic_api/`.
@@ -56,20 +56,20 @@ more than any other choice, so reuse one if you can.
 - **Where:** `ApiShape` in `domain.py`, and the operations in `integrations/apim/model_apis.py`.
   Request rules for Vertex and OpenAI-compatible endpoints are in
   `integrations/generative_protocols.py`.
-- **Today:** `azureOpenAi`, `foundryModels` and `anthropicMessages` can be published. `openAiChat`
-  has a policy, in `integrations/access_policy.py` and `integrations/chat_policy.py`, that waits for
-  its proofs. `vertexGemini` is defined, but MOSAIC writes no policy for it.
+- **Today:** `azureOpenAi`, `foundryModels`, `anthropicMessages` and `openAiChat` can be published.
+  `openAiChat` has parts of its own in `integrations/chat_policy.py`. `vertexGemini` is defined, but
+  MOSAIC writes no policy for it.
 - **A new shape needs:** a fixed list of operations
   ([ADR 0010](adr/0010-publishing-models-into-apim.md)), the backend address, the headers it takes,
   and where a response reports tokens. MOSAIC doesn't translate between shapes
   ([ADR 0012](adr/0012-format-aware-model-publishing.md)), so callers use the provider's own format.
 
 Whether API Management can count tokens for the shape is a separate question, answered in
-`integrations/apim/policy_capabilities.py`. It reports `vertexGemini` and `openAiChat` as unknown
-until their token proof is confirmed.
-Microsoft documents both formats as supported by its
+`integrations/apim/policy_capabilities.py`. Microsoft documents both formats outside Azure as
+supported by its
 [token limit policy](https://learn.microsoft.com/en-us/azure/api-management/llm-token-limit-policy),
-but MOSAIC needs evidence from a real gateway, streamed and not, before it relies on that.
+but MOSAIC needs evidence from a real gateway, streamed and not, before it relies on that. It has it
+for `openAiChat`, and reports `vertexGemini` as unknown.
 
 ### 3. Gateway authentication
 
@@ -133,14 +133,13 @@ A self-hosted model costs GPU time, not tokens. Price it with a
 **Can MOSAIC use any OpenAI-compatible provider without a separate adapter?** Yes, by design.
 **Register endpoint** > **OpenAI compatible** takes a public HTTPS address, a Key Vault secret and
 the exact model names, and MOSAIC writes the policy that forwards calls to it
-([ADR 0036](adr/0036-forwarding-to-openai-compatible-endpoints.md)). Apply waits for the proofs in
-the first three rows:
+([ADR 0036](adr/0036-forwarding-to-openai-compatible-endpoints.md)):
 
 | Part | Today | Who it affects |
 | --- | --- | --- |
-| Forwarding policy and key header | Built. Waiting for proof on a gateway | Everyone |
-| Calls and key stay on the approved host | Built. Waiting for proof on a gateway | Everyone |
-| Token counting | Unknown until tested on a gateway | Everyone |
+| Forwarding policy and key header | [Proven on a gateway](verification.md#compatible-chat-proof-2026-12-22) | Everyone |
+| Calls and key stay on the approved host | [Proven on a gateway](verification.md#compatible-chat-proof-2026-12-22) | Everyone |
+| Token counting | Proven on the Developer tier. Consumption has no token limits | Everyone |
 | Address | Any plain base path, such as `/openai/v1` | Groq, Fireworks, Cohere, Databricks, Snowflake |
 | Private hosts | Refused; only public DNS names are accepted | Self-hosted vLLM and NIM |
 | No key | No mode for a backend that takes none | NIM |

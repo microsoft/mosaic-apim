@@ -4,6 +4,7 @@ import base64
 import html
 import json
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,7 @@ from mosaic_api.domain import (
     PublishPlan,
 )
 from mosaic_api.errors import ConflictError, ValidationError
+from mosaic_api.integrations import generative_protocols
 from mosaic_api.integrations.access_policy import (
     _operation_guard,
     governed_operations,
@@ -122,6 +124,17 @@ def vertex_payload(mode: str = "workloadIdentityFederation", **overrides: Any) -
     }
 
 
+@pytest.fixture
+def unproven(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every format still waiting for its gateway checks, whatever has been recorded since."""
+
+    monkeypatch.setattr(
+        generative_protocols,
+        "RUNTIME_PROOFS",
+        tuple(replace(proof, record=None) for proof in RUNTIME_PROOFS),
+    )
+
+
 def _forbidden(*args: Any, **kwargs: Any) -> Any:
     pytest.fail("Offline external registration/publication must not construct any cloud client")
 
@@ -192,7 +205,7 @@ async def test_native_registration_and_checks_are_offline_and_blocked(mode: str)
         assert rotated.status == "pending"
 
 
-async def test_custom_environment_credentials_and_rotation_are_isolated() -> None:
+async def test_custom_environment_credentials_and_rotation_are_isolated(unproven: None) -> None:
     endpoints = InMemoryModelEndpointRepository()
     gateways = InMemoryGatewayRepository()
     service = ModelEndpointService(
@@ -402,6 +415,7 @@ def test_legacy_generic_opt_in_preserves_identity_without_cloud(
     endpoint_client: TestClient,
     fake_aoai: FakeCognitiveServices,
     endpoint_repository: InMemoryModelEndpointRepository,
+    unproven: None,
 ) -> None:
     payload = custom_payload(compatibleChat=False, deployments=None)
     response = endpoint_client.post("/api/v1/model-endpoints", json=payload)
@@ -425,6 +439,7 @@ def test_legacy_generic_opt_in_preserves_identity_without_cloud(
 @pytest.mark.parametrize("payload", [custom_payload(), vertex_payload()])
 async def test_draft_save_and_review_are_offline_but_apply_is_blocked(
     payload: dict[str, Any],
+    unproven: None,
 ) -> None:
     endpoints = InMemoryModelEndpointRepository()
     gateways = InMemoryGatewayRepository()
@@ -681,7 +696,11 @@ def test_fixed_native_operations_query_allowlist_and_custom_json_not_path() -> N
     )
     for shape in (ApiShape.OPENAI_CHAT, ApiShape.VERTEX_GEMINI):
         assert required_data_actions(shape) == ()
-        assert policy_support_on_tier("llm-token-limit", shape, GatewayTier.V2) == "unknown"
+    # Vertex AI has no gateway evidence yet, so nothing may rely on its token limits.
+    vertex_limits = policy_support_on_tier(
+        "llm-token-limit", ApiShape.VERTEX_GEMINI, GatewayTier.V2
+    )
+    assert vertex_limits == "unknown"
     assert not assess_declared_deployment(
         ModelProvider.GOOGLE_VERTEX,
         ApiShape.VERTEX_GEMINI,

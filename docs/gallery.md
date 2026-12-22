@@ -246,6 +246,13 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
     </td>
   </tr>
   <tr>
+    <td colspan="2" valign="top">
+      <img src="images/screenshots/console-compatible-release.png" alt="A publish review for an OpenAI-compatible model, starting with a warning that data leaves Azure">
+      <p><b>Review an OpenAI-compatible model.</b> The review starts with where the data goes and how
+      the key is protected, then lists what Apply would change.</p>
+    </td>
+  </tr>
+  <tr>
     <td width="50%" valign="top">
       <img src="images/screenshots/console-bedrock-release.png" alt="A fictional Bedrock publication in the full-workspace Guided release review before explicit Apply">
       <p><b>Review Bedrock publication.</b> Inspect pending gateway changes beside the release

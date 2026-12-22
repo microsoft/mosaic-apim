@@ -22,7 +22,7 @@ boxes:
   - {id: b22, x: 428, y: 408, w: 344, h: 98, text: "Foundry Models", size: 22, style: green}
   - {id: b23, x: 428, y: 526, w: 344, h: 98, heading: "Anthropic Messages", text: "Foundry, Bedrock", size: 22, style: green}
   - {id: b24, x: 428, y: 644, w: 344, h: 98, heading: "Vertex Gemini", text: "Defined; no forwarding", size: 22, style: chip}
-  - {id: b25, x: 428, y: 762, w: 344, h: 98, heading: "OpenAI Chat", text: "Built; waiting for proof", size: 22, style: chip}
+  - {id: b25, x: 428, y: 762, w: 344, h: 98, heading: "OpenAI Chat", text: "Any compatible provider", size: 22, style: green}
   - {id: b31, x: 828, y: 290, w: 344, h: 98, heading: "Managed identity", text: "Azure", size: 22, style: green}
   - {id: b32, x: 828, y: 408, w: 344, h: 98, heading: "API key in Key Vault", text: "Azure, Bedrock", size: 22, style: green}
   - {id: b33, x: 828, y: 526, w: 344, h: 98, heading: "Token exchange", text: "Google, OpenAI, Anthropic", size: 22, style: chip}

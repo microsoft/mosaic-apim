@@ -1,7 +1,7 @@
 """Publishing an OpenAI-compatible endpoint, with its runtime proofs confirmed for the test.
 
-The proofs ship unproven or with recorded evidence, and that decides what a real deployment may
-apply. These tests confirm them locally so the path behind the gate is exercised offline, against
+What a real deployment may apply follows the evidence in docs/verification.md. These tests confirm
+the proofs themselves, so they don't depend on it, and exercise the path behind the gate against
 the API Management double. They are not evidence about a real gateway.
 """
 
@@ -215,7 +215,8 @@ async def test_apply_writes_a_verified_backend_and_never_sees_the_key(confirmed:
     plan = await harness.service.plan(ACTOR, publication_id)
     assert plan.executable is True and plan.execution_blocked_reasons == []
     assert [check.state for check in plan.execution_checks] == ["confirmed"] * 3
-    assert any("never follows a redirect" in warning for warning in plan.warnings)
+    assert any("doesn't send the key to the provider" in warning for warning in plan.warnings)
+    assert "never follows a redirect" in str(plan.facets)
     assert plan.warnings[0].startswith(
         "Prompts, images and function messages leave Azure for models.example.com."
     )
@@ -277,6 +278,13 @@ async def test_limits_are_required_once_the_format_can_be_applied(
         assert (await harness.service.plan(ACTOR, publication_id)).executable is False
     with pytest.raises(ValidationError, match="Token enforcement is required"):
         await harness.service.plan(ACTOR, publication_id)
+
+
+def test_recorded_evidence_opens_compatible_chat_and_nothing_else() -> None:
+    """As shipped, with no test fixture: the gate follows the verification record."""
+
+    assert publication_blockers("openAiCompatible") == ()
+    assert len(publication_blockers("googleVertex", "workloadIdentityFederation")) == 3
 
 
 async def test_a_blocked_review_cannot_be_applied_after_the_proofs_are_confirmed(

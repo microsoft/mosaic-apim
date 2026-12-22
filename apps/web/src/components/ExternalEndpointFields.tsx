@@ -96,10 +96,10 @@ export function ExternalEndpointGuidance({ vertex }: { vertex: boolean }) {
     <h3>What callers can send</h3>
     <Text block>Text, inline PNG or JPEG images, and functions their own application runs. Remote
       images and tools the provider runs are refused.</Text>
-    <h3>Evidence before publication</h3>
+    <h3>{vertex ? 'Evidence before publication' : 'How calls are protected'}</h3>
     <Text block>{vertex
       ? 'Federation, signing credentials and Google authorization keys are separate contracts. Gateway authentication, native streaming and accounting remain unverified; unsupported execution stays blocked.'
-      : 'The gateway sends each call only to the address you register, checks that server’s certificate first, and never follows a redirect. Apply stays off until that has been proven on a real gateway.'}</Text>
+      : 'The gateway sends each call only to the address you register, checks that server’s certificate first, and never follows a redirect. It removes the caller’s own keys and tokens.'}</Text>
     <h3>Grant and connect separately</h3>
     <Text block>Review and Apply publication are explicit later steps. An approved grant also needs
       reviewed and applied enforcement before its caller connection can be ready.

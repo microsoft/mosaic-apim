@@ -626,7 +626,7 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
     plan && plan.steps.length > 0 && plan.steps.every((planStep) => planStep.action === 'noChange'),
   )
 
-  // Where calls go outside Azure is the first thing to know, so there the warnings lead.
+  // Where calls go outside Azure is the first thing to know, so there that warning leads.
   const planWarnings = (plan?.warnings ?? []).filter(warning => !executionBlocked
     || !plan?.executionBlockedReasons?.includes(warning)).map((warning) => (
     <MessageBar key={warning} intent="warning" layout="multiline">
@@ -941,10 +941,10 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
                 {executionBlocked && (
                   <ExecutionReadiness plan={plan} />
                 )}
-                {external && planWarnings}
+                {external && planWarnings.slice(0, 1)}
                 <ChangeReview plan={plan} context={editContext}
                   onEvidenceRecorded={() => refreshEvidence.mutate()} />
-                {!external && planWarnings}
+                {planWarnings.slice(external ? 1 : 0)}
                 {missingAccessReview && (
                   <MessageBar intent="error">
                     <MessageBarBody>The governed-access snapshot is missing. Close and request a fresh model plan; access changes cannot be applied without reviewing all target grants.</MessageBarBody>
