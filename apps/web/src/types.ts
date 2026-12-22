@@ -1200,6 +1200,57 @@ export interface SelfHostedGateway extends SelfHostedGatewayCreate {
   createdAt: string
 }
 
+export type SelfHostedCheckName = 'ingress' | 'topology' | 'backend' | 'policy' | 'telemetry' | 'discovery'
+export type SelfHostedOutcome = 'confirmed' | 'failed' | 'notRun'
+export type SelfHostedStage = 'closed' | 'qualifying' | 'open'
+export type SelfHostedLimitKind = 'callLimit' | 'callQuota' | 'tokenLimit' | 'tokenQuota'
+
+export interface SelfHostedCheckState {
+  check: SelfHostedCheckName
+  state: 'confirmed' | 'failed' | 'expired' | 'unproven'
+  neededFor: 'qualifying' | 'open'
+  checkedAt?: string | null
+  expiresAt?: string | null
+}
+
+export interface SelfHostedEvidenceCreate {
+  publicationId: string
+  rulesRevision: string
+  evidenceScope?: string | null
+  checkedAt: string
+  results: Partial<Record<SelfHostedCheckName, SelfHostedOutcome>>
+  fence: SelfHostedOutcome
+  observedLimits: SelfHostedLimitKind[]
+  steps: Record<string, SelfHostedOutcome>
+  reportSha256: string
+  verifierVersion: string
+}
+
+export interface SelfHostedEvidence extends SelfHostedEvidenceCreate {
+  id: string
+  createdAt: string
+  expiresAt: string
+}
+
+export interface SelfHostedPublicationEvidence {
+  publicationId: string
+  target: 'model' | 'mcp'
+  displayName: string
+  apiName: string
+  apiPath: string
+  operationPath: string
+  stage?: SelfHostedStage | null
+  checks: SelfHostedCheckState[]
+  limits: SelfHostedLimitKind[]
+  observedLimits: SelfHostedLimitKind[]
+}
+
+export interface SelfHostedEvidenceSummary {
+  runtimeId: string
+  publications: SelfHostedPublicationEvidence[]
+  records: SelfHostedEvidence[]
+}
+
 export interface SelfHostedRuntimeReview {
   runtimeId: string
   gatewayName: string
@@ -1216,6 +1267,12 @@ export interface SelfHostedRuntimeReview {
   discoveryAssociationId?: string | null
   discoveryPath?: string | null
   blockers: string[]
+  stage: SelfHostedStage
+  appliedStage?: SelfHostedStage | null
+  narrowing: boolean
+  checks: SelfHostedCheckState[]
+  limits: SelfHostedLimitKind[]
+  observedLimits: SelfHostedLimitKind[]
 }
 
 export type GatewaySyncStatus = 'running' | 'succeeded' | 'partial' | 'failed'

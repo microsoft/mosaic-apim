@@ -168,7 +168,12 @@ the backend. Custom inherited APIM policies, caller or backend keys, other opera
 multi-runtime delivery are outside this profile. Required policy, ingress, identity, topology,
 and grant/budget attribution evidence is not inferred from ARM writes or parent logs. Streaming
 token counts are estimates, and limits are not shared across gateways. Outside the fictional
-fixtures, the runtime remains ineligible until separate non-production proof qualifies it.
+fixtures, no runtime has been proven yet.
+
+A plan that enables nobody attaches the API closed and needs no runtime evidence. A plan that enables
+only your own grant needs the local ingress and topology confirmed. Any other plan needs every check.
+[Self-hosted gateways](self-hosted-gateways.md#from-closed-to-open) explains the stages, how to
+measure and record evidence, and what happens when it expires.
 
 ## Standalone Bedrock
 

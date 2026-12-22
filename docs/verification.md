@@ -4,6 +4,7 @@
 
 - [Verifying a real gateway](#verifying-a-real-gateway)
 - [Verifying a promotion](#verifying-a-promotion)
+- [Verifying a self-hosted runtime](#verifying-a-self-hosted-runtime)
 - [Entra-backed center evidence](#entra-backed-center-evidence)
 - [End-to-end UI testing](#end-to-end-ui-testing)
 
@@ -217,6 +218,21 @@ the reason.
 
 These pull requests are public. Never paste tokens, keys, tenant, subscription or object IDs, host
 names, account names, or raw script output, which can contain them.
+
+## Verifying a self-hosted runtime
+
+`scripts\verify_self_hosted_runtime.py` measures an API published to a self-hosted gateway, and
+writes the report that MOSAIC records as evidence. It has three stages:
+
+- `closed` checks the local address, the refusal on the Azure-managed gateway, and the replica. It
+  makes no model call.
+- `traffic` uses your own grant to check ordinary and streamed calls, refusals, limits and
+  attribution. It calls the model, so it needs `--send-model-requests`.
+- `fence` checks that former callers are refused, which unpublishing needs.
+
+[Self-hosted gateways](self-hosted-gateways.md#run-the-verifier) covers its flags and tokens, and the
+[runbook](e2e/runbook.md#prove-a-self-hosted-gateway) covers a disposable fixture. Record live results
+in the [proof record](e2e/self-hosted-proof.md), which currently says that nothing has been run.
 
 ## Entra-backed center evidence
 

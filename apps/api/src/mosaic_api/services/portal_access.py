@@ -536,7 +536,8 @@ class PortalAccessService:
         publication = context.publication
         url = (
             await require_applied_ingress(
-                self._gateways, context.gateway, publication, self._self_hosted_evidence
+                self._gateways, context.gateway, publication, self._self_hosted_evidence,
+                actor.object_id,
             )
             if publication.is_self_hosted() else context.gateway.capabilities.gateway_url
         )
@@ -918,7 +919,7 @@ class PortalAccessService:
             if context.publication.is_self_hosted():
                 local = await require_applied_ingress(
                     self._gateways, context.gateway, context.publication,
-                    self._self_hosted_evidence,
+                    self._self_hosted_evidence, actor.object_id,
                 )
                 snapshot = context.publication.applied_access
                 intent = await self._intent(actor, context, require_current=True)
