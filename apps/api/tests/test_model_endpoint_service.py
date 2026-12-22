@@ -39,6 +39,7 @@ from mosaic_api.domain import (
     ModelAccessGrant,
     ModelAccessSettings,
     ModelAccessSnapshot,
+    ModelEndpoint,
     ModelEndpointCreate,
     ModelEndpointStatus,
     ModelEndpointSyncRun,
@@ -433,6 +434,64 @@ class TestKeyBasedEndpoints:
         assert endpoint.credential_reference_id is not None
         assert endpoint.detail_evidence is not None
         assert endpoint.detail_evidence.provider_source == "urlInference"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("environment", [None, "development"])
+    async def test_two_registrations_at_once_keep_the_accepted_ones_secret(
+        self, fake_aoai: FakeCognitiveServices, environment: str | None
+    ) -> None:
+        class MeetingRepository(InMemoryModelEndpointRepository):
+            """Holds each registration until both are past their duplicate check."""
+
+            def __init__(self) -> None:
+                super().__init__()
+                self.checks = 0
+                self.both = asyncio.Event()
+
+            async def find_endpoint_by_url(
+                self, tenant_id: str, endpoint: str, *, azure_cloud: str = "commercial"
+            ) -> ModelEndpoint | None:
+                found = await super().find_endpoint_by_url(
+                    tenant_id, endpoint, azure_cloud=azure_cloud
+                )
+                self.checks += 1
+                if self.checks == 2:
+                    self.both.set()
+                await self.both.wait()
+                return found
+
+        repository = MeetingRepository()
+        service = build_endpoint_service(fake_aoai, repository=repository)
+        requests = [
+            ModelEndpointCreate(
+                name=f"Request {number}",
+                endpoint="https://models.example.com/v1",
+                credential_secret_uri=f"https://kv-contoso.vault.azure.net/secrets/key-{number}",
+                environment=environment,
+            )
+            for number in (1, 2)
+        ]
+
+        results = await asyncio.gather(
+            *(service.register(ACTOR, request) for request in requests), return_exceptions=True
+        )
+
+        assert repository.checks == 2
+        [(endpoint, request)] = [
+            (result, request)
+            for result, request in zip(results, requests, strict=True)
+            if isinstance(result, ModelEndpoint)
+        ]
+        # Only the accepted request left anything behind, and its secret is the one in use.
+        assert list(repository.endpoints) == [endpoint.id]
+        assert endpoint.name == request.name
+        assert endpoint.credential_reference_id is not None
+        assert {
+            credential.id: credential.secret_uri for credential in repository.credentials.values()
+        } == {endpoint.credential_reference_id: request.credential_secret_uri}
+        [refused] = [result for result in results if isinstance(result, BaseException)]
+        assert isinstance(refused, ConflictError) and "already registered" in str(refused)
+        assert refused.details == {"id": endpoint.id, "name": endpoint.name}
 
     @pytest.mark.asyncio
     async def test_serialised_endpoint_never_carries_a_secret(self, endpoint_service) -> None:
