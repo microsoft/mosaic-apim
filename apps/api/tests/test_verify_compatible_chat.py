@@ -145,7 +145,7 @@ async def test_a_gateway_that_forwards_caller_headers_or_follows_redirects_fails
     stub: str,
 ) -> None:
     async for proof in _proof(stub, "headers"):
-        with pytest.raises(proof_module.ProofFailed, match="cookie, .*, x-goog-api-key"):
+        with pytest.raises(proof_module.ProofFailed, match=r"cookie, .*, x-goog-api-key"):
             await proof.only_the_gateways_key()
     async for proof in _proof(stub, "redirect"):
         with pytest.raises(proof_module.ProofFailed, match="followed the redirect"):
