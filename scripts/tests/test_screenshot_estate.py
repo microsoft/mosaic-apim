@@ -108,9 +108,10 @@ class ScreenshotEstateTests(unittest.TestCase):
         assert isinstance(last.args[0], ast.Constant)
         self.assertEqual(last.args[0].value, "console-model-change-review")
         mutation_actions = {
-            "review_demo_changes", "review_vertex_release", "review_bedrock_release",
+            "review_demo_changes", "review_vertex_release", "review_compatible_release",
+            "review_bedrock_release",
             "_fictional_edge", "_review_fictional_edge", "_review_fictional_edge_mcp",
-            "self_hosted_stage", "_review_self_hosted_stage",
+            "self_hosted_stage", "_review_self_hosted_stage", "self_hosted_usage",
         }
         mutates_estate = [
             any(

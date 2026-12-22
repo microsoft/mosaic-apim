@@ -18,6 +18,13 @@ from mosaic_api.integrations.apim.client import ApimClient
 STANDALONE_ORIGIN = "https://bedrock-mantle.us-east-1.api.aws"
 STANDALONE_MODEL = "anthropic.claude-sonnet-5"
 MESSAGES_PATH = "/anthropic/v1/messages"
+BEDROCK_REMOVED_RESPONSE_HEADERS = (
+    "Location", "x-amzn-requestid", "x-amzn-errortype", "x-amz-request-id",
+)
+BEDROCK_REDIRECT_BODY = (
+    '{"type":"error","error":{"type":"api_error",'
+    '"message":"The model backend returned an unsupported redirect."}}'
+)
 BEDROCK_NOTES = (
     "AWS processes prompts, images and tool content outside Azure, in us-east-1 for this route.",
     "The API key is operator-managed. AWS recommends short-term keys for production and "
@@ -49,13 +56,13 @@ def standalone_reason(endpoint: ModelEndpoint, model: str, gateway: Gateway) -> 
     return None
 
 
-def _checked_policy(xml: str | None, scope: str) -> str:
+def _checked_policy(xml: str | None, scope: str, subject: str) -> str:
     if xml is None:
         return ""
     try:
         root = ET.fromstring(xml)
     except ET.ParseError:
-        raise ValidationError(f"Cannot inspect {scope}'s Bedrock streaming policy.") from None
+        raise ValidationError(f"Cannot inspect {scope}'s {subject} streaming policy.") from None
     # Keep inherited authorization/rate policies only when their semantics are known. In
     # particular, do not bypass custom backend behavior or inherit response-body inspection.
     safe_inbound = {"base", "rate-limit", "rate-limit-by-key", "quota", "quota-by-key"}
@@ -87,18 +94,24 @@ def _checked_policy(xml: str | None, scope: str) -> str:
     if not safe:
         raise ValidationError(
             f"{scope} has custom or unrecognized inherited policy behavior. Reconcile it "
-            "before publishing Bedrock; MOSAIC will not bypass it or risk buffered streaming."
+            f"before publishing {subject}; MOSAIC will not bypass it or risk buffered streaming."
         )
     return ET.canonicalize(xml_data=xml, strip_text=True)
 
 
 async def inherited_policy_digest(
-    client: ApimClient, publication: Publication, *, expected_api_policies: tuple[str, ...]
+    client: ApimClient, publication: Publication, *, expected_api_policies: tuple[str, ...],
+    subject: str = "Bedrock",
 ) -> str:
-    """Re-read actual scopes at plan/apply; failures never become 'no policy'."""
+    """Re-read actual scopes at plan/apply; failures never become 'no policy'.
+
+    Shared by every publication that owns its own backend forward. ``subject`` names it in errors.
+    """
 
     evidence = {
-        "service": _checked_policy(await client.get_service_policy(strict=True), "Gateway")
+        "service": _checked_policy(
+            await client.get_service_policy(strict=True), "Gateway", subject
+        )
     }
     api_policy = await client.get_api_policy(publication.api_name, strict=True)
     if api_policy is not None:
@@ -108,10 +121,12 @@ async def inherited_policy_digest(
                 ET.canonicalize(xml_data=xml, strip_text=True) for xml in expected_api_policies
             }
         except ET.ParseError:
-            raise ValidationError("Cannot inspect the current Bedrock API policy.") from None
+            raise ValidationError(
+                f"Cannot inspect the current {subject} API policy."
+            ) from None
         if canonical not in expected:
             raise ValidationError(
-                "The Bedrock API has a custom or changed policy. Reconcile it before reviewing "
+                f"The {subject} API has a custom or changed policy. Reconcile it before reviewing "
                 "or applying; MOSAIC will not silently replace unrecognized runtime behavior."
             )
         evidence["api"] = canonical
@@ -120,20 +135,24 @@ async def inherited_policy_digest(
     for product in products:
         name = product.get("name")
         if not isinstance(name, str) or not name:
-            raise ValidationError("API Management returned an unidentified Bedrock API product.")
+            raise ValidationError(
+                f"API Management returned an unidentified {subject} API product."
+            )
         names.add(name)
     for name in sorted(names):
         evidence[f"product:{name}"] = _checked_policy(
-            await client.get_product_policy(name, strict=True), "Product"
+            await client.get_product_policy(name, strict=True), "Product", subject
         )
     for operation in await client.list_operations(
         publication.api_name, strict=True, allow_initial_absence=True,
     ):
         name = operation.get("name")
         if not isinstance(name, str) or not name:
-            raise ValidationError("API Management returned an unidentified Bedrock operation.")
+            raise ValidationError(
+                f"API Management returned an unidentified {subject} operation."
+            )
         xml = await client.get_operation_policy(publication.api_name, name, strict=True)
-        canonical = _checked_policy(xml, "Operation")
+        canonical = _checked_policy(xml, "Operation", subject)
         if xml is not None:
             root = ET.fromstring(xml)
             if (
@@ -144,6 +163,8 @@ async def inherited_policy_digest(
                     for section in root
                 )
             ):
-                raise ValidationError("Bedrock operations must inherit the reviewed API policy.")
+                raise ValidationError(
+                    f"{subject} operations must inherit the reviewed API policy."
+                )
         evidence[f"operation:{name}"] = canonical
     return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()

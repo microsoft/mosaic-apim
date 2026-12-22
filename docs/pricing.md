@@ -36,14 +36,16 @@ only, so the **Last 24 hours** range shows none.
 MOSAIC ships a seed of list prices, `apps/api/src/mosaic_api/data/model_prices.json`, with every
 release. Every price in it cites its sources, which the **Sources** tab on the **Pricing** page
 lists with the day each was read:
-- **The Azure Retail Prices API**, `https://prices.azure.com/api/retail/prices`, queried once per
-  product of the Foundry Models service: Azure OpenAI, Azure OpenAI Embedding, Azure OpenAI
-  Reasoning, Azure OpenAI GPT5, and the DeepSeek, Llama, Mistral, and Phi models. Each query is a
-  source, with its URL.
+- **The Azure Retail Prices API**, `https://prices.azure.com/api/retail/prices`, for these
+  products of the Foundry Models service: Azure OpenAI, Azure OpenAI Embedding, Azure OpenAI
+  Reasoning, Azure OpenAI GPT5, and the DeepSeek, Llama, Mistral, and Phi models. Each product is a
+  source, with the URL of a query that lists its prices.
 - **Microsoft Learn's provisioned throughput guidance**, for how PTUs are billed and how many
   tokens a minute one PTU serves for each model.
 
-The package is a baseline, not a freshness service. **Pricing > Public catalog** can extend its
+The package is a baseline, not a freshness service. MOSAIC's repository
+[refreshes it every week](#weekly-refresh) for the next release. **Pricing > Public catalog** can
+bring those prices in sooner, extend its
 model/meter definitions and activate reviewed public rates at runtime. The existing Government
 rates and their provenance remain intact. Microsoft's current
 [Retail API reference](https://learn.microsoft.com/rest/api/cost-management/retail-prices/azure-retail-prices#api-property-details)
@@ -594,6 +596,23 @@ Status/preview pages default to 100 and cap at 500 rows; totals cover the comple
 dataset. Changed meter names retain prior mappings for late billing normalization through the
 tenant's pinned book; saved billing runs are never silently rederived.
 
+### The published package
+
+MOSAIC publishes its own package, so you don't have to write one:
+[`catalog/public-catalog.json`](../catalog/public-catalog.json). To use it, download the file from
+the branch or release you trust, choose **Import pricing package**, and follow the steps above. For
+a released copy, take it from `main`.
+
+It holds every reviewed definition and today's Azure Commercial prices. It leaves out:
+
+- **Azure Government prices.** An import needs Government price evidence, and the Retail Prices API
+  isn't that. The Government rates your installation already has stay as they are.
+- **Prices that have ended.** Your installation keeps its own history.
+- **PTU sizing**, which changes only with the application.
+
+MOSAIC doesn't look for a newer package by itself. The file isn't signed: get it from this
+repository over HTTPS, and review it before you activate it.
+
 ### Conflicts, recovery and rollout
 
 - **Invalid source/prepare/commit:** the last usable head, rates and history stay unchanged.
@@ -621,30 +640,81 @@ safety. No new migration, deployment, backup service, role or permission is prov
 
 ## Refreshing the packaged seed
 
-For ordinary administration use Public catalog above. To maintain the release's packaged baseline,
-run this from the repository root with the workspace's virtual environment:
+<a id="weekly-refresh"></a>
+
+### Every week
+
+Azure's public prices are read every Monday and proposed as one pull request. After it merges, you
+can import the package without upgrading MOSAIC.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/workflow-price-refresh-dark.png">
+  <img src="images/diagrams/workflow-price-refresh.png" width="100%" alt="Refresh public prices in seven steps. In the MOSAIC repository, every Monday and on demand: 1 read the prices from the Azure Retail Prices API with no sign-in, 2 rebuild and validate the prices, the package and the list of unread meters, 3 propose one pull request, only when something changed, 4 a maintainer reviews and merges it; new models need their own definition. In your installation, when an administrator chooses and without an upgrade: 5 import public-catalog.json, which changes nothing yet, 6 review rates, coverage and gaps, with your own prices kept, 7 activate from a date you choose.">
+</picture>
+
+The [Price catalog refresh](../.github/workflows/price-catalog.yml) workflow runs on Mondays and on
+demand. It reads the Retail Prices API once, then writes three files:
+
+| File | What it holds |
+| --- | --- |
+| `apps/api/src/mosaic_api/data/model_prices.json` | The prices the next release ships, with the history of the ones they replaced |
+| `catalog/public-catalog.json` | [The published package](#the-published-package), which **Import pricing package** accepts |
+| `catalog/azure-unread-meters.json` | Every meter the API lists that no definition reads |
+
+- **It proposes, and never decides.** The pull request shows each rate that moved, before and after.
+  A maintainer [reviews and merges it](walkthroughs/review-price-refresh.md).
+- **It never adds a model.** A meter that no definition reads is listed as new the first time it
+  appears. It stays unpriced until someone adds a reviewed definition to `data/model_catalog.json`.
+- **A quiet week changes nothing.** When no price or meter changed, there's no pull request, and
+  the read dates in the files stay as they were. The run's summary says so. If an earlier proposal is
+  still open, the run closes it, because Azure no longer lists what it proposed. It leaves one that
+  holds someone else's commits open, and fails so that a maintainer sees it.
+- **A doubtful read writes nothing.** Throttled and failed requests are tried up to six times,
+  waiting as long as the API asks, up to two minutes. The run fails if a page is incomplete, if a
+  product the definitions read is missing, or if more than a quarter of today's prices are no
+  longer listed. If that last one is right, run it on demand with **Accept a read that no longer
+  lists more than a quarter of today's prices**.
+- **Pages a person read keep the day they were read.** No script reads the two Microsoft Learn
+  pages behind PTU sizing and billing. Their dates are in `DOCUMENT_SOURCES` in
+  `scripts/price_seed.py`. Change one only after rereading its page.
+
+### By hand
+
+Run this from the repository root with the workspace's virtual environment:
 
 ```powershell
-python -m scripts.price_seed --check   # what would change, without writing anything
-python -m scripts.price_seed           # rebuild model_prices.json and its schema
+python -m scripts.price_refresh        # everything the workflow writes, without the pull request
+python -m scripts.price_seed --check   # what would change in the packaged prices; writes nothing
+python -m scripts.public_catalog       # rebuild the package from the reviewed files; no download
 ```
 
-The script queries the Retail Prices API again, keeps only prices in effect on the day it runs, and
-writes both files. `--cache <folder>` keeps each query's results so a second run doesn't fetch them
-again, and `--date` records another day as the day the prices were read.
+A read takes a few minutes, because the API throttles. `--cache <folder>` keeps the results so a
+second run doesn't fetch them again, and `--date` records another day as the day the prices were
+read.
+
+**After changing `model_catalog.json` or `model_prices.json`, run `python -m scripts.public_catalog`**
+and commit the package with it. A test fails if they disagree.
+
+### How history is kept
 
 The API lists only today's prices, so a refresh keeps each price it replaces. The old price gets an
 `effectiveUntil`, the day before its replacement takes effect, and cites its source as it was read
 before. So the days it priced keep their price. A price for every region can change region by
 region, so each region keeps the old price until the day the API dates its own change. A price
 the API no longer lists is kept without an end. If the API dates a replacement before the day the
-old price was last read, the refresh follows the API, which is the record, and prints a warning.
+old price was last read, the refresh follows the API, which is the record, and reports a warning.
 
-The script loads declarative mappings from `data/model_catalog.json`; its schema is
-`data/model_catalog.schema.json`. Runtime imports do not edit either package file. To maintain the
-release baseline, update its reviewed mappings and rebuild. Review the diff and source/cloud
-evidence, and run the API's tests, which check that every price
-cites a source the seed lists and that the file matches its schema.
+### Adding a model
+
+The definitions in `data/model_catalog.json` say exactly which meters make up each price; their
+schema is `data/model_catalog.schema.json`. Runtime imports don't edit either file. To add a model:
+
+1. Find its meter names in `catalog/azure-unread-meters.json`.
+2. Confirm what each meter covers against the Azure pricing page. A model with separate
+   long-context or cache-write meters doesn't fit one input, cached-input and output rate yet.
+3. Add a definition for each deployment type, then run `python -m scripts.price_refresh`.
+4. Review the diff and run the API's tests, which check that every price cites a source the seed
+   lists and that the file matches its schema.
 
 ## Limits
 
@@ -659,5 +729,6 @@ cites a source the seed lists and that the file matches its schema.
 - MOSAIC prices tokens, not images, audio, or fine-tuning, and only for deployments it knows. Calls
   through an adopted API have no price.
 - Ranges by the hour show no cost.
-- Packaged prices are only as current as the release. Runtime catalog sources retain their own read
-  dates and trust labels; there is no automatic freshness guarantee or public-price schedule.
+- Packaged prices are only as current as the release. The repository refreshes them weekly, but an
+  installation gets them only from an upgrade or an import that an administrator activates. Runtime
+  catalog sources retain their own read dates and trust labels.

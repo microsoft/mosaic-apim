@@ -804,6 +804,22 @@ describe('ConnectionDetails', () => {
     )
   })
 
+  it('tells an OpenAI-compatible model apart from Azure OpenAI', async () => {
+    const user = userEvent.setup()
+    renderDetails()
+    await openDetails(user, {
+      ...claudeConnection,
+      apiShape: 'openAiChat',
+      operations: [{ name: 'chat-completions', method: 'POST', path: '/v1/chat/completions' }],
+    })
+
+    expect(samples().join('\n')).not.toContain('api-version')
+    expect(section('Code samples')).not.toHaveTextContent('MOSAIC_API_VERSION')
+    expect(section('Code samples')).toHaveTextContent(
+      `With an OpenAI SDK, use ${claudeEndpoint}/v1 as the base URL and pass a token as api_key. When you stream, set stream_options.include_usage`,
+    )
+  })
+
   it('builds Anthropic Messages token samples without an API version', async () => {
     const user = userEvent.setup()
     renderDetails()

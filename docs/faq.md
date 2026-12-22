@@ -218,6 +218,15 @@ FX, or percentage/fixed-dollar markup policy. Billing data can arrive late even 
 a changed extract needs a new review, not a silent historical rewrite. See [pricing](pricing.md) and
 [Microsoft's cost-data timing guidance](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/understand-cost-mgt-data).
 
+## How current are MOSAIC's model prices?
+
+As current as your release, or the last public catalog an administrator activated. MOSAIC's
+repository rereads Azure's public prices every week, and a maintainer reviews what changed. To use
+those prices before you upgrade, import
+[the published package](pricing.md#the-published-package) in **Pricing > Public catalog**. Nothing
+activates by itself, and your manual and billing-derived prices are kept. A new model has no price
+until someone reviews which meters it's billed on.
+
 ## Can each person have their own budget?
 
 Yes. A cost center, General included, can define roles, such as Daily user at $50 a month and Engineer
@@ -292,11 +301,20 @@ don't belong to a team. See [Cost centers](cost-centers.md).
 
 ## Can I use a provider that isn't listed, or any OpenAI-compatible one?
 
-Not for live calls yet. You can register an OpenAI-compatible endpoint with a public HTTPS address, a
-Key Vault secret and exact model names, but MOSAIC can't forward calls to it until
-[#130](https://github.com/microsoft/mosaic-apim/issues/130) is done. After that, such a provider
-won't need its own adapter. See [model providers](model-providers.md) for what works today, and
+Yes, if the provider serves Chat Completions over public HTTPS. Register it as
+[OpenAI compatible](model-endpoints.md#openai-compatible-endpoints) with its address, a Key Vault
+secret and exact model names. It needs no adapter of its own. The gateway's part has been
+[proven with a pretend model](verification.md#compatible-chat-proof-2026-12-22), not with each
+provider, so try yours outside production first. Your data leaves Azure when you use one. See
+[model providers](model-providers.md) for what works today, and
 [ADR 0034](adr/0034-next-model-providers.md) for which providers come next.
+
+## Why does the review say a gateway check is "Not proven"?
+
+Some behavior can only be shown by a real gateway, such as counting a format's tokens or refusing a
+server with the wrong certificate. MOSAIC lists those checks in the review of a model outside Azure
+and keeps Apply off until each one has recorded evidence. You don't run them: they come with a
+MOSAIC release. The settings you saved stay as they are.
 
 ## Can commercial MOSAIC manage Azure Government?
 
