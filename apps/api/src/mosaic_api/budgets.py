@@ -34,6 +34,7 @@ from mosaic_api.domain import (
     deterministic_id,
     new_id,
 )
+from mosaic_api.errors import ConflictError
 
 # The named value each managed gateway holds, and every governed policy reads. MOSAIC owns it.
 BLOCKED_COST_CENTERS_NAMED_VALUE = "mosaic-blocked-cost-centers"
@@ -237,6 +238,19 @@ class BudgetUpdate(MosaicModel):
     @classmethod
     def _validate_recipients(cls, value: list[str]) -> list[str]:
         return email_addresses(value)
+
+
+@dataclass(frozen=True)
+class ReviewedChange:
+    """A contact's approved request, applied only to the version the administrator reviewed."""
+
+    request_id: str
+    # When the budget it replaces was last saved. None when there was none.
+    updated_at: datetime | None
+
+    def require(self, updated_at: datetime | None) -> None:
+        if updated_at != self.updated_at:
+            raise ConflictError("The budget changed since this request was reviewed. Reload it.")
 
 
 class BudgetNotification(MosaicModel):

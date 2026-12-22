@@ -431,6 +431,7 @@ async def seed(harness: Harness) -> None:
                     api="mini",
                     grant="k-analysts",
                     member=member,
+                    source="inferred",
                     prompt_tokens=10,
                     completion_tokens=10,
                     deployment="mini-prod",
@@ -686,6 +687,11 @@ async def test_consumers_name_people_applications_and_groups(harness: Harness) -
     assert grants["grant-bob"]["requests"] == 0
     assert grants["grant-bot"]["keyRequests"] == 50
     assert grants["grant-analysts"]["callers"] == 2
+    # The group's calls named no cost center, so the gateway chose the grant they're charged to.
+    assert {key: row["inferredRequests"] for key, row in grants.items()} == {
+        **dict.fromkeys(grants, 0),
+        "grant-analysts": 7,
+    }
     # Grant rows say what their subject is, the same way the consumer rows do.
     assert (
         grants["grant-alice"]["subjectPrincipalKind"],

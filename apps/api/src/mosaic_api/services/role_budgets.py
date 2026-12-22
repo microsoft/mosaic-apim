@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 
 import structlog
 
-from mosaic_api.budgets import BudgetGatewayView, BudgetLevel
+from mosaic_api.budgets import BudgetGatewayView, BudgetLevel, ReviewedChange
 from mosaic_api.cost_centers import CostCenterBook
 from mosaic_api.domain import AuditEvent, new_id, utc_now
 from mosaic_api.errors import ConflictError, NotFoundError
@@ -447,10 +447,17 @@ class RoleBudgetService:
         return views
 
     async def save(
-        self, actor: Actor, cost_center_id: str, request: RoleBudgetsUpdate
+        self,
+        actor: Actor,
+        cost_center_id: str,
+        request: RoleBudgetsUpdate,
+        *,
+        change: ReviewedChange | None = None,
     ) -> RoleBudgetsView:
         await self._book(cost_center_id)
         current = await self._repository.get_role_budgets(actor.tenant_id, cost_center_id)
+        if change is not None:
+            change.require(current.updated_at if current is not None else None)
         now = self._clock()
         plan = RoleBudgets(
             id=role_budgets_id(actor.tenant_id, cost_center_id),
@@ -484,6 +491,7 @@ class RoleBudgetService:
                         }
                         for role in plan.roles
                     ],
+                    **({"changeRequestId": change.request_id} if change is not None else {}),
                 },
             ),
         )

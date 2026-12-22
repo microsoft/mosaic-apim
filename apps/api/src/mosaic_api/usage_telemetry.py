@@ -186,6 +186,9 @@ class UsageMetrics(MosaicModel):
     backend_throttled: int = 0
     # Calls that presented an API Management subscription key rather than only a token.
     key_requests: int = 0
+    # Token calls whose cost center the gateway chose, because they named none or because a grant
+    # says never to follow the name. Left out when zero, so earlier figures hash as before.
+    inferred_requests: int = Field(default=0, exclude_if=_none_counted)
     # A self-hosted gateway's calls whose end was never reported. They count as requests, and
     # MOSAIC can't say how they were answered or how long they took.
     unknown_outcomes: int = Field(default=0, exclude_if=_none_counted)
@@ -227,6 +230,7 @@ class UsageMetrics(MosaicModel):
         self.server_errors += other.server_errors
         self.backend_throttled += other.backend_throttled
         self.key_requests += other.key_requests
+        self.inferred_requests += other.inferred_requests
         self.unknown_outcomes += other.unknown_outcomes
         self.best_effort = self.best_effort or other.best_effort
         self.total_time_ms += other.total_time_ms

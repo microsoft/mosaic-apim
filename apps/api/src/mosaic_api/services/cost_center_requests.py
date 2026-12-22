@@ -134,11 +134,23 @@ class CostCenterRequestService:
             requester_object_id=None if administrator else actor.object_id.casefold(),
         )
         membership_count = sum(item.active for item in membership_requests)
+        change_count = (
+            sum(
+                item.pending or item.needs_apply
+                for item in await self._repository.list_change_requests(actor.tenant_id)
+            )
+            if administrator
+            else 0
+        )
         return RequestCounts(
             pending_resource_count=len(resource_requests),
             pending_cost_center_count=len(center_requests),
             pending_membership_count=membership_count,
-            pending_count=len(resource_requests) + len(center_requests) + membership_count,
+            pending_change_count=change_count,
+            pending_count=len(resource_requests)
+            + len(center_requests)
+            + membership_count
+            + change_count,
         )
 
     async def submit(

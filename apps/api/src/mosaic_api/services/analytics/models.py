@@ -329,6 +329,8 @@ class AnalyticsGrantRow(AnalyticsUsage):
     gateway_name: str | None
     callers: int
     key_requests: int
+    # Calls charged to this grant because the gateway chose its cost center.
+    inferred_requests: int = 0
     peak_minute_tokens: int
     peak_minute_requests: int
 
@@ -677,6 +679,8 @@ class AnalyticsCostDeploymentRow(MosaicModel):
     input_per_million: float | None = None
     cached_input_per_million: float | None = None
     output_per_million: float | None = None
+    # Why those rates are higher than the listed price they come from, if they are.
+    price_multiplier_reason: str | None = None
     ptu_hourly: float | None = None
     monthly_amount: float | None = None
     capacity: int | None = None

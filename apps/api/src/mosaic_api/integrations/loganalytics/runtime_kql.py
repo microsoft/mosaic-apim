@@ -23,6 +23,7 @@ import re
 from collections.abc import Iterable
 
 from mosaic_api.errors import ValidationError
+from mosaic_api.integrations.trace_keys import API_KEY, CALL_KEY, SERVED_BY_KEY
 
 from .kql import (
     _ATTRIBUTION_KEYS,
@@ -34,14 +35,7 @@ from .kql import (
     _time,
 )
 
-# The keys MOSAIC's policy adds to a self-hosted gateway's trace messages, beside those every
-# gateway's traces have: the call's own ID, the API's name, and the gateway that served the call, as
-# ``served_by`` names it.
-CALL_KEY = "c"
-API_KEY = "n"
-SERVED_BY_KEY = "w"
-# What the outcome trace says: the status the caller got, the backend's status, the milliseconds the
-# call and its backend took, and what raised the error when there was one.
+# How each call ended. ``trace_keys.py`` says what its keys, and every other trace's, stand for.
 OUTCOME_TRACE_PREFIX = "mosaic-outcome v=1"
 # The dimensions MOSAIC's policy gives a self-hosted gateway's token metrics.
 GRANT_DIMENSION = "Grant"
@@ -186,6 +180,7 @@ def runtime_calls_query(window: QueryWindow, apis: Iterable[str], runtime: str) 
     clientErrors = countif(status == "clientError"),
     serverErrors = countif(status == "serverError"),
     backendThrottled = countif(BackendResponseCode == 429),
+    inferredRequests = countif(s in ("inferred", "ignored")),
     totalTime = sum(TotalTime),
     backendTime = sum(BackendTime),
     {_latency_counts()},
@@ -263,12 +258,12 @@ def runtime_probe_query(runtime: str) -> str:
 union isfuzzy=true
     (AppTraces
     | where TimeGenerated > ago({PROBE_HOURS}h)
-    | where tolower(extract(@"mosaic-[a-z]+ (?:.* )?{SERVED_BY_KEY}=([^ ""\\\\]*)", 1,
+    | where tolower(extract(@"mosaic-[a-z]+ (?:.*? )?{SERVED_BY_KEY}=([^ ""\\\\]*)", 1,
         tostring(Message))) == runtimeName
     | project TimeGenerated, source = "calls", items = tolong(ItemCount)),
     (traces
     | where timestamp > ago({PROBE_HOURS}h)
-    | where tolower(extract(@"mosaic-[a-z]+ (?:.* )?{SERVED_BY_KEY}=([^ ""\\\\]*)", 1,
+    | where tolower(extract(@"mosaic-[a-z]+ (?:.*? )?{SERVED_BY_KEY}=([^ ""\\\\]*)", 1,
         tostring(message))) == runtimeName
     | project TimeGenerated = timestamp, source = "calls", items = tolong(itemCount)),
     (AppMetrics

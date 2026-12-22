@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import type { DraftPoolModel } from '../pools'
-import { opusBedrockUsEast1, opusSwedenKeyed, poolCandidates } from '../test/pool-fixtures'
+import { opusAnthropicApi, opusBedrockUsEast1, opusSwedenKeyed, poolCandidates } from '../test/pool-fixtures'
 import type { ModelPoolType, PoolCandidateModel } from '../types'
 import { PoolModelsEditor } from './PoolModelsEditor'
 
@@ -93,6 +93,24 @@ describe('PoolModelsEditor', () => {
         /A deployment reached with an API key can’t join the backend pool, so it’s tried once, after the others\.$/,
       ),
     ).toBeVisible()
+  })
+
+  it('marks a deployment on the Anthropic API, and pools it under the name Azure uses', async () => {
+    const [opus, ...others] = poolCandidates.models
+    const { card, latest } = await addOpus('breaker', [
+      { ...opus, deployments: [...opus.deployments, opusAnthropicApi] },
+      ...others,
+    ])
+
+    const member = within(card)
+      .getByRole('checkbox', { name: 'Use claude-opus-4-5-20251101 on claude-research' })
+      .closest('tr') as HTMLElement
+    expect(within(member).getByText('Anthropic API')).toBeVisible()
+    // Outside Azure, the key and the declaration go without saying.
+    expect(within(member).queryByText('API key')).not.toBeInTheDocument()
+    expect(within(member).queryByText('Declared')).not.toBeInTheDocument()
+    expect(within(card).getByRole('textbox', { name: /^Name callers send/ })).toHaveValue('claude-opus-4-5')
+    expect(order(latest())).toContain(opusAnthropicApi.modelEndpointId)
   })
 
   it('marks a deployment on AWS Bedrock, and keeps the name callers send to the model', async () => {

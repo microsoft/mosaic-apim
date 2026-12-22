@@ -32,6 +32,8 @@ DENIAL_LABELS = {
     "no-grant": "No grant for this caller",
     "grant-mismatch": "Key and token name different grants",
     "cost-center": "No grant under the named cost center",
+    "cost-center-required": "Cost center not named, and one is required",
+    "cost-center-ambiguous": "Cost center not named, and nothing decides it",
     "cost-center-mismatch": "Key belongs to a different cost center",
     "budget": "Cost center's budget is used up",
     "person-budget": "Person's own budget used up",

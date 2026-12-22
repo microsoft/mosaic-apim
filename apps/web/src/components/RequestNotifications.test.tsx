@@ -4,10 +4,10 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AccessRequest } from '../types'
-import { costCenterCreationRequest, costCenterMembershipRequest } from '../test/cost-center-fixtures'
+import { costCenterChangeRequest, costCenterCreationRequest, costCenterMembershipRequest } from '../test/cost-center-fixtures'
 import { RequestNotifications } from './RequestNotifications'
 
-const mocks = vi.hoisted(() => ({ listAccessRequests: vi.fn(), listPrincipals: vi.fn(), getDirectoryObject: vi.fn(), getRequestCounts: vi.fn(), listCostCenterRequests: vi.fn(), listCostCenterMembershipRequests: vi.fn() }))
+const mocks = vi.hoisted(() => ({ listAccessRequests: vi.fn(), listPrincipals: vi.fn(), getDirectoryObject: vi.fn(), getRequestCounts: vi.fn(), listCostCenterRequests: vi.fn(), listCostCenterMembershipRequests: vi.fn(), listCostCenterChangeRequests: vi.fn() }))
 vi.mock('../api', () => ({ useMosaicApi: () => mocks }))
 function Page() {
   const location = useLocation()
@@ -25,6 +25,7 @@ beforeEach(() => {
   mocks.listAccessRequests.mockReset()
   mocks.listCostCenterRequests.mockReset().mockResolvedValue([])
   mocks.listCostCenterMembershipRequests.mockReset().mockResolvedValue([])
+  mocks.listCostCenterChangeRequests.mockReset().mockResolvedValue([])
   mocks.getRequestCounts.mockReset().mockImplementation(async () => {
     const requests = await mocks.listAccessRequests('pending')
     const centers = await mocks.listCostCenterRequests('pending')
@@ -50,6 +51,18 @@ describe('RequestNotifications', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Demo analyst Requests to join Research/ }))
     expect(document.querySelector('output')).toHaveTextContent(`requestKind=costCenterMembership`)
     expect(document.querySelector('output')).toHaveTextContent(`selected=${costCenterMembershipRequest.id}`)
+  })
+  it('names a contact’s change request and opens its own review, not a resource request', async () => {
+    mocks.listAccessRequests.mockResolvedValue([])
+    mocks.listCostCenterChangeRequests.mockResolvedValue([costCenterChangeRequest, { ...costCenterChangeRequest, id: 'done', state: 'denied' }])
+    mocks.getRequestCounts.mockResolvedValue({ pendingResourceCount: 0, pendingCostCenterCount: 0, pendingMembershipCount: 0, pendingChangeCount: 1, pendingCount: 1 })
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Pending approvals, 1 pending request' }))
+    expect(await screen.findByText('0 resource · 0 cost-center creation · 0 membership · 1 cost-center change')).toBeVisible()
+    const rows = await screen.findAllByRole('button', { name: /Fictional contact Asks to: Raise Research’s shared budget to \$200\.00 a month/ })
+    expect(rows).toHaveLength(1)
+    fireEvent.click(rows[0])
+    expect(document.querySelector('output')).toHaveTextContent('selected=request_fictional_change&requestKind=costCenterChange')
   })
   it('shows pending requests and opens the actionable queue', async () => {
     const request: AccessRequest = {

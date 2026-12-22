@@ -2037,7 +2037,8 @@ def report_facts(
     key = grant_trace_key(grant.tenant_id, grant.publication_id, grant.entitlement_id)
     # A security-group grant's trace names its member; a direct grant's names none.
     member = person if grant.via_group else ""
-    trace = f"mosaic-attribution v=1 g={key} m={member} a={client_app}"
+    # The verifier names the grant's cost center, so the gateway gives no reason of its own.
+    trace = f"mosaic-attribution v=1 g={key} m={member} a={client_app} s=header w="
     caller_id = model.guid(caller.get("objectId")) if caller else None
     if caller_id is not None:
         trace += f" r=<request ID> i={caller_id}"

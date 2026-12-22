@@ -32,6 +32,7 @@ import { FRESHNESS_STATUS_LABELS, plural, type PrincipalTab, principalTabForKind
 import { poolApplyFailed, poolsNeedingAttention } from '../pools'
 import { holdsApi } from '../publication-state'
 import type { AnalyticsRankRow, AnalyticsSpend, BudgetOverview, ModelPoolSummary } from '../types'
+import { requestCountsText } from '../cost-center-changes'
 import styles from './DashboardPage.module.css'
 
 /** One supporting figure beside the headline number. */
@@ -396,7 +397,7 @@ export function DashboardPage() {
         <div className={styles.requestsText}>
           <Title3 as="h2">Administrator requests</Title3>
           {requestCounts.isPending && <Text role="status">Loading request counts…</Text>}
-          {requestCounts.data && <Text block>{requestCounts.data.pendingCount} pending requests · {requestCounts.data.pendingResourceCount} resource · {requestCounts.data.pendingCostCenterCount} cost-center creation · {requestCounts.data.pendingMembershipCount ?? 0} membership</Text>}
+          {requestCounts.data && <Text block>{requestCounts.data.pendingCount} pending requests · {requestCountsText(requestCounts.data)}</Text>}
           <Text block size={200}>Approved membership requests with incomplete directory outcomes also need attention in the request queue.</Text>
           {requestCounts.isError && <><ErrorState title="Request counts unavailable" error={requestCounts.error} /><Button onClick={() => void requestCounts.refetch()}>Retry request counts</Button></>}
         </div>

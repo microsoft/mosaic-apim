@@ -583,7 +583,10 @@ describe('UsagePage', () => {
 
     it('marks every figure that may be missing calls, and only those', async () => {
       const report = measured([resourceRow({}), local('bestEffort')])
-      report.costCenters = report.costCenters?.map((item) => ({ ...item, bestEffort: true }))
+      report.costCenters = report.costCenters?.map((item) => ({
+        ...item, bestEffort: true,
+        resources: item.resources.map((resource, index) => ({ ...resource, bestEffort: index === 0 })),
+      }))
       renderPage(report)
 
       const table = await screen.findByRole('table', { name: 'Usage by resource' })
@@ -599,6 +602,8 @@ describe('UsagePage', () => {
 
       await openSection('Usage breakdowns')
       expect(screen.getByText(/At least 300 requests/)).toBeVisible()
+      expect(screen.getByText('At least 40,000 tokens of 100,000 pooled tokens')).toBeVisible()
+      expect(screen.getByText('50 requests of 1,000 pooled calls')).toBeVisible()
     })
 
     it('drops the marks when a filter leaves that gateway out', async () => {

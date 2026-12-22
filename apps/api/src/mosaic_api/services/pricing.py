@@ -284,6 +284,9 @@ class DeploymentPricingView(MosaicModel):
     price_id: str | None = None
     reason: UnpricedReason | None = None
     message: str | None = None
+    # What the listed price is multiplied by for this deployment, and why. None when it isn't.
+    price_multiplier: float | None = None
+    price_multiplier_reason: str | None = None
 
 
 class EndpointPricingView(MosaicModel):
@@ -1079,6 +1082,10 @@ class PricingService:
                         price_id=match.entry.id if isinstance(match, PriceMatch) else None,
                         reason=match.reason if isinstance(match, Unpriced) else None,
                         message=match.message if isinstance(match, Unpriced) else None,
+                        price_multiplier=(
+                            item.price_multiplier if item.price_multiplier_reason else None
+                        ),
+                        price_multiplier_reason=item.price_multiplier_reason,
                     )
                 )
             views.append(

@@ -41,8 +41,9 @@ workspace still holds. A re-read never lowers a day's figures, so days the works
 deleted keep what MOSAIC rolled up.
 
 Each call a governed policy authorizes carries a trace naming the grant it matched, the member
-for a security-group grant, and the calling client:
-`mosaic-attribution v=1 g=<grant> m=<object ID> a=<client ID>`. A call the policy refuses carries
+for a security-group grant, the calling client, and
+[how its cost center was chosen](#how-a-calls-cost-center-was-chosen):
+`mosaic-attribution v=1 g=<grant> m=<object ID> a=<client ID> s=<source> w=<reason>`. A call the policy refuses carries
 `mosaic-deny v=1 r=<reason>`, plus the caller's object ID and client once its token was validated.
 Both are API Management `trace` policies with source `mosaic` at `information` severity, which
 `ApiManagementGatewayLogs` records in `TraceRecords`. A call MOSAIC can link neither by its trace
@@ -54,9 +55,43 @@ diagnostic's verbosity to Error, unless self-hosted gateways use it.
 
 A [self-hosted gateway](self-hosted-gateways.md) sends no resource logs, so MOSAIC reads its traces
 from Application Insights instead. There, each trace also names the call (`c=`), the API (`n=`) and
-the gateway (`w=`, as MOSAIC's ID for its API Management service, a slash, and its own name), and
-`mosaic-outcome v=1` records how the call ended. Tokens come from the
-policy's token metric. [Count its usage](self-hosted-gateways.md#count-its-usage) sets this up.
+the gateway (`f=`, as MOSAIC's ID for its API Management service, a slash, and its own name), and
+`mosaic-outcome v=1` records how the call ended. `integrations/trace_keys.py` lists every key.
+Tokens come from the policy's token metric.
+[Count its usage](self-hosted-gateways.md#count-its-usage) sets this up.
+
+### How a call's cost center was chosen
+
+`s=` says who chose, and `w=` why the gateway did. Both are fixed words, never anything a caller sent.
+
+| `s=` | The cost center was |
+| --- | --- |
+| `header` | Named by the call |
+| `key` | The key's own |
+| `inferred` | Chosen by the gateway, because the call named none |
+| `ignored` | Chosen by the gateway, although the call named one, because a grant the caller holds [ignores the header](cost-centers.md#what-the-header-does) |
+
+| `w=` | The gateway chose it because |
+| --- | --- |
+| `priority` | An administrator put it first for the caller or one of their groups |
+| `default` | It's the caller's default, or the organization's |
+| `order` | It comes first in the organization's order |
+| `oldest` | It's the caller's oldest individual grant |
+| `generous` | It's the most generous of the caller's group grants |
+
+`w=` is empty when the call or its key chose. **Consumers > Grants** counts `inferred` and `ignored`
+calls under **No cost center named**, and the CSV under **Requests without a named cost center**. Calls
+from before a gateway was applied with this trace count as neither. `oldest` and `generous` are the
+ones nobody decided. To list who made them:
+
+```kusto
+ApiManagementGatewayLogs
+| where TimeGenerated > ago(7d)
+| extend trace = extract(@"mosaic-attribution ([^""\\]*)", 1, tostring(TraceRecords))
+| extend source = extract(@"(?:^| )s=([^ ]*)", 1, trace), reason = extract(@"(?:^| )w=([^ ]*)", 1, trace)
+| where source == "inferred" and reason in ("oldest", "generous")
+| summarize calls = count() by ApiId, reason, client = extract(@"(?:^| )a=([^ ]*)", 1, trace)
+```
 
 A governed [model pool](model-pools.md) traces its calls the same way. MOSAIC places each call on the
 member deployment that served it, from the backend the gateway logged, and prices it at that
@@ -111,7 +146,7 @@ cost center. These routes need `Admin`:
 MOSAIC prices usage from a sourced, dated price list each time a view is read. It
 ships list prices for Azure Commercial and Azure Government, read from the public Azure Retail
 Prices API, and every price cites its source. On the console's **Pricing** page, administrators add
-prices for custom clouds and other providers, such as an OpenAI-compatible endpoint or AWS Bedrock,
+prices for custom clouds and other providers, such as the Anthropic API or AWS Bedrock,
 or override one from a date. Each is a new version, audited, and never changes the days before it.
 
 **Billing data** also accepts supported Azure Cost Details, AWS CUR/CUR 2.0, and GCP BigQuery

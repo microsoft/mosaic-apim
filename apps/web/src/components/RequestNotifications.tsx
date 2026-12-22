@@ -4,10 +4,15 @@ import { useQuery } from '@tanstack/react-query'
 import { useId, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMosaicApi } from '../api'
-import { adminRequestKey, adminRequestLink, combineAdminRequests } from '../request-queue'
+import { changeRequestsKey, requestCountsText } from '../cost-center-changes'
+import { adminRequestKey, adminRequestLink, combineAdminRequests, isOpenRequest, requestKindLabels, requestSubject } from '../request-queue'
 import { requesterDisplay } from '../requester-display'
 import type { AdminRequest, Principal } from '../types'
 import styles from './RequestNotifications.module.css'
+
+const actionLabels = {
+  resource: 'Requests access to', costCenter: 'Requests cost center', costCenterMembership: 'Requests to join', costCenterChange: 'Asks to:',
+} as const
 
 function RequestItem({ item, principals, principalsReady, onSelect }: {
   item: AdminRequest
@@ -27,14 +32,14 @@ function RequestItem({ item, principals, principalsReady, onSelect }: {
     staleTime: 300_000,
   })
   const name = requester.displayName || directory.data?.displayName?.trim()
-  const resource = item.requestKind === 'costCenter' ? item.request.name : item.requestKind === 'costCenterMembership' ? item.request.costCenter.name
-    : item.request.resourceSummary?.displayName ?? item.request.resourceSnapshot?.displayName ?? 'Resource details unavailable'
+  const resource = requestSubject(item, (access) =>
+    access.resourceSummary?.displayName ?? access.resourceSnapshot?.displayName ?? 'Resource details unavailable')
   return (
     <li>
       <Button appearance="subtle" className={styles.request} onClick={onSelect}>
         <span className={styles.requestName}>{name || (!principalsReady || directory.isPending ? 'Loading requester name...' : 'Requester name unavailable')}</span>
-        <span className={styles.resource}>{item.requestKind === 'costCenter' ? 'Requests cost center' : item.requestKind === 'costCenterMembership' ? 'Requests to join' : 'Requests access to'} {resource}</span>
-        <span className={styles.context}>{item.requestKind === 'costCenter' ? 'Cost-center creation' : item.requestKind === 'costCenterMembership' ? 'Cost-center membership' : 'Resource access'}</span>
+        <span className={styles.resource}>{actionLabels[item.requestKind]} {resource}</span>
+        <span className={styles.context}>{requestKindLabels[item.requestKind]}</span>
         <span className={styles.context}>
           {item.requestKind === 'resource' && item.request.costCenter?.name && <span>{item.request.costCenter.name} · </span>}
           <time dateTime={request.createdAt}>{new Date(request.createdAt).toLocaleString()}</time>
@@ -83,9 +88,13 @@ export function RequestNotifications() {
     queryFn: () => api.listCostCenterMembershipRequests(),
     throwOnError: false, refetchInterval: 60_000, refetchIntervalInBackground: false, enabled: open,
   })
+  const changes = useQuery({
+    queryKey: [...changeRequestsKey, 'list'], queryFn: api.listCostCenterChangeRequests,
+    throwOnError: false, refetchInterval: 60_000, refetchIntervalInBackground: false, enabled: open,
+  })
   const queue = combineAdminRequests(requests.data ?? [], centers.data ?? [],
     (memberships.data ?? []).filter((item) => item.state === 'pending'
-      || (item.state === 'approved' && (item.needsAdministratorAttention || item.membershipState !== 'succeeded'))))
+      || (item.state === 'approved' && (item.needsAdministratorAttention || item.membershipState !== 'succeeded'))), (changes.data ?? []).filter(isOpenRequest))
   const principals = useQuery({
     queryKey: ['principals'],
     queryFn: api.listPrincipals,
@@ -108,11 +117,11 @@ export function RequestNotifications() {
       </PopoverTrigger>
       <PopoverSurface className={styles.popover} aria-labelledby={headingId}>
         <h2 id={headingId}>Requests</h2>
-        {counts.isSuccess && <Text>{counts.data.pendingResourceCount} resource · {counts.data.pendingCostCenterCount} cost-center creation · {counts.data.pendingMembershipCount ?? 0} membership</Text>}
+        {counts.isSuccess && <Text>{requestCountsText(counts.data)}</Text>}
         {counts.isError && <Button onClick={() => void counts.refetch()}>Pending count unavailable — retry</Button>}
-        {(requests.isPending || centers.isPending || memberships.isPending) && <Spinner size="tiny" label="Checking pending requests" />}
-        {(requests.isError || centers.isError || memberships.isError) && <Button onClick={() => { void requests.refetch(); void centers.refetch(); void memberships.refetch() }}>Requests unavailable — retry</Button>}
-        {requests.isSuccess && centers.isSuccess && memberships.isSuccess && queue.length === 0 && <Text>No pending requests</Text>}
+        {(requests.isPending || centers.isPending || memberships.isPending || changes.isPending) && <Spinner size="tiny" label="Checking pending requests" />}
+        {(requests.isError || centers.isError || memberships.isError || changes.isError) && <Button onClick={() => { void requests.refetch(); void centers.refetch(); void memberships.refetch(); void changes.refetch() }}>Requests unavailable — retry</Button>}
+        {requests.isSuccess && centers.isSuccess && memberships.isSuccess && changes.isSuccess && queue.length === 0 && <Text>No pending requests</Text>}
         {principals.isError && <Text className={styles.lookupError}>Registered names unavailable; using captured names or directory lookup where available.</Text>}
         {queue.length > 0 && <ul className={styles.list}>
           {queue.slice(0, 5).map((item) => (

@@ -104,6 +104,7 @@ COLUMNS: dict[ExportView, list[tuple[str, str]]] = {
         *_USAGE,
         ("Callers", "callers"),
         ("Key requests", "key_requests"),
+        ("Requests without a named cost center", "inferred_requests"),
         ("Peak tokens a minute", "peak_minute_tokens"),
         ("Peak requests a minute", "peak_minute_requests"),
         _MAY_MISS,

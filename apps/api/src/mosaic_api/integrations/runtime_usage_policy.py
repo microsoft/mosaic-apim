@@ -9,8 +9,8 @@ which is otherwise unchanged:
 - an outcome trace, as the call ends, says how it was answered and how long it took;
 - the token metric also names the grant, the API and the gateway.
 
-``integrations/loganalytics/runtime_kql.py`` reads them. The names of the keys and dimensions are
-defined there, so the two can't drift apart.
+``integrations/loganalytics/runtime_kql.py`` reads them. The dimensions are named there and the
+traces' keys in ``trace_keys.py``, so the two can't drift apart.
 """
 
 from __future__ import annotations
@@ -20,13 +20,11 @@ import xml.etree.ElementTree as ET
 
 from mosaic_api.integrations.loganalytics.runtime_kql import (
     API_DIMENSION,
-    API_KEY,
-    CALL_KEY,
     GRANT_DIMENSION,
     OUTCOME_TRACE_PREFIX,
     SERVED_BY_DIMENSION,
-    SERVED_BY_KEY,
 )
+from mosaic_api.integrations.trace_keys import API_KEY, CALL_KEY, SERVED_BY_KEY
 
 # The kinds of trace that name a call. The outcome trace is written here with the same keys.
 _PLACED = ("mosaic-attribution v=1", "mosaic-deny v=1")

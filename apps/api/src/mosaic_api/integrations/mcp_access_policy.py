@@ -31,14 +31,17 @@ from mosaic_api.integrations.access_policy import (
     COST_CENTER_DENIED,
     MCP_CALL,
     _authentication,
+    _clear_token_match,
     _cost_center_ids,
     _expression,
     _grant_counter_key,
     _grant_limits,
+    _ignores_header,
     _initialize_caller,
     _literal,
     _pool_limits,
     _read_cost_center_header,
+    _record_source,
     _record_validated_caller,
     _reject,
     _resolve_token_grant,
@@ -344,16 +347,16 @@ def _mcp_authentication(
     # Never let the validator select one valid token from a malformed multi-value header.
     ET.SubElement(malformed, "set-header", {"name": "Authorization", "exists-action": "delete"})
     _read_cost_center_header(fragment)
-    _reject(
-        fragment,
-        '@((string)context.Variables["mosaic-mcp-auth-failure"] == ""'
-        f' && {_COST_CENTER_HEADER} == "!")',
-        reason="cost-center",
-        message=COST_CENTER_DENIED,
-    )
-    _variable(fragment, "mosaic-token-grant", "")
-    _variable(fragment, "mosaic-token-cost-center", "")
-    _variable(fragment, "mosaic-member", "")
+    if not _ignores_header(grants):
+        _reject(
+            fragment,
+            '@((string)context.Variables["mosaic-mcp-auth-failure"] == ""'
+            f' && {_COST_CENTER_HEADER} == "!")',
+            reason="cost-center",
+            message=COST_CENTER_DENIED,
+            named=True,
+        )
+    _clear_token_match(fragment)
     validation = ET.SubElement(
         fragment,
         "validate-azure-ad-token",
@@ -395,11 +398,13 @@ def _mcp_authentication(
         application_role=snapshot.application_role,
         overage_message=_GROUPS_OVERAGE_DENIED,
         no_grant=no_grant,
+        keyed=False,
     )
     _variable(fragment, "mosaic-grant", f"@({_TOKEN_GRANT})")
     _variable(
         fragment, "mosaic-cost-center", '@((string)context.Variables["mosaic-token-cost-center"])'
     )
+    _record_source(fragment, keyed=False)
     _cost_center_ids(fragment, grants)
     append_budget_check(fragment, publication, grants)
 
@@ -588,9 +593,10 @@ def _facets(
                 f"Delegated tokens require {snapshot.delegated_scope} in scp.",
                 f"Application tokens require {snapshot.application_role} in roles with no real "
                 "scp claim.",
-                "Direct user and application grants are checked before security-group grants.",
+                "Under one cost center, direct user and application grants are checked before "
+                "security-group grants.",
                 *cost_center_group_details(grants),
-                *cost_center_details(),
+                *cost_center_details(grants),
             ],
             attributes={
                 "enabled-grants": str(len(grants)),
@@ -648,7 +654,7 @@ def _facets(
         facets[0].details = [
             "Bearer tokens are refused; no commercial OAuth discovery or fallback is available.",
             "Shared, product, all-API and unrelated subscriptions grant no access.",
-            *cost_center_details(),
+            *cost_center_details(grants),
         ]
     for grant in grants:
         if grant.enforcement is None:

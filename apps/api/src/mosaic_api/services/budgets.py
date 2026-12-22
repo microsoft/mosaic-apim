@@ -49,6 +49,7 @@ from mosaic_api.budgets import (
     GateState,
     NotificationStatus,
     PortalBudgetAlert,
+    ReviewedChange,
     budget_id,
     budget_key,
     email_settings_id,
@@ -918,7 +919,12 @@ class BudgetService:
         return self._view(budget, state, book, month_of(self._clock()), gates)
 
     async def set_budget(
-        self, actor: Actor, cost_center_id: str | None, request: BudgetUpdate
+        self,
+        actor: Actor,
+        cost_center_id: str | None,
+        request: BudgetUpdate,
+        *,
+        change: ReviewedChange | None = None,
     ) -> BudgetView:
         tenant_id = actor.tenant_id
         book = await load_book(self._cost_centers, tenant_id)
@@ -931,6 +937,8 @@ class BudgetService:
             )
         identifier = budget_id(tenant_id, cost_center_id)
         current = await self._repository.get_budget(tenant_id, identifier)
+        if change is not None:
+            change.require(current.updated_at if current else None)
         now = self._clock()
         budget = Budget(
             id=identifier,
@@ -964,6 +972,7 @@ class BudgetService:
                     "action": budget.action,
                     "recipients": len(budget.recipients),
                     "notifyOwners": budget.notify_owners,
+                    **({"changeRequestId": change.request_id} if change is not None else {}),
                 },
             ),
         )

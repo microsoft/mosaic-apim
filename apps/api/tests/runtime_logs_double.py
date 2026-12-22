@@ -2,7 +2,8 @@
 
 It keeps the raw trace and metric rows a gateway sends, not calls, so a test can lose one, repeat
 one, or hold the same row under both of the names Application Insights gives its tables. Each query
-is recognised by its shape and answered by applying in Python what its KQL does.
+is recognised by its shape and answered by applying in Python what its KQL does. What a trace names
+is read with the query's own patterns, so a message the real query would misread is misread here.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from typing import Any
 
 from mosaic_api.integrations.loganalytics import Row
 from mosaic_api.integrations.loganalytics.kql import LLM_LOG_MARGIN
+from mosaic_api.integrations.trace_keys import API_KEY, CALL_KEY, SERVED_BY_KEY
 from mosaic_api.usage_telemetry import LATENCY_BUCKETS_MS
 
 _START = re.compile(r"let startTime = datetime\(([^)]+)\);")
@@ -24,6 +26,9 @@ _END = re.compile(r"let endTime = datetime\(([^)]+)\);")
 _APIS = re.compile(r"let mosaicApis = dynamic\((\[.*?\])\);")
 _RUNTIME = re.compile(r'let runtimeName = "([^"]+)";')
 _KIND = re.compile(r"mosaic-(attribution|deny|outcome) (.*)$")
+# The patterns a query reads the call, API and gateway with, and the one the probe reads with.
+_NAMES = re.compile(r'(call|api|servedBy) = tolower\(extract\(@"([^"]+)", 1, entry\)\)')
+_PROBED = re.compile(r'tolower\(extract\(@"(mosaic-(?:[^"]|"")+)", 1,\s+tostring\(')
 TOKEN_METRICS = ("Prompt Tokens", "Completion Tokens", "Total Tokens")
 
 
@@ -47,7 +52,16 @@ class MetricRow:
 
 
 def _keys(message: str) -> dict[str, str]:
-    return dict(part.split("=", 1) for part in message.split(" ") if "=" in part)
+    pairs = [part.split("=", 1) for part in message.split(" ") if "=" in part]
+    # KQL reads the first of two pairs with one key, and a dict would keep the last.
+    return {key: value for key, value in reversed(pairs)}
+
+
+def _first(pattern: str, text: str) -> str:
+    """What KQL's ``tolower(extract(pattern, 1, text))`` answers."""
+
+    found = re.search(pattern, text)
+    return found.group(1).lower() if found else ""
 
 
 @dataclass
@@ -116,6 +130,7 @@ class FakeRuntimeLogs:
         *,
         grant: str = "k-edge",
         client_app: str = "app-1",
+        cost_center: str = "header",
         api: str = "edge-chat",
         gateway: str = "plant-edge",
         service: str | None = None,
@@ -131,11 +146,14 @@ class FakeRuntimeLogs:
         """One served call. ``status=None`` loses its outcome, ``prompt=None`` its tokens."""
 
         served_by = f"{service or self.service}/{gateway}"
-        place = f"c={call_id} n={api} w={served_by}"
+        place = f"{CALL_KEY}={call_id} {API_KEY}={api} {SERVED_BY_KEY}={served_by}"
+        named = f"s={cost_center} w={'' if cost_center == 'header' else 'priority'}"
         traces, metrics = (table or "AppTraces"), ("customMetrics" if table else "AppMetrics")
         self.traces.append(
             TraceRow(
-                time, f"mosaic-attribution v=1 g={grant} m= a={client_app} {place}", table=traces
+                time,
+                f"mosaic-attribution v=1 g={grant} m= a={client_app} {named} {place}",
+                table=traces,
             )
         )
         ended = time + runs_for
@@ -171,7 +189,8 @@ class FakeRuntimeLogs:
         self.traces.append(
             TraceRow(
                 time,
-                f"mosaic-deny v=1 r={reason} o={caller} a= c={call_id} n={api} w={served_by}",
+                f"mosaic-deny v=1 r={reason} o={caller} a= "
+                f"{CALL_KEY}={call_id} {API_KEY}={api} {SERVED_BY_KEY}={served_by}",
             )
         )
 
@@ -183,7 +202,7 @@ class FakeRuntimeLogs:
         if self.failure is not None and self.failing in (None, kind):
             raise self.failure
         if kind == "probe":
-            return self._probe(start, end, _RUNTIME.search(query).group(1))  # type: ignore[union-attr]
+            return self._probe(query, start, end)
         since, until = (
             datetime.fromisoformat(pattern.search(query).group(1).replace("Z", "+00:00"))  # type: ignore[union-attr]
             for pattern in (_START, _END)
@@ -193,7 +212,7 @@ class FakeRuntimeLogs:
         runtime = _RUNTIME.search(query).group(1)  # type: ignore[union-attr]
         if kind == "tokens":
             return self._tokens(self._token_minutes(since, until, apis, runtime))
-        calls = self._calls(since, until, apis, runtime)
+        calls = self._calls(dict(_NAMES.findall(query)), since, until, apis, runtime)
         if kind == "denials":
             return self._denials(call for call in calls if call.reason)
         admitted = [call for call in calls if not call.reason]
@@ -211,13 +230,14 @@ class FakeRuntimeLogs:
             return "tokens"
         return "denials" if "| where isnotempty(reason)" in query else "calls"
 
-    def _probe(self, start: datetime, end: datetime, runtime: str) -> list[Row]:
+    def _probe(self, query: str, start: datetime, end: datetime) -> list[Row]:
+        runtime = _RUNTIME.search(query).group(1)  # type: ignore[union-attr]
+        # One for each table, and they must agree.
+        [pattern] = {found.replace('""', '"') for found in _PROBED.findall(query)}
         traces = [
             row
             for row in self.traces
-            if start < row.time <= end
-            and (match := _KIND.search(row.message))
-            and _keys(match.group(2)).get("w", "").lower() == runtime
+            if start < row.time <= end and _first(pattern, row.message) == runtime
         ]
         totals = [
             row
@@ -237,7 +257,15 @@ class FakeRuntimeLogs:
             if rows
         ]
 
-    def _calls(self, since: datetime, until: datetime, apis: set[str], runtime: str) -> list[_Call]:
+    def _calls(
+        self,
+        names: dict[str, str],
+        since: datetime,
+        until: datetime,
+        apis: set[str],
+        runtime: str,
+    ) -> list[_Call]:
+        assert set(names) == {"call", "api", "servedBy"}
         found: dict[tuple[str, str], _Call] = {}
         for row in sorted(self.traces, key=lambda item: item.time):
             if not since - LLM_LOG_MARGIN <= row.time < until + LLM_LOG_MARGIN:
@@ -245,12 +273,12 @@ class FakeRuntimeLogs:
             match = _KIND.search(row.message)
             if match is None:
                 continue
-            keys = _keys(match.group(2))
-            call_id, api = keys.get("c", "").lower(), keys.get("n", "").lower()
-            if not call_id or api not in apis or keys.get("w", "").lower() != runtime:
+            entry = match.group(2)
+            call_id, api = _first(names["call"], entry), _first(names["api"], entry)
+            if not call_id or api not in apis or _first(names["servedBy"], entry) != runtime:
                 continue
             call = found.setdefault((call_id, api), _Call(call_id, api, row.time))
-            call.parts.setdefault(match.group(1), keys)
+            call.parts.setdefault(match.group(1), _keys(entry))
         return [call for call in found.values() if since <= call.time < until]
 
     def _token_minutes(
@@ -336,6 +364,10 @@ class FakeRuntimeLogs:
                     "clientErrors": statuses.count("clientError"),
                     "serverErrors": statuses.count("serverError"),
                     "backendThrottled": sum(call.outcome("b") == 429 for call in members),
+                    "inferredRequests": sum(
+                        call.parts.get("attribution", {}).get("s") in {"inferred", "ignored"}
+                        for call in members
+                    ),
                     "totalTime": sum(timed),
                     "backendTime": sum(call.outcome("d") or 0 for call in members),
                     **{f"l{index}": count for index, count in enumerate(buckets)},

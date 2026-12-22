@@ -26,12 +26,16 @@
       </trace>
       <return-response>
         <set-status code="403" reason="Forbidden" />
+        <set-header name="x-mosaic-error" exists-action="override">
+          <value>cost-center</value>
+        </set-header>
         <set-body>Access denied. You hold no grant under the cost center the x-mosaic-cost-center header names, or the header isn't a cost center code.</set-body>
       </return-response>
     </when>
   </choose>
   <set-variable name="mosaic-token-grant" value="" />
   <set-variable name="mosaic-token-cost-center" value="" />
+  <set-variable name="mosaic-cost-center-reason" value="" />
   <set-variable name="mosaic-member" value="" />
   <validate-azure-ad-token tenant-id="11111111-1111-1111-1111-111111111111" header-name="Authorization" failed-validation-httpcode="401" failed-validation-error-message="MCP access denied." output-token-variable-name="mosaic-validated-token">
     <audiences>
@@ -45,9 +49,10 @@
   </validate-azure-ad-token>
   <set-variable name="mosaic-caller" value="@{&#10;var jwt = context.Variables.ContainsKey(&quot;mosaic-validated-token&quot;) ? context.Variables[&quot;mosaic-validated-token&quot;] as Jwt : null;&#10;if (jwt == null || jwt.Claims == null || !jwt.Claims.ContainsKey(&quot;oid&quot;)) { return &quot;&quot;; }&#10;var values = jwt.Claims[&quot;oid&quot;];&#10;if (values == null || values.Length != 1 || String.IsNullOrWhiteSpace(values[0])) { return &quot;&quot;; }&#10;return values[0].ToLowerInvariant();&#10;}" />
   <set-variable name="mosaic-client" value="@{&#10;var jwt = context.Variables.ContainsKey(&quot;mosaic-validated-token&quot;) ? context.Variables[&quot;mosaic-validated-token&quot;] as Jwt : null;&#10;if (jwt == null || jwt.Claims == null || !jwt.Claims.ContainsKey(&quot;azp&quot;)) { return &quot;&quot;; }&#10;var values = jwt.Claims[&quot;azp&quot;];&#10;if (values == null || values.Length != 1 || String.IsNullOrWhiteSpace(values[0])) { return &quot;&quot;; }&#10;return values[0].ToLowerInvariant();&#10;}" />
-  <set-variable name="mosaic-token-match" value="@{&#10;var jwt = context.Variables.ContainsKey(&quot;mosaic-validated-token&quot;) ? context.Variables[&quot;mosaic-validated-token&quot;] as Jwt : null;&#10;if (jwt == null || jwt.Claims == null || !jwt.Claims.ContainsKey(&quot;oid&quot;)) { return &quot;&quot;; }&#10;var objects = jwt.Claims[&quot;oid&quot;];&#10;if (objects == null || objects.Length != 1 || String.IsNullOrWhiteSpace(objects[0])) { return &quot;&quot;; }&#10;var oid = objects[0];&#10;var cc = (string)context.Variables[&quot;mosaic-cc&quot;];&#10;bool delegated = false;&#10;bool application = false;&#10;bool hasRealScopes = false;&#10;if (jwt.Claims.ContainsKey(&quot;scp&quot;)) {&#10;    var scopes = jwt.Claims[&quot;scp&quot;];&#10;    if (scopes != null &amp;&amp; scopes.Length == 1 &amp;&amp; scopes[0] != null) {&#10;        foreach (var scope in scopes[0].Split(' ')) {&#10;            if (String.IsNullOrWhiteSpace(scope) || scope == &quot;/&quot;) { continue; }&#10;            hasRealScopes = true;&#10;            if (String.Equals(scope, &quot;Mcp.Invoke&quot;, StringComparison.Ordinal)) { delegated = true; }&#10;        }&#10;    }&#10;}&#10;if (!hasRealScopes &amp;&amp; jwt.Claims.ContainsKey(&quot;roles&quot;)) {&#10;    var roles = jwt.Claims[&quot;roles&quot;];&#10;    application = roles != null &amp;&amp; roles.Contains(&quot;Mcp.Invoke.Application&quot;);&#10;}&#10;if (delegated &amp;&amp; String.Equals(oid, &quot;00000001-3333-3333-3333-333333333333&quot;, StringComparison.OrdinalIgnoreCase) &amp;&amp; (cc == &quot;&quot; || cc == &quot;general&quot;)) { return &quot;e32fdfda1a02e656eac0ffb75fc6fedbc87e7dbeb64a67a5e0f112ae47192142|general&quot;; }&#10;if (delegated &amp;&amp; String.Equals(oid, &quot;00000001-3333-3333-3333-333333333333&quot;, StringComparison.OrdinalIgnoreCase) &amp;&amp; (cc == &quot;&quot; || cc == &quot;research&quot;)) { return &quot;2fafec527b48075259b75f9d2c438cb39b21fb04ba0eea598130f537a466b5b5|research&quot;; }&#10;return &quot;&quot;;&#10;}" />
-  <set-variable name="mosaic-token-grant" value="@{&#10;var match = (string)context.Variables[&quot;mosaic-token-match&quot;];&#10;var bar = match.IndexOf('|');&#10;return bar &lt; 0 ? match : match.Substring(0, bar);&#10;}" />
-  <set-variable name="mosaic-token-cost-center" value="@{&#10;var match = (string)context.Variables[&quot;mosaic-token-match&quot;];&#10;var bar = match.IndexOf('|');&#10;return bar &lt; 0 ? &quot;&quot; : match.Substring(bar + 1);&#10;}" />
+  <set-variable name="mosaic-token-match" value="@{&#10;var jwt = context.Variables.ContainsKey(&quot;mosaic-validated-token&quot;) ? context.Variables[&quot;mosaic-validated-token&quot;] as Jwt : null;&#10;if (jwt == null || jwt.Claims == null || !jwt.Claims.ContainsKey(&quot;oid&quot;)) { return &quot;&quot;; }&#10;var objects = jwt.Claims[&quot;oid&quot;];&#10;if (objects == null || objects.Length != 1 || String.IsNullOrWhiteSpace(objects[0])) { return &quot;&quot;; }&#10;var oid = objects[0];&#10;var cc = (string)context.Variables[&quot;mosaic-cc&quot;];&#10;bool delegated = false;&#10;bool application = false;&#10;bool hasRealScopes = false;&#10;if (jwt.Claims.ContainsKey(&quot;scp&quot;)) {&#10;    var scopes = jwt.Claims[&quot;scp&quot;];&#10;    if (scopes != null &amp;&amp; scopes.Length == 1 &amp;&amp; scopes[0] != null) {&#10;        foreach (var scope in scopes[0].Split(' ')) {&#10;            if (String.IsNullOrWhiteSpace(scope) || scope == &quot;/&quot;) { continue; }&#10;            hasRealScopes = true;&#10;            if (String.Equals(scope, &quot;Mcp.Invoke&quot;, StringComparison.Ordinal)) { delegated = true; }&#10;        }&#10;    }&#10;}&#10;if (!hasRealScopes &amp;&amp; jwt.Claims.ContainsKey(&quot;roles&quot;)) {&#10;    var roles = jwt.Claims[&quot;roles&quot;];&#10;    application = roles != null &amp;&amp; roles.Contains(&quot;Mcp.Invoke.Application&quot;);&#10;}&#10;if (delegated &amp;&amp; String.Equals(oid, &quot;00000001-3333-3333-3333-333333333333&quot;, StringComparison.OrdinalIgnoreCase) &amp;&amp; (cc == &quot;&quot; || cc == &quot;general&quot;)) { return &quot;e32fdfda1a02e656eac0ffb75fc6fedbc87e7dbeb64a67a5e0f112ae47192142|general|default&quot;; }&#10;if (delegated &amp;&amp; String.Equals(oid, &quot;00000001-3333-3333-3333-333333333333&quot;, StringComparison.OrdinalIgnoreCase) &amp;&amp; (cc == &quot;&quot; || cc == &quot;research&quot;)) { return &quot;2fafec527b48075259b75f9d2c438cb39b21fb04ba0eea598130f537a466b5b5|research|oldest&quot;; }&#10;return &quot;&quot;;&#10;}" />
+  <set-variable name="mosaic-token-grant" value="@{&#10;var parts = ((string)context.Variables[&quot;mosaic-token-match&quot;]).Split('|');&#10;return parts.Length &gt; 0 ? parts[0] : &quot;&quot;;&#10;}" />
+  <set-variable name="mosaic-token-cost-center" value="@{&#10;var parts = ((string)context.Variables[&quot;mosaic-token-match&quot;]).Split('|');&#10;return parts.Length &gt; 1 ? parts[1] : &quot;&quot;;&#10;}" />
+  <set-variable name="mosaic-cost-center-reason" value="@{&#10;var parts = ((string)context.Variables[&quot;mosaic-token-match&quot;]).Split('|');&#10;if (parts.Length &lt; 3) { return &quot;&quot;; }&#10;if ((string)context.Variables[&quot;mosaic-cc&quot;] != &quot;&quot;) { return &quot;&quot;; }&#10;return parts[2];&#10;}" />
   <set-variable name="mosaic-member" value="" />
   <choose>
     <when condition="@(String.IsNullOrEmpty((string)context.Variables[&quot;mosaic-token-grant&quot;]) &amp;&amp; (string)context.Variables[&quot;mosaic-cost-center-header&quot;] != &quot;&quot;)">
@@ -56,6 +61,9 @@
       </trace>
       <return-response>
         <set-status code="403" reason="Forbidden" />
+        <set-header name="x-mosaic-error" exists-action="override">
+          <value>cost-center</value>
+        </set-header>
         <set-body>Access denied. You hold no grant under the cost center the x-mosaic-cost-center header names, or the header isn't a cost center code.</set-body>
       </return-response>
     </when>
@@ -82,6 +90,7 @@ return "Bearer error=\"insufficient_scope\", scope=\"api://22222222-2222-2222-22
   </choose>
   <set-variable name="mosaic-grant" value="@((string)context.Variables[&quot;mosaic-token-grant&quot;])" />
   <set-variable name="mosaic-cost-center" value="@((string)context.Variables[&quot;mosaic-token-cost-center&quot;])" />
+  <set-variable name="mosaic-cost-center-source" value="@{&#10;if ((string)context.Variables[&quot;mosaic-cost-center-header&quot;] == &quot;&quot;) { return &quot;inferred&quot;; }&#10;return (string)context.Variables[&quot;mosaic-cost-center-reason&quot;] == &quot;&quot; ? &quot;header&quot; : &quot;ignored&quot;;&#10;}" />
   <set-variable name="mosaic-cost-center-id" value="@{&#10;var code = (string)context.Variables[&quot;mosaic-cost-center&quot;];&#10;if (code == &quot;general&quot;) { return &quot;costCenter-general&quot;; }&#10;if (code == &quot;research&quot;) { return &quot;costCenter-research&quot;; }&#10;return &quot;&quot;;&#10;}" />
   <set-variable name="mosaic-budget-key" value="@{&#10;var code = (string)context.Variables[&quot;mosaic-cost-center&quot;];&#10;if (code == &quot;general&quot;) { return &quot;a75599c96042&quot;; }&#10;if (code == &quot;research&quot;) { return &quot;4dd533d3ddfa&quot;; }&#10;return &quot;&quot;;&#10;}" />
   <choose>
@@ -102,7 +111,7 @@ return "Bearer error=\"insufficient_scope\", scope=\"api://22222222-2222-2222-22
       </trace>
       <return-response>
         <set-status code="403" reason="Forbidden" />
-        <set-body>@("Access denied. Cost center " + (string)context.Variables["mosaic-cost-center"] + " has used its monthly budget, so its calls are refused until an administrator raises the budget or the month ends.")</set-body>
+        <set-body>@("Access denied. Cost center " + (string)context.Variables["mosaic-cost-center"] + " has used its monthly budget, so its calls are refused until an administrator raises the budget or the month ends." + ((string)context.Variables["mosaic-cost-center-source"] == "inferred" ? " This call named no cost center, so the gateway chose it. To charge another you hold a grant under, send the x-mosaic-cost-center header." : ""))</set-body>
       </return-response>
     </when>
   </choose>
@@ -125,14 +134,16 @@ return "Bearer error=\"insufficient_scope\", scope=\"api://22222222-2222-2222-22
       </trace>
       <return-response>
         <set-status code="403" reason="Forbidden" />
-        <set-body>@("Access denied. You have used your own budget under cost center " + (string)context.Variables["mosaic-cost-center"] + ", so your calls charged to it are refused until the budget resets or an administrator changes it.")</set-body>
+        <set-body>@("Access denied. You have used your own budget under cost center " + (string)context.Variables["mosaic-cost-center"] + ", so your calls charged to it are refused until the budget resets or an administrator changes it." + ((string)context.Variables["mosaic-cost-center-source"] == "inferred" ? " This call named no cost center, so the gateway chose it. To charge another you hold a grant under, send the x-mosaic-cost-center header." : ""))</set-body>
       </return-response>
     </when>
   </choose>
   <trace source="mosaic" severity="information">
-    <message>@("mosaic-attribution v=1 g=" + (string)context.Variables["mosaic-grant"] + " m=" + (string)context.Variables["mosaic-member"] + " a=" + (string)context.Variables["mosaic-client"])</message>
+    <message>@("mosaic-attribution v=1 g=" + (string)context.Variables["mosaic-grant"] + " m=" + (string)context.Variables["mosaic-member"] + " a=" + (string)context.Variables["mosaic-client"] + " s=" + (string)context.Variables["mosaic-cost-center-source"] + " w=" + (string)context.Variables["mosaic-cost-center-reason"])</message>
     <metadata name="mosaic-grant" value="@(String.IsNullOrWhiteSpace((string)context.Variables[&quot;mosaic-grant&quot;]) ? &quot;-&quot; : (string)context.Variables[&quot;mosaic-grant&quot;])" />
     <metadata name="mosaic-client" value="@(String.IsNullOrWhiteSpace((string)context.Variables[&quot;mosaic-client&quot;]) ? &quot;-&quot; : (string)context.Variables[&quot;mosaic-client&quot;])" />
+    <metadata name="mosaic-cost-center-source" value="@(String.IsNullOrWhiteSpace((string)context.Variables[&quot;mosaic-cost-center-source&quot;]) ? &quot;-&quot; : (string)context.Variables[&quot;mosaic-cost-center-source&quot;])" />
+    <metadata name="mosaic-cost-center-reason" value="@(String.IsNullOrWhiteSpace((string)context.Variables[&quot;mosaic-cost-center-reason&quot;]) ? &quot;-&quot; : (string)context.Variables[&quot;mosaic-cost-center-reason&quot;])" />
   </trace>
   <choose>
     <when condition="@((string)context.Variables[&quot;mosaic-cost-center&quot;] == &quot;research&quot;)">

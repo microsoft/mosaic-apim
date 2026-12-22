@@ -176,9 +176,9 @@ See [workflows](workflows.md) and [budgets](budgets-and-alerts.md).
 Every entity contains `tenantId`; this initial deployment is single-tenant but the data contract is
 not. The domain distinguishes:
 
-- `ModelEndpoint`: a registered Azure OpenAI, Azure AI Foundry, AWS Bedrock, or OpenAI-compatible
-  endpoint, its verified control-plane access, per-gateway runtime readiness, and, for an endpoint
-  reached with an API key, the deployments or Bedrock model IDs an administrator declared on it
+- `ModelEndpoint`: a registered Azure OpenAI, Azure AI Foundry, AWS Bedrock, Anthropic API, or
+  OpenAI-compatible endpoint, its verified control-plane access, per-gateway runtime readiness, and, for an endpoint
+  reached with an API key, the deployments or model IDs an administrator declared on it
 - `ModelEndpointSyncRun`: the outcome of one model discovery run
 - `CatalogModel`: provider model identity/version
 - `ModelDeployment`: callable deployed endpoint
@@ -203,6 +203,9 @@ not. The domain distinguishes:
   the cost center they chose
 - Cost-center creation requests: a separate request kind with a proposed name, justification,
   optional group suggestion, and a link to the single center created by approval
+- `CostCenterChangeRequest`: a cost-center contact's proposal, the value it would replace, the
+  administrator's decision, and whether it was applied; `CostCenterChangeGuard` keeps one open per
+  budget ([ADR 0040](adr/0040-cost-center-contacts.md))
 - `CostCenter`: charging/resource policy, code, responsible contacts, verified exclusive Entra
   binding and setup state, exact-resource modes, keys switch, per-person defaults, and pooled
   quotas; `CostCenterSettings` names the tenant's default preference

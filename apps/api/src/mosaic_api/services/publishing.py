@@ -23,6 +23,7 @@ from typing import Any
 
 import structlog
 
+from mosaic_api.attribution import group_overlap_warning
 from mosaic_api.domain import (
     SELF_HOSTED_CHAT_API_VERSION,
     AiBackendKind,
@@ -69,7 +70,6 @@ from mosaic_api.domain import (
     SelfHostedGateway,
     SelfHostedRuntimeReview,
     TokenEnforcement,
-    grant_precedence_key,
     model_access_subscription_name,
     model_api_id,
     new_id,
@@ -86,6 +86,11 @@ from mosaic_api.environments import (
 )
 from mosaic_api.errors import ConflictError, NotFoundError, ValidationError
 from mosaic_api.integrations.access_policy import governed_operations, validate_cloud_access
+from mosaic_api.integrations.anthropic import (
+    publication_notices,
+    serves_from_anthropic,
+    with_endpoint_settings,
+)
 from mosaic_api.integrations.apim import ApimClient
 from mosaic_api.integrations.apim.client import gateway_api_segment
 from mosaic_api.integrations.apim.model_apis import (
@@ -94,10 +99,10 @@ from mosaic_api.integrations.apim.model_apis import (
     OperationSpec,
     assess_declared_deployment,
     assess_deployment,
-    backend_origin,
     default_names,
     display_name_for,
     operations_for,
+    standalone_backend_url,
     suggested_names,
     token_limits_note,
 )
@@ -1072,7 +1077,9 @@ class PublishingService:
                 gateway_id=publication.gateway_id,
                 api_name=publication.api_name,
                 ai_kind=(
-                    AiBackendKind.AZURE_OPENAI
+                    AiBackendKind.ANTHROPIC
+                    if serves_from_anthropic(publication)
+                    else AiBackendKind.AZURE_OPENAI
                     if publication.provider == ModelProvider.AZURE_OPENAI
                     else AiBackendKind.AZURE_AI_FOUNDRY
                 ),
@@ -1203,6 +1210,7 @@ class PublishingService:
         external = endpoint.is_governed_external()
         if _external_blockers(endpoint):
             return await self._plan_external(actor, publication, endpoint)
+        publication = with_endpoint_settings(publication, endpoint)
         gateway = await self._load_gateway(actor, publication.gateway_id)
         if external:
             self._require_external_environment(endpoint, gateway)
@@ -1705,7 +1713,7 @@ class PublishingService:
             raise ValidationError(
                 "Government model backends require the gateway's managed identity."
             )
-        origin = backend_origin(publication.api_shape, str(endpoint.endpoint))
+        origin = standalone_backend_url(publication.api_shape, str(endpoint.endpoint))
         if publication.backend_key_name is None:
             if endpoint.uses_backend_key():
                 raise ConflictError(
@@ -1973,6 +1981,7 @@ class PublishingService:
                         keys_allowed=intent.keys_allowed,
                         revoked=entitlement.revocation is not None,
                         required_cost_center_group_id=intent.required_cost_center_group_id,
+                        attribution=intent.attribution,
                     )
                 )
                 if intent.pool is not None:
@@ -1987,21 +1996,8 @@ class PublishingService:
                     "Group claims aren't configured for this deployment, so the gateway can't "
                     "match grants to security groups."
                 )
-            group_grants = [
-                grant
-                for grant in grants
-                if grant.enabled and grant.subject.kind == EntitlementSubjectKind.SECURITY_GROUP
-            ]
-            if len(group_grants) >= 2:
-                ordered = sorted(
-                    group_grants,
-                    key=lambda grant: grant_precedence_key(grant.enforcement, grant.entitlement_id),
-                )
-                warnings.append(
-                    "Members of more than one of these groups get only the most generous grant: "
-                    f"{', '.join(grant.display_name for grant in ordered)}. "
-                    f"{ordered[0].display_name} wins."
-                )
+            if overlap := group_overlap_warning(grant for grant in grants if grant.enabled):
+                warnings.append(overlap)
         included = {grant.entitlement_id for grant in grants}
         if publication.applied_access:
             grants.extend(
@@ -2246,6 +2242,8 @@ class PublishingService:
         warnings: list[str] = []
         if endpoint.is_bedrock():
             warnings.extend(BEDROCK_NOTES)
+        if endpoint.is_anthropic_api():
+            warnings.extend(publication_notices(endpoint))
         if is_external_chat(publication):
             warnings.append(boundary_notice(endpoint.provider, str(endpoint.endpoint)))
             warnings.extend(CHAT_PLAN_NOTES)
@@ -2389,6 +2387,7 @@ class PublishingService:
         self._require_external_execution(endpoint)
         if publication.access_state == "unknown":
             raise ConflictError("Recover this publication's interrupted apply before applying")
+        publication = with_endpoint_settings(publication, endpoint)
         gateway = await self._load_gateway(actor, publication.gateway_id)
         external = endpoint.is_governed_external()
         if external:

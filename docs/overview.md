@@ -80,8 +80,8 @@ applied runtime enforcement, and measured reporting are deliberately different c
   API, so callers see one base URL and the pool's model names and never the deployments behind
   them. Breaker and preferential pools balance their deployments with API Management backend pools
   and circuit breakers; linear pools try them in order. A member can also be reached with an API key
-  from Key Vault, on an Azure endpoint registered with one or, for Claude, on AWS Bedrock, and is
-  then tried on its own. A pool is published, unpublished, and recovered through the same reviewed
+  from Key Vault, on an Azure endpoint registered with one or, for Claude, on AWS Bedrock or the
+  Anthropic API, and is then tried on its own. A pool is published, unpublished, and recovered through the same reviewed
   plan and explicit apply as a publication. A governed pool admits only callers granted one of its
   models under a cost center, with one key per person and cost center for all of the pool's models
   they hold, and its calls count toward cost center limits, budgets, Analytics, pricing, and the
@@ -150,6 +150,8 @@ applied runtime enforcement, and measured reporting are deliberately different c
   Automatic, Request-only, or Not available per exact model, pool-model offering, or MCP resource.
   Automatic uses one stable group JWT grant, not one entitlement or key per member. Individual
   token grants also require the center group; explicit individual keys remain where enabled.
+  Technical and billing contacts see their center's spend and budgets in the portal, decide its
+  requests, and ask an administrator for changes ([ADR 0040](adr/0040-cost-center-contacts.md)).
   General is exempt from the mandatory group. People choose an eligible center for a resource
   request or call; defaults and `x-mosaic-cost-center` do not create membership. Portal users can
   separately request a center without directory-write privileges.
@@ -296,7 +298,7 @@ inventory above describes current capabilities; the boundaries above distinguish
      Pools reuse cost center limits, budget blocking, and grant attribution, each call is priced at
      the member deployment that served it, and the portal lists a pool's models rather than its
      deployments. A pool's members can be reached with an API key, on an Azure endpoint registered
-     with one or, for Claude, on AWS Bedrock. Each pool shows how its deployments answered, a
+     with one or, for Claude, on AWS Bedrock or the Anthropic API. Each pool shows how its deployments answered, a
      re-plan warns about drift, and the console suggests pools and lists those with problems on the
      Dashboard. See [Model pools](model-pools.md).
    - Next: a model router pool type, once API Management's unified model API is generally

@@ -186,9 +186,18 @@ to the backend. A subscription key already selects its cost center; a conflictin
 rejected. Neither a personal default nor the tenant default adds anyone to a custom center's
 Entra group or creates resource permission.
 
-The header is optional. For token calls without one, selection prefers a direct grant under the
-caller's default center, then other direct grants oldest first, then matching group grants by
-precedence. Limits and attribution follow the selected grant. See [cost-center selection](cost-centers.md#choose-a-cost-center-on-a-call).
+Limits and attribution follow the selected grant. See [cost-center selection](cost-centers.md#choose-a-cost-center-on-a-call).
+
+## Who pays when a call doesn't name a cost center?
+
+The header is optional, so the gateway chooses among the grants the caller already holds. It uses a
+priority you set for them, their own default, your order of cost centers, your organization's default,
+then their oldest individual grant and their most generous group grant. If you set none of these, a
+member of two cost centers with Automatic access is charged to the more generous one.
+
+You can require the header, or ignore it, for everyone or for one model, cost center or grant. Set it
+all on **Cost centers > Attribution**, and use **Who pays?** there to check one caller. See
+[Decide who pays without the header](cost-centers.md#decide-who-pays-without-the-header).
 
 ## Are the dashboard and portal querying KQL on every page view?
 
@@ -234,6 +243,20 @@ at $100, and assign them through Entra groups. Amounts are in dollars or tokens,
 month, and a role can block only the person who used theirs up. The cost center's shared budget still
 applies to everyone together. See [budgets by role](budgets-and-alerts.md#budgets-by-role).
 
+## What can a cost center's contact see and change?
+
+They see their own cost centers' spend, budgets and limits, including each person's name and use, and
+decide who joins and who gets resources. They change nothing else themselves: a budget or setting change
+is a request that an administrator approves. Being a contact gives no access to a model. See
+[what a contact can see and ask for](cost-centers.md#what-a-contact-can-see-and-ask-for).
+
+## Why didn't a contact get an email about a request?
+
+Email and Teams messages start off for everyone. The contact turns them on for **Access requests** in
+**Notification preferences**, and an administrator must have that channel set up. The request is in the
+portal inbox and queue either way. See
+[notices to cost-center contacts](approvals-and-notifications.md#notices-to-cost-center-contacts).
+
 ## Is a dollar budget a hard spending cap?
 
 No. Dollar budgets are evaluated from delayed priced rollups. A blocking cost-center budget writes
@@ -262,12 +285,22 @@ interchangeable. See [model pools](model-pools.md).
 No. Inventory detection, deployment discovery, publication, token metering, and pricing are
 different capabilities. Current publishing paths distinguish Azure OpenAI, Foundry model
 inference, and Anthropic Messages shapes; Claude on AWS Bedrock is available as a key-authenticated
-pool-member path. Anthropic token metering needs an eligible v2 APIM tier; classic tiers can use
+pool-member path, and Claude from the Anthropic API can be published on its own or in a pool. Anthropic token metering needs an eligible v2 APIM tier; classic tiers can use
 call limits instead.
 
 Creating an Azure model deployment is another distinct, explicit, potentially billable operation:
 it does not automatically publish it, grant access, or add it to a pool. See
 [model endpoints](model-endpoints.md), [publishing](model-publishing.md), and [pools](model-pools.md).
+
+## Can I use Claude directly from Anthropic?
+
+Yes. Register the [Anthropic API](model-endpoints.md#anthropic-api-endpoints) with a key kept in Key
+Vault, then publish its models or add them to a Claude pool. Callers use the same address as for
+Claude on Foundry.
+
+Anthropic processes those requests outside Azure. By default it may process them outside the United
+States. Turn on **Require US processing** on the endpoint to prevent that, for 10% more. See
+[model providers](model-providers.md#what-works-today) for its FedRAMP status.
 
 ## Can models and MCP servers run on-premises or in another cloud?
 

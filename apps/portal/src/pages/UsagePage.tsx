@@ -377,8 +377,8 @@ function pooledShare(utilization: number) {
 
 function PoolLimitText({ row }: { row: CostCenterUsage['resources'][number] }) {
   const parts = [
-    row.poolTokens === null ? null : `${formatCount(row.totalTokens ?? 0, 'token')} of ${formatNumber(row.poolTokens)} pooled tokens`,
-    row.poolCalls === null ? null : `${formatCount(row.requests, 'request')} of ${formatNumber(row.poolCalls)} pooled calls`,
+    row.poolTokens === null ? null : `${atLeast(formatCount(row.totalTokens ?? 0, 'token'), row.bestEffort)} of ${formatNumber(row.poolTokens)} pooled tokens`,
+    row.poolCalls === null ? null : `${atLeast(formatCount(row.requests, 'request'), row.bestEffort)} of ${formatNumber(row.poolCalls)} pooled calls`,
   ].filter(Boolean)
   if (parts.length === 0) {
     return <small>{formatCount(row.requests, 'request')}{row.totalTokens === null ? '' : ` · ${formatCount(row.totalTokens, 'token')}`}</small>

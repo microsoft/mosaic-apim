@@ -225,6 +225,8 @@ class CostCenterResourceUsage(MosaicModel):
     pool_calls: int | None = None
     # The larger share of the pool spent, of tokens or of calls. None without a pool.
     utilization: float | None = None
+    # Whether a self-hosted gateway serves some of it, so its use is at least this much.
+    best_effort: bool = False
 
 
 class CostCenterUsage(MosaicModel):
@@ -2041,6 +2043,58 @@ class UsageService:
             charged[record.entitlement_id] = cost_center_id
         return charged
 
+    async def _center_totals(
+        self,
+        tenant_id: str,
+        grants: Sequence[Entitlement],
+        self_hosted: Mapping[str, SelfHostedUsage],
+        now: datetime,
+    ) -> tuple[UsageMetrics, dict[tuple[str, str, str], UsageMetrics]] | None:
+        """This month so far over every one of a cost center's grants, and by exact resource.
+
+        ``self_hosted`` marks the figures that include a self-hosted gateway, even one that has
+        reported no calls.
+        """
+
+        totals = await self._source.grant_totals(
+            tenant_id, grants, start=month_start(now.date()), end=now.date()
+        )
+        if totals is None:
+            return None
+        overall = UsageMetrics()
+        by_resource: dict[tuple[str, str, str], UsageMetrics] = defaultdict(UsageMetrics)
+        for grant in grants:
+            metrics = totals.get(grant.id)
+            if grant.id in self_hosted:
+                metrics = (metrics or UsageMetrics()).model_copy(update={"best_effort": True})
+            if metrics is None:
+                continue
+            overall.add(metrics)
+            resource = grant.resource
+            by_resource[(str(resource.kind), resource.id, resource.scope_id or "")].add(metrics)
+        return overall, by_resource
+
+    async def center_resource_use(
+        self, tenant_id: str, cost_center_id: str
+    ) -> dict[tuple[str, str, str], UsageMetrics] | None:
+        """One cost center's month so far by (kind, ID, scope), for its pooled quotas.
+
+        Callers must have authorized the person for the whole cost center first. None when this
+        deployment doesn't measure usage.
+        """
+
+        if self._grants is None:
+            return None
+        everyone = await self._grants.list_entitlements(tenant_id)
+        grants = [item for item in everyone if item.cost_center_id == cost_center_id]
+        totals = await self._center_totals(
+            tenant_id,
+            grants,
+            await self._source.self_hosted(tenant_id, grants),
+            self._clock().astimezone(UTC),
+        )
+        return totals[1] if totals is not None else None
+
     async def _cost_center_usage(
         self,
         actor: Actor,
@@ -2074,21 +2128,15 @@ class UsageService:
             cost_center = book.get(cost_center_id)
             if cost_center is None:
                 continue
-            grants = [item for item in everyone if item.cost_center_id == cost_center_id]
-            totals = await self._source.grant_totals(
-                actor.tenant_id, grants, start=first, end=now.date()
+            totals = await self._center_totals(
+                actor.tenant_id,
+                [item for item in everyone if item.cost_center_id == cost_center_id],
+                self_hosted,
+                now,
             )
             if totals is None:
                 continue
-            overall = UsageMetrics()
-            by_resource: dict[tuple[str, str, str], UsageMetrics] = defaultdict(UsageMetrics)
-            for grant in grants:
-                metrics = totals.get(grant.id)
-                if metrics is None:
-                    continue
-                overall.add(metrics)
-                resource = grant.resource
-                by_resource[(str(resource.kind), resource.id, resource.scope_id or "")].add(metrics)
+            overall, by_resource = totals
             resources: list[CostCenterResourceUsage] = []
             seen: set[tuple[str, str, str]] = set()
             for item in held:
@@ -2122,6 +2170,7 @@ class UsageService:
                         pool_tokens=pool.monthly_tokens if pool else None,
                         pool_calls=pool.monthly_calls if pool else None,
                         utilization=round(max(shares), 4) if shares else None,
+                        best_effort=metrics.best_effort,
                     )
                 )
             found.append(
@@ -2134,7 +2183,7 @@ class UsageService:
                         resources,
                         key=lambda row: ((row.display_name or "").casefold(), row.resource.id),
                     ),
-                    best_effort=any(grant.id in self_hosted for grant in grants),
+                    best_effort=overall.best_effort,
                 )
             )
         return sorted(

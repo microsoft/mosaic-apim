@@ -43,6 +43,25 @@ export type PortalResourceKind = 'modelApi' | 'mcpServer' | 'poolModel'
 /** What serves a model: reserved throughput, pay-as-you-go, or reserved with overflow. */
 export type ModelCapacity = 'provisioned' | 'payAsYouGo' | 'provisionedWithOverflow'
 
+/** How a grant treats the cost-center header on a token call. See ADR 0038. */
+export type AttributionMode = 'header-optional' | 'header-required' | 'infer-only'
+export type AttributionReason = 'priority' | 'default' | 'order' | 'oldest' | 'generous'
+
+/** What the gateway does with a token call that names no cost center, for one caller. */
+export interface ConnectionAttribution {
+  mode: AttributionMode
+  header: 'optional' | 'required' | 'ignored'
+  /** Which setting decided the mode; null while a changed setting waits for an apply. */
+  modeScope?: 'organization' | 'resource' | 'costCenter' | 'entitlement' | null
+  /** Null when such a call is refused, or when it depends on who calls. */
+  withoutHeader?: CostCenterRef | null
+  reason?: AttributionReason | null
+  refusal?: string | null
+  /** The cost centers this caller can name. */
+  costCenters: CostCenterRef[]
+  groupsKnown: boolean
+}
+
 export interface CostCenterRef {
   id: string
   name: string
@@ -531,6 +550,8 @@ export interface CostCenterResourceUsage {
   poolTokens: number | null
   poolCalls: number | null
   utilization: number | null
+  /** A self-hosted gateway serves some of it, so its use is at least this much. */
+  bestEffort?: boolean
 }
 
 export interface CostCenterUsage {
@@ -607,6 +628,7 @@ export interface ModelConnection {
   appliedMethods?: ModelAccessSettings | null
   costCenter?: CostCenterRef | null
   costCenterHeader?: string | null
+  attribution?: ConnectionAttribution | null
   keyExists?: boolean
   keysAllowedByCostCenter?: boolean
   entraAudience?: string | null
@@ -681,6 +703,7 @@ export interface McpConnection {
   runtime?: EntitlementRuntime | null
   costCenter?: CostCenterRef | null
   costCenterHeader?: string | null
+  attribution?: ConnectionAttribution | null
   entraAudience?: string | null
   delegatedScope?: string | null
   applicationScope?: string | null
