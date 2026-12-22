@@ -5,7 +5,9 @@ import { useState } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../api'
-import type { PublicCatalogDraft, PublicCatalogPreview, PublicCatalogStatus } from '../types'
+import type {
+  PublicCatalogDraft, PublicCatalogPreview, PublicCatalogSignature, PublicCatalogStatus, PublicCatalogUpdates,
+} from '../types'
 import { PricingCatalogWorkspace } from './PricingCatalogWorkspace'
 
 const api = vi.hoisted(() => ({
@@ -17,17 +19,22 @@ const api = vi.hoisted(() => ({
   previewPublicCatalog: vi.fn(),
   activatePublicCatalog: vi.fn(),
   recoverPublicCatalog: vi.fn(),
+  setPublicCatalogOnline: vi.fn(),
+  checkPublicCatalogUpdates: vi.fn(),
 }))
 vi.mock('../api', async (original) => ({ ...await original<object>(), useMosaicApi: () => api }))
 
+const today = () => new Date().toISOString().slice(0, 10)
+const signature: PublicCatalogSignature = {
+  revision: 2, publishedAt: '2026-11-16T09:00:00Z', minimumAppVersion: '0.4.0', sourceCommit: 'a'.repeat(40),
+  keyId: 'mosaic-prices-0123456789abcdef', sha256: 'b'.repeat(64),
+}
 const draft: PublicCatalogDraft = {
-  id: 'catalogdraft-fictional', version: 'draft-etag', baseRevision: 'current-revision',
+  id: 'draft-file', version: 'draft-etag', baseRevision: 'current-revision',
   method: 'supplied', status: 'readyForReview', error: null, acquiredAt: '2026-11-17T12:00:00Z',
-  activationId: null, definitions: 1, prices: 1,
-  missingPrices: [],
+  activationId: null, signature: null, newerRevision: null, definitions: 1, prices: 1, missingPrices: [],
   mappings: [{
-    cloud: 'government', publisher: 'ExampleAI', model: 'example-chat',
-    deploymentType: 'Standard', kind: 'tokens',
+    cloud: 'government', publisher: 'ExampleAI', model: 'example-chat', deploymentType: 'Standard', kind: 'tokens',
     meters: { product: 'Example product', input: 'Example input', output: 'Example output' },
   }],
   sources: [{
@@ -39,11 +46,18 @@ const draft: PublicCatalogDraft = {
     excerpt: 'Fictional Government input USD 3 and output USD 12 per million tokens.',
   }],
 }
+const signedDraft: PublicCatalogDraft = { ...draft, id: 'draft-signed', signature }
+const change = (id: string, kind: 'added' | 'changed' | 'unchanged' = 'changed'): PublicCatalogPreview['changes'][number] => ({
+  price: {
+    id, cloud: 'government', model: `example-${id}`, deploymentType: 'Standard', regions: ['usgovvirginia'],
+    inputPerMillion: 3, outputPerMillion: 12, effectiveFrom: '2026-01-01', sourceIds: ['sample'],
+  },
+  previous: null, previousLabel: 'No public rate', change: kind, effectiveFrom: '2026-01-02',
+})
 const preview: PublicCatalogPreview = {
   draft, baseRevision: 'current-revision', previewDigest: 'a'.repeat(64), effectiveFrom: '2026-11-17',
-  totalChanges: 1, added: 0, changed: 1, unchanged: 0, retained: 20,
-  protectedManual: 2, protectedBilling: 4, backdated: false,
-  sourceDatesPrecedeActivation: true, nextOffset: null, totalGaps: 1,
+  totalChanges: 2, added: 0, changed: 1, unchanged: 1, retained: 20, protectedManual: 2, protectedBilling: 4,
+  backdated: false, sourceDatesPrecedeActivation: true, nextOffset: null, totalGaps: 1,
   coverage: [
     { cloud: 'commercial', deployments: 2, pricedBefore: 2, pricedAfter: 2 },
     { cloud: 'government', deployments: 2, pricedBefore: 0, pricedAfter: 1 },
@@ -52,261 +66,364 @@ const preview: PublicCatalogPreview = {
     key: 'missing', cloud: 'government', model: 'example-unpriced', region: 'usgovvirginia',
     deploymentType: 'Standard', reason: 'noPrice', message: 'No matching Government public price.',
   }],
-  changes: [{
-    price: {
-      id: 'sample-price', cloud: 'government', model: 'example-chat', deploymentType: 'Standard',
-      inputPerMillion: 3, outputPerMillion: 12, effectiveFrom: '2026-01-01', sourceIds: ['sample'],
-    },
-    previous: null, previousLabel: 'No public rate', change: 'changed', effectiveFrom: '2026-11-17',
-  }],
+  changes: [change('chat'), change('same', 'unchanged')],
+}
+const updates: PublicCatalogUpdates = {
+  supported: true, onlineEnabled: false, address: 'https://example.invalid/latest.json', appVersion: '0.4.0',
+  lastCheckedAt: null, state: 'notChecked', message: null, release: null, draftId: null,
+}
+const available: PublicCatalogUpdates = {
+  ...updates, onlineEnabled: true, state: 'available', release: signature, draftId: signedDraft.id,
+  lastCheckedAt: '2026-11-17T12:00:00Z',
 }
 const status: PublicCatalogStatus = {
-  revision: 'current-revision', seedLastUpdated: '2026-09-30',
-  sources: draft.sources, definitions: 1, mappings: draft.mappings,
-  deployments: 4, pricedDeployments: 2, drafts: [draft], nextOffset: null,
-  history: [{
-    id: 'prior-revision', draftId: 'old-draft', previousRevision: null,
-    effectiveFrom: '2026-09-30', createdAt: '2026-09-30T12:00:00Z', recordedBy: 'demo-admin',
-    note: 'Previously reviewed catalog', backdated: false,
-  }],
+  revision: 'current-revision', activeSignature: null, updates, seedLastUpdated: '2026-09-30',
+  sources: draft.sources, definitions: 1, mappings: draft.mappings, deployments: 4, pricedDeployments: 2,
+  drafts: [draft], nextOffset: null,
+  history: [
+    { id: 'current-revision', draftId: 'newer-draft', previousRevision: 'prior-revision', effectiveFrom: '2026-10-05', createdAt: '2026-10-05T12:00:00Z', recordedBy: 'demo-admin', note: 'October prices', backdated: false },
+    { id: 'prior-revision', draftId: 'old-draft', previousRevision: null, effectiveFrom: '2026-09-30', createdAt: '2026-09-30T12:00:00Z', recordedBy: 'demo-admin', note: 'September prices', backdated: false },
+  ],
 }
 
+const onShowUnpriced = vi.fn()
 function renderWorkspace(initialDraft: string | null = null, initialStage: 'validate' | 'review' = 'validate') {
   function Harness() {
     const [id, setId] = useState(initialDraft)
     const [stage, setStage] = useState(initialStage)
-    return <PricingCatalogWorkspace draftId={id} stage={stage}
-      onSelectDraft={(next, nextStage) => { setId(next); setStage(nextStage ?? 'validate') }}
-      onWorkspaceChange={vi.fn()} />
+    return <PricingCatalogWorkspace draftId={id} stage={stage} onShowUnpriced={onShowUnpriced}
+      onSelectDraft={(next, nextStage) => { setId(next); setStage(nextStage ?? 'validate') }} />
   }
   return render(<MemoryRouter><QueryClientProvider client={new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })}><Harness /></QueryClientProvider></MemoryRouter>)
 }
+const withUpdates = (next: PublicCatalogUpdates) => api.getPublicCatalog.mockResolvedValue({ ...status, updates: next })
+const useThem = () => screen.getByRole('button', { name: 'Use these prices' })
 
-async function acknowledge(user: ReturnType<typeof userEvent.setup>) {
-  await user.type(await screen.findByLabelText(/Activation note/), 'Reviewed source and remaining gaps')
-  await user.click(screen.getByRole('checkbox', { name: /I reviewed the source evidence/ }))
+async function openUpdate(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole('button', { name: 'Update prices' }))
+  return screen.findByRole('dialog', { name: 'Update prices' })
 }
-
+async function fill(user: ReturnType<typeof userEvent.setup>) {
+  await user.type(await screen.findByLabelText(/Note for the history/), 'Reviewed')
+  await user.click(screen.getByRole('checkbox', { name: /I checked the changes/ }))
+}
 function deferred<T>() {
   let resolve!: (value: T) => void
   let reject!: (error: Error) => void
   const promise = new Promise<T>((success, failure) => { resolve = success; reject = failure })
   return { promise, resolve, reject }
 }
+const priceFile = (content = '{"format":"mosaicPublicCatalog"}', name = 'prices.json') =>
+  new File([content], name, { type: 'application/json' })
 
-describe('Public catalog guided checkpoints', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    api.getPublicCatalog.mockResolvedValue(status)
-    api.getPublicCatalogDraft.mockResolvedValue(draft)
-    api.getPublicCatalogTemplate.mockResolvedValue({ schema: {}, example: { format: 'mosaicPublicCatalog' } })
-    api.importPublicCatalog.mockResolvedValue(draft)
-    api.refreshPublicCatalog.mockResolvedValue(draft)
-    api.recoverPublicCatalog.mockResolvedValue({ ...draft, method: 'recovery' })
-    api.previewPublicCatalog.mockImplementation(async (_id: string, effectiveFrom: string) => ({
-      ...preview, effectiveFrom, backdated: effectiveFrom < new Date().toISOString().slice(0, 10),
-    }))
-    api.activatePublicCatalog.mockResolvedValue({
-      id: 'new-activation', draftId: draft.id, note: 'Reviewed', effectiveFrom: '2026-11-17',
+beforeEach(() => {
+  vi.clearAllMocks()
+  api.getPublicCatalog.mockResolvedValue(status)
+  api.getPublicCatalogDraft.mockImplementation(async (id: string) => id === signedDraft.id ? signedDraft : { ...draft, id })
+  api.getPublicCatalogTemplate.mockResolvedValue({ schema: {}, example: { format: 'mosaicPublicCatalog' } })
+  api.importPublicCatalog.mockResolvedValue(draft)
+  api.refreshPublicCatalog.mockResolvedValue({ ...draft, id: 'draft-azure', method: 'retail' })
+  api.recoverPublicCatalog.mockResolvedValue({ ...draft, id: 'draft-again', method: 'recovery' })
+  api.previewPublicCatalog.mockImplementation(async (_id: string, effectiveFrom: string) => ({
+    ...preview, effectiveFrom, backdated: effectiveFrom < today(),
+  }))
+  api.activatePublicCatalog.mockResolvedValue({ id: 'new-activation', draftId: draft.id, note: 'Reviewed', effectiveFrom: today() })
+  api.setPublicCatalogOnline.mockImplementation(async (onlineEnabled: boolean) => ({ ...updates, onlineEnabled }))
+  api.checkPublicCatalogUpdates.mockResolvedValue(available)
+})
+
+describe('Public catalog page', () => {
+  it('shows what is in use and leads to deployments without a price', async () => {
+    const user = userEvent.setup()
+    renderWorkspace()
+    expect(await screen.findByText('Prices your administrators reviewed, since Oct 5, 2026')).toBeVisible()
+    expect(screen.getByText('2 of 4')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'See the rest' }))
+    expect(onShowUnpriced).toHaveBeenCalledOnce()
+    await user.click(screen.getByRole('button', { name: 'Show' }))
+    expect(screen.getByRole('link', { name: 'Fictional Government price evidence' })).toBeVisible()
+  })
+
+  it('keeps online checks off until an administrator turns them on, and then checks only when asked', async () => {
+    const user = userEvent.setup()
+    renderWorkspace()
+    expect(await screen.findByText('Online checks are off.')).toBeVisible()
+    expect(screen.getByText(updates.address)).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Check now' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('switch', { name: 'Check for new prices online' }))
+    expect(api.setPublicCatalogOnline).toHaveBeenCalledWith(true)
+    const check = await screen.findByRole('button', { name: 'Check now' })
+    expect(api.checkPublicCatalogUpdates).not.toHaveBeenCalled()
+    withUpdates(available)
+    await user.click(check)
+    expect(await screen.findByText('Version 2 is ready to review')).toBeVisible()
+    expect(screen.getByText('Signed by MOSAIC')).toBeVisible()
+    expect(api.checkPublicCatalogUpdates).toHaveBeenCalledOnce()
+    expect(api.activatePublicCatalog).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Review' }))
+    expect(await screen.findByRole('dialog', { name: 'MOSAIC prices, version 2' })).toBeVisible()
+  })
+
+  it('says why a check failed, or was refused, without hiding the prices', async () => {
+    const user = userEvent.setup()
+    withUpdates({ ...updates, onlineEnabled: true, state: 'failed', message: 'The signature doesn’t match.' })
+    api.checkPublicCatalogUpdates.mockRejectedValue(new ApiError('Try again in a minute.', 429))
+    renderWorkspace()
+    expect(await screen.findByText(/The signature doesn’t match\. Your prices haven’t changed/)).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Check now' }))
+    expect(await screen.findByText('Try again in a minute.')).toBeVisible()
+    expect(screen.getByText('2 of 4')).toBeVisible()
+  })
+
+  it('asks for an upgrade when only a newer MOSAIC can use the prices', async () => {
+    withUpdates({
+      ...updates, onlineEnabled: true, state: 'needsUpgrade', message: 'Needs MOSAIC 0.9.0 or later. This is 0.4.0.',
+      release: { ...signature, revision: 7, minimumAppVersion: '0.9.0' },
     })
+    renderWorkspace()
+    expect(await screen.findByText('Version 7 needs a newer MOSAIC')).toBeVisible()
+    expect(screen.getByText('Needs MOSAIC 0.9.0 or later. This is 0.4.0.')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Review' })).not.toBeInTheDocument()
   })
 
-  it('requires an explicit acquire action, validation checkpoint and separate activation', async () => {
+  it('offers files, but no online check, in a release that ships no key', async () => {
+    const user = userEvent.setup()
+    withUpdates({ ...updates, supported: false })
+    renderWorkspace()
+    expect(await screen.findByRole('switch', { name: 'Check for new prices online' })).toBeDisabled()
+    const dialog = await openUpdate(user)
+    expect(within(dialog).getByRole('radio', { name: /From MOSAIC/ })).toBeDisabled()
+    expect(within(dialog).getByRole('radio', { name: /From a file/ })).toBeChecked()
+  })
+
+  it('reviews earlier prices again instead of switching back to them at once', async () => {
     const user = userEvent.setup()
     renderWorkspace()
-    await screen.findByRole('heading', { name: 'Public catalog' })
-    expect(api.refreshPublicCatalog).not.toHaveBeenCalled()
-    await user.click(screen.getByRole('button', { name: 'Fetch Commercial prices' }))
-    expect(await screen.findByRole('heading', { name: 'Acquire public pricing data' })).toBeVisible()
-    expect(api.refreshPublicCatalog).not.toHaveBeenCalled()
-    await user.click(screen.getByRole('button', { name: 'Fetch & validate' }))
-    await screen.findByRole('heading', { name: 'Validate public catalog' })
-    expect(api.refreshPublicCatalog).toHaveBeenCalledWith('current-revision')
-    expect(api.previewPublicCatalog).not.toHaveBeenCalled()
+    await user.click(await screen.findByRole('button', { name: 'History' }))
+    const history = screen.getByRole('table', { name: 'Prices used' })
+    expect(within(history).getByText('In use')).toBeVisible()
+    await user.click(within(history).getByRole('button', { name: 'Use again' }))
+    expect(api.recoverPublicCatalog).toHaveBeenCalledWith('prior-revision')
+    api.getPublicCatalogDraft.mockResolvedValue({ ...draft, id: 'draft-again', method: 'recovery' })
+    expect(await screen.findByRole('dialog')).toBeVisible()
     expect(api.activatePublicCatalog).not.toHaveBeenCalled()
-    await user.click(screen.getByRole('button', { name: 'Review changes' }))
-    await screen.findByRole('table', { name: 'Public-price changes' })
-    expect(screen.getByRole('button', { name: 'Activate catalog' })).toBeDisabled()
-    expect(screen.getByText('2 manual & 4 billing rates')).toBeVisible()
-    expect(screen.getByText(/1 deployments remain unpriced/)).toBeVisible()
-    expect(screen.getByText(/No zero price or cross-cloud fallback/)).toBeVisible()
   })
 
-  it('imports JSON without automatic source verification or provider calls', async () => {
+  it('lets someone return to prices they imported and left', async () => {
     const user = userEvent.setup()
     renderWorkspace()
-    await user.click(await screen.findByRole('button', { name: 'Import pricing package' }))
-    const file = new File(['{"format":"mosaicPublicCatalog"}'], 'catalog.json', { type: 'application/json' })
-    await user.upload(screen.getByLabelText('Pricing package (.json)'), file)
-    await user.click(screen.getByRole('button', { name: 'Import & validate' }))
-    await screen.findByRole('heading', { name: 'Validate public catalog' })
+    await user.click(await screen.findByRole('button', { name: 'History' }))
+    await user.click(screen.getByText('Imports and checks (1)'))
+    const imports = screen.getByRole('table', { name: 'Imports and checks' })
+    expect(within(imports).getByText('File, not signed by MOSAIC')).toBeVisible()
+    await user.click(within(imports).getByRole('button', { name: 'Review' }))
+    expect(await screen.findByRole('dialog', { name: 'Prices from a file' })).toBeVisible()
+  })
+})
+
+describe('Update prices', () => {
+  it('goes from an online check to the changes, a start date, and only then a save', async () => {
+    const user = userEvent.setup()
+    withUpdates({ ...updates, onlineEnabled: true })
+    renderWorkspace()
+    const dialog = await openUpdate(user)
+    expect(within(dialog).getByRole('radio', { name: /From MOSAIC/ })).toBeChecked()
+    await user.click(within(dialog).getByRole('button', { name: 'Check for new prices' }))
+    expect(await screen.findByRole('dialog', { name: 'MOSAIC prices, version 2' })).toBeVisible()
+    expect(within(screen.getByRole('dialog')).getByText('Signed by MOSAIC')).toBeVisible()
+    const changes = await screen.findByRole('table', { name: 'Price changes' })
+    expect(within(changes).getByText('example-chat')).toBeVisible()
+    expect(within(changes).getByText(/US Gov Virginia/)).toBeVisible()
+    expect(within(changes).queryByText('example-same')).not.toBeInTheDocument()
+    expect(screen.getByText('1 other price is the same as now.')).toBeVisible()
+    expect(screen.getByText('1 deployment would still have no price')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    expect(useThem()).toBeDisabled()
+    await fill(user)
+    await user.click(useThem())
+    expect(await screen.findByRole('dialog', { name: 'New prices are in use' })).toBeVisible()
+    expect(api.activatePublicCatalog).toHaveBeenCalledExactlyOnceWith(signedDraft.id, {
+      draftVersion: 'draft-etag', baseRevision: 'current-revision', previewDigest: 'a'.repeat(64), effectiveFrom: today(),
+      note: 'Reviewed', acknowledgeSourceAndGaps: true, acknowledgeBackdateImpact: false,
+    })
+    await waitFor(() => expect(screen.getByRole('status', { name: 'Price update result' })).toHaveFocus())
+    await user.click(screen.getByRole('button', { name: 'Done' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('says so when there is nothing newer', async () => {
+    const user = userEvent.setup()
+    withUpdates({ ...updates, onlineEnabled: true })
+    const latest = { ...updates, onlineEnabled: true, state: 'upToDate' as const }
+    api.checkPublicCatalogUpdates.mockResolvedValue(latest)
+    renderWorkspace()
+    const dialog = await openUpdate(user)
+    withUpdates(latest)
+    await user.click(within(dialog).getByRole('button', { name: 'Check for new prices' }))
+    expect(await within(dialog).findByText('You have the latest prices.')).toBeVisible()
+    expect(within(dialog).getByRole('button', { name: 'Check for new prices' })).toBeDisabled()
+  })
+
+  it('warns that MOSAIC did not sign an imported file', async () => {
+    const user = userEvent.setup()
+    renderWorkspace()
+    const dialog = await openUpdate(user)
+    expect(within(dialog).getByRole('button', { name: 'Next' })).toBeDisabled()
+    await user.upload(within(dialog).getByLabelText('Price file'), priceFile())
+    await user.click(within(dialog).getByRole('button', { name: 'Next' }))
+    expect(await screen.findByRole('dialog', { name: 'Prices from a file' })).toBeVisible()
     expect(api.importPublicCatalog).toHaveBeenCalledWith('{"format":"mosaicPublicCatalog"}', 'current-revision')
+    expect(screen.getByRole('note')).toHaveTextContent('Not signed by MOSAIC')
+    expect(screen.getByRole('note')).toHaveTextContent('Your name is recorded with the import.')
+    await screen.findByRole('table', { name: 'Price changes' })
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    expect(within(screen.getByRole('dialog')).getByText('Not signed by MOSAIC')).toBeVisible()
     expect(api.refreshPublicCatalog).not.toHaveBeenCalled()
-    expect(screen.getAllByText(/Not independently fetched/).length).toBeGreaterThan(0)
-    await user.click(screen.getByText('Supplied numeric evidence (1)'))
-    expect(screen.getByText(draft.evidence[0].excerpt)).toBeVisible()
     expect(api.activatePublicCatalog).not.toHaveBeenCalled()
   })
 
-  it('keeps a pending acquisition bound to its method and file through status refresh and completion', async () => {
+  it('says when signed prices are older than ones MOSAIC has seen', async () => {
+    api.getPublicCatalogDraft.mockResolvedValue({ ...signedDraft, newerRevision: 3 })
+    renderWorkspace(signedDraft.id)
+    expect(await screen.findByText('Version 3 is newer')).toBeVisible()
+  })
+
+  it('keeps the file and the choice fixed while MOSAIC reads them', async () => {
     const user = userEvent.setup()
     const imported = deferred<PublicCatalogDraft>()
-    const refreshed = deferred<PublicCatalogStatus>()
     api.importPublicCatalog.mockReturnValueOnce(imported.promise)
     renderWorkspace()
-    await user.click(await screen.findByRole('button', { name: 'Import pricing package' }))
-    const file = new File(['{"format":"mosaicPublicCatalog"}'], 'catalog.json', { type: 'application/json' })
-    const input = screen.getByLabelText<HTMLInputElement>('Pricing package (.json)')
-    await user.upload(input, file)
-    await user.click(screen.getByRole('button', { name: 'Import & validate' }))
+    const dialog = await openUpdate(user)
+    const input = within(dialog).getByLabelText<HTMLInputElement>('Price file')
+    await user.upload(input, priceFile())
+    await user.click(within(dialog).getByRole('button', { name: 'Next' }))
     await waitFor(() => expect(api.importPublicCatalog).toHaveBeenCalledOnce())
-    try {
-      await user.click(screen.getByRole('radio', { name: 'Fetch Commercial prices' }))
-      expect(screen.getByRole('radio', { name: 'Import pricing package' })).toBeChecked()
-      expect(screen.getByRole('radio', { name: 'Fetch Commercial prices' })).toBeDisabled()
-      expect(input).toBeDisabled()
-      await user.upload(input, new File(['{}'], 'different.json', { type: 'application/json' }))
-      expect(input.files?.[0]).toBe(file)
-      expect(screen.getByRole('region', { name: 'Acquire public pricing data' })).toHaveAttribute('aria-busy', 'true')
-      await user.click(screen.getByRole('button', { name: 'Import & validate' }))
-      expect(api.importPublicCatalog).toHaveBeenCalledOnce()
-    } finally {
-      api.getPublicCatalog.mockReturnValueOnce(refreshed.promise)
-      await act(async () => { imported.resolve(draft); await imported.promise })
-    }
-    try {
-      await waitFor(() => expect(api.getPublicCatalog).toHaveBeenCalledTimes(2))
-      expect(screen.getByRole('heading', { name: 'Acquire public pricing data' })).toBeVisible()
-      expect(screen.getByRole('radio', { name: 'Import pricing package' })).toBeDisabled()
-      expect(input).toBeDisabled()
-      expect(screen.queryByRole('heading', { name: 'Public catalog' })).not.toBeInTheDocument()
-    } finally {
-      await act(async () => { refreshed.resolve({ ...status, revision: 'later-revision' }); await refreshed.promise })
-    }
-    await screen.findByRole('heading', { name: 'Validate public catalog' })
-    expect(api.importPublicCatalog).toHaveBeenCalledWith('{"format":"mosaicPublicCatalog"}', 'current-revision')
-    expect(api.getPublicCatalogDraft).toHaveBeenLastCalledWith(draft.id)
-    expect(api.refreshPublicCatalog).not.toHaveBeenCalled()
-    expect(api.activatePublicCatalog).not.toHaveBeenCalled()
-  })
-
-  it('unlocks a failed acquisition for explicit correction and retry without changing its context', async () => {
-    const user = userEvent.setup()
-    const imported = deferred<PublicCatalogDraft>()
-    api.importPublicCatalog.mockReturnValueOnce(imported.promise)
-    renderWorkspace()
-    await user.click(await screen.findByRole('button', { name: 'Import pricing package' }))
-    const input = screen.getByLabelText<HTMLInputElement>('Pricing package (.json)')
-    const original = new File(['{"invalid":false}'], 'catalog.json', { type: 'application/json' })
-    await user.upload(input, original)
-    await user.click(screen.getByRole('button', { name: 'Import & validate' }))
-    await waitFor(() => expect(api.importPublicCatalog).toHaveBeenCalledOnce())
-    await act(async () => { imported.reject(new ApiError('Invalid public price input', 422)) })
-    expect(await screen.findByText('Invalid public price input')).toBeVisible()
-    expect(screen.getByRole('radio', { name: 'Import pricing package' })).toBeChecked()
-    expect(screen.getByRole('radio', { name: 'Fetch Commercial prices' })).toBeEnabled()
-    expect(input).toBeEnabled()
-    expect(input.files?.[0]).toBe(original)
-    await user.upload(input, new File(['{"inputPerMillion":0}'], 'corrected.json', { type: 'application/json' }))
+    expect(input).toBeDisabled()
+    expect(within(dialog).getByRole('radio', { name: /Straight from Azure/ })).toBeDisabled()
+    await user.click(within(dialog).getByRole('button', { name: 'Next' }))
     expect(api.importPublicCatalog).toHaveBeenCalledOnce()
-    await user.click(screen.getByRole('button', { name: 'Import & validate' }))
-    await screen.findByRole('heading', { name: 'Validate public catalog' })
-    expect(api.importPublicCatalog).toHaveBeenLastCalledWith('{"inputPerMillion":0}', 'current-revision')
-    expect(api.refreshPublicCatalog).not.toHaveBeenCalled()
-    expect(api.activatePublicCatalog).not.toHaveBeenCalled()
+    await act(async () => { imported.resolve(draft); await imported.promise })
+    expect(await screen.findByRole('dialog', { name: 'Prices from a file' })).toBeVisible()
   })
 
-  it('starts only one mapping-context fetch and stays pending through status reconciliation', async () => {
+  it('shows what is wrong with a file and takes a corrected one', async () => {
     const user = userEvent.setup()
-    const fetched = deferred<PublicCatalogDraft>()
-    const refreshed = deferred<PublicCatalogStatus>()
-    const retailDraft = { ...draft, id: 'retail-draft-context', method: 'retail' as const }
-    api.refreshPublicCatalog.mockReturnValueOnce(fetched.promise)
-    renderWorkspace(draft.id)
-    const button = await screen.findByRole('button', { name: 'Fetch Commercial prices using these mappings' })
-    try {
-      await user.dblClick(button)
-      expect(button).toBeDisabled()
-      expect(api.refreshPublicCatalog).toHaveBeenCalledOnce()
-      expect(api.refreshPublicCatalog).toHaveBeenCalledWith('current-revision', draft.id)
-    } finally {
-      api.getPublicCatalog.mockReturnValueOnce(refreshed.promise)
-      api.getPublicCatalogDraft.mockResolvedValue(retailDraft)
-      await act(async () => { fetched.resolve(retailDraft); await fetched.promise })
-    }
-    try {
-      await waitFor(() => expect(api.getPublicCatalog).toHaveBeenCalledTimes(2))
-      expect(button).toBeDisabled()
-      expect(api.getPublicCatalogDraft).toHaveBeenCalledTimes(1)
-    } finally {
-      await act(async () => { refreshed.resolve(status); await refreshed.promise })
-    }
-    await waitFor(() => expect(api.getPublicCatalogDraft).toHaveBeenLastCalledWith(retailDraft.id))
-    expect(api.refreshPublicCatalog).toHaveBeenCalledOnce()
-    expect(api.activatePublicCatalog).not.toHaveBeenCalled()
+    api.importPublicCatalog.mockRejectedValueOnce(new ApiError('The pricing package is invalid', 422, {
+      details: { draftId: 'x', issues: 'priceList.prices.0: a price needs a source' },
+    }))
+    renderWorkspace()
+    const dialog = await openUpdate(user)
+    await user.upload(within(dialog).getByLabelText('Price file'), priceFile('{}'))
+    await user.click(within(dialog).getByRole('button', { name: 'Next' }))
+    expect(await within(dialog).findByText('The pricing package is invalid')).toBeVisible()
+    await user.click(within(dialog).getByText('What to fix in the file'))
+    expect(within(dialog).getByText('priceList.prices.0: a price needs a source')).toBeVisible()
+    await user.upload(within(dialog).getByLabelText('Price file'), priceFile('{"fixed":1}'))
+    await user.click(within(dialog).getByRole('button', { name: 'Next' }))
+    expect(await screen.findByRole('dialog', { name: 'Prices from a file' })).toBeVisible()
+    expect(api.importPublicCatalog).toHaveBeenLastCalledWith('{"fixed":1}', 'current-revision')
   })
 
-  it('requires source/gap and historical acknowledgements and preserves valid empty-date state', async () => {
+  it('reads Azure only when asked, once', async () => {
+    const user = userEvent.setup()
+    renderWorkspace(draft.id)
+    await user.click(await screen.findByText('Technical details'))
+    expect(screen.getByText('Evidence in the file (1)')).toBeVisible()
+    expect(api.refreshPublicCatalog).not.toHaveBeenCalled()
+    const read = deferred<PublicCatalogDraft>()
+    api.refreshPublicCatalog.mockReturnValueOnce(read.promise)
+    await user.dblClick(screen.getByRole('button', { name: 'Read Azure’s prices for these models' }))
+    expect(api.refreshPublicCatalog).toHaveBeenCalledExactlyOnceWith('current-revision', draft.id)
+    api.getPublicCatalogDraft.mockResolvedValue({ ...draft, id: 'draft-azure', method: 'retail' })
+    await act(async () => { read.resolve({ ...draft, id: 'draft-azure', method: 'retail' }); await read.promise })
+    expect(await screen.findByRole('dialog', { name: 'Today’s Azure list prices' })).toBeVisible()
+  })
+
+  it('loads the rest of a long list of changes when asked', async () => {
+    const user = userEvent.setup()
+    const page = (start: number, nextOffset: number | null) => ({
+      ...preview, changed: 150, nextOffset, changes: Array.from({ length: start ? 50 : 100 }, (_, index) => change(String(start + index))),
+    })
+    api.previewPublicCatalog.mockImplementation(async (_id: string, _day: string, offset = 0) => page(offset, offset ? null : 100))
+    renderWorkspace(draft.id)
+    const table = await screen.findByRole('table', { name: 'Price changes' })
+    expect(within(table).getAllByRole('row')).toHaveLength(6)
+    await user.click(screen.getByRole('button', { name: 'Show all 150' }))
+    expect(within(table).getAllByRole('row')).toHaveLength(101)
+    await user.click(screen.getByRole('button', { name: 'Show 50 more' }))
+    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(151))
+  })
+
+  it('asks twice before changing past costs, and keeps the date field usable when empty', async () => {
     const user = userEvent.setup()
     renderWorkspace(draft.id, 'review')
-    await screen.findByRole('table', { name: 'Public-price changes' })
-    const date = screen.getByLabelText(/Effective from \(UTC\)/)
+    const date = await screen.findByLabelText(/Use these prices from/)
     await user.clear(date)
-    expect(screen.getByText('Choose a valid UTC effective date before reviewing activation.')).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Activate catalog' })).toBeDisabled()
+    expect(screen.getByText('Choose a date.')).toBeVisible()
+    expect(useThem()).toBeDisabled()
     await user.type(date, '2020-01-01')
     await waitFor(() => expect(api.previewPublicCatalog).toHaveBeenLastCalledWith(draft.id, '2020-01-01', 0))
-    await acknowledge(user)
-    expect(screen.getByRole('button', { name: 'Activate catalog' })).toBeDisabled()
-    await user.click(screen.getByRole('checkbox', { name: /I acknowledge that this backdated/ }))
-    await user.click(screen.getByRole('button', { name: 'Activate catalog' }))
+    await fill(user)
+    expect(useThem()).toBeDisabled()
+    await user.click(screen.getByRole('checkbox', { name: /changes past costs/ }))
+    await user.click(useThem())
     await waitFor(() => expect(api.activatePublicCatalog).toHaveBeenCalledWith(draft.id, expect.objectContaining({
-      effectiveFrom: '2020-01-01', acknowledgeSourceAndGaps: true,
-      acknowledgeBackdateImpact: true, draftVersion: 'draft-etag',
+      effectiveFrom: '2020-01-01', acknowledgeSourceAndGaps: true, acknowledgeBackdateImpact: true,
     })))
-    expect(await screen.findByRole('heading', { name: 'Catalog activation recorded' })).toBeVisible()
-    await waitFor(() => expect(screen.getByRole('status', { name: 'Catalog activation result' })).toHaveFocus())
   })
 
-  it('retains the note on a stale preview and requires a fresh review before retry', async () => {
+  it('keeps the note but needs a new check after someone else changed prices', async () => {
     const user = userEvent.setup()
     api.activatePublicCatalog.mockRejectedValueOnce(new ApiError('The pricing preview changed', 409))
     renderWorkspace(draft.id, 'review')
-    await screen.findByRole('table', { name: 'Public-price changes' })
-    await acknowledge(user)
-    await user.click(screen.getByRole('button', { name: 'Activate catalog' }))
+    await fill(user)
+    await user.click(useThem())
     expect(await screen.findByText('The pricing preview changed')).toBeVisible()
-    expect(screen.getByLabelText(/Activation note/)).toHaveValue('Reviewed source and remaining gaps')
-    expect(screen.getByRole('button', { name: 'Activate catalog' })).toBeDisabled()
-    await user.click(screen.getByRole('button', { name: 'Reload and review' }))
-    expect(screen.getByRole('checkbox', { name: /I reviewed the source evidence/ })).not.toBeChecked()
-    expect(api.activatePublicCatalog).toHaveBeenCalledTimes(1)
+    expect(screen.getByLabelText(/Note for the history/)).toHaveValue('Reviewed')
+    expect(useThem()).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Reload and check again' }))
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: /I checked the changes/ })).not.toBeChecked())
+    expect(api.activatePublicCatalog).toHaveBeenCalledOnce()
   })
 
-  it('reconciles an unknown activation result with reads instead of automatically resubmitting', async () => {
+  it('checks before sending again when the answer never arrived', async () => {
     const user = userEvent.setup()
     api.activatePublicCatalog.mockRejectedValueOnce(new Error('Connection interrupted'))
     renderWorkspace(draft.id, 'review')
-    await screen.findByRole('table', { name: 'Public-price changes' })
-    await acknowledge(user)
-    await user.click(screen.getByRole('button', { name: 'Activate catalog' }))
-    expect(await screen.findByText('Activation outcome is not confirmed')).toBeVisible()
-    expect(screen.getByLabelText(/Activation note/)).toBeDisabled()
-    api.getPublicCatalogDraft.mockResolvedValue({ ...draft, status: 'activated', activationId: 'recorded-operation' })
-    await user.click(screen.getByRole('button', { name: 'Check activation status' }))
-    expect(await screen.findByRole('heading', { name: 'Catalog activation recorded' })).toBeVisible()
-    expect(api.activatePublicCatalog).toHaveBeenCalledTimes(1)
+    await fill(user)
+    await user.click(useThem())
+    expect(await screen.findByText('MOSAIC didn’t confirm the change')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Use these prices' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Send the same change again' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Check now' }))
+    expect(await screen.findByRole('button', { name: 'Send the same change again' })).toBeEnabled()
+    api.getPublicCatalogDraft.mockResolvedValue({ ...draft, status: 'activated', activationId: 'recorded' })
+    await user.click(screen.getByRole('button', { name: 'Check now' }))
+    expect(await screen.findByRole('dialog', { name: 'New prices are in use' })).toBeVisible()
+    expect(api.activatePublicCatalog).toHaveBeenCalledOnce()
   })
 
-  it('creates a recovery draft without silently activating the selected old catalog', async () => {
+  it('asks before throwing away what was typed', async () => {
     const user = userEvent.setup()
-    renderWorkspace()
-    const history = await screen.findByRole('table', { name: 'Public catalog activation history' })
-    await user.click(within(history).getByRole('button', { name: 'Restore as new activation' }))
-    await screen.findByRole('heading', { name: 'Validate public catalog' })
-    expect(api.recoverPublicCatalog).toHaveBeenCalledWith('prior-revision')
-    expect(api.activatePublicCatalog).not.toHaveBeenCalled()
+    renderWorkspace(draft.id, 'review')
+    await fill(user)
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    const confirm = await screen.findByRole('dialog', { name: 'Discard unsaved changes?' })
+    await user.click(within(confirm).getByRole('button', { name: 'Stay' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Discard unsaved changes?' })).not.toBeInTheDocument())
+    expect(screen.getByLabelText(/Note for the history/)).toHaveValue('Reviewed')
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await user.click(within(await screen.findByRole('dialog', { name: 'Discard unsaved changes?' })).getByRole('button', { name: 'Discard changes' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('explains prices that can’t be used', async () => {
+    api.getPublicCatalogDraft.mockResolvedValue({ ...draft, status: 'invalid', error: 'A price has no source.' })
+    renderWorkspace(draft.id)
+    expect(await screen.findByRole('dialog', { name: 'These prices can’t be used' })).toBeVisible()
+    expect(screen.getByText(/A price has no source\. Your prices haven’t changed/)).toBeVisible()
+    expect(api.previewPublicCatalog).not.toHaveBeenCalled()
   })
 })
