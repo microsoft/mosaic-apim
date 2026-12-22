@@ -18,12 +18,22 @@ providers are built. [ADR 0034](adr/0034-next-model-providers.md) records which 
 | Azure OpenAI | Yes | Yes | Yes | Yes |
 | Microsoft Foundry | Yes | Yes | Yes | Yes |
 | AWS Bedrock, Claude only | Yes | [One model and region](model-publishing.md#standalone-bedrock) | Yes | No |
+| Anthropic API, Claude only | Yes | [Yes](model-publishing.md#claude-from-the-anthropic-api) | Yes | No |
 | Google Vertex AI, Gemini | Yes | Not yet | No | No |
 | OpenAI-compatible endpoint | Yes | Not yet | No | No |
 
 "Not yet" means MOSAIC saves the registration and lets you review a draft, but it can't write a
 policy that forwards calls.
 [#130](https://github.com/microsoft/mosaic-apim/issues/130) tracks that work.
+
+Two facts about the Anthropic API, read on 22 December 2026, matter to some customers:
+
+- The direct API has no FedRAMP authorization.
+  [Anthropic's government page](https://claude.com/solutions/government) lists the ways to use Claude
+  that do.
+- The US Department of War has designated Anthropic a supply-chain risk, and two courts have ruled
+  differently on it. [This October 2026 bulletin](https://www.taftlaw.com/news-events/law-bulletins/d-c-circuit-rules-pentagon-can-exclude-anthropic-from-supply-chain/)
+  explains what stands.
 
 ## The five extension points
 
@@ -41,8 +51,8 @@ Registration says what the endpoint is and which provider serves it.
 - **Where:** `ModelProvider` and `shape_fits_provider` in `domain.py`, and `_register` in
   `services/model_endpoints.py`.
 - **Today:** there are three routes. An Azure resource is registered by resource ID. An Azure or
-  Bedrock host is registered with an API key. Vertex and OpenAI-compatible endpoints are declared,
-  without MOSAIC contacting them.
+  Bedrock host, or the Anthropic API, is registered with an API key. Vertex and OpenAI-compatible
+  endpoints are declared, without MOSAIC contacting them.
 - **A new provider needs:** a provider value, the shapes it serves, and strict rules for which
   hosts belong to it. A host MOSAIC doesn't recognize must be refused, never guessed at, because
   the gateway will send it a credential.
@@ -62,6 +72,9 @@ more than any other choice, so reuse one if you can.
   ([ADR 0010](adr/0010-publishing-models-into-apim.md)), the backend address, the headers it takes,
   and where a response reports tokens. MOSAIC doesn't translate between shapes
   ([ADR 0012](adr/0012-format-aware-model-publishing.md)), so callers use the provider's own format.
+- **A provider that serves a shape at another path needs:** its own prefix in the backend URL, and a
+  policy that strips the published one. `integrations/anthropic.py` does this for the Anthropic API,
+  which serves `/v1/messages` where Foundry and Bedrock serve `/anthropic/v1/messages`.
 
 Whether API Management can count tokens for the shape is a separate question, answered in
 `integrations/apim/policy_capabilities.py`. It reports `vertexGemini` and `openAiChat` as unknown.
@@ -86,8 +99,8 @@ themselves to the gateway, and a caller's credential must never reach the provid
   - **No key.** NVIDIA NIM doesn't check a key, so the network or mutual TLS has to protect it.
 
 A credential check also belongs here. MOSAIC tests an Azure key with a request that runs no model.
-If a provider has no such request, report the key as *not confirmed*, as for Bedrock, rather than
-making a billed call.
+If a provider has no such request, or MOSAIC doesn't make it, report the key as *not confirmed*, as
+for Bedrock and the Anthropic API, rather than making a billed call.
 
 ### 4. Usage, price and billing
 

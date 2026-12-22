@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import datetime
+from itertools import count
 from typing import Any
 from urllib.parse import urlparse
 
@@ -81,6 +82,17 @@ from mosaic_api.errors import (
     NotFoundError,
     UpstreamAuthorizationError,
     ValidationError,
+)
+from mosaic_api.integrations.anthropic import (
+    ADMIN_KEY_MESSAGE,
+    ANTHROPIC_ENDPOINT_NOTES,
+    ANTHROPIC_HOST,
+    ANTHROPIC_LABEL,
+    ANTHROPIC_ORIGIN,
+    KEY_NOT_SENT_MESSAGE,
+    NO_DISCOVERY_MESSAGE,
+    is_admin_key,
+    stored_settings,
 )
 from mosaic_api.integrations.aoai import (
     CognitiveServicesClient,
@@ -179,6 +191,7 @@ _PROVIDER_BY_HOST_SUFFIX: tuple[tuple[str, ModelProvider], ...] = (
     (".services.ai.azure.com", ModelProvider.AZURE_AI_FOUNDRY),
     (".cognitiveservices.azure.com", ModelProvider.AZURE_AI_FOUNDRY),
     (".cognitiveservices.azure.us", ModelProvider.AZURE_AI_FOUNDRY),
+    (ANTHROPIC_HOST, ModelProvider.ANTHROPIC),
 )
 
 
@@ -440,6 +453,8 @@ class ModelEndpointService:
             return await self._register_azure(actor, request)
         if request.provider == ModelProvider.AWS_BEDROCK:
             return await self._register_bedrock(actor, request)
+        if request.provider == ModelProvider.ANTHROPIC:
+            return await self._register_anthropic(actor, request)
         if request.provider != ModelProvider.OPENAI_COMPATIBLE:
             return await self._register_keyed(actor, request)
         return await self._register_compatible(actor, request)
@@ -753,6 +768,49 @@ class ModelEndpointService:
         endpoint_id = deterministic_id("endpoint", actor.tenant_id, "bedrock", url.host)
         return await self._register_with_key(actor, request, target, endpoint_id)
 
+    async def _register_anthropic(
+        self, actor: Actor, request: ModelEndpointCreate
+    ) -> ModelEndpoint:
+        """Register the Anthropic API, reached with an Anthropic API key held in Key Vault.
+
+        Every customer shares its one host, and a key belongs to one Anthropic workspace, so a
+        workspace each for production and development is two endpoints, told apart by name. MOSAIC
+        never sends the key to Anthropic: the first request through a gateway tells whether
+        Anthropic accepts it.
+        """
+
+        name = (request.name or ANTHROPIC_LABEL).strip()
+        existing = await self._repository.list_endpoints(actor.tenant_id)
+        for endpoint in existing:
+            if endpoint.is_anthropic_api() and endpoint.name.casefold() == name.casefold():
+                raise ConflictError(
+                    f"An Anthropic API endpoint named {endpoint.name} is already registered. Give "
+                    "this one another name, or replace that endpoint's key.",
+                    details={"id": endpoint.id, "name": endpoint.name},
+                )
+        # Seeded by the name, so sending one registration twice can't create two endpoints. An
+        # endpoint renamed since keeps the ID its first name gave it, so a later one skips it.
+        taken = {endpoint.id for endpoint in existing}
+        endpoint_id = next(
+            candidate
+            for number in count()
+            if (
+                candidate := deterministic_id(
+                    "endpoint", actor.tenant_id, "anthropic", name.casefold(), str(number)
+                )
+            )
+            not in taken
+        )
+        target = _KeyedTarget(
+            host=ANTHROPIC_HOST,
+            origin=ANTHROPIC_ORIGIN,
+            default_name=ANTHROPIC_LABEL,
+            key_name="anthropic",
+            notes=ANTHROPIC_ENDPOINT_NOTES,
+            credential_seed=("anthropic", endpoint_id),
+        )
+        return await self._register_with_key(actor, request, target, endpoint_id)
+
     async def _register_with_key(
         self,
         actor: Actor,
@@ -819,6 +877,7 @@ class ModelEndpointService:
             name=(request.name or target.default_name).strip(),
             provider=request.provider,
             endpoint=target.origin,
+            anthropic=stored_settings(request.anthropic),
             detail_evidence=EndpointDetailEvidence(
                 endpoint_source="registeredUrl",
                 provider_source=(
@@ -1024,6 +1083,13 @@ class ModelEndpointService:
         ):
             raise ValidationError("compatibleChat is an explicit opt-in, not a downgrade")
         changes = request.model_dump(exclude_unset=True, by_alias=False)
+        if "anthropic" in request.model_fields_set:
+            if not endpoint.is_anthropic_api():
+                raise ValidationError(
+                    "Only an endpoint on the Anthropic API can require US processing.",
+                    details={"id": endpoint.id, "provider": str(endpoint.provider)},
+                )
+            changes["anthropic"] = stored_settings(request.anthropic)
         if "compatible_chat" in changes:
             if endpoint.provider != ModelProvider.OPENAI_COMPATIBLE:
                 raise ValidationError("compatibleChat applies only to OpenAI-compatible endpoints")
@@ -1179,7 +1245,7 @@ class ModelEndpointService:
         if not endpoint.uses_backend_key():
             raise ValidationError(
                 "Only an endpoint MOSAIC reaches with an API key from Key Vault takes a new key: "
-                "an Azure OpenAI or Foundry resource, or AWS Bedrock.",
+                "an Azure OpenAI or Foundry resource, AWS Bedrock, or the Anthropic API.",
                 details={"id": endpoint.id, "authMode": str(endpoint.auth_mode)},
             )
         if not endpoint.key_stored_by_mosaic:
@@ -1188,6 +1254,8 @@ class ModelEndpointService:
                 "Store the new key there, and MOSAIC and API Management read it from there.",
                 details={"id": endpoint.id, "reason": "keyNotStoredByMosaic"},
             )
+        if endpoint.is_anthropic_api() and is_admin_key(key.get_secret_value()):
+            raise ValidationError(ADMIN_KEY_MESSAGE, details={"id": endpoint.id})
         secret = await self._key_secret(endpoint)
         if secret is None or self._key_store is None:
             raise ConflictError(
@@ -1693,7 +1761,7 @@ class ModelEndpointService:
         read the key too. The key lives in a local for the length of that one call. Every failure
         is recorded rather than raised, so a registration survives a vault that was briefly
         unreachable. AWS has no unbilled read a Bedrock API key can make, so a Bedrock key is read
-        but never sent (ADR 0024).
+        but never sent (ADR 0024). An Anthropic key isn't sent either.
         """
 
         if endpoint.azure_cloud == "government":
@@ -1709,6 +1777,8 @@ class ModelEndpointService:
         access, status = await self._key_access(endpoint, secret, principal_id, vault_id)
         runtime = await self._key_runtime_access(endpoint.tenant_id, secret, vault_id)
         notes = BEDROCK_ENDPOINT_NOTES if endpoint.is_bedrock() else KEYED_ENDPOINT_NOTES
+        if endpoint.is_anthropic_api():
+            notes = ANTHROPIC_ENDPOINT_NOTES
         return endpoint.model_copy(
             update={
                 "access": access.model_copy(update={
@@ -1747,7 +1817,8 @@ class ModelEndpointService:
             secret.vault_name, vault_id, principal_id=principal_id, mosaic=True
         )
         bedrock = endpoint.is_bedrock()
-        if self._secret_resolver is None or (self._key_probe is None and not bedrock):
+        never_sent = bedrock or endpoint.is_anthropic_api()
+        if self._secret_resolver is None or (self._key_probe is None and not never_sent):
             return (
                 EndpointAccess(
                     can_read=False,
@@ -1826,6 +1897,24 @@ class ModelEndpointService:
                             "to AWS to check them, so an authorized gateway request is what "
                             "tells whether AWS accepts it."
                         ),
+                    ),
+                    ModelEndpointStatus.PENDING,
+                )
+            if endpoint.is_anthropic_api() and is_admin_key(key):
+                return (
+                    EndpointAccess(
+                        can_read=False,
+                        evaluation=AccessEvaluation.PROBE,
+                        message=ADMIN_KEY_MESSAGE,
+                    ),
+                    ModelEndpointStatus.DEGRADED,
+                )
+            if endpoint.is_anthropic_api():
+                return (
+                    EndpointAccess(
+                        can_read=False,
+                        evaluation=AccessEvaluation.NOT_EVALUATED,
+                        message=KEY_NOT_SENT_MESSAGE,
                     ),
                     ModelEndpointStatus.PENDING,
                 )
@@ -1998,6 +2087,10 @@ class ModelEndpointService:
                 "MOSAIC can't list AWS Bedrock's models with a Bedrock API key. Declare the model "
                 "IDs to serve instead, and check access again to re-read the key.",
                 details={"authMode": str(endpoint.auth_mode)},
+            )
+        if endpoint.is_anthropic_api():
+            raise ConflictError(
+                NO_DISCOVERY_MESSAGE, details={"authMode": str(endpoint.auth_mode)}
             )
         if endpoint.uses_backend_key():
             raise ConflictError(

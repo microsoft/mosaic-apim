@@ -7,6 +7,7 @@
 - [Endpoint and gateway access](#endpoint-and-gateway-access)
 - [Endpoints reached with an API key](#endpoints-reached-with-an-api-key)
 - [AWS Bedrock endpoints](#aws-bedrock-endpoints)
+- [Anthropic API endpoints](#anthropic-api-endpoints)
 - [Native Google Vertex AI and custom chat](#native-google-vertex-ai-and-custom-chat)
 
 [Model providers](model-providers.md) compares what each provider supports today, and explains how to
@@ -22,7 +23,8 @@ managed identity can't reach, such as one in another Microsoft Entra tenant, can
 registered by URL with an API key held in Key Vault; see
 [Endpoints reached with an API key](model-endpoints.md#endpoints-reached-with-an-api-key). A
 [model pool](model-pools.md) for Claude can also use Claude on
-[AWS Bedrock endpoints](model-endpoints.md#aws-bedrock-endpoints).
+[AWS Bedrock endpoints](model-endpoints.md#aws-bedrock-endpoints) and
+[Anthropic API endpoints](model-endpoints.md#anthropic-api-endpoints).
 
 Azure endpoints registered by resource ID have three separately checked access relationships:
 
@@ -139,8 +141,8 @@ the name between MOSAIC's last read and PUT. Avoid concurrent external deploymen
 account. Provisioning does not publish to APIM, create a grant, or add a pool member; batch
 deployments remain ineligible for synchronous publication and pools.
 
-API-key-only Azure registrations, AWS Bedrock, and OpenAI-compatible endpoints do not support this
-management workflow. Commercial and Government resources use their stored cloud and management
+API-key-only Azure registrations, AWS Bedrock, the Anthropic API, and OpenAI-compatible endpoints do
+not support this management workflow. Commercial and Government resources use their stored cloud and management
 connection throughout. See [ADR 0028](adr/0028-reviewed-azure-model-deployment.md).
 
 ## Native Google Vertex AI and custom chat
@@ -470,3 +472,54 @@ What MOSAIC does with it:
 - **It warns that token counting may fail on `bedrock-runtime`.** AWS documents the Anthropic
   API's token counting only on `bedrock-mantle` hosts, so a pool's plan says a token count sent to
   a `bedrock-runtime` member may fail. A governed pool doesn't offer token counting.
+
+## Anthropic API endpoints
+
+MOSAIC can use Claude directly from Anthropic, at `https://api.anthropic.com`, with an API key held in
+Key Vault. A model can be [published on its own](model-publishing.md#claude-from-the-anthropic-api) or
+join a Claude [model pool](model-pools.md#claude-on-the-anthropic-api). Requests to these models,
+prompts included, leave Azure, and Anthropic processes them.
+[ADR 0035](adr/0035-anthropic-api.md) records the design.
+
+1. **Create an API key** in the Claude Console, in the workspace whose models you want to serve. Don't
+   use an administrator key. It manages your whole organization and can't call a model. MOSAIC refuses
+   a Console administrator key you paste, and flags one it reads from Key Vault. It can't recognize one
+   made in claude.ai.
+2. **Register the endpoint.** On the Models page, **Register endpoint** > **Anthropic API**. Paste the
+   key, which MOSAIC keeps as it does an Azure key, or give the URI of the Key Vault secret that holds
+   it. The address is filled in, because there's only one. The same request is
+   `POST /api/v1/model-endpoints` with `provider` set to `anthropic`.
+3. **Declare the model IDs to serve**, such as `claude-sonnet-4-6`, up to 50.
+4. **Decide where requests are processed.** Turn on **Require US processing** to keep inference in the
+   United States. It's off by default.
+
+What MOSAIC does with it:
+
+- **It tells endpoints apart by name.** Every Anthropic customer shares one host, and a key belongs to
+  one workspace. Register one endpoint for each workspace, such as production and development, and
+  give each its own name.
+- **It never sends the key to Anthropic.** Registration and **Check access** only read the key from
+  Key Vault, and say so. A pool member on the endpoint is never more than *not confirmed*. The first
+  request through a gateway shows whether Anthropic accepts the key.
+- **It accepts only Anthropic's host.** Any other address, port or path is refused, because the
+  gateway sends that address a key.
+- **It leaves the price to an administrator**, under the `anthropic` cloud. See
+  [prices for the Anthropic API](pricing.md#the-anthropic-api).
+
+### Require US processing
+
+When this is on, the gateway sets `inference_geo` to `us` on every message, whatever the caller asked
+for. [Anthropic charges 10% more](https://platform.claude.com/docs/en/manage-claude/data-residency)
+for it, and MOSAIC adds that to its estimates. Models before Claude 4.6 refuse the setting, so calls to
+them fail while it's on. Token counts don't take it.
+
+When it's off, Anthropic follows its workspace's own default, which is anywhere unless you changed it,
+and a caller who sends `inference_geo` gets what they asked for. MOSAIC says requests may leave the
+United States when a model is reviewed, and doesn't block it.
+
+Changing the setting changes nothing on a gateway by itself. Review and apply each publication and
+pool that uses the endpoint again. Until then, they keep the setting they were last applied with.
+Estimates change straight away, for past days too.
+
+It covers where Anthropic runs the model. Where Anthropic stores data is a workspace setting in the
+Claude Console.

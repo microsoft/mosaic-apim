@@ -7,6 +7,7 @@
 - [Runtime request handling](#runtime-request-handling)
 - [Publishing and ownership](#publishing-and-ownership)
 - [Claude on AWS Bedrock](#claude-on-aws-bedrock)
+- [Claude on the Anthropic API](#claude-on-the-anthropic-api)
 - [Who can call a pool](#who-can-call-a-pool)
 - [Applying access safely](#applying-access-safely)
 - [Cost and usage](#cost-and-usage)
@@ -31,7 +32,8 @@ A pool runs on one gateway and takes that gateway's environment. It serves one v
 through one API shape ([ADR 0012](adr/0012-format-aware-model-publishing.md)), such as
 Anthropic Messages for Claude. Each **pool model** has the public name callers send, and its
 **members**: deployments of that model on any endpoint the gateway may front, including Claude
-models on [AWS Bedrock](model-endpoints.md#aws-bedrock-endpoints).
+models on [AWS Bedrock](model-endpoints.md#aws-bedrock-endpoints) and the
+[Anthropic API](model-endpoints.md#anthropic-api-endpoints).
 
 - A model's members must serve the same model in the same format. Members on different versions
   are refused unless the administrator allows mixed versions for that model.
@@ -45,7 +47,7 @@ models on [AWS Bedrock](model-endpoints.md#aws-bedrock-endpoints).
   So is a member with Azure's own spillover turned on, and a deployment that also serves another
   pool, because the pools then share its capacity.
 - Where callers name the model in the request body, as Anthropic Messages and Foundry Models do,
-  the policy replaces it with each member's deployment name or Bedrock model ID. In a breaker or
+  the policy replaces it with each member's deployment name or model ID. In a breaker or
   preferential pool, API Management picks among the members it reaches with the gateway's
   identity, so those must share one deployment name. Members reached with a key, and a linear
   pool's members, have no such limit.
@@ -77,8 +79,8 @@ writes from it:
   apply.
 - A Consumption-tier gateway has no backend pools or circuit breakers, so it runs only linear and
   fallback pools, and there a fallback pool's every request starts at tier 1.
-- **Members reached with an API key**, on an Azure endpoint registered with a key or on AWS
-  Bedrock, can't join an API Management backend pool, so each is a target of its own. In a breaker
+- **Members reached with an API key**, on an Azure endpoint registered with a key, on AWS Bedrock, or
+  on the Anthropic API, can't join an API Management backend pool, so each is a target of its own. In a breaker
   or preferential pool, the gateway tries each once, in the pool's order and with no circuit
   breaker, after the backend pool's attempts, or as soon as the backend pool has no member left.
   The plan says so for each model that has one, and in a preferential pool it warns when a
@@ -169,6 +171,29 @@ profile, the plan adds that AWS may process them in other regions too. Users are
 the portal never names a pool's members. An administrator who must tell them can say so in the
 model's display name. A Bedrock member's calls stay unpriced until an administrator names its
 cloud and adds a [price](analytics-reference.md#pricing).
+
+## Claude on the Anthropic API
+
+A Claude pool can also take models on
+[Anthropic API endpoints](model-endpoints.md#anthropic-api-endpoints), beside Foundry and AWS Bedrock.
+Each is reached with its endpoint's key, as a target of its own, and is never more than *not
+confirmed*. The plan says that Anthropic processes its requests outside Azure, and whether they stay
+in the United States.
+
+- **Each member gets its provider's own path.** Anthropic serves `/v1/messages`, and Foundry and
+  Bedrock serve `/anthropic/v1/messages`. Callers send the same path to every pool.
+- **The first and last one change the other members' addresses.** Adding the first Anthropic API
+  member to an applied pool, or removing the last, rewrites every member's backend. API Management
+  writes backends and policy one after another, so calls can fail for a short time while the change
+  applies. The plan warns about it. Apply it at a quiet time.
+- **US processing applies per member.** A member whose endpoint
+  [requires it](model-endpoints.md#require-us-processing) asks for it. If that attempt fails and the
+  gateway tries a member elsewhere, it sends what the caller originally sent. To keep every request in
+  the United States, check the other members too.
+- **Responses don't say who answered.** The gateway removes Anthropic's organization ID and request ID
+  headers from the pool's responses.
+
+A pool with no Anthropic API member is published exactly as before.
 
 ## Who can call a pool
 
@@ -270,8 +295,8 @@ page shows its routing, what it owns in API Management, each model's deployments
 capacity, weight and share, readiness, and a drain switch, how callers connect, what its policy
 does, and its run history. A deployment reached with an API key is marked **API key**, and in a
 breaker or preferential pool it shows when the pool tries it, in place of a weight. One an
-administrator declared is marked **Declared**, and a model on AWS Bedrock, which is both, is marked
-**AWS Bedrock**. The page's **Who can call it** card turns on governed access, and lists the
+administrator declared is marked **Declared**, and a model on AWS Bedrock or the Anthropic API, which
+is both, is marked **AWS Bedrock** or **Anthropic API**. The page's **Who can call it** card turns on governed access, and lists the
 grants in force, their limits, and each cost center's pooled quota. The plan's **Pool access
 review** shows what changes for callers before anyone applies it. **Entitlements** grants a pool's
 models, **Approvals** says the pool's plan applies an approved grant, **Connections** shows the
