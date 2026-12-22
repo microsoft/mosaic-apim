@@ -802,6 +802,11 @@ textarea { font: inherit; }
 
 .usage-kpi-card .fui-Text { color: var(--mosaic-text-muted); }
 
+.usage-kpi-minimum {
+  font-size: 14px;
+  font-weight: 600;
+}
+
 .usage-section {
   margin-top: 18px;
   padding: 20px;

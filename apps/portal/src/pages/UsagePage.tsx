@@ -39,6 +39,7 @@ import type {
 import {
   accessLabel,
   aggregateUsage,
+  atLeast,
   attributionExplanation,
   environmentSort,
   formatCount,
@@ -56,6 +57,7 @@ import {
   rowTitle,
   rowContextLabel,
   matchesEnvironmentFilter,
+  mayMissCalls,
   usageTrackingLabel,
 } from '../usage-format'
 
@@ -120,13 +122,13 @@ function combineRecentHours(rows: UsageResourceRow[], fallback: UsageHourPoint[]
   return Array.from(hours.values()).sort((a, b) => a.hour.localeCompare(b.hour))
 }
 
-function KpiCard({ title, value, detail }: { title: string; value: string; detail?: ReactNode }) {
+function KpiCard({ title, value, detail, minimum }: { title: string; value: string; detail?: ReactNode; minimum?: boolean }) {
   return (
     <Card className="usage-kpi-card">
       <Text size={200} weight="semibold">
         {title}
       </Text>
-      <strong>{value}</strong>
+      <strong>{minimum && <span className="usage-kpi-minimum">At least </span>}{value}</strong>
       {detail && <Text size={200}>{detail}</Text>}
     </Card>
   )
@@ -185,7 +187,7 @@ function FreshnessNotice({ report }: { report: MyUsageReport }) {
     : "Measured from gateway logs. Recent calls can take a few minutes to appear."
   const showDataFrom =
     freshness?.dataFrom && freshness.dataFrom > report.start
-      ? `MOSAIC has complete data from ${formatUtcDate(freshness.dataFrom)}, later than the selected period.`
+      ? `MOSAIC has ${mayMissCalls(report.byResource) ? '' : 'complete '}data from ${formatUtcDate(freshness.dataFrom)}, later than the selected period.`
       : null
   const intent =
     freshness?.status === 'failing'
@@ -199,6 +201,7 @@ function FreshnessNotice({ report }: { report: MyUsageReport }) {
         <MessageBarTitle>Measured figures</MessageBarTitle>
         {body}
         {showDataFrom && <p>{showDataFrom}</p>}
+        {mayMissCalls(report.byResource) && <p>“At least” marks figures that include a gateway whose calls can go unreported.</p>}
       </MessageBarBody>
     </MessageBar>
   )
@@ -224,8 +227,11 @@ function EnvironmentBreakdown({
   currency,
   environments,
   showCost,
+  minimums,
 }: {
   rows: UsageEnvironmentBreakdown[]
+  /** The environments whose figures may be missing calls. */
+  minimums: Set<string | null>
   currency: string
   environments?: PortalEnvironment[]
   showCost: boolean
@@ -254,7 +260,7 @@ function EnvironmentBreakdown({
                 <Text size={200}>
                   {measured === 0
                     ? 'Usage unavailable'
-                    : `${formatCount(row.requests, 'request')} · ${formatCount(row.totalTokens, 'token')}`}
+                    : `${atLeast(formatCount(row.requests, 'request'), minimums.has(row.environment))} · ${formatCount(row.totalTokens, 'token')}`}
                   {showCost &&
                     measured > 0 &&
                     ` · ${
@@ -274,8 +280,8 @@ function EnvironmentBreakdown({
   )
 }
 
-function QuotaView({ quota }: { quota: UsageQuota }) {
-  const label = quotaLabel(quota)
+function QuotaView({ quota, minimum }: { quota: UsageQuota; minimum: boolean }) {
+  const label = quotaLabel(quota, minimum)
   const status = quotaStatus(quota)
   const className =
     status === 'reached'
@@ -396,7 +402,7 @@ function CostCenterUsageSection({ costCenters }: { costCenters?: CostCenterUsage
             <div>
               <strong>{costCenter.costCenter.name} · {costCenter.costCenter.code}</strong>
               <small>
-                Since {formatUtcDate(costCenter.monthStart)} · {formatCount(costCenter.requests, 'request')} ·{' '}
+                Since {formatUtcDate(costCenter.monthStart)} · {atLeast(formatCount(costCenter.requests, 'request'), costCenter.bestEffort)} ·{' '}
                 {formatCount(costCenter.totalTokens, 'token')}
               </small>
             </div>
@@ -557,6 +563,9 @@ function ResourceTable({
                       {row.costCenter.name} · <span className="nowrap">{row.costCenter.code}</span>
                     </small>
                   )}
+                  {row.selfHosted && (
+                    <small>{row.selfHosted === 'bestEffort' ? 'At least: its gateway can lose calls' : "Not counted: its gateway doesn't report calls yet"}</small>
+                  )}
                 </th>
                 <td>
                   <EnvironmentBadge azureCloud={row.azureCloud ?? row.resourceSummary.azureCloud ?? 'commercial'} environment={row.environment} environments={environments} />
@@ -599,6 +608,7 @@ function ResourceTable({
                         <QuotaView
                           key={`${row.entitlementId}:${quota.metric}:${quota.period}:${quota.windowStart}`}
                           quota={quota}
+                          minimum={row.selfHosted === 'bestEffort'}
                         />
                       ))}
                     </div>
@@ -656,6 +666,7 @@ export function UsagePage() {
     return aggregateUsage(usage.data, { environment: environmentFilter, resource: resourceFilter, azureCloud: cloudFilter })
   }, [usage.data, environmentFilter, resourceFilter, cloudFilter])
   const showCost = usage.data ? hasCost(usage.data) : false
+  const minimum = filtered ? mayMissCalls(filtered.byResource) : false
   const recentHours = useMemo(() => {
     if (!usage.data || !filtered) return []
     // The report's own hours cover every grant, so they can stand in only when nothing is filtered out.
@@ -777,9 +788,10 @@ export function UsagePage() {
           ) : (
             <>
               <div className="usage-kpi-grid">
-                <KpiCard title="Requests" value={formatNumber(filtered.totals.requests)} />
+                <KpiCard title="Requests" minimum={minimum} value={formatNumber(filtered.totals.requests)} />
                 <KpiCard
                   title="Tokens"
+                  minimum={minimum}
                   value={formatNumber(filtered.totals.totalTokens)}
                   detail={`Prompt ${formatNumber(filtered.totals.promptTokens)} · Completion ${formatNumber(
                     filtered.totals.completionTokens,
@@ -788,6 +800,7 @@ export function UsagePage() {
                 {filtered.totals.errors !== null && filtered.totals.errors !== undefined && (
                   <KpiCard
                     title="Errors and throttling"
+                    minimum={minimum}
                     value={formatNumber(filtered.totals.errors)}
                     detail={`${formatNumber(filtered.totals.throttled ?? 0)} throttled · ${formatNumber(
                       filtered.totals.quotaRefused ?? 0,
@@ -797,6 +810,7 @@ export function UsagePage() {
                 {showCost && (
                   <KpiCard
                     title="Estimated cost"
+                    minimum={minimum && filtered.totals.estimatedCost !== null}
                     value={formatCurrency(filtered.totals.estimatedCost, usage.data.currency)}
                     detail={
                       filtered.totals.costExcludedResources > 0
@@ -838,6 +852,7 @@ export function UsagePage() {
               {section === 'breakdowns' && <>
               <EnvironmentBreakdown
                 rows={filtered.byEnvironment}
+                minimums={new Set(filtered.byResource.filter((row) => row.selfHosted).map((row) => row.environment))}
                 currency={usage.data.currency}
                 environments={environments.data}
                 showCost={showCost}

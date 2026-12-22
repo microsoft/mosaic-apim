@@ -285,6 +285,25 @@ The time range decides how the figures are grouped. All times are UTC.
 
 ## What the figures mean
 
+### “At least”
+
+A figure marked **At least** includes a [self-hosted gateway](self-hosted-gateways.md). That
+gateway sends no resource logs, so MOSAIC counts its calls from the traces and metrics it sends to
+Application Insights. Microsoft doesn't guarantee that all of them arrive, and one that's lost is
+never sent again. The true figure is the one shown, or more.
+
+- **Totals** are marked when anything in them could be missing calls, even if none was counted.
+  Apply a filter that leaves the self-hosted gateway out, and the mark goes.
+- **Rows** are marked for the API, its deployment, and the people, grants, and cost centers that
+  use it. A deployment that an Azure-managed gateway also calls is marked too.
+- **Budgets** show spend as a minimum, but act on it as it stands. Raising a budget still lifts a
+  block, because no better figure will arrive later.
+- **Rates** such as the error rate leave out calls that never reported how they ended. They're not
+  minimums, so they have no mark.
+
+A self-hosted gateway that MOSAIC doesn't read yet has no figures of its own. The portal says its
+calls aren't counted, and the Limits tab shows its use as unknown. Neither shows zero.
+
 ### Calls
 
 Every call to a governed API counts as a request, including calls the gateway refused. Each call has
@@ -440,6 +459,8 @@ Access hygiene always covers the last 30 days, whatever range is chosen.
 - **Unused grants** had no calls. MOSAIC judges a grant only when its gateway's figures cover the
   whole 30 days and are at most a day old, and the grant is older than the 30 days. **Last used**
   looks back 12 months.
+- Grants that a self-hosted gateway serves are never listed as unused, and nor are their keys. Calls
+  to them can go unreported, and the gateway's traces don't say whether a call used a key.
 - **Unused keys** belong to grants whose calls all came with a token, while keys are turned on.
   Consider turning keys off.
 - **Untracked grants** are grants MOSAIC can't measure: grants to MOSAIC groups, because the gateway
@@ -454,7 +475,8 @@ its characters correctly. A cell that starts with `=`, `+`, `-`, or `@` gets a l
 so a spreadsheet doesn't run it as a formula. The file is named for the table and its first and
 last day, such as `mosaic-people-20260901-20260930.csv`. Tables that show cost export a
 **Cost (USD)** column, empty where MOSAIC has no price, and the Cost tab also exports a chargeback
-by month. **Model use through MCP servers** exports as `mosaic-onBehalf-<first>-<last>.csv`, with
+by month. Tables of use end with a **May be missing calls** column, which is `true` where the console
+says [At least](#at-least). **Model use through MCP servers** exports as `mosaic-onBehalf-<first>-<last>.csv`, with
 each person's and application's name and object ID beside the MCP server. The chargeback splits an
 application's grant into a row for each person its model calls were made for, still charged to the
 application's cost center. [Pricing](pricing.md#chargeback) explains its columns.

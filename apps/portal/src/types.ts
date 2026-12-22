@@ -456,6 +456,11 @@ export interface UsageResourceRow {
   bound: boolean
   linkedBy: 'gatewayLog' | 'subscription' | null
   attribution: UsageAttribution
+  /**
+   * Set when a self-hosted gateway serves the resource. `bestEffort` figures are a minimum, because
+   * its reports can be lost. `notReported` calls aren't counted at all.
+   */
+  selfHosted?: 'bestEffort' | 'notReported' | null
   model: string | null
   requests: number | null
   promptTokens: number | null
@@ -533,6 +538,8 @@ export interface CostCenterUsage {
   monthStart: string
   requests: number
   totalTokens: number
+  /** A self-hosted gateway serves something charged to it, so the totals are a minimum. */
+  bestEffort?: boolean
   resources: CostCenterResourceUsage[]
 }
 
@@ -562,6 +569,8 @@ export interface PersonalBudgetLimit {
   share: number | null
   /** Some of your usage has no price, so you've used at least `used`, or an unknown amount. */
   lowerBound: boolean
+  /** Some of your calls may not have been reported, so you've used at least `used`. */
+  bestEffort?: boolean
   resetsAt: string
 }
 
