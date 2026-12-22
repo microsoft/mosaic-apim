@@ -69,11 +69,16 @@ from mosaic_api.integrations.backend_keys import (
     strip_caller_credentials,
 )
 from mosaic_api.integrations.bedrock import (
-    BEDROCK_NOTES,
     BEDROCK_REDIRECT_BODY,
     BEDROCK_REMOVED_RESPONSE_HEADERS,
     MESSAGES_PATH,
     is_standalone,
+    standalone_notes,
+)
+from mosaic_api.integrations.bedrock_govcloud import (
+    StandaloneContract,
+    key_allowed_on_government,
+    standalone_contract,
 )
 from mosaic_api.integrations.chat_policy import (
     CHAT_FORWARD_NOTES,
@@ -104,7 +109,18 @@ from mosaic_api.integrations.policy_text import (
     _variable as _variable,
 )
 from mosaic_api.integrations.tag_policy import append_tags, describe_tags
+from mosaic_api.integrations.token_exchange import EXCHANGE_TRACE_PREFIX, append_token_exchange
 from mosaic_api.integrations.trace_keys import trace_pairs
+from mosaic_api.integrations.vertex_policy import (
+    VERTEX_FORWARD_NOTES,
+    VERTEX_REDIRECT_BODY,
+    VERTEX_REMOVED_RESPONSE_HEADERS,
+    VERTEX_REQUEST_REFUSED,
+    append_vertex_route,
+    google_token_exchange,
+    is_vertex,
+    vertex_request_guard,
+)
 from mosaic_api.role_budgets import BLOCKED_PEOPLE_NAMED_VALUES
 
 MAX_FRAGMENT_BYTES = 512 * 1024
@@ -722,6 +738,14 @@ def describe_denial_trace(facet: PolicyFacet) -> None:
     facet.attributes = {"trace": "denial"}
 
 
+def describe_exchange_trace(facet: PolicyFacet) -> None:
+    facet.summary = "Records which sign-in step failed when the gateway can't sign in."
+    facet.details = [
+        "It holds a fixed step number, never a token or what the provider answered.",
+    ]
+    facet.attributes = {"trace": "sign-in"}
+
+
 def classify_traces(
     fragment: ET.Element,
     facets: Sequence[PolicyFacet],
@@ -737,7 +761,7 @@ def classify_traces(
 
     traces = iter(element for element in fragment.iter() if element.tag == "trace")
     kept: list[PolicyFacet] = []
-    denial_described = False
+    denial_described = exchange_described = False
     for facet in facets:
         if facet.element != "trace":
             kept.append(facet)
@@ -749,6 +773,11 @@ def classify_traces(
                 continue
             denial_described = True
             describe_denial_trace(facet)
+        elif EXCHANGE_TRACE_PREFIX in message:
+            if exchange_described:
+                continue
+            exchange_described = True
+            describe_exchange_trace(facet)
         else:
             describe_grant_attribution_trace(
                 facet, has_group_grants=has_group_grants, message=message, tags=tags
@@ -762,7 +791,11 @@ def _validate(publication: Publication, snapshot: ModelAccessSnapshot) -> None:
         raise ValidationError(
             "The publication and applied access snapshot must use the same cloud."
         )
-    if snapshot.azure_cloud == "government" and publication.backend_key_name is not None:
+    if (
+        snapshot.azure_cloud == "government"
+        and publication.backend_key_name is not None
+        and not key_allowed_on_government(publication.provider, publication.api_shape)
+    ):
         raise ValidationError("Government model backends require Government managed identity.")
     validate_cloud_access(
         snapshot.azure_cloud,
@@ -2257,6 +2290,13 @@ def _operations_facet(
     if publication.api_shape == ApiShape.ANTHROPIC_MESSAGES:
         summary = "Governed access permits only the Anthropic Messages operation."
         denied = "All other operations, including token counting, are denied."
+    elif is_vertex(publication):
+        summary = "Governed access permits only Gemini's two generate operations."
+        denied = (
+            "Requests with fields outside the declared contract, remote media, audio, files or "
+            "tools Google runs are denied."
+        )
+        pinned = "The route names the model, and a different model in the request is denied."
     elif is_external_chat(publication):
         summary = "Governed access permits only chat completions within the declared contract."
         denied = (
@@ -2361,7 +2401,12 @@ def _facets(
         has_group_grants=enabled_group_grants > 0,
         tags=snapshot.tags,
     )
-    for facet in [*fragment_facets, *api_analysis.facets]:
+    api_facets = (
+        api_analysis.facets
+        if publication.vertex is None
+        else classify_traces(api, api_analysis.facets, has_group_grants=False)
+    )
+    for facet in [*fragment_facets, *api_facets]:
         facet.managed_by_mosaic = True
         if facet.section == PolicySection.UNKNOWN:
             facet.section = PolicySection.INBOUND
@@ -2412,8 +2457,9 @@ def governed_operations(publication: Publication) -> tuple[OperationSpec, ...]:
     return operations
 
 
-def _bedrock_request_guard(fragment: ET.Element) -> None:
-    # Sonnet 5's documented 128K provider bound is not a MOSAIC generation default.
+def _bedrock_request_guard(fragment: ET.Element, contract: StandaloneContract) -> None:
+    # The model's documented provider bound is not a MOSAIC generation default.
+    maximum, thinking = contract.max_output_tokens, contract.thinking
     _reject(
         fragment,
         _expression([
@@ -2426,13 +2472,13 @@ def _bedrock_request_guard(fragment: ET.Element) -> None:
             "{ return true; }",
             'var maximum = body["max_tokens"];',
             "if (maximum == null || maximum.Type != JTokenType.Integer ||",
-            "    (decimal)maximum <= 0 || (decimal)maximum > 128000) { return true; }",
+            f"    (decimal)maximum <= 0 || (decimal)maximum > {maximum}) {{ return true; }}",
             'var stream = body["stream"];',
             "if (stream != null && stream.Type != JTokenType.Boolean) { return true; }",
             'var thinking = body["thinking"];',
             'if (thinking != null && (!(thinking is JObject) || '
-            '((string)thinking["type"] != "adaptive" && '
-            '(string)thinking["type"] != "disabled") || '
+            f'((string)thinking["type"] != "{thinking[0]}" && '
+            f'(string)thinking["type"] != "{thinking[1]}") || '
             'thinking["budget_tokens"] != null)) { return true; }',
             'var tier = body["service_tier"];',
             'if (tier != null) { return true; }',
@@ -2457,7 +2503,7 @@ def _bedrock_request_guard(fragment: ET.Element) -> None:
         with_caller=True,
         message=(
             "Invalid or unsupported Bedrock Messages request. Use max_tokens from 1 to "
-            "128000, native client tools, adaptive/disabled thinking, omit service_tier "
+            f"{maximum}, native client tools, {'/'.join(thinking)} thinking, omit service_tier "
             "and anthropic-version 2023-06-01 without beta headers."
         ),
     )
@@ -2476,11 +2522,9 @@ def render_governed_policy(
     The supplied snapshot, rather than mutable publication access settings or grants, is the
     authority for this rendering. Only the publication's identity and routing metadata are used.
     """
-    if publication.api_shape == ApiShape.VERTEX_GEMINI:
-        raise ValidationError(
-            "MOSAIC can't sign in to Google from a gateway yet, so it writes no forwarding policy "
-            "for Vertex AI."
-        )
+    vertex = is_vertex(publication)
+    if vertex and publication.backend_key_name is not None:
+        raise ValidationError("MOSAIC signs in to Google without a key and never sends one.")
     external_chat = is_external_chat(publication)
     if external_chat and publication.backend_key_name is None:
         raise ValidationError(
@@ -2509,15 +2553,15 @@ def render_governed_policy(
         )
         _operation_guard(fragment, publication, operations)
         if is_standalone(publication):
-            _bedrock_request_guard(fragment)
-        if external_chat:
+            _bedrock_request_guard(fragment, standalone_contract(publication.deployment_name))
+        if external_chat or vertex:
             _reject(
                 fragment,
-                _expression(chat_request_guard()),
+                _expression(chat_request_guard() if external_chat else vertex_request_guard()),
                 reason="request",
                 code=400,
                 with_caller=True,
-                message=CHAT_REQUEST_REFUSED,
+                message=CHAT_REQUEST_REFUSED if external_chat else VERTEX_REQUEST_REFUSED,
             )
         _variable(
             fragment,
@@ -2555,7 +2599,7 @@ def render_governed_policy(
             },
         )
         key_name = publication.backend_key_name
-        if key_name is not None:
+        if key_name is not None or vertex:
             # A key-authenticated backend could honour a credential the managed identity path
             # never had to remove, so every one goes before the gateway's key is set (ADR 0018).
             strip_caller_credentials(
@@ -2583,9 +2627,11 @@ def render_governed_policy(
         append_publication_route(fragment, publication)
         if external_chat:
             append_chat_route(fragment)
+        if vertex:
+            append_vertex_route(fragment, publication)
         if key_name is not None:
             set_backend_key(fragment, shape=publication.api_shape, named_value=key_name)
-        else:
+        elif publication.vertex is None:
             auth_attributes = {
                 "resource": managed_identity_resource(
                     publication.api_shape, azure_cloud=snapshot.azure_cloud
@@ -2641,6 +2687,10 @@ def render_governed_policy(
         )
     ET.SubElement(inbound, "base")
     ET.SubElement(inbound, "include-fragment", {"fragment-id": publication.fragment_name})
+    if publication.vertex is not None:
+        # Not in the fragment, which can't look up a cached token. The fragment has already
+        # refused the call or removed the caller's credentials by the time this runs.
+        append_token_exchange(inbound, google_token_exchange(publication.vertex))
     if is_standalone(publication):
         append_owned_forward(
             policies,
@@ -2652,6 +2702,12 @@ def render_governed_policy(
             policies,
             removed_headers=CHAT_REMOVED_RESPONSE_HEADERS,
             redirect_body=CHAT_REDIRECT_BODY,
+        )
+    elif vertex:
+        append_owned_forward(
+            policies,
+            removed_headers=VERTEX_REMOVED_RESPONSE_HEADERS,
+            redirect_body=VERTEX_REDIRECT_BODY,
         )
     else:
         backend = ET.SubElement(policies, "backend")
@@ -2666,7 +2722,21 @@ def render_governed_policy(
     api_policy_xml = _serialize(policies)
     facets, unrecognized = _facets(publication, snapshot, fragment, policies, operations)
     facets = publication_facets(facets, publication)
-    if is_standalone(publication) or external_chat:
+    if vertex:
+        facets.append(PolicyFacet(
+            kind=PolicyFacetKind.AUTHENTICATION,
+            element="send-request",
+            section=PolicySection.INBOUND,
+            summary="Signs in to Google with the gateway's own identity. No Google key is stored.",
+            details=[
+                "Asks Microsoft Entra for a token, trades it at Google's token service, then for "
+                "a one-hour token of the endpoint's service account.",
+                "Keeps that token in the gateway's own memory until shortly before it expires.",
+                "If any step fails the call ends with a 502. There is no other way to sign in.",
+            ],
+            managed_by_mosaic=True,
+        ))
+    if is_standalone(publication) or external_chat or vertex:
         facets.append(PolicyFacet(
             kind=PolicyFacetKind.AUTHORIZATION,
             element="forward-request",
@@ -2674,10 +2744,14 @@ def render_governed_policy(
             summary=(
                 "Forwards each call once to the approved address, unbuffered. Redirects are "
                 "refused."
-                if external_chat
+                if external_chat or vertex
                 else "Owns one unbuffered Bedrock inference forward; redirects are refused."
             ),
-            details=list(CHAT_FORWARD_NOTES if external_chat else BEDROCK_NOTES),
+            details=list(
+                CHAT_FORWARD_NOTES if external_chat
+                else VERTEX_FORWARD_NOTES if vertex
+                else standalone_notes(publication)
+            ),
             attributes={"buffer-response": "false", "follow-redirects": "false",
                         "inherited-backend": "intentionally replaced"},
             managed_by_mosaic=True,

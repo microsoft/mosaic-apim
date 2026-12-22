@@ -156,8 +156,11 @@ A save names the read it was based on (`evidenceRunId`, `evidenceDigest`) and th
 replaces (`expectedRevision`). It's refused if either has moved on.
 
 Removing a registration hides its discovery records, and registering the account again starts a new
-baseline. There's no scheduled detection or automatic onboarding;
-[#209](https://github.com/microsoft/mosaic-apim/issues/209) tracks those.
+baseline.
+
+To have MOSAIC read the catalog on a schedule, tell administrators what is new, and prepare the
+deployment, see [Onboard new models](model-onboarding.md). A read here and a scheduled one save the
+same records, so either finds the same models.
 
 ## Deploy a new Azure model
 
@@ -244,38 +247,37 @@ them are confirmed. These checks ship with MOSAIC; you don't run them.
 [ADR 0037](adr/0037-forwarding-to-openai-compatible-endpoints.md) explains them, and
 [verification](verification.md#models-outside-azure) records the evidence.
 
-### Native Vertex contract
+### Google Vertex AI
 
-Choose **Google Vertex AI** and supply an exact Google Cloud project ID. The bounded contract is
-native Vertex **v1**, **gemini-3.8-flash**, Standard PayGo **us multi-region**, at the fixed
-`https://aiplatform.us.rep.googleapis.com` origin. This is not a US single-region deployment,
-the OpenAI compatibility endpoint, a model discovery service, or an automatic global fallback.
-Routes bind the project, `us` location, publisher and exact model:
+MOSAIC serves one model from Vertex AI: **Gemini 3.8 Flash** from Google's U.S. multi-region, in
+Google's own request format. [Set up Google Cloud](google-vertex-setup.md) first. Then choose
+**Google Vertex AI** and give:
 
-```text
-/v1/projects/{project}/locations/us/publishers/google/models/gemini-3.8-flash:generateContent
-/v1/projects/{project}/locations/us/publishers/google/models/gemini-3.8-flash:streamGenerateContent?alt=sse
-```
+| Field | What it is |
+| --- | --- |
+| Google Cloud project ID | The project that's billed |
+| Google service account | The account the gateway acts as |
+| Google identity provider | The full name of the provider that trusts your Entra tenant |
+| Microsoft Entra application ID URI | What the gateway asks Entra for a token for. The provider has to allow the same value |
 
-Three authentication choices retain independent configuration and unresolved proof:
+**How the gateway signs in.** It swaps its own Azure identity's token for a Google token that lasts
+an hour, and keeps that in its memory. No Google key is stored anywhere. If signing in fails, the
+call ends with a 502, and there's no other method to fall back to.
+[ADR 0043](adr/0043-token-exchange-for-other-clouds.md) has the details.
 
-| Choice | Stored intent | Still unproven for APIM execution |
-| --- | --- | --- |
-| Workload identity federation | Exact federation audience and service account; no backend secret | Gateway managed-identity subject token, fixed STS exchange and exact service-account impersonation |
-| Service-account signing | Exact service account and Key Vault reference; no pasted private key | Gateway-supported restricted-runtime signing, short-lived OAuth exchange, key representation and rotation |
-| Google authorization key | Key Vault reference to an operator-managed key | Service-account-bound authorization-key restrictions, exact native US route and streaming acceptance |
+**What callers can send.** Google's `generateContent` and `streamGenerateContent` requests, with
+text, inline PNG or JPEG images, and functions the caller's own application runs. Remote files,
+audio, video and tools that Google runs, such as search, are refused with a 400. So is an image or
+file inside a function's result; send an image as a part of its own. Thought signatures pass through
+unchanged. The gateway writes the Google address itself, so a caller can't choose
+another project, location or model.
 
-These choices never fall back to one another. A Google API key without an authorized principal
-is not assumed to confer IAM access. The Google Azure federation guide describes VMs, not proof
-that APIM supports this exchange. Saving a secret reference neither reads it nor proves signing.
-MOSAIC does not enable an unproved signer, egress configuration or key route.
+**Checking access.** Only the gateway can sign in to Google, so MOSAIC checks that the settings are
+complete and nothing more. An authorized call tells whether Google accepts them.
 
-The bounded request envelope allows inline PNG/JPEG images and application-executed functions.
-Native thought signatures and thinking defaults remain opaque and are not rewritten. Remote
-media, audio/video, hosted search/code tools and pools are outside this release. Native streaming
-uses a separate operation; APIM token-policy documentation listing a schema is not proof of
-recognition or counters for that operation. Missing accounting evidence means unknown, not zero
-cost or free usage.
+An endpoint registered earlier with a service-account key or an API key can't be published, because
+MOSAIC doesn't support those methods. One registered without an application ID URI can't either.
+Remove it and register it again.
 
 ### OpenAI-compatible endpoints
 
@@ -546,12 +548,17 @@ in Key Vault. Requests to these models, prompts included, leave Azure, and AWS p
 
 What MOSAIC does with it:
 
-- **It registers a host once.** Every AWS account in a region shares the region's hosts. To use
-  another key, replace the endpoint's key. The region comes from the host. FIPS, China, and
-  control-plane hosts are refused, and so is a model ARN, which provisioned throughput needs.
+- **It registers a host once for each Azure cloud.** Every AWS account in a region shares the
+  region's hosts. To use another key, replace the endpoint's key. The region comes from the host.
+  FIPS, China, and control-plane hosts are refused, and so is a model ARN, which provisioned
+  throughput needs. FIPS hosts are refused because AWS documents the Messages API only on
+  `bedrock-runtime` and `bedrock-mantle`, and doesn't say whether a FIPS host serves it or accepts
+  a Bedrock API key.
 - **Pools remain supported.** Standalone governed publication is also available for the exact
   `anthropic.claude-sonnet-5` declaration on `https://bedrock-mantle.us-east-1.api.aws`,
-  on an APIM v2 gateway. Other model/origin tuples are shown as not publishable with a reason.
+  on an APIM v2 gateway. An Azure Government gateway can also publish
+  `anthropic.claude-sonnet-5-5` on `https://bedrock-mantle.us-gov-west-1.api.aws`. Other
+  model/origin tuples are shown as not publishable with a reason.
   See [standalone Bedrock publication](model-publishing.md#standalone-bedrock).
 - **Registration never sends the key to AWS.** AWS has no unbilled request a Bedrock API key can make, so
   registration and **Check access** only read the key from Key Vault, and say so. A pool member on
@@ -569,6 +576,40 @@ What MOSAIC does with it:
 - **It warns that token counting may fail on `bedrock-runtime`.** AWS documents the Anthropic
   API's token counting only on `bedrock-mantle` hosts, so a pool's plan says a token count sent to
   a `bedrock-runtime` member may fail. A governed pool doesn't offer token counting.
+
+### For Azure Government gateways
+
+An Azure Government gateway can call Claude on Bedrock too. The key has to be in an Azure Government
+Key Vault, because the gateway reads it from there with its own identity.
+[ADR 0041](adr/0041-bedrock-from-azure-government.md) explains the design.
+
+1. **Connect Azure Government** if you haven't:
+   [Configure a management connection](azure-government.md#configure-a-management-connection).
+2. **Store the Bedrock API key** as a secret in an Azure Government Key Vault. For AWS GovCloud (US),
+   create the key in your GovCloud account.
+3. **Assign two roles on that vault.** Give each gateway's managed identity **Key Vault Secrets
+   User**, so it can read the key. Give the connection's service principal **Reader**, so MOSAIC can
+   check that the vault and secret exist and who can read them. Reader doesn't show secret values.
+4. **Register the host.** On the **AWS Bedrock** tab, answer **Which gateways will call this
+   endpoint?** with **Azure Government gateways**. Choose the connection, then give the host, the
+   secret's URI and the model IDs. Through the API, add `azureCloud` set to `government`,
+   `azureConnectionId` and `credentialSecretUri`.
+
+What's different:
+
+- **Prompts leave Azure Government.** The form, the endpoint's page and every review say which AWS
+  region they go to. With a cross-region model ID, such as `us-gov.anthropic.<model>`, AWS may
+  process them in other regions too. Any Bedrock region is accepted. If it's a commercial AWS
+  region, MOSAIC says so plainly and leaves the decision to you.
+- **MOSAIC never reads the key.** It can't take a pasted key, because its own vault is in commercial
+  Azure. **Check access** reports whether the secret exists, is enabled and can be read by each
+  gateway. It can't tell whether the value is right.
+- **You rotate the key in the vault.** Add a new version of the same secret, and allow for API
+  Management's refresh delay of up to four hours.
+- **You can limit calls, not tokens.** API Management counts Claude tokens only on v2 tiers, which
+  Azure Government doesn't have.
+- **AWS bills GovCloud usage through your standard AWS account.** See
+  [Pricing](pricing.md#connections-and-least-privilege).
 
 ## Anthropic API endpoints
 

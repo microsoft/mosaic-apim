@@ -520,6 +520,30 @@ def _rewrite_uri(element: ET.Element) -> PolicyFacet:
     )
 
 
+def _send_request(element: ET.Element) -> PolicyFacet:
+    # The address is left out: a customer's own policy can carry a credential in it.
+    return PolicyFacet(
+        kind=PolicyFacetKind.ROUTING,
+        element=element.tag,
+        summary="Calls another service from the gateway while it handles the request.",
+        confidence=FacetConfidence.PARTIAL,
+        attributes=_attributes(element, "mode", "timeout"),
+    )
+
+
+def _cache_value(element: ET.Element) -> PolicyFacet:
+    reads = element.tag == "cache-lookup-value"
+    return PolicyFacet(
+        kind=PolicyFacetKind.CACHING,
+        element=element.tag,
+        summary=(
+            "Reads a value from the gateway cache." if reads
+            else "Keeps a value in the gateway cache."
+        ),
+        attributes=_attributes(element, "caching-type"),
+    )
+
+
 def _set_variable(element: ET.Element) -> PolicyFacet:
     name = element.get("name") or "a variable"
     return PolicyFacet(
@@ -619,6 +643,9 @@ _RECOGNIZERS: dict[str, Callable[[ET.Element], PolicyFacet]] = {
     "azure-openai-semantic-cache-store": _semantic_cache_store,
     "cache-lookup": _cache_lookup,
     "cache-store": _cache_store,
+    "cache-lookup-value": _cache_value,
+    "cache-store-value": _cache_value,
+    "send-request": _send_request,
     "llm-content-safety": _content_safety,
     "include-fragment": _include_fragment,
     "ip-filter": _ip_filter,

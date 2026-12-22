@@ -27,7 +27,9 @@ to understand the boundaries, then follow the guide for the task you need to per
 | Upgrade an existing environment, verify it, or recover safely | [Upgrades and recovery](upgrades.md) |
 | Register gateways, inspect APIs, import resources, or register an MCP server | [Gateway onboarding and inventory](gateways.md) |
 | Register endpoints, check runtime readiness, or explicitly create an Azure model deployment | [Model endpoints](model-endpoints.md) |
+| Watch for new models, and deploy them by policy with or without asking | [Onboard new models](model-onboarding.md) |
 | See which providers work today, or add one | [Model providers](model-providers.md) |
+| Get a Google Cloud project ready for Gemini on Vertex AI | [Set up Google Cloud](google-vertex-setup.md) |
 | Publish or unpublish an individual model through a reviewed plan | [Model publishing](model-publishing.md) |
 | Run a gateway in a private network, on-premises or in another cloud, and prove it before opening it | [Self-hosted gateways](self-hosted-gateways.md) |
 | Route compatible models across multiple deployments and regions | [Model pools](model-pools.md) |

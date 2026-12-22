@@ -79,7 +79,7 @@ Applying creates, in dependency order:
 | 3 | `mosaic-*` policy fragment | Backend authentication (the gateway's managed identity, or the endpoint's key from the named value), routing to the backend, and, where the gateway's tier supports them, token limit and token metric |
 | 4 | API | The route, created with no `serviceUrl` so removing the fragment fails closed |
 | 5 | Operations | A curated, versioned set per API shape |
-| 6 | API policy | A thin `<include-fragment>` of the MOSAIC fragment |
+| 6 | API policy | A thin `<include-fragment>` of the MOSAIC fragment. For Vertex AI, the sign-in to Google follows it |
 | 7 | Product | Carries the API |
 | 8 | Product/API link | |
 | 9 | Subscription | Only when the publication requires one |
@@ -99,7 +99,8 @@ that it couldn't read the secret, saying what to grant. Its fragment first remov
 a caller could send (`api-key`, `x-api-key`, `Authorization`, `Ocp-Apim-Subscription-Key`, and the
 `api-key` and `subscription-key` query parameters), then sets the backend's key header from the
 named value: `api-key` for the Azure OpenAI and Foundry Models APIs, `x-api-key` for the Anthropic
-Messages API, and `Authorization: Bearer` for an OpenAI-compatible endpoint. A caller can neither supply nor override the key, and none of their credentials reach
+Messages API, and `Authorization: Bearer` for an OpenAI-compatible endpoint. Vertex AI has no key:
+the gateway signs in with [a token exchange](adr/0043-token-exchange-for-other-clouds.md). A caller can neither supply nor override the key, and none of their credentials reach
 the backend. The plan's digest covers the secret, so pointing the endpoint at another secret needs a
 new review.
 
@@ -112,8 +113,9 @@ and capability ([ADR 0012](adr/0012-format-aware-model-publishing.md)):
 | --- | --- | --- |
 | Azure OpenAI | Azure OpenAI chat, responses, completion, embeddings, image and transcription models | Chat completions, completions, embeddings, image generations, audio transcriptions and translations, and responses |
 | Foundry Models | Foundry (AI Services) chat and embeddings models | The Foundry Models inference routes under `/models` |
-| Anthropic Messages | Claude models on Foundry or the Anthropic API; the bounded standalone Bedrock tuple below | `/anthropic/v1/messages` and `/anthropic/v1/messages/count_tokens`; governed access exposes Messages only |
+| Anthropic Messages | Claude models on Foundry or the Anthropic API; the bounded standalone Bedrock routes below | `/anthropic/v1/messages` and `/anthropic/v1/messages/count_tokens`; governed access exposes Messages only |
 | OpenAI-compatible chat | Declared models on an OpenAI-compatible endpoint | `/v1/chat/completions`, with governed access only |
+| Vertex Gemini | Gemini 3.8 Flash on Google Vertex AI | `generateContent` and `streamGenerateContent`, with governed access only |
 
 Deployments no shape can serve, such as realtime, video and text-to-speech models, are listed as not
 publishable with a reason, and creating a publication for one is refused. A publication also records
@@ -175,6 +177,20 @@ only your own grant needs the local ingress and topology confirmed. Any other pl
 measure and record evidence, and what happens when it expires.
 
 ## Standalone Bedrock
+
+Two exact routes can be published on their own. Every other Bedrock model needs a
+[pool](model-pools.md#claude-on-aws-bedrock).
+
+| Gateway | Model | Host | Limits |
+| --- | --- | --- | --- |
+| Azure Commercial, v2 tier | `anthropic.claude-sonnet-5` | `https://bedrock-mantle.us-east-1.api.aws` | Calls and tokens |
+| Azure Government, any tier but Consumption | `anthropic.claude-sonnet-5-5` | `https://bedrock-mantle.us-gov-west-1.api.aws` | Calls |
+
+An Azure Government gateway can publish the first route too. The review then warns that prompts go
+to a commercial AWS region. See
+[For Azure Government gateways](model-endpoints.md#for-azure-government-gateways) for its key and
+connection, and [In Azure Government](#in-azure-government) for what else differs. The rest of this
+section describes the Commercial route.
 
 The first standalone AWS route is deliberately bounded: explicitly declare
 `anthropic.claude-sonnet-5` at `https://bedrock-mantle.us-east-1.api.aws` with the Anthropic
@@ -253,8 +269,24 @@ curl -N "$MOSAIC_MESSAGES_URL" \
   -d '{"model":"anthropic.claude-sonnet-5","max_tokens":1024,"stream":true,"messages":[{"role":"user","content":"Hello"}]}'
 ```
 
+### In Azure Government
+
+The Government route has the same steps, policy and request rules as the Commercial one, except:
+
+- **Callers use keys only.** Azure Government gateways don't take Entra sign-in.
+- **Only calls can be limited.** The gateway can't count Claude tokens, so a token limit is refused.
+  Token use may be unknown, which isn't zero, and a budget can't see it.
+- **The review says prompts leave Azure Government**, and which AWS region processes them.
+- **Sonnet 5.5 takes `adaptive` or `between_tools` thinking.** AWS documents that it doesn't accept
+  `disabled`, so the gateway refuses that before calling AWS.
+- **The gateway reads the key from an Azure Government Key Vault.** MOSAIC never does.
+
+This route is tested offline only. Before you rely on it, get approval for a bounded test on a
+non-production gateway and AWS account.
+
 Sources: [AWS native Messages](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-messages-api.html),
 [Sonnet 5 model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5.html),
+[Sonnet 5.5 model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-5.html),
 [native request/response](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-anthropic-claude-messages-request-response.html),
 [AWS API keys](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html),
 [APIM forward-request](https://learn.microsoft.com/azure/api-management/forward-request-policy)
@@ -280,8 +312,8 @@ Claude on Foundry.
   States. Until [**Check key**](model-endpoints.md#check-key) shows that Anthropic accepts the key, it
   says that too. These are notices and never block the plan.
 
-A gateway in Azure Government can't use an Anthropic API endpoint, because MOSAIC doesn't use backend
-keys there yet.
+A gateway in Azure Government can't use an Anthropic API endpoint. There, MOSAIC uses a backend key
+only for [AWS Bedrock](model-endpoints.md#for-azure-government-gateways).
 
 ## Catalog summaries
 

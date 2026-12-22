@@ -209,10 +209,17 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
     </td>
   </tr>
   <tr>
-    <td colspan="2" valign="top">
-      <img src="images/screenshots/console-register-bedrock.png" alt="Bedrock declaration-only registration with four Guided release stages and operator-managed key guidance">
-      <p><b>Register Bedrock.</b> Save an endpoint and explicitly declared models without calling
-      AWS. Registration is separate from reviewed publication, access grants and usable connections.</p>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-register-bedrock.png" alt="Bedrock registration that asks which gateways will call the endpoint, with four Guided release stages and operator-managed key guidance">
+      <p><b>Register Bedrock.</b> Choose which gateways will call the endpoint, then save it and its
+      declared models without calling AWS. Registration is separate from reviewed publication,
+      access grants and usable connections.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-register-bedrock-government.png" alt="Bedrock registration for Azure Government gateways, with a notice that requests leave Azure Government for AWS GovCloud, a connection, and a Key Vault secret instead of a pasted key">
+      <p><b>Register Bedrock for Azure Government.</b> The form names the AWS region
+      prompts go to. The key stays in an Azure Government Key Vault, which the gateway reads and
+      MOSAIC doesn't.</p>
     </td>
   </tr>
   <tr>
@@ -308,6 +315,33 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       <img src="images/screenshots/console-model-discovery-draft.png" alt="An expanded model version with its onboarding draft: environment, gateway, ticked cost centers including General, and a bar saying the draft is saved">
       <p><b>Draft a rollout.</b> Record the environment, gateway and any number of cost centers
       meant for a version. Saving a draft doesn't deploy, publish, or grant access.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <a id="new-models"></a>
+      <img src="images/screenshots/console-new-models.png" alt="The New models section with a list of models and their status, and one model's plan: what will happen, Approve and deploy, the checks behind it, an AI summary and its history">
+      <p><b>New models.</b> See what your Azure accounts newly list and what happened to each one. Read
+      a plan in sentences and approve it: MOSAIC checks it again, deploys the model and publishes it.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-new-model-stopped.png" alt="A new model whose automatic policy stopped because the price list has no price for it, with its plan waiting for approval">
+      <p><b>Automation that stops when unsure.</b> A policy deploys without asking only inside its
+      limits. This model has no price, so its plan waits for a person and says why.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-onboarding-policies.png" alt="An onboarding policy in plain sentences: when it applies, the endpoint, how it deploys and publishes, whether it asks first, and its safety limits">
+      <p><b>Onboarding policies.</b> Read what MOSAIC does about new models, in plain sentences, and see
+      which policies ask first.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <img src="images/screenshots/console-onboarding-policy-limits.png" alt="The Safety limits pop-up of an onboarding policy: production, hours, waiting time, deployments in 30 days, and cost ceilings">
+      <p><b>Safety limits.</b> Set when a policy may deploy without asking: environment, hours, how long
+      to wait, how many, and the most a model may cost.</p>
     </td>
   </tr>
   <tr>

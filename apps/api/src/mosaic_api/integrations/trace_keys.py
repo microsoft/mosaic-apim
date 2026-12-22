@@ -9,7 +9,7 @@ one that isn't, or that a message already has.
 from collections.abc import Mapping, Sequence
 from typing import Literal
 
-TraceKind = Literal["attribution", "deny", "attempt"]
+TraceKind = Literal["attribution", "deny", "attempt", "exchange"]
 
 TRACE_KEYS: Mapping[TraceKind, Mapping[str, str]] = {
     "attribution": {
@@ -34,6 +34,7 @@ TRACE_KEYS: Mapping[TraceKind, Mapping[str, str]] = {
         "h": "host",
         "p": "path",
     },
+    "exchange": {"v": "version", "p": "provider", "step": "the sign-in step that failed"},
 }
 
 

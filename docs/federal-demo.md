@@ -262,8 +262,10 @@ requires a separate ownership-scoped decision, not an automatic pause or test te
 
 Email and Teams remain disabled until a real sender and authorized destinations are selected.
 GCP requires a provider compatibility assessment; generic OpenAI compatibility is not publishing
-support. Bedrock uses the supported Anthropic Messages pool path after separate credential and
-cross-cloud data-transfer approval.
+support. Bedrock uses the supported Anthropic Messages path after separate credential and
+cross-cloud data-transfer approval. The Government gateway can use it too, with the key in an Azure
+Government Key Vault ([setup](model-endpoints.md#for-azure-government-gateways)). That's tested
+offline only, so a live call needs its own approval.
 
 Cleanup requires a separately reviewed plan and the ownership ledger. Never use broad
 subscription cleanup, delete reused endpoint groups, or run the E2E teardown suite against

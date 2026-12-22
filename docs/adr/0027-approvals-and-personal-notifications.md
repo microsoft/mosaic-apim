@@ -8,6 +8,9 @@ automatically retry transient and uncertain sends within normal finite limits, w
 duplicate-review holds. Saved configuration, read-only access checks, explicit test acceptance
 and observed receipt remain distinct evidence.
 
+**Extended by:** [ADR 0042](0042-model-catalog-watcher-and-onboarding-policies.md), which applies the
+same policy and advisor rules to onboarding new models.
+
 **Amendment:** [ADR 0036](0036-answer-based-approval-conditions.md) lets a policy check a request's
 form answers.
 

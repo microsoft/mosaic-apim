@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -11,6 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 import jwt
 from azure.core.credentials_async import AsyncTokenCredential
+from pydantic import BaseModel
 from pydantic import ValidationError as SchemaValidationError
 
 from mosaic_api.approvals import (
@@ -48,11 +50,29 @@ SYSTEM_PROMPT = (
 )
 
 
+@dataclass(frozen=True)
+class AdvisoryContract:
+    """What one kind of advisory call asks for: its instructions and its strict answer."""
+
+    name: str
+    prompt: str
+    output: type[BaseModel]
+
+
+APPROVAL_CONTRACT = AdvisoryContract(
+    name="approval_recommendation", prompt=SYSTEM_PROMPT, output=AiRecommendationOutput
+)
+
+
 class GovernedApprovalModel(Protocol):
     async def caller_claims(self, connection: ModelConnection) -> dict[str, Any]: ...
 
     async def invoke(
-        self, connection: ModelConnection, settings: AiApprovalSettings, evidence: dict[str, Any]
+        self,
+        connection: ModelConnection,
+        settings: AiApprovalSettings,
+        evidence: dict[str, Any],
+        contract: AdvisoryContract = APPROVAL_CONTRACT,
     ) -> str: ...
 
 
@@ -96,14 +116,18 @@ class HttpGovernedApprovalModel:
         return self._claims(await self._token(connection))
 
     async def invoke(
-        self, connection: ModelConnection, settings: AiApprovalSettings, evidence: dict[str, Any]
+        self,
+        connection: ModelConnection,
+        settings: AiApprovalSettings,
+        evidence: dict[str, Any],
+        contract: AdvisoryContract = APPROVAL_CONTRACT,
     ) -> str:
         endpoint = urlsplit(connection.endpoint)
         if endpoint.scheme != "https" or endpoint.username or endpoint.password or endpoint.query:
             raise ConflictError("The governed APIM connection must use a clean HTTPS endpoint.")
         token = await self._token(connection)
         path = _operation_path(connection, settings)
-        schema = AiRecommendationOutput.model_json_schema(by_alias=True)
+        schema = contract.output.model_json_schema(by_alias=True)
 
         def strict(value: Any) -> None:
             if isinstance(value, dict):
@@ -121,8 +145,8 @@ class HttpGovernedApprovalModel:
         rendered = json.dumps(evidence, ensure_ascii=True, separators=(",", ":"))
         if len(rendered) > settings.max_input_characters:
             raise ValidationError("The advisory context exceeds the configured input limit.")
-        contract = {
-            "name": "approval_recommendation",
+        answer = {
+            "name": contract.name,
             "strict": True,
             "schema": schema,
         }
@@ -132,10 +156,10 @@ class HttpGovernedApprovalModel:
                 "stream": False,
                 "max_tokens": settings.max_output_tokens,
                 "messages": [
-                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "system", "content": contract.prompt},
                     {"role": "user", "content": rendered},
                 ],
-                "response_format": {"type": "json_schema", "json_schema": contract},
+                "response_format": {"type": "json_schema", "json_schema": answer},
             }
         else:
             body = {
@@ -143,9 +167,9 @@ class HttpGovernedApprovalModel:
                 "stream": False,
                 "store": False,
                 "max_output_tokens": settings.max_output_tokens,
-                "instructions": SYSTEM_PROMPT,
+                "instructions": contract.prompt,
                 "input": rendered,
-                "text": {"format": {"type": "json_schema", **contract}},
+                "text": {"format": {"type": "json_schema", **answer}},
             }
         params = None
         if path.startswith("/openai/"):
@@ -552,6 +576,42 @@ class ApprovalAiService:
             "deterministicBlockers": [item.code for item in preview.blockers],
             "requestJustification": (preview.request.justification or "")[:2000],
         }
+
+    async def advise(
+        self, actor: Actor, contract: AdvisoryContract, evidence: dict[str, Any]
+    ) -> tuple[str, AiApprovalSettings]:
+        """One advisory answer about something other than an access request.
+
+        It uses the same governed model, caller, verification and limits as approval assistance.
+        The caller validates the answer, and nothing here acts on it.
+        """
+
+        settings = await self.settings(actor)
+        if not settings.enabled:
+            raise ConflictError("AI assistance is turned off. Turn it on in Settings.")
+        connection, fingerprint = await self._connection(actor, settings)
+        if (
+            settings.verified_context_revision != fingerprint
+            or settings.verified_at is None
+            or settings.verified_at <= self._clock() - timedelta(hours=24)
+        ):
+            raise ConflictError(
+                "The governed model configuration changed; run its explicit test again."
+            )
+        assert self._model is not None
+        try:
+            async with self._semaphore, asyncio.timeout(settings.timeout_seconds):
+                raw = await self._model.invoke(connection, settings, evidence, contract)
+        except DomainError as error:
+            await self._record_call(actor.tenant_id, str(error.details.get("reason", error.code)))
+            raise
+        except Exception as error:
+            await self._record_call(actor.tenant_id, "modelUnavailable")
+            raise ConflictError(
+                "The governed model is unavailable or returned malformed output."
+            ) from error
+        await self._record_call(actor.tenant_id)
+        return raw, settings
 
     async def recommend(
         self, actor: Actor, payload: AiApprovalBatchInput

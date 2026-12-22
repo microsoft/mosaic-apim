@@ -655,6 +655,21 @@ def fill_textbox(name: str, text: str) -> Action:
     return act
 
 
+def register_for_government_gateways(page: Page) -> None:
+    """Fill the AWS Bedrock tab for the fictional Government gateway, and never submit it."""
+
+    page.get_by_role("radio", name=re.compile(r"^Azure Government gateways")).check()
+    page.get_by_role("combobox", name=re.compile(r"^Azure Government connection")).select_option(
+        label="Government management"
+    )
+    fill_textbox("Endpoint URL", "https://bedrock-mantle.us-gov-west-1.api.aws")(page)
+    fill_textbox(
+        "Key Vault secret URI",
+        "https://kv-contoso-gov.vault.usgovcloudapi.net/secrets/demo-bedrock-key",
+    )(page)
+    fill_text("Model 1 ID", "anthropic.claude-sonnet-5-5")(page)
+
+
 def open_custom_colors(page: Page) -> None:
     """Open the portal's own-colors dialog from the account menu. Nothing in it reaches the API."""
 
@@ -1006,6 +1021,7 @@ def _review_declared_release(
                     "serviceAccount": "fictional@fictional-vertex-project.iam.gserviceaccount.com",
                     "workloadIdentityAudience": "//iam.googleapis.com/projects/000000000000/"
                     "locations/global/workloadIdentityPools/fictional/providers/fictional",
+                    "entraAudience": "api://00000000-1111-2222-3333-444444444444",
                 },
                 "deployments": [{
                     "deploymentName": model_id, "modelName": model_id, "apiShape": "vertexGemini",
@@ -1279,6 +1295,59 @@ SHOTS: list[Shot] = [
             wait_for_text("Draft saved"),
         ),
         height=1240,
+    ),
+    Shot(
+        "console-new-models",
+        "console",
+        "/models?tab=newModels",
+        "light",
+        "What was found",
+        actions=(
+            click_button(re.compile(r"gpt-4\.1")),
+            wait_for_text("A plan is ready"),
+            wait_for_text("Checked for this plan"),
+            wait_for_text("AI summary"),
+        ),
+        height=1680,
+    ),
+    Shot(
+        "console-new-model-stopped",
+        "console",
+        "/models?tab=newModels",
+        "dark",
+        "What was found",
+        actions=(
+            click_button(re.compile(r"Phi-4-mini-instruct")),
+            wait_for_text("So it is waiting for you"),
+        ),
+        height=1240,
+    ),
+    Shot(
+        "console-onboarding-policies",
+        "console",
+        "/models?tab=newModels&view=policies",
+        "dark",
+        "Onboarding policies",
+        actions=(
+            click_button(re.compile(r"Foundry open models")),
+            wait_for_text("Production is allowed"),
+        ),
+        height=1240,
+    ),
+    Shot(
+        "console-onboarding-policy-limits",
+        "console",
+        "/models?tab=newModels&view=policies",
+        "light",
+        "Onboarding policies",
+        actions=(
+            click_button(re.compile(r"Foundry open models")),
+            click_button("Edit"),
+            wait_for_text("Today this"),
+            click_button("Change safety limits"),
+            wait_for_text("Allow this policy to deploy on production endpoints"),
+        ),
+        height=1300,
     ),
     Shot(
         "console-deploy-model",
@@ -2404,6 +2473,11 @@ SHOTS: list[Shot] = [
         actions=(click_tab("AWS Bedrock"),), height=1500,
     ),
     Shot(
+        "console-register-bedrock-government", "console", "/models?register=1", "light",
+        "Register model endpoint",
+        actions=(click_tab("AWS Bedrock"), register_for_government_gateways), height=1500,
+    ),
+    Shot(
         "console-register-anthropic", "console", "/models?register=1", "light",
         "Register model endpoint",
         # Filled in and never submitted.
@@ -2425,9 +2499,11 @@ SHOTS: list[Shot] = [
             fill_textbox("Google Cloud project ID", "fictional-vertex-project"),
             fill_textbox("Google service account",
                          "fictional@fictional-vertex-project.iam.gserviceaccount.com"),
-            fill_textbox("Google federation audience",
+            fill_textbox("Google identity provider",
                          "//iam.googleapis.com/projects/000000000000/locations/global/"
                          "workloadIdentityPools/fictional/providers/fictional"),
+            fill_textbox("Microsoft Entra application ID URI",
+                         "api://00000000-1111-2222-3333-444444444444"),
             verify_guided_workspace,
         ),
         height=1750,

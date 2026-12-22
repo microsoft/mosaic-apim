@@ -25,7 +25,7 @@ import {
   useAnnounce,
   useRestoreFocusTarget,
 } from '@fluentui/react-components'
-import { AddRegular, ArrowDownloadRegular, ArrowUploadRegular, ServerRegular } from '@fluentui/react-icons'
+import { AddRegular, ArrowDownloadRegular, ArrowUploadRegular, ServerRegular, SparkleRegular } from '@fluentui/react-icons'
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
@@ -34,6 +34,8 @@ import { environmentLabel, lookupCompatibility, useEnvironmentCatalog } from '..
 import { EmptyState, ErrorState, Loading } from '../components/AsyncState'
 import { EnvironmentBadge } from '../components/EnvironmentBadge'
 import { AzureConnectionPicker, type ConnectionSelection } from '../components/AzureConnectionPicker'
+import { BEDROCK_FIPS_REASON, isBedrockFipsHost, isGovernmentBedrock } from '../bedrock-cloud'
+import { BedrockGatewayChoice, BedrockNotice, LeavesGovernmentNotice } from '../components/BedrockGateways'
 import { EnvironmentPicker } from '../components/EnvironmentPicker'
 import { ImportFromGatewayDialog } from '../components/ImportFromGatewayDialog'
 import { AnthropicEndpointFields, UsProcessingControl } from '../components/AnthropicEndpoint'
@@ -71,6 +73,7 @@ import { WorkspaceDialog } from '../components/WorkspaceDialog'
 import { ModelEndpointEditor, ModelEndpointEnvironmentEditor } from '../components/ModelEndpointEditor'
 import { DeployModelWorkspace } from '../components/DeployModelWorkspace'
 import { ModelDiscoveryWorkbench } from '../components/ModelDiscoveryWorkbench'
+import { NewModels } from '../components/NewModels'
 import { DeploymentIdentity, DeploymentReadiness } from '../components/DeploymentReadiness'
 import { completeWorkspaceNavigation } from '../components/WorkspaceLeaveGuard'
 import { UnpublishDialog } from '../components/UnpublishDialog'
@@ -821,6 +824,7 @@ function AccessPanel({
   const keyed = usesBackendKey(endpoint)
   const bedrock = endpoint.provider === 'awsBedrock'
   const keptByMosaic = keyed && endpoint.keyStoredByMosaic === true
+  const governmentBedrock = isGovernmentBedrock(endpoint)
   const company = keyCheckCompany(endpoint.provider)
   const keyCheck = company ? keyCheckResult(endpoint, company) : null
   const catalog = useEnvironmentCatalog()
@@ -831,19 +835,23 @@ function AccessPanel({
     return map
   }, [gateways.data])
   const compatible = endpoint.compatibleChat === true
+  const federated = endpoint.provider === 'googleVertex'
   // MOSAIC never sends these keys to the provider, so a key it read is as far as it can check.
   const providerUnchecked = (bedrock || compatible) && endpoint.status === 'pending' && access.evaluation === 'notEvaluated'
   // A key check MOSAIC couldn't finish is not a denial, so it isn't shown as one.
   const accessIntent = keyCheck ? keyCheck.intent : access.canRead
     ? 'success'
-    : providerUnchecked
+    : providerUnchecked || federated
       ? 'info'
       : keyed && access.evaluation === 'notEvaluated'
         ? 'warning'
         : 'error'
-  const accessTitle = keyCheck ? keyCheck.title : bedrock || compatible
+  const accessTitle = keyCheck ? keyCheck.title
+    : federated ? 'Only the gateway can sign in to Google' : bedrock || compatible
     ? providerUnchecked
-      ? bedrock ? "MOSAIC doesn't check Bedrock keys with AWS" : "MOSAIC doesn't check this key with the provider"
+      ? governmentBedrock
+        ? "MOSAIC doesn't read keys kept in Azure Government"
+        : bedrock ? "MOSAIC doesn't check Bedrock keys with AWS" : "MOSAIC doesn't check this key with the provider"
       : access.evaluation === 'notEvaluated'
         ? "MOSAIC couldn't read the key"
         : "MOSAIC can't use the key"
@@ -863,6 +871,7 @@ function AccessPanel({
       {gateways.isError && <ErrorState title="MOSAIC could not load gateway context" error={gateways.error} />}
 
       {supportsModelDeployment(endpoint) && <DeploymentAccessSection endpoint={endpoint} />}
+      {governmentBedrock && <LeavesGovernmentNotice url={endpoint.endpoint} />}
 
       <section className={styles.accessSection}>
         <CheckEvidence access={access} title="MOSAIC access">
@@ -878,6 +887,10 @@ function AccessPanel({
               ? 'Authentication: Bedrock API key MOSAIC keeps in its own Key Vault. Nobody can ' +
                 "read it back from MOSAIC. MOSAIC reads it only to confirm it's there and never " +
                 'sends it to AWS. API Management reads it from Key Vault and sends it to AWS.'
+              : governmentBedrock
+                ? 'Authentication: Bedrock API key from an Azure Government Key Vault. MOSAIC ' +
+                  'checks that the secret exists and never reads it. API Management reads it from ' +
+                  'Key Vault and sends it to AWS.'
               : 'Authentication: Bedrock API key from Key Vault. MOSAIC reads it only to confirm ' +
                 "it's there, never keeps it and never sends it to AWS. API Management reads it " +
                 'from Key Vault and sends it to AWS.'
@@ -892,7 +905,9 @@ function AccessPanel({
               : keyed
                 ? 'Authentication: API key from Key Vault. MOSAIC reads the key only to check it ' +
                   'and never keeps it. API Management reads it from Key Vault itself.'
-                : 'This is what lets MOSAIC list the models deployed here. It grants no ability to call them.'}
+                : federated
+                  ? 'Authentication: the gateway swaps its Azure identity for a short-lived Google token. No Google key is stored.'
+                  : 'This is what lets MOSAIC list the models deployed here. It grants no ability to call them.'}
         </Text>
         {access.remediation && (
           <>
@@ -917,7 +932,7 @@ function AccessPanel({
 
       {endpoint.azureResourceId && <EndpointSettings capabilities={endpoint.capabilities} evidence={endpoint.detailEvidence} />}
 
-      <section className={styles.accessSection}>
+      {!federated && <section className={styles.accessSection}>
         <Text weight="semibold">Gateways calling this endpoint</Text>
         <Text size={200} className={styles.muted}>
           {keyed
@@ -942,7 +957,7 @@ function AccessPanel({
             />
           ))
         )}
-      </section>
+      </section>}
     </section>
   )
 }
@@ -1180,6 +1195,7 @@ function ModelEndpoints({ onMessage, onReview }: {
   const [connection, setConnection] = useState<ConnectionSelection>({ azureCloud: 'commercial', azureConnectionId: null })
   const [resourceId, setResourceId] = useState('')
   const [endpointUrl, setEndpointUrl] = useState('')
+  const bedrockGovernment = connection.azureCloud === 'government'
   const [secretUri, setSecretUri] = useState('')
   const [keySource, setKeySource] = useState<KeySource>('paste')
   // Held only while the dialog is open, and cleared when it closes or the key is registered.
@@ -1403,16 +1419,19 @@ function ModelEndpoints({ onMessage, onReview }: {
     }
     if (mode === 'bedrock') {
       setEndpointUrlChecked(true)
-      if (!isBedrockHost(endpointUrl)) return
+      if (!isBedrockHost(endpointUrl) || isBedrockFipsHost(endpointUrl)) return
+      if (bedrockGovernment && !connection.azureConnectionId) return
       const pastedKey = apiKey.trim()
-      if (keySource === 'paste' && !pastedKey) {
+      const pasting = keySource === 'paste' && !bedrockGovernment
+      if (pasting && !pastedKey) {
         setApiKeyTouched(true)
         return
       }
       register.mutate({
         endpoint: endpointUrl.trim(),
         provider: 'awsBedrock',
-        ...(keySource === 'paste'
+        ...(bedrockGovernment ? connection : {}),
+        ...(pasting
           ? { apiKey: pastedKey }
           : { credentialSecretUri: secretUri.trim() }),
         name: name.trim() || undefined,
@@ -1448,8 +1467,8 @@ function ModelEndpoints({ onMessage, onReview }: {
           projectId: vertex.projectId.trim(),
           ...(vertex.serviceAccount ? { serviceAccount: vertex.serviceAccount.trim() } : {}),
           ...(vertex.workloadIdentityAudience ? { workloadIdentityAudience: vertex.workloadIdentityAudience.trim() } : {}),
+          ...(vertex.entraAudience ? { entraAudience: vertex.entraAudience.trim() } : {}),
         },
-        ...(vertex.authMode !== 'workloadIdentityFederation' ? { credentialSecretUri: secretUri.trim() } : {}),
         name: name.trim() || undefined,
         environment,
         deployments: [{
@@ -1625,9 +1644,8 @@ function ModelEndpoints({ onMessage, onReview }: {
               <div><dt>Recorded status</dt><dd><EndpointStatusBadge status={endpoint.status} /><Text block size={200}>Inventory/registration status, not proof of current gateway access.</Text></dd></div>
               <div><dt>Models</dt><dd>{usesDeclaredModels(endpoint) ? `${endpoint.declaredDeployments?.length ?? 0} declared` : endpoint.lastSyncedAt ? endpoint.inventory.deployments : 'Not synced'}</dd></div>
               <div><dt>Authentication configuration</dt><dd>{endpoint.vertex
-                ? endpoint.vertex.authMode === 'workloadIdentityFederation' ? 'Google keyless federation (unverified)'
-                  : endpoint.vertex.authMode === 'serviceAccountKey' ? 'Key Vault-held Google signing credential (unverified)'
-                    : 'Google authorization key (unverified)'
+                ? endpoint.vertex.authMode === 'workloadIdentityFederation'
+                  ? 'Keyless sign-in to Google' : 'Stored Google credential (not supported)'
                 : usesBackendKey(endpoint) ? 'API key from Key Vault' : endpoint.azureConnectionId ? 'Selected Azure connection' : 'Host managed identity'}</dd></div>
               {supportsModelDeployment(endpoint) && <div><dt>Deployment management</dt><dd>{endpoint.managementMode === 'manage' ? 'Manage deployments' : 'Read-only'}</dd></div>}
               <div><dt>Last synced</dt><dd>{usesDeclaredModels(endpoint) ? 'Not applicable — declared models' : formatTimestamp(endpoint.lastSyncedAt)}</dd></div>
@@ -1956,25 +1974,28 @@ function ModelEndpoints({ onMessage, onReview }: {
                 )}
                 {mode === 'bedrock' && (
                   <>
-                    <MessageBar intent="warning" layout="multiline">
-                      <MessageBarBody>
-                        <MessageBarTitle>Requests leave Azure</MessageBarTitle>
-                        Prompts and responses for these models go to AWS, which processes them.
-                        Save records this endpoint and its declarations only. It does not publish
-                        a model, apply a gateway policy or grant access. MOSAIC reads the key
-                        only to confirm it&apos;s there: registration never sends it to AWS.
-                        Sonnet 5 on Mantle in us-east-1 can be published independently; other
-                        supported declarations remain available through model pools.
-                      </MessageBarBody>
-                    </MessageBar>
+                    <BedrockGatewayChoice value={connection} checked={endpointUrlChecked}
+                      onChange={(selection) => {
+                        // Each cloud's gateways read the key from a vault of their own, so what was
+                        // entered for one is never sent as the other's.
+                        if (selection.azureCloud !== connection.azureCloud) {
+                          setApiKey('')
+                          setApiKeyTouched(false)
+                          setSecretUri('')
+                        }
+                        setConnection(selection)
+                      }} />
+                    <BedrockNotice government={bedrockGovernment} url={endpointUrl} />
                     <Field
                       label="Endpoint URL"
                       required
-                      hint={`The Bedrock runtime for one AWS region: ${BEDROCK_HOSTS}. A host can be registered only once.`}
+                      hint={`The Bedrock runtime for one AWS region: ${BEDROCK_HOSTS}. A host can be registered once for each Azure cloud.`}
                       validationMessage={
                         keyedProvider(endpointUrl)
                           ? "That's an Azure AI endpoint. Register it on the Azure AI with an API " +
                             'key tab, or by resource ID.'
+                          : isBedrockFipsHost(endpointUrl)
+                            ? BEDROCK_FIPS_REASON
                           : endpointUrlChecked && !isBedrockHost(endpointUrl)
                             ? `MOSAIC reaches AWS Bedrock at ${BEDROCK_HOSTS}.`
                             : undefined
@@ -1983,10 +2004,12 @@ function ModelEndpoints({ onMessage, onReview }: {
                       <Input
                         value={endpointUrl}
                         onChange={(_, data) => setEndpointUrl(data.value)}
-                        placeholder="https://bedrock-runtime.us-east-1.amazonaws.com"
+                        placeholder={bedrockGovernment
+                          ? 'https://bedrock-mantle.us-gov-west-1.api.aws'
+                          : 'https://bedrock-runtime.us-east-1.amazonaws.com'}
                       />
                     </Field>
-                    <Field label="How MOSAIC gets the key">
+                    {!bedrockGovernment && <Field label="How MOSAIC gets the key">
                       <RadioGroup
                         value={keySource}
                         onChange={(_, data) => setKeySource(data.value as KeySource)}
@@ -1994,8 +2017,8 @@ function ModelEndpoints({ onMessage, onReview }: {
                         <Radio value="paste" label="Paste the Bedrock API key" />
                         <Radio value="vault" label="Use a key already in Key Vault" />
                       </RadioGroup>
-                    </Field>
-                    {keySource === 'paste' ? (
+                    </Field>}
+                    {keySource === 'paste' && !bedrockGovernment ? (
                       <Field
                         label="Bedrock API key"
                         required
@@ -2016,12 +2039,16 @@ function ModelEndpoints({ onMessage, onReview }: {
                       <Field
                         label="Key Vault secret URI"
                         required
-                        hint="The secret holding your operator-managed Bedrock API key. MOSAIC keeps only this URI. MOSAIC and each gateway need Key Vault Secrets User on the vault. Plan rotation around credential expiry and API Management's refresh delay."
+                        hint={bedrockGovernment
+                          ? "A secret in an Azure Government Key Vault that holds your Bedrock API key. MOSAIC keeps only this URI and never reads the key. Each gateway needs Key Vault Secrets User on the vault. Rotate the key by adding a new version of the secret, and plan around API Management's refresh delay."
+                          : "The secret holding your operator-managed Bedrock API key. MOSAIC keeps only this URI. MOSAIC and each gateway need Key Vault Secrets User on the vault. Plan rotation around credential expiry and API Management's refresh delay."}
                       >
                         <Input
                           value={secretUri}
                           onChange={(_, data) => setSecretUri(data.value)}
-                          placeholder="https://my-vault.vault.azure.net/secrets/bedrock-key"
+                          placeholder={bedrockGovernment
+                            ? 'https://my-vault.vault.usgovcloudapi.net/secrets/bedrock-key'
+                            : 'https://my-vault.vault.azure.net/secrets/bedrock-key'}
                         />
                       </Field>
                     )}
@@ -2047,16 +2074,7 @@ function ModelEndpoints({ onMessage, onReview }: {
                 )}
                 {(mode === 'vertex' || mode === 'compatible') && <BoundaryNotice vertex={mode === 'vertex'} />}
                 {mode === 'vertex' && <>
-                  <VertexEndpointFields value={vertex} onChange={(value) => {
-                    if (value.authMode !== vertex.authMode) setSecretUri('')
-                    setVertex(value)
-                  }} />
-                  {vertex.authMode !== 'workloadIdentityFederation' && <Field
-                    label={vertex.authMode === 'serviceAccountKey' ? 'Signing credential Key Vault secret URI' : 'Key Vault secret URI'}
-                    required hint="Reference only. MOSAIC never accepts or returns the credential value here. Availability and runtime use remain unverified.">
-                    <Input required type="url" value={secretUri} spellCheck={false}
-                      onChange={(_, data) => setSecretUri(data.value)} />
-                  </Field>}
+                  <VertexEndpointFields value={vertex} onChange={setVertex} />
                 </>}
                 {mode === 'compatible' && (
                   <>
@@ -2203,6 +2221,7 @@ function ModelEndpoints({ onMessage, onReview }: {
 const modelSections = [
   { value: 'published', label: 'Published models', icon: <ArrowUploadRegular /> },
   { value: 'imported', label: 'Imported model APIs', icon: <ArrowDownloadRegular /> },
+  { value: 'newModels', label: 'New models', icon: <SparkleRegular /> },
   { value: 'endpoints', label: 'Model endpoints', icon: <ServerRegular /> },
 ]
 
@@ -2281,6 +2300,7 @@ export function ModelsPage() {
         onSelect={(value) => { if (!pendingOperations) selectSection(value) }}>
         {section === 'published' && <PublishedModels onMessage={setLiveBanner} onPublish={() => workspace.open('publish')} />}
         {section === 'imported' && <ImportedModelApis onRemoved={setLiveBanner} onImport={() => workspace.open('import')} />}
+        {section === 'newModels' && <NewModels />}
         {section === 'endpoints' && <ModelEndpoints onMessage={setLiveBanner} onReview={() => {
           const next = new URLSearchParams(location.search)
           next.set('tab', 'published')

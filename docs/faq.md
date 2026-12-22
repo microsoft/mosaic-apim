@@ -329,11 +329,21 @@ caller at any time. See
 
 ## Does MOSAIC deploy new model versions by itself?
 
-No. **Model discovery** shows new and changed versions when an administrator runs it on a registered
-Azure account. The administrator can save a draft for a version, but deploying, publishing and
-granting access each stay a separate reviewed step. A listed version isn't deployed, and a deployed
-version isn't available to anyone yet. See
-[Discover model changes](model-endpoints.md#discover-model-changes).
+Not unless you tell it to. MOSAIC can check your Azure accounts for new models, and an onboarding
+policy can prepare a deployment for you to approve with one click. A policy can also deploy without
+asking, but only after you turn on automatic deployment, and only inside limits you set: environment,
+hours, price, and how many in 30 days. Anything outside them waits for you.
+
+It never upgrades, resizes or replaces a deployment you already have. A new version is always a new
+deployment beside the old one, and nobody can call it until you give a cost center access. See
+[Onboard new models](model-onboarding.md).
+
+## Can a policy spend more than I expect?
+
+An automatic policy needs a known price. It won't deploy a model that isn't on the price list, one that
+costs more than your ceiling, or provisioned capacity unless you set a monthly limit. Pay-as-you-go
+deployments cost nothing until someone calls them. Budgets still apply to every call. See
+[Deploy without asking](model-onboarding.md#deploy-without-asking).
 
 ## Does a model have to belong to a cost center?
 
@@ -368,6 +378,21 @@ center setup and access-mode workflow; this redesign adds no Government function
 Management metadata, usage, and the separately stored management credential are processed in the
 commercial hosting arrangement. This requires organizational approval and is not a sovereignty
 or compliance guarantee. See [Azure Government](azure-government.md).
+
+## Can an Azure Government gateway use Claude?
+
+Yes, through AWS Bedrock. Register the Bedrock host for Azure Government gateways, with its API key
+in an Azure Government Key Vault. You can then publish Claude Sonnet 5.5 in AWS GovCloud (US), or
+put other Claude models in a pool. Prompts leave Azure Government for AWS, and MOSAIC names the AWS
+region in every review. If you choose a commercial AWS region, MOSAIC warns you but doesn't stop
+you. Grants can limit calls, not tokens. See
+[For Azure Government gateways](model-endpoints.md#for-azure-government-gateways).
+
+## Why does MOSAIC refuse Bedrock's FIPS hosts?
+
+AWS documents the Messages API on its regular Bedrock hosts, and doesn't say whether a FIPS host
+serves it or accepts a Bedrock API key. MOSAIC won't send a key to a host on a guess. See
+[ADR 0041](adr/0041-bedrock-from-azure-government.md).
 
 ## What keeps working if MOSAIC is unavailable?
 

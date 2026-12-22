@@ -117,11 +117,12 @@ from mosaic_api.integrations.apim.policy_capabilities import (
 from mosaic_api.integrations.apim.writer import DEFAULT_SUBSCRIPTION_KEY_NAMES, ApimWriter
 from mosaic_api.integrations.backend_keys import backend_key_name
 from mosaic_api.integrations.bedrock import (
-    BEDROCK_NOTES,
     inherited_policy_digest,
     is_standalone,
+    standalone_notes,
     standalone_reason,
 )
+from mosaic_api.integrations.bedrock_govcloud import government_key_refused, require_vault_cloud
 from mosaic_api.integrations.chat_policy import CHAT_PLAN_NOTES, is_external_chat
 from mosaic_api.integrations.generative_protocols import (
     CONTRACT_VERSION,
@@ -133,6 +134,7 @@ from mosaic_api.integrations.generative_protocols import (
 )
 from mosaic_api.integrations.policy import PublicationPolicy, render_publication_policy
 from mosaic_api.integrations.rbac import permits as arm_permits
+from mosaic_api.integrations.vertex_policy import VERTEX_PLAN_NOTES, is_vertex
 from mosaic_api.observed import ObservedApi, ObservedModelDeployment
 from mosaic_api.repositories import (
     CostCenterRepository,
@@ -279,6 +281,7 @@ _VERTEX_FIELD_LABELS = {
     "api_version": "Google API version",
     "service_account": "Google service account",
     "workload_identity_audience": "Google federation audience",
+    "entra_audience": "Microsoft Entra application ID URI",
 }
 
 
@@ -288,7 +291,7 @@ def _external_blockers(endpoint: ModelEndpoint) -> tuple[str, ...]:
     if not endpoint.is_governed_external():
         return ()
     return publication_blockers(
-        endpoint.provider, endpoint.vertex.auth_mode if endpoint.vertex else None
+        endpoint.provider, endpoint.vertex.sign_in() if endpoint.vertex else None
     )
 
 
@@ -707,7 +710,7 @@ class PublishingService:
             raise ValidationError(
                 "A gateway and its model backend must be in the same Azure cloud."
             )
-        if gateway.azure_cloud == "government" and endpoint.uses_backend_key():
+        if government_key_refused(gateway, endpoint):
             raise ValidationError(
                 "Government model backends require the gateway's managed identity."
             )
@@ -795,6 +798,7 @@ class PublishingService:
             governed_access=settings,
             shape_version=CURATED_SHAPE_VERSION,
             api_shape=fit.api_shape,
+            vertex=endpoint.vertex,
             runtime_target=choice,
             created_at=existing.created_at if existing else utc_now(),
         )
@@ -844,7 +848,7 @@ class PublishingService:
                 deployment.api_shape,
                 endpoint=str(endpoint.endpoint),
                 gateway_sku=gateway.capabilities.sku_name,
-                vertex_auth_mode=endpoint.vertex.auth_mode if endpoint.vertex else None,
+                vertex_sign_in=endpoint.vertex.sign_in() if endpoint.vertex else None,
             )
         return assess_deployment(
             endpoint.provider,
@@ -868,6 +872,16 @@ class PublishingService:
                 f"API Management reads this endpoint's API key from Key Vault with its managed "
                 f"identity, and {gateway.name} has none. Turn on its system-assigned managed "
                 "identity and re-run its access check first.",
+                details={"gatewayId": gateway.id},
+            )
+
+    @staticmethod
+    def _require_sign_in_identity(gateway: Gateway) -> None:
+        if gateway.capabilities.identity_observed and not gateway.capabilities.principal_id:
+            raise ValidationError(
+                f"The gateway signs in to Google with its managed identity, and {gateway.name} "
+                "has none. Turn on its system-assigned managed identity and re-run its access "
+                "check first.",
                 details={"gatewayId": gateway.id},
             )
 
@@ -1712,7 +1726,7 @@ class PublishingService:
             raise ValidationError(
                 "A gateway and its model backend must be in the same Azure cloud."
             )
-        if gateway.azure_cloud == "government" and endpoint.uses_backend_key():
+        if government_key_refused(gateway, endpoint):
             raise ValidationError(
                 "Government model backends require the gateway's managed identity."
             )
@@ -1725,6 +1739,14 @@ class PublishingService:
                     "model again.",
                     details={"publicationId": publication.id, "modelEndpointId": endpoint.id},
                 )
+            if is_vertex(publication):
+                if publication.vertex != endpoint.vertex:
+                    raise ConflictError(
+                        "This endpoint's Google settings changed after the model was published. "
+                        "Remove the publication and publish the model again.",
+                        details={"publicationId": publication.id},
+                    )
+                self._require_sign_in_identity(gateway)
             return _Backend(origin)
         self._require_key_identity(gateway)
         credential = (
@@ -1748,6 +1770,8 @@ class PublishingService:
                 "again, then plan again.",
                 details={"publicationId": publication.id, "modelEndpointId": endpoint.id},
             ) from None
+        if endpoint.is_bedrock():
+            require_vault_cloud(secret, endpoint.azure_cloud)
         return _Backend(origin, secret.versionless)
 
     async def _inherited_review(
@@ -1760,10 +1784,13 @@ class PublishingService:
         without this check. Every other publication inherits and gets None.
         """
 
-        external_chat = is_external_chat(publication)
-        if external_chat:
+        subject = (
+            "OpenAI-compatible" if is_external_chat(publication)
+            else "Vertex AI" if is_vertex(publication) else "Bedrock"
+        )
+        if is_external_chat(publication) or is_vertex(publication):
             declared = endpoint.declared(publication.deployment_name)
-            if declared is None or declared.api_shape != ApiShape.OPENAI_CHAT:
+            if declared is None or declared.api_shape != publication.api_shape:
                 raise ValidationError(
                     "This model is no longer declared on its endpoint. Declare it again, then "
                     "review the publication."
@@ -1796,7 +1823,7 @@ class PublishingService:
             expected += (DENY_ALL_POLICY,)
         return await inherited_policy_digest(
             client, publication, expected_api_policies=expected,
-            subject="OpenAI-compatible" if external_chat else "Bedrock",
+            subject=subject,
         )
 
     async def _access_snapshot(
@@ -2254,12 +2281,12 @@ class PublishingService:
 
         warnings: list[str] = []
         if endpoint.is_bedrock():
-            warnings.extend(BEDROCK_NOTES)
+            warnings.extend(standalone_notes(publication))
         if endpoint.is_anthropic_api():
             warnings.extend(publication_notices(endpoint))
-        if is_external_chat(publication):
+        if endpoint.is_governed_external():
             warnings.append(boundary_notice(endpoint.provider, str(endpoint.endpoint)))
-            warnings.extend(CHAT_PLAN_NOTES)
+            warnings.extend(VERTEX_PLAN_NOTES if is_vertex(publication) else CHAT_PLAN_NOTES)
         runtime = next(
             (item for item in endpoint.runtime_access if item.gateway_id == gateway.id), None
         )
@@ -2381,19 +2408,33 @@ class PublishingService:
             case _:
                 raise ConflictError("This resource requires exact runtime ownership verification.")
 
-    async def apply(self, actor: Actor, target_id: str, plan_id: str | None = None) -> PublishRun:
+    async def apply(
+        self,
+        actor: Actor,
+        target_id: str,
+        plan_id: str | None = None,
+        *,
+        authorize: Callable[[], Awaitable[None]] | None = None,
+    ) -> PublishRun:
+        """Run a reviewed plan. ``authorize`` may still refuse once every check has passed."""
+
         owner = new_id("publishrun")
         await self._repository.acquire_publication_lock(actor.tenant_id, target_id, owner)
         self._active.add(target_id)
         try:
-            return await self._apply_locked(actor, target_id, plan_id, owner)
+            return await self._apply_locked(actor, target_id, plan_id, owner, authorize)
         except BaseException:
             self._active.discard(target_id)
             await self._repository.release_publication_lock(actor.tenant_id, target_id, owner)
             raise
 
     async def _apply_locked(
-        self, actor: Actor, target_id: str, plan_id: str | None, owner: str
+        self,
+        actor: Actor,
+        target_id: str,
+        plan_id: str | None,
+        owner: str,
+        authorize: Callable[[], Awaitable[None]] | None,
     ) -> PublishRun:
         publication = await self.get_publication(actor, target_id)
         endpoint = await self._load_endpoint(actor, publication.model_endpoint_id)
@@ -2497,6 +2538,8 @@ class PublishingService:
                 details={"planId": plan.id},
             )
 
+        if authorize is not None:
+            await authorize()
         run = self._claim(actor, publication, plan, owner)
         await self._repository.save_publish_run(run)
         await self._mark_applying(publication, run.id)
@@ -3909,7 +3952,8 @@ class PublishingService:
             case PublishedResourceKind.BACKEND:
                 write = (
                     writer.put_verified_backend
-                    if is_external_chat(publication) else writer.put_backend
+                    if is_external_chat(publication) or is_vertex(publication)
+                    else writer.put_backend
                 )
                 await write(
                     item.name,

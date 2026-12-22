@@ -16,6 +16,8 @@ from test_mcp_access_policy import _render as _render_mcp
 from test_mcp_access_policy import _snapshot as _mcp_snapshot
 from test_pool_policy_governed import _render as _render_pool
 from test_pool_policy_governed import _snapshot as _pool_snapshot
+from test_token_exchange import _google
+from test_token_exchange import _render as _render_exchange
 
 
 def trace_messages(*documents: str) -> list[str]:
@@ -51,6 +53,11 @@ def test_each_rendered_trace_has_each_key_once_and_only_listed_ones(kind: Kind) 
         documents = _render_mcp(snapshot=_mcp_snapshot(grants=grants))
     kinds = check_trace_keys(trace_messages(documents.fragment_xml, documents.api_policy_xml))
     assert kinds == {"attribution", "deny", *(["attempt"] if kind == "pool" else [])}
+
+
+def test_a_failed_exchange_with_another_cloud_uses_listed_keys_too() -> None:
+    inbound = ET.tostring(_render_exchange(_google()), encoding="unicode")
+    assert check_trace_keys(trace_messages(inbound)) == {"exchange"}
 
 
 def test_a_trace_refuses_a_key_twice_or_one_nobody_listed() -> None:
