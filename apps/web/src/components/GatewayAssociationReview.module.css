@@ -10,7 +10,6 @@
 }
 .panel h3 { margin: 0; font-size: 1.15rem; }
 .panel code { overflow-wrap: anywhere; }
-.blockers { margin-block: 4px; padding-inline-start: 1.15rem; }
 .map {
   list-style: none;
   display: grid;

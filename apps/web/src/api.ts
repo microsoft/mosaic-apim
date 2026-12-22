@@ -95,6 +95,9 @@ import type {
   SelfHostedGateway,
   SelfHostedGatewayCandidate,
   SelfHostedGatewayCreate,
+  SelfHostedEvidence,
+  SelfHostedEvidenceCreate,
+  SelfHostedEvidenceSummary,
   GatewayPolicyView,
   GatewayRuntimeAccess,
   GatewaySuggestion,
@@ -124,6 +127,10 @@ import type {
   ModelEndpointSyncRun,
   DeploymentAccess,
   DeploymentCatalogue,
+  ModelDiscoveryRun,
+  ModelProposalContextUpdate,
+  ModelProposalDetail,
+  ModelProposalList,
   DeploymentRecoveryRequest,
   ModelDeploymentCreate,
   ModelDeploymentPlan,
@@ -391,6 +398,8 @@ export interface MosaicApi extends AdminApi {
   listSelfHostedGatewayCandidates(gatewayId: string): Promise<SelfHostedGatewayCandidate[]>
   registerSelfHostedGateway(gatewayId: string, value: SelfHostedGatewayCreate): Promise<SelfHostedGateway>
   removeSelfHostedGateway(gatewayId: string, runtimeId: string): Promise<void>
+  getSelfHostedEvidence(gatewayId: string, runtimeId: string): Promise<SelfHostedEvidenceSummary>
+  recordSelfHostedEvidence(gatewayId: string, runtimeId: string, value: SelfHostedEvidenceCreate): Promise<SelfHostedEvidence>
   getGatewayTelemetry(gatewayId: string): Promise<GatewayTelemetry>
   enableGatewayTelemetry(gatewayId: string): Promise<GatewayTelemetry>
   refreshGatewayTelemetry(gatewayId: string): Promise<AnalyticsGatewayHealth>
@@ -549,6 +558,7 @@ export interface MosaicApi extends AdminApi {
   listAccessRequests(state?: string): Promise<AccessRequest[]>
   getAccessRequest(id: string): Promise<AccessRequest>
   getRequestForm(): Promise<RequestFormConfiguration>
+  getRequestFormRevision(revision: number): Promise<RequestFormConfiguration>
   publishRequestForm(body: RequestFormPublishInput): Promise<RequestFormConfiguration>
   previewRequestForm(definition: RequestFormDefinition, resource: EntitlementResource): Promise<RequestFormResolution>
   getRequestCounts(): Promise<RequestCounts>
@@ -600,6 +610,10 @@ export interface MosaicApi extends AdminApi {
   listModelDeployments(endpointId: string): Promise<ObservedModelDeployment[]>
   getModelDeploymentAccess(endpointId: string): Promise<DeploymentAccess>
   getDeployableModels(endpointId: string): Promise<DeploymentCatalogue>
+  discoverModelChanges(endpointId: string, requestId: string): Promise<ModelDiscoveryRun>
+  listModelProposals(endpointId: string): Promise<ModelProposalList>
+  getModelProposal(endpointId: string, proposalId: string): Promise<ModelProposalDetail>
+  saveModelProposalContext(endpointId: string, proposalId: string, context: ModelProposalContextUpdate): Promise<ModelProposalDetail>
   planModelDeployment(endpointId: string, payload: ModelDeploymentCreate): Promise<ModelDeploymentPlan>
   applyModelDeployment(endpointId: string, planId: string): Promise<ModelDeploymentRun>
   listModelDeploymentRuns(endpointId: string): Promise<ModelDeploymentRun[]>
@@ -1109,6 +1123,10 @@ export function useMosaicApi(): MosaicApi {
         method: 'POST', body: value,
       }),
       removeSelfHostedGateway: (id, runtimeId) => request<void>(`/api/v1/gateways/${encodeURIComponent(id)}/self-hosted/${encodeURIComponent(runtimeId)}`, { method: 'DELETE' }),
+      getSelfHostedEvidence: (id, runtimeId) => request<SelfHostedEvidenceSummary>(`/api/v1/gateways/${encodeURIComponent(id)}/self-hosted/${encodeURIComponent(runtimeId)}/evidence`),
+      recordSelfHostedEvidence: (id, runtimeId, value) => request<SelfHostedEvidence>(`/api/v1/gateways/${encodeURIComponent(id)}/self-hosted/${encodeURIComponent(runtimeId)}/evidence`, {
+        method: 'POST', body: value,
+      }),
       registerGateway: (payload) =>
         request<Gateway>('/api/v1/gateways', { method: 'POST', body: payload }),
       getGateway: (id) => request<Gateway>(`/api/v1/gateways/${id}`),
@@ -1456,6 +1474,7 @@ export function useMosaicApi(): MosaicApi {
         ),
       getAccessRequest: (id) => request<AccessRequest>(`/api/v1/access-requests/${encodeURIComponent(id)}`),
       getRequestForm: () => request<RequestFormConfiguration>('/api/v1/request-form'),
+      getRequestFormRevision: (revision) => request<RequestFormConfiguration>(`/api/v1/request-form/revisions/${revision}`),
       publishRequestForm: (body) => request<RequestFormConfiguration>('/api/v1/request-form', { method: 'PUT', body }),
       previewRequestForm: (definition, resource) => request<RequestFormResolution>(
         '/api/v1/request-form/preview', { method: 'POST', body: { definition, resource } },
@@ -1500,6 +1519,18 @@ export function useMosaicApi(): MosaicApi {
         request<DeploymentAccess>(`/api/v1/model-endpoints/${encodeURIComponent(id)}/deployment-access`),
       getDeployableModels: (id) =>
         request<DeploymentCatalogue>(`/api/v1/model-endpoints/${encodeURIComponent(id)}/deployable-models`),
+      discoverModelChanges: (id, requestId) =>
+        request<ModelDiscoveryRun>(`/api/v1/model-endpoints/${encodeURIComponent(id)}/model-lifecycle/discoveries`, {
+          method: 'POST', body: { requestId },
+        }),
+      listModelProposals: (id) =>
+        request<ModelProposalList>(`/api/v1/model-endpoints/${encodeURIComponent(id)}/model-lifecycle/proposals`),
+      getModelProposal: (id, proposalId) =>
+        request<ModelProposalDetail>(`/api/v1/model-endpoints/${encodeURIComponent(id)}/model-lifecycle/proposals/${encodeURIComponent(proposalId)}`),
+      saveModelProposalContext: (id, proposalId, context) =>
+        request<ModelProposalDetail>(`/api/v1/model-endpoints/${encodeURIComponent(id)}/model-lifecycle/proposals/${encodeURIComponent(proposalId)}/context`, {
+          method: 'PUT', body: context,
+        }),
       planModelDeployment: (id, payload) =>
         request<ModelDeploymentPlan>(`/api/v1/model-endpoints/${encodeURIComponent(id)}/deployment-plans`, {
           method: 'POST', body: payload,

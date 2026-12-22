@@ -31,6 +31,16 @@ states; the portal reports the connection state rather than treating approval as
 Importing an existing customer-owned API also does not install MOSAIC enforcement on it. See
 [grants](access.md), [approvals](approvals-and-notifications.md), and [publishing](model-publishing.md).
 
+## Can form answers approve a request on their own?
+
+Only if an administrator turns on an approval policy that checks them. The policy names the exact
+choices it accepts, on one version of the form, and its other conditions still apply. A person
+decides when an answer it checks is typed in, missing, or not on the list, or when the answers are
+from another form version. It can't check typed answers, so it can approve a request without anyone
+reading them. An answer is the requester's own statement, so it never proves who they are or that their data is safe.
+
+See [Check form answers](approvals-and-notifications.md#check-form-answers).
+
 ## Does APIM need Microsoft Graph permissions to check security groups?
 
 **No Graph directory-read consent is needed for this runtime check.** Entra issues the caller's
@@ -258,6 +268,36 @@ call limits instead.
 Creating an Azure model deployment is another distinct, explicit, potentially billable operation:
 it does not automatically publish it, grant access, or add it to a pool. See
 [model endpoints](model-endpoints.md), [publishing](model-publishing.md), and [pools](model-pools.md).
+
+## Can models and MCP servers run on-premises or in another cloud?
+
+Their traffic can. You can publish to a self-hosted API Management gateway in your own Kubernetes
+cluster, so callers and local MCP servers stay on your network. The first supported profile is one
+runtime on private AKS. On-premises and other-cloud clusters follow the same pattern, but nobody has
+proven them yet. MOSAIC and API Management's management service stay in Azure. See
+[Self-hosted gateways](self-hosted-gateways.md).
+
+## Why can't I open a self-hosted gateway to callers yet?
+
+Its evidence isn't complete. MOSAIC can't see inside your cluster, so it opens the API only after a
+proof run confirms every check and every kind of limit the policy uses. The review lists what's
+missing. You can still attach the API closed, apply your own grant to run the proof, and remove every
+caller at any time. See
+[From closed to open](self-hosted-gateways.md#from-closed-to-open).
+
+## Does MOSAIC deploy new model versions by itself?
+
+No. **Model discovery** shows new and changed versions when an administrator runs it on a registered
+Azure account. The administrator can save a draft for a version, but deploying, publishing and
+granting access each stay a separate reviewed step. A listed version isn't deployed, and a deployed
+version isn't available to anyone yet. See
+[Discover model changes](model-endpoints.md#discover-model-changes).
+
+## Does a model have to belong to a cost center?
+
+No. You publish a model on a gateway, not to a cost center. Access is granted afterwards, and one
+model can serve any number of cost centers. The built-in General cost center covers grants that
+don't belong to a team. See [Cost centers](cost-centers.md).
 
 ## Can I use a provider that isn't listed, or any OpenAI-compatible one?
 

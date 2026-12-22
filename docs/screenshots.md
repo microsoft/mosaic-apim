@@ -18,6 +18,10 @@ Its saved check is deliberately dated under an earlier readiness-rule revision, 
 and provider remain unconfirmed. This fixture-only historical record demonstrates provenance
 and stale evidence, not a real account, production build history, or model availability.
 
+The model-discovery shot compares two complete reads of the fictional Azure OpenAI account.
+Between them the fixture adds two versions, deprecates one and withdraws one, then saves a draft for
+one new version with three cost centers. It does not deploy, apply, grant, or call a model.
+
 The User-only console handoff shots render the real access gate and theme in the isolated
 `scripts/screenshots/console-access` fixture. Only that tooling aliases MSAL to the fictional demo
 user and intercepts the role check; neither product build gains a preview route or authentication
@@ -47,8 +51,9 @@ membership requests are off until an administrator enables them.
 
 Governance-form examples use only two exact existing Production model offerings. All other
 estate requests are seeded first through normal admission; the two designated pending examples
-are then submitted with explicit validated v3 answers, including multiple selections and a
-fictional write-in, before publishing v4. No missing answers
+are then submitted with explicit validated v3 answers, including multiple selections and, on one of
+them, a fictional write-in, before publishing v4. An approval policy that checks v3 answers is saved
+in between and stays off, so its preview and recheck warning come from the real evaluator. No missing answers
 are filled in, no guard is bypassed, and catalog/grant/request counts are not inflated for the
 screenshots. New request-form captures only navigate or edit local drafts; they never publish,
 submit a request, approve a grant, enable a worker, or apply a plan.
@@ -197,7 +202,8 @@ Browser contexts isolate each shot's UI state, not the shared demo API. Keep mut
 the end of `SHOTS`. The Vertex and Bedrock review pairs save fictional endpoints and publications
 through the loopback demo API, and review without applying or granting access. The self-hosted
 shots run after both pairs so their fictional parent and publication drafts do not appear in the
-provider views. `console-model-change-review` stays last: it saves unapplied GPT-4o access intent that would
+provider views. Their later stages apply grants and record invented proof runs through MOSAIC's own
+services, on the fictional runtime only. `console-model-change-review` stays last: it saves unapplied GPT-4o access intent that would
 otherwise make connection shots show pending changes. No connection or estate-overview shots
 follow this terminal mutation block.
 Registration form shots never submit. The redactor covers visible sensitive input placeholders as
@@ -435,10 +441,12 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-appearance` | Console | `/settings?tab=appearance`, a fictional coral palette typed into **Your custom colors** and saved in the browser only, so the page shows Custom applied; organization colors untouched | Dark base, custom palette | Custom colors, console |
 | `portal-custom-colors` | Portal | `/catalog`, account menu **Custom colors** dialog with a draft teal palette, preview, and contrast results; never saved | Light | Custom colors, portal |
 | `console-gateways` | Console | `/gateways`, compact list with selected gateway overview | Light | Gateways |
-| `console-self-hosted-gateways` | Console | `/gateways?tab=self-hosted`, fictional existing child registered under its APIM parent | Light | Self-hosted gateways |
-| `console-self-hosted-publication-review` | Console | `/models?tab=published`, Association map and local caller preview with Apply blocked | Light | Self-hosted publication review |
-| `console-self-hosted-publication-review-narrow` | Console | Same publication review at 430 px, with the parent, API, and local runtime stacked | Light | Self-hosted publication review |
-| `console-self-hosted-mcp-review` | Console | `/mcps?tab=published`, Association map for the native MCP API and shared OAuth discovery, with Apply blocked | Light | Self-hosted MCP review |
+| `console-self-hosted-gateways` | Console | `/gateways?tab=self-hosted`, fictional runtime with one published model open to callers and its checks confirmed | Light | Self-hosted gateways |
+| `console-self-hosted-publication-review` | Console | `/models?tab=published`, first review of a self-hosted publication: attached closed, with nothing proven | Light | Self-hosted publication review |
+| `console-self-hosted-publication-review-narrow` | Console | Same publication review at 430 px, with the stages, parent, API, and local runtime stacked | Light | Self-hosted publication review |
+| `console-self-hosted-mcp-review` | Console | `/mcps?tab=published`, first review of a self-hosted MCP server, with OAuth discovery among its checks | Light | Self-hosted MCP review |
+| `console-self-hosted-qualifying` | Console | `/models?tab=published`, review with ingress and topology confirmed, allowing only the administrator's own grant | Light | Proving a runtime |
+| `console-self-hosted-verified` | Console | `/models?tab=published`, review with every check confirmed, opening the model to a colleague | Dark | Opening a proven runtime |
 | `console-government-gateway` | Console | `/gateways`, fictional Government gateway selected with AzGov and Production context | Light | Government gateway |
 | `console-gateway-overview` | Console | Contoso AI Gateway, **Overview** section | Dark | Gateway overview |
 | `console-gateway-apis` | Console | Contoso AI Gateway, **APIs and endpoints** section | Light | APIs and endpoints |
@@ -455,6 +463,8 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-bedrock-release-mobile` | Console | The same reviewed fictional publication at 390px, with stacked workspace and release stages | Dark | Review Bedrock on mobile |
 | `console-key-endpoint` | Console | `/models?tab=endpoints`, Fabrikam partner Foundry selected, scrolled to its **Access** card with **Replace API key** | Dark | Endpoint reached with an API key |
 | `console-endpoint-evidence` | Console | `/models?tab=endpoints`, fictional Contoso AI Lab selected, with unconfirmed URL/provider facts and a dated check saved under an older readiness-rule revision | Light | Endpoint facts and saved access evidence |
+| `console-model-discovery` | Console | Model endpoints → **Model discovery**, every version with its change, catalog, deployment, publication, access and draft | Light | Discover model changes |
+| `console-model-discovery-draft` | Console | The same page filtered to **New or changed**, one version open with a saved draft for three cost centers | Dark | Draft a rollout |
 | `console-deployment-readiness` | Console | `/models?tab=endpoints`, fictional Contoso Azure OpenAI selected with simulated missing deployment write and an empty subscription quota response; no roles changed | Dark | Deployment readiness |
 | `console-deploy-model` | Console | `/models?tab=endpoints`, **Deploy model** on the fictional Azure OpenAI account; deployment readiness, management opt-in, version/SKU/quota configuration, no Azure create | Light | Deploy an Azure model |
 | `console-deploy-model-review` | Console | The same workflow's **Review deployment** step with exact target, native capacity, quota, billing/residency warnings, and unsubmitted **Deploy to Azure** action | Dark | Review before Azure creation |
@@ -475,7 +485,7 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-entitlements` | Console | `/entitlements`, selected grant with detailed state and limits | Light | Entitlements |
 | `console-grant-call-quota` | Console | `/entitlements`, full-workspace **Edit grant** with a draft Weekly call quota beside the separate call rate and saved-versus-proposed decision summary; never saved | Dark | Grant call-quota authoring |
 | `console-gateway-limit-refusal` | Console | `/entitlements`, retained new-grant draft with separate grant-limit and shared-publication-safeguard refusals for historical unverified embeddings; never saved | Light | Gateway policy capability refusal |
-| `console-access-requests` | Console | `/entitlements?tab=requests`, pending queue with an unknown requester's captured identity in **Selected access request** detail | Light | Access requests |
+| `console-access-requests` | Console | `/entitlements?tab=requests`, pending queue with a request's reason and recorded v3 answers in **Selected access request** detail; **Technical details** closed | Light | Access requests |
 | `console-access-request-approval` | Console | `/entitlements?tab=requests`, unknown requester in full-workspace **Approve access request**, with initial label, sign-in snapshot, separate rate/quota controls and decision summary; never submitted | Light | Unknown requester approval |
 | `console-model-access-settings` | Console | `/entitlements?tab=settings`, GPT-4o selected | Dark | Model access settings |
 | `console-overlapping-grants` | Console | `/entitlements?tab=effective`, **Overlapping grants** | Dark | Overlapping grants |
@@ -500,7 +510,9 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-request-form-authoring` | Console | `/entitlements?tab=requestForm`, Questions step of the full-workspace editor based on active v4, never published | Light | Request-form authoring |
 | `console-request-form-review` | Console | `/entitlements?tab=requests`, recorded v3 questions, original help and answers in Evidence despite active v4, never approved | Light | Recorded answer review |
 | `console-request-form-bulk` | Console | `/entitlements?tab=requests`, two explicit form-bearing requests in bulk Evidence with requester identities and separate recorded questions, help and answers, never approved | Dark | Guided bulk evidence |
-| `console-approval-policy` | Console | `/entitlements?tab=approvalPolicies`, disabled **Development office hours** policy with a draft Weekly call quota and decision summary in the full-workspace editor; never saved or enabled | Light | Scheduled approval policy |
+| `console-approval-policy` | Console | `/entitlements?tab=approvalPolicies`, **Synthetic data in production** policy, off, reading form v3 after v4 was published; never saved or turned on by the capture | Light | Approval policy |
+| `console-approval-policy-answers` | Console | The same policy, **Which answers are OK** pop-up, never saved | Light | Which answers are OK |
+| `console-approval-policy-preview` | Console | The same policy, **Preview** pop-up against the five pending resource requests; approves nothing | Light | Policy preview |
 | `console-notification-inbox` | Console | `/notifications`, category/unread filters and selected exact notification | Dark | Administrator inbox |
 | `console-notification-preferences` | Console | `/profile`, **Edit preferences** workspace with independent administrator channel/cadence and digest controls, never saved | Light | Administrator preferences |
 | `console-notification-readiness` | Console | `/settings?tab=notifications&notificationView=health`, evidence and remediation for storage, hosting, email, public links, and disabled workers | Dark | Notification readiness |

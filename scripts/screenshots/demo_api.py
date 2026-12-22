@@ -16,7 +16,9 @@ this cannot be pointed at a deployed MOSAIC.
 """
 
 import argparse
+import copy
 import csv
+import hashlib
 import json
 import math
 from collections.abc import AsyncIterator, Iterable
@@ -25,7 +27,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from io import BytesIO, StringIO
 from typing import Any, Literal, cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import uvicorn
@@ -89,8 +91,11 @@ from mosaic_api.domain import (
     EntitlementCreate,
     EntitlementEnforcement,
     EntitlementResource,
+    EntitlementResourceKind,
     EntitlementSubject,
+    EntitlementSubjectKind,
     GatewayCreate,
+    GatewayRuntimeChoice,
     GatewayUpdate,
     GroupCreate,
     ImportRequest,
@@ -114,6 +119,7 @@ from mosaic_api.domain import (
     RequestFormDefinition,
     RequestFormPublishInput,
     RequestFormSubmission,
+    SelfHostedEvidenceCreate,
     TokenEnforcement,
     deterministic_id,
     entitlement_id,
@@ -129,6 +135,7 @@ from mosaic_api.integrations.aoai import CognitiveServicesClient
 from mosaic_api.integrations.aoai.backend_key_access import KeyVaultLocator
 from mosaic_api.integrations.aoai.client import SubscriptionScanner
 from mosaic_api.integrations.aoai.key_check import KeyCheckOutcome, KeyCheckResult
+from mosaic_api.integrations.aoai.lifecycle_source import AzureAccountLifecycleSource
 from mosaic_api.integrations.aoai.writer import ModelDeploymentWriter
 from mosaic_api.integrations.apim import ApimClient, ApimWriter, ArmClient
 from mosaic_api.integrations.apim.credentials import ApimCredentialClient, ApimKeyManager
@@ -143,6 +150,7 @@ from mosaic_api.integrations.teams import (
     WorkflowEndpointPolicy,
 )
 from mosaic_api.main import create_app
+from mosaic_api.model_lifecycle import ProposalContextUpdate
 from mosaic_api.model_pools import (
     ModelPoolCreate,
     ModelPoolType,
@@ -219,6 +227,7 @@ from mosaic_api.services.feature_readiness import gateway_usage_probe
 from mosaic_api.services.mcp_endpoints import build_mcp_client_factory
 from mosaic_api.services.mcp_publishing import McpPublishingService
 from mosaic_api.services.model_deployments import ModelDeploymentService
+from mosaic_api.services.model_lifecycle import ModelLifecycleService
 from mosaic_api.services.model_pools import ModelPoolService
 from mosaic_api.services.notification_events import build_notification_event
 from mosaic_api.services.notification_visibility import NotificationVisibility
@@ -227,6 +236,7 @@ from mosaic_api.services.pool_health import PoolHealthService
 from mosaic_api.services.portal_access import PortalAccessService
 from mosaic_api.services.pricing import PricingService
 from mosaic_api.services.role_budgets import RoleBudgetService
+from mosaic_api.services.self_hosted import RUNTIME_RULES, recorded_evidence
 from mosaic_api.services.teams import TeamsChannelDispatcher, TeamsPersonalDispatcher, TeamsService
 from mosaic_api.services.telemetry import TelemetryService, member_host
 from mosaic_api.services.usage import RollupUsageSource
@@ -835,7 +845,11 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
     send_logs_to_workspace(gov_apim)
     log_every_call(gov_apim)
     gateway_arm, gateway_http = _arm(gateway_handler(apim, dev_apim, edge_apim))
-    ai_arm, ai_http = _arm(cognitive_handler(build_cognitive_accounts()))
+    ai_accounts = build_cognitive_accounts()
+    ai_arm, ai_http = _arm(cognitive_handler(ai_accounts))
+    state.demo_discovery_account = next(
+        account for account in ai_accounts if account.resource_id == AI_RESOURCE_ID
+    )
     gov_gateway_arm, gov_gateway_http = _arm(gateway_handler(gov_apim), "government")
     gov_accounts = [
         account
@@ -931,6 +945,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
     )
     publishing = PublishingService(
         state.gateway_repository,
+        self_hosted_evidence=recorded_evidence(state.gateway_repository),
         endpoint_repository=state.model_endpoint_repository,
         client_factory=lambda resource: ApimClient(gateway_client(resource), resource),
         writer_factory=lambda resource: ApimWriter(gateway_client(resource), resource),
@@ -943,6 +958,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
     )
     mcp_publishing = McpPublishingService(
         state.gateway_repository,
+        self_hosted_evidence=recorded_evidence(state.gateway_repository),
         mcp_endpoint_repository=state.mcp_endpoint_repository,
         entitlement_repository=state.entitlement_repository,
         directory_repository=state.repository,
@@ -984,6 +1000,18 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         connection_validator=connections.validate_resource,
         sleep=_no_sleep,
     )
+    state.model_lifecycle_service = ModelLifecycleService(
+        state.model_endpoint_repository,
+        gateways=state.gateway_repository,
+        environments=state.environment_repository,
+        cost_centers=state.cost_center_repository,
+        sources=[
+            AzureAccountLifecycleSource(
+                lambda resource: CognitiveServicesClient(ai_arm, resource),
+                connections.validate_resource,
+            )
+        ],
+    )
     state.publishing_service = publishing
     state.mcp_publishing_service = mcp_publishing
     state.mcp_endpoint_service = mcp_endpoints
@@ -1012,6 +1040,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         model_runtime_client_id=settings.model_runtime_client_id,
         model_client_id=settings.model_client_id,
         key_manager_factory=lambda resource: ApimKeyManager(gateway_client(resource), resource),
+        self_hosted_evidence=recorded_evidence(state.gateway_repository),
     )
     state.portal_access_service = portal_access
     state.approval_ai_service._portal = portal_access
@@ -1307,6 +1336,57 @@ async def seed_approvals_and_notifications(
             }
         ),
     )
+    # Saved while form v3 is active, then left behind by v4, so the editor shows both the answers
+    # recorded under v3 and the recheck warning. It stays off, and the evaluator never runs. Its
+    # hours cover the whole day, so the preview doesn't depend on when a capture runs.
+    forms = services.entitlements.request_forms
+    await state.approval_service.save_policy(
+        Actor(ADMIN.object_id, TENANT_ID),
+        ApprovalPolicySaveInput.model_validate(
+            {
+                "name": "Synthetic data in production",
+                "description": (
+                    "Production models for work that uses only public or synthetic data."
+                ),
+                "scope": {"environments": ["production"], "resourceKinds": ["modelApi"]},
+                "productionOptIn": True,
+                "schedule": {
+                    "timeZone": "UTC",
+                    "windows": [
+                        {"daysOfWeek": list(range(7)), "startTime": "00:00", "endTime": "12:00"},
+                        {"daysOfWeek": list(range(7)), "startTime": "12:00", "endTime": "00:00"},
+                    ],
+                },
+                "minimumRequestAgeSeconds": 0,
+                "grantTemplate": {
+                    "enforcement": {
+                        "requests": {
+                            "calls": 60,
+                            "renewalPeriodSeconds": 60,
+                            "counterKeyExpression": SUBSCRIPTION_COUNTER,
+                        }
+                    },
+                },
+                "answerRule": {
+                    "formRevision": 3,
+                    "conditions": [
+                        {"questionId": "data-class", "operator": "oneOf",
+                         "optionIds": ["synthetic"]},
+                        {"questionId": "use-cases", "operator": "onlyFrom",
+                         "optionIds": ["summarize", "classify"]},
+                        {"questionId": "data-policy", "operator": "acknowledged"},
+                    ],
+                },
+            }
+        ),
+    )
+    _, recorded = await forms.current(TENANT_ID)
+    revised_form = recorded.definition.model_copy(deep=True)
+    revised_form.questions[0].label = "Intended usage"
+    await services.entitlements.publish_request_form(
+        Actor(ADMIN.object_id, TENANT_ID),
+        RequestFormPublishInput(expected_revision=recorded.revision, definition=revised_form),
+    )
     requests = list(state.entitlement_repository.access_requests.values())
     request = next(
         request
@@ -1486,6 +1566,85 @@ async def _publish(services: DemoServices, actor: Actor, publication_id: str, la
     finished = await services.publishing.get_run(actor, run.id)
     if finished.status != PublishRunStatus.SUCCEEDED:
         raise SeedError(f"Publishing {label} ended {finished.status}: {finished.model_dump()}")
+
+
+SelfHostedDemoStage = Literal["qualifying", "opening", "open"]
+
+
+async def advance_self_hosted(
+    services: DemoServices, estate: Estate, gateway_id: str, runtime_id: str,
+    stage: SelfHostedDemoStage,
+) -> str:
+    """Take gpt-4o-mini on the fictional runtime to ``stage`` through MOSAIC's own services.
+
+    The proof runs are invented, like everything else here: no runtime exists to measure. They go
+    through the same recording rules as a real report, so a capture can't show a state MOSAIC
+    itself would refuse. ``opening`` leaves the colleague's grant unapplied, for its review.
+    """
+
+    admin = Actor(ADMIN.object_id, TENANT_ID)
+    choice = GatewayRuntimeChoice(kind="selfHosted", runtime_id=runtime_id)
+
+    async def find() -> Publication | None:
+        return next((
+            item for item in await services.publishing.list_publications(admin)
+            if item.runtime_target == choice and item.deployment_name == "gpt-4o-mini"
+        ), None)
+
+    draft = await find()
+    if draft is None:
+        draft = await services.publishing.create(admin, PublicationCreate(
+            gateway_id=gateway_id, model_endpoint_id=estate.aoai_endpoint_id,
+            deployment_name="gpt-4o-mini", display_name="Plant assistant (gpt-4o-mini)",
+            enforcement=TokenEnforcement(
+                counter_key_expression="@(context.Subscription.Id)", tokens_per_minute=12_000,
+            ),
+            governed_access=ModelAccessSettings(keys_enabled=False, entra_enabled=True),
+            runtime_target=choice,
+        ))
+    publication_id, label = draft.id, draft.display_name
+
+    async def current() -> Publication:
+        return await services.publishing.get_publication(admin, publication_id)
+
+    async def record(checks: tuple[str, ...]) -> None:
+        applied = (await current()).applied_runtime
+        if applied is None:
+            raise SeedError("The fictional runtime has nothing applied to measure")
+        await services.gateways.record_self_hosted_evidence(
+            admin, gateway_id, runtime_id, SelfHostedEvidenceCreate.model_validate({
+                "publication_id": publication_id, "rules_revision": RUNTIME_RULES,
+                "evidence_scope": applied.evidence_scope, "checked_at": utc_now(),
+                "results": dict.fromkeys(checks, "confirmed"), "observed_limits": applied.limits,
+                "report_sha256": hashlib.sha256("|".join(checks).encode()).hexdigest(),
+                "verifier_version": "1.0",
+            }),
+        )
+
+    async def grant(person: Person) -> None:
+        model_id = (await current()).model_api_id
+        await services.entitlements.create_entitlement(admin, EntitlementCreate(
+            subject=EntitlementSubject(
+                kind=EntitlementSubjectKind.USER, id=estate.principals[person.label]
+            ),
+            resource=EntitlementResource(kind=EntitlementResourceKind.MODEL_API, id=model_id or ""),
+            cost_center_id=general_cost_center_id(TENANT_ID),
+        ))
+
+    applied = draft.applied_runtime
+    if applied is None:
+        await _publish(services, admin, publication_id, label)
+        await record(("ingress", "topology"))
+        await grant(ADMIN)
+    if stage == "qualifying":
+        return publication_id
+    if applied is None or applied.stage == "closed":
+        await _publish(services, admin, publication_id, label)
+        await record(("ingress", "topology", "backend", "policy", "telemetry"))
+        await grant(PORTAL_USER)
+    if stage == "open" and (applied is None or applied.stage != "open"):
+        await _publish(services, admin, publication_id, label)
+    return publication_id
 
 
 async def _publish_mcp(
@@ -2768,13 +2927,14 @@ async def seed_estate(services: DemoServices, tenant_id: str) -> Estate:
             expected_revision=2, definition=form, enable_confirmed=True
         )
     )
-    for person, resource_id, center_code, purpose, justification in (
+    for person, resource_id, center_code, purpose, justification, write_in in (
         (PORTAL_USER, estate.model_apis["foundry-inference"], "general",
          "Summarize synthetic claims for a fictional demonstration assistant.",
-         "Taking the claims summarization prototype to production."),
+         "Taking the claims summarization prototype to production.",
+         "Compare the results with mock review notes."),
         (PATTI, gpt4o_mini, "CS-110",
          "Evaluate email triage using only generated fictional messages.",
-         "Prototype for customer email triage."),
+         "Prototype for customer email triage.", None),
     ):
         center = await services.cost_centers.get_cost_center(admin, estate.cost_centers[center_code])
         group_ids = (
@@ -2798,18 +2958,13 @@ async def seed_estate(services: DemoServices, tenant_id: str) -> Estate:
                     {"questionId": "data-class", "value": {"optionIds": ["synthetic"]}},
                     {"questionId": "use-cases", "value": {
                         "optionIds": ["summarize", "classify"],
-                        "customText": "Compare the results with mock review notes.",
+                        **({"customText": write_in} if write_in else {}),
                     }},
                     {"questionId": "charge-reference", "value": "DEMO-167"},
                     {"questionId": "data-policy", "value": True},
                 ],
             }),
         )
-    revised_form = form.model_copy(deep=True)
-    revised_form.questions[0].label = "Intended usage"
-    await services.entitlements.publish_request_form(
-        admin, RequestFormPublishInput(expected_revision=3, definition=revised_form)
-    )
     return estate
 
 
@@ -3939,6 +4094,44 @@ def origins_for(port: int) -> list[str]:
     return [f"http://localhost:{port}", f"http://127.0.0.1:{port}"]
 
 
+async def seed_model_discovery(app: FastAPI, estate: Estate) -> None:
+    """Read the fictional account twice, so versions arrive, change, and leave its catalog."""
+    actor = Actor(ADMIN.object_id, TENANT_ID)
+    lifecycle: ModelLifecycleService = app.state.model_lifecycle_service
+    account = app.state.demo_discovery_account
+    models = account.models
+    earlier = [
+        copy.deepcopy(item) for item in models if item["model"]["name"] not in {"gpt-4.1", "o4-mini"}
+    ]
+    for item in earlier:
+        if item["model"]["name"] == "gpt-35-turbo":
+            item["model"]["lifecycleStatus"] = "GenerallyAvailable"
+    withdrawn = copy.deepcopy(next(item for item in models if item["model"]["name"] == "gpt-4o"))
+    withdrawn["model"].update(name="gpt-4-turbo", version="2024-04-09")
+    account.models = [*earlier, withdrawn]
+    try:
+        baseline = await lifecycle.discover(actor, estate.aoai_endpoint_id, uuid4())
+    finally:
+        account.models = models
+    run = await lifecycle.discover(actor, estate.aoai_endpoint_id, uuid4())
+    if baseline.status != "complete" or run.status != "complete":
+        raise SeedError(f"Fictional model discovery failed: {baseline.findings}; {run.findings}")
+    found = await lifecycle.list_proposals(actor, estate.aoai_endpoint_id)
+    item = next(row for row in found.items if row.model.model_name == "gpt-4.1")
+    proposal = await lifecycle.get_proposal(actor, estate.aoai_endpoint_id, item.id)
+    await lifecycle.save_context(
+        actor, estate.aoai_endpoint_id, item.id, ProposalContextUpdate(
+            evidence_run_id=run.id, evidence_digest=proposal.evidence_digest, expected_revision=0,
+            environment="production", gateway_id=estate.gateway_id,
+            cost_center_ids=[
+                general_cost_center_id(TENANT_ID),
+                estate.cost_centers["CI-204"],
+                estate.cost_centers["CS-110"],
+            ],
+        ),
+    )
+
+
 def build_demo_app(console_port: int, portal_port: int) -> FastAPI:
     portal_origins = origins_for(portal_port)
     lookup = build_directory_lookup()
@@ -3968,12 +4161,25 @@ def build_demo_app(console_port: int, portal_port: int) -> FastAPI:
             await service.update(admin, existing.id, GatewayUpdate(management_mode="manage"))
         return {"id": existing.id}
 
+    @app.post("/_demo/self-hosted-stage/{stage}")
+    async def set_self_hosted_stage(request: Request, stage: SelfHostedDemoStage) -> dict[str, str]:
+        services: DemoServices = request.app.state.demo_services
+        admin = Actor(ADMIN.object_id, TENANT_ID)
+        parent = next(item for item in await services.gateways.list_gateways(admin)
+                      if item.azure_resource_id == EDGE_GATEWAY_RESOURCE_ID)
+        runtime = (await services.gateways.self_hosted_gateways(admin, parent.id))[0]
+        return {"publicationId": await advance_self_hosted(
+            services, request.app.state.demo_estate, parent.id, runtime.id, stage,
+        )}
+
     @asynccontextmanager
     async def demo_lifespan(demo_app: FastAPI) -> AsyncIterator[None]:
         async with production_lifespan(demo_app):
             services = install_demo_services(demo_app, portal_origins)
+            demo_app.state.demo_services = services
             try:
                 estate = await seed_estate(services, TENANT_ID)
+                await seed_model_discovery(demo_app, estate)
                 admin = Actor(ADMIN.object_id, TENANT_ID)
                 support = await services.cost_centers.get_cost_center(
                     admin, estate.cost_centers["CS-110"],

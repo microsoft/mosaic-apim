@@ -42,10 +42,12 @@ from mosaic_api.domain import (
     PublishRun,
     RequestFormHead,
     RequestFormRevision,
+    SelfHostedEvidence,
     SelfHostedGateway,
 )
 from mosaic_api.environments import EnvironmentCatalog, EnvironmentUsage
 from mosaic_api.model_deployments import ModelDeploymentPlan, ModelDeploymentRun
+from mosaic_api.model_lifecycle import DiscoveryRow, LifecycleRecord, SavedProposalContext
 from mosaic_api.model_pools import ModelPool
 from mosaic_api.notifications import NotificationEvent
 from mosaic_api.observed import ObservedEndpointEntity, ObservedEntity
@@ -206,6 +208,16 @@ class GatewayRepository(Protocol):
     async def save_self_hosted_gateway(
         self, runtime: SelfHostedGateway, audit_event: AuditEvent
     ) -> None: ...
+
+    async def add_self_hosted_evidence(
+        self, evidence: SelfHostedEvidence, audit_event: AuditEvent
+    ) -> SelfHostedEvidence: ...
+
+    async def list_self_hosted_evidence(
+        self, tenant_id: str, *, runtime_id: str | None = None, scope: str | None = None
+    ) -> list[SelfHostedEvidence]:
+        """Recorded proof runs, oldest measurement first. ``scope`` also matches a fence scope."""
+        ...
 
     async def save_sync_run(self, run: GatewaySyncRun) -> GatewaySyncRun: ...
 
@@ -418,7 +430,27 @@ class EndpointStateRepository(Protocol):
     async def delete_observed_for_endpoint(self, tenant_id: str, endpoint_id: str) -> int: ...
 
 
-class ModelEndpointRepository(EndpointStateRepository, Protocol):
+class ModelLifecycleRepository(Protocol):
+    """Persistence for model discovery runs, their rows, and onboarding drafts."""
+
+    async def get_lifecycle[R: LifecycleRecord](
+        self, record_type: type[R], tenant_id: str, record_id: str
+    ) -> R | None: ...
+
+    async def list_discovery_rows(self, tenant_id: str, run_id: str) -> list[DiscoveryRow]: ...
+
+    async def list_proposal_contexts(
+        self, tenant_id: str, endpoint_id: str
+    ) -> list[SavedProposalContext]: ...
+
+    async def save_lifecycle(
+        self, records: list[LifecycleRecord], audit: AuditEvent | None = None
+    ) -> None:
+        """Create or conditionally replace records in one tenant batch."""
+        ...
+
+
+class ModelEndpointRepository(EndpointStateRepository, ModelLifecycleRepository, Protocol):
     """Persistence for registered model endpoints and the models MOSAIC observed on them.
 
     Structurally parallel to :class:`GatewayRepository`, but keyed on ``endpointId`` rather than

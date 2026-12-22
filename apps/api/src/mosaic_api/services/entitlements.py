@@ -18,6 +18,7 @@ from typing import Any, cast
 import structlog
 from pydantic import ValidationError as SchemaValidationError
 
+from mosaic_api.approval_answers import audit_provenance, require_policy_answer_evidence
 from mosaic_api.approvals import (
     ApprovalBlocker,
     ApprovalContextRevision,
@@ -2574,6 +2575,14 @@ class EntitlementService:
                     "resource_summary": summaries[index],
                     "cost_center": book.ref(item.cost_center_id) if book else None,
                     "request_form_summary": form_summary(item.request_form),
+                    # Like the answers, the options a policy accepted are read one at a time.
+                    "approval_provenance": {
+                        key: value
+                        for key, value in item.approval_provenance.items()
+                        if key != "answerEvidence"
+                    }
+                    if item.approval_provenance
+                    else None,
                 }
             )
             for index, item in enumerate(requests)
@@ -2585,7 +2594,10 @@ class EntitlementService:
         record = await self.get_access_request(actor, request_id)
         item = (await self._access_request_items(actor, [record]))[0]
         return AdminAccessRequestDetail(
-            **item.model_dump(by_alias=False),
+            **{
+                **item.model_dump(by_alias=False),
+                "approval_provenance": record.approval_provenance,
+            },
             recorded_form=snapshot_view(record.request_form),
         )
 
@@ -2921,12 +2933,7 @@ class EntitlementService:
         if _approved_with_grant(access_request):
             return access_request
         self._require_pending(access_request)
-        if access_request.request_form is not None and provenance and provenance.origin == "policy":
-            raise ConflictError(
-                "This request has recorded governance answers and requires human review. "
-                "Its answers were not evaluated by an automatic policy.",
-                details={"reason": MANUAL_FORM_REVIEW},
-            )
+        require_policy_answer_evidence(access_request, provenance)
         if expected_context:
             await self.require_approval_context(actor, request_id, expected_context)
         descriptor = await self._describe_resource(actor, access_request.resource)
@@ -3038,7 +3045,7 @@ class EntitlementService:
                     "principalCreated": principal_created,
                     "costCenterId": entitlement.cost_center_id,
                     "requestedCostCenterId": access_request.cost_center_id,
-                    "approvalProvenance": approved.approval_provenance,
+                    "approvalProvenance": audit_provenance(decision_provenance),
                     **(
                         delegated_audit(center_guard, actor.object_id, approval.note)
                         if center_guard else {}
@@ -3142,6 +3149,7 @@ class EntitlementService:
         approval: AccessRequestApproval | None = None,
         *,
         automation: bool = False,
+        answers_checked: bool = False,
     ) -> ApprovalPreview:
         approval = approval or AccessRequestApproval()
         request = await self.get_access_request(actor, request_id)
@@ -3214,11 +3222,10 @@ class EntitlementService:
 
         if request.state != AccessRequestState.PENDING:
             block("requestFinal", f"This request is {request.state}.")
-        if automation and request.request_form is not None:
+        if automation and request.request_form is not None and not answers_checked:
             block(
                 MANUAL_FORM_REVIEW,
-                "Recorded governance answers require human review in Phase 1; "
-                "their values were not evaluated.",
+                "This request has recorded answers that this policy does not check.",
             )
         if not summary.available:
             block("resourceUnavailable", "The requested resource is not currently available.")

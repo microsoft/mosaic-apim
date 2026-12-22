@@ -134,7 +134,6 @@ from mosaic_api.services.publishing import _KIND_NOUNS as _KIND_NOUNS
 from mosaic_api.services.publishing import DENY_ALL_FRAGMENT, DENY_ALL_POLICY, STALE_RUN_MESSAGE
 from mosaic_api.services.publishing import _merge_resources as _merge_resources
 from mosaic_api.services.self_hosted import (
-    MCP_CHECKS,
     MCP_RUNTIME_RULES,
     RUNTIME_ACTIONS,
     SELF_HOSTED_IMAGE,
@@ -145,7 +144,9 @@ from mosaic_api.services.self_hosted import (
     child_candidate,
     fingerprint,
     matching_binding,
-    missing_evidence,
+    policy_limits,
+    qualify,
+    require_fenced_ingress,
     require_runtime,
     runtime_fingerprint,
     simple_service_policy,
@@ -787,7 +788,9 @@ class McpPublishingService:
         client = self._client_factory(resource)
         steps = await self._steps(publication, endpoint, client, resource, snapshot=snapshot)
         runtime_review, runtime_snapshot, runtime_steps = (
-            await self._review_runtime(publication, gateway, runtime, client, endpoint, policy)
+            await self._review_runtime(
+                publication, gateway, runtime, client, endpoint, policy, snapshot, actor.object_id
+            )
             if runtime else (None, None, [])
         )
         if runtime_steps:
@@ -916,7 +919,7 @@ class McpPublishingService:
         runtime_steps: list[PublishPlanStep] = []
         if runtime:
             review, runtime_snapshot, runtime_steps = await self._review_runtime(
-                publication, gateway, runtime, client, endpoint, policy
+                publication, gateway, runtime, client, endpoint, policy, snapshot, actor.object_id
             )
             if runtime_snapshot is None or runtime_snapshot != plan.runtime_snapshot:
                 raise ConflictError(
@@ -1065,6 +1068,12 @@ class McpPublishingService:
                     "no longer says what unpublishing removes or who loses access. Review a new "
                     "plan before you unpublish.",
                     details={"planId": plan.id, "reason": "stalePlan"},
+                )
+            if publication.is_self_hosted() and publication.runtime_target is not None:
+                # Refused before the run is claimed, so no lock is left to recover.
+                await require_fenced_ingress(
+                    self._self_hosted_evidence, publication,
+                    await require_runtime(self._repository, gateway, publication.runtime_target),
                 )
             run = self._claim(actor, publication, plan, owner)
             await self._repository.save_publish_run(run)
@@ -1478,12 +1487,14 @@ class McpPublishingService:
     @staticmethod
     def _runtime_scope(
         runtime: SelfHostedGateway, publication: McpPublication, endpoint: McpEndpoint,
-        policy: McpPolicyDocuments, inherited: str | None,
+        inherited: str | None,
     ) -> str:
         return fingerprint({
             "runtime": runtime_fingerprint(runtime), "rules": MCP_RUNTIME_RULES,
             "publication": publication.id, "path": publication.api_path,
-            "backend": _backend_url(endpoint), "policy": policy.content_sha256,
+            # The URL alone doesn't say how the runtime signs in there.
+            "backend": _backend_url(endpoint), "backendAuth": str(endpoint.auth_mode),
+            "backendAudience": endpoint.resource_audience,
             "inherited": inherited, "binding": binding_value(publication, runtime.gateway_name),
         })
 
@@ -1533,6 +1544,7 @@ class McpPublishingService:
     async def _review_runtime(
         self, publication: McpPublication, gateway: Gateway, runtime: SelfHostedGateway,
         client: ApimClient, endpoint: McpEndpoint, policy: McpPolicyDocuments,
+        snapshot: McpAccessSnapshot | None, actor_object_id: str,
     ) -> tuple[SelfHostedRuntimeReview, AppliedSelfHostedRuntime | None, list[PublishPlanStep]]:
         child = await client.get_self_hosted_gateway(runtime.gateway_name)
         if child is None:
@@ -1565,10 +1577,13 @@ class McpPublishingService:
                 reason="Retain the existing owned resource." if owned else reason, stage="policy",
             ))
         inherited = await client.get_service_policy(strict=True)
-        scope = self._runtime_scope(runtime, publication, endpoint, policy, inherited)
-        blockers = await missing_evidence(
-            self._self_hosted_evidence, scope, MCP_CHECKS, rules=MCP_RUNTIME_RULES,
+        scope = self._runtime_scope(runtime, publication, endpoint, inherited)
+        qualification = await qualify(
+            self._self_hosted_evidence, publication, snapshot, actor_object_id, scope,
+            rules=MCP_RUNTIME_RULES,
+            limits=policy_limits(policy.fragment_xml, policy.api_policy_xml),
         )
+        blockers = list(qualification.blockers)
         if not simple_service_policy(inherited):
             blockers.insert(0, "Custom parent policy is outside the first self-hosted MCP profile.")
         if not runtime.image_digest:
@@ -1589,8 +1604,19 @@ class McpPublishingService:
             operation_path=mcp_server_url("", publication.api_path),
             discovery_path=f"/{mcp_metadata_path(publication.api_path)}",
             blockers=blockers,
+            stage=qualification.stage, narrowing=qualification.narrowing,
+            applied_stage=(
+                publication.applied_runtime.stage
+                if publication.applied_runtime and publication.access_state == "applied" else None
+            ),
+            checks=qualification.checks, limits=qualification.limits,
+            observed_limits=qualification.observed_limits,
         )
-        return review, applied_runtime_snapshot(runtime, scope) if not blockers else None, steps
+        applied = (
+            None if blockers
+            else applied_runtime_snapshot(runtime, scope, qualification, actor_object_id)
+        )
+        return review, applied, steps
 
     @staticmethod
     def _require_writable(gateway: Gateway) -> None:
@@ -2583,7 +2609,8 @@ class McpPublishingService:
                         current = publication.model_copy(update={"resources": owned})
                         if runtime and step.stage == "activate":
                             await self._require_activation(
-                                current, gateway, endpoint, client, policy, run, prepared=True,
+                                current, gateway, endpoint, client, policy, plan, run,
+                                prepared=True,
                             )
                         shared = _is_shared_metadata_api(step.kind, step.name)
                         if shared:
@@ -2613,7 +2640,8 @@ class McpPublishingService:
                             )
                         if runtime and step.stage == "activate":
                             await self._require_activation(
-                                current, gateway, endpoint, client, policy, run, prepared=False,
+                                current, gateway, endpoint, client, policy, plan, run,
+                                prepared=False,
                             )
                         result.status = PublishStepStatus.SUCCEEDED
                         owned = _merge_resources(
@@ -2756,13 +2784,15 @@ class McpPublishingService:
 
     async def _require_activation(
         self, publication: McpPublication, gateway: Gateway, endpoint: McpEndpoint,
-        client: ApimClient, policy: McpPolicyDocuments, run: PublishRun, *, prepared: bool,
+        client: ApimClient, policy: McpPolicyDocuments, plan: PublishPlan, run: PublishRun, *,
+        prepared: bool,
     ) -> None:
         runtime = await self._publication_runtime(publication, gateway, endpoint)
         if runtime is None:
             raise ConflictError("MCP runtime no longer matches the plan.")
         _review, snapshot, _steps = await self._review_runtime(
             publication, gateway, runtime, client, endpoint, policy,
+            plan.mcp_access_snapshot, run.actor_object_id or "",
         )
         if snapshot is None or snapshot != run.runtime_snapshot:
             raise ConflictError("MCP runtime qualification changed before activation.")
@@ -3183,11 +3213,7 @@ class McpPublishingService:
             return None
         runtime = await require_runtime(self._repository, gateway, publication.runtime_target)
         await self._check_runtime_links(publication, gateway, runtime, client)
-        scope = fingerprint({"teardown": publication.id, "runtime": runtime_fingerprint(runtime)})
-        if await missing_evidence(
-            self._self_hosted_evidence, scope, ("ingress", "topology"), rules=MCP_RUNTIME_RULES,
-        ):
-            raise ConflictError("The local MCP routes are not confirmed fenced for cleanup.")
+        await require_fenced_ingress(self._self_hosted_evidence, publication, runtime)
         await self._check_discovery_operations(publication, runtime, client)
         return runtime
 

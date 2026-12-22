@@ -1,9 +1,13 @@
-import { Badge, MessageBar, MessageBarBody, MessageBarTitle, Text } from '@fluentui/react-components'
+import { Badge, Text } from '@fluentui/react-components'
 import { ArrowRightRegular } from '@fluentui/react-icons'
 import type { PublishPlan } from '../types'
+import { RuntimeEvidence } from './RuntimeEvidence'
 import styles from './GatewayAssociationReview.module.css'
 
-export function GatewayAssociationReview({ plan }: { plan: PublishPlan }) {
+export function GatewayAssociationReview({ plan, onEvidenceRecorded }: {
+  plan: PublishPlan
+  onEvidenceRecorded?: () => void
+}) {
   const runtime = plan.runtimeReview
   if (!runtime) return null
   const association = plan.steps.find((step) => step.resourceId === runtime.associationId)
@@ -13,14 +17,10 @@ export function GatewayAssociationReview({ plan }: { plan: PublishPlan }) {
   const authEnabled = mcp ? plan.mcpAccessSnapshot?.settings?.entraEnabled : plan.accessSnapshot?.settings.entraEnabled
   const discovery = plan.steps.find((step) => step.resourceId === runtime.discoveryAssociationId)
   return <section className={styles.review} aria-label="Self-hosted publication review">
+    <RuntimeEvidence gatewayId={plan.gatewayId} runtime={runtime} onRecorded={onEvidenceRecorded} />
     <div className={styles.panel}>
       <h3>Gateway–API association</h3>
       <Text block>These links describe APIM configuration, not the caller’s network route.</Text>
-      {blocked && <MessageBar intent="warning" layout="multiline">
-        <MessageBarBody><MessageBarTitle>Apply blocked</MessageBarTitle>
-          <ul className={styles.blockers}>{runtime.blockers.map((reason) => <li key={reason}>{reason}</li>)}</ul>
-        </MessageBarBody>
-      </MessageBar>}
       <ol className={styles.map}>
         <li>
           <span>Parent APIM service</span>
@@ -58,10 +58,11 @@ export function GatewayAssociationReview({ plan }: { plan: PublishPlan }) {
     <div className={`${styles.panel} ${styles.impact}`}>
       <div>
         <h3>Enforcement and usage</h3>
-        <Text block>{blocked ? 'Documented policy support does not verify this runtime.' : 'Required evidence is current for this review. Apply checks it again.'}</Text>
+        <Text block>{blocked ? 'Documented policy support does not verify this runtime.' : runtime.stage === 'closed' ? 'Nobody can call this API yet. Its policy refuses every caller.' : 'The evidence this plan needs is current. Apply checks it again.'}</Text>
         <Text block>{mcp
           ? 'Tools inherit the server’s runtime. Grant, cost-center and call limits still apply; counters do not synchronize across gateways.'
           : 'Grant and cost-center checks still apply. Streaming tokens are estimated; counters do not synchronize across gateways.'}</Text>
+        <Text block>MOSAIC’s usage reports and budgets do not count calls this runtime serves.</Text>
       </div>
       <div>
         <h3>Caller connection <Badge appearance="tint">Preview only</Badge></h3>
@@ -71,7 +72,9 @@ export function GatewayAssociationReview({ plan }: { plan: PublishPlan }) {
         <Text block>{authEnabled
           ? `Entra bearer token · ${mcp ? 'Mcp.Invoke (people) or Mcp.Invoke.Application (apps)' : 'Models.Invoke'}. Callers need an applied direct grant and the correct cost-center context.`
           : 'This plan does not enable callers.'}</Text>
-        <Text block>Callers use the local URL only after verified Apply. No fallback to Azure ingress.</Text>
+        <Text block>{runtime.stage === 'qualifying'
+          ? 'Only you get this URL while the runtime is qualifying.'
+          : 'Callers get the local URL only after every check is confirmed.'} No fallback to Azure ingress.</Text>
       </div>
     </div>
   </section>

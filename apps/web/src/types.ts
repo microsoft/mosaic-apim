@@ -972,6 +972,11 @@ export interface AccessRequest {
   decidedAt?: string | null
   decisionNote?: string | null
   grantedEntitlementId?: string | null
+  /** How the decision was made. The accepted options come only with the selected request's detail. */
+  approvalProvenance?: {
+    origin: 'manual' | 'bulk' | 'policy'; policyId?: string | null; policyRevision?: number | null; policyName?: string | null
+    answerEvidence?: { formRevision: number; conditions: { questionId: string; operator: string; optionIds: string[] }[] } | null
+  } | null
   createdAt: string
   updatedAt: string
   requestFormSummary?: RequestFormSummary | null
@@ -1277,6 +1282,57 @@ export interface SelfHostedGateway extends SelfHostedGatewayCreate {
   createdAt: string
 }
 
+export type SelfHostedCheckName = 'ingress' | 'topology' | 'backend' | 'policy' | 'telemetry' | 'discovery'
+export type SelfHostedOutcome = 'confirmed' | 'failed' | 'notRun'
+export type SelfHostedStage = 'closed' | 'qualifying' | 'open'
+export type SelfHostedLimitKind = 'callLimit' | 'callQuota' | 'tokenLimit' | 'tokenQuota'
+
+export interface SelfHostedCheckState {
+  check: SelfHostedCheckName
+  state: 'confirmed' | 'failed' | 'expired' | 'unproven'
+  neededFor: 'qualifying' | 'open'
+  checkedAt?: string | null
+  expiresAt?: string | null
+}
+
+export interface SelfHostedEvidenceCreate {
+  publicationId: string
+  rulesRevision: string
+  evidenceScope?: string | null
+  checkedAt: string
+  results: Partial<Record<SelfHostedCheckName, SelfHostedOutcome>>
+  fence: SelfHostedOutcome
+  observedLimits: SelfHostedLimitKind[]
+  steps: Record<string, SelfHostedOutcome>
+  reportSha256: string
+  verifierVersion: string
+}
+
+export interface SelfHostedEvidence extends SelfHostedEvidenceCreate {
+  id: string
+  createdAt: string
+  expiresAt: string
+}
+
+export interface SelfHostedPublicationEvidence {
+  publicationId: string
+  target: 'model' | 'mcp'
+  displayName: string
+  apiName: string
+  apiPath: string
+  operationPath: string
+  stage?: SelfHostedStage | null
+  checks: SelfHostedCheckState[]
+  limits: SelfHostedLimitKind[]
+  observedLimits: SelfHostedLimitKind[]
+}
+
+export interface SelfHostedEvidenceSummary {
+  runtimeId: string
+  publications: SelfHostedPublicationEvidence[]
+  records: SelfHostedEvidence[]
+}
+
 export interface SelfHostedRuntimeReview {
   runtimeId: string
   gatewayName: string
@@ -1293,6 +1349,12 @@ export interface SelfHostedRuntimeReview {
   discoveryAssociationId?: string | null
   discoveryPath?: string | null
   blockers: string[]
+  stage: SelfHostedStage
+  appliedStage?: SelfHostedStage | null
+  narrowing: boolean
+  checks: SelfHostedCheckState[]
+  limits: SelfHostedLimitKind[]
+  observedLimits: SelfHostedLimitKind[]
 }
 
 export type GatewaySyncStatus = 'running' | 'succeeded' | 'partial' | 'failed'
@@ -1773,6 +1835,84 @@ export interface DeploymentModelRef {
   modelPublisher?: string | null
   source?: string | null
   sourceAccount?: string | null
+}
+
+export interface ModelDiscoveryRun {
+  id: string
+  requestId?: string
+  status: 'running' | 'complete' | 'partial' | 'failed' | 'interrupted'
+  source: {
+    provider: ModelProvider
+    cloud: 'commercial'
+    location: string | null
+    accountScope: string
+    connectionId: string | null
+    apiVersion: string
+  }
+  rulesRevision: string
+  startedAt: string
+  completedAt: string | null
+  catalogObservedAt: string | null
+  deploymentsObservedAt: string | null
+  findings: string[]
+}
+
+export interface ModelProposalSummary {
+  id: string
+  model: DeploymentModelRef
+  listed: boolean
+  change: 'baseline' | 'new' | 'changed' | 'unchanged' | 'unlisted' | 'deploymentOnly'
+  lifecycleStatus: string | null
+  deploymentStatus: 'observed' | 'notObserved' | 'unconfirmed'
+  deployments: { name: string; provisioningState: string | null }[]
+  publications: {
+    gatewayId: string
+    deploymentName: string
+    status: string
+    appliedApiRecorded: boolean
+  }[]
+  pools: {
+    id: string
+    displayName: string
+    gatewayId: string
+    drained: boolean
+    appliedBackendRecorded: boolean
+  }[]
+  contextRevision: number
+  contextStatus: 'notSaved' | 'incomplete' | 'recorded' | 'outOfDate'
+}
+
+export interface ModelProposalList {
+  supported: boolean
+  latestAttempt: ModelDiscoveryRun | null
+  lastComplete: ModelDiscoveryRun | null
+  evidenceCurrent: boolean
+  items: ModelProposalSummary[]
+}
+
+export interface ModelProposalContext {
+  environment: string | null
+  gatewayId: string | null
+  /** Includes cost centers added later. When set, `costCenterIds` is empty. */
+  allCostCenters: boolean
+  costCenterIds: string[]
+}
+
+export interface ModelProposalContextUpdate extends ModelProposalContext {
+  evidenceRunId: string
+  evidenceDigest: string
+  expectedRevision: number
+}
+
+export interface ModelProposalDetail extends ModelProposalSummary {
+  evidence: ModelDiscoveryRun
+  evidenceDigest: string
+  evidenceCurrent: boolean
+  savedContext: { context: ModelProposalContext; revision: number; updatedAt: string } | null
+  contextNotes: string[]
+  runtimeFreshness: string | null
+  runtimeCheckedAt: string | null
+  runtimeRulesRevision: string | null
 }
 
 export interface DeploymentAccess {

@@ -942,7 +942,8 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
                     </MessageBarBody>
                   </MessageBar>
                 )}
-                <ChangeReview plan={plan} context={editContext} />
+                <ChangeReview plan={plan} context={editContext}
+                  onEvidenceRecorded={() => refreshEvidence.mutate()} />
                 {plan.warnings.filter(warning => !executionBlocked
                   || !plan.executionBlockedReasons?.includes(warning)).map((warning) => (
                   <MessageBar key={warning} intent="warning" layout="multiline">

@@ -132,18 +132,30 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-self-hosted-gateways.png" alt="The self-hosted gateway registry with an existing child selected under its parent APIM service">
-      <p><b>Self-hosted gateways.</b> Register an existing child under its parent service and
-      distinguish the caller ingress and image details from runtime readiness.</p>
+      <img src="images/screenshots/console-self-hosted-gateways.png" alt="A self-hosted gateway under its parent APIM service, with a published model open to callers and all five checks confirmed">
+      <p><b>Self-hosted gateways.</b> See each runtime's local address and image, and how far every
+      publication on it has been proven.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-self-hosted-publication-review.png" alt="The Association map linking the parent, owned API, and selected runtime, with caller preview and Apply blocked">
-      <p><b>Self-hosted publication review.</b> Review the API attachment and binding, the proposed
-      local connection, and the missing evidence that blocks Apply. At
+      <img src="images/screenshots/console-self-hosted-publication-review.png" alt="The first review of a model published to a self-hosted gateway: stage one, attached closed, with five checks not proven">
+      <p><b>Self-hosted publication review.</b> Attach an API while the runtime refuses everyone, and
+      see what has to be proven before anyone can call it. At
       <a href="images/screenshots/console-self-hosted-publication-review-narrow.png">narrow widths</a>,
-      the association steps stack.</p>
-      <p>The <a href="images/screenshots/console-self-hosted-mcp-review.png">MCP server review</a>
-      also shows the shared OAuth discovery attachment and the local Streamable HTTP endpoint.</p>
+      the stages and association steps stack. The
+      <a href="images/screenshots/console-self-hosted-mcp-review.png">MCP server review</a>
+      adds OAuth discovery.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-self-hosted-qualifying.png" alt="A review in the qualifying stage: local ingress and topology confirmed, and Apply allowed for the administrator's own grant only">
+      <p><b>Proving a runtime.</b> With its address and replica confirmed, the administrator can
+      apply their own grant and measure real calls. Nobody else can be let in yet.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-self-hosted-verified.png" alt="A review in the open stage, dark theme: all five checks confirmed with the day each was measured and expires">
+      <p><b>Opening a proven runtime.</b> Every check is confirmed, with the day it was measured and
+      the day it expires, so a colleague's grant can be applied. The proof runs shown are fictional.</p>
     </td>
   </tr>
   <tr>
@@ -261,6 +273,21 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       <img src="images/screenshots/console-deployment-readiness.png" alt="Endpoint deployment readiness showing verified inventory read, missing account deployment write, and unverified subscription quota access">
       <p><b>Deployment readiness.</b> See which identity needs permission and whether it belongs on
       the Azure account or subscription. An unverified quota read does not mean quota is exhausted.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <a id="model-discovery"></a>
+      <img src="images/screenshots/console-model-discovery.png" alt="Table of exact model versions with columns for change, provider catalog, Azure deployment, publication, caller access and draft">
+      <p><b>Discover model changes.</b> See which exact versions are new, changed or gone from an
+      Azure account, and how far each has got: listed, deployed, published, or callable.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <img src="images/screenshots/console-model-discovery-draft.png" alt="An expanded model version with its onboarding draft: environment, gateway, ticked cost centers including General, and a bar saying the draft is saved">
+      <p><b>Draft a rollout.</b> Record the environment, gateway and any number of cost centers
+      meant for a version. Saving a draft doesn't deploy, publish, or grant access.</p>
     </td>
   </tr>
   <tr>
@@ -573,10 +600,10 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-access-requests.png" alt="A compact request queue beside an unknown requester's captured name, username, object ID, resource, cost center, and decision actions">
-      <p><b>Access requests.</b> Review requester labels and their request-time sign-in identity
-      alongside the selected resource, cost center, and justification. Approval saves grant intent; administrators
-      still review and apply the gateway changes separately.</p>
+      <img src="images/screenshots/console-access-requests.png" alt="A request queue beside one request that says who asked for what and that it is waiting for a decision, with its environment, cost center, reason, answers, and Approve and Deny buttons">
+      <p><b>Access requests.</b> See who asked for what, why, and what they answered, then approve or
+      deny it. IDs and sign-in details are under Technical details, and approved access still has to
+      be applied to the gateway.</p>
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/console-model-access-settings.png" alt="A selected published model's authentication settings, desired and applied access state, and model-wide review controls">
@@ -632,16 +659,27 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-approval-policy.png" alt="A disabled development approval policy editor with environment scope, office-hour windows, minimum request age, bounded limits, and dry-run controls">
-      <p><b>Scheduled approval policy.</b> Define scope, waiting periods, local-time approval
-      windows and a bounded grant template with separate rate/calendar quota controls.
-      Preview requests without approving them and enable automation explicitly; gateway plans still require review and apply.</p>
+      <img src="images/screenshots/console-approval-policy.png" alt="An approval policy with an on/off switch, a warning that the request form changed, and one sentence each for which requests it covers, which answers are OK, what people get, when it runs, and the preview">
+      <p><b>Approval policy.</b> Read what a policy covers, which answers it accepts, what it gives
+      and when it runs. Edit one part at a time, and turn the policy on when the preview looks right.</p>
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/console-bulk-approval.png" alt="Full-workspace bulk review separating requester labels from captured sign-in identities beside current environment, cost-center, limit, and independent approval controls">
       <p><b>Bulk approval review.</b> Compare requester labels and captured sign-in identity
       with current environment, cost-center and limit facts, including a draft shared calendar call quota and independent inclusion/advisory AI controls.
       Approvals save grant intent; gateway plans still require separate review and apply.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-approval-policy-answers.png" alt="A pop-up listing the request form's questions, each with a switch and the answers marked OK, above a note that the policy can't check typed answers">
+      <p><b>Which answers are OK.</b> Switch on the form questions a policy checks and mark the
+      answers it accepts. Typed answers can't be checked.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-approval-policy-preview.png" alt="A preview table of waiting requests with who asked, what for, whether the policy would approve it or a person decides, and why">
+      <p><b>Policy preview.</b> See what a policy would do with each waiting request, and why,
+      before turning it on. The preview approves nothing.</p>
     </td>
   </tr>
   <tr>
