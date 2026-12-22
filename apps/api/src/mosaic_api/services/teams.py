@@ -123,6 +123,10 @@ def _subject_path(event: NotificationEvent, persona: NotificationPersona) -> str
         return prefix + quote(subject.entitlement_id, safe="")
     if persona != "admin":
         return None
+    if subject.catalog_event_id or subject.integration == "modelCatalog":
+        path = "/models?tab=newModels"
+        event_id = subject.catalog_event_id
+        return path + (f"&selected={quote(event_id, safe='')}" if event_id else "")
     if not subject.run_id:
         return f"/gateways/{quote(subject.gateway_id, safe='')}" if subject.gateway_id else None
     run = quote(subject.run_id, safe="")

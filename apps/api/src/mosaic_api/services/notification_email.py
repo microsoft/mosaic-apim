@@ -40,6 +40,10 @@ def _notification_path(delivery: NotificationDelivery, event: NotificationEvent)
         return path + kind_query
     if subject.entitlement_id:
         return "/entitlements?tab=grants&selected=" + quote(subject.entitlement_id, safe="")
+    if subject.catalog_event_id or subject.integration == "modelCatalog":
+        path = "/models?tab=newModels"
+        event_id = subject.catalog_event_id
+        return path + (f"&selected={quote(event_id, safe='')}" if event_id else "")
     run = quote(subject.run_id, safe="") if subject.run_id else None
     if subject.publication_id and subject.publication_target:
         publication = quote(subject.publication_id, safe="")

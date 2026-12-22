@@ -24,7 +24,7 @@ from mosaic_api.domain import (
 )
 from mosaic_api.errors import DomainError, UpstreamError, ValidationError
 from mosaic_api.integrations.aoai.client import CognitiveServicesClient
-from mosaic_api.integrations.aoai.inventory import _properties, _text
+from mosaic_api.integrations.aoai.inventory import _capability_map, _properties, _text
 from mosaic_api.model_deployments import DeploymentModelRef
 from mosaic_api.model_lifecycle import (
     CatalogListing,
@@ -71,6 +71,17 @@ def _facts_digest(raw: dict[str, Any], skus: object) -> str:
     return hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
 
 
+def _sku_names(skus: object) -> list[str] | None:
+    if not isinstance(skus, list):
+        return None
+    names = {
+        name.casefold(): name
+        for sku in skus
+        if isinstance(sku, dict) and (name := _text(sku.get("name"))) is not None
+    }
+    return sorted(names.values(), key=str.casefold)
+
+
 def catalog_listings(items: list[dict[str, Any]]) -> list[CatalogListing]:
     listings: list[CatalogListing] = []
     for item in items:
@@ -79,11 +90,19 @@ def catalog_listings(items: list[dict[str, Any]]) -> list[CatalogListing]:
         model = _model(raw)
         if model is None:
             raise UpstreamError("Azure returned a catalog entry without an exact model identity.")
+        skus = raw.get("skus", item.get("skus"))
         listings.append(
             CatalogListing(
                 model=model,
                 lifecycle_status=_text(raw.get("lifecycleStatus")),
-                facts_digest=_facts_digest(raw, raw.get("skus", item.get("skus"))),
+                facts_digest=_facts_digest(raw, skus),
+                capabilities=sorted(
+                    name
+                    for name, value in _capability_map(raw.get("capabilities")).items()
+                    if value.casefold() == "true"
+                ),
+                sku_names=_sku_names(skus),
+                is_default_version=raw.get("isDefaultVersion") is True,
             )
         )
     return listings

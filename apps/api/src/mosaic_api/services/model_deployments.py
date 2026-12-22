@@ -133,6 +133,14 @@ class ModelDeploymentService:
             and endpoint.provider in _SUPPORTED
         )
 
+    def supports(self, endpoint: ModelEndpoint) -> bool:
+        return self._supported(endpoint)
+
+    async def name_taken(self, actor: Actor, endpoint_id: str, name: str) -> bool:
+        endpoint = await self._endpoint(actor, endpoint_id)
+        client = self._client_factory(endpoint.arm_resource())
+        return await client.get_deployment(name) is not None
+
     async def access(self, actor: Actor, endpoint_id: str) -> DeploymentAccess:
         endpoint = await self._endpoint(actor, endpoint_id)
         if not self._supported(endpoint):

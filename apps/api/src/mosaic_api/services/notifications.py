@@ -28,6 +28,7 @@ from mosaic_api.notifications import (
     NotificationDelivery,
     NotificationDeliveryAttempt,
     NotificationEvent,
+    NotificationEventType,
     NotificationInboxItem,
     NotificationInboxPage,
     NotificationOutboxClaim,
@@ -118,7 +119,18 @@ class NotificationDispatcher(Protocol):
     ) -> NotificationDispatchResult: ...
 
 
+_TITLES = {
+    NotificationEventType.MODEL_DETECTED: "MOSAIC: New models to look at",
+    NotificationEventType.ONBOARDING_STAGED: "MOSAIC: A new model is waiting for you",
+    NotificationEventType.ONBOARDING_APPLIED: "MOSAIC: A new model was deployed",
+    NotificationEventType.ONBOARDING_FAILED: "MOSAIC: Deploying a new model failed",
+    NotificationEventType.ONBOARDING_NEEDS_ATTENTION: "MOSAIC: A new model needs attention",
+}
+
+
 def notification_title(event: NotificationEvent) -> str:
+    if event.event_type in _TITLES:
+        return _TITLES[event.event_type]
     if event.subject.request_kind == "costCenterMembership":
         return "MOSAIC: Cost center membership " + str(event.event_type).replace(".", " ")
     if event.subject.request_kind == "costCenter":

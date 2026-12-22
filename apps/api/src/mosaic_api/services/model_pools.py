@@ -125,6 +125,7 @@ from mosaic_api.model_pools import (
     PoolCandidates,
     PoolMember,
     PoolMemberProblem,
+    PoolMemberSpec,
     PoolMemberView,
     PoolModel,
     PoolModelQuota,
@@ -824,6 +825,30 @@ def intent_digest(pool: ModelPool) -> str:
         # Only a governed pool's digest has it, so an ungoverned pool's digest is unchanged.
         payload["governedAccess"] = pool.governed_access.model_dump(mode="json")
     return _digest(payload)
+
+
+def model_specs(pool: ModelPool) -> list[PoolModelSpec]:
+    """The pool's models as an update would send them, so one can be added to the whole list."""
+
+    return [
+        PoolModelSpec(
+            public_name=model.public_name,
+            display_name=model.display_name,
+            listed=model.listed,
+            allow_mixed_versions=model.allow_mixed_versions,
+            members=[
+                PoolMemberSpec(
+                    model_endpoint_id=member.model_endpoint_id,
+                    deployment_name=member.deployment_name,
+                    weight=member.weight,
+                    drained=member.drained,
+                    tier=member.tier,
+                )
+                for member in model.members
+            ],
+        )
+        for model in pool.models
+    ]
 
 
 def has_unapplied_changes(pool: ModelPool) -> bool:
@@ -2068,7 +2093,21 @@ class ModelPoolService:
             )
             return pool
 
-    async def update(self, actor: Actor, pool_id: str, request: ModelPoolUpdate) -> ModelPool:
+    async def update(
+        self,
+        actor: Actor,
+        pool_id: str,
+        request: ModelPoolUpdate,
+        *,
+        expected_intent: str | None = None,
+    ) -> ModelPool:
+        """Change a pool's intent.
+
+        ``request.models`` replaces the whole list, so a caller that built it from an earlier read
+        passes that read's :func:`intent_digest`. The update is then refused if someone changed
+        the pool in between, instead of undoing their change.
+        """
+
         current = await self.get_pool(actor, pool_id)
         endpoint_ids = current.member_endpoint_ids() | {
             member.model_endpoint_id for model in request.models or [] for member in model.members
@@ -2081,6 +2120,11 @@ class ModelPoolService:
             publication_ids=(pool_id,),
         ):
             pool = await self.get_pool(actor, pool_id)
+            if expected_intent is not None and intent_digest(pool) != expected_intent:
+                raise ConflictError(
+                    "The pool changed after it was read. Reload it before changing its models.",
+                    details={"id": pool_id},
+                )
             if pool.status == PublicationStatus.APPLYING:
                 raise ConflictError(_APPLYING, details={"id": pool_id})
             if pool.access_state == "unknown":
