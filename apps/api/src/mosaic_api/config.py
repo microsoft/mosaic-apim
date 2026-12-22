@@ -110,6 +110,14 @@ class Settings(BaseSettings):
         description="Evaluate explicitly enabled approval policies; never applies gateway plans.",
     )
     approval_interval_seconds: int = Field(default=60, ge=10, le=3600)
+    model_onboarding_enabled: bool = Field(
+        default=True,
+        description=(
+            "Run the background worker that reads model catalogs and moves onboarding plans "
+            "along. Watching and automatic deployment stay off until an administrator turns "
+            "them on."
+        ),
+    )
     billing_refresh_enabled: bool = Field(
         default=True,
         description=(

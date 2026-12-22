@@ -32,6 +32,37 @@ class ScreenshotEstateTests(unittest.TestCase):
             {person.object_id for person in COST_CENTER_MEMBERS["CI-204"]},
         )
 
+    def test_fictional_new_models_show_each_kind_of_outcome(self) -> None:
+        response = self.client.get("/api/v1/model-onboarding/events")
+        response.raise_for_status()
+        views = {item["event"]["model"]["modelName"]: item for item in response.json()}
+        self.assertEqual(
+            {name: item["outcome"] for name, item in views.items()},
+            {
+                "gpt-4.1": "staged",
+                "o4-mini": "reported",
+                "Phi-4-mini-instruct": "staged",
+                "Llama-3.3-70B-Instruct": "applied",
+            },
+        )
+        self.assertIsNone(views["gpt-4.1"]["plan"]["reason"])
+        self.assertIn("no price", views["Phi-4-mini-instruct"]["plan"]["reason"])
+        self.assertTrue(views["Llama-3.3-70B-Instruct"]["plan"]["automatic"])
+        blocked = [
+            check
+            for item in views.values()
+            if item["plan"]
+            for check in item["plan"]["resolution"]["checks"]
+            if check["result"] == "block"
+        ]
+        self.assertEqual(blocked, [])
+        event = views["gpt-4.1"]["event"]["id"]
+        summary = self.client.get(f"/api/v1/model-onboarding/events/{event}/summary").json()
+        self.assertIn("gpt-4.1", summary["advisory"]["output"]["summary"])
+        status = self.client.get("/api/v1/model-onboarding/status").json()
+        self.assertTrue(status["settings"]["watchEnabled"])
+        self.assertEqual(status["automaticPolicies"], 1)
+
     def test_fictional_automatic_access_has_one_group_grant_per_offering(self) -> None:
         response = self.client.get("/api/v1/entitlements")
         response.raise_for_status()
