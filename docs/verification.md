@@ -224,8 +224,8 @@ afterward.
 | OpenAI-compatible | Calls reach only the approved host | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
 | OpenAI-compatible | The key can't be sent anywhere else | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
 | OpenAI-compatible | Token limits and usage | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
-| Vertex AI | Calls reach only Google | Not run; the policy isn't built |
-| Vertex AI | Keyless sign-in to Google | Not run; the policy isn't built |
+| Vertex AI | Calls reach only Google | Not run |
+| Vertex AI | Keyless sign-in to Google | Not run |
 | Vertex AI | Token limits and usage | Not run |
 
 <a id="compatible-chat-proof-2026-12-22"></a>

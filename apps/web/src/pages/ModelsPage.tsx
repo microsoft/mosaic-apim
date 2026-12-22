@@ -823,17 +823,18 @@ function AccessPanel({
     return map
   }, [gateways.data])
   const compatible = endpoint.compatibleChat === true
+  const federated = endpoint.provider === 'googleVertex'
   // MOSAIC never sends these keys to the provider, so a key it read is as far as it can check.
   const providerUnchecked = (bedrock || compatible) && endpoint.status === 'pending' && access.evaluation === 'notEvaluated'
   // A key check MOSAIC couldn't finish is not a denial, so it isn't shown as one.
   const accessIntent = access.canRead
     ? 'success'
-    : providerUnchecked
+    : providerUnchecked || federated
       ? 'info'
       : keyed && access.evaluation === 'notEvaluated'
         ? 'warning'
         : 'error'
-  const accessTitle = bedrock || compatible
+  const accessTitle = federated ? 'Only the gateway can sign in to Google' : bedrock || compatible
     ? providerUnchecked
       ? bedrock ? "MOSAIC doesn't check Bedrock keys with AWS" : "MOSAIC doesn't check this key with the provider"
       : access.evaluation === 'notEvaluated'
@@ -884,7 +885,9 @@ function AccessPanel({
               : keyed
                 ? 'Authentication: API key from Key Vault. MOSAIC reads the key only to check it ' +
                   'and never keeps it. API Management reads it from Key Vault itself.'
-                : 'This is what lets MOSAIC list the models deployed here. It grants no ability to call them.'}
+                : federated
+                  ? 'Authentication: the gateway swaps its Azure identity for a short-lived Google token. No Google key is stored.'
+                  : 'This is what lets MOSAIC list the models deployed here. It grants no ability to call them.'}
         </Text>
         {access.remediation && (
           <>
@@ -909,7 +912,7 @@ function AccessPanel({
 
       {endpoint.azureResourceId && <EndpointSettings capabilities={endpoint.capabilities} evidence={endpoint.detailEvidence} />}
 
-      <section className={styles.accessSection}>
+      {!federated && <section className={styles.accessSection}>
         <Text weight="semibold">Gateways calling this endpoint</Text>
         <Text size={200} className={styles.muted}>
           {keyed
@@ -934,7 +937,7 @@ function AccessPanel({
             />
           ))
         )}
-      </section>
+      </section>}
     </section>
   )
 }
@@ -1409,8 +1412,8 @@ function ModelEndpoints({ onMessage, onReview }: {
           projectId: vertex.projectId.trim(),
           ...(vertex.serviceAccount ? { serviceAccount: vertex.serviceAccount.trim() } : {}),
           ...(vertex.workloadIdentityAudience ? { workloadIdentityAudience: vertex.workloadIdentityAudience.trim() } : {}),
+          ...(vertex.entraAudience ? { entraAudience: vertex.entraAudience.trim() } : {}),
         },
-        ...(vertex.authMode !== 'workloadIdentityFederation' ? { credentialSecretUri: secretUri.trim() } : {}),
         name: name.trim() || undefined,
         environment,
         deployments: [{
@@ -1585,9 +1588,8 @@ function ModelEndpoints({ onMessage, onReview }: {
               <div><dt>Recorded status</dt><dd><EndpointStatusBadge status={endpoint.status} /><Text block size={200}>Inventory/registration status, not proof of current gateway access.</Text></dd></div>
               <div><dt>Models</dt><dd>{usesDeclaredModels(endpoint) ? `${endpoint.declaredDeployments?.length ?? 0} declared` : endpoint.lastSyncedAt ? endpoint.inventory.deployments : 'Not synced'}</dd></div>
               <div><dt>Authentication configuration</dt><dd>{endpoint.vertex
-                ? endpoint.vertex.authMode === 'workloadIdentityFederation' ? 'Google keyless federation (unverified)'
-                  : endpoint.vertex.authMode === 'serviceAccountKey' ? 'Key Vault-held Google signing credential (unverified)'
-                    : 'Google authorization key (unverified)'
+                ? endpoint.vertex.authMode === 'workloadIdentityFederation'
+                  ? 'Keyless sign-in to Google' : 'Stored Google credential (not supported)'
                 : usesBackendKey(endpoint) ? 'API key from Key Vault' : endpoint.azureConnectionId ? 'Selected Azure connection' : 'Host managed identity'}</dd></div>
               {supportsModelDeployment(endpoint) && <div><dt>Deployment management</dt><dd>{endpoint.managementMode === 'manage' ? 'Manage deployments' : 'Read-only'}</dd></div>}
               <div><dt>Last synced</dt><dd>{usesDeclaredModels(endpoint) ? 'Not applicable — declared models' : formatTimestamp(endpoint.lastSyncedAt)}</dd></div>
@@ -1981,16 +1983,7 @@ function ModelEndpoints({ onMessage, onReview }: {
                 )}
                 {(mode === 'vertex' || mode === 'compatible') && <BoundaryNotice vertex={mode === 'vertex'} />}
                 {mode === 'vertex' && <>
-                  <VertexEndpointFields value={vertex} onChange={(value) => {
-                    if (value.authMode !== vertex.authMode) setSecretUri('')
-                    setVertex(value)
-                  }} />
-                  {vertex.authMode !== 'workloadIdentityFederation' && <Field
-                    label={vertex.authMode === 'serviceAccountKey' ? 'Signing credential Key Vault secret URI' : 'Key Vault secret URI'}
-                    required hint="Reference only. MOSAIC never accepts or returns the credential value here. Availability and runtime use remain unverified.">
-                    <Input required type="url" value={secretUri} spellCheck={false}
-                      onChange={(_, data) => setSecretUri(data.value)} />
-                  </Field>}
+                  <VertexEndpointFields value={vertex} onChange={setVertex} />
                 </>}
                 {mode === 'compatible' && (
                   <>

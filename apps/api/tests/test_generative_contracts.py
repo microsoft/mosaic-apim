@@ -22,8 +22,6 @@ from mosaic_api.domain import (
     Gateway,
     GatewayCapabilities,
     GatewayTier,
-    ModelAccessSettings,
-    ModelAccessSnapshot,
     ModelEndpoint,
     ModelEndpointCreate,
     ModelEndpointUpdate,
@@ -37,7 +35,6 @@ from mosaic_api.integrations import generative_protocols
 from mosaic_api.integrations.access_policy import (
     _operation_guard,
     governed_operations,
-    render_governed_policy,
 )
 from mosaic_api.integrations.apim.model_apis import (
     assess_declared_deployment,
@@ -75,6 +72,7 @@ from PIL import Image
 ACTOR = Actor(object_id="local-admin", tenant_id="tenant-test")
 SECRET = "https://kv-fictional.vault.azure.net/secrets/custom-key"
 ACCOUNT = "runtime@fictional-project.iam.gserviceaccount.com"
+ENTRA_AUDIENCE = "api://00000000-1111-2222-3333-444444444444"
 AUDIENCE = (
     "//iam.googleapis.com/projects/123456789/locations/global/"
     "workloadIdentityPools/fictional/providers/azure"
@@ -111,7 +109,7 @@ def vertex_payload(mode: str = "workloadIdentityFederation", **overrides: Any) -
             "authMode": mode,
             "serviceAccount": ACCOUNT,
             **(
-                {"workloadIdentityAudience": AUDIENCE}
+                {"workloadIdentityAudience": AUDIENCE, "entraAudience": ENTRA_AUDIENCE}
                 if mode == "workloadIdentityFederation"
                 else {}
             ),
@@ -503,11 +501,6 @@ async def test_draft_save_and_review_are_offline_but_apply_is_blocked(
     assert plan.digest == (await publishing.plan(ACTOR, publication.id)).digest
     with pytest.raises(ValidationError, match="no forwarding policy"):
         render_publication_policy(publication)
-    if endpoint.vertex is not None:
-        with pytest.raises(ValidationError, match="no forwarding policy"):
-            render_governed_policy(
-                publication, ModelAccessSnapshot(version=1, settings=ModelAccessSettings())
-            )
     assert [check.state for check in plan.execution_checks] == ["unproven"] * 3
     with pytest.raises(ValidationError, match="Not proven on a real gateway"):
         await publishing.apply(ACTOR, publication.id)

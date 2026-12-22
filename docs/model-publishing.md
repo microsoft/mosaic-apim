@@ -98,7 +98,8 @@ that it couldn't read the secret, saying what to grant. Its fragment first remov
 a caller could send (`api-key`, `x-api-key`, `Authorization`, `Ocp-Apim-Subscription-Key`, and the
 `api-key` and `subscription-key` query parameters), then sets the backend's key header from the
 named value: `api-key` for the Azure OpenAI and Foundry Models APIs, `x-api-key` for the Anthropic
-Messages API, and `Authorization: Bearer` for an OpenAI-compatible endpoint. A caller can neither supply nor override the key, and none of their credentials reach
+Messages API, and `Authorization: Bearer` for an OpenAI-compatible endpoint. Vertex AI has no key:
+the gateway signs in with [a token exchange](adr/0038-token-exchange-for-other-clouds.md). A caller can neither supply nor override the key, and none of their credentials reach
 the backend. The plan's digest covers the secret, so pointing the endpoint at another secret needs a
 new review.
 
@@ -113,6 +114,7 @@ and capability ([ADR 0012](adr/0012-format-aware-model-publishing.md)):
 | Foundry Models | Foundry (AI Services) chat and embeddings models | The Foundry Models inference routes under `/models` |
 | Anthropic Messages | Claude models on Foundry; the bounded standalone Bedrock tuple below | `/anthropic/v1/messages` and `/anthropic/v1/messages/count_tokens`; governed access exposes Messages only |
 | OpenAI-compatible chat | Declared models on an OpenAI-compatible endpoint | `/v1/chat/completions`, with governed access only |
+| Vertex Gemini | Gemini 3.8 Flash on Google Vertex AI | `generateContent` and `streamGenerateContent`, with governed access only |
 
 Deployments no shape can serve, such as realtime, video and text-to-speech models, are listed as not
 publishable with a reason, and creating a publication for one is refused. A publication also records

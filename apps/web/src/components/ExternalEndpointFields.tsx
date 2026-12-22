@@ -1,5 +1,5 @@
 import {
-  Badge, Field, Input, MessageBar, MessageBarBody, MessageBarTitle, Select, Text, Title3,
+  Badge, Field, Input, MessageBar, MessageBarBody, MessageBarTitle, Text, Title3,
 } from '@fluentui/react-components'
 import type { ModelEndpoint, PublishPlan, VertexConfiguration } from '../types'
 import { ReadinessChecklist } from './ReadinessChecklist'
@@ -14,33 +14,26 @@ export function VertexEndpointFields({ value, onChange }: {
       <Input required value={value.projectId} spellCheck={false}
         onChange={(_, data) => onChange({ ...value, projectId: data.value })} />
     </Field>
-    <Field label="Location and API">
-      <Text>U.S. multi-region (us), native v1. The host is fixed to aiplatform.us.rep.googleapis.com.
-        No global or single-region fallback.</Text>
-    </Field>
-    <Field label="Google authentication">
-      <Select className={styles.vertexAuthSelect} value={value.authMode} onChange={(event) => {
-        const authMode = event.target.value as VertexConfiguration['authMode']
-        onChange({ ...value, authMode, serviceAccount: undefined, workloadIdentityAudience: undefined })
-      }}>
-        <option value="workloadIdentityFederation">Keyless workload identity federation</option>
-        <option value="serviceAccountKey">Key Vault-held service-account signing credential</option>
-        <option value="apiKey">Google authorization key (conditional support)</option>
-      </Select>
-    </Field>
-    {value.authMode !== 'apiKey' && <Field label="Google service account" required>
+    <Field label="Google service account" required
+      hint="The account the gateway acts as. It needs permission to use Vertex AI models.">
       <Input required value={value.serviceAccount ?? ''} spellCheck={false}
+        placeholder="mosaic@my-project.iam.gserviceaccount.com"
         onChange={(_, data) => onChange({ ...value, serviceAccount: data.value })} />
-    </Field>}
-    {value.authMode === 'workloadIdentityFederation' && <Field label="Google federation audience" required
-      hint="The configured Google workload identity provider audience. This is not a token or a credential-source URL.">
-      <Input required value={value.workloadIdentityAudience ?? ''} spellCheck={false}
-        onChange={(_, data) => onChange({ ...value, workloadIdentityAudience: data.value })} />
-    </Field>}
-    <Field label="Declared native model">
-      <Text>gemini-3.8-flash — generateContent and streamGenerateContent.
-        Declaring this model does not prove availability or permission.</Text>
     </Field>
+    <Field label="Google identity provider" required
+      hint="The full name of the workload identity provider that trusts your Microsoft Entra tenant.">
+      <Input required value={value.workloadIdentityAudience ?? ''} spellCheck={false}
+        placeholder="//iam.googleapis.com/projects/…/workloadIdentityPools/…/providers/…"
+        onChange={(_, data) => onChange({ ...value, workloadIdentityAudience: data.value })} />
+    </Field>
+    <Field label="Microsoft Entra application ID URI" required
+      hint="What the gateway asks Microsoft Entra for a token for. Your Google identity provider must allow the same value.">
+      <Input required value={value.entraAudience ?? ''} spellCheck={false}
+        placeholder="api://00000000-0000-0000-0000-000000000000"
+        onChange={(_, data) => onChange({ ...value, entraAudience: data.value })} />
+    </Field>
+    <Text block>Serves Gemini 3.8 Flash from Google’s U.S. multi-region. The gateway signs in with its
+      Azure identity, so no Google key is stored.</Text>
   </>
 }
 
@@ -98,7 +91,7 @@ export function ExternalEndpointGuidance({ vertex }: { vertex: boolean }) {
       images and tools the provider runs are refused.</Text>
     <h3>{vertex ? 'Evidence before publication' : 'How calls are protected'}</h3>
     <Text block>{vertex
-      ? 'Federation, signing credentials and Google authorization keys are separate contracts. Gateway authentication, native streaming and accounting remain unverified; unsupported execution stays blocked.'
+      ? 'The gateway swaps its Azure identity for a short-lived Google token and sends each call only to Google’s address. Apply stays off until that has been proven on a real gateway.'
       : 'The gateway sends each call only to the address you register, checks that server’s certificate first, and never follows a redirect. It removes the caller’s own keys and tokens.'}</Text>
     <h3>Grant and connect separately</h3>
     <Text block>Review and Apply publication are explicit later steps. An approved grant also needs

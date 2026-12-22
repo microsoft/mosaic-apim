@@ -96,7 +96,8 @@ what was measured and what wasn't. Apply is open for that format, and still refu
 - Usage for a streamed call is known only if the caller asks for it with
   `stream_options.include_usage`. MOSAIC doesn't edit the request body, so without that field the
   usage can be unknown. Token limits still apply, using API Management's estimate.
-- Vertex AI is still blocked. Its keyless sign-in is separate work in the same issue.
+- Vertex AI waits for its own proofs. [ADR 0038](0038-token-exchange-for-other-clouds.md) covers its
+  keyless sign-in.
 - Private hosts and backends with no key are still refused
   ([#246](https://github.com/microsoft/mosaic-apim/issues/246)).
 
