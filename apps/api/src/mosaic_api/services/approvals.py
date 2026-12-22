@@ -12,9 +12,16 @@ from zoneinfo import ZoneInfo
 
 import structlog
 
+from mosaic_api.approval_answers import (
+    answer_provenance,
+    answers_match,
+    evaluate_answer_rule,
+    validate_answer_rule,
+)
 from mosaic_api.approvals import (
     APPROVAL_EXECUTION_CONCURRENCY,
     POLICY_SYSTEM_ACTOR,
+    ApprovalAnswerRule,
     ApprovalBlocker,
     ApprovalDecisionProvenance,
     ApprovalEvaluatorState,
@@ -41,7 +48,7 @@ from mosaic_api.integrations.apim.policy_capabilities import (
     required_limit_policies,
 )
 from mosaic_api.repositories.approvals import ApprovalRepository
-from mosaic_api.request_forms import MANUAL_FORM_REVIEW
+from mosaic_api.request_forms import MANUAL_FORM_REVIEW, form_hash
 from mosaic_api.scheduling import WeeklySchedule
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.entitlements import EntitlementService
@@ -236,6 +243,38 @@ class ApprovalService:
     async def list_policies(self, actor: Actor) -> list[ApprovalPolicy]:
         return await self._repository.list_approval_policies(actor.tenant_id)
 
+    async def _answer_schema_hash(
+        self, actor: Actor, rule: ApprovalAnswerRule | None, current: ApprovalPolicy | None = None
+    ) -> str | None:
+        """Check a rule against the form version it names; return that version's hash.
+
+        A new rule must read the active version. A saved one may keep an older version, which
+        still applies to requests recorded under it.
+        """
+
+        if rule is None:
+            return None
+        forms = self._entitlements.request_forms
+        kept = current is not None and (
+            current.answer_rule is not None
+            and current.answer_rule.form_revision == rule.form_revision
+        )
+        if not kept:
+            _, active = await forms.current(actor.tenant_id)
+            if active.revision != rule.form_revision:
+                raise ConflictError(
+                    "The request form changed. Reload it and check the accepted answers again.",
+                    details={"reason": "answerFormStale", "revision": active.revision},
+                )
+        record = await forms.revision(actor, rule.form_revision)
+        if record.schema_hash != form_hash(record.definition):
+            raise ConflictError(
+                "The request form version this policy reads is unavailable.",
+                details={"reason": "requestFormUnavailable"},
+            )
+        validate_answer_rule(rule, record.definition)
+        return record.schema_hash
+
     async def save_policy(
         self, actor: Actor, payload: ApprovalPolicySaveInput, policy_id: str | None = None
     ) -> ApprovalPolicy:
@@ -250,9 +289,10 @@ class ApprovalService:
             raise ConflictError("The approval policy changed; reload its current revision.")
         if payload.enabled and not payload.enable_confirmed:
             raise ValidationError(
-                "Confirm the scope, grant limits, production gate, minimum age and schedule "
-                "explicitly before enabling this approval policy."
+                "Confirm the scope, accepted answers, grant limits, production gate, minimum age "
+                "and schedule explicitly before enabling this approval policy."
             )
+        schema_hash = await self._answer_schema_hash(actor, payload.answer_rule, current)
         require_supported_limits(
             assess_gateway_policy_capabilities(None, None),
             changed_limit_policies(
@@ -276,10 +316,23 @@ class ApprovalService:
             etag=current.etag if current else None,
             created_by=current.created_by if current else actor.object_id,
             updated_by=actor.object_id,
+            answer_schema_hash=schema_hash,
         )
         return await self._repository.save_approval_policy(
             policy,
-            self._audit(actor, "approvalPolicy.saved", policy.id, {"revision": policy.revision}),
+            self._audit(
+                actor,
+                "approvalPolicy.saved",
+                policy.id,
+                {
+                    "revision": policy.revision,
+                    **(
+                        {"answerFormRevision": policy.answer_rule.form_revision}
+                        if policy.answer_rule
+                        else {}
+                    ),
+                },
+            ),
         )
 
     async def delete_policy(self, actor: Actor, policy_id: str, expected_revision: int) -> None:
@@ -321,7 +374,18 @@ class ApprovalService:
         eligible: list[ApprovalPolicy] = []
         for policy in policies:
             preview = await self._entitlements.preview_access_request(
-                actor, request_id, approval_for(policy), automation=True
+                actor,
+                request_id,
+                approval_for(policy),
+                automation=True,
+                answers_checked=policy.answer_rule is not None,
+            )
+            answers, answer_blocker = (
+                evaluate_answer_rule(
+                    policy.answer_rule, policy.answer_schema_hash, preview.request.request_form
+                )
+                if policy.answer_rule
+                else (None, None)
             )
             scope = policy.scope
             matched = (
@@ -336,7 +400,7 @@ class ApprovalService:
             )
             outcome = "notMatched"
             explanation = "The policy is disabled or its scope does not match."
-            if preview.request.request_form is not None:
+            if preview.request.request_form is not None and policy.answer_rule is None:
                 explanation += (
                     " Recorded governance answers were not evaluated; human review is required."
                 )
@@ -363,8 +427,13 @@ class ApprovalService:
                             message="This policy does not explicitly allow production.",
                         )
                     )
+                # Environment and eligibility come first; answers only narrow what is left.
+                if answer_blocker:
+                    blockers.append(answer_blocker)
                 if blockers:
                     outcome, explanation = "blocked", blockers[0].message
+                elif answers and not answers_match(answers):
+                    explanation = "The recorded answers are not ones this policy accepts."
                 elif now < ready_at:
                     outcome, explanation = "waiting", "The minimum request age has not elapsed."
                 elif not schedule_open(policy.schedule, now):
@@ -391,6 +460,7 @@ class ApprovalService:
                 blockers=blockers if matched else [
                     item for item in blockers if item.code == MANUAL_FORM_REVIEW
                 ],
+                answers=answers if matched else None,
             )
             evaluations.append(evaluation)
         # Equal outcomes mean the same actual grant template, not a coincidental policy order.
@@ -429,11 +499,23 @@ class ApprovalService:
     ) -> list[ApprovalPolicyEvaluation]:
         policies = await self.list_policies(actor)
         if payload.policy:
+            rule = payload.policy.answer_rule
+            saved = next(
+                (
+                    value
+                    for value in policies
+                    if rule
+                    and value.answer_rule
+                    and value.answer_rule.form_revision == rule.form_revision
+                ),
+                None,
+            )
             policies = [
                 ApprovalPolicy(
                     **payload.policy.model_dump(include=set(ApprovalPolicyInput.model_fields)),
                     id="draft",
                     tenant_id=actor.tenant_id,
+                    answer_schema_hash=await self._answer_schema_hash(actor, rule, saved),
                 )
             ]
         results: list[ApprovalPolicyEvaluation] = []
@@ -563,11 +645,18 @@ class ApprovalService:
                                 actor_object_id=POLICY_SYSTEM_ACTOR,
                                 policy_id=policy.id,
                                 policy_revision=policy.revision,
+                                policy_name=policy.name,
+                                answer_evidence=answer_provenance(policy),
                                 context_revision=chosen.context.context_revision,
                                 matched_facts=[
                                     f"environment:{request.requested_environment}",
                                     f"minimumAgeSeconds:{policy.minimum_request_age_seconds}",
                                     f"timeZone:{policy.schedule.time_zone}",
+                                    *(
+                                        [f"formRevision:{policy.answer_rule.form_revision}"]
+                                        if policy.answer_rule
+                                        else []
+                                    ),
                                 ],
                             ),
                             decision_guard=guard,

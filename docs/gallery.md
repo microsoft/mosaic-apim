@@ -598,10 +598,10 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-access-requests.png" alt="A compact request queue beside an unknown requester's captured name, username, object ID, resource, cost center, and decision actions">
-      <p><b>Access requests.</b> Review requester labels and their request-time sign-in identity
-      alongside the selected resource, cost center, and justification. Approval saves grant intent; administrators
-      still review and apply the gateway changes separately.</p>
+      <img src="images/screenshots/console-access-requests.png" alt="A request queue beside one request that says who asked for what and that it is waiting for a decision, with its environment, cost center, reason, answers, and Approve and Deny buttons">
+      <p><b>Access requests.</b> See who asked for what, why, and what they answered, then approve or
+      deny it. IDs and sign-in details are under Technical details, and approved access still has to
+      be applied to the gateway.</p>
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/console-model-access-settings.png" alt="A selected published model's authentication settings, desired and applied access state, and model-wide review controls">
@@ -657,16 +657,27 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-approval-policy.png" alt="A disabled development approval policy editor with environment scope, office-hour windows, minimum request age, bounded limits, and dry-run controls">
-      <p><b>Scheduled approval policy.</b> Define scope, waiting periods, local-time approval
-      windows and a bounded grant template with separate rate/calendar quota controls.
-      Preview requests without approving them and enable automation explicitly; gateway plans still require review and apply.</p>
+      <img src="images/screenshots/console-approval-policy.png" alt="An approval policy with an on/off switch, a warning that the request form changed, and one sentence each for which requests it covers, which answers are OK, what people get, when it runs, and the preview">
+      <p><b>Approval policy.</b> Read what a policy covers, which answers it accepts, what it gives
+      and when it runs. Edit one part at a time, and turn the policy on when the preview looks right.</p>
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/console-bulk-approval.png" alt="Full-workspace bulk review separating requester labels from captured sign-in identities beside current environment, cost-center, limit, and independent approval controls">
       <p><b>Bulk approval review.</b> Compare requester labels and captured sign-in identity
       with current environment, cost-center and limit facts, including a draft shared calendar call quota and independent inclusion/advisory AI controls.
       Approvals save grant intent; gateway plans still require separate review and apply.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-approval-policy-answers.png" alt="A pop-up listing the request form's questions, each with a switch and the answers marked OK, above a note that the policy can't check typed answers">
+      <p><b>Which answers are OK.</b> Switch on the form questions a policy checks and mark the
+      answers it accepts. Typed answers can't be checked.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-approval-policy-preview.png" alt="A preview table of waiting requests with who asked, what for, whether the policy would approve it or a person decides, and why">
+      <p><b>Policy preview.</b> See what a policy would do with each waiting request, and why,
+      before turning it on. The preview approves nothing.</p>
     </td>
   </tr>
   <tr>

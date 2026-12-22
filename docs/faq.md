@@ -31,6 +31,16 @@ states; the portal reports the connection state rather than treating approval as
 Importing an existing customer-owned API also does not install MOSAIC enforcement on it. See
 [grants](access.md), [approvals](approvals-and-notifications.md), and [publishing](model-publishing.md).
 
+## Can form answers approve a request on their own?
+
+Only if an administrator turns on an approval policy that checks them. The policy names the exact
+choices it accepts, on one version of the form, and its other conditions still apply. A person
+decides when an answer it checks is typed in, missing, or not on the list, or when the answers are
+from another form version. It can't check typed answers, so it can approve a request without anyone
+reading them. An answer is the requester's own statement, so it never proves who they are or that their data is safe.
+
+See [Check form answers](approvals-and-notifications.md#check-form-answers).
+
 ## Does APIM need Microsoft Graph permissions to check security groups?
 
 **No Graph directory-read consent is needed for this runtime check.** Entra issues the caller's

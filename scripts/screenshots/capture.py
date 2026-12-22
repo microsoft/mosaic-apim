@@ -521,14 +521,25 @@ def select_resource_request(page: Page) -> None:
         has=page.get_by_text("Jordan Rowan", exact=True)
     ).first.click()
 
-def review_form_request(page: Page) -> None:
+def select_form_request(page: Page) -> None:
     page.get_by_role("list", name="Requests", exact=True).get_by_role("button").filter(
         has=page.get_by_text("Resource access", exact=True)
     ).filter(
         has=page.get_by_text("Megan Bowen", exact=True)
     ).first.click()
+
+
+def review_form_request(page: Page) -> None:
+    select_form_request(page)
     click_button("Approve")(page)
     _visible_text(page, "Recorded form v3").wait_for()
+
+
+def open_answer_policy(page: Page) -> None:
+    click_button(re.compile("^Synthetic data in production"))(page)
+    click_button("Edit policy")(page)
+    _visible_text(page, "Data class: Public / synthetic").wait_for()
+    page.get_by_text(re.compile(r"^Would approve \d+ of the")).first.wait_for()
 
 
 def review_form_requests(page: Page) -> None:
@@ -1442,8 +1453,8 @@ SHOTS: list[Shot] = [
         "/entitlements?tab=requests",
         "light",
         "Requests",
-        actions=(select_resource_request,),
-        height=1750,
+        actions=(select_form_request, wait_for_text("Their answers")),
+        height=1420,
     ),
     Shot(
         "console-access-request-approval",
@@ -1494,15 +1505,35 @@ SHOTS: list[Shot] = [
         "console",
         "/entitlements?tab=approvalPolicies",
         "light",
-        "Development office hours",
+        "Synthetic data in production",
+        actions=(open_answer_policy,),
+        height=1120,
+    ),
+    Shot(
+        "console-approval-policy-answers",
+        "console",
+        "/entitlements?tab=approvalPolicies",
+        "light",
+        "Synthetic data in production",
         actions=(
-            click_button("Development office hours"),
-            click_button("Edit policy and dry-run"),
-            wait_for_text("Bounded grant template"),
-            fill_text("Call quota", "1000"),
-            select_option("Call quota period", "Weekly"),
+            open_answer_policy,
+            click_button("Edit which answers are ok"),
+            wait_for_text("OK if they picked:"),
         ),
-        height=3400,
+        height=1200,
+    ),
+    Shot(
+        "console-approval-policy-preview",
+        "console",
+        "/entitlements?tab=approvalPolicies",
+        "light",
+        "Synthetic data in production",
+        actions=(
+            open_answer_policy,
+            click_button("See preview"),
+            wait_for_text("All the answers are OK."),
+        ),
+        height=1200,
     ),
     Shot(
         "console-notification-inbox",
