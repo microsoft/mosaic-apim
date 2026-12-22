@@ -6,6 +6,9 @@ In this walkthrough you check an Azure account for new model versions, see how f
 got, and save a draft of where a new version should go. Then you follow the draft: deploy, publish
 and give cost centers access.
 
+To have MOSAIC do the watching and prepare the deployment for you, see
+[Onboard new models as they appear](onboard-new-models.md).
+
 Discovery takes about five minutes. Nothing changes in Azure, on a gateway or in anyone's access
 until step 4.
 

@@ -29,6 +29,7 @@ export function notificationPreferencesInput(value: NotificationPreferencesInput
 export function notificationTarget(subject: NotificationSubject) {
   if (subject.requestId) return `/entitlements?tab=requests&selected=${encodeURIComponent(subject.requestId)}${subject.requestKind && subject.requestKind !== 'resource' ? `&requestKind=${subject.requestKind}` : ''}`
   if (subject.entitlementId) return `/entitlements?tab=grants&selected=${encodeURIComponent(subject.entitlementId)}`
+  if (subject.catalogEventId || subject.integration === 'modelCatalog') return `/models?tab=newModels${subject.catalogEventId ? `&selected=${encodeURIComponent(subject.catalogEventId)}` : ''}`
   if (subject.publicationId && subject.publicationTarget) {
     const publicationId = encodeURIComponent(subject.publicationId)
     const run = subject.runId ? `&runId=${encodeURIComponent(subject.runId)}` : ''
