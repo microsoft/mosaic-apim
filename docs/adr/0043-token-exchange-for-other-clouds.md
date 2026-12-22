@@ -1,0 +1,91 @@
+# ADR 0043: Sign the gateway in to other clouds by exchanging its token
+
+**Status:** Accepted
+
+**Builds on:** [ADR 0037](0037-forwarding-to-openai-compatible-endpoints.md) (proofs decide whether
+Apply opens) and [ADR 0034](0034-next-model-providers.md), which said to build this once.
+
+## Context
+
+Google Vertex AI, OpenAI and Anthropic each document a way for a workload to swap a Microsoft Entra
+token for a short-lived token of their own. No key is stored, so nothing has to be rotated and
+nothing can leak from a vault. MOSAIC recorded that choice for Vertex AI but couldn't write a policy
+that does it ([#130](https://github.com/microsoft/mosaic-apim/issues/130)).
+
+MOSAIC also offered two other Google sign-in methods, a service-account key and an API key. Neither
+was ever usable. A service-account key needs a signing step that API Management doesn't document.
+Google's API keys for this service are blocked by default in its organizations.
+
+## Decision
+
+### One module that any provider can use
+
+`integrations/token_exchange.py` writes the policy. A provider is a short description: the Entra
+audience, one or two fixed HTTPS calls, and which field of each answer holds the token. The policy:
+
+1. looks for a cached token;
+2. if there is none, asks Entra for a token of the gateway's own identity, for the agreed audience;
+3. makes each call in turn. The second uses the first one's token;
+4. caches the result until five minutes before it expires;
+5. sets `Authorization: Bearer`.
+
+It runs after MOSAIC's authorization and limits, so a refused call never reaches the provider. The
+gateway's Entra token goes only to the exchange address, never to the model.
+
+### Where it goes
+
+The exchange is in the API policy, straight after the line that includes MOSAIC's policy fragment.
+The other two ways to sign in, a managed identity or a key, stay in the fragment. This one can't,
+because API Management
+[doesn't support looking up a cached value in a fragment](https://learn.microsoft.com/en-us/azure/api-management/cache-lookup-value-policy#usage-notes).
+The code refuses to write it anywhere else. An API can have only one exchange, because API Management
+allows each cache policy once in a section.
+
+### No fallback
+
+If a step gives no token, the call ends with a 502 that says only that sign-in failed. A trace
+records which step it was, and never what the provider answered. Nothing falls back to another
+sign-in method.
+
+### The token stays in the gateway
+
+It's kept in API Management's built-in cache, never in an external one, because another system could
+read that. The cache key names the exact configuration, so two endpoints share a token only if they
+would have been given the same one. Anyone who can edit policies on the gateway could read the
+cached token, as they could read a key today.
+
+### Vertex AI
+
+- The two calls are Google's token service, then a one-hour token of the service account named on
+  the endpoint. Google now recommends granting access directly, without a service account. MOSAIC
+  keeps the service account because saved endpoints already name one, and because Google's pages
+  don't confirm the direct way for Vertex AI. It's one step fewer, so it can be added later.
+- Registration needs one new value, the **Microsoft Entra application ID URI**: what the gateway
+  asks Entra for, and what the Google identity provider must allow. An endpoint saved without it has
+  to be registered again.
+- The form offers only this sign-in method. An endpoint saved with another keeps its record and
+  says that it can't be published.
+- The policy writes the full Google address for each operation. A caller can't choose the project,
+  location or model.
+- Requests are held to the same kind of allowlist as in ADR 0037: Google's standard fields, text and
+  inline images, and functions the caller's application runs. The system instruction is held to it
+  too. A function's result can be data but can't carry images or files of its own.
+
+## Consequences
+
+- The Anthropic and OpenAI integrations can add a description instead of a second mechanism.
+  OpenAI's exchange call isn't documented outside its SDK, so that one has to be settled first.
+- The first call after a token expires is slower by the exchange, usually well under a second.
+- Consumption gateways can't use this, because they have no built-in cache. They already can't
+  publish these models, because they have no token limits.
+- Everything here is tested offline only. Apply stays off for Vertex AI until its three proofs are
+  recorded.
+
+## Alternatives considered
+
+- **Store a Google key.** Simplest, but it brings back the key to rotate, and Google advises against
+  it for production.
+- **Exchange the token in MOSAIC and give it to the gateway.** MOSAIC would hold provider tokens and
+  sit in the path of every call.
+- **Exchange on every call, with no cache.** Each call would wait for two more. Anthropic also
+  documents that one Entra token can be exchanged only once.

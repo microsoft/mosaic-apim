@@ -23,6 +23,7 @@ VERTEX_ORIGIN = "https://aiplatform.us.rep.googleapis.com"
 VERTEX_MODEL = "gemini-3.8-flash"
 STS_URL = "https://sts.googleapis.com/v1/token"
 OAUTH_URL = "https://oauth2.googleapis.com/token"
+GOOGLE_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 MAX_REQUEST_BYTES = 16 * 1024 * 1024
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 MAX_IMAGES = 8
@@ -63,6 +64,31 @@ CHAT_REQUEST_FIELDS: tuple[str, ...] = (
     "service_tier",
     "modalities",
 )
+# The same two lists for Google's own format. Thought signatures pass through untouched.
+NATIVE_REQUEST_FIELDS: tuple[str, ...] = (
+    "contents",
+    "systemInstruction",
+    "generationConfig",
+    "safetySettings",
+    "tools",
+    "toolConfig",
+    "model",
+)
+NATIVE_PART_FIELDS: tuple[str, ...] = (
+    "text",
+    "inlineData",
+    "functionCall",
+    "functionResponse",
+    "thoughtSignature",
+    "thought",
+)
+# What each part that holds an object may contain. A function response can carry media of its own in
+# ``parts``, by address as well as inline, so it's held to its name and result.
+NATIVE_PART_OBJECTS: dict[str, tuple[str, ...]] = {
+    "inlineData": ("mimeType", "data"),
+    "functionCall": ("id", "name", "args", "partialArgs", "willContinue"),
+    "functionResponse": ("id", "name", "response"),
+}
 CHAT_REFUSED_MESSAGE_FIELDS: tuple[str, ...] = (
     "audio",
     "video",
@@ -122,14 +148,14 @@ RUNTIME_PROOFS: tuple[RuntimeProof, ...] = (
         "vertexGemini",
         "Calls reach only Google",
         "The gateway forwards to the one approved Google address, and removes the caller's own "
-        "key or token first. MOSAIC can't write this policy yet.",
+        "key or token first.",
     ),
     RuntimeProof(
         "tokenExchange",
         "vertexGemini",
         "Keyless sign-in to Google",
         "The gateway swaps its Azure identity for a short-lived Google token, so no key is "
-        "stored. MOSAIC can't write this policy yet.",
+        "stored.",
     ),
     RuntimeProof(
         TOKEN_POLICIES_PROOF,
@@ -162,14 +188,24 @@ def token_policies_confirmed(shape: str | None) -> bool:
     )
 
 
-def publication_blockers(provider: str, auth_mode: str | None = None) -> tuple[str, ...]:
-    """Why Apply is refused for a provider, or nothing when every proof is confirmed."""
+MISSING_ENTRA_AUDIENCE = (
+    "This endpoint was registered before MOSAIC could sign in to Google. Remove it and register it "
+    "again with its Microsoft Entra application ID URI."
+)
 
-    unsupported = (
-        (UNSUPPORTED_VERTEX_AUTH,)
-        if provider == "googleVertex" and auth_mode not in {None, "workloadIdentityFederation"}
-        else ()
-    )
+
+def publication_blockers(provider: str, sign_in: str | None = None) -> tuple[str, ...]:
+    """Why Apply is refused for a provider, or nothing when every proof is confirmed.
+
+    ``sign_in`` is a Vertex endpoint's own, from its configuration. A proof covers MOSAIC's policy,
+    so an endpoint that can't use that policy stays blocked whatever is proven.
+    """
+
+    unsupported: tuple[str, ...] = ()
+    if provider == "googleVertex" and sign_in == "incompleteFederation":
+        unsupported = (MISSING_ENTRA_AUDIENCE,)
+    elif provider == "googleVertex" and sign_in not in {None, "workloadIdentityFederation"}:
+        unsupported = (UNSUPPORTED_VERTEX_AUTH,)
     return unsupported + tuple(
         f"Not proven on a real gateway: {proof.label[0].lower()}{proof.label[1:]}."
         for proof in runtime_proofs(provider)
@@ -283,7 +319,7 @@ def sts_exchange(audience: str, subject_token: str) -> AuthRequest:
                 "audience": audience,
                 "requested_token_type": "urn:ietf:params:oauth:token-type:access_token",
                 "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
-                "scope": "https://www.googleapis.com/auth/cloud-platform",
+                "scope": GOOGLE_SCOPE,
                 "subject_token": subject_token,
             }
         ),
@@ -298,17 +334,23 @@ def _service_account(value: str) -> str:
     return value
 
 
+def impersonation_url(service_account: str) -> str:
+    return (
+        "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/"
+        f"{_service_account(service_account)}:generateAccessToken"
+    )
+
+
 def impersonation_request(service_account: str, sts_token: str) -> AuthRequest:
-    account = _service_account(service_account)
+    url = impersonation_url(service_account)
     if not sts_token or any(c in sts_token for c in "\r\n"):
         raise ValueError("A fresh STS access token is required")
     return AuthRequest(
         "POST",
-        f"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/"
-        f"{account}:generateAccessToken",
+        url,
         {"Content-Type": "application/json", "Authorization": f"Bearer {sts_token}"},
         json.dumps(
-            {"scope": ["https://www.googleapis.com/auth/cloud-platform"], "lifetime": "3600s"}
+            {"scope": [GOOGLE_SCOPE], "lifetime": "3600s"}
         ),
     )
 
@@ -318,7 +360,7 @@ def service_account_claims(service_account: str, issued_at: int) -> dict[str, st
     return {
         "iss": _service_account(service_account),
         "aud": OAUTH_URL,
-        "scope": "https://www.googleapis.com/auth/cloud-platform",
+        "scope": GOOGLE_SCOPE,
         "iat": issued_at,
         "exp": issued_at + 3600,
     }
@@ -408,18 +450,11 @@ def validate_request(
             raise ValueError("Request does not match the exact native model binding")
         if "stream" in body:
             raise ValueError("Native streaming uses a separate operation, not body.stream")
-        if set(body) - {
-            "contents",
-            "systemInstruction",
-            "generationConfig",
-            "safetySettings",
-            "tools",
-            "toolConfig",
-            "model",
-        }:
+        if set(body) - set(NATIVE_REQUEST_FIELDS):
             raise ValueError("Unsupported native request field")
         config = body.get("generationConfig", {})
-        if not isinstance(config, dict):
+        # Google also reads each field by its snake_case name, which the checks below don't know.
+        if not isinstance(config, dict) or any("_" in name for name in config):
             raise ValueError("Invalid native generationConfig")
         modalities = config.get("responseModalities", ["TEXT"])
         if (
@@ -436,22 +471,18 @@ def validate_request(
             if not isinstance(content, dict) or not isinstance(content.get("parts"), list):
                 raise ValueError("Native content requires parts")
             for part in content["parts"]:
-                if not isinstance(part, dict) or set(part) - {
-                    "text",
-                    "inlineData",
-                    "functionCall",
-                    "functionResponse",
-                    "thoughtSignature",
-                    "thought",
-                }:
+                if not isinstance(part, dict) or set(part) - set(NATIVE_PART_FIELDS):
                     raise ValueError(
                         "Only text, inline images and application function parts are allowed"
                     )
+                for kind, fields in NATIVE_PART_OBJECTS.items():
+                    if kind in part and (
+                        not isinstance(part[kind], dict) or set(part[kind]) - set(fields)
+                    ):
+                        raise ValueError(f"Unsupported field in a native {kind} part")
                 if "inlineData" in part:
                     inline = part["inlineData"]
-                    if not isinstance(inline, dict) or set(inline) != {"mimeType", "data"}:
-                        raise ValueError("Invalid inline image part")
-                    _image(inline["data"], inline["mimeType"])
+                    _image(inline.get("data"), inline.get("mimeType"))
                     images += 1
         tools = body.get("tools", [])
         if not isinstance(tools, list) or any(
