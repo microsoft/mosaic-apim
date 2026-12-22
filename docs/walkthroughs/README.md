@@ -14,6 +14,7 @@ The examples use a fictional organization, Contoso, and a cost center named Rese
 | --- | --- |
 | [Publish your first model and make a first call](first-model.md) | A registered gateway and endpoint, one published model, one grant, and a successful call |
 | [Spread a model across regions with a pool](model-pool.md) | One model name that routes across several deployments, or falls back to another model |
+| [Find a new model version and plan its rollout](new-model-version.md) | New versions spotted in an Azure account, and a saved draft of where one should go |
 | [Publish an MCP server and connect to it from VS Code](mcp-server.md) | A governed MCP server that a person can use from their editor |
 
 ## Give people and applications access
