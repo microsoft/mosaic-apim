@@ -1,4 +1,4 @@
-"""Bounded request evidence, never authority or an approval predicate."""
+"""Bounded request evidence, never authority. Approval rules that read it: approval_answers."""
 
 import hashlib
 import json
