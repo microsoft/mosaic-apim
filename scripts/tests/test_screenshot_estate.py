@@ -134,6 +134,7 @@ class ScreenshotEstateTests(unittest.TestCase):
             "open_anthropic_endpoint",
             "_fictional_edge", "_review_fictional_edge", "_review_fictional_edge_mcp",
             "self_hosted_stage", "_review_self_hosted_stage", "open_contact_center",
+            "_register_private_server", "_review_private_server",
         }
         mutates_estate = [
             any(
