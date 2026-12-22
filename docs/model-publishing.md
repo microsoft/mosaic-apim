@@ -6,6 +6,7 @@
 - [Publication targets](#publication-targets)
 - [Standalone Bedrock](#standalone-bedrock)
 - [Claude from the Anthropic API](#claude-from-the-anthropic-api)
+- [Models from the OpenAI API](#models-from-the-openai-api)
 - [Catalog summaries](#catalog-summaries)
 - [Unpublishing](#unpublishing)
 
@@ -114,7 +115,7 @@ and capability ([ADR 0012](adr/0012-format-aware-model-publishing.md)):
 | Azure OpenAI | Azure OpenAI chat, responses, completion, embeddings, image and transcription models | Chat completions, completions, embeddings, image generations, audio transcriptions and translations, and responses |
 | Foundry Models | Foundry (AI Services) chat and embeddings models | The Foundry Models inference routes under `/models` |
 | Anthropic Messages | Claude models on Foundry or the Anthropic API; the bounded standalone Bedrock routes below | `/anthropic/v1/messages` and `/anthropic/v1/messages/count_tokens`; governed access exposes Messages only |
-| OpenAI-compatible chat | Declared models on an OpenAI-compatible endpoint | `/v1/chat/completions`, with governed access only |
+| OpenAI-compatible chat | Declared models on the OpenAI API or an OpenAI-compatible endpoint | `/v1/chat/completions`, with governed access only |
 | Vertex Gemini | Gemini 3.8 Flash on Google Vertex AI | `generateContent` and `streamGenerateContent`, with governed access only |
 
 Deployments no shape can serve, such as realtime, video and text-to-speech models, are listed as not
@@ -314,6 +315,34 @@ Claude on Foundry.
 
 A gateway in Azure Government can't use an Anthropic API endpoint. There, MOSAIC uses a backend key
 only for [AWS Bedrock](model-endpoints.md#for-azure-government-gateways).
+
+## Models from the OpenAI API
+
+A model declared on an [OpenAI API endpoint](model-endpoints.md#openai-api-endpoints) is published on its
+own, with governed access. Callers send Chat Completions requests to `/v1/chat/completions` on your
+gateway, with the same [limits on what they can send](model-endpoints.md#openai-compatible-endpoints) as
+for any OpenAI-compatible provider.
+
+**You can review a publication today, but not apply it.** Three of its four gateway checks are confirmed.
+The fourth, **Streamed calls report their tokens**, [hasn't been run](verification.md#models-outside-azure)
+on a real gateway, so the review says **Not proven** and Apply stays off.
+
+**Streamed calls are counted.** OpenAI leaves token counts out of a stream unless the caller asks. When
+a caller streams and hasn't asked, the gateway sets `stream_options.include_usage` for them. Everything
+else in the call, including the prompt and any other stream options, is sent on exactly as they wrote it.
+
+> **Tell callers who stream.** The stream ends with one more chunk, which has `usage` and an empty
+> `choices` list. Code that reads `choices[0]` from every chunk fails on it, so it has to check that the
+> list isn't empty first.
+
+A streamed call whose body the gateway can't add the field to, such as one whose `stream_options` isn't
+an object, is refused with a `400`. It's never sent on uncounted. So is any call that names `stream` or
+`stream_options` twice, or whose JSON has comments, single quotes or names without quotes, because OpenAI
+could read it differently from the gateway. Bodies written by an SDK or a JSON library aren't affected.
+
+The review also says where requests go: outside Azure, to OpenAI, and what the chosen
+[region](model-endpoints.md#regions) promises. Until **Check key** shows that OpenAI accepts the key, it
+says that too. These are notices and never block the plan.
 
 ## Catalog summaries
 

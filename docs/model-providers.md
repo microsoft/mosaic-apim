@@ -19,6 +19,7 @@ providers are built. [ADR 0034](adr/0034-next-model-providers.md) records which 
 | Microsoft Foundry | Yes | Yes | Yes | Yes |
 | AWS Bedrock, Claude only | Yes | [Two exact routes](model-publishing.md#standalone-bedrock) | Yes | No |
 | Anthropic API, Claude only | Yes | [Yes](model-publishing.md#claude-from-the-anthropic-api) | Yes | No |
+| OpenAI API | Yes | [Reviewed; Apply waits for one check](model-publishing.md#models-from-the-openai-api) | No | No |
 | Google Vertex AI, Gemini 3.8 Flash | Yes | Built, waiting for proof | No | No |
 | OpenAI-compatible endpoint | Yes | Yes | No | No |
 
@@ -29,7 +30,11 @@ gateway reaches with a key.
 "Built, waiting for proof" means MOSAIC can write the policy that forwards calls. Apply opens for a
 format outside Azure only when a real gateway has
 [shown that it works](verification.md#models-outside-azure).
-[#130](https://github.com/microsoft/mosaic-apim/issues/130) tracks that work.
+[#130](https://github.com/microsoft/mosaic-apim/issues/130) tracks that work. The OpenAI API has a policy
+and is held back by one check, on how MOSAIC gets token counts for streamed calls.
+
+MOSAIC doesn't determine whether an OpenAI address or project is inside OpenAI's FedRAMP boundary.
+Confirm that with OpenAI if it matters to you.
 
 Two facts about the Anthropic API, read on 22 December 2026, matter to some customers:
 
@@ -56,7 +61,7 @@ Registration says what the endpoint is and which provider serves it.
 - **Where:** `ModelProvider` and `shape_fits_provider` in `domain.py`, and `_register` in
   `services/model_endpoints.py`.
 - **Today:** there are three routes. An Azure resource is registered by resource ID. An Azure or
-  Bedrock host, or the Anthropic API, is registered with an API key. Vertex and OpenAI-compatible
+  Bedrock host, the Anthropic API, or the OpenAI API is registered with an API key. Vertex and OpenAI-compatible
   endpoints are declared, without MOSAIC contacting them.
 - **A new provider needs:** a provider value, the shapes it serves, and strict rules for which
   hosts belong to it. A host MOSAIC doesn't recognize must be refused, never guessed at, because
@@ -73,6 +78,9 @@ more than any other choice, so reuse one if you can.
 - **Today:** `azureOpenAi`, `foundryModels`, `anthropicMessages` and `openAiChat` can be published.
   `vertexGemini` has a policy that waits for its proofs. The parts particular to the last two are in
   `integrations/chat_policy.py` and `integrations/vertex_policy.py`.
+- **A provider that leaves token counts out of a stream needs:** a place in `STREAM_USAGE_PROVIDERS`.
+  The gateway then asks for them, as `integrations/stream_usage.py` does for the OpenAI API, and Apply
+  waits for the `streamUsage` proof ([ADR 0045](adr/0045-openai-api.md)).
 - **A new shape needs:** a fixed list of operations
   ([ADR 0010](adr/0010-publishing-models-into-apim.md)), the backend address, the headers it takes,
   and where a response reports tokens. MOSAIC doesn't translate between shapes
@@ -110,8 +118,8 @@ themselves to the gateway, and a caller's credential must never reach the provid
     to protect it.
 
 A credential check also belongs here. MOSAIC tests an Azure key with a request that runs no model.
-It tests an Anthropic key the same way, but only when an administrator chooses **Check key**, because
-that sends the key outside Azure. A provider that lists models at `GET /v1/models` can reuse it.
+It tests an Anthropic or OpenAI key the same way, but only when an administrator chooses **Check key**,
+because that sends the key outside Azure. A provider that lists models at `GET /v1/models` can reuse it.
 Describe the check in its own file, as `integrations/anthropic_key_check.py` does, add it to
 `PROVIDER_KEY_CHECKS` in `services/model_endpoints.py`, and add the company's name to
 `provider-key-check.ts` in the console. If a provider has no such request, as for Bedrock, report the
