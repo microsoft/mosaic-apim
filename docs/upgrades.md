@@ -75,7 +75,7 @@ git --no-pager diff "<current-source-commit>" "<approved-source-commit>" -- azur
 
 Inspect the complete relevant code/data/configuration diff, not just that summary or the selected
 paths. Record unknown running-source provenance honestly and resolve compatibility before
-proceeding. Health responses and the hard-coded OpenAPI version do not identify a source commit.
+proceeding. Health responses and the OpenAPI version, which is the application's version, do not identify a source commit.
 Stop if the checkout has unreviewed changes; do not discard someone else's work.
 
 With the approved commit available locally, select it in this operator checkout, then select the

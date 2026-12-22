@@ -45,20 +45,23 @@ doesn't change `main` or start a release.
 
 **Publishing happens from `main`, after an approval.** A workflow first prepares the package and
 shows the reviewer its revision, commit, hash and changes. A second job runs in a protected GitHub
-environment, signs, checks its own output with the application's verifier, and pushes. It refuses a
-revision that isn't higher than the published one, and refuses to run if the environment doesn't
-require a reviewer.
+environment, signs, checks its own output with the application's verifier, and pushes. It never
+publishes a revision twice or a lower one. Before the second job can start, the first checks that the
+environment requires a reviewer and allows only `main`, because GitHub creates an environment with no
+protection when a job names one that doesn't exist.
 
-**The revision follows the content.** `catalog/release.json` records the revision, the minimum
-version and the hash of the package they describe. `python -m scripts.public_catalog` raises the
-revision when the package changes, and a test fails when they disagree. So neither the weekly
-refresh nor a person can change prices under an old revision.
+**The revision follows the content.** `data/price_release.json` records the revision, the minimum
+version and the hash of the package they describe. `python -m scripts.public_catalog` and the weekly
+refresh raise the revision when the package changes, and a test fails when they disagree. So nobody
+can change prices under an old revision. The file ships inside the application, which is how an
+installation knows which revision its built-in prices match.
 
 ### What the application trusts
 
 **Public keys ship inside the application.** An installation never fetches a key, and never trusts
 one because it was seen first. Rotating a key means shipping the new one in a release before
-publishing with it. A release with no key can't use signed packages, and says so.
+publishing with it. A key's ID is made from the key, so an entry can't name one key and hold another.
+A release with no key can't use signed packages, and says so.
 
 **The algorithm is fixed in code:** RSA PKCS #1 v1.5 with SHA-256, and keys of at least 3,072 bits.
 The manifest's `algorithm` is compared with that. It never selects anything.
@@ -69,10 +72,11 @@ The manifest's `algorithm` is compared with that. It never selects anything.
 2. Read the envelope, and only `keyId` and `algorithm` from the manifest.
 3. Verify the signature over the manifest's exact bytes.
 4. Check the rest of the manifest: format, channel, revision and minimum version.
-5. Check the payload's size and SHA-256.
+5. Check that the payload's size and SHA-256 match the manifest.
 6. Only then parse the payload, through the same validation as any import.
 
-An envelope that fails any step is refused. It's never treated as an unsigned package instead.
+An envelope that fails any step is refused. It's never treated as an unsigned package instead: a file
+with even one of the three fields has to pass. A package that only a newer MOSAIC can read says so.
 
 **The address is built from fixed parts.** The pointer supplies 40 hexadecimal characters and a file
 name that fits one pattern. It can't name a host, a repository or a path. Requests follow no
@@ -81,12 +85,14 @@ tenant or usage data.
 
 **An older package can't be replayed.** An online package is refused when its revision is lower than
 the newest signed one this installation has staged or activated, or than the one built into the
-application. The same revision is reported as already here.
+application. The same revision with different prices is refused too. The revision built into the
+application counts as already in use only while an installation still uses its built-in prices. Once
+an administrator has activated others, an upgrade doesn't replace them, so that revision is offered.
 
 ### What an administrator controls
 
-- **Online checks are off until an administrator turns them on.** The console shows the exact
-  address first. The change is audited.
+- **Online checks are off until an administrator turns them on.** The switch is on the page, next to
+  the exact address it reads. The change is audited.
 - **A check runs only when an administrator asks,** at most once a minute. There is no schedule.
 - **A check only stages a package.** It becomes an ordinary draft: someone still reviews it, picks a
   date and activates it. Manual and billing-derived rates stay protected.

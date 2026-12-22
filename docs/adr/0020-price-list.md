@@ -248,6 +248,9 @@ documents the import contract, limits, conflicts, source qualifications and reco
 
 ## Extension 2026-12-22: A weekly refresh and a published package
 
+The package is also published with a signature, so the application can check for it:
+[Signed price updates](next-signed-price-updates.md).
+
 Issue #228 keeps the seed current between releases, and publishes it for the runtime catalog's
 import. The seed's format, the shared pricer and the v1 package are unchanged.
 

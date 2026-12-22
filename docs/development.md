@@ -315,7 +315,8 @@ Run from the repository root after installing the application dependencies:
 uv run ruff check apps/api e2e/mcp-servers
 uv run ruff check scripts/deploy_terraform.py scripts/tests/test_deploy_terraform.py
 uv run ruff check scripts/price_seed.py scripts/price_refresh.py scripts/public_catalog.py `
-  scripts/tests/test_price_seed.py scripts/tests/test_price_refresh.py scripts/tests/test_public_catalog.py
+  scripts/price_publish.py scripts/tests/test_price_seed.py scripts/tests/test_price_refresh.py `
+  scripts/tests/test_public_catalog.py scripts/tests/test_price_publish.py
 uv run mypy apps/api/src
 uv run pytest apps/api/tests
 
@@ -497,3 +498,73 @@ Both promotions are a maintainer's job. Merge each one with **Create a merge com
 The repository is public, so give the estate a nickname and leave out identifiers, host names,
 people and credentials. `Branch flow` fails until both lines have an answer. A hotfix goes straight
 into `main` and doesn't need the record.
+
+### Set the version
+
+`__version__` in `apps/api/src/mosaic_api/__init__.py` is MOSAIC's version. The API reports it, and a
+signed price package names the oldest version that can use it. Before a promotion to `main`, make it
+match the draft release's tag, without the `v`. Change `apps/api/pyproject.toml` and the `mosaic-api`
+entry in `uv.lock` with it. A test fails if they differ.
+
+## Publish signed prices
+
+[Publish prices](../.github/workflows/publish-prices.yml) signs `catalog/public-catalog.json` and
+pushes it to the `price-catalog` branch. It runs when a new `price_release.json` reaches `main`. The
+first job shows the version and each price that changed. The second waits for an approval in the
+`price-publishing` environment, then signs, checks its own work and publishes. Until MOSAIC trusts a
+key, the workflow publishes nothing.
+
+### Set up the signing key once
+
+A repository administrator does this, from the repository root in PowerShell, with the workspace's
+virtual environment and the GitHub CLI signed in.
+
+1. Make the key. Choose a folder that isn't synced or backed up. The command prints only the public
+   half.
+
+   ```powershell
+   python -m scripts.price_publish generate-key --private-key "$HOME\mosaic-price-signing-key.pem"
+   ```
+
+2. Create the environment, with you as the reviewer and `main` as the only branch.
+
+   ```powershell
+   $reviewer = gh api user --jq .id
+   @{ reviewers = @(@{ type = 'User'; id = [int]$reviewer }); deployment_branch_policy = @{ protected_branches = $false; custom_branch_policies = $true } } | ConvertTo-Json -Depth 4 | gh api -X PUT repos/microsoft/mosaic-apim/environments/price-publishing --input -
+   gh api -X POST repos/microsoft/mosaic-apim/environments/price-publishing/deployment-branch-policies -f name=main -f type=branch
+   ```
+
+   Then, in **Settings > Environments > price-publishing**, clear **Allow administrators to bypass
+   configured protection rules**.
+
+3. Store the private key in that environment, and check that it's listed.
+
+   ```powershell
+   Get-Content -Raw "$HOME\mosaic-price-signing-key.pem" | gh secret set PRICE_SIGNING_KEY --env price-publishing --repo microsoft/mosaic-apim
+   gh secret list --env price-publishing --repo microsoft/mosaic-apim
+   ```
+
+4. Delete the file. GitHub can't show the key again, so keep a copy only if you have an offline place
+   for it. If the key is lost, make a new one.
+
+   ```powershell
+   Remove-Item "$HOME\mosaic-price-signing-key.pem"
+   ```
+
+5. In a pull request, add the printed entry to
+   `apps/api/src/mosaic_api/data/price_signing_keys.json`, and its ID to
+   `test_the_shipped_keys_are_only_ones_a_maintainer_added`.
+
+**Check that it worked:** after the key reaches `main`, the workflow's first job says that version 1
+is ready to sign. Approve the second job. The `price-catalog` branch then has `latest.json` and one
+package.
+
+### Replace the key
+
+Ship the new public key in a release while the old one still signs. Installations that haven't
+upgraded can't use packages signed with a key they don't have. Once enough have upgraded, change the
+secret. Remove the old key in a later release.
+
+**If the key leaks,** delete the secret first, so nothing more is signed with it. Then ship a release
+that removes the key and adds a new one. Older installations still trust the leaked key, so tell
+administrators to turn off online checks, and not to import signed files, until they upgrade.
