@@ -157,8 +157,11 @@ A save names the read it was based on (`evidenceRunId`, `evidenceDigest`) and th
 replaces (`expectedRevision`). It's refused if either has moved on.
 
 Removing a registration hides its discovery records, and registering the account again starts a new
-baseline. There's no scheduled detection or automatic onboarding;
-[#209](https://github.com/microsoft/mosaic-apim/issues/209) tracks those.
+baseline.
+
+To have MOSAIC read the catalog on a schedule, tell administrators what is new, and prepare the
+deployment, see [Onboard new models](model-onboarding.md). A read here and a scheduled one save the
+same records, so either finds the same models.
 
 ## Deploy a new Azure model
 

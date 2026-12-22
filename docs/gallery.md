@@ -342,6 +342,33 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
     </td>
   </tr>
   <tr>
+    <td colspan="2" valign="top">
+      <a id="new-models"></a>
+      <img src="images/screenshots/console-new-models.png" alt="The New models section with a list of models and their status, and one model's plan: what will happen, Approve and deploy, the checks behind it, an AI summary and its history">
+      <p><b>New models.</b> See what your Azure accounts newly list and what happened to each one. Read
+      a plan in sentences and approve it: MOSAIC checks it again, deploys the model and publishes it.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-new-model-stopped.png" alt="A new model whose automatic policy stopped because the price list has no price for it, with its plan waiting for approval">
+      <p><b>Automation that stops when unsure.</b> A policy deploys without asking only inside its
+      limits. This model has no price, so its plan waits for a person and says why.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-onboarding-policies.png" alt="An onboarding policy in plain sentences: when it applies, the endpoint, how it deploys and publishes, whether it asks first, and its safety limits">
+      <p><b>Onboarding policies.</b> Read what MOSAIC does about new models, in plain sentences, and see
+      which policies ask first.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <img src="images/screenshots/console-onboarding-policy-limits.png" alt="The Safety limits pop-up of an onboarding policy: production, hours, waiting time, deployments in 30 days, and cost ceilings">
+      <p><b>Safety limits.</b> Set when a policy may deploy without asking: environment, hours, how long
+      to wait, how many, and the most a model may cost.</p>
+    </td>
+  </tr>
+  <tr>
     <td width="50%" valign="top">
       <img src="images/screenshots/console-deploy-model.png" alt="The Azure model deployment workspace showing deployment readiness, management opt-in, model version, and verified quota">
       <p><b>Deploy an Azure model.</b> Query an existing account's live model catalogue and configure

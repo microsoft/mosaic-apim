@@ -143,6 +143,7 @@ from mosaic_api.model_pools import (
     PoolCandidates,
     PoolMember,
     PoolMemberProblem,
+    PoolMemberSpec,
     PoolMemberView,
     PoolModel,
     PoolModelQuota,
@@ -871,6 +872,45 @@ def intent_digest(pool: ModelPool) -> str:
         # Only a governed pool's digest has it, so an ungoverned pool's digest is unchanged.
         payload["governedAccess"] = pool.governed_access.model_dump(mode="json")
     return _digest(payload)
+
+
+def model_specs(pool: ModelPool) -> list[PoolModelSpec]:
+    """The pool's models as an update would send them, so one can be added to the whole list."""
+
+    return [
+        PoolModelSpec(
+            public_name=model.public_name,
+            display_name=model.display_name,
+            listed=model.listed,
+            allow_mixed_versions=model.allow_mixed_versions,
+            members=[
+                PoolMemberSpec(
+                    model_endpoint_id=member.model_endpoint_id,
+                    deployment_name=member.deployment_name,
+                    weight=member.weight,
+                    drained=member.drained,
+                    tier=member.tier,
+                )
+                for member in model.members
+            ],
+        )
+        for model in pool.models
+    ]
+
+
+def authored_digest(pool: ModelPool) -> str:
+    """Everything a whole-list update replaces, to tell whether the pool changed since it was read.
+
+    Unlike :func:`intent_digest`, it covers what only the portal reads, such as display names and
+    whether a model is listed, because replacing the list replaces those too.
+    """
+
+    return _digest(
+        {
+            "intent": intent_digest(pool),
+            "models": [spec.model_dump(mode="json") for spec in model_specs(pool)],
+        }
+    )
 
 
 def has_unapplied_changes(pool: ModelPool) -> bool:
@@ -2159,7 +2199,21 @@ class ModelPoolService:
             )
             return pool
 
-    async def update(self, actor: Actor, pool_id: str, request: ModelPoolUpdate) -> ModelPool:
+    async def update(
+        self,
+        actor: Actor,
+        pool_id: str,
+        request: ModelPoolUpdate,
+        *,
+        expected: str | None = None,
+    ) -> ModelPool:
+        """Change a pool's intent.
+
+        ``request.models`` replaces the whole list, so a caller that built it from an earlier read
+        passes that read's :func:`authored_digest`. The update is then refused if someone changed
+        the pool in between, instead of undoing their change.
+        """
+
         current = await self.get_pool(actor, pool_id)
         endpoint_ids = current.member_endpoint_ids() | {
             member.model_endpoint_id for model in request.models or [] for member in model.members
@@ -2172,6 +2226,11 @@ class ModelPoolService:
             publication_ids=(pool_id,),
         ):
             pool = await self.get_pool(actor, pool_id)
+            if expected is not None and authored_digest(pool) != expected:
+                raise ConflictError(
+                    "The pool changed after it was read. Reload it before changing its models.",
+                    details={"id": pool_id},
+                )
             if pool.status == PublicationStatus.APPLYING:
                 raise ConflictError(_APPLYING, details={"id": pool_id})
             if pool.access_state == "unknown":
@@ -3864,19 +3923,33 @@ class ModelPoolService:
             raise ConflictError(_STALE_PLAN, details={"planId": plan.id, "reason": "stalePlan"})
         return plan
 
-    async def apply(self, actor: Actor, pool_id: str, plan_id: str | None = None) -> PublishRun:
+    async def apply(
+        self,
+        actor: Actor,
+        pool_id: str,
+        plan_id: str | None = None,
+        *,
+        authorize: Callable[[], Awaitable[None]] | None = None,
+    ) -> PublishRun:
+        """Run a reviewed plan. ``authorize`` may still refuse once every check has passed."""
+
         owner = new_id("publishrun")
         await self._repository.acquire_publication_lock(actor.tenant_id, pool_id, owner)
         self._active.add(pool_id)
         try:
-            return await self._apply_locked(actor, pool_id, plan_id, owner)
+            return await self._apply_locked(actor, pool_id, plan_id, owner, authorize)
         except BaseException:
             self._active.discard(pool_id)
             await self._repository.release_publication_lock(actor.tenant_id, pool_id, owner)
             raise
 
     async def _apply_locked(
-        self, actor: Actor, pool_id: str, plan_id: str | None, owner: str
+        self,
+        actor: Actor,
+        pool_id: str,
+        plan_id: str | None,
+        owner: str,
+        authorize: Callable[[], Awaitable[None]] | None,
     ) -> PublishRun:
         pool = await self.get_pool(actor, pool_id)
         if pool.access_state == "unknown":
@@ -3914,6 +3987,8 @@ class ModelPoolService:
             != plan.digest
         ):
             raise ConflictError(_STALE_PLAN, details={"planId": plan.id, "reason": "stalePlan"})
+        if authorize is not None:
+            await authorize()
         run = self._claim(actor, pool, plan, owner)
         await self._repository.save_publish_run(run)
         await self._mark_applying(pool, run.id)

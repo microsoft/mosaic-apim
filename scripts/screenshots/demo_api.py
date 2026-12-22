@@ -222,6 +222,7 @@ from mosaic_api.services import (
     UsageService,
 )
 from mosaic_api.services.analytics import AnalyticsService
+from mosaic_api.services.approval_ai import APPROVAL_CONTRACT, AdvisoryContract
 from mosaic_api.services.approval_events import GrantNotificationRecipientResolver
 from mosaic_api.services.attribution import AttributionService
 from mosaic_api.services.budget_gate import BlockedListGate
@@ -284,6 +285,7 @@ from scripts.screenshots.demo_fakes import (
     mcp_handler,
     send_logs_to_workspace,
 )
+from scripts.screenshots.demo_onboarding import NEW_MODEL_SUMMARY, seed_model_onboarding
 
 TENANT_ID = "5f2d7c1e-8a3b-4c9d-b0e1-f2a3b4c5d6e7"
 MOSAIC_PRINCIPAL_ID = "6e3f8d2a-9b4c-4d0e-a1f2-a3b4c5d6e7f8"
@@ -744,7 +746,15 @@ class DemoApprovalModel:
             "roles": ["Models.Invoke.Application"],
         }
 
-    async def invoke(self, _connection: Any, _settings: Any, evidence: dict[str, Any]) -> str:
+    async def invoke(
+        self,
+        _connection: Any,
+        _settings: Any,
+        evidence: dict[str, Any],
+        contract: AdvisoryContract = APPROVAL_CONTRACT,
+    ) -> str:
+        if contract is not APPROVAL_CONTRACT:
+            return json.dumps(NEW_MODEL_SUMMARY)
         return json.dumps(
             {
                 "suggestedOutcome": "needsReview",
@@ -857,6 +867,9 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
     ai_arm, ai_http = _arm(cognitive_handler(ai_accounts))
     state.demo_discovery_account = next(
         account for account in ai_accounts if account.resource_id == AI_RESOURCE_ID
+    )
+    state.demo_foundry_account = next(
+        account for account in ai_accounts if account.resource_id == FOUNDRY_RESOURCE_ID
     )
     gov_gateway_arm, gov_gateway_http = _arm(gateway_handler(gov_apim), "government")
     gov_accounts = [
@@ -4110,6 +4123,8 @@ def build_settings(cors_origins: list[str]) -> Settings:
         budgets_enabled=False,
         notifications_enabled=False,
         approval_evaluator_enabled=False,
+        # The seed runs onboarding itself, against the Azure doubles.
+        model_onboarding_enabled=False,
         billing_refresh_enabled=False,
     )
 
@@ -4334,6 +4349,15 @@ def build_demo_app(console_port: int, portal_port: int) -> FastAPI:
                 await seed_budgets(services, estate, TENANT_ID)
                 await seed_role_budgets(services, estate, TENANT_ID)
                 await seed_approvals_and_notifications(demo_app, estate, services)
+                # Last, so its notifications don't change the count on every other page.
+                await seed_model_onboarding(
+                    demo_app,
+                    admin=ADMIN.object_id,
+                    gateway_id=estate.gateway_id,
+                    aoai_endpoint_id=estate.aoai_endpoint_id,
+                    foundry_endpoint_id=estate.foundry_endpoint_id,
+                    foundry_account=demo_app.state.demo_foundry_account,
+                )
                 demo_app.state.demo_estate = estate
                 demo_app.state.demo_services = services
                 print(
@@ -4347,6 +4371,9 @@ def build_demo_app(console_port: int, portal_port: int) -> FastAPI:
                 )
                 yield
             finally:
+                onboarding = getattr(demo_app.state, "model_onboarding_service", None)
+                if onboarding is not None:
+                    await onboarding.aclose()
                 await services.aclose()
 
     app.router.lifespan_context = demo_lifespan

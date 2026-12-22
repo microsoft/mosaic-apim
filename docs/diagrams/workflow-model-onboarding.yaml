@@ -1,0 +1,34 @@
+# Workflow: watch model catalogs and onboard a new model by policy.
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/workflow-model-onboarding.yaml --out docs/images/diagrams --theme both
+name: workflow-model-onboarding
+title: >-
+  Onboard a new model by policy: a scheduled check finds it, a policy prepares a plan, an administrator approves it or an
+  automatic policy starts it inside its limits, and MOSAIC deploys and publishes it. Access stays a separate step.
+canvas: {width: 2000, height: 1290, icon_size: 92}
+
+groups:
+  - {x: 40, y: 30, w: 1920, h: 370, title: Notice and prepare, subtitle: "Reads only. Nothing changes in Azure or on a gateway"}
+  - {x: 40, y: 460, w: 1920, h: 350, title: Decide, subtitle: "One way or the other. MOSAIC then checks everything again"}
+  - {x: 40, y: 880, w: 1920, h: 370, align: right, title: Carry out, subtitle: Existing deployments are never changed}
+
+nodes:
+  - {id: s1, x: 400, y: 200, icon: foundry, badge: 1, title: Check the catalog, caption: "On a schedule, for\neach Azure account"}
+  - {id: s2, x: 1000, y: 200, icon: alerts, badge: 2, title: Something is new, caption: "Administrators\nare told once"}
+  - {id: s3, x: 1600, y: 200, icon: workbooks, badge: 3, title: Prepare a plan,
+     caption: "A policy covers it: live quota,\nprice and permission"}
+  - {id: s4, x: 700, y: 625, icon: users, badge: 4, title: Administrator approves, caption: "One click on the\nplan they read"}
+  - {id: s5, x: 1300, y: 625, icon: advisor, badge: 5, title: Automatic policy, caption: "Only when every\nsafety limit is met"}
+  - {id: s6, x: 450, y: 1050, icon: foundry, badge: 6, title: Deploy, caption: "A new deployment\nin Azure"}
+  - {id: s7, x: 1000, y: 1050, icon: apim, badge: 7, title: Publish or pool, caption: "On a gateway, or\nin a model pool"}
+  - {id: s8, x: 1550, y: 1050, icon: entra-id, badge: 8, title: Give access, caption: "A separate decision,\nfor each cost center"}
+
+edges:
+  - {from: s1.e, to: s2.w}
+  - {from: s2.e, to: s3.w}
+  - {from: s3.s, to: s4.n, via: [[1600, 430], [700, 430]]}
+  - {from: s3.s, to: s5.n, via: [[1600, 430], [1300, 430]]}
+  - {from: s4.s, to: s6.w, via: [[700, 845], [180, 845], [180, 1050]]}
+  - {from: s5.s, to: s6.w, via: [[1300, 845], [180, 845], [180, 1050]]}
+  - {from: s6.e, to: s7.w}
+  - {from: s7.e, to: s8.w, style: dashed}

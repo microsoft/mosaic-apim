@@ -48,6 +48,7 @@ from mosaic_api.billing_pricing import (
 from mosaic_api.domain import (
     AuditEvent,
     KeyVaultSecretId,
+    ModelEndpoint,
     MosaicModel,
     new_id,
     utc_now,
@@ -540,6 +541,18 @@ class PricingService:
                 content, [entry for entry in legacy.entries if entry.origin != "seed"], revision
             )
         return legacy
+
+    async def quote(
+        self, tenant_id: str, endpoint: ModelEndpoint, proposed: ObservedModelDeployment
+    ) -> PriceMatch | Unpriced:
+        """Today's price for a deployment that doesn't exist yet, matched as a real one would be."""
+
+        book, stored = await asyncio.gather(
+            self.book(tenant_id), self._repository.list_endpoint_pricing(tenant_id)
+        )
+        settings = next((item for item in stored if item.endpoint_id == endpoint.id), None)
+        facts = deployment_facts(endpoint, observed=proposed, settings=settings)
+        return book.match(facts, self._today())
 
     async def deployments(
         self, tenant_id: str, endpoint_ids: Iterable[str] | None = None
