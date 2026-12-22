@@ -8,9 +8,26 @@ from aoai_double import AI_PROJECT_ID, AI_RESOURCE_ID, FakeCognitiveServices
 from conftest import build_aoai_arm_client
 from fastapi.testclient import TestClient
 from mosaic_api.auth import LocalAuthenticator
+from mosaic_api.cost_centers import CostCenter
+from mosaic_api.domain import (
+    AuditEvent,
+    ModelEndpoint,
+    ModelProvider,
+    general_cost_center_id,
+    utc_now,
+)
 from mosaic_api.errors import ConflictError
 from mosaic_api.integrations.aoai.client import CognitiveServicesClient
-from mosaic_api.model_lifecycle import DiscoveryRun, LifecycleRecord
+from mosaic_api.integrations.aoai.lifecycle_source import AzureAccountLifecycleSource
+from mosaic_api.model_deployments import DeploymentModelRef
+from mosaic_api.model_lifecycle import (
+    CatalogListing,
+    DiscoveryRun,
+    DiscoverySource,
+    LifecycleRecord,
+    SourceReading,
+)
+from mosaic_api.model_pools import ModelPool, PoolMember, PoolModel
 from mosaic_api.services import model_lifecycle
 from mosaic_api.services.model_lifecycle import ModelLifecycleService
 
@@ -35,7 +52,7 @@ def discovery(endpoint_client: TestClient) -> Iterator[tuple[TestClient, FakeCog
         gateways=state.gateway_repository,
         environments=state.environment_repository,
         cost_centers=state.cost_center_repository,
-        client_factory=lambda resource: CognitiveServicesClient(arm, resource),
+        sources=[AzureAccountLifecycleSource(lambda item: CognitiveServicesClient(arm, item))],
     )
     yield endpoint_client, fake
 
@@ -143,8 +160,19 @@ def test_foundry_uses_parent_and_never_treats_ambiguous_evidence_as_absence(
     reduced = client.get(f"{base}/proposals").json()
     listed_items = [item for item in reduced["items"] if item["listed"]]
     assert len(listed_items) == 1
-    assert listed_items[0]["deploymentStatus"] == "unconfirmed"
-    assert len(reduced["items"]) == 2  # Do not create a third row from an incomplete join.
+    # Only the deployment names a publisher, and one version fits, so it's the same model.
+    assert listed_items[0]["deploymentStatus"] == "observed"
+    assert len(reduced["items"]) == 2
+
+    fake.models = [{**OLD, "publisher": "Other"}]
+    assert client.post(f"{base}/discoveries", json={"requestId": str(uuid4())}).status_code == 200
+    conflicting = client.get(f"{base}/proposals").json()["items"]
+    other = next(item for item in conflicting if item["model"]["modelPublisher"] == "Other")
+    assert other["deploymentStatus"] == "notObserved"
+
+    fake.models = [OLD]
+    assert client.post(f"{base}/discoveries", json={"requestId": str(uuid4())}).status_code == 200
+    reduced = client.get(f"{base}/proposals").json()
 
     fake.models = [OLD, OLD]
     on_duplicate = client.post(f"{base}/discoveries", json={"requestId": str(uuid4())}).json()
@@ -216,4 +244,169 @@ def test_unsupported_registration_does_not_read_azure(
     fake.requests.clear()
     assert client.get(f"{base}/proposals").json()["supported"] is False
     assert client.post(f"{base}/discoveries", json={"requestId": str(uuid4())}).status_code == 422
+    assert not fake.requests
+
+
+def scan(client: TestClient, base: str) -> dict[str, Any]:
+    response = client.post(f"{base}/discoveries", json={"requestId": str(uuid4())})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def draft(client: TestClient, url: str, **context: Any) -> Any:
+    detail = client.get(url).json()
+    return client.put(
+        f"{url}/context",
+        json={
+            "expectedRevision": detail["contextRevision"],
+            "evidenceRunId": detail["evidence"]["id"],
+            "evidenceDigest": detail["evidenceDigest"],
+            **context,
+        },
+    )
+
+
+def test_a_draft_takes_none_several_or_all_cost_centers(
+    discovery: tuple[TestClient, FakeCognitiveServices],
+) -> None:
+    client, _ = discovery
+    base = register(client)
+    scan(client, base)
+    url = f"{base}/proposals/{client.get(f'{base}/proposals').json()['items'][0]['id']}"
+    tenant = client.get("/api/v1/model-endpoints").json()[0]["tenantId"]
+    general = general_cost_center_id(tenant)
+    centers = client.app.state.cost_center_repository
+
+    async def add(name: str) -> str:
+        center = CostCenter(
+            id=f"costCenter_{name.lower()}", tenant_id=tenant, name=name, code=name.lower()
+        )
+        await centers.create_cost_center(
+            center,
+            AuditEvent(
+                id=f"audit_{name.lower()}",
+                tenant_id=tenant, actor_object_id="test", action="costCenter.created",
+                resource_type="costCenter", resource_id=center.id,
+            ),
+        )
+        return center.id
+
+    # Publishing needs no cost center, so none is saved as it is.
+    none = draft(client, url, environment="development")
+    assert none.status_code == 200, none.text
+    assert none.json()["savedContext"]["context"]["costCenterIds"] == []
+
+    assert client.portal is not None
+    finance = client.portal.call(add, "Finance")
+    several = draft(client, url, costCenterIds=[finance, general, finance])
+    assert several.status_code == 200, several.text
+    context = several.json()["savedContext"]["context"]
+    assert context["costCenterIds"] == sorted([finance, general])
+    assert context["allCostCenters"] is False
+    assert any("Finance" in note for note in several.json()["contextNotes"])
+    assert draft(client, url, costCenterIds=[finance, "missing"]).status_code == 422
+    assert draft(client, url, allCostCenters=True, costCenterIds=[finance]).status_code == 422
+
+    everyone = draft(client, url, allCostCenters=True)
+    assert everyone.status_code == 200, everyone.text
+    status = everyone.json()["contextStatus"]
+    client.portal.call(add, "Marketing")
+    later = client.get(url).json()
+    assert later["contextStatus"] == status  # "All" still covers a center added afterwards.
+    assert any("Marketing" in note for note in later["contextNotes"])
+    listed = client.get(f"{base}/proposals").json()["items"][0]
+    assert (listed["contextStatus"], listed["contextRevision"]) == (status, 3)
+
+
+def test_repeated_sku_rows_are_not_a_catalog_change(
+    discovery: tuple[TestClient, FakeCognitiveServices],
+) -> None:
+    client, fake = discovery
+    base = register(client)
+    sku = {"name": "GlobalStandard", "usageName": "OpenAI.GlobalStandard.gpt-4o"}
+    tuned = {**sku, "usageName": f"{sku['usageName']}-Finetune"}
+    fake.models = [{**OLD, "skus": [sku, tuned]}]
+    scan(client, base)
+    fake.models = [{**OLD, "skus": [tuned, sku, dict(sku)]}]
+    scan(client, base)
+    assert client.get(f"{base}/proposals").json()["items"][0]["change"] == "unchanged"
+    fake.models = [{**OLD, "skus": [sku, tuned], "lifecycleStatus": "Deprecated"}]
+    scan(client, base)
+    item = client.get(f"{base}/proposals").json()["items"][0]
+    assert (item["change"], item["lifecycleStatus"]) == ("changed", "Deprecated")
+
+
+def test_a_pool_that_uses_the_deployment_is_shown(
+    discovery: tuple[TestClient, FakeCognitiveServices], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _ = discovery
+    base = register(client)
+    scan(client, base)
+    endpoint_id = base.split("/")[4]
+    pool = ModelPool(
+        id="pool_shared",
+        tenant_id="tenant", gateway_id="gateway", display_name="Shared chat",
+        api_name="api", api_path="path", fragment_name="fragment", product_name="product",
+        subscription_name="subscription",
+        models=[
+            PoolModel(
+                id="gpt-4o", public_name="gpt-4o", display_name="GPT-4o",
+                backend_pool_name="backend-pool",
+                members=[
+                    PoolMember(
+                        model_endpoint_id=endpoint_id, deployment_name="Existing-Chat",
+                        backend_name="backend", drained=True,
+                    )
+                ],
+            )
+        ],
+    )
+
+    async def pools(*_: Any, **__: Any) -> list[ModelPool]:
+        return [pool]
+
+    monkeypatch.setattr(client.app.state.gateway_repository, "list_model_pools", pools)
+    item = client.get(f"{base}/proposals").json()["items"][0]
+    assert item["publications"] == []
+    assert item["pools"] == [
+        {
+            "id": pool.id, "displayName": "Shared chat", "gatewayId": "gateway",
+            "drained": True, "appliedBackendRecorded": False,
+        }
+    ]
+
+
+def test_another_provider_plugs_in_as_a_source(
+    discovery: tuple[TestClient, FakeCognitiveServices],
+) -> None:
+    """#188 adds providers as sources; comparing and drafting must not need Azure facts."""
+    client, fake = discovery
+    base = register(client)
+    fake.requests.clear()
+
+    class OtherSource:
+        def supports(self, endpoint: ModelEndpoint) -> bool:
+            return True
+
+        def describe(self, endpoint: ModelEndpoint) -> DiscoverySource:
+            return DiscoverySource(
+                registration_at=endpoint.created_at, account_scope="other/account",
+                provider=ModelProvider.AZURE_OPENAI, api_version="1",
+            )
+
+        async def read(self, endpoint: ModelEndpoint) -> SourceReading:
+            model = DeploymentModelRef(
+                model_format="Other", model_name="other-chat", model_version="1"
+            )
+            return SourceReading(
+                source=self.describe(endpoint), observed_at=utc_now(),
+                catalog=[CatalogListing(model=model, facts_digest="a")], deployments=[],
+            )
+
+    client.app.state.model_lifecycle_service._sources = (OtherSource(),)
+    assert scan(client, base)["status"] == "complete"
+    items = client.get(f"{base}/proposals").json()["items"]
+    assert [(item["model"]["modelName"], item["change"]) for item in items] == [
+        ("other-chat", "baseline")
+    ]
     assert not fake.requests

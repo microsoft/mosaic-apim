@@ -256,10 +256,16 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   <tr>
     <td colspan="2" valign="top">
       <a id="model-discovery"></a>
-      <img src="images/screenshots/console-model-discovery.png" alt="Discovery workbench with exact model versions beside the selected catalog-only version, source evidence, and intended onboarding context">
-      <p><b>Discover model changes.</b> Review an exact version against the Azure account catalog,
-      deployments, and recorded publications. Save intended environment, gateway, and cost center
-      without deploying, publishing, or granting access.</p>
+      <img src="images/screenshots/console-model-discovery.png" alt="Table of exact model versions with columns for change, provider catalog, Azure deployment, publication, caller access and draft">
+      <p><b>Discover model changes.</b> See which exact versions are new, changed or gone from an
+      Azure account, and how far each has got: listed, deployed, published, or callable.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <img src="images/screenshots/console-model-discovery-draft.png" alt="An expanded model version with its onboarding draft: environment, gateway, ticked cost centers including General, and a bar saying the draft is saved">
+      <p><b>Draft a rollout.</b> Record the environment, gateway and any number of cost centers
+      meant for a version. Saving a draft doesn't deploy, publish, or grant access.</p>
     </td>
   </tr>
   <tr>

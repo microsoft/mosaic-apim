@@ -19,8 +19,8 @@ and provider remain unconfirmed. This fixture-only historical record demonstrate
 and stale evidence, not a real account, production build history, or model availability.
 
 The model-discovery shot compares two complete reads of the fictional Azure OpenAI account.
-The fixture introduces an exact catalog version that has no deployment or publication, then saves
-proposal context in MOSAIC. It does not deploy, apply, grant, or call a model.
+Between them the fixture adds two versions, deprecates one and withdraws one, then saves a draft for
+one new version with three cost centers. It does not deploy, apply, grant, or call a model.
 
 The User-only console handoff shots render the real access gate and theme in the isolated
 `scripts/screenshots/console-access` fixture. Only that tooling aliases MSAL to the fictional demo
@@ -458,7 +458,8 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-bedrock-release-mobile` | Console | The same reviewed fictional publication at 390px, with stacked workspace and release stages | Dark | Review Bedrock on mobile |
 | `console-key-endpoint` | Console | `/models?tab=endpoints`, Fabrikam partner Foundry selected, scrolled to its **Access** card with **Replace API key** | Dark | Endpoint reached with an API key |
 | `console-endpoint-evidence` | Console | `/models?tab=endpoints`, fictional Contoso AI Lab selected, with unconfirmed URL/provider facts and a dated check saved under an older readiness-rule revision | Light | Endpoint facts and saved access evidence |
-| `console-model-discovery` | Console | Model endpoints → **Model discovery**, an exact catalog-only version selected beside source evidence and the intended onboarding context | Light | Discover model changes |
+| `console-model-discovery` | Console | Model endpoints → **Model discovery**, every version with its change, catalog, deployment, publication, access and draft | Light | Discover model changes |
+| `console-model-discovery-draft` | Console | The same page filtered to **New or changed**, one version open with a saved draft for three cost centers | Dark | Draft a rollout |
 | `console-deployment-readiness` | Console | `/models?tab=endpoints`, fictional Contoso Azure OpenAI selected with simulated missing deployment write and an empty subscription quota response; no roles changed | Dark | Deployment readiness |
 | `console-deploy-model` | Console | `/models?tab=endpoints`, **Deploy model** on the fictional Azure OpenAI account; deployment readiness, management opt-in, version/SKU/quota configuration, no Azure create | Light | Deploy an Azure model |
 | `console-deploy-model-review` | Console | The same workflow's **Review deployment** step with exact target, native capacity, quota, billing/residency warnings, and unsubmitted **Deploy to Azure** action | Dark | Review before Azure creation |

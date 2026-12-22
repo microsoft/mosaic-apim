@@ -78,7 +78,7 @@ describe('useMosaicApi', () => {
     vi.stubGlobal('fetch', fetchMock)
     const { result } = renderHook(() => useMosaicApi())
     const context = {
-      environment: null, gatewayId: null, costCenterId: null,
+      environment: null, gatewayId: null, allCostCenters: false, costCenterIds: [],
       evidenceRunId: 'run', evidenceDigest: 'a'.repeat(64), expectedRevision: 0,
     }
 

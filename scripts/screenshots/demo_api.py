@@ -16,6 +16,7 @@ this cannot be pointed at a deployed MOSAIC.
 """
 
 import argparse
+import copy
 import csv
 import json
 import math
@@ -124,6 +125,7 @@ from mosaic_api.integrations.aoai import CognitiveServicesClient
 from mosaic_api.integrations.aoai.backend_key_access import KeyVaultLocator
 from mosaic_api.integrations.aoai.client import SubscriptionScanner
 from mosaic_api.integrations.aoai.key_check import KeyCheckOutcome, KeyCheckResult
+from mosaic_api.integrations.aoai.lifecycle_source import AzureAccountLifecycleSource
 from mosaic_api.integrations.aoai.writer import ModelDeploymentWriter
 from mosaic_api.integrations.apim import ApimClient, ApimWriter, ArmClient
 from mosaic_api.integrations.apim.credentials import ApimCredentialClient, ApimKeyManager
@@ -988,8 +990,12 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         gateways=state.gateway_repository,
         environments=state.environment_repository,
         cost_centers=state.cost_center_repository,
-        client_factory=lambda resource: CognitiveServicesClient(ai_arm, resource),
-        connection_validator=connections.validate_resource,
+        sources=[
+            AzureAccountLifecycleSource(
+                lambda resource: CognitiveServicesClient(ai_arm, resource),
+                connections.validate_resource,
+            )
+        ],
     )
     state.publishing_service = publishing
     state.mcp_publishing_service = mcp_publishing
@@ -3906,12 +3912,20 @@ def origins_for(port: int) -> list[str]:
 
 
 async def seed_model_discovery(app: FastAPI, estate: Estate) -> None:
-    """Observe a catalog-only version arriving in the fictional ARM fixture."""
+    """Read the fictional account twice, so versions arrive, change, and leave its catalog."""
     actor = Actor(ADMIN.object_id, TENANT_ID)
     lifecycle: ModelLifecycleService = app.state.model_lifecycle_service
     account = app.state.demo_discovery_account
     models = account.models
-    account.models = [item for item in models if item["model"]["name"] != "gpt-4.1"]
+    earlier = [
+        copy.deepcopy(item) for item in models if item["model"]["name"] not in {"gpt-4.1", "o4-mini"}
+    ]
+    for item in earlier:
+        if item["model"]["name"] == "gpt-35-turbo":
+            item["model"]["lifecycleStatus"] = "GenerallyAvailable"
+    withdrawn = copy.deepcopy(next(item for item in models if item["model"]["name"] == "gpt-4o"))
+    withdrawn["model"].update(name="gpt-4-turbo", version="2024-04-09")
+    account.models = [*earlier, withdrawn]
     try:
         baseline = await lifecycle.discover(actor, estate.aoai_endpoint_id, uuid4())
     finally:
@@ -3926,7 +3940,11 @@ async def seed_model_discovery(app: FastAPI, estate: Estate) -> None:
         actor, estate.aoai_endpoint_id, item.id, ProposalContextUpdate(
             evidence_run_id=run.id, evidence_digest=proposal.evidence_digest, expected_revision=0,
             environment="production", gateway_id=estate.gateway_id,
-            cost_center_id=estate.cost_centers["CI-204"],
+            cost_center_ids=[
+                general_cost_center_id(TENANT_ID),
+                estate.cost_centers["CI-204"],
+                estate.cost_centers["CS-110"],
+            ],
         ),
     )
 

@@ -8,6 +8,7 @@ from .base import (
     GatewayRepository,
     McpEndpointRepository,
     ModelEndpointRepository,
+    ModelLifecycleRepository,
     PricingRepository,
     UsageRollupRepository,
 )
@@ -67,6 +68,7 @@ __all__ = [
     "InMemoryUsageRollupRepository",
     "McpEndpointRepository",
     "ModelEndpointRepository",
+    "ModelLifecycleRepository",
     "PricingRepository",
     "UsageRollupRepository",
 ]

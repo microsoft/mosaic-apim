@@ -45,6 +45,7 @@ from mosaic_api.integrations.aoai import CognitiveServicesClient
 from mosaic_api.integrations.aoai.backend_key_access import KeyVaultLocator
 from mosaic_api.integrations.aoai.client import SubscriptionScanner
 from mosaic_api.integrations.aoai.key_check import EndpointKeyProbe
+from mosaic_api.integrations.aoai.lifecycle_source import AzureAccountLifecycleSource
 from mosaic_api.integrations.aoai.writer import ModelDeploymentWriter
 from mosaic_api.integrations.apim import ApimClient, ApimWriter, ArmClient
 from mosaic_api.integrations.apim.credentials import ApimCredentialClient, ApimKeyManager
@@ -652,10 +653,14 @@ def create_app(
             gateways=gateway_repository,
             environments=environment_repository,
             cost_centers=cost_center_repository,
-            client_factory=lambda resource: CognitiveServicesClient(
-                azure_clients.arm_for(resource), resource
-            ),
-            connection_validator=connection_service.validate_resource,
+            sources=[
+                AzureAccountLifecycleSource(
+                    lambda resource: CognitiveServicesClient(
+                        azure_clients.arm_for(resource), resource
+                    ),
+                    connection_service.validate_resource,
+                )
+            ],
         )
         app.state.publishing_service = publishing_service
         app.state.mcp_publishing_service = mcp_publishing_service

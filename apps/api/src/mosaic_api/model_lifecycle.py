@@ -1,12 +1,17 @@
-"""Records for read-only model discovery; none authorize an onboarding action."""
+"""Records for read-only model discovery; none authorize an onboarding action.
+
+A :class:`LifecycleSource` reads one kind of provider account and returns a
+:class:`SourceReading`. Everything after that, comparing reads and saving drafts, is the same for
+every provider.
+"""
 
 from datetime import datetime
-from typing import Literal
+from typing import Literal, Protocol, Self
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
-from mosaic_api.domain import Entity, ModelProvider, MosaicModel, _unset
+from mosaic_api.domain import Entity, ModelEndpoint, ModelProvider, MosaicModel, _unset
 from mosaic_api.model_deployments import DeploymentModelRef
 
 DISCOVERY_RULES_REVISION = "model-lifecycle/1"
@@ -22,6 +27,47 @@ class DiscoverySource(MosaicModel):
     connection_id: str | None = None
     location: str | None = None
     api_version: str
+
+
+class CatalogListing(MosaicModel):
+    """One exact version a provider lists. ``facts_digest`` changes when its facts do."""
+
+    model: DeploymentModelRef
+    lifecycle_status: str | None = None
+    facts_digest: str
+
+
+class ObservedDeployment(MosaicModel):
+    """One deployment a provider reports. ``model`` is unset when it names no exact version."""
+
+    name: str
+    model: DeploymentModelRef | None = None
+    provisioning_state: str | None = None
+
+
+class SourceReading(MosaicModel):
+    """One read of an account. A section that couldn't be read is unset and has an error."""
+
+    source: DiscoverySource
+    observed_at: datetime
+    catalog: list[CatalogListing] | None = None
+    catalog_error: str | None = None
+    deployments: list[ObservedDeployment] | None = None
+    deployment_error: str | None = None
+
+
+class LifecycleSource(Protocol):
+    """Reads one kind of provider account for discovery. It must never write to it."""
+
+    def supports(self, endpoint: ModelEndpoint) -> bool: ...
+
+    def describe(self, endpoint: ModelEndpoint) -> DiscoverySource:
+        """The account a supported endpoint points at, without reading the provider."""
+        ...
+
+    async def read(self, endpoint: ModelEndpoint) -> SourceReading:
+        """Read the catalog and deployments. Raise ``DomainError`` if the account is unusable."""
+        ...
 
 
 class DiscoveryRequest(MosaicModel):
@@ -72,7 +118,16 @@ class DiscoveryRow(Entity):
 class ProposalContext(MosaicModel):
     environment: str | None = Field(default=None, min_length=1, max_length=128)
     gateway_id: str | None = Field(default=None, min_length=1, max_length=128)
-    cost_center_id: str | None = Field(default=None, min_length=1, max_length=128)
+    # Publishing needs no cost center, so none is a complete answer. Several may be given access.
+    all_cost_centers: bool = False
+    cost_center_ids: list[str] = Field(default_factory=list, max_length=500)
+
+    @model_validator(mode="after")
+    def _normalize_cost_centers(self) -> Self:
+        if self.all_cost_centers and self.cost_center_ids:
+            raise ValueError("Choose all cost centers or a list, not both")
+        self.cost_center_ids = sorted(set(self.cost_center_ids))
+        return self
 
 
 class ProposalContextUpdate(ProposalContext):
@@ -99,13 +154,31 @@ class LifecyclePublication(MosaicModel):
     applied_api_recorded: bool
 
 
+class LifecyclePool(MosaicModel):
+    """A model pool with a member on one of the version's deployments."""
+
+    id: str
+    display_name: str
+    gateway_id: str
+    drained: bool
+    applied_backend_recorded: bool
+
+
+ContextStatus = Literal["notSaved", "incomplete", "recorded", "outOfDate"]
+
+
 class ProposalSummary(MosaicModel):
     id: str
     model: DeploymentModelRef
     listed: bool
     change: CatalogChange
+    lifecycle_status: str | None = None
     deployment_status: Literal["observed", "notObserved", "unconfirmed"]
+    deployments: list[LifecycleDeployment] = Field(default_factory=list)
+    publications: list[LifecyclePublication] = Field(default_factory=list)
+    pools: list[LifecyclePool] = Field(default_factory=list)
     context_revision: int = 0
+    context_status: ContextStatus = "notSaved"
 
 
 class ProposalList(MosaicModel):
@@ -120,11 +193,7 @@ class ProposalDetail(ProposalSummary):
     evidence: DiscoveryRun
     evidence_digest: str
     evidence_current: bool
-    lifecycle_status: str | None = None
-    deployments: list[LifecycleDeployment]
-    publications: list[LifecyclePublication]
     saved_context: SavedProposalContext | None = None
-    context_status: Literal["notSaved", "incomplete", "recorded", "outOfDate"] = "notSaved"
     context_notes: list[str] = Field(default_factory=list)
     runtime_freshness: str | None = None
     runtime_checked_at: datetime | None = None
