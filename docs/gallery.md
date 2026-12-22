@@ -132,9 +132,9 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-self-hosted-gateways.png" alt="A self-hosted gateway under its parent APIM service, with a published model open to callers, all five checks confirmed, and one approved model server">
-      <p><b>Self-hosted gateways.</b> See each runtime's local address and image, how far every
-      publication on it has been proven, and which model servers it may call.</p>
+      <img src="images/screenshots/console-self-hosted-gateways.png" alt="A self-hosted gateway under its parent APIM service, with a published model open to callers and all five checks confirmed">
+      <p><b>Self-hosted gateways.</b> See each runtime's local address and image, and how far every
+      publication on it has been proven.</p>
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/console-self-hosted-publication-review.png" alt="The first review of a model published to a self-hosted gateway: stage one, attached closed, with five checks not proven">
@@ -156,18 +156,6 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       <img src="images/screenshots/console-self-hosted-verified.png" alt="A review in the open stage, dark theme: all five checks confirmed with the day each was measured and expires">
       <p><b>Opening a proven runtime.</b> Every check is confirmed, with the day it was measured and
       the day it expires, so a colleague's grant can be applied. The proof runs shown are fictional.</p>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="images/screenshots/console-register-self-hosted.png" alt="The Self-hosted tab of the Register model endpoint editor, with a vLLM server, the gateway that will call it, and a ticked approval that names both">
-      <p><b>Register a self-hosted model.</b> Register a vLLM or NVIDIA NIM server on your own network,
-      and approve its exact address for the one gateway that may call it.</p>
-    </td>
-    <td width="50%" valign="top">
-      <img src="images/screenshots/console-self-hosted-model-review.png" alt="The review of a self-hosted model: the approved server address, how the gateway signs in, and gateway checks that are not proven, with Apply turned off">
-      <p><b>Self-hosted model review.</b> See where calls will go and how the gateway signs in. Apply stays
-      off until a live gateway has proven each check.</p>
     </td>
   </tr>
   <tr>
