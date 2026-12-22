@@ -146,7 +146,7 @@ cost center. These routes need `Admin`:
 MOSAIC prices usage from a sourced, dated price list each time a view is read. It
 ships list prices for Azure Commercial and Azure Government, read from the public Azure Retail
 Prices API, and every price cites its source. On the console's **Pricing** page, administrators add
-prices for custom clouds and other providers, such as the Anthropic API or AWS Bedrock,
+prices for custom clouds and other providers, such as the Anthropic API, the OpenAI API or AWS Bedrock,
 or override one from a date. Each is a new version, audited, and never changes the days before it.
 
 **Billing data** also accepts supported Azure Cost Details, AWS CUR/CUR 2.0, and GCP BigQuery

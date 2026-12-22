@@ -46,6 +46,7 @@ from mosaic_api.integrations.anthropic import (
     is_anthropic_host,
     requires_us_processing,
 )
+from mosaic_api.integrations.openai_api import OPENAI_CLOUD, OPENAI_LABEL, is_openai_host
 from mosaic_api.observed import ObservedModelDeployment
 
 if TYPE_CHECKING:
@@ -61,7 +62,10 @@ BUILT_IN_CLOUDS: dict[str, str] = {
     "government": "Azure Government",
 }
 # Providers MOSAIC recognizes by their host but ships no prices for. An administrator enters them.
-RECOGNIZED_PROVIDERS: dict[str, str] = {ANTHROPIC_CLOUD: ANTHROPIC_LABEL}
+RECOGNIZED_PROVIDERS: dict[str, str] = {
+    ANTHROPIC_CLOUD: ANTHROPIC_LABEL,
+    OPENAI_CLOUD: OPENAI_LABEL,
+}
 CLOUD_KEY = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 _CLOUD_KEY_PATTERN = r"^[a-z0-9][a-z0-9-]{0,39}$"
 _REGION_PATTERN = r"^[a-z0-9]{1,40}$"
@@ -175,7 +179,7 @@ def detect_cloud(endpoint_url: str | None) -> str | None:
     """The cloud an endpoint's host is in, or None when the host doesn't say.
 
     Azure Government's AI hosts end in ``.azure.us``, and Azure Commercial's in ``.azure.com``. The
-    Anthropic API has one host, and is priced as a cloud of its own.
+    Anthropic API and the OpenAI API have their own hosts, and are each priced as a cloud.
     Anything else, such as an OpenAI-compatible provider or another sovereign cloud, is a custom
     cloud an administrator names.
     """
@@ -189,6 +193,8 @@ def detect_cloud(endpoint_url: str | None) -> str | None:
         return "commercial"
     if is_anthropic_host(host):
         return ANTHROPIC_CLOUD
+    if is_openai_host(host):
+        return OPENAI_CLOUD
     return None
 
 

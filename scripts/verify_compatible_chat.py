@@ -2,7 +2,9 @@
 
 It writes one publication with MOSAIC's own policy renderer and writer, in front of a pretend model
 (scripts/compatible_chat_stub.py), calls it, checks what the pretend model received, and removes
-everything it wrote. No model runs. See "Models outside Azure" in docs/verification.md.
+everything it wrote. No model runs, and no provider is called: ``--provider openAi`` proves the
+policy MOSAIC writes for the OpenAI API, still in front of the pretend model. See "Models outside
+Azure" in docs/verification.md.
 
 It writes only resources whose names start with ``mosaic-proof-chat``, and refuses to start if any
 of them exists. It never touches the budget lists a gateway's publications share: its own policy
@@ -49,7 +51,7 @@ from mosaic_api.integrations.apim.client import ArmClient
 from mosaic_api.integrations.apim.credentials import ApimCredentialClient
 from mosaic_api.integrations.apim.diagnostics import AZURE_MONITOR, api_diagnostic_payload
 from mosaic_api.integrations.apim.model_apis import operations_for
-from mosaic_api.integrations.generative_protocols import custom_base_url
+from mosaic_api.integrations.generative_protocols import STREAM_USAGE_PROVIDERS, custom_base_url
 from mosaic_api.services.budget_gate import GATE_NAMED_VALUES
 
 try:
@@ -58,6 +60,7 @@ try:
         COMPLETION_TOKENS,
         PROMPT_TOKENS,
         STREAMED_COMPLETION_TOKENS,
+        digest,
     )
 except ModuleNotFoundError:  # Run as a file, the scripts folder itself is on the path.
     from compatible_chat_stub import (  # type: ignore[no-redef]
@@ -65,6 +68,7 @@ except ModuleNotFoundError:  # Run as a file, the scripts folder itself is on th
         COMPLETION_TOKENS,
         PROMPT_TOKENS,
         STREAMED_COMPLETION_TOKENS,
+        digest,
     )
 
 NAME = "mosaic-proof-chat"
@@ -77,6 +81,9 @@ REMAINING = "x-mosaic-remaining-tokens"
 SETTLE_SECONDS = 90
 LOG_WAIT_SECONDS = 20 * 60
 CHECKS = ("forwarding", "egress", "tokenPolicies")
+# Only for a provider whose streamed calls the gateway asks to report their tokens.
+STREAM_USAGE = "streamUsage"
+PROVIDERS = (ModelProvider.OPENAI_COMPATIBLE, ModelProvider.OPENAI)
 # Sent by the caller, and none may arrive.
 CALLER_HEADERS = {
     "x-api-key": "caller-key",
@@ -124,14 +131,18 @@ class Report:
         return "confirmed" if results == {"confirmed"} else "notRun"
 
 
-def publication() -> Publication:
+def checks_for(provider: str) -> tuple[str, ...]:
+    return (*CHECKS, STREAM_USAGE) if provider in STREAM_USAGE_PROVIDERS else CHECKS
+
+
+def publication(provider: ModelProvider = ModelProvider.OPENAI_COMPATIBLE) -> Publication:
     return Publication(
         id="proof",
         tenant_id="proof",
         gateway_id="proof",
         model_endpoint_id="proof",
         deployment_name=MODEL,
-        provider=ModelProvider.OPENAI_COMPATIBLE,
+        provider=provider,
         api_shape=ApiShape.OPENAI_CHAT,
         shape_version="1.0",
         display_name="MOSAIC forwarding proof",
@@ -179,10 +190,16 @@ def _tokens(per_minute: int) -> TokenEnforcement:
 class Fixture:
     """The one publication this script writes, and its removal."""
 
-    def __init__(self, arm: ArmClient, resource: ApimResourceId, base_url: str) -> None:
+    def __init__(
+        self,
+        arm: ArmClient,
+        resource: ApimResourceId,
+        base_url: str,
+        provider: ModelProvider = ModelProvider.OPENAI_COMPATIBLE,
+    ) -> None:
         self.arm, self.resource, self.base_url = arm, resource, base_url
         self.client, self.writer = ApimClient(arm, resource), ApimWriter(arm, resource)
-        self.publication = publication()
+        self.publication = publication(provider)
 
     async def existing(self) -> list[str]:
         client = self.client
@@ -414,6 +431,97 @@ class Proof:
         require(spread > 0.8, "The stream arrived all at once, so the gateway buffered it.")
         return f"{len(arrivals)} events over {spread:.1f} seconds."
 
+    # -- streamed usage -----------------------------------------------------------------------
+
+    async def raw(self, text: str) -> tuple[httpx.Response, list[dict[str, Any]]]:
+        """Send a body exactly as written, and return the reply and what the backend received."""
+
+        await self.stub.seen()
+        headers = {
+            "Ocp-Apim-Subscription-Key": self.keys[ROOMY],
+            "Content-Type": "application/json",
+        }
+        response = await self.http.post(
+            f"{self.url}/v1/chat/completions", content=text.encode(), headers=headers
+        )
+        return response, await self.stub.seen()
+
+    async def asks_for_counts(self) -> str:
+        text = _body('"stream": true, ')
+        response, arrived = await self.raw(text)
+        require(response.status_code == 200, f"A streamed call got {response.status_code}.")
+        require(len(arrived) == 1, f"One call arrived at the backend {len(arrived)} times.")
+        require(
+            arrived[0]["streamOptions"] == {"include_usage": True},
+            "The backend wasn't asked for token counts.",
+        )
+        require(arrived[0]["restOfBody"] == digest(text), "Something else in the call changed.")
+        events = [
+            json.loads(line.removeprefix("data: "))
+            for line in response.text.splitlines()
+            if line.startswith("data: {")
+        ]
+        last = events[-1] if events else {}
+        require(
+            last.get("choices") == [] and bool(last.get("usage")),
+            "The stream didn't end with a chunk that has the counts and no choices.",
+        )
+        return "The field was added, the rest arrived unchanged as text, and counts came back."
+
+    async def keeps_other_options(self) -> str:
+        def text(options: str) -> str:
+            return _body(f'"stream": true, "stream_options": {options}, ')
+
+        cases = {
+            '{"include_usage": false}': '{"include_usage": true}',
+            '{"include_obfuscation": false}': (
+                '{"include_usage":true,"include_obfuscation": false}'
+            ),
+            "null": '{"include_usage":true}',
+        }
+        for sent, expected in cases.items():
+            response, arrived = await self.raw(text(sent))
+            require(response.status_code == 200, f"A streamed call got {response.status_code}.")
+            require(
+                len(arrived) == 1 and arrived[0]["streamOptions"] == json.loads(expected),
+                f"Stream options {sent} didn't arrive as they should.",
+            )
+            require(
+                arrived[0]["body"] == digest(text(expected)),
+                f"With stream options {sent}, something else in the call changed.",
+            )
+        return (
+            "A caller's other stream options arrived, turning the counts off didn't work, and the "
+            "rest arrived unchanged as text."
+        )
+
+    async def leaves_other_calls_alone(self) -> str:
+        cases = {
+            "an ordinary call": _body(""),
+            "a call with streaming off": _body('"stream": false, '),
+            "a call that already asks": _body(
+                '"stream": true, "stream_options": {"include_usage": true}, '
+            ),
+        }
+        for label, text in cases.items():
+            response, arrived = await self.raw(text)
+            status = response.status_code
+            require(status == 200, f"{label.capitalize()} got {status}.")
+            require(
+                len(arrived) == 1 and arrived[0]["body"] == digest(text),
+                f"{label.capitalize()} didn't arrive as it was sent.",
+            )
+        return f"{len(cases)} kinds of call arrived character for character."
+
+    async def refuses_unusable_options(self) -> str:
+        for options in ("[]", '"include_usage"'):
+            response, arrived = await self.raw(
+                _body(f'"stream": true, "stream_options": {options}, ')
+            )
+            require(response.status_code == 400, f"A bad option got {response.status_code}.")
+            require(not arrived, "A streamed call that couldn't be counted reached the backend.")
+        return "A stream the field can't be added to got a 400, and never reached the backend."
+
     # -- egress -------------------------------------------------------------------------------
 
     async def redirect_is_not_followed(self) -> str:
@@ -496,6 +604,16 @@ class Proof:
         require(statuses[0] == 200, f"The first streamed call got {statuses[0]}.")
         require(429 in statuses, "Streamed calls never reached the limit.")
         return f"The limit answered 429 after {statuses.index(429)} streamed calls (estimated)."
+
+
+def _body(fields: str) -> str:
+    """A call as text, with values that change if a gateway reads the JSON and writes it back."""
+
+    return (
+        f'{{ {fields}"model": "{MODEL}",  "temperature": 1.0,'
+        ' "messages": [{"role": "user", "content": "2026-12-22T09:30:00.000Z"},'
+        ' {"role": "user", "content": "caf\\u00e9"}] }'
+    )
 
 
 LOG_QUERY = """ApiManagementGatewayLogs
@@ -584,6 +702,7 @@ async def run(args: argparse.Namespace) -> int:
     resource = ApimResourceId.parse(args.gateway)
     secret = KeyVaultSecretId.parse(args.key_secret_uri) if args.key_secret_uri else None
     base_url = custom_base_url(args.stub_origin.rstrip("/") + BASE_PATH)
+    provider = ModelProvider(args.provider)
     report, started = Report(), datetime.now(UTC)
     left: list[str] = []
     async with (
@@ -591,7 +710,7 @@ async def run(args: argparse.Namespace) -> int:
         ArmClient(credential) as arm,
         httpx.AsyncClient(timeout=60) as http,
     ):
-        fixture = Fixture(arm, resource, base_url)
+        fixture = Fixture(arm, resource, base_url, provider)
         service = await fixture.client.get_service()
         origin = str(((service or {}).get("properties") or {}).get("gatewayUrl") or "").rstrip("/")
         require(origin.startswith("https://"), "The gateway's address couldn't be read.")
@@ -625,6 +744,15 @@ async def run(args: argparse.Namespace) -> int:
                     fixture, args.mismatched_host, log.certificate_was_the_reason
                 ),
             )
+            if STREAM_USAGE in checks_for(provider):
+                await step(STREAM_USAGE, "Streams are asked to count", proof.asks_for_counts)
+                await step(STREAM_USAGE, "Other options are kept", proof.keeps_other_options)
+                await step(
+                    STREAM_USAGE, "Other calls aren't changed", proof.leaves_other_calls_alone
+                )
+                await step(
+                    STREAM_USAGE, "Uncountable streams stop", proof.refuses_unusable_options
+                )
             await step(CHECKS[2], "Reported tokens are counted", proof.counts_reported_tokens)
             await step(CHECKS[2], "Streams are limited", proof.limits_streams)
             await step(
@@ -637,12 +765,13 @@ async def run(args: argparse.Namespace) -> int:
         finally:
             left = await fixture.remove()
     print(f"Still on the gateway: {', '.join(left)}" if left else "Everything it wrote is gone.")
-    results = {check: report.result(check) for check in CHECKS}
+    results = {check: report.result(check) for check in checks_for(provider)}
     if args.report:
         write_report(
             Path(args.report),
             {
                 "startedAt": started.isoformat(timespec="seconds"),
+                "provider": str(provider),
                 "gatewaySku": ((service or {}).get("sku") or {}).get("name"),
                 "checks": results,
                 "steps": report.steps,
@@ -657,6 +786,12 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("--gateway", required=True, help="API Management resource ID")
     parser.add_argument("--stub-origin", required=True, help="https:// origin of the pretend model")
+    parser.add_argument(
+        "--provider",
+        choices=[str(provider) for provider in PROVIDERS],
+        default=str(ModelProvider.OPENAI_COMPATIBLE),
+        help="Whose policy to prove. The calls go to the pretend model either way",
+    )
     parser.add_argument(
         "--key-secret-uri",
         help="Key Vault secret holding the pretend model's key. Without it, the gateway holds the "

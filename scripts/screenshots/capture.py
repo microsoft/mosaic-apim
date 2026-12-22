@@ -159,6 +159,7 @@ REDACTION_PATTERNS = [
     r"\b(?:graph\.microsoft\.(?:com|us)|dod-graph\.microsoft\.us|"
     r"microsoftgraph\.chinacloudapi\.cn)\b",
     r"\bapi\.anthropic\.com\b",
+    r"\b(?:[a-z]{2}\.)?api\.openai\.com\b",
     r"\bbedrock-(?:mantle\.[a-z0-9-]+\.api\.aws|runtime\.[a-z0-9-]+\.amazonaws\.com)\b",
     r"//iam\.googleapis\.com/[^\s\"'<>]+",
     r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.googleapis\.com\b",
@@ -1086,6 +1087,18 @@ def _review_declared_release(
 
 # Fictional. The console masks it, and the demo has nothing that could send it to Anthropic.
 ANTHROPIC_DEMO_KEY = "demo-anthropic-key-not-a-real-key-0000"
+OPENAI_DEMO_KEY = "demo-openai-key-not-a-real-key-0000"
+
+# Filled in and never submitted.
+REGISTER_OPENAI: tuple[Action, ...] = (
+    click_tab("OpenAI API"),
+    select_option("OpenAI region", "Europe"),
+    fill_labelled(r"^OpenAI project key", OPENAI_DEMO_KEY),
+    fill_text("Model 1 ID", "gpt-4.1"),
+    click_button("Add a model"),
+    fill_text("Model 2 ID", "gpt-4.1-mini"),
+    fill_textbox("Display name", "Support assistant"),
+)
 
 
 def open_anthropic_endpoint(page: Page) -> None:
@@ -2490,6 +2503,14 @@ SHOTS: list[Shot] = [
             fill_textbox("Display name", "Claude research"),
         ),
         height=1240,
+    ),
+    Shot(
+        "console-register-openai", "console", "/models?register=1", "light",
+        "Register model endpoint", actions=REGISTER_OPENAI, height=1240,
+    ),
+    Shot(
+        "console-register-openai-mobile", "console", "/models?register=1", "dark",
+        "Register model endpoint", actions=REGISTER_OPENAI, width=390, height=1900,
     ),
     Shot(
         "console-register-vertex", "console", "/models?register=1", "light",

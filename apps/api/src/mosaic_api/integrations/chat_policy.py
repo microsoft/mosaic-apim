@@ -17,6 +17,7 @@ from mosaic_api.integrations.generative_protocols import (
     CHAT_REFUSED_MESSAGE_FIELDS,
     CHAT_REQUEST_FIELDS,
 )
+from mosaic_api.integrations.stream_usage import STREAM_USAGE_NOTE, asks_for_stream_usage
 
 # Removed besides the credentials every key backend strips: Google's key header, which means nothing
 # here but could be a caller's own; two that choose which of the provider's accounts is charged; and
@@ -58,11 +59,20 @@ CHAT_PLAN_NOTES: tuple[str, ...] = (
 )
 
 
-CHAT_FORWARD_NOTES: tuple[str, ...] = (
+_FORWARD_NOTE = (
     "The gateway checks the server's certificate chain and name before it sends the key, and never "
-    "follows a redirect.",
-    *CHAT_PLAN_NOTES,
+    "follows a redirect."
 )
+
+
+def chat_plan_notes(publication: Publication) -> tuple[str, ...]:
+    """What the review of one publication warns about, beyond where its data goes."""
+
+    return (STREAM_USAGE_NOTE,) if asks_for_stream_usage(publication) else CHAT_PLAN_NOTES
+
+
+def chat_forward_notes(publication: Publication) -> tuple[str, ...]:
+    return (_FORWARD_NOTE, *chat_plan_notes(publication))
 
 
 def is_external_chat(publication: Publication) -> bool:

@@ -7,6 +7,7 @@ import type { ModelEndpoint, ModelProvider } from './types'
  */
 const COMPANIES: Partial<Record<ModelProvider, string>> = {
   anthropic: 'Anthropic',
+  openAi: 'OpenAI',
 }
 
 /** The company **Check key** asks about this provider's key, or null where there's no such check. */

@@ -1633,7 +1633,7 @@ export interface GatewayPolicyView {
   mosaicManagedCount: number
 }
 
-export type ModelProvider = 'azureOpenAi' | 'azureAiFoundry' | 'openAiCompatible' | 'awsBedrock' | 'googleVertex' | 'anthropic'
+export type ModelProvider = 'azureOpenAi' | 'azureAiFoundry' | 'openAiCompatible' | 'awsBedrock' | 'googleVertex' | 'anthropic' | 'openAi'
 /** What an administrator decided about an endpoint on the Anthropic API. */
 export interface AnthropicSettings {
   /** Every message must be processed in the United States, which costs 10% more. */
