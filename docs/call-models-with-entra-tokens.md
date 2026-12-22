@@ -164,10 +164,12 @@ curl "$ENDPOINT/openai/deployments/$DEPLOYMENT/chat/completions?api-version=2024
   -d '{"messages":[{"role":"user","content":"Hello"}]}'
 ```
 
-Without the header, the gateway uses your grant under your default cost center, then your other
-direct grants, oldest first, then the grants you hold through security groups. A key always charges
-its own grant's cost center, so a key call needs no header, and one naming a different cost center
-is refused. The gateway removes the header before the call reaches the model.
+The header is optional unless your organization requires it. Without it, the gateway chooses one of
+the cost centers you hold the model under. The information button beside **Cost center header** in
+your connection details says which, and why. See [who pays without the
+header](cost-centers.md#decide-who-pays-without-the-header). A key always charges its own grant's cost
+center, so a key call needs no header, and one naming a different cost center is refused. The gateway
+removes the header before the call reaches the model.
 
 A default is only a selection preference; neither a default nor this header adds group membership
 or resource permission. Custom-center token calls still require the center group claim.
@@ -220,6 +222,7 @@ header, never in `api_key`.
 | `AADSTS50105` | The model client requires user assignment. Ask an administrator to assign you. |
 | HTTP 401 from the gateway | The gateway couldn't validate the credential. The token might be expired, or be for another audience, such as a MOSAIC portal or Azure CLI token. Or the model doesn't accept the method you used. |
 | HTTP 403 that says you hold no grant under the cost center | The `x-mosaic-cost-center` header names a cost center you hold no applied grant under, or isn't a valid code. Copy `costCenter.code` from the connection details, or leave the header out to use your default. |
+| HTTP 403 with `x-mosaic-error: cost-center-required` or `cost-center-ambiguous` | You named no cost center, and the gateway can't choose one for you. Send `x-mosaic-cost-center` with one of the codes the message lists |
 | HTTP 403 that says the key belongs to a different cost center | You sent a key with an `x-mosaic-cost-center` header naming another cost center. Drop the header, or use the key of the grant under that cost center. |
 | HTTP 401 that says keys are turned off for the grant's cost center | The cost center allows Microsoft Entra tokens only. Send a token instead of the key. |
 | HTTP 403 from the gateway | Check the exact applied model/pool-model grant, enabled state, signed-in identity, invocation permission, required group IDs (including the custom center group for an individual grant), and any key/token grant mismatch. |

@@ -50,13 +50,10 @@ If MOSAIC refuses the reviewed plan, for example because the publication changed
 planned, the review says why. Guided provider releases return to explicit **Review publication**;
 they never silently regenerate and apply a different plan.
 
-Native Vertex and explicitly opted-in custom chat use the same Guided release shell as Bedrock,
-not a provider-specific wizard. Their offline Review must distinguish a saved intention from an
-executable plan: exact route/authentication, gateway evidence blockers and access consequences
-remain visible, while unresolved execution support blocks Apply server-side. Synthetic protocol
-fixtures and valid-looking public URLs do not unlock deployment. These registrations do not
-create a new grant framework, grant access, or make caller connections ready; see
-[their bounded contracts](model-endpoints.md#native-google-vertex-ai-and-custom-chat).
+Google Vertex AI and OpenAI-compatible endpoints use the same guided steps as Bedrock. Their review
+also lists the checks a real gateway has to pass for that format. While one is **Not proven**, the
+review shows the saved settings and changes nothing, and the server refuses Apply. See
+[Google Vertex AI and OpenAI-compatible endpoints](model-endpoints.md#native-google-vertex-ai-and-custom-chat).
 
 For a custom [cost center](cost-centers.md), access modes belong to the exact published offering:
 Automatic creates one stable group JWT grant, Request-only approvals create individual grants,
@@ -77,7 +74,7 @@ Applying creates, in dependency order:
 | Order | Resource | Purpose |
 | --- | --- | --- |
 | 1 | Named value | Only for an endpoint reached with an API key: a Key Vault reference API Management reads the key through with its own identity |
-| 2 | Backend | The model endpoint origin, with query and fragment stripped |
+| 2 | Backend | The model endpoint origin, with query and fragment stripped. An OpenAI-compatible endpoint keeps its base path, and its backend is written with certificate checks turned on and read back |
 | 3 | `mosaic-*` policy fragment | Backend authentication (the gateway's managed identity, or the endpoint's key from the named value), routing to the backend, and, where the gateway's tier supports them, token limit and token metric |
 | 4 | API | The route, created with no `serviceUrl` so removing the fragment fails closed |
 | 5 | Operations | A curated, versioned set per API shape |
@@ -101,7 +98,7 @@ that it couldn't read the secret, saying what to grant. Its fragment first remov
 a caller could send (`api-key`, `x-api-key`, `Authorization`, `Ocp-Apim-Subscription-Key`, and the
 `api-key` and `subscription-key` query parameters), then sets the backend's key header from the
 named value: `api-key` for the Azure OpenAI and Foundry Models APIs, `x-api-key` for the Anthropic
-Messages API. A caller can neither supply nor override the key, and none of their credentials reach
+Messages API, and `Authorization: Bearer` for an OpenAI-compatible endpoint. A caller can neither supply nor override the key, and none of their credentials reach
 the backend. The plan's digest covers the secret, so pointing the endpoint at another secret needs a
 new review.
 
@@ -115,11 +112,12 @@ and capability ([ADR 0012](adr/0012-format-aware-model-publishing.md)):
 | Azure OpenAI | Azure OpenAI chat, responses, completion, embeddings, image and transcription models | Chat completions, completions, embeddings, image generations, audio transcriptions and translations, and responses |
 | Foundry Models | Foundry (AI Services) chat and embeddings models | The Foundry Models inference routes under `/models` |
 | Anthropic Messages | Claude models on Foundry; the bounded standalone Bedrock routes below | `/anthropic/v1/messages` and `/anthropic/v1/messages/count_tokens`; governed access exposes Messages only |
+| OpenAI-compatible chat | Declared models on an OpenAI-compatible endpoint | `/v1/chat/completions`, with governed access only |
 
 Deployments no shape can serve, such as realtime, video and text-to-speech models, are listed as not
 publishable with a reason, and creating a publication for one is refused. A publication also records
-the shape version that produced it. OpenAI-compatible endpoints have no curated shape, and are
-refused rather than guessed at.
+the shape version that produced it. An OpenAI-compatible endpoint registered before chat could be
+declared has no shape, and is refused until you opt it in.
 
 API Management meters the Anthropic Messages API with `llm-token-limit` and `llm-emit-token-metric`
 only on v2 tiers. On a classic tier such as Developer, the publish wizard explains this, and a Claude

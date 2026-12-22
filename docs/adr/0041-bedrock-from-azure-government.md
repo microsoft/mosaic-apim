@@ -1,4 +1,4 @@
-# ADR 0038: Reaching AWS Bedrock from an Azure Government gateway
+# ADR 0041: Reaching AWS Bedrock from an Azure Government gateway
 
 **Status:** Accepted. Built and tested offline. It hasn't been run against a live Azure Government
 gateway or AWS account.

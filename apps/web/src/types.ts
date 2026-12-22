@@ -280,6 +280,83 @@ export interface CostCenter {
   defaultFor: number
 }
 
+/** How a grant treats the cost-center header on a token call. See ADR 0038. */
+export type AttributionMode = 'header-optional' | 'header-required' | 'infer-only'
+export type AttributionReason = 'priority' | 'default' | 'order' | 'oldest' | 'generous'
+
+/** What the gateway does with a token call that names no cost center, for one caller. */
+export interface ConnectionAttribution {
+  mode: AttributionMode
+  header: 'optional' | 'required' | 'ignored'
+  /** Which setting decided the mode; null while a changed setting waits for an apply. */
+  modeScope?: 'organization' | 'resource' | 'costCenter' | 'entitlement' | null
+  /** Null when such a call is refused, or when it depends on who calls. */
+  withoutHeader?: CostCenterRef | null
+  reason?: AttributionReason | null
+  refusal?: string | null
+  /** The cost centers this caller can name. */
+  costCenters: CostCenterRef[]
+  groupsKnown: boolean
+}
+
+/** The cost centers charged first for one caller, or for every member of a security group. */
+export interface AttributionPriority {
+  principalId: string
+  objectId: string
+  kind: 'user' | 'application' | 'securityGroup'
+  displayName: string
+  costCenterIds: string[]
+}
+
+/** A mode for one grant, one cost center, or one model or MCP server. */
+export interface AttributionException {
+  scope: 'resource' | 'costCenter' | 'entitlement'
+  costCenterId?: string | null
+  resource?: EntitlementResource | null
+  entitlementId?: string | null
+  mode: AttributionMode
+  setBy?: string | null
+  setAt?: string | null
+}
+
+export interface AttributionPolicy {
+  revision: string | null
+  mode: AttributionMode
+  undecided: 'pick' | 'refuse'
+  /** Cost center IDs, the one charged first at the start. Any not listed come after them. */
+  order: string[]
+  priorities: AttributionPriority[]
+  exceptions: AttributionException[]
+  headerConflict: boolean
+}
+
+export interface AttributionPolicyUpdate {
+  revision: string | null
+  mode: AttributionMode
+  undecided: 'pick' | 'refuse'
+  order: string[]
+  priorities: Pick<AttributionPriority, 'principalId' | 'costCenterIds'>[]
+  exceptions: Pick<AttributionException, 'scope' | 'costCenterId' | 'resource' | 'entitlementId' | 'mode'>[]
+}
+
+export interface AttributionCheckCostCenter extends CostCenterRef {
+  mode: AttributionMode
+  viaGroupName?: string | null
+}
+
+/** Who pays when a caller names no cost center, from the last applied policy. */
+export interface AttributionCheckResult {
+  charged?: AttributionCheckCostCenter | null
+  reason?: AttributionReason | null
+  refusal?: string | null
+  headerIgnored: boolean
+  held: AttributionCheckCostCenter[]
+  groupsKnown: boolean
+  applied: boolean
+  /** False when the resource takes keys only. */
+  tokensAccepted: boolean
+}
+
 export interface CostCenterSettings {
   creationRequestsEnabled?: boolean
   membershipRequestsEnabled?: boolean
@@ -1624,6 +1701,14 @@ export interface ReadinessCheckEvidence {
   freshness?: ReadinessFreshness
 }
 
+/** One thing a real gateway has to show before Apply opens. */
+export interface ExecutionCheck {
+  key: string
+  label: string
+  detail: string
+  state: 'confirmed' | 'unproven' | 'failed' | 'expired'
+}
+
 export interface EndpointAccess extends ReadinessCheckEvidence {
   canRead: boolean
   evaluation: AccessEvaluation
@@ -1631,6 +1716,8 @@ export interface EndpointAccess extends ReadinessCheckEvidence {
   missingActions: string[]
   remediation?: AccessRemediation | null
   message?: string | null
+  /** What a real gateway still has to show before anything from this endpoint can be applied. */
+  unprovenChecks?: string[]
 }
 
 /** Whether one gateway's managed identity can call an endpoint at runtime. */
@@ -2231,6 +2318,8 @@ export interface PublishPlan {
   warnings: string[]
   executable?: boolean
   executionBlockedReasons?: string[]
+  /** What Apply waits for on a model outside Azure. Absent for every other plan. */
+  executionChecks?: ExecutionCheck[]
   target?: 'model' | 'mcp' | 'pool'
   /** Publish plans are applied; unpublish plans delete what MOSAIC created. Older plans omit it. */
   operation?: 'publish' | 'unpublish'
@@ -2773,6 +2862,8 @@ export interface ModelConnection {
   tenantId: string
   costCenter?: CostCenterRef | null
   costCenterHeader?: 'x-mosaic-cost-center'
+  /** Null until the grant is applied. */
+  attribution?: ConnectionAttribution | null
   keyExists?: boolean
   keysAllowedByCostCenter?: boolean
   runtime?: EntitlementRuntime | null
@@ -2809,6 +2900,8 @@ export interface McpConnection {
   tenantId: string
   costCenter?: CostCenterRef | null
   costCenterHeader?: 'x-mosaic-cost-center'
+  /** Null until the grant is applied. */
+  attribution?: ConnectionAttribution | null
   serverUrl?: string | null
   transport: McpTransportType
   enforced: boolean
@@ -3400,6 +3493,8 @@ export interface AnalyticsGrantRow extends AnalyticsUsage {
   gatewayName: string | null
   callers: number
   keyRequests: number
+  /** Calls charged here because the gateway chose the cost center. */
+  inferredRequests?: number
   peakMinuteTokens: number
   peakMinuteRequests: number
 }

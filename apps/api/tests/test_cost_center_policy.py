@@ -146,9 +146,9 @@ def test_without_a_header_the_default_comes_first_then_the_oldest() -> None:
     fragment = _fragment(_snapshot(grants=[general, research, sales]))
 
     assert _token_returns(fragment) == [
-        f"{_identity(sales)}|sales.emea",
-        f"{_identity(research)}|research",
-        f"{_identity(general)}|general",
+        f"{_identity(sales)}|sales.emea|default",
+        f"{_identity(research)}|research|oldest",
+        f"{_identity(general)}|general|oldest",
     ]
 
 
@@ -163,9 +163,12 @@ def test_group_grants_follow_every_direct_grant_by_precedence() -> None:
     fragment = _fragment(_snapshot(grants=[generous, unlimited, direct]))
 
     returns = _token_returns(fragment)
-    assert returns[0] == f"{_identity(direct)}|general"
+    assert returns[0] == f"{_identity(direct)}|general|oldest"
     # An unlimited group grant outranks a limited one, whatever its cost center.
-    assert returns[1:] == [f"{_identity(unlimited)}|general", f"{_identity(generous)}|research"]
+    assert returns[1:] == [
+        f"{_identity(unlimited)}|general|generous",
+        f"{_identity(generous)}|research|generous",
+    ]
 
 
 def test_a_malformed_header_or_one_naming_no_grant_is_refused_with_403() -> None:
@@ -260,9 +263,13 @@ def test_the_matched_grant_sets_the_cost_center_code_and_id_for_later_policies()
         assert f'if (code == "{code.lower()}") {{ return "{cost_center_id}"; }}' in ids
     assert expression_error(ids) is None
     names = [element.attrib.get("name") for element in fragment.iter("set-variable")]
-    # Both are set right after the grant, before the operation guard, trace and limits.
-    assert names.index("mosaic-cost-center") == names.index("mosaic-grant") + 1
-    assert names.index("mosaic-cost-center-id") == names.index("mosaic-cost-center") + 1
+    # All are set right after the grant, before the operation guard, trace and limits.
+    first = names.index("mosaic-grant")
+    assert names[first + 1 : first + 4] == [
+        "mosaic-cost-center",
+        "mosaic-cost-center-source",
+        "mosaic-cost-center-id",
+    ]
 
 
 def test_a_pooled_quota_is_a_second_token_limit_keyed_on_cost_center_and_publication() -> None:

@@ -224,33 +224,39 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-register-vertex.png" alt="Native Vertex registration with fixed US multi-region, independent authentication choices and explicit execution-evidence limitations">
-      <p><b>Register native Vertex.</b> Declare the exact native Gemini route and authentication
-      intent without contacting Google; registration does not establish gateway readiness or access.</p>
+      <img src="images/screenshots/console-register-vertex.png" alt="The Google Vertex AI registration form, with a warning that data leaves Azure">
+      <p><b>Register Google Vertex AI.</b> Enter the Google project and sign-in
+      settings for Gemini. Registering saves them without contacting Google or giving anyone access.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-register-custom-chat.png" alt="Governed custom chat registration with an exact model ID, a Key Vault reference and public HTTPS limitations">
-      <p><b>Register governed custom chat.</b> Review the approved origin, exact declared model and
-      external-processing boundary before saving configuration, separate from publication and grants.</p>
+      <img src="images/screenshots/console-register-custom-chat.png" alt="The OpenAI-compatible registration form, with an address, a Key Vault secret and an exact model ID">
+      <p><b>Register an OpenAI-compatible endpoint.</b> Give a provider's address, the Key
+      Vault secret that holds its key, and the exact model IDs. The page warns that data leaves Azure.</p>
     </td>
   </tr>
   <tr>
     <td colspan="2" valign="top">
-      <img src="images/screenshots/console-register-vertex-mobile.png" alt="Native Vertex registration at 390 pixels in dark mode with wrapped Guided stages and stacked consequence guidance">
-      <p><b>Register on mobile.</b> The same four stages and unresolved execution warnings remain
-      visible in a stacked workspace; no Google call or publication is made.</p>
+      <img src="images/screenshots/console-register-vertex-mobile.png" alt="The Google Vertex AI registration form at 390 pixels in dark mode">
+      <p><b>Register on a phone.</b> The same four steps, warning and fields in one column.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-vertex-review.png" alt="A fictional native Vertex publication reviewed offline with explicit execution blockers and disabled Apply">
-      <p><b>Review Vertex without applying.</b> Inspect saved routing, authentication and access
-      consequences while unproved execution keeps Apply blocked; this is not a usable connection.</p>
+      <img src="images/screenshots/console-vertex-review.png" alt="A Vertex AI publish review listing three gateway checks that are not proven, with Apply turned off">
+      <p><b>See what Apply is waiting for.</b> The review lists each gateway check and
+      its state, where calls would go, and the saved settings. Apply stays off until every check is
+      proven.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-vertex-review-mobile.png" alt="The same blocked Vertex review at 390 pixels in dark mode">
-      <p><b>Keep blockers visible on mobile.</b> Review the same exact intent in a stacked workspace
-      without hiding the unavailable execution or creating gateway access.</p>
+      <img src="images/screenshots/console-vertex-review-mobile.png" alt="The same Vertex AI review at 390 pixels in dark mode">
+      <p><b>Review on a phone.</b> The same checks, warnings and settings in one column.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <img src="images/screenshots/console-compatible-release.png" alt="A publish review for an OpenAI-compatible model, starting with a warning that data leaves Azure">
+      <p><b>Review an OpenAI-compatible model.</b> The review starts with where the data goes and how
+      the key is protected, then lists what Apply would change.</p>
     </td>
   </tr>
   <tr>
@@ -447,6 +453,14 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       <p><b>Cost center members.</b> Add or remove real direct Entra relationships rather than
       editing a MOSAIC-local roster. Operation outcomes distinguish directory updates from token
       propagation and pending individual-key revoke/apply work.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <img src="images/screenshots/console-cost-center-attribution.png" alt="The Attribution tab: what the cost center header does, the order of cost centers, priorities for a person and a group, exceptions, and a check of who pays for one caller">
+      <p><b>Who pays without the header.</b> One tab decides where a call that names no cost center is
+      charged: whether the header is optional, the order of cost centers, priorities for people and
+      groups, and exceptions. <b>Who pays?</b> says what the gateway does for one caller, and why.</p>
     </td>
   </tr>
   <tr>
@@ -750,7 +764,7 @@ appearance menu; connection drawers and dialogs remain solid for readability.
       <p><b>Choosing a cost center.</b> Each grant names the cost center it charges and the
       <code>x-mosaic-cost-center</code> header that picks it on a call, with a copy-ready curl for a
       Microsoft Entra token and the response headers that say what's left of each limit. The
-      header lets the caller charge that grant instead of their default cost center.</p>
+      information button beside the heading explains the header.</p>
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/portal-requests.png" alt="Mixed request kinds with caller-owned recorded v3 governance answers expanded while v4 is active">
@@ -758,6 +772,14 @@ appearance menu; connection drawers and dialogs remain solid for readability.
       filterable history with context, status, and caller-owned historical form answers.
       Later form publication does not rewrite submitted answers, and withdrawal requires confirmation.</p>
     </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-cost-center-header.png" alt="A popover beside the Cost center header heading that says the header is optional, which cost center a call without it charges, and why">
+      <p><b>What the header does for you.</b> The header is optional. The popover names the cost center
+      a call without it charges for this person, says why, and lists how the gateway chooses.</p>
+    </td>
+    <td width="50%" valign="top"></td>
   </tr>
   <tr>
     <td width="50%" valign="top">

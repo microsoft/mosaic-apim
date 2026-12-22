@@ -1,4 +1,4 @@
-"""AWS Bedrock behind an Azure Government gateway (ADR 0038).
+"""AWS Bedrock behind an Azure Government gateway (ADR 0041).
 
 A Government gateway reaches an Azure backend with its own managed identity, never with a key.
 Bedrock is the one exception: it isn't an Azure resource, so there's no identity to use and no

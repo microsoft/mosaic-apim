@@ -42,9 +42,12 @@ import { DeclarationFields, DeclaredDeploymentsCard, StoredKeyActions } from '..
 import { DeploymentPoolsCell, EndpointPoolsCard } from '../components/EndpointPools'
 import { poolsByDeployment, useEndpointPools } from '../endpoint-pools'
 import { GuidedRelease, GuidedReleaseProgress } from '../components/GuidedRelease'
-import { ExternalEndpointGuidance, VertexEndpointFields } from '../components/ExternalEndpointFields'
+import {
+  BoundaryNotice, ExternalEndpointGuidance, ExternalEndpointReadiness, VertexEndpointFields,
+} from '../components/ExternalEndpointFields'
 import {
   blankDeclaration,
+  awaitsGatewayProof,
   initialVertex,
   isBedrockHost,
   isExternalModelProvider,
@@ -822,21 +825,22 @@ function AccessPanel({
     for (const gateway of gateways.data ?? []) map.set(gateway.id, gateway)
     return map
   }, [gateways.data])
-  // MOSAIC never sends a Bedrock key to AWS, so a key it read is as far as it can check.
-  const bedrockUnchecked = bedrock && endpoint.status === 'pending' && access.evaluation === 'notEvaluated'
+  const compatible = endpoint.compatibleChat === true
+  // MOSAIC never sends these keys to the provider, so a key it read is as far as it can check.
+  const providerUnchecked = (bedrock || compatible) && endpoint.status === 'pending' && access.evaluation === 'notEvaluated'
   // A key check MOSAIC couldn't finish is not a denial, so it isn't shown as one.
   const accessIntent = access.canRead
     ? 'success'
-    : bedrockUnchecked
+    : providerUnchecked
       ? 'info'
       : keyed && access.evaluation === 'notEvaluated'
         ? 'warning'
         : 'error'
-  const accessTitle = bedrock
-    ? bedrockUnchecked
+  const accessTitle = bedrock || compatible
+    ? providerUnchecked
       ? governmentBedrock
         ? "MOSAIC doesn't read keys kept in Azure Government"
-        : "MOSAIC doesn't check Bedrock keys with AWS"
+        : bedrock ? "MOSAIC doesn't check Bedrock keys with AWS" : "MOSAIC doesn't check this key with the provider"
       : access.evaluation === 'notEvaluated'
         ? "MOSAIC couldn't read the key"
         : "MOSAIC can't use the key"
@@ -848,17 +852,7 @@ function AccessPanel({
         ? 'MOSAIC can read this endpoint'
         : 'MOSAIC cannot read this endpoint'
 
-  if (endpoint.provider === 'googleVertex' || endpoint.compatibleChat) {
-    return <section className={styles.detailSection}>
-      <Title3 as="h3">Configuration and runtime evidence</Title3>
-      <MessageBar intent="warning" layout="multiline"><MessageBarBody>
-        <MessageBarTitle>Runtime execution is not verified</MessageBarTitle>
-        {access.message ?? 'Saving configuration does not prove upstream authentication, model availability or gateway enforcement.'}
-      </MessageBarBody></MessageBar>
-      {endpoint.capabilities.notes.map((note) => <Text block key={note}>{note}</Text>)}
-      <ExternalEndpointGuidance vertex={endpoint.provider === 'googleVertex'} />
-    </section>
-  }
+  if (awaitsGatewayProof(endpoint)) return <ExternalEndpointReadiness endpoint={endpoint} />
 
   return (
     <section className={styles.detailSection}>
@@ -889,6 +883,10 @@ function AccessPanel({
               : 'Authentication: Bedrock API key from Key Vault. MOSAIC reads it only to confirm ' +
                 "it's there, never keeps it and never sends it to AWS. API Management reads it " +
                 'from Key Vault and sends it to AWS.'
+            : compatible
+              ? 'Authentication: API key from Key Vault. MOSAIC reads it only to confirm it’s ' +
+                'there, never keeps it and never sends it to the provider. API Management reads ' +
+                'it from Key Vault and sends it to the registered address.'
             : keptByMosaic
               ? 'Authentication: API key MOSAIC keeps in its own Key Vault. Nobody can read it ' +
                 'back from MOSAIC. MOSAIC reads it only to check it, and API Management reads it ' +
@@ -1620,7 +1618,7 @@ function ModelEndpoints({ onMessage, onReview }: {
                   onClick={() => { if (!recheck.isPending) recheck.mutate(endpoint.id) }}
                   disabledFocusable={recheck.isPending}
                   aria-busy={recheck.isPending && recheck.variables === endpoint.id}
-                >{recheck.isPending && recheck.variables === endpoint.id ? 'Checking access…' : endpoint.vertex || endpoint.compatibleChat ? 'Check configuration' : 'Check access'}</Button>
+                >{recheck.isPending && recheck.variables === endpoint.id ? 'Checking access…' : awaitsGatewayProof(endpoint) ? 'Check configuration' : 'Check access'}</Button>
               </>}
               actions={[
                 { label: 'Edit endpoint', onClick: () => openEndpointEditor(endpoint) },
@@ -1635,11 +1633,10 @@ function ModelEndpoints({ onMessage, onReview }: {
                   error={recheck.error} announcementKey={recheck.submittedAt} />
               </div>
             </AnnounceProvider>}
-            {recheck.variables === endpoint.id && recheck.isSuccess && isExternalModelProvider(endpoint.provider) && <Text block>
-              Offline configuration checked at {formatTimestamp(recheck.data.access.checkedAt)}.
-              No provider, credential or gateway execution was verified. Inspect the blockers below.
+            {recheck.variables === endpoint.id && recheck.isSuccess && awaitsGatewayProof(recheck.data) && <Text block>
+              The saved settings are complete. MOSAIC didn’t read a key, or contact the provider or a gateway.
             </Text>}
-            {recheck.variables === endpoint.id && recheck.isSuccess && !isExternalModelProvider(endpoint.provider) && <Text block>
+            {recheck.variables === endpoint.id && recheck.isSuccess && !awaitsGatewayProof(recheck.data) && <Text block>
               Access check completed at {formatTimestamp(recheck.data.access.checkedAt)}.
               {' '}{recheck.data.access.canRead ? 'MOSAIC access was observed.' : 'MOSAIC access is not confirmed or was refused.'}
               {' '}Inspect the separate gateway results below.
@@ -2005,6 +2002,7 @@ function ModelEndpoints({ onMessage, onReview }: {
                     />
                   </>
                 )}
+                {(mode === 'vertex' || mode === 'compatible') && <BoundaryNotice vertex={mode === 'vertex'} />}
                 {mode === 'vertex' && <>
                   <VertexEndpointFields value={vertex} onChange={(value) => {
                     if (value.authMode !== vertex.authMode) setSecretUri('')
@@ -2020,7 +2018,7 @@ function ModelEndpoints({ onMessage, onReview }: {
                 {mode === 'compatible' && (
                   <>
                     <Field label="Endpoint URL" required
-                      hint="An explicitly approved public HTTPS origin and base path. Private backends, redirects and credential queries are excluded.">
+                      hint="The provider’s public HTTPS address with its base path, such as https://api.groq.com/openai/v1. Leave out /chat/completions. MOSAIC uses /v1 if you give no path.">
                       <Input
                         value={endpointUrl}
                         onChange={(_, data) => setEndpointUrl(data.value)}

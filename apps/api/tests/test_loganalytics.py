@@ -140,6 +140,15 @@ def test_calls_query_contains_gateway_filters_trace_extraction_and_summaries() -
     assert "by hour = hourofday(TimeGenerated), v, g, m, a, api, subscription" in query
 
 
+def test_calls_query_counts_calls_whose_cost_center_the_gateway_chose() -> None:
+    query = calls_query(WINDOW, ["mosaic-chat"])
+
+    assert 's = tolower(extract(@"(?:^| )s=([^ ]*)", 1, attribution))' in query
+    # A header the gateway ignored was still the gateway's choice. A trace written before this
+    # one said nothing, so its calls count as neither.
+    assert 'inferredRequests = countif(s in ("inferred", "ignored"))' in query
+
+
 def test_calls_query_finds_the_mcp_call_a_model_call_names() -> None:
     query = calls_query(WINDOW, ["chat-api", "mcp-search"])
 

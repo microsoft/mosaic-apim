@@ -199,9 +199,9 @@ get the original estate back. Before committing, refresh every affected shot wit
 `--reuse-servers`; changes to shared navigation require the full gallery.
 
 Browser contexts isolate each shot's UI state, not the shared demo API. Keep mutation shots at
-the end of `SHOTS`. The Vertex and Bedrock review pairs save fictional endpoints and publications
-through the loopback demo API, and review without applying or granting access. The self-hosted
-shots run after both pairs so their fictional parent and publication drafts do not appear in the
+the end of `SHOTS`. The Vertex, OpenAI-compatible and Bedrock reviews save fictional endpoints and
+publications through the loopback demo API, and review without applying or granting access. The
+self-hosted shots run after them so their fictional parent and publication drafts do not appear in the
 provider views. Their later stages apply grants and record invented proof runs through MOSAIC's own
 services, on the fictional runtime only. `console-model-change-review` stays last: it saves unapplied GPT-4o access intent that would
 otherwise make connection shots show pending changes. No connection or estate-overview shots
@@ -455,11 +455,12 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-register-key-endpoint` | Console | `/models?register=1`, **Azure AI with an API key** tab with a pasted, masked key, filled in and never submitted | Light | Register with an API key |
 | `console-register-bedrock` | Console | `/models?register=1`, **AWS Bedrock** declaration-only registration with Guided release stages, never submitted | Light | Register Bedrock |
 | `console-register-bedrock-government` | Console | The same tab for **Azure Government gateways**, with a connection, a GovCloud host and an Azure Government Key Vault secret, filled in and never submitted | Light | Register Bedrock for Azure Government |
-| `console-register-vertex` | Console | `/models?register=1`, explicit **Google Vertex AI**, fixed native US multi-region and fictional federation fields; never submitted | Light | Register native Vertex |
-| `console-register-vertex-mobile` | Console | The same Vertex registration at 390px, wrapped stages and stacked unresolved-execution guidance | Dark | Register on mobile |
-| `console-register-custom-chat` | Console | `/models?register=1`, **OpenAI compatible**, public HTTPS origin, exact slash-qualified model and Key Vault reference; never submitted | Light | Register governed custom chat |
-| `console-vertex-review` | Console | `/models`, saved fictional native Vertex publication, no-write Review, explicit execution blockers and disabled Apply | Light | Review Vertex without applying |
-| `console-vertex-review-mobile` | Console | The same blocked Vertex review at 390px with stacked release guidance | Dark | Keep blockers visible on mobile |
+| `console-register-vertex` | Console | `/models?register=1`, **Google Vertex AI**, the data-leaves-Azure warning and fictional sign-in fields; never submitted | Light | Register Google Vertex AI |
+| `console-register-vertex-mobile` | Console | The same Vertex registration at 390px | Dark | Register on a phone |
+| `console-register-custom-chat` | Console | `/models?register=1`, **OpenAI compatible**, the data-leaves-Azure warning, an address with a base path, an exact model ID and a Key Vault reference; never submitted | Light | Register an OpenAI-compatible endpoint |
+| `console-vertex-review` | Console | `/models`, saved fictional Vertex publication, its review with the gateway checks, and Apply turned off | Light | See what Apply is waiting for |
+| `console-compatible-release` | Console | `/models`, saved fictional OpenAI-compatible publication and its executable review; never applied | Light | Review an OpenAI-compatible model |
+| `console-vertex-review-mobile` | Console | The same Vertex review at 390px | Dark | Review on a phone |
 | `console-bedrock-release` | Console | `/models`, saved fictional Bedrock publication opened in the real reviewed Guided release workspace; no apply or grant | Light | Review Bedrock publication |
 | `console-bedrock-release-mobile` | Console | The same reviewed fictional publication at 390px, with stacked workspace and release stages | Dark | Review Bedrock on mobile |
 | `console-key-endpoint` | Console | `/models?tab=endpoints`, Fabrikam partner Foundry selected, scrolled to its **Access** card with **Replace API key** | Dark | Endpoint reached with an API key |
@@ -491,6 +492,7 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-model-access-settings` | Console | `/entitlements?tab=settings`, GPT-4o selected | Dark | Model access settings |
 | `console-overlapping-grants` | Console | `/entitlements?tab=effective`, **Overlapping grants** | Dark | Overlapping grants |
 | `console-cost-centers` | Console | `/cost-centers`, selected detail beside the compact list | Light | Cost centers |
+| `console-cost-center-attribution` | Console | `/cost-centers?tab=attribution`, saved fictional order, priorities and exceptions, with **Who pays?** checked for Megan Bowen on GPT-4o; nothing saved | Light | Who pays without the header |
 | `console-new-cost-center` | Console | `/cost-centers?mode=new`, **Create with MOSAIC** preview and optional directory permissions, never saved | Dark | New cost center |
 | `console-cost-center-detail` | Console | Customer Insights detail, **Members** section with actual paginated Entra members and durable directory operations | Dark | Cost center members |
 | `console-cost-center-access` | Console | Customer Insights detail, **Resource access**, exact Automatic GPT-4o mini chat offering selected | Light | Cost-center resource access |
@@ -539,6 +541,7 @@ to include both the daily trend and the complete last-24-hours chart.
 | `portal-request-form-questions` | Portal | `/catalog`, Questions for Commercial GPT-4o mini, with single-choice Other and multiple selections plus a fictional write-in, never submitted | Light | Flexible request questions |
 | `portal-access` | Portal | `/access`, grouped model rows and an exact grant's **Connection details** open in a drawer | Light | My access |
 | `portal-connection-cost-center` | Portal | `/access`, the GPT-4o grant under General with **Connection details** open, scrolled to **Cost center header** | Light | Choosing a cost center |
+| `portal-cost-center-header` | Portal | The same GPT-4o grant under General with the popover beside **Cost center header** open and its order expanded | Dark | What the header does for you |
 | `portal-pool-connection` | Portal | `/access`, Claude Sonnet 4.5 selected, **Connection details** drawer scrolled to **Authentication** and the shared-key note | Dark | Models that share a key |
 | `portal-mcp-connection` | Portal | `/access`, Automatic Customer Insights MCP access with token-only **Connection details** open | Dark | MCP connection |
 | `portal-government-connection` | Portal | `/access`, exact AzGov GPT-4o mini direct grant under General, **Connection details** open | Light | Government key access |

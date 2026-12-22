@@ -810,3 +810,47 @@ def test_fake_adapter_lifecycle_is_closed_without_touching_real_cloud(estate: Ma
     ):
         assert not estate.graph.closed and not estate.lookup.closed
     assert estate.graph.closed and estate.lookup.closed
+
+
+def test_attribution_routes_round_trip_and_are_for_administrators(client: TestClient) -> None:
+    route = "/api/v1/cost-center-attribution"
+    unset = ok(client.get(route))
+    assert (unset["mode"], unset["undecided"], unset["exceptions"]) == (
+        "header-optional",
+        "pick",
+        [],
+    )
+    saved = ok(
+        client.put(
+            route,
+            json={
+                "revision": unset["revision"],
+                "mode": "header-required",
+                "undecided": "refuse",
+                "order": [GENERAL],
+                "exceptions": [
+                    {"scope": "costCenter", "costCenterId": GENERAL, "mode": "infer-only"}
+                ],
+            },
+        )
+    )
+    assert saved["order"] == [GENERAL] and saved["headerConflict"] is True
+    assert saved["exceptions"][0]["setBy"] and saved["revision"] != unset["revision"]
+    assert ok(client.get(route)) == saved
+    stale = client.put(
+        route, json={"revision": unset["revision"], "mode": "infer-only", "undecided": "pick"}
+    )
+    assert stale.status_code == 409
+    # The default preference and the request switches keep the policy when they're saved.
+    ok(client.put("/api/v1/cost-center-settings", json={"membershipRequestsEnabled": True}))
+    assert ok(client.get(route))["mode"] == "header-required"
+    unknown = client.post(
+        f"{route}/check",
+        json={"principalId": "nobody", "resource": {"kind": "modelApi", "id": "model"}},
+    )
+    assert unknown.status_code == 404
+
+    client.app.state.authenticator = LocalAuthenticator(TENANT, ["User"])
+    assert client.get(route).status_code == 403
+    assert client.put(route, json={"mode": "infer-only", "undecided": "pick"}).status_code == 403
+    assert client.post(f"{route}/check", json={}).status_code == 403

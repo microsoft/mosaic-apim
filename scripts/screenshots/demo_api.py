@@ -35,6 +35,11 @@ from azure.core.credentials import AccessToken
 from azure.core.credentials_async import AsyncTokenCredential
 from fastapi import FastAPI, Request
 from mosaic_api.approvals import ApprovalPolicySaveInput
+from mosaic_api.attribution import (
+    AttributionExceptionUpdate,
+    AttributionPolicyUpdate,
+    AttributionPriorityUpdate,
+)
 from mosaic_api.auth import AuthContext
 from mosaic_api.azure_connections import (
     AzureConnection,
@@ -212,6 +217,7 @@ from mosaic_api.services import (
 )
 from mosaic_api.services.analytics import AnalyticsService
 from mosaic_api.services.approval_events import GrantNotificationRecipientResolver
+from mosaic_api.services.attribution import AttributionService
 from mosaic_api.services.budget_gate import BlockedListGate
 from mosaic_api.services.budgets import BudgetService
 from mosaic_api.services.cost_center_requests import CostCenterRequestService
@@ -777,6 +783,7 @@ class DemoServices:
     usage_rollups: UsageRollupService
     pricing: PricingService
     cost_centers: CostCenterService
+    attribution: AttributionService
     portal_access: PortalAccessService
     analytics: AnalyticsService
     budgets: BudgetService
@@ -1168,6 +1175,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         usage_rollups=usage_rollups,
         pricing=pricing,
         cost_centers=state.cost_center_service,
+        attribution=state.attribution_service,
         portal_access=portal_access,
         analytics=state.analytics_service,
         budgets=budgets,
@@ -2369,6 +2377,46 @@ async def seed_estate(services: DemoServices, tenant_id: str) -> Estate:
         await services.cost_centers.update_cost_center(
             admin, center_id, CostCenterUpdate(resource_access=access)
         )
+    # Saved before the grants are applied, so the gateways already enforce what the console shows.
+    policy = await services.attribution.get(admin)
+    await services.attribution.save(
+        Actor(ADMIN.object_id, tenant_id, name=ADMIN.label),
+        AttributionPolicyUpdate(
+            revision=policy.revision,
+            mode="header-optional",
+            undecided="pick",
+            order=[
+                estate.cost_centers[code]
+                for code in ("CI-204", "CS-110", "FIN-310", "CLM-520", "general")
+            ],
+            priorities=[
+                AttributionPriorityUpdate(
+                    principal_id=estate.principals[LIDIA.label],
+                    cost_center_ids=[
+                        estate.cost_centers["general"],
+                        estate.cost_centers["CI-204"],
+                    ],
+                ),
+                AttributionPriorityUpdate(
+                    principal_id=estate.principals[FINANCE_AI_PILOT.label],
+                    cost_center_ids=[estate.cost_centers["general"]],
+                ),
+            ],
+            exceptions=[
+                AttributionExceptionUpdate(
+                    scope="costCenter",
+                    cost_center_id=estate.cost_centers["FIN-310"],
+                    mode="header-required",
+                ),
+                AttributionExceptionUpdate(
+                    scope="resource",
+                    resource=EntitlementResource(kind="modelApi", id=phi4),
+                    mode="header-required",
+                ),
+            ],
+        ),
+    )
+
     cost_center_limits: dict[str, list[CostCenterLimit]] = {
         "CI-204": [
             CostCenterLimit(

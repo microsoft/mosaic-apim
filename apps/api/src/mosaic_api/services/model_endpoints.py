@@ -111,8 +111,9 @@ from mosaic_api.integrations.bedrock_govcloud import (
 )
 from mosaic_api.integrations.generative_protocols import (
     admit_custom_chat_url,
-    custom_operation_url,
+    custom_base_url,
     publication_blockers,
+    runtime_proofs,
 )
 from mosaic_api.integrations.key_vault import (
     MANAGED_BY,
@@ -288,6 +289,15 @@ BEDROCK_ENDPOINT_NOTES: tuple[str, ...] = (
 )
 
 
+COMPATIBLE_ENDPOINT_NOTES: tuple[str, ...] = (
+    "MOSAIC stores only the identifier of the Key Vault secret that holds this endpoint's key, and "
+    "reads the key only to confirm it's there. API Management reads it from Key Vault itself.",
+    "MOSAIC doesn't send the key to the provider to check it, so an authorized gateway request is "
+    "what tells whether the provider accepts it.",
+    "Models are declared by their exact ID. Declaring one doesn't prove it's available.",
+)
+
+
 def _bedrock_notes(azure_cloud: AzureCloud, region: str | None) -> tuple[str, ...]:
     if azure_cloud == "government":
         return government_endpoint_notes(region)
@@ -310,6 +320,19 @@ class _KeyedTarget:
     # Seeds the credential reference's ID beside the origin. A Bedrock host can also be registered
     # as an OpenAI-compatible endpoint, whose credential is seeded by its URL alone.
     credential_seed: tuple[str, ...] = ()
+
+
+def _external_url(endpoint: ModelEndpoint) -> str:
+    """An endpoint's address in the form :meth:`_register_external` compares and stores."""
+
+    url = str(endpoint.endpoint).rstrip("/")
+    if endpoint.provider != ModelProvider.OPENAI_COMPATIBLE:
+        return url
+    try:
+        return custom_base_url(url)
+    except ValueError:
+        # A record from before the address rules, which no admitted address can match.
+        return url
 
 
 def _overlap_message(
@@ -426,13 +449,16 @@ class ModelEndpointService:
         )
 
     async def list_endpoints(self, actor: Actor) -> list[ModelEndpoint]:
-        return await self._repository.list_endpoints(actor.tenant_id)
+        return [
+            self._current(endpoint)
+            for endpoint in await self._repository.list_endpoints(actor.tenant_id)
+        ]
 
     async def get_endpoint(self, actor: Actor, endpoint_id: str) -> ModelEndpoint:
         endpoint = await self._repository.get_endpoint(actor.tenant_id, endpoint_id)
         if not endpoint:
             raise NotFoundError("Model endpoint was not found", details={"id": endpoint_id})
-        return endpoint
+        return self._current(endpoint)
 
     async def register(self, actor: Actor, request: ModelEndpointCreate) -> ModelEndpoint:
         if request.azure_connection_id is not None or request.azure_cloud != "commercial":
@@ -469,7 +495,7 @@ class ModelEndpointService:
         assert request.provider is not None
         assert request.environment is not None
         url = (
-            custom_operation_url(str(request.endpoint)).removesuffix("/chat/completions")
+            custom_base_url(str(request.endpoint))
             if request.compatible_chat else str(request.endpoint).rstrip("/")
         )
         project = request.vertex.project_id if request.vertex else ""
@@ -483,9 +509,7 @@ class ModelEndpointService:
             )
             for existing in await self._repository.list_endpoints(actor.tenant_id):
                 if (
-                    str(existing.endpoint).rstrip("/") in (
-                        {url, url.removesuffix("/v1")} if request.compatible_chat else {url}
-                    )
+                    _external_url(existing) == url
                     and existing.environment == request.environment
                     and (
                         existing.vertex.project_id if existing.vertex else ""
@@ -536,7 +560,7 @@ class ModelEndpointService:
                     ) for item in request.deployments or []
                 ],
             )
-            endpoint = self._external_readiness(endpoint)
+            endpoint = self._external_registered(endpoint)
             if credential is not None:
                 await self._repository.save_credential(
                     credential, self._audit(actor, "credentialReference.recorded", credential.id)
@@ -546,20 +570,45 @@ class ModelEndpointService:
             )
 
     @staticmethod
-    def _external_readiness(endpoint: ModelEndpoint) -> ModelEndpoint:
-        blockers = publication_blockers(
+    def _external_blockers(endpoint: ModelEndpoint) -> tuple[str, ...]:
+        if not endpoint.is_governed_external():
+            return ()
+        return publication_blockers(
             endpoint.provider, endpoint.vertex.auth_mode if endpoint.vertex else None
         )
+
+    @classmethod
+    def _external_registered(cls, endpoint: ModelEndpoint) -> ModelEndpoint:
+        """An external endpoint nobody has checked: just registered, changed, or still blocked."""
+
+        blockers = cls._external_blockers(endpoint)
         return endpoint.model_copy(update={
             "status": ModelEndpointStatus.PENDING,
-            "access": EndpointAccess(message=" ".join(blockers)),
+            "access": EndpointAccess(
+                # With nothing blocking it, an unchecked endpoint has no result to report.
+                message=" ".join(blockers) or None,
+                unproven_checks=[
+                    proof.label for proof in runtime_proofs(endpoint.provider)
+                    if not proof.confirmed
+                ],
+            ),
             "runtime_access": [],
             "capabilities": ModelEndpointCapabilities(notes=[
-                "Configuration recorded offline. No credentials were read and no external "
-                "authentication, model availability, inference or gateway checks were run.",
+                "MOSAIC saved these settings without reading a key or contacting the provider.",
                 *blockers,
             ]),
         })
+
+    def _current(self, endpoint: ModelEndpoint) -> ModelEndpoint:
+        """The endpoint, with a saved readiness message this version no longer agrees with replaced.
+
+        Whether an external format is proven ships with MOSAIC, so an upgrade changes it while the
+        saved record still says what the earlier version did.
+        """
+
+        if not endpoint.is_governed_external() or endpoint.access.checked_at is not None:
+            return endpoint
+        return self._external_registered(endpoint)
 
     async def _register_azure(
         self, actor: Actor, request: ModelEndpointCreate
@@ -739,7 +788,7 @@ class ModelEndpointService:
         """Register an AWS Bedrock host, reached with a Bedrock API key held in Key Vault.
 
         Every AWS account in a region shares the region's hosts, so a host is registered once for
-        each Azure cloud, whose gateways need the key in a vault of their own (ADR 0038). MOSAIC
+        each Azure cloud, whose gateways need the key in a vault of their own (ADR 0041). MOSAIC
         never sends the key to AWS: it confirms the key is in Key Vault, and the first request
         through a pool is what tells whether AWS accepts it (ADR 0024).
         """
@@ -1071,12 +1120,12 @@ class ModelEndpointService:
                 admit_custom_chat_url(str(endpoint.endpoint))
             except ValueError as error:
                 raise ValidationError(str(error)) from None
-            effective_route = custom_operation_url(str(endpoint.endpoint))
+            effective_route = custom_base_url(str(endpoint.endpoint))
             for other in await self._repository.list_endpoints(actor.tenant_id):
                 if (
                     other.id != endpoint.id and other.compatible_chat
                     and other.environment == endpoint.environment
-                    and custom_operation_url(str(other.endpoint)) == effective_route
+                    and custom_base_url(str(other.endpoint)) == effective_route
                 ):
                     raise ConflictError(
                         "This effective chat route is already registered in the exact environment",
@@ -1149,11 +1198,15 @@ class ModelEndpointService:
             }
         )
         if updated.is_governed_external():
-            updated = self._external_readiness(updated)
+            updated = self._external_registered(updated)
         saved = await self._repository.save_endpoint(
             updated, self._audit(actor, "modelEndpoint.updated", updated.id)
         )
-        if secret_uri is not None and saved.uses_backend_key() and not saved.is_governed_external():
+        if (
+            secret_uri is not None
+            and saved.uses_backend_key()
+            and not self._external_blockers(saved)
+        ):
             # A new secret makes every earlier check stale, MOSAIC's and the gateways' alike.
             recorded = await self._repository.record_endpoint_state(
                 await self._apply_preflight(saved)
@@ -1453,9 +1506,9 @@ class ModelEndpointService:
 
     async def preflight(self, actor: Actor, endpoint_id: str) -> ModelEndpoint:
         endpoint = await self.get_endpoint(actor, endpoint_id)
-        if endpoint.is_governed_external():
+        if self._external_blockers(endpoint):
             recorded = await self._repository.record_endpoint_state(
-                self._external_readiness(endpoint)
+                self._external_registered(endpoint)
             )
             if recorded is None:
                 raise NotFoundError("Model endpoint was not found", details={"id": endpoint_id})
@@ -1646,9 +1699,9 @@ class ModelEndpointService:
             )
 
     async def _apply_preflight(self, endpoint: ModelEndpoint) -> ModelEndpoint:
-        """Verify control-plane access, or retain offline external configuration blockers."""
-        if endpoint.is_governed_external():
-            return self._external_readiness(endpoint)
+        """Verify control-plane access, or keep an unproven external endpoint's blockers."""
+        if self._external_blockers(endpoint):
+            return self._external_registered(endpoint)
 
         if endpoint.uses_backend_key():
             return await self._apply_key_preflight(endpoint)
@@ -1747,13 +1800,17 @@ class ModelEndpointService:
         )
         access, status = await self._key_access(endpoint, secret, principal_id, vault_id)
         runtime = await self._key_runtime_access(endpoint.tenant_id, secret, vault_id)
-        notes = BEDROCK_ENDPOINT_NOTES if endpoint.is_bedrock() else KEYED_ENDPOINT_NOTES
+        notes = (
+            BEDROCK_ENDPOINT_NOTES if endpoint.is_bedrock()
+            else COMPATIBLE_ENDPOINT_NOTES if endpoint.is_governed_external()
+            else KEYED_ENDPOINT_NOTES
+        )
         return self._with_key_checks(endpoint, access, status, runtime, notes, checked_at)
 
     async def _apply_government_key_preflight(
         self, endpoint: ModelEndpoint, secret: KeyVaultSecretId | None = None
     ) -> ModelEndpoint:
-        """Check a Government Bedrock endpoint's key without reading it (ADR 0038).
+        """Check a Government Bedrock endpoint's key without reading it (ADR 0041).
 
         Azure Resource Manager, through the endpoint's Azure Government connection, says whether
         the vault and the secret exist and who can read them, and never the secret's value. MOSAIC
@@ -1834,8 +1891,8 @@ class ModelEndpointService:
         remediation = secret_reader_remediation(
             secret.vault_name, vault_id, principal_id=principal_id, mosaic=True
         )
-        bedrock = endpoint.is_bedrock()
-        if self._secret_resolver is None or (self._key_probe is None and not bedrock):
+        unverified = endpoint.key_is_unverified()
+        if self._secret_resolver is None or (self._key_probe is None and not unverified):
             return (
                 EndpointAccess(
                     can_read=False,
@@ -1904,7 +1961,7 @@ class ModelEndpointService:
                     ),
                     ModelEndpointStatus.DEGRADED,
                 )
-            if bedrock:
+            if unverified:
                 return (
                     EndpointAccess(
                         can_read=False,
@@ -1913,6 +1970,10 @@ class ModelEndpointService:
                             "MOSAIC read the Bedrock API key from Key Vault. It doesn't send keys "
                             "to AWS to check them, so an authorized gateway request is what "
                             "tells whether AWS accepts it."
+                            if endpoint.is_bedrock()
+                            else "MOSAIC read the API key from Key Vault. It doesn't send the key "
+                            "to the provider to check it, so an authorized gateway request is "
+                            "what tells whether the provider accepts it."
                         ),
                     ),
                     ModelEndpointStatus.PENDING,

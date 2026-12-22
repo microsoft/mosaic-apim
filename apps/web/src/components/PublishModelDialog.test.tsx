@@ -304,7 +304,14 @@ describe('PublishModelDialog', () => {
     api.createPublication.mockResolvedValue({ ...modelPublication, provider, apiShape })
     api.createPublishPlan.mockResolvedValue({
       ...accessPlan, steps: [], executable: false,
-      executionBlockedReasons: ['Controlled gateway execution evidence is missing.'],
+      executionBlockedReasons: [
+        'Not proven on a real gateway: calls reach only the approved host.',
+        'The saved credential reference is missing; no secret was read.',
+      ],
+      executionChecks: [
+        { key: 'forwarding', label: 'Calls reach only the approved host', detail: 'Forwards to one address.', state: 'unproven' },
+        { key: 'tokenPolicies', label: 'Token limits and usage', detail: 'Counts tokens.', state: 'confirmed' },
+      ],
       accessSnapshot: null,
       review: {
         version: 1, baseline: 'new', appliedAt: null, changes: [],
@@ -324,7 +331,13 @@ describe('PublishModelDialog', () => {
     expect(api.createPublishPlan).not.toHaveBeenCalled()
     expect(api.applyPublishPlan).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Review publication' }))
-    await screen.findByText('Offline review only - Apply is blocked')
+    await screen.findByRole('heading', { name: 'Apply is waiting for 1 gateway check' })
+    const checks = within(screen.getByRole('region', { name: 'Gateway checks' }))
+    expect(within(checks.getByRole('row', { name: /Calls reach only the approved host/ })).getByText('Not proven')).toBeVisible()
+    expect(within(checks.getByRole('row', { name: /Token limits and usage/ })).getByText('Confirmed')).toBeVisible()
+    // A reason the checklist already shows isn't repeated; one it doesn't cover is.
+    expect(screen.queryByText(/Not proven on a real gateway/)).not.toBeInTheDocument()
+    expect(screen.getByText('The saved credential reference is missing; no secret was read.')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Apply reviewed plan' })).toBeDisabled()
     expect(screen.getByText('POST https://fictional.example.com/exact-reviewed-route')).toBeVisible()
     expect(screen.getByText('Existing applied access remains unchanged.')).toBeVisible()

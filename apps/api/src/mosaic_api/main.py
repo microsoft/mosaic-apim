@@ -146,6 +146,7 @@ from mosaic_api.services.appearance import AppearanceService
 from mosaic_api.services.approval_ai import ApprovalAiService, HttpGovernedApprovalModel
 from mosaic_api.services.approval_events import GrantNotificationRecipientResolver
 from mosaic_api.services.approvals import ApprovalService
+from mosaic_api.services.attribution import AttributionService
 from mosaic_api.services.billing_scheduler import BillingPricingScheduler
 from mosaic_api.services.budget_gate import BlockedListGate
 from mosaic_api.services.budget_notification_bridge import BudgetNotificationBridge
@@ -692,6 +693,13 @@ def create_app(
         app.state.mcp_endpoint_service = mcp_endpoint_service
         app.state.entitlement_service = entitlement_service
         app.state.cost_center_service = cost_center_service
+        app.state.attribution_service = AttributionService(
+            cost_center_repository,
+            directory_repository=repository,
+            entitlement_repository=entitlement_repository,
+            gateway_repository=gateway_repository,
+            directory_lookup=directory_lookup,
+        )
         app.state.cost_center_request_service = CostCenterRequestService(
             entitlement_repository,
             cost_center_repository,
@@ -735,6 +743,7 @@ def create_app(
             ),
             model_runtime_client_id=app_settings.model_runtime_client_id,
             model_client_id=app_settings.model_client_id,
+            directory_lookup=directory_lookup,
             key_manager_factory=lambda resource: ApimKeyManager(
                 azure_clients.arm_for(resource), resource
             ),
