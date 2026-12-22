@@ -112,9 +112,13 @@ async def test_changing_how_the_runtime_signs_in_to_the_server_needs_new_evidenc
     harness.service._self_hosted_evidence = watch
     publication_id = await harness.create(runtime_target=choice)
     await harness.service.plan(ACTOR, publication_id)
+    # A stored endpoint's method is the plain string, not the enum. Neither changes the scope.
+    await harness.set_endpoint(
+        auth_mode="managedIdentity", resource_audience="api://mcp-workload",
+    )
     await harness.service.plan(ACTOR, publication_id)
     await harness.set_endpoint(
-        auth_mode=McpAuthMode.MANAGED_IDENTITY, resource_audience="api://another-workload",
+        auth_mode="managedIdentity", resource_audience="api://another-workload",
     )
     await harness.service.plan(ACTOR, publication_id)
     assert scopes[0] == scopes[1] != scopes[2]

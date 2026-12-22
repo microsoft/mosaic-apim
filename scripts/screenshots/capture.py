@@ -2279,7 +2279,7 @@ SHOTS: list[Shot] = [
     Shot(
         "console-self-hosted-publication-review-narrow",
         "console", "/models?tab=published", "light", "Published models",
-        actions=(_review_fictional_edge,), width=430, height=3100,
+        actions=(_review_fictional_edge,), width=430, height=3200,
     ),
     Shot(
         "console-self-hosted-mcp-review", "console", "/mcps?tab=published", "light",

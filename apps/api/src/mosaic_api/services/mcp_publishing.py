@@ -1493,7 +1493,7 @@ class McpPublishingService:
             "runtime": runtime_fingerprint(runtime), "rules": MCP_RUNTIME_RULES,
             "publication": publication.id, "path": publication.api_path,
             # The URL alone doesn't say how the runtime signs in there.
-            "backend": _backend_url(endpoint), "backendAuth": endpoint.auth_mode.value,
+            "backend": _backend_url(endpoint), "backendAuth": str(endpoint.auth_mode),
             "backendAudience": endpoint.resource_audience,
             "inherited": inherited, "binding": binding_value(publication, runtime.gateway_name),
         })
