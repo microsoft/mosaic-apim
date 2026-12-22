@@ -36,6 +36,12 @@ function useAllRuntimes() {
   }
 }
 
+/** A host and port that wraps between the two on a narrow screen, never inside the port. */
+function Address({ value }: { value: string }) {
+  const port = value.lastIndexOf(':')
+  return <code>{value.slice(0, port)}<wbr />{value.slice(port)}</code>
+}
+
 /**
  * What the Self-hosted tab asks for, above the models and name every tab shares. Registering is the
  * approval, so the address and the one gateway that may call it are said back in words to tick.
@@ -111,7 +117,7 @@ export function SelfHostedModelFields({ draft, checked, onChange }: {
       <Checkbox checked={draft.approved} disabled={!ready}
         onChange={(_, data) => onChange({ ...draft, approved: data.checked === true })}
         label={ready
-          ? <>I approve <strong>{chosen!.runtime.gatewayName}</strong> to call <code>{address}</code>. No other gateway may.</>
+          ? <>I approve <strong>{chosen!.runtime.gatewayName}</strong> to call <Address value={address!} />. No other gateway may.</>
           : 'Approve this gateway to call this address'} />
       <Text size={200} className={styles.muted}>
         MOSAIC records your name and the time. A different address or gateway needs its own approval.
@@ -190,7 +196,7 @@ export function ApprovedServerPanel({ endpoint }: { endpoint: ModelEndpoint }) {
     <Title3 as="h3">Only {settings.runtimeName} may call this server</Title3>
     <dl className={styles.facts}>
       <div><dt>Model server</dt><dd>{SERVER_LABELS[settings.server]}</dd></div>
-      <div><dt>Approved address</dt><dd><code>{settings.approval.address}</code></dd></div>
+      <div><dt>Approved address</dt><dd><Address value={settings.approval.address} /></dd></div>
       <div><dt>How it signs in</dt><dd>{protectionSummary(settings)}</dd></div>
       <div><dt>Approved</dt><dd>{new Date(settings.approval.approvedAt).toLocaleString()}</dd></div>
     </dl>
@@ -225,7 +231,7 @@ export function ApprovedModelServers({ runtime }: { runtime: SelfHostedGateway }
         : <ul>{servers.map((endpoint) => <li key={endpoint.id}>
           <span><Link to={`/models?tab=endpoints&selected=${encodeURIComponent(endpoint.id)}`}>{endpoint.name}</Link>{' '}
             <Text size={200}>{SERVER_LABELS[endpoint.selfHosted!.server]}</Text></span>
-          <code>{endpoint.selfHosted!.approval.address}</code>
+          <Address value={endpoint.selfHosted!.approval.address} />
         </li>)}</ul>}
   </section>
 }
@@ -237,7 +243,7 @@ export function PrivateServerReview({ runtime }: { runtime: SelfHostedRuntimeRev
   const certificate = runtime.clientCertificate
   return <>
     <dl className={styles.facts}>
-      <div><dt>Calls go to</dt><dd>{SERVER_LABELS[server.server]}<br /><code>{server.address}</code></dd></div>
+      <div><dt>Calls go to</dt><dd>{SERVER_LABELS[server.server]}<br /><Address value={server.address} /></dd></div>
       <div><dt>How it signs in</dt><dd>{protectionSummary(server)}</dd></div>
       {certificate?.expiresOn && <div><dt>Certificate expires</dt>
         <dd>{new Date(certificate.expiresOn).toLocaleDateString(undefined, { dateStyle: 'medium' })}</dd></div>}

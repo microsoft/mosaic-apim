@@ -512,8 +512,10 @@ def _register_private_server(page: Page) -> None:
     _fictional_edge(page)
     click_tab("Self-hosted")(page)
     gateway = page.get_by_role("combobox", name="Self-hosted gateway")
-    gateway.locator("option", has_text="plant-edge").wait_for(state="attached")
-    select_option("Self-hosted gateway", "plant-edge")(page)
+    choice = gateway.locator("option", has_text="plant-edge")
+    choice.wait_for(state="attached")
+    # The label of a required field ends in an asterisk, so select_option can't find it by name.
+    gateway.select_option(value=choice.get_attribute("value"))
     fill_textbox("Server address", f"https://{PRIVATE_SERVER}")(page)
     page.get_by_role("checkbox", name=re.compile(r"^I approve plant-edge to call")).check()
     fill_textbox("Key Vault secret URI", PRIVATE_SECRET)(page)
