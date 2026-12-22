@@ -121,7 +121,7 @@ from mosaic_api.integrations.bedrock import (
     is_standalone,
     standalone_reason,
 )
-from mosaic_api.integrations.chat_policy import CHAT_PLAN_NOTES, is_external_chat
+from mosaic_api.integrations.chat_policy import chat_plan_notes, is_external_chat
 from mosaic_api.integrations.generative_protocols import (
     CONTRACT_VERSION,
     boundary_notice,
@@ -2246,7 +2246,7 @@ class PublishingService:
             warnings.extend(publication_notices(endpoint))
         if is_external_chat(publication):
             warnings.append(boundary_notice(endpoint.provider, str(endpoint.endpoint)))
-            warnings.extend(CHAT_PLAN_NOTES)
+            warnings.extend(chat_plan_notes(publication))
         runtime = next(
             (item for item in endpoint.runtime_access if item.gateway_id == gateway.id), None
         )

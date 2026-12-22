@@ -920,6 +920,8 @@ class ModelProvider(StrEnum):
     AWS_BEDROCK = "awsBedrock"
     # The Anthropic API at api.anthropic.com, reached with an Anthropic API key.
     ANTHROPIC = "anthropic"
+    # The OpenAI API at api.openai.com or one of its regional hosts, reached with a project key.
+    OPENAI = "openAi"
 
 
 class ApiShape(StrEnum):

@@ -79,6 +79,8 @@ class RuntimeProof:
 
     ``record`` names the dated entry in ``docs/verification.md`` that holds the evidence. A proof
     without one is unproven, so confirming a proof and recording its evidence are one change.
+    ``providers`` narrows a proof to the ones whose policy does something others with the same
+    format don't.
     """
 
     key: str
@@ -86,11 +88,16 @@ class RuntimeProof:
     label: str
     detail: str
     record: str | None = None
+    providers: frozenset[str] | None = None
 
     @property
     def confirmed(self) -> bool:
         return self.record is not None
 
+
+# Providers whose streamed calls the gateway asks to report token counts (``stream_usage``). The
+# generic provider isn't one: some compatible servers refuse the field.
+STREAM_USAGE_PROVIDERS: frozenset[str] = frozenset({"openAi"})
 
 TOKEN_POLICIES_PROOF = "tokenPolicies"
 _CHAT_PROOF = "compatible-chat-proof-2026-12-22"
@@ -117,6 +124,15 @@ RUNTIME_PROOFS: tuple[RuntimeProof, ...] = (
         "The gateway counts tokens, streamed and not, so limits and cost reports work.",
         record=_CHAT_PROOF,
     ),
+    # The recorded run forwarded every request body as it was sent, so it doesn't cover this edit.
+    RuntimeProof(
+        "streamUsage",
+        "openAiChat",
+        "Streamed calls report their tokens",
+        "The gateway asks for token counts on a streamed call, and changes nothing else the "
+        "caller sent.",
+        providers=STREAM_USAGE_PROVIDERS,
+    ),
     RuntimeProof(
         "forwarding",
         "vertexGemini",
@@ -138,7 +154,11 @@ RUNTIME_PROOFS: tuple[RuntimeProof, ...] = (
         "The gateway counts Gemini tokens, streamed and not, so limits and cost reports work.",
     ),
 )
-_PROVIDER_SHAPES = {"googleVertex": "vertexGemini", "openAiCompatible": "openAiChat"}
+_PROVIDER_SHAPES = {
+    "googleVertex": "vertexGemini",
+    "openAiCompatible": "openAiChat",
+    "openAi": "openAiChat",
+}
 UNSUPPORTED_VERTEX_AUTH = (
     "MOSAIC signs in to Google only with workload identity federation. This endpoint uses a "
     "stored Google credential, which can't be published."
@@ -146,10 +166,14 @@ UNSUPPORTED_VERTEX_AUTH = (
 
 
 def runtime_proofs(provider: str) -> tuple[RuntimeProof, ...]:
-    """Every proof a provider's format needs, confirmed or not, in the order to show them."""
+    """Every proof a provider's policy needs, confirmed or not, in the order to show them."""
 
     shape = _PROVIDER_SHAPES.get(provider)
-    return tuple(proof for proof in RUNTIME_PROOFS if proof.shape == shape)
+    return tuple(
+        proof
+        for proof in RUNTIME_PROOFS
+        if proof.shape == shape and (proof.providers is None or provider in proof.providers)
+    )
 
 
 def token_policies_confirmed(shape: str | None) -> bool:

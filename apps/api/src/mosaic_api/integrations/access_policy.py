@@ -75,12 +75,12 @@ from mosaic_api.integrations.bedrock import (
     is_standalone,
 )
 from mosaic_api.integrations.chat_policy import (
-    CHAT_FORWARD_NOTES,
     CHAT_REDIRECT_BODY,
     CHAT_REMOVED_RESPONSE_HEADERS,
     CHAT_REQUEST_REFUSED,
     append_chat_route,
     append_owned_forward,
+    chat_forward_notes,
     chat_request_guard,
     is_external_chat,
 )
@@ -92,6 +92,13 @@ from mosaic_api.integrations.policy import (
     add_shape_headers,
     managed_identity_resource,
     shape_removed_headers,
+)
+from mosaic_api.integrations.stream_usage import (
+    STREAM_USAGE_REFUSED,
+    append_stream_usage,
+    asks_for_stream_usage,
+    stream_usage_facet,
+    stream_usage_guard,
 )
 from mosaic_api.role_budgets import BLOCKED_PEOPLE_NAMED_VALUES
 
@@ -2500,6 +2507,15 @@ def render_governed_policy(
                 with_caller=True,
                 message=CHAT_REQUEST_REFUSED,
             )
+        if asks_for_stream_usage(publication):
+            _reject(
+                fragment,
+                _expression(stream_usage_guard()),
+                reason="request",
+                code=400,
+                with_caller=True,
+                message=STREAM_USAGE_REFUSED,
+            )
         _variable(
             fragment,
             "mosaic-mcp-call",
@@ -2559,6 +2575,8 @@ def render_governed_policy(
         append_publication_route(fragment, publication)
         if external_chat:
             append_chat_route(fragment)
+        if asks_for_stream_usage(publication):
+            append_stream_usage(fragment)
         if key_name is not None:
             set_backend_key(fragment, shape=publication.api_shape, named_value=key_name)
         else:
@@ -2642,6 +2660,10 @@ def render_governed_policy(
     api_policy_xml = _serialize(policies)
     facets, unrecognized = _facets(publication, snapshot, fragment, policies, operations)
     facets = publication_facets(facets, publication)
+    if asks_for_stream_usage(publication):
+        facets = [
+            *(facet for facet in facets if facet.element != "set-body"), stream_usage_facet()
+        ]
     if is_standalone(publication) or external_chat:
         facets.append(PolicyFacet(
             kind=PolicyFacetKind.AUTHORIZATION,
@@ -2653,7 +2675,7 @@ def render_governed_policy(
                 if external_chat
                 else "Owns one unbuffered Bedrock inference forward; redirects are refused."
             ),
-            details=list(CHAT_FORWARD_NOTES if external_chat else BEDROCK_NOTES),
+            details=list(chat_forward_notes(publication) if external_chat else BEDROCK_NOTES),
             attributes={"buffer-response": "false", "follow-redirects": "false",
                         "inherited-backend": "intentionally replaced"},
             managed_by_mosaic=True,
