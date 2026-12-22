@@ -272,7 +272,8 @@ async def test_an_unreadable_source_changes_no_other_figure(edge: Edge) -> None:
 
 async def test_figures_that_may_be_missing_calls_say_so(edge: Edge) -> None:
     before = await edge.bobs_month()
-    assert before.best_effort is False
+    # Bob can call the self-hosted gateway, so his figure is a minimum before it reports any.
+    assert before.best_effort is True
     _two_calls(edge, 17)
     await edge.roll_up()
     harness, budgets = edge.harness, edge.budgets
@@ -560,3 +561,48 @@ async def test_an_api_moved_off_the_managed_gateway_isnt_shown_as_removed(edge: 
         False,
         True,
     )
+
+
+async def _unpublish(edge: Edge, left: datetime) -> None:
+    """Move the API to the managed gateway, as recorded ``left``."""
+
+    gateways = edge.harness.state.gateway_repository
+    publication = await gateways.get_publication(TENANT, "publication-edge")
+    await gateways.save_publication(
+        publication.model_copy(update={"runtime_target": None}), _audit("publication")
+    )
+    await edge.harness.state.usage_rollup_repository.update_rollup_state(
+        TENANT,
+        GATEWAY,
+        lambda state: state.model_copy(
+            update={
+                "apis": [api.model_copy(update={"removed_at": left}) for api in state.apis],
+                "stopped_at": left,
+            }
+        ),
+        RUNTIME,
+    )
+
+
+async def test_an_api_that_left_long_ago_is_no_longer_marked(edge: Edge) -> None:
+    await _unpublish(edge, datetime(2025, 12, 1, tzinfo=UTC))
+    overview = edge.harness.get("/api/v1/analytics/overview", range="30d")
+    assert overview["bestEffort"] is False
+    assert "self-hosted" not in " ".join(overview["notes"])
+    assert (await edge.bobs_month()).best_effort is False
+    # The managed gateway's logs would hold its calls, so an unused grant on it is found again.
+    report = edge.harness.get("/api/v1/analytics/hygiene")
+    assert "never listed as unused" not in " ".join(report["notes"])
+    # Used against its limit comes from the managed gateway again.
+    row = await _limit(edge)
+    assert (row["limits"][0]["used"], row["bestEffort"]) == (0, False)
+    # A range that reaches back to when the self-hosted gateway served it still says so.
+    assert edge.harness.get("/api/v1/analytics/overview", range="12m")["bestEffort"] is True
+
+
+async def test_an_api_that_left_within_the_range_is_still_marked(edge: Edge) -> None:
+    await _unpublish(edge, datetime(2026, 3, 10, tzinfo=UTC))
+    overview = edge.harness.get("/api/v1/analytics/overview", range="30d")
+    assert overview["bestEffort"] is True
+    # But nobody is asked to set up reporting for what's no longer there.
+    assert "aren't counted yet" not in " ".join(overview["notes"])

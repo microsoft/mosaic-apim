@@ -1091,8 +1091,12 @@ class RollupUsageSource:
         }
         gateways.update(gateway_ids)
         states = await self._states(actor.tenant_id)
-        # A self-hosted gateway with no source has no figures to be current.
-        sources = {state.id: state for state in runtimes.values() if state is not None}
+        # A self-hosted gateway that isn't counted has no figures to be current.
+        sources = {
+            state.id: state
+            for state in runtimes.values()
+            if state is not None and state.stopped_at is None
+        }
         return usage_freshness(
             [
                 *(states[gateway_id] for gateway_id in sorted(gateways) if gateway_id in states),

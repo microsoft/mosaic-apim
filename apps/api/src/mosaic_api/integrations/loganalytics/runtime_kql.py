@@ -7,9 +7,10 @@ A self-hosted gateway sends no resource logs, so its calls come from two other p
 - tokens, from the metrics ``llm-emit-token-metric`` sends, which the gateway adds up by dimension
   before it sends them. They name a grant, never a call, so the two are combined by grant.
 
-Every trace names its call, its API, and the gateway that served it. A call counts once however many
-of its traces arrive, or arrive twice, and only on the gateway its traces name, so one the managed
-gateway served is never read here as well as from its logs.
+Every trace names its call, its API, and the gateway that served it, with the API Management
+service that gateway belongs to, since two services can each have one of the same name. A call
+counts once however many of its traces arrive, or arrive twice, and only on the gateway its traces
+name, so one the managed gateway served is never read here as well as from its logs.
 
 Application Insights names its tables ``AppTraces`` and ``AppMetrics`` in a workspace, and
 ``traces`` and ``customMetrics`` in its own resource. Each query reads whichever the resource
@@ -34,7 +35,8 @@ from .kql import (
 )
 
 # The keys MOSAIC's policy adds to a self-hosted gateway's trace messages, beside those every
-# gateway's traces have: the call's own ID, the API's name, and the gateway that served the call.
+# gateway's traces have: the call's own ID, the API's name, and the gateway that served the call, as
+# ``served_by`` names it.
 CALL_KEY = "c"
 API_KEY = "n"
 SERVED_BY_KEY = "w"
@@ -51,22 +53,35 @@ TOTAL_METRIC = "Total Tokens"
 
 # An API Management gateway's name, as `context.Deployment.Gateway.Id` answers it.
 _GATEWAY_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,79}$")
+# MOSAIC's own ID for an API Management service.
+_SERVICE_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,127}$")
 # What the managed gateway answers to, which can never be a self-hosted gateway's name here.
 _MANAGED = "managed"
 
 
-def _gateway_name(name: str) -> str:
+def served_by(gateway_id: str, gateway_name: str) -> str:
+    """How a trace names a self-hosted gateway: MOSAIC's ID for its service, then its own name."""
+
+    return f"{gateway_id}/{gateway_name}".casefold()
+
+
+def _served_by(name: str) -> str:
     lowered = name.casefold()
-    if not _GATEWAY_NAME.fullmatch(lowered) or lowered == _MANAGED:
+    service, _, gateway = lowered.partition("/")
+    if (
+        not _SERVICE_ID.fullmatch(service)
+        or not _GATEWAY_NAME.fullmatch(gateway)
+        or gateway == _MANAGED
+    ):
         raise ValidationError("A self-hosted gateway name MOSAIC would query is not valid")
     return json.dumps(lowered)
 
 
-def _scope(window: QueryWindow, apis: Iterable[str], gateway_name: str) -> str:
+def _scope(window: QueryWindow, apis: Iterable[str], runtime: str) -> str:
     return f"""let startTime = {_time(window.start)};
 let endTime = {_time(window.end)};
 let mosaicApis = {_dynamic(_api_names(apis))};
-let runtimeName = {_gateway_name(gateway_name)};
+let runtimeName = {_served_by(runtime)};
 """
 
 
@@ -143,7 +158,7 @@ let runtimeTokens = union isfuzzy=true
 """
 
 
-def runtime_calls_query(window: QueryWindow, apis: Iterable[str], gateway_name: str) -> str:
+def runtime_calls_query(window: QueryWindow, apis: Iterable[str], runtime: str) -> str:
     """Admitted calls by hour, grant, client and API, with the columns ``calls_query`` answers.
 
     ``unknown`` counts the calls whose outcome trace never arrived. Tokens are left to
@@ -151,7 +166,7 @@ def runtime_calls_query(window: QueryWindow, apis: Iterable[str], gateway_name: 
     """
 
     return (
-        _scope(window, apis, gateway_name)
+        _scope(window, apis, runtime)
         + _runtime_calls(window)
         + f"""runtimeCalls
 | where isempty(reason)
@@ -180,11 +195,11 @@ def runtime_calls_query(window: QueryWindow, apis: Iterable[str], gateway_name: 
     )
 
 
-def runtime_denials_query(window: QueryWindow, apis: Iterable[str], gateway_name: str) -> str:
+def runtime_denials_query(window: QueryWindow, apis: Iterable[str], runtime: str) -> str:
     """Refused calls, with the columns ``denials_query`` answers."""
 
     return (
-        _scope(window, apis, gateway_name)
+        _scope(window, apis, runtime)
         + _runtime_calls(window)
         + """runtimeCalls
 | where isnotempty(reason)
@@ -197,11 +212,11 @@ def runtime_denials_query(window: QueryWindow, apis: Iterable[str], gateway_name
     )
 
 
-def runtime_tokens_query(window: QueryWindow, apis: Iterable[str], gateway_name: str) -> str:
+def runtime_tokens_query(window: QueryWindow, apis: Iterable[str], runtime: str) -> str:
     """Tokens by hour, grant and API. ``metered`` counts the calls that reported any."""
 
     return (
-        _scope(window, apis, gateway_name)
+        _scope(window, apis, runtime)
         + _runtime_tokens()
         + f"""runtimeTokens
 | summarize promptTokens = tolong(sumif(amount, metric == "{PROMPT_METRIC}")),
@@ -213,11 +228,11 @@ def runtime_tokens_query(window: QueryWindow, apis: Iterable[str], gateway_name:
     )
 
 
-def runtime_peaks_query(window: QueryWindow, apis: Iterable[str], gateway_name: str) -> str:
+def runtime_peaks_query(window: QueryWindow, apis: Iterable[str], runtime: str) -> str:
     """Each hour's busiest minute per grant, with the columns ``peaks_query`` answers."""
 
     return (
-        _scope(window, apis, gateway_name)
+        _scope(window, apis, runtime)
         + _runtime_calls(window)
         + _runtime_tokens()
         + f"""union
@@ -237,14 +252,14 @@ def runtime_peaks_query(window: QueryWindow, apis: Iterable[str], gateway_name: 
     )
 
 
-def runtime_probe_query(gateway_name: str) -> str:
+def runtime_probe_query(runtime: str) -> str:
     """Whether a self-hosted gateway's calls and tokens arrive, over the last day.
 
     ``sampled`` counts trace rows that stand for more than one trace, which means Application
     Insights dropped some. MOSAIC never scales figures up for them.
     """
 
-    return f"""let runtimeName = {_gateway_name(gateway_name)};
+    return f"""let runtimeName = {_served_by(runtime)};
 union isfuzzy=true
     (AppTraces
     | where TimeGenerated > ago({PROBE_HOURS}h)

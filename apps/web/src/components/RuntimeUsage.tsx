@@ -13,6 +13,7 @@ const usageKey = (runtime: SelfHostedGateway) => ['self-hosted-usage', runtime.p
 const states: Record<RuntimeUsageState, { label: string; color: 'success' | 'warning' | 'danger' | 'informative' }> = {
   counted: { label: 'Counted', color: 'success' },
   starting: { label: 'Starting', color: 'informative' },
+  waiting: { label: 'Waiting', color: 'informative' },
   failing: { label: 'Can’t be read', color: 'danger' },
   notCounted: { label: 'Not counted', color: 'warning' },
 }
@@ -23,6 +24,7 @@ const marks: Record<RuntimeUsageCheck['status'], { label: string; icon: ReactNod
   unknown: { label: 'Not known yet', icon: <CircleRegular />, className: styles.muted },
 }
 const OTHER = 'other'
+const STARTING_POLL_MS = 15_000
 const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 })
 
 /** Whether MOSAIC counts a self-hosted gateway's calls, and the guided setup that turns it on. */
@@ -32,6 +34,8 @@ export function RuntimeUsage({ runtime }: { runtime: SelfHostedGateway }) {
   const usage = useQuery({
     queryKey: usageKey(runtime),
     queryFn: () => api.getRuntimeUsage(runtime.parentGatewayId, runtime.id),
+    // The first figures arrive within minutes, so the panel shows them without a reload.
+    refetchInterval: (query) => query.state.data?.state === 'starting' ? STARTING_POLL_MS : false,
   })
   if (usage.isPending) return <Loading label="Loading usage reporting" />
   if (usage.isError) return <ErrorState error={usage.error} title="Unable to load usage reporting" />
@@ -56,7 +60,9 @@ export function RuntimeUsage({ runtime }: { runtime: SelfHostedGateway }) {
         {data.state === 'failing' && <MessageBar intent="error" layout="multiline"><MessageBarBody>
           <MessageBarTitle>New calls aren’t being counted</MessageBarTitle>{data.rollup?.lastError}
         </MessageBarBody></MessageBar>}
-        {data.state === 'starting'
+        {data.state === 'waiting'
+          ? <Text>Nothing is published on this gateway yet. MOSAIC starts counting once something is.</Text>
+          : data.state === 'starting'
           ? <Text>MOSAIC is reading back up to {data.historyDays} days. The first figures can take a few minutes.</Text>
           : <dl className={styles.facts}>
             <div><dt>Calls, last {totals.days} days</dt><dd>{atLeast(totals.requests.toLocaleString(), true)}</dd></div>

@@ -196,6 +196,46 @@ async def test_stopping_keeps_what_was_counted(setup: Setup) -> None:
     assert setup.edge.overview() == counted
 
 
+async def test_reports_say_when_a_gateway_is_no_longer_counted(setup: Setup) -> None:
+    setup.count()
+    await setup.edge.roll_up()
+    setup.edge.runtime.failure = LogQueryAccessError("no access")
+    setup.harness.now += timedelta(minutes=15)
+    await setup.edge.job.run_cycle()
+    assert setup.harness.client.delete(PATH).status_code == 200
+    setup.edge.runtime.failure = None
+
+    # Its last failure no longer matters, and there's no page to say why.
+    notes = " ".join(setup.harness.get("/api/v1/analytics/overview", range="30d")["notes"])
+    assert "aren't counted yet" in notes and "couldn't read" not in notes
+    # Days later, nothing is late: the managed gateway is current.
+    setup.harness.now += timedelta(hours=6)
+    await setup.edge.roll_up()
+    admin = setup.harness.state.authenticator
+    report, _ = setup.edge.portal_row()
+    assert report["freshness"]["status"] == "current"
+
+    setup.harness.state.authenticator = admin
+    setup.count()
+    await setup.edge.roll_up()
+    notes = " ".join(setup.harness.get("/api/v1/analytics/overview", range="30d")["notes"])
+    assert "aren't counted yet" not in notes
+
+
+async def test_a_gateway_with_nothing_published_waits_for_something(setup: Setup) -> None:
+    publication = await setup.gateways.get_publication(TENANT, "publication-edge")
+    await setup.gateways.save_publication(
+        publication.model_copy(update={"runtime_target": None}), _audit("publication")
+    )
+    assert setup.count()["state"] == "waiting"
+    await setup.edge.roll_up()
+    assert setup.usage()["state"] == "waiting"
+    await setup.gateways.save_publication(publication, _audit("publication"))
+    assert setup.usage()["state"] == "starting"
+    await setup.edge.roll_up()
+    assert setup.usage()["state"] == "counted"
+
+
 async def test_a_new_source_is_read_back_and_the_same_one_isnt(setup: Setup) -> None:
     setup.count()
     await setup.edge.roll_up()

@@ -3729,7 +3729,7 @@ export interface GatewayTelemetry {
   rollup: RollupStatus | null
 }
 
-export type RuntimeUsageState = 'notCounted' | 'starting' | 'counted' | 'failing'
+export type RuntimeUsageState = 'notCounted' | 'waiting' | 'starting' | 'counted' | 'failing'
 
 export interface InsightsResource {
   resourceId: string

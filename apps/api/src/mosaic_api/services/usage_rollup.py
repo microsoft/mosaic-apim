@@ -61,6 +61,7 @@ from mosaic_api.integrations.loganalytics import (
     runtime_denials_query,
     runtime_peaks_query,
     runtime_tokens_query,
+    served_by,
 )
 from mosaic_api.model_pools import ModelPool
 from mosaic_api.repositories import (
@@ -139,6 +140,13 @@ class RuntimeUsageSource:
     gateway_name: str
     # The Application Insights resource it reports to.
     resource_id: str
+    # When an administrator chose that resource.
+    set_at: datetime | None = None
+
+    def may_hold_more(self, day: date) -> bool:
+        """Whether a day may already have calls this resource doesn't, from one named before it."""
+
+        return self.set_at is not None and day <= self.set_at.astimezone(UTC).date()
 
 
 RuntimeSources = Callable[[str], Awaitable[Sequence[RuntimeUsageSource]]]
@@ -847,6 +855,9 @@ def merge_run(
             }
         else:
             update |= _fields(run, _BACKFILL_FIELDS)
+    if before.stopped_at is not None and current.stopped_at == before.stopped_at:
+        # The run began after counting was turned back on. One stopped since then stays stopped.
+        update["stopped_at"] = run.stopped_at
     return current.model_copy(update=update)
 
 
@@ -1058,11 +1069,24 @@ class UsageRollupService:
             gateway.tenant_id,
             gateway.id,
             lambda state: self._with_backfill(state, today, self._backfill_max_days).model_copy(
-                update={"last_error": None, "last_error_at": None}
+                update={"last_error": None, "last_error_at": None, "stopped_at": None}
             ),
             runtime_id,
         )
         self.wake()
+
+    async def stop_runtime(self, tenant_id: str, gateway_id: str, runtime_id: str) -> None:
+        """Remember that a self-hosted gateway is no longer counted, if it ever was."""
+
+        if await self._repository.get_rollup_state(tenant_id, gateway_id, runtime_id) is None:
+            return
+        now = self._clock()
+        await self._repository.update_rollup_state(
+            tenant_id,
+            gateway_id,
+            lambda state: state.model_copy(update={"stopped_at": state.stopped_at or now}),
+            runtime_id,
+        )
 
     @staticmethod
     def _with_backfill(state: UsageRollupState, today: date, days: int) -> UsageRollupState:
@@ -1131,7 +1155,16 @@ class UsageRollupService:
         if self._runtime_sources is None:
             return []
         try:
+            # Read before the sources: a state here without a source below has really lost it.
+            states = await self._repository.list_runtime_rollup_states(self._tenant_id)
             sources = await self._runtime_sources(self._tenant_id)
+            counted = {source.runtime_id for source in sources}
+            for state in states:
+                if state.runtime_id not in counted and state.stopped_at is None:
+                    # Its gateway was forgotten, or stopped where no state could be saved.
+                    await self.stop_runtime(
+                        state.tenant_id, state.gateway_id, str(state.runtime_id)
+                    )
         except Exception:
             logger.exception("usage_rollup_runtime_sources_failed")
             return []
@@ -1212,7 +1245,12 @@ class UsageRollupService:
             state = self._with_backfill(state, today, self._backfill_max_days)
         state = self._with_catch_up(state, today)
         state = state.model_copy(
-            update={"apis": apis, "last_run_at": now, "azure_cloud": gateway.azure_cloud}
+            update={
+                "apis": apis,
+                "last_run_at": now,
+                "azure_cloud": gateway.azure_cloud,
+                "stopped_at": None,
+            }
         )
         if source is None:
             state = await self._keep_instrumented(gateway, state)
@@ -1448,11 +1486,13 @@ class UsageRollupService:
             await self._read_gateway(gateway, apis, window, fold)
         else:
             await self._read_runtime(gateway, source, apis, window, fold)
-        if day < now.astimezone(UTC).date() - timedelta(days=1) and await self._would_lower(
-            gateway, day, fold, runtime_id
+        settled = day < now.astimezone(UTC).date() - timedelta(days=1)
+        if (settled or (source is not None and source.may_hold_more(day))) and (
+            await self._would_lower(gateway, day, fold, runtime_id)
         ):
             # Log Analytics keeps logs for its own retention, so re-reading an older day can find
-            # fewer calls than MOSAIC already rolled up. A re-read never lowers a day's figures.
+            # fewer calls than MOSAIC already rolled up. So can reading a self-hosted gateway from
+            # a newly chosen resource. A re-read never lowers a day's figures.
             logger.info("usage_rollup_day_kept", gateway_id=gateway.id, day=iso_day(day))
             return fold.rows, 0, fold.unknown_versions
         items = fold.items(
@@ -1472,7 +1512,7 @@ class UsageRollupService:
         """A self-hosted gateway's calls and tokens, from the resource it reports to."""
 
         names = [api.api_name for api in apis]
-        name = source.gateway_name
+        name = served_by(source.gateway_id, source.gateway_name)
         logs = self._logs_factory(gateway) if self._logs_factory else self._logs
 
         async def read(build: Callable[[QueryWindow, Sequence[str], str], str]) -> list[Row]:

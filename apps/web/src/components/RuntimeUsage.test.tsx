@@ -82,6 +82,29 @@ describe('RuntimeUsage', () => {
     expect(screen.getByText(/reading back up to 90 days/)).toBeVisible()
   })
 
+  it('moves on from starting by itself', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      api.getRuntimeUsage.mockResolvedValueOnce({ ...on, state: 'starting' }).mockResolvedValue(on)
+      show()
+      expect(await screen.findByText('Starting')).toBeVisible()
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(await screen.findByText('Counted')).toBeVisible()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(api.getRuntimeUsage).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('waits for something to be published', async () => {
+    api.getRuntimeUsage.mockResolvedValue({ ...on, state: 'waiting' })
+    show()
+    expect(await screen.findByText('Waiting')).toBeVisible()
+    expect(screen.getByText(/Nothing is published on this gateway yet/)).toBeVisible()
+    expect(screen.queryByText('Last call reported')).not.toBeInTheDocument()
+  })
+
   it('checks whichever resource is chosen', async () => {
     await setUp()
     await userEvent.selectOptions(await screen.findByRole('combobox'), 'appi-shared')

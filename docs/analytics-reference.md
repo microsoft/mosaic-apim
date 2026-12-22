@@ -54,7 +54,8 @@ diagnostic's verbosity to Error, unless self-hosted gateways use it.
 
 A [self-hosted gateway](self-hosted-gateways.md) sends no resource logs, so MOSAIC reads its traces
 from Application Insights instead. There, each trace also names the call (`c=`), the API (`n=`) and
-the gateway (`w=`), and `mosaic-outcome v=1` records how the call ended. Tokens come from the
+the gateway (`w=`, as MOSAIC's ID for its API Management service, a slash, and its own name), and
+`mosaic-outcome v=1` records how the call ended. Tokens come from the
 policy's token metric. [Count its usage](self-hosted-gateways.md#count-its-usage) sets this up.
 
 A governed [model pool](model-pools.md) traces its calls the same way. MOSAIC places each call on the

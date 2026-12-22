@@ -2162,9 +2162,9 @@ def render_governed_policy(
             ):
                 ET.SubElement(metric, "dimension", {"name": name, "value": f"@({_literal(value)})"})
             if self_hosted_gateway is not None:
-                add_token_dimensions(metric, publication.api_name)
+                add_token_dimensions(metric, publication.api_name, publication.gateway_id)
     if self_hosted_gateway is not None:
-        place_traces(fragment, publication.api_name)
+        place_traces(fragment, publication.api_name, publication.gateway_id)
     fragment_xml = _serialize(fragment)
     if len(fragment_xml.encode("utf-8")) > MAX_FRAGMENT_BYTES:
         raise ValidationError(
@@ -2234,8 +2234,8 @@ def render_governed_policy(
         for section in ("outbound", "on-error"):
             ET.SubElement(ET.SubElement(policies, section), "base")
     if self_hosted_gateway is not None:
-        place_traces(policies, publication.api_name)
-        add_outcome_traces(policies, publication.api_name)
+        place_traces(policies, publication.api_name, publication.gateway_id)
+        add_outcome_traces(policies, publication.api_name, publication.gateway_id)
     api_policy_xml = _serialize(policies)
     facets, unrecognized = _facets(publication, snapshot, fragment, policies, operations)
     if is_standalone(publication):

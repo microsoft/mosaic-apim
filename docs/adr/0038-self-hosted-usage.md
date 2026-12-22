@@ -51,7 +51,8 @@ verbosity of Error drops MOSAIC's traces.
 ### Count each call once
 
 - Traces are grouped by call ID, so one that arrives twice counts once.
-- Only traces that name this gateway count. A call the managed gateway served is in its own logs.
+- Only traces that name this gateway and its API Management service count. A call the managed
+  gateway served is in its own logs, and another service's gateway can have the same name.
 - Application Insights uses different table names in a workspace and in its own resource. MOSAIC
   reads both, and takes the larger reading of a metric, not the sum.
 - If Application Insights sampled the traces, MOSAIC warns about it. It never scales figures up.
@@ -62,11 +63,17 @@ Each self-hosted gateway has its own rollup state, facts and summaries under its
 service. Reports add them together. A source that fails, or that loses calls, can't delay, lower or
 overwrite the managed gateway's figures.
 
+Choosing another resource, or none, keeps what was counted. A day up to the one the resource was
+chosen on never goes down, so calls only the new resource has that day can be missing.
+
 ### Say what may be missing
 
 Every figure that covers a self-hosted gateway is marked as a minimum. That's true even before a
 source is named, when none of its calls are counted. In the portal, a grant on such a gateway shows
 no figures rather than zero.
+
+Once an API is unpublished or moves to the managed gateway, only ranges that reach back to when the
+self-hosted gateway served it are marked.
 
 A call whose outcome trace never arrived counts as a call with an unknown outcome. It's left out of
 success and error rates.

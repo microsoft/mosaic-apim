@@ -28,6 +28,7 @@ from .runtime_kql import (
     runtime_peaks_query,
     runtime_probe_query,
     runtime_tokens_query,
+    served_by,
 )
 
 __all__ = [
@@ -54,4 +55,5 @@ __all__ = [
     "runtime_peaks_query",
     "runtime_probe_query",
     "runtime_tokens_query",
+    "served_by",
 ]

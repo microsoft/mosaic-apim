@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -30,10 +31,15 @@ from mosaic_api.integrations.loganalytics import (
     runtime_peaks_query,
     runtime_probe_query,
     runtime_tokens_query,
+    served_by,
 )
 from mosaic_api.services.analytics.rows import Activity, kpis
 from mosaic_api.services.telemetry import published_apis
-from mosaic_api.services.usage_rollup import RuntimeUsageSource, UsageRollupService
+from mosaic_api.services.usage_rollup import (
+    RuntimeUsageSource,
+    UsageRollupService,
+    merge_run,
+)
 from mosaic_api.usage_telemetry import (
     SummaryDimension,
     UsageFact,
@@ -87,7 +93,7 @@ class RoutedLogs:
 class RuntimeHarness:
     def __init__(self) -> None:
         self.base = build_harness()
-        self.runtime = FakeRuntimeLogs()
+        self.runtime = FakeRuntimeLogs(service=GATEWAY)
         self.sources: list[RuntimeUsageSource] = [SOURCE]
         self.source_failure: Exception | None = None
         self.service = UsageRollupService(
@@ -278,6 +284,8 @@ async def test_calls_another_gateway_served_are_left_to_its_own_source(
     edge.runtime.serve(at(NOW, 10), "call-managed", gateway="managed")
     edge.runtime.serve(at(NOW, 10), "call-other", gateway="other-edge")
     edge.runtime.refuse(at(NOW, 10), "call-wrong", "wrong-runtime", gateway="managed")
+    # So can another service's gateway, with the same name and the same API.
+    edge.runtime.serve(at(NOW, 10), "call-elsewhere", service="gateway-elsewhere")
     await edge.run()
 
     assert await edge.facts() == []
@@ -442,7 +450,22 @@ def test_managed_ids_and_hashes_stay_as_they_were() -> None:
     assert content_hash(dumped) == content_hash(UsageMetrics(requests=1).model_dump(mode="json"))
 
 
-@pytest.mark.parametrize("name", ["", "managed", "Managed", 'edge"', "edge;drop", "a" * 81])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "",
+        "plant-edge",
+        "/plant-edge",
+        "service/",
+        "service/managed",
+        "service/Managed",
+        'service/edge"',
+        "service/edge;drop",
+        'ser"vice/edge',
+        "service/edge/more",
+        "service/" + "a" * 81,
+    ],
+)
 def test_gateway_names_are_validated_before_reaching_kql(name: str) -> None:
     for build in (
         runtime_calls_query,
@@ -457,15 +480,55 @@ def test_gateway_names_are_validated_before_reaching_kql(name: str) -> None:
 
 
 def test_runtime_queries_keep_to_one_gateway_and_never_scale_for_sampling() -> None:
-    calls = runtime_calls_query(WINDOW, ["Edge-Chat"], "Plant-Edge")
-    assert 'let runtimeName = "plant-edge";' in calls
+    calls = runtime_calls_query(WINDOW, ["Edge-Chat"], served_by("Gateway_1", "Plant-Edge"))
+    assert 'let runtimeName = "gateway_1/plant-edge";' in calls
     assert "servedBy == runtimeName and api in (mosaicApis)" in calls
     assert "by call, api" in calls
     assert "ItemCount" not in calls and "itemCount" not in calls
-    tokens = runtime_tokens_query(WINDOW, ["edge-chat"], "plant-edge")
+    tokens = runtime_tokens_query(WINDOW, ["edge-chat"], "gateway_1/plant-edge")
     assert "amount = max(amount)" in tokens
     for query in (calls, tokens):
         assert "ApiManagementGatewayLogs" not in query
         assert query.count("(") == query.count(")")
     # The managed gateway's queries read none of the runtime's tables.
     assert "AppTraces" not in calls_query(WINDOW, ["chat"])
+
+
+async def test_a_new_source_never_lowers_a_day_already_counted(edge: RuntimeHarness) -> None:
+    for number in range(3):
+        edge.runtime.serve(at(NOW, 10, number), f"call-{number}")
+    await edge.run()
+    # Another resource, chosen today, which has only the newest call.
+    edge.sources = [replace(SOURCE, set_at=NOW)]
+    edge.runtime.traces.clear()
+    edge.runtime.metrics.clear()
+    edge.runtime.serve(at(NOW, 11), "call-new")
+    await edge.run()
+    assert (await edge.entries("total"))[""].requests == 3
+    # A day after the choice is that resource's alone, and is read again as usual.
+    assert not edge.sources[0].may_hold_more(TODAY + timedelta(days=1))
+
+
+async def test_a_gateway_that_lost_its_source_is_marked_stopped(edge: RuntimeHarness) -> None:
+    edge.runtime.serve(at(NOW, 10), "call-1")
+    await edge.run()
+    sources, edge.sources = edge.sources, []
+    await edge.run(1)
+    state = await edge.base.rollups.get_rollup_state(TENANT, GATEWAY, RUNTIME)
+    assert state is not None and state.stopped_at == NOW
+    assert (await edge.entries("total"))[""].requests == 1
+
+    edge.sources = sources
+    await edge.run(1)
+    state = await edge.base.rollups.get_rollup_state(TENANT, GATEWAY, RUNTIME)
+    assert state is not None and state.stopped_at is None
+
+
+async def test_a_run_still_going_when_counting_stops_leaves_it_stopped(
+    edge: RuntimeHarness,
+) -> None:
+    await edge.run()
+    before = await edge.base.rollups.get_rollup_state(TENANT, GATEWAY, RUNTIME)
+    assert before is not None
+    current = before.model_copy(update={"stopped_at": NOW})
+    assert merge_run(current, before=before, run=before).stopped_at == NOW

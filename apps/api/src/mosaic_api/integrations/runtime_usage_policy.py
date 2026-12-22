@@ -4,7 +4,8 @@ A self-hosted gateway sends no resource logs, so everything MOSAIC knows about a
 the telemetry its policy writes. Three things are added to the policy the managed gateway gets,
 which is otherwise unchanged:
 
-- each attribution and denial trace also names the call, its API, and the gateway that served it;
+- each attribution and denial trace also names the call, its API, and the gateway that served it,
+  with the API Management service it belongs to;
 - an outcome trace, as the call ends, says how it was answered and how long it took;
 - the token metric also names the grant, the API and the gateway.
 
@@ -52,16 +53,22 @@ def _literal(value: str) -> str:
     return json.dumps(value, ensure_ascii=True).replace("{", r"\u007b").replace("}", r"\u007d")
 
 
-def _place(api_name: str) -> str:
+def _service(gateway_id: str) -> str:
+    # Two services can each have a gateway of the same name and report to one resource.
+    return f"{gateway_id.lower()}/"
+
+
+def _place(api_name: str, gateway_id: str) -> str:
     """The C# text that names a call, its API and its gateway at the end of a trace message."""
 
+    names = f" {API_KEY}={api_name.lower()} {SERVED_BY_KEY}={_service(gateway_id)}"
     return (
         f'" {CALL_KEY}=" + context.RequestId.ToString()'
-        f" + {_literal(f' {API_KEY}={api_name.lower()} {SERVED_BY_KEY}=')} + {_SERVED_BY}"
+        f" + {_literal(names)} + {_SERVED_BY}"
     )
 
 
-def place_traces(document: ET.Element, api_name: str) -> None:
+def place_traces(document: ET.Element, api_name: str, gateway_id: str) -> None:
     """Name the call, API and gateway in each of a document's attribution and denial traces."""
 
     for message in document.iterfind(".//trace/message"):
@@ -70,10 +77,10 @@ def place_traces(document: ET.Element, api_name: str) -> None:
             continue
         # A message is either one C# expression or plain text.
         said = text[2:-1] if text.startswith("@(") else _literal(text)
-        message.text = f"@({said} + {_place(api_name)})"
+        message.text = f"@({said} + {_place(api_name, gateway_id)})"
 
 
-def add_outcome_traces(api_policy: ET.Element, api_name: str) -> None:
+def add_outcome_traces(api_policy: ET.Element, api_name: str, gateway_id: str) -> None:
     """Record how each call was answered: as its response leaves, or when an error ends it.
 
     A call MOSAIC refuses never gets here, because ``return-response`` ends it. Its denial trace
@@ -96,7 +103,7 @@ def add_outcome_traces(api_policy: ET.Element, api_name: str) -> None:
         trace = ET.SubElement(parent, "trace", {"source": "mosaic", "severity": "information"})
         ET.SubElement(trace, "message").text = "@(" + " + ".join([
             f'"{OUTCOME_TRACE_PREFIX}"',
-            _place(api_name),
+            _place(api_name, gateway_id),
             f'" s=" + {_STATUS}',
             f'" b=" + {backend_status or _literal("")}',
             f'" t=" + {_ELAPSED}.ToString()',
@@ -105,7 +112,7 @@ def add_outcome_traces(api_policy: ET.Element, api_name: str) -> None:
         ]) + ")"
 
 
-def add_token_dimensions(metric: ET.Element, api_name: str) -> None:
+def add_token_dimensions(metric: ET.Element, api_name: str, gateway_id: str) -> None:
     """Split a model API's token metric by grant, API and gateway.
 
     With the publication and the deployment, that's the five dimensions API Management allows.
@@ -114,6 +121,6 @@ def add_token_dimensions(metric: ET.Element, api_name: str) -> None:
     for name, value in (
         (GRANT_DIMENSION, f"@({_GRANT})"),
         (API_DIMENSION, f"@({_literal(api_name.lower())})"),
-        (SERVED_BY_DIMENSION, f"@({_SERVED_BY})"),
+        (SERVED_BY_DIMENSION, f"@({_literal(_service(gateway_id))} + {_SERVED_BY})"),
     ):
         ET.SubElement(metric, "dimension", {"name": name, "value": value})

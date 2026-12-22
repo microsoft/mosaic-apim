@@ -1627,7 +1627,7 @@ async def report_self_hosted_usage(
     ]
     if not grants:
         raise SeedError("Nobody can call the fictional runtime yet")
-    reported = FakeRuntimeLogs()
+    reported = FakeRuntimeLogs(service=gateway_id)
     rng = random.Random("plant-edge")
     # The newest calls are still on their way.
     newest = utc_now() - timedelta(minutes=4)

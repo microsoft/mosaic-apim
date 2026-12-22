@@ -102,6 +102,8 @@ class FakeRuntimeLogs:
 
     traces: list[TraceRow] = field(default_factory=list)
     metrics: list[MetricRow] = field(default_factory=list)
+    # MOSAIC's ID for the API Management service the gateways belong to, unless a call names one.
+    service: str = "gateway-prod"
     failure: Exception | None = None
     # Fails only the queries of one kind: calls, tokens, peaks or denials.
     failing: str | None = None
@@ -116,6 +118,7 @@ class FakeRuntimeLogs:
         client_app: str = "app-1",
         api: str = "edge-chat",
         gateway: str = "plant-edge",
+        service: str | None = None,
         status: int | None = 200,
         backend_status: int | None = 200,
         elapsed_ms: int = 900,
@@ -127,7 +130,8 @@ class FakeRuntimeLogs:
     ) -> None:
         """One served call. ``status=None`` loses its outcome, ``prompt=None`` its tokens."""
 
-        place = f"c={call_id} n={api} w={gateway}"
+        served_by = f"{service or self.service}/{gateway}"
+        place = f"c={call_id} n={api} w={served_by}"
         traces, metrics = (table or "AppTraces"), ("customMetrics" if table else "AppMetrics")
         self.traces.append(
             TraceRow(
@@ -146,7 +150,7 @@ class FakeRuntimeLogs:
                 )
             )
         if prompt is not None and completion is not None:
-            dimensions = {"Grant": grant, "Api": api, "Runtime": gateway}
+            dimensions = {"Grant": grant, "Api": api, "Runtime": served_by}
             for name, amount in zip(
                 TOKEN_METRICS, (prompt, completion, prompt + completion), strict=True
             ):
@@ -161,11 +165,13 @@ class FakeRuntimeLogs:
         caller: str = "",
         api: str = "edge-chat",
         gateway: str = "plant-edge",
+        service: str | None = None,
     ) -> None:
+        served_by = f"{service or self.service}/{gateway}"
         self.traces.append(
             TraceRow(
                 time,
-                f"mosaic-deny v=1 r={reason} o={caller} a= c={call_id} n={api} w={gateway}",
+                f"mosaic-deny v=1 r={reason} o={caller} a= c={call_id} n={api} w={served_by}",
             )
         )
 

@@ -19,7 +19,7 @@ import test_mcp_access_policy as servers
 from mosaic_api.domain import GatewayRuntimeChoice, McpAuthMode
 from mosaic_api.integrations import runtime_usage_policy as written
 from mosaic_api.integrations.access_policy import render_governed_policy
-from mosaic_api.integrations.loganalytics import QueryWindow, Row
+from mosaic_api.integrations.loganalytics import QueryWindow, Row, served_by
 from mosaic_api.integrations.loganalytics.kql import LLM_LOG_MARGIN
 from mosaic_api.integrations.loganalytics.runtime_kql import (
     runtime_calls_query,
@@ -29,6 +29,9 @@ from mosaic_api.integrations.mcp_access_policy import render_mcp_policy
 from runtime_logs_double import FakeRuntimeLogs, TraceRow
 
 RUNTIME = "plant-edge"
+# The API Management service both of the borrowed publications are on.
+SERVICE = models._publication().gateway_id.lower()
+assert servers._publication().gateway_id.lower() == SERVICE
 CHOICE = GatewayRuntimeChoice(kind="selfHosted", runtime_id="runtime-plant")
 WHEN = datetime(2026, 3, 18, 10, tzinfo=UTC)
 WINDOW = QueryWindow(WHEN.replace(hour=0), WHEN.replace(hour=0) + timedelta(days=1))
@@ -132,7 +135,7 @@ async def _read(policies: Policies, traces: list[str], *, denied: bool = False) 
     query = runtime_denials_query if denied else runtime_calls_query
     return await logs.query(
         "component",
-        query(WINDOW, [policies.api_name], RUNTIME),
+        query(WINDOW, [policies.api_name], served_by(SERVICE, RUNTIME)),
         start=WINDOW.start - LLM_LOG_MARGIN,
         end=WINDOW.end + LLM_LOG_MARGIN,
     )
@@ -218,7 +221,7 @@ def test_tokens_name_their_grant_api_and_gateway(enforced: bool) -> None:
     assert list(dimensions) == ["Publication", "Deployment", "Grant", "Api", "Runtime"]
     assert dimensions["Grant"] == '@((string)context.Variables["mosaic-grant"])'
     assert dimensions["Api"] == '@("mosaic-model")'
-    assert dimensions["Runtime"] == f"@({written._SERVED_BY})"
+    assert dimensions["Runtime"] == f'@("{SERVICE}/" + {written._SERVED_BY})'
     assert not list(_server().fragment.iter("llm-emit-token-metric"))
 
 

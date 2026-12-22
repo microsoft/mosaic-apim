@@ -262,9 +262,11 @@ class Scope:
     # The model MOSAIC knows each model API calls, by gateway ID and API name, for naming calls
     # whose LLM log named none. Filled only for the APIs a report has such calls for.
     models: dict[tuple[str, str], str] = field(default_factory=dict)
-    # The APIs self-hosted gateways serve or have reported, by gateway ID and API name, with the
-    # state of the source that reports their calls. None without one.
+    # The APIs self-hosted gateways serve, or served within the report's range, by gateway ID and
+    # API name, with the state of the source that reports their calls. None without one.
     best_effort_apis: dict[tuple[str, str], UsageRollupState | None] = field(default_factory=dict)
+    # Those a self-hosted gateway serves now.
+    self_hosted: frozenset[tuple[str, str]] = frozenset()
 
     # -- which gateways count ---------------------------------------------------------------
 
@@ -347,9 +349,12 @@ class Scope:
         return bool(self.best_effort_grants())
 
     def best_effort_sources(self) -> list[UsageRollupState | None]:
-        """The state of each source those APIs' calls are read from. None where there's none."""
+        """The state of each source calls are read from now. None where there's none."""
 
-        return [self.best_effort_apis[name] for name in self._best_effort_in_scope()]
+        return [
+            self.best_effort_apis[name]
+            for name in self._best_effort_in_scope() & self.self_hosted
+        ]
 
     def _best_effort_in_scope(self) -> set[tuple[str, str]]:
         return {

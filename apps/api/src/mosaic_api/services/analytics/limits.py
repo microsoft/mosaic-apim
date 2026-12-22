@@ -187,7 +187,11 @@ def limits_report(context: Context, inputs: LimitInputs, now: datetime) -> Analy
         ref = grant_ref(scope, entitlement)
         # A self-hosted gateway's own source is what knows this use, never the managed one's logs.
         local = scope.best_effort_api(entitlement)
-        state = scope.best_effort_apis[local] if local else scope.states.get(binding.gateway_id)
+        state = (
+            scope.best_effort_apis[local]
+            if local in scope.self_hosted
+            else scope.states.get(binding.gateway_id)
+        )
         reporting = _reporting(state)
         first_day = (
             date.fromisoformat(state.data_available_from)

@@ -824,14 +824,14 @@ def render_mcp_policy(
             attrs["authentication-provider"] = "WorkloadIdentity"
         ET.SubElement(fragment, "authentication-managed-identity", attrs)
     if runtime:
-        place_traces(fragment, publication.api_name)
+        place_traces(fragment, publication.api_name, publication.gateway_id)
     fragment_xml = _serialize(fragment)
     if len(fragment_xml.encode("utf-8")) > MAX_FRAGMENT_BYTES:
         raise ValidationError("The MCP policy fragment exceeds APIM's 512 KB UTF-8 size limit.")
     api = _api_policy(publication, key_only=not snapshot.settings.entra_enabled, runtime=runtime)
     if runtime:
-        place_traces(api, publication.api_name)
-        add_outcome_traces(api, publication.api_name)
+        place_traces(api, publication.api_name, publication.gateway_id)
+        add_outcome_traces(api, publication.api_name, publication.gateway_id)
     metadata = _metadata_policy(publication, snapshot, runtime=runtime)
     api_policy_xml = _serialize(api)
     metadata_policy_xml = _serialize(metadata)

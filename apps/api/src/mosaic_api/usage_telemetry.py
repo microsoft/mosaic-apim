@@ -710,6 +710,8 @@ class UsageRollupState(Entity):
     backfill_next: str | None = None
     backfill_status: Literal["idle", "running", "done", "failed"] = "idle"
     refresh_requested_at: datetime | None = None
+    # When a self-hosted gateway stopped being counted. What it had counted stays in reports.
+    stopped_at: datetime | None = Field(default=None, exclude_if=_unset)
     last_rows: int = 0
     last_written: int = 0
     unknown_trace_versions: int = 0
@@ -728,14 +730,16 @@ def reporting_states(
     """The state that says what each gateway ID has figures for.
 
     That's the API Management service's own. A service that serves no API itself never gets one, so
-    it goes by whichever of its self-hosted gateways was read last.
+    it goes by whichever of its self-hosted gateways was read last, and by one that's still
+    counted before any that isn't.
     """
 
-    def read_at(state: UsageRollupState) -> float:
-        return state.last_success_at.timestamp() if state.last_success_at else 0.0
+    def rank(state: UsageRollupState) -> tuple[bool, float, str]:
+        read_at = state.last_success_at.timestamp() if state.last_success_at else 0.0
+        return state.stopped_at is None, read_at, state.id
 
     states: dict[str, UsageRollupState] = {}
-    for state in sorted(runtimes, key=lambda item: (read_at(item), item.id)):
+    for state in sorted(runtimes, key=rank):
         states[state.gateway_id] = state
     return states | {state.gateway_id: state for state in gateways}
 

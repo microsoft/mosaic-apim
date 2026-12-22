@@ -9,7 +9,7 @@ import asyncio
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from mosaic_api.domain import utc_now
@@ -99,7 +99,7 @@ from mosaic_api.services.directory import Actor
 from mosaic_api.services.environments import load_environment_catalog
 from mosaic_api.services.model_access import with_inherited_limits
 from mosaic_api.services.pricing import PricingService
-from mosaic_api.services.telemetry import published_apis, rollup_failing
+from mosaic_api.services.telemetry import PublishedApis, published_apis, rollup_failing
 from mosaic_api.services.usage import (
     UsageFreshness,
     current_window,
@@ -219,6 +219,32 @@ def _deployment_split(api: RolledUpApi, metrics: UsageMetrics) -> list[tuple[str
     ]
 
 
+def _best_effort_apis(
+    published: PublishedApis, states: Sequence[UsageRollupState], since: date | None
+) -> dict[tuple[str, str], UsageRollupState | None]:
+    """The APIs whose figures from ``since`` on may be missing calls, and what reports them.
+
+    That's what self-hosted gateways serve now, and what they served until some day in that range.
+    An API unpublished or moved to a managed gateway before it has nothing missing.
+    """
+
+    by_runtime = {state.runtime_id: state for state in states}
+    found: dict[tuple[str, str], UsageRollupState | None] = {}
+    for runtime_id, apis in published.self_hosted.items():
+        state = by_runtime.get(runtime_id)
+        for api in apis:
+            found[(published.runtime_gateways[runtime_id], api.api_name)] = (
+                state if state is not None and state.stopped_at is None else None
+            )
+    for state in states:
+        for api in state.apis:
+            # Nothing marks an API removed once its gateway stops being counted.
+            left = api.removed_at or state.stopped_at or state.last_run_at
+            if since is None or left is None or left.astimezone(UTC).date() >= since:
+                found.setdefault((state.gateway_id, api.api_name), state)
+    return found
+
+
 def _day(value: date) -> str:
     return f"{value.day} {value:%B %Y}"
 
@@ -271,8 +297,15 @@ class AnalyticsService:
     # -- what a request may see -------------------------------------------------------------
 
     async def _scope(
-        self, actor: Actor, filters: AnalyticsFilters, *, grants: bool = True
+        self,
+        actor: Actor,
+        filters: AnalyticsFilters,
+        *,
+        grants: bool = True,
+        since: date | None = None,
     ) -> Scope:
+        """What a request may see. ``since`` is the first day its figures can come from."""
+
         tenant = actor.tenant_id
         gateways, catalog, published, states, runtime_states = await asyncio.gather(
             self._gateways.list_gateways(tenant),
@@ -320,12 +353,8 @@ class AnalyticsService:
             gateways=selected,
             gateway_ids=gateway_ids,
             states=reporting_states(states, runtime_states),
-            best_effort_apis=dict.fromkeys(self_hosted)
-            | {
-                (state.gateway_id, api.api_name): state
-                for state in runtime_states
-                for api in state.apis
-            },
+            best_effort_apis=_best_effort_apis(published, runtime_states, since),
+            self_hosted=frozenset(self_hosted),
             governed=governed,
             apis=apis,
             allowed_apis=allowed_apis,
@@ -704,7 +733,9 @@ class AnalyticsService:
         actor = Actor(object_id="system:cost-centers", tenant_id=tenant_id)
         filters = AnalyticsFilters(cost_center_id=cost_center_id)
         window = resolve_window(filters, self._clock())
-        scope = await self._scope(actor, filters)
+        scope = await self._scope(
+            actor, filters, since=min(window.first_day, month_first(window.today))
+        )
         return await self._spend(scope, await self._costs(scope, window))
 
     async def budget_spend(
@@ -722,7 +753,9 @@ class AnalyticsService:
         actor = Actor(object_id="system:budgets", tenant_id=tenant_id)
         filters = AnalyticsFilters()
         window = resolve_window(filters, self._clock())
-        scope = await self._scope(actor, filters)
+        scope = await self._scope(
+            actor, filters, since=min(window.first_day, month_first(window.today))
+        )
         costs = await self._costs(scope, window)
         if costs is None:
             return None
@@ -766,16 +799,16 @@ class AnalyticsService:
         filters = AnalyticsFilters()
         now = self._clock()
         window = resolve_window(filters, now)
-        scope = await self._scope(actor, filters)
-        costs = await self._costs(scope, window)
-        if costs is None:
-            return None
-        wanted = set(cost_center_ids)
         starts: dict[BudgetPeriod, date] = {
             "day": period_start("day", now),
             "week": period_start("week", now),
             "month": period_start("month", now),
         }
+        scope = await self._scope(actor, filters, since=min(starts.values()))
+        costs = await self._costs(scope, window)
+        if costs is None:
+            return None
+        wanted = set(cost_center_ids)
         summaries = await self._read(
             scope, "day", min(starts.values()), window.today, ["grantCaller"]
         )
@@ -803,6 +836,12 @@ class AnalyticsService:
                     summary.gateway_id, grant_key, "day", day, entry.metrics, tallies[key]
                 )
         await self._name(scope, relevant, people=True)
+        # Their figures may be missing calls even when none was reported, as in every report.
+        may_miss = {
+            (str(grant.cost_center_id), grant.subject_object_id.lower())
+            for grant in scope.best_effort_grants().values()
+            if grant.subject_object_id
+        }
         found: dict[str, dict[str, PersonUse]] = {item: {} for item in wanted}
         for key, used in metrics.items():
             cost_center_id, object_id, period = key
@@ -821,7 +860,7 @@ class AnalyticsService:
                 tokens=used.total_tokens or used.prompt_tokens + used.completion_tokens,
                 cost=tally.total if tally.total is not None else (None if unpriced else 0.0),
                 lower_bound=unpriced,
-                best_effort=key in best_effort,
+                best_effort=key in best_effort or (cost_center_id, object_id) in may_miss,
             )
         return found
 
@@ -879,9 +918,11 @@ class AnalyticsService:
     # -- what every report carries ----------------------------------------------------------
 
     def _freshness(self, scope: Scope, now: datetime) -> UsageFreshness:
+        # A self-hosted gateway that's no longer counted isn't late. Its figures are just older.
+        stopped = [state for state in scope.live_states() if state.stopped_at is not None]
         return usage_freshness(
-            scope.live_states(),
-            gateways=len(scope.live_gateways()),
+            [state for state in scope.live_states() if state.stopped_at is None],
+            gateways=len(scope.live_gateways()) - len(stopped),
             now=now,
             interval=self._interval,
         )
@@ -895,7 +936,7 @@ class AnalyticsService:
             )
             freshness = usage_freshness(
                 [state],
-                gateways=1 if governed or state.runtime_id else 0,
+                gateways=1 if governed or (state.runtime_id and state.stopped_at is None) else 0,
                 now=now,
                 interval=self._interval,
             )
@@ -938,7 +979,7 @@ class AnalyticsService:
         notes: list[str] = []
         if not self._configured:
             notes.append(NOT_CONFIGURED)
-        elif freshness.status == "notLinked":
+        elif freshness.status == "notLinked" and coverage is None:
             notes.append(NO_GATEWAYS)
         elif coverage is None:
             notes.append(PENDING.format(minutes=freshness.interval_minutes))
@@ -992,10 +1033,13 @@ class AnalyticsService:
         *,
         limit: int,
         grants: bool = True,
+        since: date | None = None,
     ) -> tuple[Context, datetime]:
         now = self._clock()
         window = resolve_window(filters, now)
-        scope = await self._scope(actor, filters, grants=grants)
+        # A cost report's month to date can start before the range chosen.
+        first = min(window.first_day, month_first(window.today), since or window.first_day)
+        scope = await self._scope(actor, filters, grants=grants, since=first)
         return self._context(scope, window, now, limit=limit), now
 
     # -- reports ----------------------------------------------------------------------------
@@ -1186,7 +1230,10 @@ class AnalyticsService:
     async def limits(
         self, actor: Actor, filters: AnalyticsFilters, *, limit: int = ROW_LIMIT
     ) -> AnalyticsLimits:
-        context, now = await self._prepare(actor, filters, limit=limit)
+        # A quota can run for a year, whatever range is chosen.
+        context, now = await self._prepare(
+            actor, filters, limit=limit, since=date(self._clock().astimezone(UTC).year, 1, 1)
+        )
         scope, window = context.scope, context.window
         today = window.today
         week_start = current_window(now, "Weekly")[0].date()

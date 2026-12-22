@@ -44,6 +44,7 @@ from mosaic_api.integrations.loganalytics import (
     LogsQuery,
     Row,
     runtime_probe_query,
+    served_by,
 )
 from mosaic_api.repositories import GatewayRepository, UsageRollupRepository
 from mosaic_api.services.directory import Actor
@@ -68,7 +69,8 @@ logger = structlog.get_logger()
 TOTAL_DAYS = 30
 _SETTING_READS = 4
 
-RuntimeUsageState = Literal["notCounted", "starting", "counted", "failing"]
+# "waiting" is counted, with nothing published on the gateway yet to count.
+RuntimeUsageState = Literal["notCounted", "waiting", "starting", "counted", "failing"]
 
 
 class InsightsResource(MosaicModel):
@@ -137,6 +139,7 @@ def usage_sources(repository: GatewayRepository) -> RuntimeSources:
                 gateway_id=gateway.id,
                 gateway_name=runtime.gateway_name,
                 resource_id=runtime.usage_source.resource_id,
+                set_at=runtime.usage_source.set_at,
             )
             for gateway in await repository.list_gateways(tenant_id)
             for runtime in await repository.list_self_hosted_gateways(tenant_id, gateway.id)
@@ -181,8 +184,8 @@ class RuntimeUsageService:
             raise NotFoundError("The self-hosted gateway was not found on this APIM service.")
         return gateway, runtime
 
-    async def _apis(self, actor: Actor, runtime: SelfHostedGateway) -> list[RolledUpApi]:
-        published = await published_apis(self._gateways, actor.tenant_id, now=self._clock())
+    async def _apis(self, runtime: SelfHostedGateway) -> list[RolledUpApi]:
+        published = await published_apis(self._gateways, runtime.tenant_id, now=self._clock())
         return published.self_hosted.get(runtime.id, [])
 
     # -- what's counted ----------------------------------------------------------------------
@@ -205,7 +208,7 @@ class RuntimeUsageService:
         state: RuntimeUsageState = "notCounted"
         if source is not None and self._rollups is not None:
             if stored is None or stored.last_run_at is None:
-                state = "starting"
+                state = "starting" if await self._apis(runtime) else "waiting"
             else:
                 state = "failing" if rollup_failing(stored) else "counted"
         return RuntimeUsage(
@@ -251,7 +254,7 @@ class RuntimeUsageService:
         self, actor: Actor, gateway_id: str, runtime_id: str
     ) -> RuntimeUsageResources:
         gateway, runtime = await self._runtime(actor, gateway_id, runtime_id)
-        apis = await self._apis(actor, runtime)
+        apis = await self._apis(runtime)
         try:
             settings = await self._settings(gateway, [api.api_name for api in apis])
         except DomainError as error:
@@ -315,7 +318,7 @@ class RuntimeUsageService:
 
         gateway, runtime = await self._runtime(actor, gateway_id, runtime_id)
         resource = _resource(resource_id)
-        apis = await self._apis(actor, runtime)
+        apis = await self._apis(runtime)
         settings, probe = await asyncio.gather(
             self._known_settings(gateway, [api.api_name for api in apis]),
             self._probe(gateway, runtime, resource),
@@ -367,7 +370,7 @@ class RuntimeUsageService:
         try:
             rows = await logs.query(
                 resource.resource_id,
-                runtime_probe_query(runtime.gateway_name),
+                runtime_probe_query(served_by(runtime.parent_gateway_id, runtime.gateway_name)),
                 start=now - timedelta(hours=PROBE_HOURS),
                 end=now,
             )
@@ -551,6 +554,8 @@ class RuntimeUsageService:
         gateway, saved, _ = await self._save(
             actor, gateway_id, runtime_id, None, "gateway.runtimeUsageSourceCleared"
         )
+        if self._rollups is not None:
+            await self._rollups.stop_runtime(actor.tenant_id, gateway.id, saved.id)
         return await self._status(gateway, saved)
 
     async def _save(
