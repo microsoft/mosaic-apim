@@ -467,6 +467,11 @@ a policy was ever saved. An older image refuses those records too, and clearing 
 them. So after the first rollup, go back only to an image that includes ADR 0038, or follow the
 [recovery procedure](#restore-state-only-through-a-separate-recovery-procedure).
 
+An image from before [ADR 0099](adr/0099-tags-from-token-claims.md) refuses to load a publication applied
+with a tag from the sign-in token. Before going back to one, turn tags off, then apply every model, pool and
+MCP server MOSAIC lists as recording them. Your tag definitions can stay: an older image never reads them,
+and they work again after the next upgrade. Usage already rolled up is unaffected.
+
 Earlier internal-managed-group cost centers have an explicit
 [old-MVP reconfiguration boundary](development.md#cost-center-development-and-old-mvp-data), not a
 production migration or silent member copy. An old image cannot undo real Entra membership edits
