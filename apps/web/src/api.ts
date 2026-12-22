@@ -3,6 +3,7 @@ import { useMsal } from '@azure/msal-react'
 import { useMemo } from 'react'
 import { runtimeConfig } from './runtime-config'
 import { adminApi, type AdminApi } from './admin-api'
+import { onboardingApi, type OnboardingApi } from './onboarding-api'
 import type { CapabilityCheck } from './admin-types'
 import { isGatewayPolicyCapabilities } from './policy-capabilities'
 import type { OrganizationScheme } from './appearance'
@@ -246,7 +247,7 @@ export interface AppearanceSettings {
   allowCustomThemes: boolean
 }
 
-export interface MosaicApi extends AdminApi {
+export interface MosaicApi extends AdminApi, OnboardingApi {
   listAzureConnections(): Promise<AzureConnection[]>
   createAzureConnection(payload: { name: string; azureCloud: AzureCloud; azureTenantId: string; clientId: string; clientSecret: string }): Promise<AzureConnection>
   renameAzureConnection(id: string, payload: { name: string }): Promise<AzureConnection>
@@ -773,6 +774,7 @@ export function useMosaicApi(): MosaicApi {
 
     return {
       ...adminApi(request),
+      ...onboardingApi(request),
       listAzureConnections: () => request<AzureConnection[]>('/api/v1/azure-connections'),
       createAzureConnection: (payload) => request<AzureConnection>('/api/v1/azure-connections', { method: 'POST', body: payload }),
       renameAzureConnection: (id, payload) => request<AzureConnection>(`/api/v1/azure-connections/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload }),

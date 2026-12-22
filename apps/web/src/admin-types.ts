@@ -93,7 +93,7 @@ export interface NotificationSubject {
   budgetId?: string | null; costCenterId?: string | null; integration?: string | null
   gatewayId?: string | null; runId?: string | null; endpointId?: string | null
   publicationId?: string | null; publicationTarget?: 'model' | 'mcp' | 'pool' | null
-  endpointKind?: 'model' | 'mcp' | null
+  endpointKind?: 'model' | 'mcp' | null; catalogEventId?: string | null
 }
 export interface NotificationInboxItem {
   id: string; category: NotificationCategory; severity: 'information' | 'warning' | 'error'

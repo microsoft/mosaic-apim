@@ -68,6 +68,11 @@ class NotificationEventType(StrEnum):
     DELIVERY_FAILED = "notification.deliveryFailed"
     DELIVERY_RECOVERED = "notification.deliveryRecovered"
     WORKER_UNHEALTHY = "notification.workerUnhealthy"
+    MODEL_DETECTED = "operation.modelDetected"
+    ONBOARDING_STAGED = "operation.onboardingStaged"
+    ONBOARDING_APPLIED = "operation.onboardingApplied"
+    ONBOARDING_FAILED = "operation.onboardingFailed"
+    ONBOARDING_NEEDS_ATTENTION = "operation.onboardingNeedsAttention"
 
 
 def notification_category(event_type: NotificationEventType | str) -> NotificationCategory:
@@ -111,6 +116,10 @@ class NotificationSubject(MosaicModel):
     grant_subject: EntitlementSubject | None = None
     grant_subject_object_id: Identifier | None = None
     integration: str | None = Field(default=None, max_length=100)
+    # A newly listed model and its onboarding plan (ADR 0042). Left out of every other event.
+    catalog_event_id: Identifier | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class NotificationAudience(MosaicModel):

@@ -25,7 +25,7 @@ import {
   useAnnounce,
   useRestoreFocusTarget,
 } from '@fluentui/react-components'
-import { AddRegular, ArrowDownloadRegular, ArrowUploadRegular, ServerRegular } from '@fluentui/react-icons'
+import { AddRegular, ArrowDownloadRegular, ArrowUploadRegular, ServerRegular, SparkleRegular } from '@fluentui/react-icons'
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
@@ -72,6 +72,7 @@ import { WorkspaceDialog } from '../components/WorkspaceDialog'
 import { ModelEndpointEditor, ModelEndpointEnvironmentEditor } from '../components/ModelEndpointEditor'
 import { DeployModelWorkspace } from '../components/DeployModelWorkspace'
 import { ModelDiscoveryWorkbench } from '../components/ModelDiscoveryWorkbench'
+import { NewModels } from '../components/NewModels'
 import { DeploymentIdentity, DeploymentReadiness } from '../components/DeploymentReadiness'
 import { completeWorkspaceNavigation } from '../components/WorkspaceLeaveGuard'
 import { UnpublishDialog } from '../components/UnpublishDialog'
@@ -2224,6 +2225,7 @@ function ModelEndpoints({ onMessage, onReview }: {
 const modelSections = [
   { value: 'published', label: 'Published models', icon: <ArrowUploadRegular /> },
   { value: 'imported', label: 'Imported model APIs', icon: <ArrowDownloadRegular /> },
+  { value: 'newModels', label: 'New models', icon: <SparkleRegular /> },
   { value: 'endpoints', label: 'Model endpoints', icon: <ServerRegular /> },
 ]
 
@@ -2302,6 +2304,7 @@ export function ModelsPage() {
         onSelect={(value) => { if (!pendingOperations) selectSection(value) }}>
         {section === 'published' && <PublishedModels onMessage={setLiveBanner} onPublish={() => workspace.open('publish')} />}
         {section === 'imported' && <ImportedModelApis onRemoved={setLiveBanner} onImport={() => workspace.open('import')} />}
+        {section === 'newModels' && <NewModels />}
         {section === 'endpoints' && <ModelEndpoints onMessage={setLiveBanner} onReview={() => {
           const next = new URLSearchParams(location.search)
           next.set('tab', 'published')
