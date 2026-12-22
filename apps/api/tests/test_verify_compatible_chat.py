@@ -36,6 +36,8 @@ SECRET = KeyVaultSecretId.parse("https://kv-fictional.vault.azure.net/secrets/pr
 @pytest.fixture
 def stub() -> Iterator[str]:
     server = stub_module.Stub(("127.0.0.1", 0), READER)
+    # Closing the server then waits for every connection's thread, so none outlives the test.
+    server.daemon_threads = False
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield f"http://127.0.0.1:{server.server_address[1]}"
@@ -50,6 +52,11 @@ class FakeGateway(httpx.AsyncBaseTransport):
         self.stub, self.broken = stub, broken
         self.inner = httpx.AsyncHTTPTransport()
         self.used = 0
+        # None forwards to the pretend model. Otherwise what a wrong-certificate backend does.
+        self.detour: httpx.Response | None = None
+
+    async def aclose(self) -> None:
+        await self.inner.aclose()
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if request.url.host != "gateway.example.com":
@@ -58,6 +65,8 @@ class FakeGateway(httpx.AsyncBaseTransport):
         body = json.loads(await request.aread())
         if key is None:
             return httpx.Response(401)
+        if self.detour is not None:
+            return httpx.Response(self.detour.status_code, content=self.detour.content)
         if not request.url.path.endswith("/v1/chat/completions"):
             return httpx.Response(404)
         if body["model"] != proof_module.MODEL:
@@ -79,6 +88,15 @@ class FakeGateway(httpx.AsyncBaseTransport):
             name: value for name, value in request.headers.items() if name.lower() not in dropped
         }
         headers["Authorization"] = f"Bearer {PROVIDER_KEY}"
+        if self.broken == "twice":
+            await self.inner.handle_async_request(
+                httpx.Request(
+                    "POST",
+                    f"{self.stub}{stub_module.BASE_PATH}/chat/completions",
+                    headers=headers,
+                    json=body,
+                )
+            )
         response = await self.inner.handle_async_request(
             httpx.Request(
                 "POST",
@@ -127,11 +145,80 @@ async def test_a_gateway_that_forwards_caller_headers_or_follows_redirects_fails
     stub: str,
 ) -> None:
     async for proof in _proof(stub, "headers"):
-        with pytest.raises(proof_module.ProofFailed, match="cookie, openai-organization"):
+        with pytest.raises(proof_module.ProofFailed, match="cookie, .*, x-goog-api-key"):
             await proof.only_the_gateways_key()
     async for proof in _proof(stub, "redirect"):
         with pytest.raises(proof_module.ProofFailed, match="followed the redirect"):
             await proof.redirect_is_not_followed()
+
+
+async def test_a_call_forwarded_twice_is_a_failed_check_and_not_a_crash(stub: str) -> None:
+    async for proof in _proof(stub, "twice"):
+        await proof.report.step("forwarding", "one", proof.only_the_gateways_key)
+        assert proof.report.result("forwarding") == "failed"
+        assert "arrived at the backend 2 times" in proof.report.steps[0]["detail"]
+
+
+class SwitchedBackend:
+    """Stands in for the fixture's backend: which reply the gateway gives at each address."""
+
+    base_url = "https://stub.example.com/openai/v1"
+
+    def __init__(self, gateway: FakeGateway, unchecked: httpx.Response, checked: httpx.Response):
+        self.gateway, self.unchecked, self.checked = gateway, unchecked, checked
+
+    async def point_at_unchecked(self, _url: str) -> None:
+        self.gateway.detour = self.unchecked
+
+    async def point_at(self, url: str) -> None:
+        self.gateway.detour = None if url == self.base_url else self.checked
+
+
+OTHER_PAGE = httpx.Response(404, content=b"The other server's own page")
+REFUSED = httpx.Response(500, content=b"The gateway could not connect")
+
+
+@pytest.mark.parametrize(
+    ("unchecked", "checked", "failure"),
+    [
+        (OTHER_PAGE, REFUSED, None),
+        # A gateway's own refusal isn't a sign that the other server was reached.
+        (httpx.Response(401), REFUSED, "own reply never came back"),
+        # With the check on, the other server still answering is the failure this looks for.
+        (OTHER_PAGE, OTHER_PAGE, "whose certificate has another name"),
+    ],
+)
+async def test_the_certificate_step_trusts_only_the_other_servers_own_reply(
+    stub: str,
+    monkeypatch: pytest.MonkeyPatch,
+    unchecked: httpx.Response,
+    checked: httpx.Response,
+    failure: str | None,
+) -> None:
+    monkeypatch.setattr(proof_module, "SETTLE_SECONDS", 0.2)
+
+    async def no_wait(_seconds: float) -> None:
+        return None
+
+    async def reason(_since: object) -> str:
+        return "The gateway's log names the certificate as the reason."
+
+    async def known(_url: str) -> object:
+        return proof_module.fingerprint(OTHER_PAGE)
+
+    monkeypatch.setattr(proof_module.asyncio, "sleep", no_wait)
+    async for proof in _proof(stub):
+        gateway = proof.http._transport
+        backend = SwitchedBackend(gateway, unchecked, checked)
+        monkeypatch.setattr(proof, "known_reply", known)
+        step = proof.wrong_certificate_fails(backend, "other.example.com", reason)
+        if failure is None:
+            assert "log names the certificate" in await step
+        else:
+            with pytest.raises(proof_module.ProofFailed, match=failure):
+                await step
+        # The approved address is always put back.
+        assert gateway.detour is None
 
 
 async def test_the_fixture_writes_one_publication_and_removes_all_of_it() -> None:

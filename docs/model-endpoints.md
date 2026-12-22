@@ -3,6 +3,7 @@
 [Documentation](README.md) | [MOSAIC](../README.md)
 
 - [Model endpoints](#model-endpoints)
+- [Discover model changes](#discover-model-changes)
 - [Deploy a new Azure model](#deploy-a-new-azure-model)
 - [Endpoint and gateway access](#endpoint-and-gateway-access)
 - [Endpoints reached with an API key](#endpoints-reached-with-an-api-key)
@@ -77,6 +78,84 @@ How the gateway's access is judged:
   known yet, MOSAIC says so, and granting it `Reader` first lets it recommend the exact role.
 
 [ADR 0013](adr/0013-runtime-readiness-by-data-actions.md) records these rules.
+
+## Discover model changes
+
+Select a registered endpoint under **Models > Model endpoints**, then choose **Model discovery**.
+**Discover changes** reads the account's model catalog and deployments and compares them with the
+last complete read. Opening the page only shows saved records. **Sync models** refreshes a separate
+inventory. For the job step by step, see
+[Find a new model version and plan its rollout](walkthroughs/new-model-version.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/workflow-model-discovery-dark.png">
+  <img src="images/diagrams/workflow-model-discovery.png" width="100%" alt="Discover a new model version. Discover and draft, with nothing changed in Azure, on a gateway or in access: 1 read the account's model catalog and deployments, 2 compare with the last complete read, 3 review a version's catalog, deployment, publication and access, 4 save a draft with an environment, gateway and cost centers. Act on it later, each with its own review: 5 deploy in Azure, 6 plan and explicitly apply the publication on a gateway, 7 grant access for each cost center that should call it.">
+</picture>
+
+Discovery supports commercial Azure OpenAI and Azure AI Foundry accounts registered by resource ID,
+using their stored management connection. A Foundry project uses its parent account. Azure
+Government, API-key and other provider registrations don't show the button yet;
+[#188](https://github.com/microsoft/mosaic-apim/issues/188) tracks them.
+
+### What each version shows
+
+Each row is one exact version, and its facts are kept apart because none implies the next:
+
+| Column | Source | It doesn't mean |
+| --- | --- | --- |
+| Provider catalog | The account's catalog | That there is quota or capacity to deploy it |
+| Azure deployment | The account's deployments | That a gateway serves it |
+| Publication | MOSAIC's record of applied publications, and pools with a member on the deployment | That anyone has a grant |
+| Caller access | An applied publication or pool exists, so grants decide | That a particular person can call it |
+
+The first complete read is the baseline. Later reads mark versions as new, changed or no longer
+listed. **New** and **changed** labels stay on in later reads, so a version you haven't looked at
+doesn't slip past. A change is a different lifecycle status, capability, retirement date, default version or
+set of deployment types. Azure sometimes repeats a deployment type's row, and an exact repeat isn't
+a change.
+
+A partial or failed read keeps the last complete one with its original times, and can't mark a
+version as no longer listed. If a deployment could belong to more than one listed version, its match
+is **Not confirmed**. A publisher named on only one side still matches, but two different publishers
+don't. Discovery never replaces, upgrades or retires a deployment.
+
+### Onboarding drafts
+
+Open a version to record what you intend for it, then select **Save draft**:
+
+- **Environment** and **Gateway to publish on.** Either can stay undecided, which leaves the draft
+  **Incomplete**. The gateway must be classified in the chosen environment. A draft names one
+  gateway.
+- **Cost centers to give access.** Tick none, one, several or **All cost centers, including ones
+  added later**. General is ticked to start with. Publishing a model needs no cost center, so none
+  is a complete answer. The page says which chosen cost centers still need setup.
+
+A draft is a note, not a plan that can run. It doesn't assign an environment, deploy, publish, change
+a pool, create a grant or set a budget. Those keep their own reviews and checks, including
+[deployment permission and quota](#deploy-a-new-azure-model), which discovery doesn't evaluate.
+
+A draft goes **Out of date** when the version, the gateway's or endpoint's environment, or a chosen
+cost center's setup changes. Check it and save it again. A newer read doesn't refresh the
+endpoint's separate gateway access check.
+
+### API
+
+The routes are under `/api/v1/model-endpoints/{id}/model-lifecycle` and need the administrator role.
+
+| Route | Use |
+| --- | --- |
+| `POST /discoveries` | Read the account. Send a UUID `requestId`; the same one returns that attempt without reading Azure again |
+| `GET /discoveries/{runId}` | Check one attempt |
+| `GET /proposals` | Every version from the last complete read, with its deployments, publications, pools and draft status |
+| `GET /proposals/{proposalId}` | One version, its evidence and its saved draft |
+| `PUT /proposals/{proposalId}/context` | Save a draft: `environment`, `gatewayId`, and either `allCostCenters` or `costCenterIds` |
+
+A save names the read it was based on (`evidenceRunId`, `evidenceDigest`) and the draft revision it
+replaces (`expectedRevision`). It's refused if either has moved on.
+
+Removing a registration hides its discovery records, and registering the account again starts a new
+baseline. There's no scheduled detection or automatic onboarding;
+[#209](https://github.com/microsoft/mosaic-apim/issues/209) tracks those.
 
 ## Deploy a new Azure model
 

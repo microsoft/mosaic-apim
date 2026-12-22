@@ -942,7 +942,8 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
                   <ExecutionReadiness plan={plan} />
                 )}
                 {external && planWarnings}
-                <ChangeReview plan={plan} context={editContext} />
+                <ChangeReview plan={plan} context={editContext}
+                  onEvidenceRecorded={() => refreshEvidence.mutate()} />
                 {!external && planWarnings}
                 {missingAccessReview && (
                   <MessageBar intent="error">

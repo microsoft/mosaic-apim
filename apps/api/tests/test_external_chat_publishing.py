@@ -142,9 +142,13 @@ def test_the_policy_sends_only_the_gateways_key_to_the_one_route() -> None:
         if element.get("exists-action") == "delete"
     ]
     assert len(deleted) == len(set(deleted))
-    assert {"openai-organization", "openai-project", "cookie", "proxy-authorization"} <= set(
-        deleted
-    )
+    assert {
+        "x-goog-api-key",
+        "openai-organization",
+        "openai-project",
+        "cookie",
+        "proxy-authorization",
+    } <= set(deleted)
     rewrite = fragment.find("rewrite-uri")
     assert rewrite is not None and rewrite.attrib == {
         "template": "/chat/completions",

@@ -78,6 +78,7 @@ CHECKS = ("forwarding", "egress", "tokenPolicies")
 # Sent by the caller, and none may arrive.
 CALLER_HEADERS = {
     "x-api-key": "caller-key",
+    "x-goog-api-key": "caller-google-key",
     "Cookie": "session=caller",
     "OpenAI-Organization": "caller-organization",
     "OpenAI-Project": "caller-project",
@@ -286,6 +287,15 @@ class Stub:
         return rows
 
 
+Fingerprint = tuple[int, str]
+
+
+def fingerprint(reply: httpx.Response) -> Fingerprint:
+    """A reply's status and body, enough to tell one server's fixed page from another's."""
+
+    return reply.status_code, hashlib.sha256(reply.content).hexdigest()
+
+
 class Proof:
     def __init__(
         self,
@@ -331,7 +341,9 @@ class Proof:
         await self.stub.seen()
         response = await self.call(headers=CALLER_HEADERS, path="/v1/chat/completions?code=caller")
         require(response.status_code == 200, f"An ordinary call got {response.status_code}.")
-        [seen] = await self.stub.seen()
+        arrived = await self.stub.seen()
+        require(len(arrived) == 1, f"One call arrived at the backend {len(arrived)} times.")
+        seen = arrived[0]
         require(seen["path"] == f"{BASE_PATH}/chat/completions", "It reached another path.")
         require(seen["query"] == "", "A query parameter was forwarded.")
         require(seen["credential"] == self.credential, "The gateway's key didn't arrive.")
@@ -389,21 +401,50 @@ class Proof:
         require(seen == [f"{BASE_PATH}/chat/completions"], "The gateway followed the redirect.")
         return "The caller got a 502, and the redirect's target was never called."
 
-    async def wrong_certificate_fails(self, fixture: Fixture, mismatched_host: str) -> str:
-        """The same address with the name check on, then off, so the check is what decides."""
+    async def wrong_certificate_fails(
+        self,
+        fixture: Fixture,
+        mismatched_host: str,
+        reason: Callable[[datetime], Awaitable[str]],
+    ) -> str:
+        """The same address with the name check off, then on, so the check is what decides.
+
+        A gateway can answer an error of its own, so neither half trusts a status alone. With the
+        check off, the reply has to be the very one the other server gives this script directly.
+        With it on, the gateway's log has to say that the certificate was the reason.
+        """
 
         url = f"https://{mismatched_host}{BASE_PATH}"
+        expected = await self.known_reply(f"{url}/chat/completions")
         try:
             await fixture.point_at_unchecked(url)
-            reached = await self.until(lambda reply: reply.status_code not in {200, 500, 502, 503})
-            require(reached, "The control address didn't answer, so this step shows nothing.")
+            reached = await self.until(lambda reply: fingerprint(reply) == expected)
+            require(reached, "The other server's own reply never came back, so this shows nothing.")
+            blocked_from = datetime.now(UTC)
             await fixture.point_at(url)
-            blocked = await self.until(lambda reply: reply.status_code in {500, 502, 503})
+            blocked = await self.until(
+                lambda reply: reply.status_code >= 500 and fingerprint(reply) != expected
+            )
             require(blocked, "The gateway called a server whose certificate has another name.")
         finally:
             await fixture.point_at(fixture.base_url)
             await self.until(lambda reply: reply.status_code == 200)
-        return "The call failed with the check on, and got through only with it turned off."
+        return (
+            "With the check off, the other server's own reply came back. With it on, the call "
+            f"failed. {await reason(blocked_from)}"
+        )
+
+    async def known_reply(self, url: str) -> Fingerprint:
+        """What the other server answers this script, and proof that its certificate is wrong."""
+
+        try:
+            await self.http.post(url, json={})
+        except httpx.ConnectError as error:
+            require("certificate" in str(error).lower(), "The other server couldn't be reached.")
+        else:
+            raise ProofFailed("The other server's certificate covers that name. Use another host.")
+        async with httpx.AsyncClient(verify=False, timeout=60) as unchecked:
+            return fingerprint(await unchecked.post(url, json={}))
 
     # -- token policies -----------------------------------------------------------------------
 
@@ -445,38 +486,68 @@ LOG_QUERY = """ApiManagementGatewayLogs
     streams = countif(completion == {streamed})"""
 
 
-async def logged_tokens(
-    http: httpx.AsyncClient, credential: AsyncTokenCredential, resource: str, started: datetime
-) -> str:
-    """Wait for the gateway's token log to hold the pretend model's exact counts."""
+CERTIFICATE_QUERY = """ApiManagementGatewayLogs
+| where TimeGenerated >= datetime({started}) and ApiId has "{api}" and ResponseCode >= 500
+| extend reason = strcat(LastErrorReason, " ", LastErrorMessage, " ", tostring(Errors))
+| summarize failed = count(), certificate = countif(reason has "certificate")"""
 
-    query = LOG_QUERY.format(
-        started=started.isoformat(),
-        api=NAME,
-        prompt=PROMPT_TOKENS,
-        ordinary=COMPLETION_TOKENS,
-        streamed=STREAMED_COMPLETION_TOKENS,
-    )
-    deadline = time.monotonic() + LOG_WAIT_SECONDS
-    ordinary = streams = 0
-    while time.monotonic() < deadline:
-        token = await credential.get_token("https://api.loganalytics.io/.default")
-        response = await http.post(
-            f"https://api.loganalytics.io/v1{resource}/query",
-            json={"query": query},
-            headers={"Authorization": f"Bearer {token.token}"},
+
+class GatewayLog:
+    """The gateway's own logs, read as the signed-in person, about this script's API only."""
+
+    def __init__(
+        self, http: httpx.AsyncClient, credential: AsyncTokenCredential, resource: str
+    ) -> None:
+        self.http, self.credential, self.resource = http, credential, resource
+
+    async def until(
+        self, query: str, enough: Callable[[int, int], bool]
+    ) -> tuple[bool, int, int]:
+        """Repeat a query that answers one row of two counts, until they are enough."""
+
+        deadline = time.monotonic() + LOG_WAIT_SECONDS
+        first = second = 0
+        while time.monotonic() < deadline:
+            token = await self.credential.get_token("https://api.loganalytics.io/.default")
+            response = await self.http.post(
+                f"https://api.loganalytics.io/v1{self.resource}/query",
+                json={"query": query},
+                headers={"Authorization": f"Bearer {token.token}"},
+            )
+            if response.status_code == 200:
+                for row in (response.json().get("tables") or [{}])[0].get("rows") or []:
+                    first, second = int(row[0]), int(row[1])
+                if enough(first, second):
+                    return True, first, second
+            await asyncio.sleep(30)
+        return False, first, second
+
+    async def certificate_was_the_reason(self, since: datetime) -> str:
+        query = CERTIFICATE_QUERY.format(started=since.isoformat(), api=NAME)
+        found, failed, _ = await self.until(query, lambda _failed, certificate: certificate > 0)
+        require(
+            found,
+            f"The log has {failed} failed calls, but none names the certificate as the reason.",
         )
-        if response.status_code == 200:
-            tables = response.json().get("tables") or [{}]
-            for row in tables[0].get("rows") or []:
-                ordinary, streams = int(row[0]), int(row[1])
-            if ordinary and streams:
-                return "Ordinary and streamed calls were logged with their exact token counts."
-        await asyncio.sleep(30)
-    raise ProofFailed(
-        f"After {LOG_WAIT_SECONDS // 60} minutes the token log had {ordinary} ordinary and "
-        f"{streams} streamed calls with the right counts."
-    )
+        return "The gateway's log names the certificate as the reason."
+
+    async def tokens_were_logged(self, since: datetime) -> str:
+        """Wait for the token log to hold the pretend model's exact counts."""
+
+        query = LOG_QUERY.format(
+            started=since.isoformat(),
+            api=NAME,
+            prompt=PROMPT_TOKENS,
+            ordinary=COMPLETION_TOKENS,
+            streamed=STREAMED_COMPLETION_TOKENS,
+        )
+        found, ordinary, streams = await self.until(query, lambda one, two: one > 0 and two > 0)
+        require(
+            found,
+            f"After {LOG_WAIT_SECONDS // 60} minutes the token log had {ordinary} ordinary and "
+            f"{streams} streamed calls with the right counts.",
+        )
+        return "Ordinary and streamed calls were logged with their exact token counts."
 
 
 def write_report(path: Path, content: dict[str, Any]) -> None:
@@ -518,6 +589,7 @@ async def run(args: argparse.Namespace) -> int:
                 "The publication never answered. Nothing was measured.",
             )
             step = report.step
+            log = GatewayLog(http, credential, resource.canonical)
             await step(CHECKS[0], "Only the gateway's key arrives", proof.only_the_gateways_key)
             await step(CHECKS[0], "Bad calls stop at the gateway", proof.refused_before_forwarding)
             await step(CHECKS[0], "Streams aren't buffered", proof.streams_in_pieces)
@@ -525,14 +597,16 @@ async def run(args: argparse.Namespace) -> int:
             await step(
                 CHECKS[1],
                 "A wrong certificate stops the call",
-                lambda: proof.wrong_certificate_fails(fixture, args.mismatched_host),
+                lambda: proof.wrong_certificate_fails(
+                    fixture, args.mismatched_host, log.certificate_was_the_reason
+                ),
             )
             await step(CHECKS[2], "Reported tokens are counted", proof.counts_reported_tokens)
             await step(CHECKS[2], "Streams are limited", proof.limits_streams)
             await step(
                 CHECKS[2],
                 "Token counts are logged",
-                lambda: logged_tokens(http, credential, resource.canonical, started),
+                lambda: log.tokens_were_logged(started),
             )
         except (ProofFailed, DomainError) as error:
             print(f"Stopped: {error}", file=sys.stderr)

@@ -69,6 +69,9 @@ applied runtime enforcement, and measured reporting are deliberately different c
   fragment, API, operations, API policy, product, product link, and subscription — through a
   persisted deterministic plan, an explicit apply, per-step results, and a rollback that deletes
   only the resources that apply created
+- [Self-hosted gateways](self-hosted-gateways.md): publish an Azure OpenAI chat model or MCP server to
+  one API Management runtime in a private network. The API attaches closed and opens in stages, as
+  recorded proof runs confirm the runtime. Covered by offline tests; not proven on a live runtime
 - MCP publishing: expose a registered MCP server through a gateway by creating its backend, policy
   fragment, passthrough MCP API, API policy, and a protected-resource-metadata operation and its
   policy on the gateway's shared metadata API — through the same reviewed plan and explicit apply

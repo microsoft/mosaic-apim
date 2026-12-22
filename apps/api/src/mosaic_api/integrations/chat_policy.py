@@ -18,9 +18,11 @@ from mosaic_api.integrations.generative_protocols import (
     CHAT_REQUEST_FIELDS,
 )
 
-# Removed besides every credential: two that choose which of the provider's accounts is charged,
-# and two that can carry a caller's session or proxy credential for another host.
+# Removed besides the credentials every key backend strips: Google's key header, which means nothing
+# here but could be a caller's own; two that choose which of the provider's accounts is charged; and
+# two that can carry a caller's session or proxy credential for another host.
 CHAT_REMOVED_HEADERS: tuple[str, ...] = (
+    "x-goog-api-key",
     "OpenAI-Organization",
     "OpenAI-Project",
     "Cookie",

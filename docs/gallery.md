@@ -132,18 +132,30 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-self-hosted-gateways.png" alt="The self-hosted gateway registry with an existing child selected under its parent APIM service">
-      <p><b>Self-hosted gateways.</b> Register an existing child under its parent service and
-      distinguish the caller ingress and image details from runtime readiness.</p>
+      <img src="images/screenshots/console-self-hosted-gateways.png" alt="A self-hosted gateway under its parent APIM service, with a published model open to callers and all five checks confirmed">
+      <p><b>Self-hosted gateways.</b> See each runtime's local address and image, and how far every
+      publication on it has been proven.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-self-hosted-publication-review.png" alt="The Association map linking the parent, owned API, and selected runtime, with caller preview and Apply blocked">
-      <p><b>Self-hosted publication review.</b> Review the API attachment and binding, the proposed
-      local connection, and the missing evidence that blocks Apply. At
+      <img src="images/screenshots/console-self-hosted-publication-review.png" alt="The first review of a model published to a self-hosted gateway: stage one, attached closed, with five checks not proven">
+      <p><b>Self-hosted publication review.</b> Attach an API while the runtime refuses everyone, and
+      see what has to be proven before anyone can call it. At
       <a href="images/screenshots/console-self-hosted-publication-review-narrow.png">narrow widths</a>,
-      the association steps stack.</p>
-      <p>The <a href="images/screenshots/console-self-hosted-mcp-review.png">MCP server review</a>
-      also shows the shared OAuth discovery attachment and the local Streamable HTTP endpoint.</p>
+      the stages and association steps stack. The
+      <a href="images/screenshots/console-self-hosted-mcp-review.png">MCP server review</a>
+      adds OAuth discovery.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-self-hosted-qualifying.png" alt="A review in the qualifying stage: local ingress and topology confirmed, and Apply allowed for the administrator's own grant only">
+      <p><b>Proving a runtime.</b> With its address and replica confirmed, the administrator can
+      apply their own grant and measure real calls. Nobody else can be let in yet.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-self-hosted-verified.png" alt="A review in the open stage, dark theme: all five checks confirmed with the day each was measured and expires">
+      <p><b>Opening a proven runtime.</b> Every check is confirmed, with the day it was measured and
+      the day it expires, so a colleague's grant can be applied. The proof runs shown are fictional.</p>
     </td>
   </tr>
   <tr>
@@ -260,6 +272,21 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       <img src="images/screenshots/console-deployment-readiness.png" alt="Endpoint deployment readiness showing verified inventory read, missing account deployment write, and unverified subscription quota access">
       <p><b>Deployment readiness.</b> See which identity needs permission and whether it belongs on
       the Azure account or subscription. An unverified quota read does not mean quota is exhausted.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <a id="model-discovery"></a>
+      <img src="images/screenshots/console-model-discovery.png" alt="Table of exact model versions with columns for change, provider catalog, Azure deployment, publication, caller access and draft">
+      <p><b>Discover model changes.</b> See which exact versions are new, changed or gone from an
+      Azure account, and how far each has got: listed, deployed, published, or callable.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <img src="images/screenshots/console-model-discovery-draft.png" alt="An expanded model version with its onboarding draft: environment, gateway, ticked cost centers including General, and a bar saying the draft is saved">
+      <p><b>Draft a rollout.</b> Record the environment, gateway and any number of cost centers
+      meant for a version. Saving a draft doesn't deploy, publish, or grant access.</p>
     </td>
   </tr>
   <tr>

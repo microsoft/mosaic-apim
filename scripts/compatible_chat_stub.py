@@ -8,6 +8,7 @@ and a SHA-256 of the credential. Run it as a file, or pass its source to a plain
 import hashlib
 import json
 import os
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,10 +35,18 @@ class Stub(ThreadingHTTPServer):
         self.seen: list[dict[str, object]] = []
         self.lock = threading.Lock()
 
+    def handle_error(self, request: object, client_address: object) -> None:
+        """A caller that hangs up isn't worth a traceback. Anything else is still reported."""
+
+        if not isinstance(sys.exception(), ConnectionError | TimeoutError):
+            super().handle_error(request, client_address)  # type: ignore[arg-type]
+
 
 class Handler(BaseHTTPRequestHandler):
     server: Stub
     protocol_version = "HTTP/1.1"
+    # How long an idle connection is kept, so none outlives the server for long.
+    timeout = 30
 
     def log_message(self, format: str, *args: object) -> None:
         """Keep request lines out of the container's log."""

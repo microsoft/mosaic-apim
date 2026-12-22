@@ -60,6 +60,20 @@ first asks `GET /api/v1/console/me` which MOSAIC role the caller holds, and rend
 MOSAIC never silently substitutes in-memory data or local authentication in Azure. Both are
 explicit local/test modes and application startup rejects them when `MOSAIC_ENVIRONMENT=azure`.
 
+### Gateways outside Azure
+
+One API Management service can also run its APIs on self-hosted gateways in a private Azure network,
+on-premises or in another cloud. MOSAIC manages the same service either way.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/hybrid-self-hosted-gateways-dark.png">
+  <img src="images/diagrams/hybrid-self-hosted-gateways.png" width="100%" alt="Hybrid architecture: MOSAIC applies reviewed plans to one APIM service in Azure. Its Azure-managed gateway serves cloud callers. Self-hosted gateways in a private Azure network, on-premises and in another cloud serve local callers, pull their configuration outbound, reach local MCP servers, and call Azure models with their own workload identity. Only the private Azure network is in the first profile, and its live proof is pending.">
+</picture>
+
+Only a private AKS runtime is in the first profile, and its live proof is still pending. The other
+sites follow the same pattern and haven't been proven. See
+[Self-hosted gateways](self-hosted-gateways.md).
+
 ## Which identity needs which access
 
 These are separate identities and permission checks, not one tenant-wide grant.

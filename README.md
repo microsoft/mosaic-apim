@@ -106,9 +106,12 @@ proven.
 <a id="administrator-console"></a>
 <a id="end-user-portal"></a>
 
-The [self-hosted gateway registry and publication reviews](docs/gallery.md#estate-administration)
-show the fictional target selection, APIM associations, and evidence required before applying
-model and MCP server publications.
+**Gateways outside Azure.** Publish models and MCP servers to a
+[self-hosted gateway](docs/self-hosted-gateways.md) in your own network. MOSAIC attaches each API
+while it refuses everyone, and opens it once recorded proof runs confirm the runtime. The
+[gallery](docs/gallery.md#estate-administration) shows each stage with fictional evidence, and the
+[hybrid architecture](docs/architecture.md#gateways-outside-azure) shows where everything runs. No
+live runtime has been proven yet.
 
 <table>
   <tr>

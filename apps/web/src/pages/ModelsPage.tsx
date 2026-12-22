@@ -66,6 +66,7 @@ import { useWorkbenchLocation } from '../components/useWorkbenchLocation'
 import { WorkspaceDialog } from '../components/WorkspaceDialog'
 import { ModelEndpointEditor, ModelEndpointEnvironmentEditor } from '../components/ModelEndpointEditor'
 import { DeployModelWorkspace } from '../components/DeployModelWorkspace'
+import { ModelDiscoveryWorkbench } from '../components/ModelDiscoveryWorkbench'
 import { DeploymentIdentity, DeploymentReadiness } from '../components/DeploymentReadiness'
 import { completeWorkspaceNavigation } from '../components/WorkspaceLeaveGuard'
 import { UnpublishDialog } from '../components/UnpublishDialog'
@@ -137,6 +138,10 @@ function providerLabel(provider: string): string {
 function supportsModelDeployment(endpoint: ModelEndpoint): boolean {
   return Boolean(endpoint.azureResourceId && endpoint.authMode === 'managedIdentity'
     && ['azureOpenAi', 'azureAiFoundry'].includes(endpoint.provider))
+}
+
+function supportsModelDiscovery(endpoint: ModelEndpoint): boolean {
+  return supportsModelDeployment(endpoint) && (endpoint.azureCloud ?? 'commercial') === 'commercial'
 }
 
 // A scan with nothing to read is explained. One that was never configured has nothing to say.
@@ -1152,6 +1157,7 @@ function ModelEndpoints({ onMessage, onReview }: {
   const queryClient = useQueryClient()
   const restoreFocus = useRestoreFocusTarget()
   const workspace = useWorkbenchLocation({ section: 'endpoints' })
+  const discoveryEndpoint = new URLSearchParams(location.search).get('discoveryEndpoint')
   const dialogOpen = workspace.mode === 'new'
   // Where the last registration came from, so a refusal is shown next to the button that asked.
   const [registerOrigin, setRegisterOrigin] = useState<'dialog' | 'suggestion'>('dialog')
@@ -1196,6 +1202,7 @@ function ModelEndpoints({ onMessage, onReview }: {
   const suggestions = useQuery({
     queryKey: ['model-endpoint-suggestions', connection],
     queryFn: () => api.listSuggestedModelEndpoints(connection),
+    enabled: discoveryEndpoint === null || discoveryEndpoint !== workspace.selectedId,
   })
 
   const initializedSelection = useRef(false)
@@ -1511,6 +1518,20 @@ function ModelEndpoints({ onMessage, onReview }: {
     }
   }, [dialogOpen])
 
+  const discoveryOpen = selected != null
+    && discoveryEndpoint === selected.id
+  function showDiscovery(endpointId: string | null) {
+    const params = new URLSearchParams(location.search)
+    if (endpointId) params.set('discoveryEndpoint', endpointId)
+    else params.delete('discoveryEndpoint')
+    navigate({ pathname: location.pathname, search: `?${params}`, hash: location.hash })
+  }
+  if (discoveryOpen && selected) return <ModelDiscoveryWorkbench key={selected.id} endpoint={selected}
+    onClose={() => {
+      showDiscovery(null)
+      requestAnimationFrame(() => document.getElementById('open-model-discovery')?.focus())
+    }} />
+
   return (
     <>
         {endpoints.isPending && <Loading label="Loading model endpoints" />}
@@ -1572,9 +1593,11 @@ function ModelEndpoints({ onMessage, onReview }: {
               <div><dt>Last synced</dt><dd>{usesDeclaredModels(endpoint) ? 'Not applicable — declared models' : formatTimestamp(endpoint.lastSyncedAt)}</dd></div>
               {endpoint.environmentLabel && <div><dt>Legacy label</dt><dd>{endpoint.environmentLabel}</dd></div>}
             </dl>
-            <RowActions label={`More actions for ${endpoint.name}`}
+            <RowActions label={`More actions for ${endpoint.name}`} wrap
               primary={<>
                 {supportsModelDeployment(endpoint) && <Button appearance="primary" onClick={() => setDeploying(endpoint)}>Deploy model</Button>}
+                {supportsModelDiscovery(endpoint) && <Button id="open-model-discovery"
+                  onClick={() => showDiscovery(endpoint.id)}>Model discovery</Button>}
                 {(endpoint.vertex || endpoint.compatibleChat) && <Button appearance="primary"
                   onClick={onReview}>Review publication eligibility</Button>}
                 <Button
