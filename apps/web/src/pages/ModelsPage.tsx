@@ -864,9 +864,10 @@ function AccessPanel({
   if (awaitsGatewayProof(endpoint)) return <ExternalEndpointReadiness endpoint={endpoint} />
 
   return (
+    <>
+    {/* Its key can be checked before a gateway may use it, so both answers are shown. */}
+    {company && (access.unprovenChecks?.length ?? 0) > 0 && <ExternalEndpointReadiness endpoint={endpoint} />}
     <section className={styles.detailSection}>
-      {/* Its key can be checked before a gateway may use it, so both answers are shown. */}
-      {company && (access.unprovenChecks?.length ?? 0) > 0 && <ExternalEndpointReadiness endpoint={endpoint} />}
       <Title3 as="h3">Access</Title3>
       {gateways.isError && <ErrorState title="MOSAIC could not load gateway context" error={gateways.error} />}
 
@@ -959,6 +960,7 @@ function AccessPanel({
         )}
       </section>}
     </section>
+    </>
   )
 }
 

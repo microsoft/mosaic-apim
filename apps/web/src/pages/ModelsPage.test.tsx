@@ -4028,6 +4028,9 @@ describe('ModelsPage model endpoints', () => {
       const details = await screen.findByRole('region', { name: 'Model endpoint details' })
       expect(within(details).getByText('OpenAI API')).toBeVisible()
       expect(within(details).getByText('1 gateway check not proven')).toBeVisible()
+      // Each section draws a line above itself, so one inside the other would draw two.
+      const access = within(details).getByRole('heading', { name: 'Access' }).closest('section')!
+      expect(within(access).queryByRole('heading', { name: 'Ready to publish?' })).not.toBeInTheDocument()
       expect(within(details).getByText('Key not checked yet')).toBeVisible()
       expect(within(details).getByRole('table', { name: 'Declared OpenAI models' })).toBeVisible()
       expect(within(details).getByText(/Model pools can't use them yet/)).toBeVisible()
