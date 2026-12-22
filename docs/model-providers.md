@@ -117,9 +117,18 @@ A self-hosted model costs GPU time, not tokens. Price it with a
   `GET /v1/models` is a useful extra, but a listed model isn't proof that the key may call it.
   Creating deployments costs money, so it needs its own review step
   ([ADR 0028](adr/0028-reviewed-azure-model-deployment.md)) and is worth it only where the provider
-  has deployments to create. To report new versions, add a `LifecycleSource` beside
-  `integrations/aoai/lifecycle_source.py`: it reads one account and returns exact versions and
-  deployments. Comparing reads and saving drafts is shared.
+  has deployments to create.
+- **To report new models,** add a `LifecycleSource` beside `integrations/aoai/lifecycle_source.py`,
+  and list it where `main.py` builds `ModelLifecycleService`. It reads one account and returns exact
+  versions, what each can do, its deployment types, and what is deployed. It must never write. If the
+  provider doesn't say which deployment types a version has, leave `sku_names` unset rather than
+  empty. Comparing reads, drafts, [new-model events and notifications](model-onboarding.md) are shared.
+- **To let onboarding policies deploy them,** also implement `DeploymentExecutor` in
+  `model_onboarding.py`, and pass it to `build_model_onboarding`. `ModelDeploymentService` is Azure's.
+  `plan` writes nothing. `apply` does the work once per plan, checks live facts immediately before it
+  writes, and never changes something that exists. An outcome it can't confirm is `interrupted`.
+  Without an executor, new models are reported and nothing is prepared. The
+  [ADR](adr/0037-model-catalog-watcher-and-onboarding-policies.md) has the reasons.
 
 [#168](https://github.com/microsoft/mosaic-apim/issues/168) and
 [#188](https://github.com/microsoft/mosaic-apim/issues/188) track discovery, and

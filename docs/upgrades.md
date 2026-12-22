@@ -197,6 +197,7 @@ Use existing controls deliberately, retaining their previous values for later re
 | --- | --- |
 | Approval policies | Disable new policies and pause evaluation through `PUT /api/v1/approval-evaluator` with `{"paused":true}` where required. `MOSAIC_APPROVAL_EVALUATOR_ENABLED` controls the hosted loop. Pausing does not revoke already approved grants or apply their access plans. |
 | Notification processing | `MOSAIC_NOTIFICATIONS_ENABLED` controls the new processing loops. Preserve delivery/provider IDs, unresolved outcomes, attempts, and budget-notice ownership. Follow the [feature rollback protocol](approvals-and-notifications.md#upgrade-operations-and-rollback). |
+| Model onboarding | Turn off **Automatic deployment** in **Models** > **New models** to stop new automatic deployments, and set `MOSAIC_MODEL_ONBOARDING_ENABLED=false` to stop the worker. Neither stops a deployment Azure already accepted. Check each endpoint's **Deployment history** before you stop the API. |
 | Billing retrieval | `MOSAIC_BILLING_REFRESH_ENABLED` controls background polling/schedules, not interactive **Check status** or a provider job already submitted. Stop new interactive work too. Persisted runs/renewable leases coordinate ownership; cancellation or ownership loss does not mean an external query/export stopped. |
 | Usage and budgets | `MOSAIC_USAGE_ROLLUP_ENABLED` and `MOSAIC_BUDGETS_ENABLED` control those loops. Suspending them delays freshness and enforcement; a block already written to APIM remains. Do not disable them casually or infer that existing calls are now unblocked. |
 
@@ -445,6 +446,10 @@ corrections require reviewed effective-dated versions. Newer seed/manual/billing
 budget consequences need review even if no restore occurs. See
 [billing recovery](pricing.md#schedules-late-data-and-recovery) and
 [price history](pricing.md#adding-and-correcting-prices).
+
+An API from before [model onboarding](model-onboarding.md) can't read model discovery records saved
+since. After a downgrade, **Model discovery** fails on the endpoints that were read, and nothing else
+does. The records are kept, and upgrading again restores them.
 
 For a retained publication lock, begin with diagnostics in
 [interrupted-operation recovery](access.md#recovering-an-interrupted-operation). Name the exact

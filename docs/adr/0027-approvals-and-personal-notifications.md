@@ -8,6 +8,9 @@ automatically retry transient and uncertain sends within normal finite limits, w
 duplicate-review holds. Saved configuration, read-only access checks, explicit test acceptance
 and observed receipt remain distinct evidence.
 
+**Extended by:** [ADR 0037](0037-model-catalog-watcher-and-onboarding-policies.md), which applies the
+same policy and advisor rules to onboarding new models.
+
 **Builds on:** [ADR 0001](0001-apim-runtime-boundary.md),
 [ADR 0002](0002-cosmos-partitioning.md), [ADR 0008](0008-portal-identity-and-role-separation.md),
 [ADR 0019](0019-usage-telemetry.md), and [ADR 0023](0023-budgets-and-notifications.md).
