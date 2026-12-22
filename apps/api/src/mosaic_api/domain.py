@@ -3398,10 +3398,16 @@ class AppliedTag(MosaicModel):
     max_length: int = Field(ge=1, le=MAX_TAG_VALUE_LENGTH)
     # When set, only these values are ever recorded, and anything else is ``other``.
     values: list[AppliedTagValue] = Field(default_factory=list, exclude_if=_unset)
-    # The codes of the cost centers it's recorded for; empty for every call to the publication.
+    # The codes of the cost centers and, in a pool, the models it's recorded for. A call needs to
+    # match either. Both are empty when it's recorded for every call to the publication.
     cost_center_codes: list[str] = Field(default_factory=list, exclude_if=_unset)
+    pool_model_ids: list[str] = Field(default_factory=list, exclude_if=_unset)
     # The claim is one known to identify a person, so an administrator had to allow it.
     personal: bool = Field(default=False, exclude_if=_unset)
+
+    @property
+    def on_every_call(self) -> bool:
+        return not self.cost_center_codes and not self.pool_model_ids
 
 
 class ModelAccessGrant(MosaicModel):

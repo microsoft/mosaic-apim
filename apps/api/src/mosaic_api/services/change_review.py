@@ -209,8 +209,13 @@ def review_snapshot(
                 )
             add(f"{key}/monthlyTokens", "Limits", f"{label} - tokens/month", quota.monthly_tokens)
             add(f"{key}/monthlyCalls", "Limits", f"{label} - calls/month", quota.monthly_calls)
+        names = (
+            {model.id: model.display_name for model in target.models}
+            if isinstance(target, ModelPool)
+            else None
+        )
         for tag in access.tags:
-            add(f"tags/{tag.key}", "Telemetry", f"Tag {tag.key}", describe_tag(tag))
+            add(f"tags/{tag.key}", "Telemetry", f"Tag {tag.key}", describe_tag(tag, names))
         if isinstance(access, McpAccessSnapshot) and access.model_caller:
             add(
                 "mcp/modelCaller",

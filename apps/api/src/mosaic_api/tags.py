@@ -1,9 +1,9 @@
-"""Tags on cost centers and models, for splitting usage and spend. See ADR 0099.
+"""Tags on cost centers, models and MCP servers, for splitting usage and spend. See ADR 0099.
 
-A **static** tag gives a cost center or a model one value, such as ``program=apollo``. MOSAIC adds
-it when it reports, so the gateway never sees it. A **claim** tag takes its value from one claim of
-the caller's validated token, such as ``department``. The gateway policy reads that claim, bounds it
-and records it in the attribution trace.
+A **static** tag gives a cost center, a model or an MCP server one value, such as
+``program=apollo``. MOSAIC adds it when it reports, so the gateway never sees it. A **claim** tag
+takes its value from one claim of the caller's validated token, such as ``department``. The gateway
+policy reads that claim, bounds it and records it in the attribution trace.
 
 Tags describe calls. Nothing here grants access, chooses a grant or changes a limit, and no tag is
 part of a grant's intent.
@@ -25,6 +25,8 @@ from mosaic_api.domain import (
     TAG_VALUE_PATTERN,
     AppliedTag,
     AppliedTagValue,
+    EntitlementResource,
+    EntitlementResourceKind,
     Entity,
     MosaicModel,
     deterministic_id,
@@ -98,24 +100,47 @@ def _same_ignoring_case(text: str) -> str:
 # -- what an administrator sets ------------------------------------------------------------------
 
 
+# A kind of place, the pool a pool model is in, and the place's ID.
+Place = tuple[str, str | None, str]
+_TAGGED_KINDS = frozenset(
+    {
+        EntitlementResourceKind.MODEL_API,
+        EntitlementResourceKind.POOL_MODEL,
+        EntitlementResourceKind.MCP_SERVER,
+    }
+)
+
+
+def cost_center_place(cost_center_id: str) -> Place:
+    return "costCenter", None, cost_center_id
+
+
+def resource_place(resource: EntitlementResource) -> Place:
+    pooled = resource.kind == EntitlementResourceKind.POOL_MODEL
+    return str(resource.kind), resource.scope_id if pooled else None, resource.id
+
+
 class TagUse(MosaicModel):
-    """One cost center or model API a tag is on, with the value a static tag has there."""
+    """One cost center, model or MCP server a tag is on, with a static tag's value there."""
 
     cost_center_id: str | None = Field(default=None, min_length=1, max_length=128)
-    model_api_id: str | None = Field(default=None, min_length=1, max_length=128)
+    # An exact model API, pool model or MCP server, named as grants name it.
+    resource: EntitlementResource | None = None
     value: str | None = Field(default=None, pattern=TAG_VALUE_PATTERN)
 
     @model_validator(mode="after")
     def names_one_place(self) -> Self:
-        if (self.cost_center_id is None) == (self.model_api_id is None):
-            raise ValueError("A tag is used on one cost center or one model")
+        if (self.cost_center_id is None) == (self.resource is None):
+            raise ValueError("A tag is used on one cost center, model or MCP server at a time")
+        if self.resource is not None and self.resource.kind not in _TAGGED_KINDS:
+            raise ValueError("A tag names an exact model API, pool model or MCP server")
         return self
 
     @property
-    def place(self) -> tuple[str, str]:
-        if self.cost_center_id is not None:
-            return "costCenter", self.cost_center_id
-        return "modelApi", self.model_api_id or ""
+    def place(self) -> Place:
+        if self.resource is not None:
+            return resource_place(self.resource)
+        return cost_center_place(self.cost_center_id or "")
 
 
 class TagAllowedValue(MosaicModel):
@@ -151,7 +176,7 @@ class TagDefinition(MosaicModel):
     @model_validator(mode="after")
     def fits_its_source(self) -> Self:
         if len({use.place for use in self.uses}) != len(self.uses):
-            raise ValueError(f"The tag {self.key} names each cost center and model once")
+            raise ValueError(f"The tag {self.key} names each place it's used once")
         if self.source == "static":
             if self.claim is not None or self.values or self.everywhere:
                 raise ValueError(f"The static tag {self.key} has a value wherever it's used")
@@ -175,8 +200,12 @@ class TagDefinition(MosaicModel):
     def personal(self) -> bool:
         return self.claim is not None and is_personal_claim(self.claim)
 
-    def compiled(self, cost_center_codes: Iterable[str] = ()) -> AppliedTag:
-        """The tag as a gateway applies it, for calls charged to these cost centers or to any."""
+    def compiled(
+        self, cost_center_codes: Iterable[str] = (), pool_model_ids: Iterable[str] = ()
+    ) -> AppliedTag:
+        """The tag as a gateway applies it: to calls charged to these cost centers, and to these
+        models of a pool, or to every call when neither is given.
+        """
 
         if self.claim is None:
             raise ValueError("A static tag never reaches a gateway")
@@ -187,6 +216,7 @@ class TagDefinition(MosaicModel):
             max_length=self.max_length,
             values=[AppliedTagValue(match=item.match, value=item.value) for item in self.values],
             cost_center_codes=sorted({code.casefold() for code in cost_center_codes}),
+            pool_model_ids=sorted(set(pool_model_ids)),
             personal=self.personal,
         )
 
@@ -243,9 +273,13 @@ def applied_tags(
     grants: Iterable[TaggedGrant],
     *,
     tokens: bool,
-    model_api_id: str | None = None,
+    resource: EntitlementResource | None = None,
+    pool_id: str | None = None,
 ) -> list[AppliedTag]:
     """The claims a publication's policy records, given the grants it enforces.
+
+    ``resource`` is the model API or MCP server it publishes. A pool publishes several models, so it
+    gives its ``pool_id`` instead, and its grants name their models.
 
     Only a tag that can apply to one of its calls is included, so a publication no tag reaches
     keeps the policy it had. One that accepts no ``tokens`` has no claims to read.
@@ -253,18 +287,27 @@ def applied_tags(
 
     if rules is None or not rules.enabled or not tokens:
         return []
-    codes = {grant.cost_center_id: grant.cost_center_code for grant in grants if grant.enabled}
-    if not codes:
+    held = [grant for grant in grants if grant.enabled]
+    if not held:
         return []
+    codes = {grant.cost_center_id: grant.cost_center_code for grant in held}
+    models = {getattr(grant, "pool_model_id", None) for grant in held} - {None}
     tags: list[AppliedTag] = []
     for item in rules.definitions:
         if item.source != "claim":
             continue
         places = {use.place for use in item.uses}
-        if item.everywhere or ("modelApi", model_api_id or "") in places:
+        if item.everywhere or (resource is not None and resource_place(resource) in places):
             tags.append(item.compiled())
-        elif charged := [code for id_, code in codes.items() if ("costCenter", id_) in places]:
-            tags.append(item.compiled(charged))
+            continue
+        charged = [code for id_, code in codes.items() if cost_center_place(id_) in places]
+        called = [
+            model
+            for model in models
+            if (str(EntitlementResourceKind.POOL_MODEL), pool_id, model) in places
+        ]
+        if charged or called:
+            tags.append(item.compiled(charged, called))
     return sorted(tags, key=lambda tag: tag.key)
 
 
@@ -293,6 +336,7 @@ def recorded_tags(
     tags: Iterable[AppliedTag],
     claims: Mapping[str, Sequence[str | None]] | None,
     cost_center_code: str,
+    pool_model_id: str = "",
 ) -> str:
     """The trace's ``t=`` value for one call: ``key:value`` pairs joined by commas."""
 
@@ -300,7 +344,9 @@ def recorded_tags(
     return ",".join(
         f"{tag.key}:{recorded_value(tag, claims)}"
         for tag in tags
-        if not tag.cost_center_codes or code in tag.cost_center_codes
+        if tag.on_every_call
+        or code in tag.cost_center_codes
+        or pool_model_id in tag.pool_model_ids
     )
 
 
@@ -330,10 +376,9 @@ class TagPublication(MosaicModel):
     id: str
     name: str
     gateway_id: str
-    # What its policy records now, and what it will once applied.
+    # The tags its policy records now, and those an apply would add, change or stop recording.
     applied_keys: list[str]
-    wanted_keys: list[str]
-    waiting: bool
+    waiting_keys: list[str]
 
 
 class TagSettingsView(TagRules):
@@ -355,3 +400,5 @@ class TagPreviewRequest(MosaicModel):
 
 class TagPreview(MosaicModel):
     value: str
+    # The claim is one known to identify a person.
+    personal: bool = False

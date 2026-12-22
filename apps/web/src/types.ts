@@ -331,10 +331,10 @@ export interface AttributionPolicy {
   headerConflict: boolean
 }
 
-/** One cost center or model API a tag is on, with the value a static tag has there. */
+/** One cost center, model or MCP server a tag is on, with the value a static tag has there. */
 export interface TagUse {
   costCenterId?: string | null
-  modelApiId?: string | null
+  resource?: EntitlementResource | null
   value?: string | null
 }
 
@@ -358,6 +358,12 @@ export interface TagDefinition {
   values: TagAllowedValue[]
 }
 
+export interface TagPreview {
+  value: string
+  /** The claim is one known to identify a person. */
+  personal: boolean
+}
+
 /** A published model, pool or MCP server that records a tag, or will once it's applied. */
 export interface TagPublication {
   kind: 'model' | 'pool' | 'mcp'
@@ -365,8 +371,8 @@ export interface TagPublication {
   name: string
   gatewayId: string
   appliedKeys: string[]
-  wantedKeys: string[]
-  waiting: boolean
+  /** Tags an apply would add, change or stop recording. */
+  waitingKeys: string[]
 }
 
 export interface TagSettingsUpdate {

@@ -2070,6 +2070,7 @@ class ModelPoolService:
                     await load_tags(self._cost_centers, pool.tenant_id),
                     grants,
                     tokens=settings.entra_enabled,
+                    pool_id=pool.id,
                 ),
             ),
             warnings,

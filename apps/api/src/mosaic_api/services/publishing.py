@@ -37,6 +37,7 @@ from mosaic_api.domain import (
     DeclaredDeployment,
     DeploymentCapability,
     EntitlementBinding,
+    EntitlementResource,
     EntitlementSubjectKind,
     Gateway,
     GatewayPolicyCapabilities,
@@ -2021,7 +2022,11 @@ class PublishingService:
                     await load_tags(self._cost_centers, publication.tenant_id),
                     grants,
                     tokens=settings.entra_enabled,
-                    model_api_id=publication.model_api_id,
+                    resource=(
+                        EntitlementResource(kind="modelApi", id=publication.model_api_id)
+                        if publication.model_api_id is not None
+                        else None
+                    ),
                 ),
             ),
             warnings,

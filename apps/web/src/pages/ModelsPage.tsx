@@ -60,6 +60,7 @@ import { blankAnthropicDraft, isAnthropicHost, type AnthropicDraft } from '../an
 import { keyCheckCompany, keyCheckResult, keyHandling } from '../provider-key-check'
 import { PublishModelDialog } from '../components/PublishModelDialog'
 import { PageHeader } from '../components/PageHeader'
+import { PlaceTags } from '../components/PlaceTags'
 import { SectionLayout, usePageSection } from '../components/SectionLayout'
 import { RemovalDialog } from '../components/RemovalDialog'
 import { RowActions } from '../components/RowActions'
@@ -409,6 +410,7 @@ function PublishedModels({ onMessage, onPublish }: { onMessage: (message: string
             </dd></div>
             <div><dt>API path</dt><dd>/{publication.apiPath}</dd></div>
             <div><dt>Last applied</dt><dd>{lastAppliedLabel(publication)}</dd></div>
+            {publication.modelApiId && <div><dt>Tags</dt><dd><PlaceTags place={{ resource: { kind: 'modelApi', id: publication.modelApiId } }} /></dd></div>}
           </dl>
           {modelApis.isPending ? <Loading label="Loading catalog metadata" /> :
             modelApiFor(publication) ? <CatalogSummaryDetails

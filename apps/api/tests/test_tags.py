@@ -41,6 +41,10 @@ def claim_tag(key: str = "department", **values: Any) -> dict[str, Any]:
     return {"key": key, "label": key.title(), "source": "claim", "claim": key, **values}
 
 
+def on(kind: str, id_: str = "m", **scope: str) -> dict[str, Any]:
+    return {"resource": {"kind": kind, "id": id_, **scope}}
+
+
 def static_tag(key: str = "program", **values: Any) -> dict[str, Any]:
     return {"key": key, "label": key.title(), "source": "static", **values}
 
@@ -98,10 +102,12 @@ def test_ordinary_claims_are_neither_refused_nor_personal() -> None:
         ({"values": [{"match": "a", "value": "A B"}]}, "pattern"),
         ({"values": [{"match": "Sales", "value": "a"}, {"match": "SALES", "value": "b"}]}, "once"),
         ({"values": [{"match": str(n), "value": "a"} for n in range(51)]}, "at most 50"),
-        ({"uses": [{"model_api_id": "m", "value": "x"}]}, "from the caller's token"),
-        ({"uses": [{"model_api_id": "m"}, {"model_api_id": "m"}]}, "once"),
-        ({"uses": [{"model_api_id": "m", "cost_center_id": "c"}]}, "one cost center or one model"),
-        ({"uses": [{}]}, "one cost center or one model"),
+        ({"uses": [{**on("modelApi"), "value": "x"}]}, "from the caller's token"),
+        ({"uses": [on("modelApi"), on("modelApi")]}, "once"),
+        ({"uses": [{**on("mcpServer"), "cost_center_id": "c"}]}, "at a time"),
+        ({"uses": [{}]}, "at a time"),
+        ({"uses": [on("poolModel")]}, "scopeId naming its model pool"),
+        ({"uses": [on("product", scope_id="gateway")]}, "exact model API, pool model or MCP"),
     ],
 )
 def test_a_claim_tag_is_bounded_when_it_is_saved(values: dict[str, Any], message: str) -> None:
@@ -121,6 +127,13 @@ def test_a_claim_tag_is_bounded_when_it_is_saved(values: dict[str, Any], message
 def test_a_static_tag_has_a_plain_value_wherever_it_is_used(values: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
         TagDefinition.model_validate(static_tag(**values))
+
+
+def test_one_model_id_in_two_pools_is_two_places() -> None:
+    uses = [on("poolModel", "m", scope_id=pool) for pool in ("first", "second")]
+    assert len(TagDefinition.model_validate(claim_tag(uses=uses)).uses) == 2
+    with pytest.raises(ValueError, match="once"):
+        TagDefinition.model_validate(claim_tag(uses=[*uses, uses[0]]))
 
 
 def test_an_application_id_is_kept_whole_by_default() -> None:
@@ -189,8 +202,8 @@ async def test_a_tag_waits_for_an_apply_and_never_makes_a_grant_pending(estate: 
     )
     view = await save(estate, claim_tag(uses=[{"cost_center_id": CENTER}]))
     [model] = [item for item in view.publications if item.kind == "model"]
-    assert (model.id, model.waiting) == (estate.publication_id, True)
-    assert (model.applied_keys, model.wanted_keys) == ([], ["department"])
+    assert model.id == estate.publication_id
+    assert (model.applied_keys, model.waiting_keys) == ([], ["department"])
     assert 0 < view.policy_bytes < view.policy_limit_bytes == MAX_TAG_BYTES
 
     async def statuses() -> set[str]:
@@ -206,11 +219,17 @@ async def test_a_tag_waits_for_an_apply_and_never_makes_a_grant_pending(estate: 
     [model] = [
         item for item in (await service(estate).get(ACTOR)).publications if item.kind == "model"
     ]
-    assert (model.applied_keys, model.waiting) == (["department"], False)
+    assert (model.applied_keys, model.waiting_keys) == (["department"], [])
     publication = await estate.service.get_publication(ACTOR, estate.publication_id)
     assert publication.applied_access is not None
     [applied] = publication.applied_access.tags
     assert (applied.key, applied.cost_center_codes) == ("department", ["res"])
+    # Only what changed waits: this tag keeps fewer characters, and another is new.
+    view = await save(
+        estate, claim_tag(uses=[{"cost_center_id": CENTER}], max_length=10), claim_tag("team")
+    )
+    [model] = [item for item in view.publications if item.kind == "model"]
+    assert (model.applied_keys, model.waiting_keys) == (["department"], ["department"])
     # Turning tags off waits for an apply too, and then the policy forgets them.
     await save(estate, claim_tag(uses=[{"cost_center_id": CENTER}]), enabled=False)
     assert await statuses() == {"applied"}
@@ -226,8 +245,12 @@ async def test_a_tag_that_reaches_nothing_leaves_every_policy_as_it_was(estate: 
     before = await estate.fragments()
     await save(
         estate,
-        static_tag(uses=[{"cost_center_id": CENTER, "value": "apollo"},
-                         {"model_api_id": estate.model_id, "value": "chat"}]),
+        static_tag(
+            uses=[
+                {"cost_center_id": CENTER, "value": "apollo"},
+                *({"resource": item.model_dump(), "value": "x"} for item in estate.resources),
+            ]
+        ),
         claim_tag(),
     )
     assert await estate.fragments() == before
@@ -240,14 +263,23 @@ async def test_every_kind_of_resource_records_the_tags_that_reach_it(estate: Est
     await save(
         estate,
         claim_tag("department", uses=[{"cost_center_id": CENTER}]),
-        claim_tag("project", uses=[{"model_api_id": estate.model_id}]),
+        claim_tag("project", uses=[{"resource": estate.resources[0].model_dump()}]),
+        claim_tag("tool", uses=[{"resource": estate.resources[1].model_dump()}]),
+        claim_tag("pooled", uses=[{"resource": estate.resources[2].model_dump()}]),
         claim_tag("app", claim="azp", everywhere=True),
     )
     model, mcp, pool = await estate.snapshots()
-    assert [tag.key for tag in model.tags] == ["app", "department", "project"]
-    assert [tag.cost_center_codes for tag in model.tags] == [[], ["res"], []]
-    for snapshot in (mcp, pool):
-        assert [tag.key for tag in snapshot.tags] == ["app", "department"]
+    reached = [
+        {tag.key: (tag.cost_center_codes, tag.pool_model_ids) for tag in snapshot.tags}
+        for snapshot in (model, mcp, pool)
+    ]
+    shared = {"app": ([], []), "department": (["res"], [])}
+    assert reached == [
+        {**shared, "project": ([], [])},
+        {**shared, "tool": ([], [])},
+        # A pool serves several models, so its policy checks which one was called.
+        {**shared, "pooled": ([], ["pool-model"])},
+    ]
     for fragment in await estate.fragments():
         assert fragment.count('name="mosaic-tags"') == 2
 
@@ -304,7 +336,13 @@ async def test_saving_is_audited_and_never_overwrites_another_save(estate: Estat
 async def test_a_place_that_is_gone_is_refused_when_saved_and_left_out_when_read(
     estate: Estate,
 ) -> None:
-    for gone in ({"cost_center_id": "costCenter-gone"}, {"model_api_id": "model-gone"}):
+    for gone in (
+        {"cost_center_id": "costCenter-gone"},
+        on("modelApi", "gone"),
+        on("mcpServer", "gone"),
+        # The model exists, in another pool.
+        on("poolModel", "pool-model", scope_id="pool-gone"),
+    ):
         with pytest.raises(ValidationError) as refused:
             await save(estate, claim_tag(uses=[gone]))
         assert refused.value.details["reason"] == "unknownPlace"
@@ -397,7 +435,13 @@ def test_the_routes_round_trip_preview_and_refuse(client: TestClient) -> None:
     assert client.put(route, json=body).status_code == 409
 
     preview = {"definition": saved["definitions"][0], "text": "Human Resources"}
-    assert ok(client.post(f"{route}/preview", json=preview)) == {"value": "human-re"}
+    assert ok(client.post(f"{route}/preview", json=preview)) == {
+        "value": "human-re",
+        "personal": False,
+    }
+    # Trying a personal claim is allowed, so the console can warn before anything is saved.
+    who = {"definition": claim_tag("who", claim="upn"), "text": "megan@contoso.com"}
+    assert ok(client.post(f"{route}/preview", json=who))["personal"] is True
     static = client.post(f"{route}/preview", json={"definition": static_tag(), "text": "x"})
     assert static.status_code == 422
 

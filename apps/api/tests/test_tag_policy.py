@@ -51,6 +51,7 @@ from test_attribution_policy import (
 )
 from test_mcp_access_policy import _render as _render_mcp
 from test_mcp_access_policy import _snapshot as _mcp_snapshot
+from test_pool_policy_governed import GPT, MINI
 from test_pool_policy_governed import _render as _render_pool
 from test_pool_policy_governed import _snapshot as _pool_snapshot
 from test_trace_keys import check_trace_keys, trace_messages
@@ -88,14 +89,19 @@ class Tagged:
         return ET.fromstring(self.documents.fragment_xml)
 
     def call(
-        self, claims: dict[str, list[str]] | None, header: str | None = None, **values: Any
+        self,
+        claims: dict[str, list[str]] | None,
+        header: str | None = None,
+        *,
+        model: str = "gpt-4o",
+        **values: Any,
     ) -> Answer:
         return run_policy(
             self.fragment,
             Call(
                 claims=claims,
                 headers={} if header is None else {HEADER: header},
-                given={"mosaic-pool-model": "gpt-4o"},
+                given={"mosaic-pool-model": model},
                 **values,
             ),
         )
@@ -277,6 +283,30 @@ def test_a_cost_centers_tag_is_only_on_its_own_calls(kind: Kind) -> None:
         assert answer.trace["t"] == recorded_tags(
             tagged.tags, {**_claims(kind, caller), "team": ["Blue"]}, CODES[center]
         )
+
+
+def test_a_pool_models_tag_is_only_on_calls_to_it_or_to_its_cost_centers() -> None:
+    access = Access("pool").person(INSIGHTS).person(INSIGHTS).person(GENERAL, default=True)
+    access.grants[1] = access.grants[1].model_copy(update={"pool_model_id": MINI})
+    tagged = Tagged(
+        access,
+        tag("either", pool_model_ids=[MINI], cost_center_codes=["general"]),
+        tag("small", pool_model_ids=[MINI]),
+    )
+    claims = {**_claims("pool", _member(INSIGHTS)), "either": ["Yes"], "small": ["Yes"]}
+    for model, center, expected in (
+        ("gpt-4o-mini", INSIGHTS, "either:yes,small:yes"),
+        ("gpt-4o", INSIGHTS, ""),
+        ("gpt-4o", GENERAL, "either:yes"),
+    ):
+        answer = tagged.call(claims, CODES[center], model=model)
+        assert answer.allowed, (model, center)
+        assert answer.trace["t"] == expected, (model, center)
+        called = MINI if model == "gpt-4o-mini" else GPT
+        assert recorded_tags(tagged.tags, claims, CODES[center], called) == expected
+    details = " ".join(d for facet in tagged.documents.facets for d in facet.details)
+    assert "for calls charged to general and for calls to 1 of the pool's models" in details
+    assert describe_tag(tagged.tags[1], {MINI: "GPT-4o mini"}).endswith("for calls to GPT-4o mini")
 
 
 @pytest.mark.parametrize("kind", KINDS)

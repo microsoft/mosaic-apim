@@ -60,6 +60,7 @@ import type {
   AttributionPolicy,
   AttributionPolicyUpdate,
   TagDefinition,
+  TagPreview,
   TagSettings,
   TagSettingsUpdate,
   CostCenterSettings,
@@ -345,7 +346,7 @@ export interface MosaicApi extends AdminApi {
   getTags(): Promise<TagSettings>
   updateTags(payload: TagSettingsUpdate): Promise<TagSettings>
   /** What a claim's text would be recorded as. Nothing is stored. */
-  previewTag(payload: { definition: TagDefinition; text: string }): Promise<{ value: string }>
+  previewTag(payload: { definition: TagDefinition; text: string }): Promise<TagPreview>
   listCostCenterMembershipRequests(state?: string): Promise<AdminCostCenterMembershipRequest[]>
   getCostCenterMembershipRequest(id: string): Promise<AdminCostCenterMembershipRequest>
   approveCostCenterMembershipRequest(id: string, payload: { note?: string; acknowledgeMembershipChanges: true }): Promise<AdminCostCenterMembershipRequest>
@@ -1042,7 +1043,7 @@ export function useMosaicApi(): MosaicApi {
         request<AttributionCheckResult>('/api/v1/cost-center-attribution/check', { method: 'POST', body: payload }),
       getTags: () => request<TagSettings>('/api/v1/tags'),
       updateTags: (payload) => request<TagSettings>('/api/v1/tags', { method: 'PUT', body: payload }),
-      previewTag: (payload) => request<{ value: string }>('/api/v1/tags/preview', { method: 'POST', body: payload }),
+      previewTag: (payload) => request<TagPreview>('/api/v1/tags/preview', { method: 'POST', body: payload }),
       getBudgets: () => request<BudgetOverview>('/api/v1/budgets'),
       checkBudgets: () => request<BudgetOverview>('/api/v1/budgets/check', { method: 'POST' }),
       getCostCenterBudget: (id) =>

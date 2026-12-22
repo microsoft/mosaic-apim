@@ -9,7 +9,7 @@ or refusal does, so a claim can describe a call and never decide one.
 """
 
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from mosaic_api.domain import AppliedTag
 from mosaic_api.errors import ValidationError
@@ -59,10 +59,11 @@ def _tag_lines(tag: AppliedTag, index: int) -> list[str]:
             "}",
         ]
     lines.append(f"tags = tags + {_literal(f',{tag.key}:')} + {value};")
-    if tag.cost_center_codes:
-        charged = " || ".join(f"center == {_literal(code)}" for code in tag.cost_center_codes)
-        return [f"if ({charged}) {{", *lines, "}"]
-    return lines
+    if tag.on_every_call:
+        return lines
+    applies = [f"center == {_literal(code)}" for code in tag.cost_center_codes]
+    applies += [f"model == {_literal(model)}" for model in tag.pool_model_ids]
+    return [f"if ({' || '.join(applies)}) {{", *lines, "}"]
 
 
 def _tags_expression(tags: Sequence[AppliedTag]) -> str:
@@ -74,6 +75,11 @@ def _tags_expression(tags: Sequence[AppliedTag]) -> str:
     ]
     if any(tag.cost_center_codes for tag in tags):
         lines.append('var center = (string)context.Variables["mosaic-cost-center"];')
+    if any(tag.pool_model_ids for tag in tags):
+        # The pool model the call was matched to, which a pool's policy sets before its grant.
+        lines.append(
+            'var model = context.Variables.GetValueOrDefault<string>("mosaic-pool-model-id", "");'
+        )
     for index, tag in enumerate(tags):
         lines += _tag_lines(tag, index)
     return _expression([*lines, 'return tags == "" ? "" : tags.Substring(1);'])
@@ -98,7 +104,7 @@ def append_tags(parent: ET.Element, tags: Sequence[AppliedTag]) -> list[tuple[st
     if size > MAX_TAG_BYTES:
         raise ValidationError(
             f"These tags would add {size:,} bytes to the policy; the most they may add is "
-            f"{MAX_TAG_BYTES:,}. Use fewer allowed values or cost centers.",
+            f"{MAX_TAG_BYTES:,}. Use fewer allowed values or places.",
             details={"reason": "tagsTooLarge", "bytes": size, "limit": MAX_TAG_BYTES},
         )
     _variable(parent, TAGS_VARIABLE, _tags_expression(tags))
@@ -111,7 +117,9 @@ def describe_tags(tags: Sequence[AppliedTag]) -> list[str]:
     return [f"Tag {tag.key}: {describe_tag(tag)}" for tag in tags]
 
 
-def describe_tag(tag: AppliedTag) -> str:
+def describe_tag(tag: AppliedTag, models: Mapping[str, str] | None = None) -> str:
+    """One tag in words. ``models`` names a pool's models by ID, where the reader has the pool."""
+
     parts = [f"records the caller's {tag.claim} claim"]
     if tag.personal:
         parts.append("which identifies a person")
@@ -121,8 +129,13 @@ def describe_tag(tag: AppliedTag) -> str:
     else:
         parts.append(f"cleaned and cut to {tag.max_length} characters")
     parts.append(f"or {tag.fallback} when the token has none")
+    reached = []
     if tag.cost_center_codes:
-        parts.append(f"for calls charged to {', '.join(tag.cost_center_codes)}")
-    else:
-        parts.append("for every call")
+        reached.append(f"for calls charged to {', '.join(tag.cost_center_codes)}")
+    if tag.pool_model_ids and models is not None:
+        names = sorted(models.get(model, model) for model in tag.pool_model_ids)
+        reached.append(f"for calls to {', '.join(names)}")
+    elif count := len(tag.pool_model_ids):
+        reached.append(f"for calls to {count} of the pool's models")
+    parts.append(" and ".join(reached) or "for every call")
     return "; ".join(parts)
