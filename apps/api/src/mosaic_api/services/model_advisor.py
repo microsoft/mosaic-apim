@@ -133,7 +133,11 @@ class ModelAdvisorService:
         if settings.resource is not None:
             offered = await self._assistant.offerings(actor)
             name = next(
-                (item.summary.display_name for item in offered if item.resource == settings.resource),
+                (
+                    item.summary.display_name
+                    for item in offered
+                    if item.resource == settings.resource
+                ),
                 None,
             )
         previous = await self._repository.get_advisory(actor.tenant_id, self._id(view))

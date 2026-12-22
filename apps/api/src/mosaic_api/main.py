@@ -1323,7 +1323,10 @@ def create_app(
         if notification_loops:
             for worker in feature_workers:
                 worker.start()
-        if app_settings.environment is not Environment.TEST:
+        if (
+            app_settings.model_onboarding_enabled
+            and app_settings.environment is not Environment.TEST
+        ):
             onboarding_worker.start()
         notification_task = (
             asyncio.create_task(
