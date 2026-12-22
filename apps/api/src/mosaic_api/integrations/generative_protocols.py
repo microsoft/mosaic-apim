@@ -173,6 +173,19 @@ def publication_blockers(provider: str, auth_mode: str | None = None) -> tuple[s
     )
 
 
+def boundary_notice(provider: str, url: str) -> str:
+    """What an administrator should know before sending calls to a provider outside Azure.
+
+    It informs and never blocks: where a customer's data may go is the customer's decision.
+    """
+
+    destination = "Google Cloud" if provider == "googleVertex" else urlsplit(url).hostname
+    return (
+        f"Prompts, images and function messages leave Azure for {destination}. Azure's regions and "
+        "compliance commitments don't cover them there, so check that provider's own."
+    )
+
+
 def admit_custom_chat_url(url: str) -> str:
     """Validate public-host syntax only; never claim this proves DNS or gateway egress.
 

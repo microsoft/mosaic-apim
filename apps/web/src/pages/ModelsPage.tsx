@@ -41,7 +41,7 @@ import { DeploymentPoolsCell, EndpointPoolsCard } from '../components/EndpointPo
 import { poolsByDeployment, useEndpointPools } from '../endpoint-pools'
 import { GuidedRelease, GuidedReleaseProgress } from '../components/GuidedRelease'
 import {
-  ExternalEndpointGuidance, ExternalEndpointReadiness, VertexEndpointFields,
+  BoundaryNotice, ExternalEndpointGuidance, ExternalEndpointReadiness, VertexEndpointFields,
 } from '../components/ExternalEndpointFields'
 import {
   blankDeclaration,
@@ -1956,6 +1956,7 @@ function ModelEndpoints({ onMessage, onReview }: {
                     />
                   </>
                 )}
+                {(mode === 'vertex' || mode === 'compatible') && <BoundaryNotice vertex={mode === 'vertex'} />}
                 {mode === 'vertex' && <>
                   <VertexEndpointFields value={vertex} onChange={(value) => {
                     if (value.authMode !== vertex.authMode) setSecretUri('')

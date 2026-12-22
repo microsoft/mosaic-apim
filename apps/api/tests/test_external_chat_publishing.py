@@ -212,6 +212,9 @@ async def test_apply_writes_a_verified_backend_and_never_sees_the_key(confirmed:
     assert plan.executable is True and plan.execution_blocked_reasons == []
     assert [check.state for check in plan.execution_checks] == ["confirmed"] * 3
     assert any("never follows a redirect" in warning for warning in plan.warnings)
+    assert plan.warnings[0].startswith(
+        "Prompts, images and function messages leave Azure for models.example.com."
+    )
     run = await harness.service.apply(ACTOR, publication_id, plan.id)
     await harness.service.wait_for_idle()
 

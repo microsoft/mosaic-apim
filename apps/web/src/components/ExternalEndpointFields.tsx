@@ -1,4 +1,6 @@
-import { Badge, Field, Input, Select, Text, Title3 } from '@fluentui/react-components'
+import {
+  Badge, Field, Input, MessageBar, MessageBarBody, MessageBarTitle, Select, Text, Title3,
+} from '@fluentui/react-components'
 import type { ModelEndpoint, PublishPlan, VertexConfiguration } from '../types'
 import { ReadinessChecklist } from './ReadinessChecklist'
 import styles from '../pages/ModelsPage.module.css'
@@ -40,6 +42,15 @@ export function VertexEndpointFields({ value, onChange }: {
         Declaring this model does not prove availability or permission.</Text>
     </Field>
   </>
+}
+
+/** Said before anyone registers: where calls go is the customer's decision, made knowingly. */
+export function BoundaryNotice({ vertex }: { vertex: boolean }) {
+  return <MessageBar intent="warning" layout="multiline"><MessageBarBody>
+    <MessageBarTitle>Your data leaves Azure</MessageBarTitle>
+    Prompts, images and function messages go to {vertex ? 'Google Cloud' : 'the provider at this address'}.
+    Azure’s regions and compliance commitments don’t cover them there, so check that provider’s own.
+  </MessageBarBody></MessageBar>
 }
 
 /** The endpoint page's short answer. The review holds the checks themselves. */
@@ -84,9 +95,9 @@ export function ExternalEndpointGuidance({ vertex }: { vertex: boolean }) {
     <h3>Save configuration, not access</h3>
     <Text block>Registration stores an endpoint, credential references and exact model declarations.
       It makes no provider calls, deploys nothing and grants nobody access.</Text>
-    <h3>{vertex ? 'Google processes requests' : 'The approved backend processes requests'}</h3>
-    <Text block>Prompts, inline images and application-executed function messages leave MOSAIC’s
-      Azure boundary. Remote image references and provider-hosted tools are outside this release.</Text>
+    <h3>What callers can send</h3>
+    <Text block>Text, inline PNG or JPEG images, and functions their own application runs. Remote
+      images and tools the provider runs are refused.</Text>
     <h3>Evidence before publication</h3>
     <Text block>{vertex
       ? 'Federation, signing credentials and Google authorization keys are separate contracts. Gateway authentication, native streaming and accounting remain unverified; unsupported execution stays blocked.'

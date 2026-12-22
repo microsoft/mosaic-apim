@@ -119,6 +119,7 @@ from mosaic_api.integrations.bedrock import (
 from mosaic_api.integrations.chat_policy import CHAT_FORWARD_NOTES, is_external_chat
 from mosaic_api.integrations.generative_protocols import (
     CONTRACT_VERSION,
+    boundary_notice,
     custom_operation_url,
     publication_blockers,
     runtime_proofs,
@@ -259,6 +260,15 @@ class _Backend:
 
     origin: str
     key_secret: str | None = None
+
+
+_VERTEX_FIELD_LABELS = {
+    "project_id": "Google Cloud project",
+    "location": "Google Cloud location",
+    "api_version": "Google API version",
+    "service_account": "Google service account",
+    "workload_identity_audience": "Google federation audience",
+}
 
 
 def _external_blockers(endpoint: ModelEndpoint) -> tuple[str, ...]:
@@ -1344,11 +1354,15 @@ class PublishingService:
                     endpoint.vertex.project_id, publication.deployment_name, streaming=stream
                 ) for stream in (False, True)
             ]
-            authentication = endpoint.vertex.auth_mode
+            authentication = (
+                "Keyless sign-in to Google"
+                if endpoint.vertex.auth_mode == "workloadIdentityFederation"
+                else "A stored Google credential"
+            )
             configuration = endpoint.vertex.model_dump(mode="json")
         elif endpoint.compatible_chat:
             routes = [custom_operation_url(str(endpoint.endpoint))]
-            authentication = "apiKey"
+            authentication = "API key from Key Vault"
             configuration = {"compatibleChat": True}
         else:
             raise ValidationError("Native Vertex configuration is missing")
@@ -1373,36 +1387,39 @@ class PublishingService:
         digest = hashlib.sha256(json.dumps(intent, sort_keys=True).encode()).hexdigest()
         review = review_snapshot(publication, None)
         review.fields.extend([
-            ReviewField(key="external/contractVersion", category="Routing",
-                        label="Offline protocol contract", value=CONTRACT_VERSION),
-            ReviewField(key="external/gateway", category="Routing",
-                        label="Gateway record (not checked)", value=gateway.id),
             ReviewField(key="external/environment", category="Routing",
-                        label="Exact endpoint environment",
-                        value=endpoint.environment or "Unassigned"),
+                        label="Environment", value=endpoint.environment or "Unassigned"),
             ReviewField(key="external/authMode", category="Authentication",
-                        label="Selected backend authentication", value=authentication),
+                        label="How the gateway signs in", value=authentication),
+            ReviewField(key="external/contractVersion", category="Routing",
+                        label="Request format version", value=CONTRACT_VERSION),
+            ReviewField(key="external/gateway", category="Routing",
+                        label="Gateway record", value=gateway.id),
             ReviewField(key="external/credential", category="Authentication",
-                        label="Credential reference (not read)",
-                        value=endpoint.credential_reference_id or "No secret: explicit WIF"),
+                        label="Credential record",
+                        value=endpoint.credential_reference_id or "None: no key is stored"),
         ])
         for key, value in configuration.items():
-            review.fields.append(ReviewField(
-                key=f"external/configuration/{key}", category="Authentication",
-                label=f"Declared backend {key}", value=str(value),
-            ))
+            if (label := _VERTEX_FIELD_LABELS.get(key)) is not None:
+                review.fields.append(ReviewField(
+                    key=f"external/configuration/{key}", category="Authentication",
+                    label=label, value=str(value),
+                ))
         for index, route in enumerate(routes):
             review.fields.append(ReviewField(
                 key=f"external/routes/{index}", category="Routing",
-                label="Exact proposed upstream operation", value="POST " + route,
+                label="Calls go to" if index == 0 else "Streamed calls go to",
+                value="POST " + route,
             ))
         settings = publication.governed_access
         if settings is not None:
             review.fields.extend([
                 ReviewField(key="external/callerKeys", category="Authentication",
-                            label="Desired caller keys", value=str(settings.keys_enabled)),
+                            label="Callers can use a key",
+                            value="Yes" if settings.keys_enabled else "No"),
                 ReviewField(key="external/callerEntra", category="Authentication",
-                            label="Desired caller Entra", value=str(settings.entra_enabled)),
+                            label="Callers can use a Microsoft Entra token",
+                            value="Yes" if settings.entra_enabled else "No"),
             ])
         plan = PublishPlan(
             id=new_id("publishplan"), tenant_id=actor.tenant_id,
@@ -1411,8 +1428,9 @@ class PublishingService:
             execution_checks=_execution_checks(endpoint),
             actor_object_id=actor.object_id,
             warnings=[
-                "Offline review only. No live collisions, credentials, permissions, availability, "
-                "network reachability, policy compilation or inference were checked.",
+                boundary_notice(endpoint.provider, str(endpoint.endpoint)),
+                "This review read MOSAIC's saved settings only. It didn't check the gateway, the "
+                "key, the provider or the model.",
                 *blockers,
             ],
             review=PlanReview(
@@ -2210,6 +2228,7 @@ class PublishingService:
         if endpoint.is_bedrock():
             warnings.extend(BEDROCK_NOTES)
         if is_external_chat(publication):
+            warnings.append(boundary_notice(endpoint.provider, str(endpoint.endpoint)))
             warnings.extend(CHAT_FORWARD_NOTES)
         runtime = next(
             (item for item in endpoint.runtime_access if item.gateway_id == gateway.id), None

@@ -48,7 +48,6 @@ CHAT_REQUEST_REFUSED = (
     "and JPEG images, and function tools that your application runs."
 )
 CHAT_FORWARD_NOTES: tuple[str, ...] = (
-    "Prompts, inline images and function messages leave Azure for the approved address.",
     "The gateway checks the server's certificate chain and name before it sends the key, and never "
     "follows a redirect.",
     "MOSAIC doesn't send the key to the provider to check it, so an authorized gateway request is "

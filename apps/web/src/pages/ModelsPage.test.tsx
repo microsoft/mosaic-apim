@@ -3167,6 +3167,7 @@ describe('ModelsPage model endpoints', () => {
       provider: 'openAiCompatible', compatibleChat: true, authMode: 'apiKey', status: 'pending',
       azureResourceId: null, endpoint: 'https://fictional-models.example.com/openai/v1',
       access: {
+        ...(unprovenChecks ? {} : CURRENT_CHECK),
         canRead: false, evaluation: 'notEvaluated', missingActions: [], unprovenChecks,
         message: unprovenChecks ? 'Not proven on a real gateway.' : 'MOSAIC read the API key from Key Vault.',
       },
@@ -3177,7 +3178,7 @@ describe('ModelsPage model endpoints', () => {
       const endpoint = chatEndpoint(['Calls reach only the approved host', 'Token limits and usage'])
       api.listModelEndpoints.mockResolvedValue([endpoint])
       renderPage('/models?tab=endpoints')
-      await user.click(await screen.findByRole('button', { name: new RegExp(endpoint.name) }))
+      await user.click(await screen.findByRole('button', { name: new RegExp(`^${endpoint.name}`) }))
       expect(await screen.findByRole('heading', { name: 'Ready to publish?' })).toBeVisible()
       expect(screen.getByText('2 gateway checks not proven')).toBeVisible()
       expect(screen.getByRole('button', { name: 'Check configuration' })).toBeVisible()
@@ -3189,7 +3190,7 @@ describe('ModelsPage model endpoints', () => {
       const endpoint = chatEndpoint()
       api.listModelEndpoints.mockResolvedValue([endpoint])
       renderPage('/models?tab=endpoints')
-      await user.click(await screen.findByRole('button', { name: new RegExp(endpoint.name) }))
+      await user.click(await screen.findByRole('button', { name: new RegExp(`^${endpoint.name}`) }))
       expect(await screen.findByText(/MOSAIC doesn't check this key with the provider/)).toBeVisible()
       expect(screen.getByRole('button', { name: 'Check access' })).toBeVisible()
       expect(screen.queryByRole('heading', { name: 'Ready to publish?' })).not.toBeInTheDocument()

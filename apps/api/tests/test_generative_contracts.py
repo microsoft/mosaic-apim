@@ -473,6 +473,14 @@ async def test_draft_save_and_review_are_offline_but_apply_is_blocked(
     assert plan.execution_blocked_reasons and plan.steps == []
     assert plan.review is not None and plan.review.target.fields
     assert any("POST https://" in field.value for field in plan.review.target.fields)
+    destination = "Google Cloud" if endpoint.vertex else "models.example.com"
+    assert f"leave Azure for {destination}." in plan.warnings[0]
+    shown = {field.label: field.value for field in plan.review.target.fields}
+    assert shown["How the gateway signs in"] == (
+        "Keyless sign-in to Google" if endpoint.vertex else "API key from Key Vault"
+    )
+    # Raw setting names and codes never reach the page.
+    assert not {"apiKey", "workloadIdentityFederation"} & set(shown.values())
     assert any("No APIM resources" in impact for impact in plan.review.impact)
     assert plan.model_dump(by_alias=True)["executable"] is False
     assert plan.model_dump(by_alias=True)["executionBlockedReasons"]

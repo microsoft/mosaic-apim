@@ -70,6 +70,12 @@ It is always a governed publication. After MOSAIC's authorization and limits, th
 - An inherited gateway or product policy that customizes the backend section stops the review,
   because this policy replaces the inherited forward and would drop it.
 
+### Say where the data goes, and let the customer choose
+
+Registration and the review both say that prompts, images and function messages leave Azure for the
+named provider. The notice informs and never blocks: whether that's acceptable is the customer's
+decision. It doesn't loosen any of the checks above.
+
 ### Base paths
 
 An address can have a base path of up to six plain segments, such as `/openai/v1`. With no path,

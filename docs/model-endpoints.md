@@ -150,6 +150,10 @@ connection throughout. See [ADR 0028](adr/0028-reviewed-azure-model-deployment.m
 These models run outside Azure, so MOSAIC can't discover them. You register the address, the exact
 model IDs and, where one is needed, the Key Vault secret that holds the key.
 
+**Your data leaves Azure.** Prompts, images and function messages go to the provider you register.
+Azure's regions and compliance commitments don't cover them there. MOSAIC says so when you register
+and again in the review, and leaves the decision to you.
+
 **Register**, **Review**, **Apply publication**, and **Grant and connect** are separate steps.
 Registering saves settings only: it reads no key, contacts no provider and gives nobody access.
 
