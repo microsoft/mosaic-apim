@@ -71,7 +71,7 @@ MOSAIC checks this before it claims the run, so a refusal leaves nothing to reco
   resources and MOSAIC's record stay. This is a known gap.
 - This decision left usage and spending on self-hosted gateways unmeasured, because
   [ADR 0019](0019-usage-telemetry.md) reads resource logs that these gateways don't send.
-  [ADR 0040](0040-self-hosted-usage.md) counts them from Application Insights.
+  [ADR 0043](0043-self-hosted-usage.md) counts them from Application Insights.
 
 ## Alternatives considered
 

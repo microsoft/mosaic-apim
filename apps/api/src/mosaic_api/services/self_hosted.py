@@ -42,7 +42,7 @@ from mosaic_api.integrations.apim.client import JsonObject, self_hosted_gateway_
 from mosaic_api.repositories import GatewayRepository
 
 SELF_HOSTED_IMAGE = "2.13.2"
-# Version 2 added the traces and token metric MOSAIC counts usage from. See ADR 0040.
+# Version 2 added the traces and token metric MOSAIC counts usage from. See ADR 0043.
 RUNTIME_RULES = "self-hosted-chat/2"
 MCP_RUNTIME_RULES = "self-hosted-mcp/2"
 CHECKS = {
