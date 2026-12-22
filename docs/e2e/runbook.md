@@ -836,9 +836,11 @@ simulated or it has no usage report.
 
 ## Probe the weekly call quota
 
-Finding O28 in the [roadmap](roadmap.md#findings) needs API Management itself to accept and run the
-counter key MOSAIC generates for a weekly call quota. This probe tests that key alone, on a
-throwaway API that MOSAIC doesn't manage. It needs no deployment, grant, publication or model call.
+This probe checks that API Management itself accepts and runs the counter key MOSAIC generates for a
+weekly call quota. It passed on 22 December 2026, as finding O28 in the
+[roadmap](roadmap.md#findings) records. Run it again if that key changes. It tests the key alone, on
+a throwaway API that MOSAIC doesn't manage, and needs no deployment, grant, publication or model
+call.
 
 Run it only on a non-production gateway whose owner has approved it. For about ten minutes it
 leaves an address that anyone can call without a key, which returns only a fixed policy result.
