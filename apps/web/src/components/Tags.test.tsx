@@ -107,7 +107,8 @@ describe('Tags', () => {
     await user.click(await screen.findByRole('button', { name: 'Add a tag' }))
     await user.click(screen.getByRole('radio', { name: /^Chosen cost centers/ }))
     await user.click(screen.getByText('Models'))
-    expect(screen.getByRole('checkbox', { name: 'Chat' })).toBeVisible()
+    // Fluent draws its checkbox over a transparent input, so the open group is what shows it.
+    expect(screen.getByRole('checkbox', { name: 'Chat' }).closest('details')).toHaveAttribute('open')
     expect(screen.queryByRole('checkbox', { name: 'Imported model' })).not.toBeInTheDocument()
   })
 

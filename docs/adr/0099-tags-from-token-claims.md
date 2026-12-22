@@ -88,7 +88,7 @@ could make it lose tokens. Tags stay in the trace.
 | The first tag that accepts any value | About 1.3 KB |
 | Each further one | About 0.7 KB |
 | Each allowed value | About 0.1 KB |
-| Limiting a tag to chosen places | About 0.1 KB, and 33 bytes for each cost center |
+| Limiting a tag to chosen places | About 0.1 KB, then 33 bytes for each cost center and 67 for each pool model |
 
 A fragment may be 512 KB. Tags may take 32 KB of it, checked when they're saved and when a policy is
 compiled. A tenant can define 20 tags, 8 of them from claims, each with up to 50 allowed values.

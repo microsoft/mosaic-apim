@@ -291,7 +291,7 @@ def applied_tags(
     if not held:
         return []
     codes = {grant.cost_center_id: grant.cost_center_code for grant in held}
-    models = {getattr(grant, "pool_model_id", None) for grant in held} - {None}
+    models: set[str] = {grant.pool_model_id for grant in held if hasattr(grant, "pool_model_id")}
     tags: list[AppliedTag] = []
     for item in rules.definitions:
         if item.source != "claim":

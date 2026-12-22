@@ -422,6 +422,8 @@ def test_what_each_tag_adds_to_a_policy_is_what_the_adr_says() -> None:
     assert one_listed < 1_100
     assert (ten_listed - one_listed) / 9 < 110
     assert scoped - one < 140
+    pooled = [tag("department", pool_model_ids=[GPT, MINI][:number]) for number in (1, 2)]
+    assert tag_policy_bytes([pooled[1]]) - tag_policy_bytes([pooled[0]]) < 75
     assert MAX_TAG_BYTES < MAX_FRAGMENT_BYTES / 10
 
 
