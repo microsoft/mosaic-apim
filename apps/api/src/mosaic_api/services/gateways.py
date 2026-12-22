@@ -39,6 +39,7 @@ from mosaic_api.domain import (
     ImportRequest,
     ImportSelection,
     ManagementMode,
+    McpPublication,
     McpServer,
     McpServerCandidate,
     McpServerCandidateList,
@@ -46,7 +47,11 @@ from mosaic_api.domain import (
     ModelApiCandidate,
     ModelApiCandidateList,
     ModelApiCatalogUpdate,
+    Publication,
     PublicationStatus,
+    SelfHostedEvidence,
+    SelfHostedEvidenceCreate,
+    SelfHostedEvidenceSummary,
     SelfHostedGateway,
     SelfHostedGatewayCandidate,
     SelfHostedGatewayCreate,
@@ -92,7 +97,13 @@ from mosaic_api.services.model_access import (
     scope_lease,
 )
 from mosaic_api.services.policy_capabilities import resolve_resource_policy_capabilities
-from mosaic_api.services.self_hosted import child_candidate, ingress_origin
+from mosaic_api.services.self_hosted import (
+    child_candidate,
+    evidence_record,
+    ingress_origin,
+    publication_evidence,
+    recorded_evidence,
+)
 
 logger = structlog.get_logger()
 
@@ -266,6 +277,66 @@ class GatewayService:
             await self._repository.delete_self_hosted_gateway(
                 record, self._audit(actor, "gateway.runtimeRemoved", gateway_id)
             )
+
+    async def _registered_runtime(
+        self, actor: Actor, gateway_id: str, runtime_id: str
+    ) -> SelfHostedGateway:
+        await self.get_gateway(actor, gateway_id)
+        runtime = await self._repository.get_self_hosted_gateway(actor.tenant_id, runtime_id)
+        if runtime is None or runtime.parent_gateway_id != gateway_id:
+            raise NotFoundError("The self-hosted gateway was not found on this APIM service.")
+        return runtime
+
+    async def _runtime_publications(
+        self, actor: Actor, runtime: SelfHostedGateway
+    ) -> list[Publication | McpPublication]:
+        models = await self._repository.list_publications(
+            actor.tenant_id, gateway_id=runtime.parent_gateway_id
+        )
+        servers = await self._repository.list_mcp_publications(
+            actor.tenant_id, gateway_id=runtime.parent_gateway_id
+        )
+        found: list[Publication | McpPublication] = [*models, *servers]
+        return [
+            item for item in found
+            if item.runtime_target is not None and item.runtime_target.runtime_id == runtime.id
+        ]
+
+    async def self_hosted_evidence(
+        self, actor: Actor, gateway_id: str, runtime_id: str
+    ) -> SelfHostedEvidenceSummary:
+        """Where each publication on a runtime stands, and its most recent proof runs."""
+
+        runtime = await self._registered_runtime(actor, gateway_id, runtime_id)
+        reader = recorded_evidence(self._repository)
+        records = await self._repository.list_self_hosted_evidence(
+            actor.tenant_id, runtime_id=runtime.id
+        )
+        return SelfHostedEvidenceSummary(
+            runtime_id=runtime.id,
+            publications=[
+                await publication_evidence(reader, item)
+                for item in await self._runtime_publications(actor, runtime)
+            ],
+            records=records[::-1][:50],
+        )
+
+    async def record_self_hosted_evidence(
+        self, actor: Actor, gateway_id: str, runtime_id: str, payload: SelfHostedEvidenceCreate
+    ) -> SelfHostedEvidence:
+        """Record what a proof run measured. It writes nothing to API Management."""
+
+        runtime = await self._registered_runtime(actor, gateway_id, runtime_id)
+        publication = next(
+            (item for item in await self._runtime_publications(actor, runtime)
+             if item.id == payload.publication_id), None,
+        )
+        if publication is None:
+            raise NotFoundError("The publication isn't on this self-hosted gateway.")
+        record = evidence_record(runtime, publication, payload, actor.object_id)
+        return await self._repository.add_self_hosted_evidence(
+            record, self._audit(actor, "gateway.runtimeEvidenceRecorded", runtime.id)
+        )
 
     async def register(self, actor: Actor, request: GatewayCreate) -> Gateway:
         if request.azure_connection_id is not None or request.azure_cloud != "commercial":

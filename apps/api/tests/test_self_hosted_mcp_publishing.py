@@ -11,6 +11,7 @@ from mosaic_api.domain import (
     GatewayRuntimeChoice,
     McpAuthMode,
     McpPublication,
+    PrincipalKind,
     PublicationStatus,
     PublishAction,
     PublishedResourceKind,
@@ -33,7 +34,7 @@ DISCOVERY = "gateways/plant-edge/apis/mosaic-mcp-metadata"
 NATIVE = f"gateways/plant-edge/apis/{SERVER}"
 
 
-async def verified(scope: str) -> RuntimeEvidence:
+async def verified(_tenant_id: str, scope: str) -> RuntimeEvidence:
     now = utc_now()
     return RuntimeEvidence(
         scope,
@@ -79,12 +80,15 @@ async def apply_local(harness: Harness, publication_id: str):
     return result
 
 
-async def test_unqualified_mcp_review_lists_both_links_and_never_admits_apply() -> None:
+async def test_unqualified_mcp_review_lists_both_links_and_never_admits_a_caller() -> None:
     harness, choice = await prepare()
     with pytest.raises(ValidationError, match="workload identity"):
         await harness.create(runtime_target=choice)
     await local_endpoint(harness)
     publication_id = await harness.create(runtime_target=choice)
+    server_id = (await harness.service.get_publication(ACTOR, publication_id)).mcp_server_id
+    user = await harness.principal("caller", "11111111-1111-1111-1111-111111111111")
+    await harness.entitlement("grant", "user", user.id, server_id)
     plan = await harness.service.plan(ACTOR, publication_id)
     assert plan.runtime_snapshot is None and plan.runtime_review is not None
     assert plan.runtime_review.association_id == f"{RESOURCE_ID}/{NATIVE}"
@@ -92,6 +96,55 @@ async def test_unqualified_mcp_review_lists_both_links_and_never_admits_apply() 
     assert plan.runtime_review.operation_path.endswith("/mcp")
     assert plan.runtime_review.discovery_path.startswith("/.well-known/")
     assert any("OAuth discovery" in item for item in plan.runtime_review.blockers)
+    with pytest.raises(ConflictError, match="not verified"):
+        await harness.service.apply(ACTOR, publication_id, plan.id)
+    assert not harness.apim.writes
+
+
+async def test_changing_how_the_runtime_signs_in_to_the_server_needs_new_evidence() -> None:
+    harness, choice = await prepare()
+    await local_endpoint(harness)
+    scopes: list[str] = []
+
+    async def watch(_tenant_id: str, scope: str) -> None:
+        scopes.append(scope)
+
+    harness.service._self_hosted_evidence = watch
+    publication_id = await harness.create(runtime_target=choice)
+    await harness.service.plan(ACTOR, publication_id)
+    # A stored endpoint's method is the plain string, not the enum. Neither changes the scope.
+    await harness.set_endpoint(
+        auth_mode="managedIdentity", resource_audience="api://mcp-workload",
+    )
+    await harness.service.plan(ACTOR, publication_id)
+    await harness.set_endpoint(
+        auth_mode="managedIdentity", resource_audience="api://another-workload",
+    )
+    await harness.service.plan(ACTOR, publication_id)
+    assert scopes[0] == scopes[1] != scopes[2]
+
+
+async def test_an_mcp_application_grant_needs_every_check_not_only_the_qualifying_ones() -> None:
+    harness, choice = await prepare()
+    await local_endpoint(harness)
+
+    async def qualifying_only(_tenant_id: str, scope: str) -> RuntimeEvidence:
+        now = utc_now()
+        return RuntimeEvidence(
+            scope, MCP_RUNTIME_RULES, now - timedelta(minutes=1), now + timedelta(minutes=1),
+            frozenset({"ingress", "topology"}),
+        )
+
+    harness.service._self_hosted_evidence = qualifying_only
+    publication_id = await harness.create(runtime_target=choice)
+    server_id = (await harness.service.get_publication(ACTOR, publication_id)).mcp_server_id
+    application = await harness.principal(
+        "worker", "22222222-2222-2222-2222-222222222222", kind=PrincipalKind.SERVICE_PRINCIPAL
+    )
+    await harness.entitlement("grant", "application", application.id, server_id)
+    plan = await harness.service.plan(ACTOR, publication_id)
+    assert plan.runtime_review and plan.runtime_review.stage == "open"
+    assert len(plan.runtime_review.blockers) == len(MCP_CHECKS) - 2
     with pytest.raises(ConflictError, match="not verified"):
         await harness.service.apply(ACTOR, publication_id, plan.id)
     assert not harness.apim.writes

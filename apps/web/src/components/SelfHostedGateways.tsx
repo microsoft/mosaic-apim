@@ -2,6 +2,7 @@ import { Badge, Button, Field, Input, Select, Text } from '@fluentui/react-compo
 import { AddRegular } from '@fluentui/react-icons'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useMosaicApi } from '../api'
 import type { Gateway, SelfHostedGateway } from '../types'
 import { EmptyState, ErrorState, Loading } from './AsyncState'
@@ -9,6 +10,8 @@ import { runtimeQueryKey, runtimeRefusal, useGatewayRuntimes } from './GatewayRu
 import { ResourceWorkbench } from './ResourceWorkbench'
 import { WorkspaceEditorFrame } from './WorkspaceEditorFrame'
 import { completeWorkspaceNavigation } from './WorkspaceLeaveGuard'
+import { RecordProofRun } from './RuntimeEvidence'
+import { confirmedCount, evidenceQueryKey, stageLabel } from '../self-hosted-evidence'
 import styles from './SelfHostedGateways.module.css'
 
 export function SelfHostedGateways({ parents }: { parents: Gateway[] }) {
@@ -57,7 +60,7 @@ export function SelfHostedGateways({ parents }: { parents: Gateway[] }) {
     </div>}
     renderDetail={(item) => <section className={styles.details}>
       <h2>{item.gatewayName}</h2>
-      <Badge appearance="tint" color="warning">{runtimeRefusal(parent, item) || 'Runtime unconfirmed'}</Badge>
+      {runtimeRefusal(parent, item) && <Badge appearance="tint" color="warning">{runtimeRefusal(parent, item)}</Badge>}
       <dl>
         <div><dt>Parent APIM service</dt><dd>{parent?.name} · {parent?.managementMode === 'manage' ? 'Manage' : 'Observe'}</dd></div>
         <div><dt>Local caller ingress</dt><dd><code>{item.ingressOrigin}</code></dd></div>
@@ -65,6 +68,7 @@ export function SelfHostedGateways({ parents }: { parents: Gateway[] }) {
         <div><dt>Registered</dt><dd>{new Date(item.createdAt).toLocaleString()}</dd></div>
       </dl>
       <Text block size={200}>These are registered facts, not proof of reachability, policy, identity, or metering.</Text>
+      <RuntimePublications runtime={item} />
       {remove.isError && <ErrorState error={remove.error} />}
       {confirm === item.id ? <div role="group" aria-label="Confirm removing the runtime record">
         <Text block>Remove the MOSAIC record only? API Management and callers are not changed.</Text>
@@ -75,6 +79,32 @@ export function SelfHostedGateways({ parents }: { parents: Gateway[] }) {
       </div> : <Button onClick={() => setConfirm(item.id)}>Forget runtime</Button>}
     </section>}
   />
+}
+
+function RuntimePublications({ runtime }: { runtime: SelfHostedGateway }) {
+  const api = useMosaicApi()
+  const evidence = useQuery({
+    queryKey: evidenceQueryKey(runtime.parentGatewayId, runtime.id),
+    queryFn: () => api.getSelfHostedEvidence(runtime.parentGatewayId, runtime.id),
+  })
+  return <section className={styles.publications} aria-label="Publications on this runtime">
+    <h3>Publications on this runtime</h3>
+    {evidence.isPending ? <Loading label="Loading runtime evidence" />
+      : evidence.isError ? <ErrorState error={evidence.error} />
+      : !evidence.data.publications.length
+        ? <Text block>No publication selects this runtime yet. Choose it as the gateway runtime when you publish a model or MCP server.</Text>
+        : <>
+          <ul>{evidence.data.publications.map((item) => <li key={item.publicationId}>
+            <span><Link to={item.target === 'mcp' ? '/mcps?tab=published' : '/models?tab=published'}>{item.displayName}</Link>{' '}
+              <Text size={200}>{item.target === 'mcp' ? 'MCP server' : 'Model'}</Text></span>
+            <Badge appearance="tint" color={item.stage === 'open' ? 'success' : item.stage ? 'warning' : 'informative'}>
+              {stageLabel(item.stage)} · {confirmedCount(item.checks)}
+            </Badge>
+          </li>)}</ul>
+          <RecordProofRun gatewayId={runtime.parentGatewayId} runtimeId={runtime.id} />
+          <Text block size={200}>Each publication’s review lists its checks. Before unpublishing, record a proof run that shows this gateway refuses its former callers.</Text>
+        </>}
+  </section>
 }
 
 function OnboardRuntime({ parent, onBack, onSaved }: {

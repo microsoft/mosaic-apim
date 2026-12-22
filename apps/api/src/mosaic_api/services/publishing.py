@@ -171,7 +171,10 @@ from mosaic_api.services.self_hosted import (
     fingerprint,
     matching_binding,
     missing_evidence,
+    policy_limits,
+    qualify,
     require_chat_profile,
+    require_fenced_ingress,
     require_runtime,
     runtime_fingerprint,
     simple_service_policy,
@@ -1194,7 +1197,9 @@ class PublishingService:
         )
         await self._reject_collisions(actor, publication, gateway, client)
         runtime_review, runtime_snapshot, runtime_steps = (
-            await self._review_runtime(publication, gateway, runtime, client, backend, policy)
+            await self._review_runtime(
+                publication, gateway, runtime, client, backend, policy, snapshot, actor.object_id
+            )
             if runtime is not None else (None, None, [])
         )
 
@@ -1467,6 +1472,7 @@ class PublishingService:
     async def _review_runtime(
         self, publication: Publication, gateway: Gateway, runtime: SelfHostedGateway,
         client: ApimClient, backend: _Backend, policy: PublicationPolicy,
+        snapshot: ModelAccessSnapshot | None, actor_object_id: str,
     ) -> tuple[SelfHostedRuntimeReview, AppliedSelfHostedRuntime | None, list[PublishPlanStep]]:
         child = await client.get_self_hosted_gateway(runtime.gateway_name)
         if child is None:
@@ -1500,8 +1506,12 @@ class PublishingService:
             ))
         permissions = await client.effective_permissions()
         inherited = await client.get_service_policy(strict=True)
-        scope = self._runtime_scope(publication, runtime, backend, policy, inherited)
-        blockers = await missing_evidence(self._self_hosted_evidence, scope)
+        scope = self._runtime_scope(publication, runtime, backend, inherited)
+        qualification = await qualify(
+            self._self_hosted_evidence, publication, snapshot, actor_object_id, scope,
+            rules=RUNTIME_RULES, limits=policy_limits(policy.fragment_xml, policy.api_policy_xml),
+        )
+        blockers = list(qualification.blockers)
         if not simple_service_policy(inherited):
             blockers.insert(0, "Custom parent policy is outside the first self-hosted profile.")
         if not runtime.image_digest:
@@ -1523,19 +1533,32 @@ class PublishingService:
             binding_id=steps[0].resource_id,
             operation_path=operation_path,
             api_version=SELF_HOSTED_CHAT_API_VERSION, blockers=blockers,
+            stage=qualification.stage, narrowing=qualification.narrowing,
+            applied_stage=(
+                publication.applied_runtime.stage
+                if publication.applied_runtime and publication.access_state == "applied" else None
+            ),
+            checks=qualification.checks, limits=qualification.limits,
+            observed_limits=qualification.observed_limits,
         )
-        return review, applied_runtime_snapshot(runtime, scope) if not blockers else None, steps
+        applied = (
+            None if blockers
+            else applied_runtime_snapshot(runtime, scope, qualification, actor_object_id)
+        )
+        return review, applied, steps
 
     @staticmethod
     def _runtime_scope(
         publication: Publication, runtime: SelfHostedGateway,
-        backend: _Backend, policy: PublicationPolicy, inherited: str | None,
+        backend: _Backend, inherited: str | None,
     ) -> str:
+        # Not the policy itself: it can only be measured once applied, and it changes with every
+        # grant. The plan digest pins it, and the kinds of limit it uses are checked separately.
         return fingerprint({
             "runtime": runtime_fingerprint(runtime), "rules": RUNTIME_RULES,
             "origin": backend.origin, "publication": publication.id,
             "apiPath": publication.api_path,
-            "policy": policy.content_sha256, "inheritedPolicy": inherited,
+            "inheritedPolicy": inherited,
             "binding": binding_value(publication, runtime.gateway_name),
         })
 
@@ -2367,7 +2390,7 @@ class PublishingService:
         runtime_steps: list[PublishPlanStep] = []
         if runtime is not None:
             review, runtime_snapshot, runtime_steps = await self._review_runtime(
-                publication, gateway, runtime, client, backend, policy
+                publication, gateway, runtime, client, backend, policy, snapshot, actor.object_id
             )
             if (
                 runtime_snapshot is None or plan.runtime_snapshot != runtime_snapshot
@@ -2488,6 +2511,12 @@ class PublishingService:
                 "longer says what unpublishing removes or who loses access. Review a new plan "
                 "before you unpublish.",
                 details={"planId": plan.id, "reason": "stalePlan"},
+            )
+        if publication.is_self_hosted() and publication.runtime_target is not None:
+            # Refused before the run is claimed, so a missing proof never leaves a lock to recover.
+            await require_fenced_ingress(
+                self._self_hosted_evidence, publication,
+                await require_runtime(self._repository, gateway, publication.runtime_target),
             )
         run = self._claim(actor, publication, plan, owner)
         await self._repository.save_publish_run(run)
@@ -2867,7 +2896,8 @@ class PublishingService:
         assert choice is not None
         current = await require_runtime(self._repository, gateway, choice)
         inherited = await client.get_service_policy(strict=True)
-        scope = self._runtime_scope(publication, current, backend, policy, inherited)
+        scope = self._runtime_scope(publication, current, backend, inherited)
+        approved = run.runtime_snapshot
         child = await client.get_self_hosted_gateway(current.gateway_name)
         if child is None:
             raise ConflictError("The selected APIM gateway disappeared before activation.")
@@ -2877,9 +2907,16 @@ class PublishingService:
         marker = await client.get_named_value(binding_name(publication))
         value = binding_value(publication, runtime.gateway_name)
         if (
-            run.runtime_snapshot != applied_runtime_snapshot(current, scope)
+            approved is None
+            or approved.runtime_id != current.id
+            or approved.ingress_origin != current.ingress_origin
+            or approved.runtime_fingerprint != runtime_fingerprint(current)
+            or approved.evidence_scope != scope
             or not simple_service_policy(inherited)
-            or await missing_evidence(self._self_hosted_evidence, scope)
+            or await missing_evidence(
+                self._self_hosted_evidence, publication.tenant_id, scope,
+                approved.required_checks, rules=RUNTIME_RULES, limits=approved.limits,
+            )
             or marker is None or not matching_binding(marker, value)
             or await client.get_gateway_api(runtime.gateway_name, publication.api_name) is None
         ):
@@ -3367,7 +3404,9 @@ class PublishingService:
                         self._repository, gateway, publication.runtime_target
                     )
                     await self._reject_foreign_links(publication, gateway, runtime, client)
-                    await self._require_fenced(publication, runtime)
+                    await require_fenced_ingress(
+                        self._self_hosted_evidence, publication, runtime
+                    )
                     await self._check_chat_operations(publication, client, remaining)
                     marker = await client.get_named_value(binding_name(publication))
                     if marker is not None and not matching_binding(
@@ -3459,16 +3498,6 @@ class PublishingService:
             raise
         finally:
             self._active.discard(publication.id)
-
-    async def _require_fenced(
-        self, publication: Publication, runtime: SelfHostedGateway
-    ) -> None:
-        # A cached allow can survive loss of cloud connectivity. An ARM deny is not a fence.
-        scope = fingerprint({"teardown": publication.id, "runtime": runtime_fingerprint(runtime)})
-        if await missing_evidence(self._self_hosted_evidence, scope, ("ingress", "topology")):
-            raise ConflictError(
-                "The local ingress is not confirmed fenced. Runtime cleanup cannot continue."
-            )
 
     async def _remove_runtime_resource(
         self, publication: Publication, runtime: SelfHostedGateway, client: ApimClient,
@@ -4034,7 +4063,7 @@ class PublishingService:
             runtime = await require_runtime(
                 self._repository, gateway, publication.runtime_target
             )
-            await self._require_fenced(publication, runtime)
+            await require_fenced_ingress(self._self_hosted_evidence, publication, runtime)
         # A visible resource never resolves an unconfirmed association or binding create.
         resources = list(publication.resources)
         for step in run.steps:

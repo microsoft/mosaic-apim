@@ -92,6 +92,9 @@ import type {
   SelfHostedGateway,
   SelfHostedGatewayCandidate,
   SelfHostedGatewayCreate,
+  SelfHostedEvidence,
+  SelfHostedEvidenceCreate,
+  SelfHostedEvidenceSummary,
   GatewayPolicyView,
   GatewayRuntimeAccess,
   GatewaySuggestion,
@@ -389,6 +392,8 @@ export interface MosaicApi extends AdminApi {
   listSelfHostedGatewayCandidates(gatewayId: string): Promise<SelfHostedGatewayCandidate[]>
   registerSelfHostedGateway(gatewayId: string, value: SelfHostedGatewayCreate): Promise<SelfHostedGateway>
   removeSelfHostedGateway(gatewayId: string, runtimeId: string): Promise<void>
+  getSelfHostedEvidence(gatewayId: string, runtimeId: string): Promise<SelfHostedEvidenceSummary>
+  recordSelfHostedEvidence(gatewayId: string, runtimeId: string, value: SelfHostedEvidenceCreate): Promise<SelfHostedEvidence>
   getGatewayTelemetry(gatewayId: string): Promise<GatewayTelemetry>
   enableGatewayTelemetry(gatewayId: string): Promise<GatewayTelemetry>
   refreshGatewayTelemetry(gatewayId: string): Promise<AnalyticsGatewayHealth>
@@ -1106,6 +1111,10 @@ export function useMosaicApi(): MosaicApi {
         method: 'POST', body: value,
       }),
       removeSelfHostedGateway: (id, runtimeId) => request<void>(`/api/v1/gateways/${encodeURIComponent(id)}/self-hosted/${encodeURIComponent(runtimeId)}`, { method: 'DELETE' }),
+      getSelfHostedEvidence: (id, runtimeId) => request<SelfHostedEvidenceSummary>(`/api/v1/gateways/${encodeURIComponent(id)}/self-hosted/${encodeURIComponent(runtimeId)}/evidence`),
+      recordSelfHostedEvidence: (id, runtimeId, value) => request<SelfHostedEvidence>(`/api/v1/gateways/${encodeURIComponent(id)}/self-hosted/${encodeURIComponent(runtimeId)}/evidence`, {
+        method: 'POST', body: value,
+      }),
       registerGateway: (payload) =>
         request<Gateway>('/api/v1/gateways', { method: 'POST', body: payload }),
       getGateway: (id) => request<Gateway>(`/api/v1/gateways/${id}`),

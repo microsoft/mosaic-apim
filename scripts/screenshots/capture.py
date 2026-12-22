@@ -466,13 +466,37 @@ def _review_fictional_edge_mcp(page: Page) -> None:
         raise CaptureError("The MCP review must show both APIM attachments.")
 
 
+def self_hosted_stage(stage: str) -> Action:
+    """Walk the fictional runtime to a stage through MOSAIC's own services, then reload."""
+
+    def act(page: Page) -> None:
+        _fictional_edge(page)
+        api = page.evaluate("window.__MOSAIC_CONFIG__.apiBaseUrl")
+        if not page.request.post(f"{api}/_demo/self-hosted-stage/{stage}").ok:
+            raise CaptureError(f"The fictional runtime could not reach the {stage} stage.")
+        page.reload()
+        _settle(page)
+
+    return act
+
+
+def _review_self_hosted_stage(stage: str, verdict: str) -> Action:
+    def act(page: Page) -> None:
+        self_hosted_stage(stage)(page)
+        page.locator('[data-publication-gateway="Field Lab APIM"]').first.click()
+        click_button("Review changes")(page)
+        _visible_text(page, verdict).wait_for()
+        page.evaluate("window.scrollTo(0, 0)")
+
+    return act
+
+
 def _assert_fictional_local_review(page: Page) -> None:
     page.get_by_role("heading", name="Gateway\u2013API association", exact=True).wait_for()
-    if not page.get_by_role("button", name="Apply all pending changes").is_disabled():
-        raise CaptureError("The fictional self-hosted plan must remain blocked.")
     page.evaluate("window.scrollTo(0, 0)")
     for locator in (
-        page.get_by_text("Apply blocked", exact=True),
+        # Nothing has been measured, so the plan may only attach the API closed.
+        page.get_by_text("Apply attaches this API closed", exact=True),
         page.get_by_role("heading", name="Gateway\u2013API association", exact=True),
         page.get_by_role("heading", name=re.compile(r"^Caller connection\b")),
         page.get_by_text("No fallback to Azure ingress.", exact=False),
@@ -2269,26 +2293,42 @@ SHOTS: list[Shot] = [
     ),
     # Register the fictional edge parent after the provider reviews.
     Shot(
-        "console-self-hosted-gateways", "console", "/gateways?tab=self-hosted", "light",
-        "Self-hosted gateways",
-        actions=(
-            _fictional_edge,
-            select_option("Parent APIM service", "Field Lab APIM"),
-            click_button(re.compile(r"plant-edge")),
-        ),
-    ),
-    Shot(
         "console-self-hosted-publication-review", "console", "/models?tab=published", "light",
-        "Published models", actions=(_review_fictional_edge,), height=1450,
+        "Published models", actions=(_review_fictional_edge,), height=2100,
     ),
     Shot(
         "console-self-hosted-publication-review-narrow",
         "console", "/models?tab=published", "light", "Published models",
-        actions=(_review_fictional_edge,), width=430, height=2550,
+        actions=(_review_fictional_edge,), width=430, height=3200,
     ),
     Shot(
         "console-self-hosted-mcp-review", "console", "/mcps?tab=published", "light",
-        "Published MCP servers", actions=(_review_fictional_edge_mcp,), height=1670,
+        "Published MCP servers", actions=(_review_fictional_edge_mcp,), height=2300,
+    ),
+    # The same runtime once proof runs are recorded: qualifying, then open to a colleague.
+    Shot(
+        "console-self-hosted-qualifying", "console", "/models?tab=published", "light",
+        "Published models",
+        actions=(_review_self_hosted_stage(
+            "qualifying", "Apply is allowed for your own grant only"
+        ),),
+        height=1500,
+    ),
+    Shot(
+        "console-self-hosted-verified", "console", "/models?tab=published", "dark",
+        "Published models",
+        actions=(_review_self_hosted_stage("opening", "Every check is confirmed"),), height=1500,
+    ),
+    Shot(
+        "console-self-hosted-gateways", "console", "/gateways?tab=self-hosted", "light",
+        "Self-hosted gateways",
+        actions=(
+            self_hosted_stage("open"),
+            select_option("Parent APIM service", "Field Lab APIM"),
+            click_button(re.compile(r"plant-edge")),
+            wait_for_text("Publications on this runtime"),
+        ),
+        height=1100,
     ),
     # Keep the unapplied key-setting change last, after provider reviews and connection shots.
     Shot(

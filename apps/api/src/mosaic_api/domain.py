@@ -9,6 +9,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from pydantic import (
     AnyHttpUrl,
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -3159,6 +3160,93 @@ class SelfHostedGatewayCandidate(MosaicModel):
     resource_id: str
 
 
+SelfHostedCheckName = Literal[
+    "ingress", "topology", "backend", "policy", "telemetry", "discovery"
+]
+SelfHostedOutcome = Literal["confirmed", "failed", "notRun"]
+# How far a plan opens a self-hosted publication: to nobody, to the administrator proving it, or
+# to anyone else. See ADR 0035.
+SelfHostedStage = Literal["closed", "qualifying", "open"]
+# A kind of limit a policy enforces. A runtime skips a policy it doesn't support without an error,
+# so each kind has to be seen refusing a call before a publication that relies on it opens.
+SelfHostedLimitKind = Literal["callLimit", "callQuota", "tokenLimit", "tokenQuota"]
+
+
+class SelfHostedCheckState(MosaicModel):
+    """One check in a review: what was measured, when, and what it's needed for."""
+
+    check: SelfHostedCheckName
+    state: Literal["confirmed", "failed", "expired", "unproven"]
+    needed_for: Literal["qualifying", "open"]
+    checked_at: datetime | None = None
+    expires_at: datetime | None = None
+
+
+class SelfHostedEvidenceCreate(MosaicModel):
+    """A proof run's results. Fixed codes only, so a report can't carry a token or an output."""
+
+    publication_id: str = Field(min_length=1, max_length=128)
+    rules_revision: str = Field(max_length=40, pattern=r"^self-hosted-(chat|mcp)/\d+$")
+    evidence_scope: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    checked_at: AwareDatetime
+    results: dict[SelfHostedCheckName, SelfHostedOutcome] = Field(default_factory=dict)
+    # Whether the local ingress refused a caller it used to serve, which unpublishing needs.
+    fence: SelfHostedOutcome = "notRun"
+    observed_limits: list[SelfHostedLimitKind] = Field(default_factory=list, max_length=4)
+    steps: dict[Annotated[str, Field(pattern=r"^S\d{1,2}$")], SelfHostedOutcome] = Field(
+        default_factory=dict, max_length=20
+    )
+    report_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    verifier_version: str = Field(pattern=r"^\d{1,3}\.\d{1,3}$")
+
+
+class SelfHostedEvidence(Entity):
+    """A recorded proof run. Never edited: a later run adds a record."""
+
+    entity_type: Literal["selfHostedEvidence"] = "selfHostedEvidence"
+    parent_gateway_id: str
+    runtime_id: str
+    publication_id: str
+    target: Literal["model", "mcp"]
+    rules_revision: str
+    evidence_scope: str | None = None
+    fence_scope: str | None = None
+    checked_at: datetime
+    expires_at: datetime
+    fence_expires_at: datetime | None = None
+    results: dict[SelfHostedCheckName, SelfHostedOutcome] = Field(default_factory=dict)
+    fence: SelfHostedOutcome = "notRun"
+    observed_limits: list[SelfHostedLimitKind] = Field(default_factory=list)
+    steps: dict[str, SelfHostedOutcome] = Field(default_factory=dict)
+    report_sha256: str
+    verifier_version: str
+    recorded_by: str
+
+
+class SelfHostedPublicationEvidence(MosaicModel):
+    """Where one publication on a runtime stands. ``stage`` is None until it's applied."""
+
+    publication_id: str
+    target: Literal["model", "mcp"]
+    display_name: str
+    api_name: str
+    api_path: str
+    # What the verifier calls on both ingresses.
+    operation_path: str
+    stage: SelfHostedStage | None = None
+    rules_revision: str
+    evidence_scope: str | None = None
+    checks: list[SelfHostedCheckState] = Field(default_factory=list)
+    limits: list[SelfHostedLimitKind] = Field(default_factory=list)
+    observed_limits: list[SelfHostedLimitKind] = Field(default_factory=list)
+
+
+class SelfHostedEvidenceSummary(MosaicModel):
+    runtime_id: str
+    publications: list[SelfHostedPublicationEvidence]
+    records: list[SelfHostedEvidence]
+
+
 class SelfHostedRuntimeReview(MosaicModel):
     runtime_id: str
     gateway_name: str
@@ -3175,6 +3263,14 @@ class SelfHostedRuntimeReview(MosaicModel):
     discovery_association_id: str | None = Field(default=None, exclude_if=_unset)
     discovery_path: str | None = Field(default=None, exclude_if=_unset)
     blockers: list[str] = Field(default_factory=list)
+    stage: SelfHostedStage = "open"
+    # The stage applied now, or None before the first apply: nothing can be measured until then.
+    applied_stage: SelfHostedStage | None = None
+    # True when the plan only keeps or removes access already applied, which needs no evidence.
+    narrowing: bool = False
+    checks: list[SelfHostedCheckState] = Field(default_factory=list)
+    limits: list[SelfHostedLimitKind] = Field(default_factory=list)
+    observed_limits: list[SelfHostedLimitKind] = Field(default_factory=list)
 
 
 class AppliedSelfHostedRuntime(MosaicModel):
@@ -3182,6 +3278,12 @@ class AppliedSelfHostedRuntime(MosaicModel):
     ingress_origin: str
     runtime_fingerprint: str
     evidence_scope: str
+    stage: SelfHostedStage = "open"
+    # The one person a qualifying publication serves: the administrator who applied it.
+    qualifier_object_id: str | None = None
+    limits: list[SelfHostedLimitKind] = Field(default_factory=list)
+    # What this apply needed, which activation checks again before it opens the API.
+    required_checks: list[SelfHostedCheckName] = Field(default_factory=list)
 
 
 class AppliedCostCenterPool(MosaicModel):

@@ -191,6 +191,7 @@ from mosaic_api.services.portal_access import PortalAccessService
 from mosaic_api.services.pricing import PricingService
 from mosaic_api.services.role_budgets import RoleBudgetService
 from mosaic_api.services.scheduled_features import ScheduledFeatureWorker
+from mosaic_api.services.self_hosted import recorded_evidence
 from mosaic_api.services.teams import TeamsChannelDispatcher, TeamsPersonalDispatcher, TeamsService
 from mosaic_api.services.telemetry import TelemetryService
 from mosaic_api.services.usage import RollupUsageSource, SimulatedUsageSource, UsageSource
@@ -554,6 +555,7 @@ def create_app(
         )
         publishing_service = PublishingService(
             gateway_repository,
+            self_hosted_evidence=recorded_evidence(gateway_repository),
             endpoint_repository=endpoint_repository,
             client_factory=lambda resource: ApimClient(azure_clients.arm_for(resource), resource),
             writer_factory=lambda resource: ApimWriter(azure_clients.arm_for(resource), resource),
@@ -567,6 +569,7 @@ def create_app(
         )
         mcp_publishing_service = McpPublishingService(
             gateway_repository,
+            self_hosted_evidence=recorded_evidence(gateway_repository),
             mcp_endpoint_repository=mcp_repository,
             entitlement_repository=entitlement_repository,
             directory_repository=repository,
@@ -723,6 +726,7 @@ def create_app(
         )
         app.state.portal_access_service = PortalAccessService(
             entitlement_service,
+            self_hosted_evidence=recorded_evidence(gateway_repository),
             repository=entitlement_repository,
             directory_repository=repository,
             gateway_repository=gateway_repository,
