@@ -594,8 +594,9 @@ Key Vault, because the gateway reads it from there with its own identity.
 What's different:
 
 - **Prompts leave Azure Government.** The form, the endpoint's page and every review say which AWS
-  region processes them. Any Bedrock region is accepted. If it's a commercial AWS region, MOSAIC says
-  so plainly and leaves the decision to you.
+  region they go to. With a cross-region model ID, such as `us-gov.anthropic.<model>`, AWS may
+  process them in other regions too. Any Bedrock region is accepted. If it's a commercial AWS
+  region, MOSAIC says so plainly and leaves the decision to you.
 - **MOSAIC never reads the key.** It can't take a pasted key, because its own vault is in commercial
   Azure. **Check access** reports whether the secret exists, is enabled and can be read by each
   gateway. It can't tell whether the value is right.

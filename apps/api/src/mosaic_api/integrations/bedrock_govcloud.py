@@ -272,19 +272,41 @@ def endpoint_region(endpoint: ModelEndpoint) -> str | None:
     return bedrock_region(urlsplit(str(endpoint.endpoint)).hostname)
 
 
-def leaves_government_notice(region: str | None) -> str:
-    """Where AWS processes what a Government gateway sends, said before anything is applied."""
+def leaves_government_notice(region: str | None, *, in_region: bool = False) -> str:
+    """Where a Government gateway's requests go in AWS, said before anything is applied.
+
+    An endpoint's region is where requests enter AWS. It's also where they're processed only for a
+    model known to run in that region, which is what ``in_region`` says. With a cross-region
+    inference profile, AWS may process them in other regions.
+    """
 
     if region is not None and region.startswith(GOVCLOUD_REGION_PREFIX):
+        check = "Check that both authorizations cover your data."
+        if in_region:
+            return (
+                "Requests leave Azure Government. AWS processes prompts and responses in AWS "
+                f"GovCloud (US), in {region}. {check}"
+            )
         return (
-            f"Requests leave Azure Government. AWS processes prompts and responses in AWS "
-            f"GovCloud (US), in {region}. Check that both authorizations cover your data."
+            f"Requests leave Azure Government for AWS GovCloud (US), entering it in {region}. "
+            f"{_cross_region('us-gov.')} {check}"
         )
     where = f" ({region})" if region else ""
+    processed = (
+        "AWS processes prompts and responses there."
+        if in_region
+        else _cross_region("us. or global.")
+    )
     return (
         f"Requests leave Azure Government for a commercial AWS region{where}, which is not AWS "
-        "GovCloud. AWS processes prompts and responses there. Check that this is allowed for your "
-        "data."
+        f"GovCloud. {processed} Check that this is allowed for your data."
+    )
+
+
+def _cross_region(prefixes: str) -> str:
+    return (
+        f"With a cross-region model ID, such as one that starts with {prefixes}, AWS may process "
+        "prompts and responses in other regions too."
     )
 
 
@@ -299,7 +321,7 @@ def government_standalone_notes(model: str) -> tuple[str, ...]:
 
     contract = standalone_contract(model)
     return (
-        leaves_government_notice(contract.region),
+        leaves_government_notice(contract.region, in_region=True),
         "The API key stays in your Azure Government Key Vault. MOSAIC never reads it, and doesn't "
         "renew it. AWS recommends short-term keys for production. API Management may take four "
         "hours to refresh a rotated secret.",

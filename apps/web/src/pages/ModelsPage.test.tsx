@@ -3406,6 +3406,10 @@ describe('ModelsPage model endpoints', () => {
         await user.click(within(dialog).getByLabelText(/Endpoint URL/))
         await user.paste(GOV_URL)
         expect(within(dialog).getByText('Requests leave Azure Government for AWS GovCloud (US)')).toBeVisible()
+        // The URL says where prompts enter AWS, which isn't always where they're processed.
+        expect(within(dialog).getByText(
+          /enter AWS in us-gov-west-1\. With a cross-region model ID, such as one that starts with us-gov\., AWS may process them in other regions too\./,
+        )).toBeVisible()
         await user.click(within(dialog).getByLabelText(/Key Vault secret URI/))
         await user.paste(GOV_SECRET_URI)
         await user.click(within(dialog).getByLabelText('Model 1 ID'))
@@ -3437,7 +3441,9 @@ describe('ModelsPage model endpoints', () => {
         expect(within(dialog).getByText(
           'Requests leave Azure Government for a commercial AWS region (us-east-1)',
         )).toBeVisible()
-        expect(within(dialog).getByText(/It isn't AWS GovCloud\./)).toBeVisible()
+        expect(within(dialog).getByText(
+          /It isn't AWS GovCloud\. With a cross-region model ID, such as one that starts with us\. or global\., AWS may process them in other regions too\./,
+        )).toBeVisible()
         expect(within(dialog).getByRole('button', { name: 'Register' })).toBeEnabled()
       })
 

@@ -217,8 +217,8 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/console-register-bedrock-government.png" alt="Bedrock registration for Azure Government gateways, with a notice that requests leave Azure Government for AWS GovCloud, a connection, and a Key Vault secret instead of a pasted key">
-      <p><b>Register Bedrock for Azure Government.</b> The form names the AWS region that will
-      process prompts. The key stays in an Azure Government Key Vault, which the gateway reads and
+      <p><b>Register Bedrock for Azure Government.</b> The form names the AWS region
+      prompts go to. The key stays in an Azure Government Key Vault, which the gateway reads and
       MOSAIC doesn't.</p>
     </td>
   </tr>

@@ -73,24 +73,30 @@ export function BedrockGatewayChoice({ value, onChange, checked }: {
   </>
 }
 
-/** Where a Government gateway's requests go, from the region in the endpoint's URL. */
+/**
+ * Where a Government gateway's requests go, from the region in the endpoint's URL. That's where
+ * they enter AWS. A cross-region model ID can have them processed in other regions.
+ */
 export function LeavesGovernmentNotice({ url }: { url: string }) {
   const region = bedrockRegion(url)
+  const crossRegion = (prefixes: string) =>
+    `With a cross-region model ID, such as one that starts with ${prefixes}, AWS may process them ` +
+    'in other regions too. '
   const [title, body] = region === null
     ? [
       'Requests leave Azure Government',
-      'Prompts and responses for these models go to AWS, which processes them in the region the ' +
-        'endpoint URL names: AWS GovCloud (US) for a us-gov region, commercial AWS for any other.',
+      'Prompts for these models go to AWS, in the region the endpoint URL names: AWS GovCloud (US) ' +
+        'for a us-gov region, commercial AWS for any other.',
     ]
     : isGovCloudRegion(region)
       ? [
         'Requests leave Azure Government for AWS GovCloud (US)',
-        `AWS processes prompts and responses for these models in ${region}. Check that both ` +
-          'authorizations cover your data.',
+        `Prompts for these models enter AWS in ${region}. ` + crossRegion('us-gov.') +
+          'Check that both authorizations cover your data.',
       ]
       : [
         `Requests leave Azure Government for a commercial AWS region (${region})`,
-        "It isn't AWS GovCloud. AWS processes prompts and responses for these models there. " +
+        "It isn't AWS GovCloud. " + crossRegion('us. or global.') +
           'Check that this is allowed for your data.',
       ]
   return <MessageBar intent="warning" layout="multiline">

@@ -91,6 +91,7 @@ GOV_RUNTIME = f"https://bedrock-runtime.{GOV_REGION}.amazonaws.com"
 US_MANTLE = "https://bedrock-mantle.us-east-1.api.aws"
 GOV_SECRET_URI = f"https://{VAULT_NAME}.vault.usgovcloudapi.net/secrets/{SECRET_NAME}"
 SONNET_55 = "anthropic.claude-sonnet-5-5"
+# Published on its own, a model runs in the one region its contract names.
 GOVCLOUD_NOTICE = (
     "Requests leave Azure Government. AWS processes prompts and responses in AWS GovCloud (US), in "
     "us-gov-west-1. Check that both authorizations cover your data."
@@ -98,6 +99,17 @@ GOVCLOUD_NOTICE = (
 COMMERCIAL_NOTICE = (
     "Requests leave Azure Government for a commercial AWS region (us-east-1), which is not AWS "
     "GovCloud. AWS processes prompts and responses there. Check that this is allowed for your data."
+)
+# An endpoint or a pool can serve cross-region model IDs, so only the region they enter is certain.
+GOVCLOUD_ENTRY = (
+    "Requests leave Azure Government for AWS GovCloud (US), entering it in us-gov-west-1. With a "
+    "cross-region model ID, such as one that starts with us-gov., AWS may process prompts and "
+    "responses in other regions too. Check that both authorizations cover your data."
+)
+COMMERCIAL_ENTRY = (
+    "Requests leave Azure Government for a commercial AWS region (us-east-1), which is not AWS "
+    "GovCloud. With a cross-region model ID, such as one that starts with us. or global., AWS may "
+    "process prompts and responses in other regions too. Check that this is allowed for your data."
 )
 USER = "11111111-1111-1111-1111-111111111111"
 CALLS = RequestEnforcement(
@@ -212,7 +224,7 @@ class TestRegistration:
         )
         [runtime] = endpoint.runtime_access
         assert (runtime.gateway_id, runtime.can_invoke) == (gateway_id, True)
-        assert endpoint.capabilities.notes[0] == GOVCLOUD_NOTICE
+        assert endpoint.capabilities.notes[0] == GOVCLOUD_ENTRY
         assert any("never reads the key" in note for note in endpoint.capabilities.notes)
 
     async def test_a_commercial_region_registers_with_a_plain_warning(
@@ -222,7 +234,7 @@ class TestRegistration:
             endpoint=US_MANTLE, deployments=[_claude(SONNET_5.model)], name="Bedrock US East"
         )
         assert endpoint.azure_cloud == "government"
-        assert endpoint.capabilities.notes[0] == COMMERCIAL_NOTICE
+        assert endpoint.capabilities.notes[0] == COMMERCIAL_ENTRY
 
     async def test_each_azure_cloud_registers_a_host_once(self, world: GovernmentWorld) -> None:
         government = await world.register()
@@ -712,8 +724,8 @@ class TestPools:
         )
         plan = await estate.service.plan(POOL_ACTOR, pool.id)
         label = f"{BEDROCK_ID} on bedrock"
-        assert f"{label}-gov: {GOVCLOUD_NOTICE}" in plan.warnings
-        assert f"{label}-east: {COMMERCIAL_NOTICE}" in plan.warnings
+        assert f"{label}-gov: {GOVCLOUD_ENTRY}" in plan.warnings
+        assert f"{label}-east: {COMMERCIAL_ENTRY}" in plan.warnings
         run = await estate.apply(pool.id, plan)
         assert run.status == PublishRunStatus.SUCCEEDED, run.errors
 

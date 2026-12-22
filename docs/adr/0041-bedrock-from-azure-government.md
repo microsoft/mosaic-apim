@@ -53,7 +53,12 @@ When a check can't be made, MOSAIC says it doesn't know, never that access is de
 A Government gateway may call any Bedrock region, commercial ones included. That's the customer's
 decision to make, and MOSAIC's job is to make sure they know. Registration, the endpoint's page, the
 publication review and the pool review each say that prompts leave Azure Government and which AWS
-region processes them. For a commercial region the notice says it isn't AWS GovCloud.
+region they go to. For a commercial region the notice says it isn't AWS GovCloud.
+
+The endpoint's region is only where requests enter AWS. With a cross-region model ID, such as
+`us-gov.anthropic.<model>`, AWS may process them in other regions, and the notice says that too. Only
+the review of a model published on its own names the region that processes them, because that route
+is fixed to one region and a regional model ID.
 
 ### One GovCloud model can be published on its own
 
