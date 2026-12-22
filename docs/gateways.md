@@ -74,7 +74,9 @@ APIM permissions. Removing a runtime record never deletes the gateway; MOSAIC re
 while a publication selects it.
 
 The runtime's page lists the publications that select it, with the stage each has reached and how
-many of its checks are confirmed. See [Self-hosted gateways](self-hosted-gateways.md) for the
+many of its checks are confirmed. It also lists the
+[model servers on your own network](self-hosted-models.md) this gateway is approved to call. MOSAIC
+won't forget a runtime while a server is approved for it. See [Self-hosted gateways](self-hosted-gateways.md) for the
 architecture, the stages, and the verifier that produces the evidence.
 
 ## MCP servers

@@ -42,12 +42,13 @@ places that service's APIs can run.
 | Parent service | Azure Commercial, Developer tier, in **Manage** mode |
 | Runtime | One replica of image `2.13.2`, identified by its digest |
 | Where it runs | Private AKS. Other Kubernetes clusters with an OIDC issuer follow the same pattern, on-premises or in another cloud, but nobody has proven them |
-| Models | Azure OpenAI chat completions, API version `2024-10-21`, JSON or streaming |
+| Models | Azure OpenAI chat completions, API version `2024-10-21`, JSON or streaming. [vLLM and NVIDIA NIM](self-hosted-models.md) on your own network can be registered and reviewed, but not applied yet |
 | MCP servers | Streamable HTTP, with a workload identity audience |
 | Callers | People, and for MCP also applications, with their own grant and an Entra token |
 
-Caller keys, backend keys, security-group grants, custom service-level policies, model pools and
-several replicas are outside this profile. MOSAIC refuses them rather than guessing.
+Caller keys, security-group grants, custom service-level policies, model pools and several replicas are
+outside this profile. So are backend keys, except for a self-hosted model server. MOSAIC refuses them
+rather than guessing.
 
 ## From closed to open
 
@@ -77,7 +78,8 @@ administrator can't use another's grant to skip the checks.
 | --- | --- | --- |
 | Local ingress | The local address answers over TLS, and the Azure-managed gateway refuses this API | Qualify |
 | Topology | Exactly one replica runs the image digest you registered | Qualify |
-| Backend identity | The runtime reaches the model or server with its own identity | Open |
+| Backend identity | The runtime reaches the model or server with its own identity. For a self-hosted model server it's called **Model server**: the runtime reaches it, and it refuses a direct call without its key or certificate | Open |
+| Network boundary | A caller's machine can't reach the model server. Only for a [server protected by its network alone](self-hosted-models.md#the-network-boundary-check) | Open |
 | Policy | Calls, streaming and refusals behave on this runtime | Open |
 | Attribution | Served and refused calls are traced to grants, and a budget block arrives | Open |
 | OAuth discovery | MCP clients are sent to the local address to sign in. MCP servers only | Open |
@@ -142,6 +144,11 @@ python scripts\verify_self_hosted_runtime.py --stage traffic `
 - `--connect-to 127.0.0.1:8443` reaches a private address through a port-forward. The certificate is
   still checked against the real name.
 - `--ca-bundle` adds the certificate authority that signed the local certificate.
+- `--model-server vllm.models.plant.internal:8443` is needed when the API calls a
+  [self-hosted model server](self-hosted-models.md#publish-and-prove-it). It must be the address
+  approved in MOSAIC. The verifier then tries that server directly, so run it where your callers are,
+  not in the gateway's cluster. `--model-server-connect-to` gives the server's IP address if its name
+  isn't in DNS there.
 
 The token must belong to the person who holds the grant you name. The verifier reads the grant from
 what was last applied, not from its connection details, so it still works after evidence expires.

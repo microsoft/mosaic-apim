@@ -309,6 +309,15 @@ def _managed_identity(element: ET.Element) -> PolicyFacet:
     )
 
 
+def _client_certificate(element: ET.Element) -> PolicyFacet:
+    return PolicyFacet(
+        kind=PolicyFacetKind.AUTHENTICATION,
+        element=element.tag,
+        summary="The gateway presents a client certificate to the backend.",
+        attributes=_attributes(element, "certificate-id", "thumbprint"),
+    )
+
+
 def _validate_jwt(element: ET.Element) -> PolicyFacet:
     audiences = _child_texts(element, "audiences/audience")
     issuers = _child_texts(element, "issuers/issuer")
@@ -610,6 +619,7 @@ _RECOGNIZERS: dict[str, Callable[[ET.Element], PolicyFacet]] = {
     "llm-emit-token-metric": _emit_token_metric,
     "azure-openai-emit-token-metric": _emit_token_metric,
     "authentication-managed-identity": _managed_identity,
+    "authentication-certificate": _client_certificate,
     "validate-jwt": _validate_jwt,
     "validate-azure-ad-token": _validate_entra_token,
     "set-backend-service": _set_backend,

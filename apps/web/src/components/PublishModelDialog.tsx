@@ -127,7 +127,9 @@ function supportsTokenLimits(model: PublishableModel | null, gatewayId: string):
   return tokenCapability(model, gatewayId)?.support === 'available'
 }
 
-function selfHostedModel(model: PublishableModel) {
+/** Whether a self-hosted gateway can serve this model: a private server names the only one that may. */
+function selfHostedModel(model: PublishableModel, runtimeId?: string) {
+  if (model.selfHostedRuntimeId) return model.selfHostedRuntimeId === runtimeId
   return model.provider === 'azureOpenAi' && model.apiShape === 'azureOpenAi'
     && model.capability === 'chat' && !model.declared
 }
@@ -449,8 +451,10 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
   const guided = bedrock || external
 
   function canReviewModel(model: PublishableModel): boolean {
+    // Choosing a model on a private server chooses the gateway approved to call it.
+    if (model.selfHostedRuntimeId) return isReviewable(model, gatewayId)
     return isLocal
-      ? selfHostedModel(model) && isPublishable(model, gatewayId)
+      ? selfHostedModel(model, runtimeChoice.runtimeId) && isPublishable(model, gatewayId)
       : isReviewable(model, gatewayId)
   }
 
@@ -458,7 +462,8 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
     mutationKey,
     mutationFn: async () => {
       if (!selectedModel) throw new Error('Choose a model before reviewing the plan.')
-      if (runtimeUnavailable || (isLocal && !selfHostedModel(selectedModel))) {
+      if (runtimeUnavailable || (isLocal
+        ? !selfHostedModel(selectedModel, runtimeChoice.runtimeId) : selectedModel.selfHostedRuntimeId)) {
         throw new Error('The selected self-hosted runtime or model is unavailable. Choose a supported runtime explicitly.')
       }
       if (!canReviewModel(selectedModel)
@@ -477,7 +482,7 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
         runtimeTarget: runtimeChoice,
         ...(isLocal ? { governedAccess: { keysEnabled: false, entraEnabled: true } } : {}),
         enforcement: form.tokenLimits ? buildEnforcement(form) : null,
-        ...(guided ? { governedAccess: { keysEnabled: true, entraEnabled: true } } : {}),
+        ...(guided && !isLocal ? { governedAccess: { keysEnabled: true, entraEnabled: true } } : {}),
       })
       const createdPlan = guided ? null : await api.createPublishPlan(created.id)
       return { created, createdPlan }
@@ -716,7 +721,12 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
                   </Select>
                 </Field>
                 {selectedGateway && <GatewayRuntimePicker gateway={selectedGateway} choice={runtimeChoice}
-                  onChange={setRuntimeChoice} runtimes={runtimes} />}
+                  onChange={(choice) => {
+                    setRuntimeChoice(choice)
+                    // A model on a private server goes with one gateway, so another choice drops it.
+                    const chosenId = choice.kind === 'selfHosted' ? choice.runtimeId : null
+                    if (selectedModel?.selfHostedRuntimeId && selectedModel.selfHostedRuntimeId !== chosenId) setModelKey('')
+                  }} runtimes={runtimes} />}
                 {selectedGateway && (
                   <Text size={200}>
                     Gateway environment:{' '}
@@ -758,13 +768,15 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
                       <TableBody>
                         {visibleModels.map((model) => {
                           const key = `${model.modelEndpointId}:${model.deploymentName}`
-                          const localUnsupported = isLocal && !selfHostedModel(model)
+                          const privateServer = Boolean(model.selfHostedRuntimeId)
+                          const approvedGateway = runtimes.data?.find((row) => row.id === model.selfHostedRuntimeId)?.gatewayName
+                          const localUnsupported = isLocal && !privateServer && !selfHostedModel(model)
                           const publishableRow = isPublishable(model, gatewayId) && !localUnsupported
                           const reviewableRow = canReviewModel(model)
                           const environmentBlocked = model.environmentVerdict.level === 'blocked'
                           const environmentWarning = model.environmentVerdict.level === 'warning'
                           const blockedReasons = [
-                            localUnsupported ? 'The selected self-hosted runtime supports only governed Azure OpenAI Chat.' : !publishableRow
+                            localUnsupported ? 'The selected self-hosted runtime supports governed Azure OpenAI Chat, and model servers approved for it.' : !publishableRow
                               ? publicationBlockReason(model, gatewayId)
                               : null,
                             environmentBlocked ? model.environmentVerdict.reason : null,
@@ -781,6 +793,9 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
                                   onChange={(_, data) => {
                                     setModelKey(data.checked ? key : '')
                                     if (data.checked) setForm(initialForm(model, gatewayId))
+                                    if (data.checked && model.selfHostedRuntimeId) {
+                                      setRuntimeChoice({ kind: 'selfHosted', runtimeId: model.selfHostedRuntimeId })
+                                    }
                                   }}
                                 />
                               </TableCell>
@@ -794,6 +809,7 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
                                   <Text size={200}>/{model.suggestedApiPath}</Text>
                                   {model.apiShape && <Badge appearance="outline">{shapeLabels[model.apiShape]}</Badge>}
                                   {model.declared && <Badge appearance="outline">Declared</Badge>}
+                                  {approvedGateway && <Text size={200}>On your network. Only {approvedGateway} may call it, so choosing this model selects that gateway.</Text>}
                                   {model.publicationStatus && <Badge appearance="tint">{model.publicationStatus}</Badge>}
                                   {(!publishableRow || environmentBlocked) && (
                                     <>
@@ -806,7 +822,7 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
                                   {environmentWarning && <Text size={200}>{model.environmentVerdict.reason}</Text>}
                                 </div>
                               </TableCell>
-                              <TableCell>{isLocal
+                              <TableCell>{isLocal || privateServer
                                 ? <Text size={200}>Verify the selected runtime in review</Text>
                                 : <RuntimeAccessNote model={model} />}</TableCell>
                             </TableRow>

@@ -30,7 +30,7 @@ MAX_IMAGE_PIXELS = 16_000_000
 
 CHAT_PATH = "/chat/completions"
 MAX_BASE_PATH_SEGMENTS = 6
-_BASE_PATH_SEGMENT = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?")
+BASE_PATH_SEGMENT = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?")
 
 # The Chat Completions fields MOSAIC forwards. An allowlist, because a provider's own fields can
 # start tools or searches the provider runs itself, which this contract leaves out. The offline
@@ -138,6 +138,39 @@ RUNTIME_PROOFS: tuple[RuntimeProof, ...] = (
         "The gateway counts Gemini tokens, streamed and not, so limits and cost reports work.",
     ),
 )
+# What a self-hosted gateway has to show before it calls a private model server. They are
+# apart from the list above because those were measured on a gateway Azure runs, calling a public
+# host: they say nothing about a gateway in a customer's network, or about a client certificate.
+SELF_HOSTED_PROOFS: tuple[RuntimeProof, ...] = (
+    RuntimeProof(
+        "privateForwarding",
+        "openAiChat",
+        "Calls reach only the approved private address",
+        "The self-hosted gateway forwards to the one approved host and port, checks its "
+        "certificate, and removes the caller's own key or token first.",
+    ),
+    RuntimeProof(
+        "privateTokenPolicies",
+        "openAiChat",
+        "Token limits and usage on a self-hosted gateway",
+        "The self-hosted gateway counts this format's tokens, streamed and not.",
+    ),
+    RuntimeProof(
+        "apiKey",
+        "openAiChat",
+        "The key reaches only the model server",
+        "A self-hosted gateway sends the key from Key Vault, and a wrong certificate or a redirect "
+        "stops the call before the key is sent on.",
+    ),
+    RuntimeProof(
+        "mutualTls",
+        "openAiChat",
+        "The gateway presents its client certificate",
+        "The model server accepts a call from the gateway, and refuses one without the "
+        "certificate.",
+    ),
+)
+_PROTECTION_PROOFS = frozenset({"apiKey", "mutualTls"})
 _PROVIDER_SHAPES = {"googleVertex": "vertexGemini", "openAiCompatible": "openAiChat"}
 UNSUPPORTED_VERTEX_AUTH = (
     "MOSAIC signs in to Google only with workload identity federation. This endpoint uses a "
@@ -145,9 +178,18 @@ UNSUPPORTED_VERTEX_AUTH = (
 )
 
 
-def runtime_proofs(provider: str) -> tuple[RuntimeProof, ...]:
-    """Every proof a provider's format needs, confirmed or not, in the order to show them."""
+def runtime_proofs(provider: str, protection: str | None = None) -> tuple[RuntimeProof, ...]:
+    """Every proof a provider's format needs, confirmed or not, in the order to show them.
 
+    ``protection`` is set for a self-hosted model server, which has proofs of its own. A server
+    protected only by its network needs that measured on each gateway instead, so it adds none.
+    """
+
+    if protection is not None:
+        return tuple(
+            proof for proof in SELF_HOSTED_PROOFS
+            if proof.key not in _PROTECTION_PROOFS or proof.key == protection
+        )
     shape = _PROVIDER_SHAPES.get(provider)
     return tuple(proof for proof in RUNTIME_PROOFS if proof.shape == shape)
 
@@ -162,7 +204,9 @@ def token_policies_confirmed(shape: str | None) -> bool:
     )
 
 
-def publication_blockers(provider: str, auth_mode: str | None = None) -> tuple[str, ...]:
+def publication_blockers(
+    provider: str, auth_mode: str | None = None, protection: str | None = None
+) -> tuple[str, ...]:
     """Why Apply is refused for a provider, or nothing when every proof is confirmed."""
 
     unsupported = (
@@ -170,9 +214,10 @@ def publication_blockers(provider: str, auth_mode: str | None = None) -> tuple[s
         if provider == "googleVertex" and auth_mode not in {None, "workloadIdentityFederation"}
         else ()
     )
+    where = "real" if protection is None else "self-hosted"
     return unsupported + tuple(
-        f"Not proven on a real gateway: {proof.label[0].lower()}{proof.label[1:]}."
-        for proof in runtime_proofs(provider)
+        f"Not proven on a {where} gateway: {proof.label[0].lower()}{proof.label[1:]}."
+        for proof in runtime_proofs(provider, protection)
         if not proof.confirmed
     )
 
@@ -187,6 +232,16 @@ def boundary_notice(provider: str, url: str) -> str:
     return (
         f"Prompts, images and function messages leave Azure for {destination}. Azure's regions and "
         "compliance commitments don't cover them there, so check that provider's own."
+    )
+
+
+def private_boundary_notice(address: str, gateway_name: str) -> str:
+    """What an administrator should know before a gateway calls a server on their own network."""
+
+    return (
+        f"The self-hosted gateway {gateway_name} sends prompts, images and function messages to "
+        f"{address}. MOSAIC can't see that network, so it can't check where the name leads or who "
+        "else can reach the server."
     )
 
 
@@ -209,7 +264,7 @@ def admit_custom_chat_url(url: str) -> str:
         or parts.port not in {None, 443}
         or "//" in parts.path
         or len(segments) > MAX_BASE_PATH_SEGMENTS
-        or not all(_BASE_PATH_SEGMENT.fullmatch(segment) for segment in segments)
+        or not all(BASE_PATH_SEGMENT.fullmatch(segment) for segment in segments)
         or not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?", host)
         or "." not in host
         or host.lower().endswith(

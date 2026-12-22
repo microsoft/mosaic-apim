@@ -1,4 +1,4 @@
-"""Identity, inventory and qualification boundaries for the first self-hosted profile."""
+"""Identity, inventory and qualification boundaries for self-hosted gateway profiles."""
 
 import hashlib
 import json
@@ -14,6 +14,8 @@ from mosaic_api.domain import (
     MCP_METADATA_API_NAME,
     ApiShape,
     AppliedSelfHostedRuntime,
+    BackendProtection,
+    ClientCertificateState,
     EntitlementSubjectKind,
     Gateway,
     GatewayRuntimeChoice,
@@ -21,6 +23,7 @@ from mosaic_api.domain import (
     McpPublication,
     ModelAccessSettings,
     ModelAccessSnapshot,
+    ModelEndpoint,
     ModelProvider,
     Publication,
     SelfHostedCheckName,
@@ -39,11 +42,15 @@ from mosaic_api.domain import (
 from mosaic_api.errors import ConflictError, ValidationError
 from mosaic_api.integrations.access_policy import governed_operations
 from mosaic_api.integrations.apim.client import JsonObject, self_hosted_gateway_segment
+from mosaic_api.integrations.private_hosts import PrivateAddress, admit_private_chat_url
 from mosaic_api.repositories import GatewayRepository
 
 SELF_HOSTED_IMAGE = "2.13.2"
 RUNTIME_RULES = "self-hosted-chat/1"
 MCP_RUNTIME_RULES = "self-hosted-mcp/1"
+# A private model server the gateway signs in to, and one that only its network protects.
+PRIVATE_CHAT_RULES = "self-hosted-openai-chat/1"
+PRIVATE_CHAT_BOUNDARY_RULES = "self-hosted-openai-chat-boundary/1"
 CHECKS = {
     "ingress": "The approved local TLS ingress and Azure-ingress denial are unconfirmed.",
     "backend": "Runtime workload identity and backend reachability are unconfirmed.",
@@ -57,9 +64,25 @@ MCP_CHECKS = {
     "telemetry": "MCP grant attribution, call limits and budget propagation are unconfirmed.",
     "discovery": "Local OAuth discovery and the native authentication challenge are unconfirmed.",
 }
+PRIVATE_CHAT_CHECKS = {
+    **CHECKS,
+    "backend": "Reaching the approved model server, and signing in to it, is unconfirmed.",
+}
+PRIVATE_CHAT_BOUNDARY_CHECKS = {
+    **PRIVATE_CHAT_CHECKS,
+    "boundary": "Nobody has measured that callers can't reach the model server directly.",
+}
+_CHECKS_BY_RULES = {
+    RUNTIME_RULES: CHECKS,
+    MCP_RUNTIME_RULES: MCP_CHECKS,
+    PRIVATE_CHAT_RULES: PRIVATE_CHAT_CHECKS,
+    PRIVATE_CHAT_BOUNDARY_RULES: PRIVATE_CHAT_BOUNDARY_CHECKS,
+}
 # Provable while nobody can call the API, so these come first; the rest need a caller.
 QUALIFYING_CHECKS = ("ingress", "topology")
-CHECK_ORDER = ("ingress", "topology", "backend", "policy", "telemetry", "discovery")
+CHECK_ORDER = ("ingress", "topology", "backend", "boundary", "policy", "telemetry", "discovery")
+# A proof run shows these only by having a call served.
+_SERVED_CHECKS = frozenset({"backend", "boundary", "policy", "telemetry"})
 LIMIT_LABELS = {
     "callLimit": "a call limit",
     "callQuota": "a call quota",
@@ -155,6 +178,18 @@ async def require_runtime(
     return item
 
 
+def _require_supported_runtime(gateway: Gateway, runtime: SelfHostedGateway) -> None:
+    if (
+        gateway.azure_cloud != "commercial"
+        or (gateway.capabilities.sku_name or "").casefold() != "developer"
+        or runtime.image_version != SELF_HOSTED_IMAGE
+    ):
+        raise ValidationError(
+            f"The first self-hosted profile requires Commercial Developer APIM and image "
+            f"{SELF_HOSTED_IMAGE}. Use a qualified runtime."
+        )
+
+
 def require_chat_profile(
     gateway: Gateway,
     runtime: SelfHostedGateway,
@@ -165,15 +200,7 @@ def require_chat_profile(
     *,
     backend_key: bool,
 ) -> None:
-    if (
-        gateway.azure_cloud != "commercial"
-        or (gateway.capabilities.sku_name or "").casefold() != "developer"
-        or runtime.image_version != SELF_HOSTED_IMAGE
-    ):
-        raise ValidationError(
-            f"The first self-hosted profile requires Commercial Developer APIM and image "
-            f"{SELF_HOSTED_IMAGE}. Use a qualified runtime."
-        )
+    _require_supported_runtime(gateway, runtime)
     if (
         provider != ModelProvider.AZURE_OPENAI
         or api_shape != ApiShape.AZURE_OPENAI
@@ -186,6 +213,134 @@ def require_chat_profile(
             "Self-hosted publishing supports governed Azure OpenAI Chat with Entra only "
             "and workload identity to the backend."
         )
+
+
+def require_private_chat_profile(
+    gateway: Gateway,
+    runtime: SelfHostedGateway,
+    endpoint: ModelEndpoint,
+    api_shape: ApiShape | None,
+    access: ModelAccessSettings | None,
+) -> None:
+    """Refuse a private model server on any gateway but the one it was approved for."""
+
+    _require_supported_runtime(gateway, runtime)
+    if api_shape != ApiShape.OPENAI_CHAT or access is None or access.keys_enabled:
+        raise ValidationError(
+            "A self-hosted model server is published as governed chat, and its callers sign in "
+            "with Microsoft Entra only. Turn off caller keys."
+        )
+    approved_address(gateway, runtime, endpoint)
+
+
+def approved_address(
+    gateway: Gateway, runtime: SelfHostedGateway, endpoint: ModelEndpoint
+) -> PrivateAddress:
+    """The address a gateway may call, checked again each time rather than trusted as stored.
+
+    Every plan and apply comes through here, so a rule that gets stricter, or a record that no
+    longer says what was approved, stops the next one.
+    """
+
+    settings = endpoint.self_hosted
+    if settings is None:
+        raise ValidationError("This endpoint isn't a self-hosted model server.")
+    try:
+        address = admit_private_chat_url(str(endpoint.endpoint))
+    except ValueError as error:
+        raise ValidationError(
+            f"{error}. Remove this endpoint and register the server again.",
+            details={"modelEndpointId": endpoint.id, "reason": "privateHostRefused"},
+        ) from None
+    if (
+        settings.gateway_id != gateway.id
+        or settings.runtime_id != runtime.id
+        or settings.approval.runtime_id != runtime.id
+        or settings.approval.address != address.authority
+    ):
+        raise ValidationError(
+            f"{endpoint.name} is approved only for the self-hosted gateway "
+            f"{settings.runtime_name}. Publish it there, or register the server again for this "
+            "gateway.",
+            details={"modelEndpointId": endpoint.id, "reason": "privateHostNotApproved"},
+        )
+    refuse_gateway_address(address, gateway, [runtime])
+    return address
+
+
+def refuse_gateway_address(
+    address: PrivateAddress, gateway: Gateway, runtimes: Iterable[SelfHostedGateway]
+) -> None:
+    """Refuse a gateway's own address, which would have it call itself until it ran out."""
+
+    own = {urlsplit(runtime.ingress_origin).hostname for runtime in runtimes}
+    if gateway.capabilities.gateway_url is not None:
+        own.add(urlsplit(str(gateway.capabilities.gateway_url)).hostname)
+    if address.host in {name.lower() for name in own if name}:
+        raise ValidationError(
+            f"{address.host} is a gateway's own address, not a model server's. Give the model "
+            "server's address."
+        )
+
+
+CERTIFICATE_WARNING = timedelta(days=30)
+
+
+def certificate_state(
+    certificate_id: str, item: JsonObject | None, now: datetime
+) -> ClientCertificateState:
+    """What API Management says about a client certificate, and anything that would stop a call."""
+
+    properties = (item or {}).get("properties")
+    if not isinstance(properties, dict):
+        return ClientCertificateState(
+            certificate_id=certificate_id,
+            problem=f"API Management has no client certificate named {certificate_id}.",
+        )
+    try:
+        expires = datetime.fromisoformat(str(properties.get("expirationDate")))
+    except ValueError:
+        return ClientCertificateState(
+            certificate_id=certificate_id,
+            problem=f"API Management didn't say when client certificate {certificate_id} expires.",
+        )
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=now.tzinfo)
+    vault = properties.get("keyVault")
+    status = vault.get("lastStatus") if isinstance(vault, dict) else None
+    problem = None
+    if expires <= now:
+        problem = f"Client certificate {certificate_id} expired on {expires.date().isoformat()}."
+    elif isinstance(status, dict) and str(status.get("code", "")).casefold() != "success":
+        problem = f"API Management can't read client certificate {certificate_id} from Key Vault."
+    return ClientCertificateState(
+        certificate_id=certificate_id, expires_on=expires, problem=problem
+    )
+
+
+def certificate_warnings(state: ClientCertificateState | None, now: datetime) -> list[str]:
+    if (
+        state is None or state.problem is not None or state.expires_on is None
+        or state.expires_on - now > CERTIFICATE_WARNING
+    ):
+        return []
+    return [
+        f"Client certificate {state.certificate_id} expires on "
+        f"{state.expires_on.date().isoformat()}. Calls stop then unless it's renewed."
+    ]
+
+
+def runtime_rules(publication: Publication | McpPublication, *, applied: bool = False) -> str:
+    """The checks a publication is held to, as planned now or as its last apply left it."""
+
+    if isinstance(publication, McpPublication):
+        return MCP_RUNTIME_RULES
+    planned = publication.private_backend.protection if publication.private_backend else None
+    runtime = publication.applied_runtime
+    protection = runtime.protection if applied and runtime is not None else planned
+    if protection is None:
+        return RUNTIME_RULES
+    return PRIVATE_CHAT_BOUNDARY_RULES if protection == "networkBoundary" else PRIVATE_CHAT_RULES
 
 
 def binding_name(publication: Publication | McpPublication) -> str:
@@ -277,7 +432,7 @@ EvidenceReader = Callable[[str, str], Awaitable[RuntimeEvidence | None]]
 
 
 def check_labels(rules: str) -> dict[str, str]:
-    return MCP_CHECKS if rules == MCP_RUNTIME_RULES else CHECKS
+    return _CHECKS_BY_RULES[rules]
 
 
 def recorded_evidence(repo: GatewayRepository) -> EvidenceReader:
@@ -536,7 +691,7 @@ async def require_fenced_ingress(
             "grants and apply, then record a proof run that shows the gateway refuses them.",
             details={"reason": "localGatewayNotFenced"},
         )
-    rules = MCP_RUNTIME_RULES if isinstance(publication, McpPublication) else RUNTIME_RULES
+    rules = runtime_rules(publication, applied=True)
     if await missing_evidence(
         reader, publication.tenant_id, teardown_scope(publication, runtime),
         QUALIFYING_CHECKS, rules=rules,
@@ -556,7 +711,7 @@ def evidence_record(
 
     now = utc_now()
     is_mcp = isinstance(publication, McpPublication)
-    rules = MCP_RUNTIME_RULES if is_mcp else RUNTIME_RULES
+    rules = runtime_rules(publication, applied=True)
     if payload.rules_revision != rules:
         raise ValidationError(
             "This report was made for a different version of the checks. Run the verifier that "
@@ -584,8 +739,15 @@ def evidence_record(
                 "This report measured a different configuration from the one applied now. "
                 "Run it again."
             )
+        if made.get("boundary") == "confirmed" and made.get("backend") != "confirmed":
+            # A server that's down or misnamed is unreachable too, which says nothing about who
+            # could reach it when it works.
+            raise ValidationError(
+                "The report says callers can't reach the model server, but not that the gateway "
+                "could. Run every step together."
+            )
         if applied.stage == "closed" and any(
-            outcome == "confirmed" and name in {"backend", "policy", "telemetry"}
+            outcome == "confirmed" and name in _SERVED_CHECKS
             for name, outcome in made.items()
         ):
             raise ConflictError(
@@ -634,7 +796,7 @@ async def publication_evidence(
 ) -> SelfHostedPublicationEvidence:
     applied = publication.applied_runtime if publication.access_state == "applied" else None
     is_mcp = isinstance(publication, McpPublication)
-    rules = MCP_RUNTIME_RULES if is_mcp else RUNTIME_RULES
+    rules = runtime_rules(publication, applied=True)
     evidence = (
         await reader(publication.tenant_id, applied.evidence_scope)
         if reader is not None and applied is not None else None
@@ -676,7 +838,7 @@ async def require_applied_ingress(
     expected = {association, metadata}
     owned = {item.resource_id for item in publication.created_resources()}
     is_mcp = isinstance(publication, McpPublication)
-    rules = MCP_RUNTIME_RULES if is_mcp else RUNTIME_RULES
+    rules = runtime_rules(publication, applied=True)
     if is_mcp:
         discovery = f"{parent}/gateways/{runtime.gateway_name}/apis/{MCP_METADATA_API_NAME}"
         if runtime.mcp_discovery_link != discovery:
@@ -708,6 +870,7 @@ async def require_applied_ingress(
 
 def applied_runtime_snapshot(
     runtime: SelfHostedGateway, scope: str, qualification: Qualification, actor_object_id: str,
+    *, protection: BackendProtection | None = None,
 ) -> AppliedSelfHostedRuntime:
     return AppliedSelfHostedRuntime(
         runtime_id=runtime.id,
@@ -718,4 +881,5 @@ def applied_runtime_snapshot(
         qualifier_object_id=actor_object_id if qualification.stage == "qualifying" else None,
         limits=qualification.limits,
         required_checks=qualification.required,
+        protection=protection,
     )

@@ -5,12 +5,23 @@ shared governed policy: requests are held to the declared contract, headers that
 account at the provider are removed, and the gateway owns one forward that never follows a redirect.
 The backend's address and certificate checks live in the backend MOSAIC writes, where nothing a
 caller sends can reach them.
+
+A model server in a customer's own network, reached through a self-hosted gateway, gets the same
+policy. What differs is how the gateway signs in to it: with a key, with a client certificate, or
+not at all when only its network keeps other callers away.
 """
 
 import json
 import xml.etree.ElementTree as ET
 
-from mosaic_api.domain import ApiShape, Publication
+from mosaic_api.domain import (
+    ApiShape,
+    PolicyFacet,
+    PolicyFacetKind,
+    PolicySection,
+    PrivateBackend,
+    Publication,
+)
 from mosaic_api.integrations.generative_protocols import (
     CHAT_IMAGE_PREFIXES,
     CHAT_PATH,
@@ -65,8 +76,70 @@ CHAT_FORWARD_NOTES: tuple[str, ...] = (
 )
 
 
+PRIVATE_KEY_NOTE = (
+    "MOSAIC can't reach a private server to check its key, so an authorized gateway request is "
+    "what tells whether the server accepts it."
+)
+_PRIVATE_NOTES: dict[str, str] = {
+    "apiKey": PRIVATE_KEY_NOTE,
+    "mutualTls": "The server has to require the gateway's client certificate. If it only accepts "
+    "one, anyone who can reach the server can call it without MOSAIC.",
+    "networkBoundary": "The server takes no key, so anyone who can reach it can use the model "
+    "without MOSAIC. Only your network keeps them away.",
+}
+
+
 def is_external_chat(publication: Publication) -> bool:
     return publication.api_shape == ApiShape.OPENAI_CHAT
+
+
+def chat_plan_notes(publication: Publication) -> tuple[str, ...]:
+    """What an administrator may have to act on for this publication's backend."""
+
+    private = publication.private_backend
+    if private is None:
+        return CHAT_PLAN_NOTES
+    return (_PRIVATE_NOTES[private.protection], *CHAT_PLAN_NOTES[1:])
+
+
+def chat_forward_notes(publication: Publication) -> tuple[str, ...]:
+    if publication.private_backend is None:
+        return CHAT_FORWARD_NOTES
+    return (
+        "The gateway checks the server's certificate chain and name on every call, and never "
+        "follows a redirect.",
+        *chat_plan_notes(publication),
+    )
+
+
+def append_client_certificate(fragment: ET.Element, private: PrivateBackend) -> None:
+    """Present the gateway's own certificate, or add nothing for a server that asks for none.
+
+    The certificate is one an administrator already put in API Management. MOSAIC names it by its
+    ID and never sees its private key.
+    """
+
+    if private.client_certificate_id is not None:
+        ET.SubElement(
+            fragment,
+            "authentication-certificate",
+            {"certificate-id": private.client_certificate_id},
+        )
+
+
+def describe_private_sign_in(private: PrivateBackend) -> PolicyFacet | None:
+    """Say outright that a server is called without a sign-in, which no policy element would."""
+
+    if private.protection != "networkBoundary":
+        return None
+    return PolicyFacet(
+        kind=PolicyFacetKind.AUTHENTICATION,
+        element="forward-request",
+        section=PolicySection.BACKEND,
+        summary="Calls the model server without a key or a certificate.",
+        details=[_PRIVATE_NOTES["networkBoundary"]],
+        managed_by_mosaic=True,
+    )
 
 
 def chat_request_guard() -> list[str]:

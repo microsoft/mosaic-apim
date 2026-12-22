@@ -11,6 +11,7 @@ import { ResourceWorkbench } from './ResourceWorkbench'
 import { WorkspaceEditorFrame } from './WorkspaceEditorFrame'
 import { completeWorkspaceNavigation } from './WorkspaceLeaveGuard'
 import { RecordProofRun } from './RuntimeEvidence'
+import { ApprovedModelServers } from './SelfHostedModels'
 import { confirmedCount, evidenceQueryKey, stageLabel } from '../self-hosted-evidence'
 import styles from './SelfHostedGateways.module.css'
 
@@ -69,6 +70,7 @@ export function SelfHostedGateways({ parents }: { parents: Gateway[] }) {
       </dl>
       <Text block size={200}>These are registered facts, not proof of reachability, policy, identity, or metering.</Text>
       <RuntimePublications runtime={item} />
+      <ApprovedModelServers runtime={item} />
       {remove.isError && <ErrorState error={remove.error} />}
       {confirm === item.id ? <div role="group" aria-label="Confirm removing the runtime record">
         <Text block>Remove the MOSAIC record only? API Management and callers are not changed.</Text>

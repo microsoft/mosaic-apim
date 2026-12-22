@@ -12,6 +12,7 @@ import hashlib
 import json
 import re
 import secrets
+import socket
 import ssl
 import sys
 import time
@@ -34,6 +35,9 @@ except ModuleNotFoundError:  # Run as a file, the scripts folder itself is on th
 VERSION = "1.0"
 FORMAT = "mosaic-self-hosted-proof/1"
 RULES = {"model": "self-hosted-chat/1", "mcp": "self-hosted-mcp/1"}
+# A private model server, by what protects it. Only the second is protected by its network alone.
+PRIVATE_RULES = "self-hosted-openai-chat/1"
+PRIVATE_BOUNDARY_RULES = "self-hosted-openai-chat-boundary/1"
 API_VERSION = "2024-10-21"
 OTHER_API_VERSION = "2024-06-01"
 MAX_OUTPUT_TOKENS = 16
@@ -49,11 +53,20 @@ FENCE_CONFIRMATIONS = 3
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,128}")
 OPERATION = re.compile(r"(?:/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+")
 TOOL_NAME = re.compile(r"[A-Za-z0-9_./-]{1,128}")
+SERVER_ADDRESS = re.compile(r"(?:[A-Za-z0-9.-]{1,253}|\[[0-9A-Fa-f:]{2,39}\]):[0-9]{1,5}")
+# What a model server, or the proxy in front of it, answers a call that brings no key or
+# certificate. nginx says 400 when a client certificate is missing.
+UNINVITED = {400, 401, 403}
+CONNECT_SECONDS = 10
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 Outcome = Literal["confirmed", "failed", "notRun"]
 VerificationFailed = model.VerificationFailed
 say = model.say
+
+
+class NotMeasured(Exception):
+    """A step that couldn't be tried, so it shows nothing either way."""
 
 
 class LocalIngress(httpx.BaseTransport):
@@ -95,10 +108,21 @@ class Target:
     # asking for connection details, which MOSAIC withholds once evidence expires.
     tenant: str = ""
     access: dict[str, Any] = field(default_factory=dict)
+    rules: str = ""
+    deployment: str = "model"
+    # A private model server's approved host:port, and where it takes a chat call. Azure OpenAI is
+    # never called directly.
+    server: str | None = None
+    server_url: str = ""
 
     @property
     def query(self) -> dict[str, str]:
-        return {"api-version": API_VERSION} if self.kind == "model" else {}
+        # OpenAI's own request format has no API version, so MOSAIC asks for none.
+        return {"api-version": API_VERSION} if self.kind == "model" and not self.server else {}
+
+    @property
+    def boundary(self) -> bool:
+        return self.rules == PRIVATE_BOUNDARY_RULES
 
 
 @dataclass
@@ -126,6 +150,9 @@ class Report:
         except httpx.HTTPError as error:
             self.steps[name] = "notRun"
             say(f"SKIP: {name} {label}: no answer ({type(error).__name__})")
+        except NotMeasured as error:
+            self.steps[name] = "notRun"
+            say(f"SKIP: {name} {label}: {error}")
         else:
             self.steps[name] = "confirmed"
             say(f"PASS: {name} {label}")
@@ -145,6 +172,11 @@ class Report:
         if self.target.kind == "model":
             checks["policy"] = self.check("S3", "S5", "S6")
             checks["backend"] = self.check("S7")
+            if self.target.boundary:
+                checks["boundary"] = self.check("S15")
+            elif self.target.server:
+                # A key or certificate protects nothing if the server answers without it.
+                checks["backend"] = self.check("S7", "S15")
         else:
             checks["policy"] = self.check("S12", "S13")
             checks["backend"] = self.check("S7")
@@ -155,7 +187,7 @@ class Report:
         return {
             "format": FORMAT,
             "publicationId": self.target.publication_id,
-            "rulesRevision": RULES[self.target.kind],
+            "rulesRevision": self.target.rules,
             "evidenceScope": self.target.scope,
             "checkedAt": self.started.isoformat().replace("+00:00", "Z"),
             "results": self.results(),
@@ -196,7 +228,9 @@ def load_target(client: httpx.Client, base: str, token: str, args: argparse.Name
     if publication is None:
         raise VerificationFailed("That publication doesn't select this self-hosted gateway")
     kind = publication.get("target")
-    if kind not in RULES or publication.get("rulesRevision") != RULES[kind]:
+    rules = publication.get("rulesRevision")
+    private = kind == "model" and rules in {PRIVATE_RULES, PRIVATE_BOUNDARY_RULES}
+    if kind not in RULES or (rules != RULES[kind] and not private):
         raise VerificationFailed(
             "This verifier doesn't match the MOSAIC it's checking. Run the one from its release"
         )
@@ -216,6 +250,22 @@ def load_target(client: httpx.Client, base: str, token: str, args: argparse.Name
     response = client.get(f"{base}/{kind_path}/{quote(identifier)}", headers=model.bearer(token))
     model.expect(response, {200}, "Applied publication")
     applied = model.object_body(response, "Applied publication")
+    server, server_url = None, ""
+    if private:
+        server = model.mapping(applied.get("privateBackend")).get("address")
+        if not isinstance(server, str) or not SERVER_ADDRESS.fullmatch(server):
+            raise VerificationFailed("MOSAIC returned an unusable model server address")
+        if args.model_server is not None and args.model_server.casefold() != server.casefold():
+            raise VerificationFailed(
+                "The address approved in MOSAIC isn't the --model-server you approve"
+            )
+        response = client.get(
+            f"{base}/model-endpoints/{quote(str(applied.get('modelEndpointId')))}",
+            headers=model.bearer(token),
+        )
+        model.expect(response, {200}, "Model endpoint")
+        registered = urlsplit(str(model.object_body(response, "Model endpoint").get("endpoint")))
+        server_url = f"https://{server}{registered.path.rstrip('/')}/chat/completions"
     return Target(
         gateway_id=args.gateway_id, runtime_id=runtime["id"],
         publication_id=identifier, kind=kind,
@@ -225,6 +275,8 @@ def load_target(client: httpx.Client, base: str, token: str, args: argparse.Name
         limits=[str(item) for item in limits] if isinstance(limits, list) else [],
         tenant=str(applied.get("tenantId") or ""),
         access=model.mapping(applied.get("appliedAccess")),
+        rules=str(rules), server=server, server_url=server_url,
+        deployment=str(applied.get("deploymentName")) if private else deployment_in(path),
     )
 
 
@@ -264,8 +316,8 @@ def chat(deployment: str, token_parameter: str, *, stream: bool = False) -> dict
     }
 
 
-def deployment_of(target: Target) -> str:
-    found = re.search(r"/deployments/([^/]+)/", target.path)
+def deployment_in(path: str) -> str:
+    found = re.search(r"/deployments/([^/]+)/", path)
     return found.group(1) if found else "model"
 
 
@@ -297,9 +349,11 @@ class Verifier:
     def __init__(
         self, client: httpx.Client, base: str, target: Target, control_token: str,
         args: argparse.Namespace, sleep: Callable[[float], None],
+        connect: Callable[[tuple[str, int], float], socket.socket],
     ) -> None:
         self.client, self.base, self.target = client, base, target
         self.control_token, self.args, self.sleep = control_token, args, sleep
+        self.connect = connect
         self.report = Report(target, datetime.now(UTC))
         self.model_calls = 0
         client.event_hooks["request"].append(self.trace)
@@ -314,7 +368,7 @@ class Verifier:
             request.headers["Request-Id"] = f"|{self.report.current}."
 
     def call(
-        self, origin: str, token: str | None, *, version: str = API_VERSION,
+        self, origin: str, token: str | None, *, version: str | None = None,
         billable: bool = False,
     ) -> httpx.Response:
         """One request. Unless it's meant to be served, it can't cost anything or hold a session."""
@@ -322,10 +376,11 @@ class Verifier:
         headers = model.bearer(token) if token else {}
         if self.target.kind == "model":
             return self.client.post(
-                f"{origin}{self.target.path}", params={"api-version": version}, headers=headers,
+                f"{origin}{self.target.path}", headers=headers,
+                params={"api-version": version} if version else self.target.query,
                 json=(
-                    chat(deployment_of(self.target), self.args.chat_token_parameter) if billable
-                    else unbillable(deployment_of(self.target))
+                    chat(self.target.deployment, self.args.chat_token_parameter) if billable
+                    else unbillable(self.target.deployment)
                 ),
             )
         body = {"jsonrpc": "2.0", "id": 1, "method": mcp.POOL_PROBE}
@@ -404,12 +459,13 @@ class Verifier:
             raise VerificationFailed("the running image isn't the digest registered in MOSAIC")
 
     def model_traffic(self, token: str, ungranted: str | None) -> None:
-        deployment = deployment_of(self.target)
+        deployment = self.target.deployment
         url = f"{self.target.ingress}{self.target.path}"
 
         def ordinary() -> None:
-            refused = self.call(self.target.ingress, token, version=OTHER_API_VERSION)
-            model.expect(refused, {400}, "another api-version")
+            if self.target.query:
+                refused = self.call(self.target.ingress, token, version=OTHER_API_VERSION)
+                model.expect(refused, {400}, "another api-version")
             self.spend()
             answered = self.call(self.target.ingress, token, billable=True)
             model.expect(answered, {200}, "the granted call")
@@ -441,13 +497,66 @@ class Verifier:
                          lambda: self.refusals(ungranted))
         answered = self.report.step("S5", "an ordinary chat call is served locally", ordinary)
         if answered:
-            # The applied policy carries no key, so an answer can only have used the identity.
-            self.report.step("S7", "the runtime's own identity reaches the model", lambda: None)
+            # Without a private server the applied policy carries no key, so an answer can only
+            # have used the identity. With one, it used the sign-in MOSAIC wrote for that server.
+            self.report.step(
+                "S7", "the runtime reaches the approved model server" if self.target.server
+                else "the runtime's own identity reaches the model", lambda: None)
+            # Straight after an answer, so a server that's down can't pass for one out of reach.
+            self.direct()
         elif self.report.steps["S5"] == "failed":
             self.report.steps["S7"] = "failed"
         self.report.step("S6", "a streamed chat call arrives in pieces", streamed)
         if self.args.prove_limit:
             self.report.step("S8", "the runtime enforces a limit", lambda: self.limit(token))
+
+    def direct(self) -> None:
+        """Try the model server from here, past the gateway, as someone on this network could."""
+
+        if self.target.server is None:
+            return
+        host, port = connect_to(self.target.server, "The approved address")
+        reach = (
+            connect_to(self.args.model_server_connect_to, "--model-server-connect-to")
+            if self.args.model_server_connect_to else (host.strip("[]"), port)
+        )
+
+        def unreachable() -> None:
+            try:
+                self.connect(reach, CONNECT_SECONDS).close()
+            except socket.gaierror:
+                # A name this machine can't look up says nothing about the address behind it.
+                raise NotMeasured(
+                    "this machine can't look up the server's name. Give its IP address with "
+                    "--model-server-connect-to"
+                ) from None
+            except OSError:
+                return
+            raise VerificationFailed("this machine can open a connection to the model server")
+
+        def unanswered() -> None:
+            self.spend()
+            try:
+                response = self.client.post(
+                    self.target.server_url,
+                    json=chat(self.target.deployment, self.args.chat_token_parameter),
+                )
+            except httpx.HTTPError as error:
+                if untrusted(error):
+                    raise NotMeasured(
+                        "the server's certificate isn't trusted here. Add its CA to --ca-bundle"
+                    ) from None
+                return
+            if response.status_code not in UNINVITED:
+                raise VerificationFailed(
+                    f"without a key or certificate the server answered HTTP {response.status_code}"
+                )
+
+        if self.target.boundary:
+            self.report.step("S15", "callers can't reach the model server directly", unreachable)
+        else:
+            self.report.step("S15", "the model server refuses a call without its key or "
+                             "certificate", unanswered)
 
     def limit(self, token: str) -> None:
         while True:
@@ -665,6 +774,10 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
                         "doesn't have the test fixture's echo and add")
     parser.add_argument("--tool-arguments", default="{}", metavar="JSON",
                         help="Arguments for --tool, as a JSON object")
+    parser.add_argument("--model-server", metavar="HOST:PORT",
+                        help="A private model server's address, as you approve it")
+    parser.add_argument("--model-server-connect-to", metavar="HOST:PORT",
+                        help="Where to try that server from here, if its name isn't in DNS here")
     parser.add_argument("--application-insights-app-id", help="Where the runtime sends its traces")
     parser.add_argument("--telemetry-timeout", type=int, default=600, metavar="SECONDS")
     parser.add_argument("--await-budget-block", type=int, default=0, metavar="SECONDS")
@@ -682,6 +795,8 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
         parser.error("--max-model-calls must be from 1 to 100")
     if args.interval < 1 or args.telemetry_timeout < 0 or args.await_budget_block < 0:
         parser.error("Timeouts can't be negative, and --interval must be at least 1")
+    if args.model_server is not None and not SERVER_ADDRESS.fullmatch(args.model_server):
+        parser.error("--model-server must be HOST:PORT")
     if args.tool is not None and not TOOL_NAME.fullmatch(args.tool):
         parser.error("--tool isn't a usable tool name")
     try:
@@ -696,11 +811,21 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     return args
 
 
-def connect_to(value: str) -> tuple[str, int]:
+def connect_to(value: str, name: str = "--connect-to") -> tuple[str, int]:
     host, _, port = value.rpartition(":")
     if not host or not port.isdigit() or not 1 <= int(port) <= 65535:
-        raise VerificationFailed("--connect-to must be HOST:PORT")
+        raise VerificationFailed(f"{name} must be HOST:PORT")
     return host, int(port)
+
+
+def untrusted(error: BaseException | None) -> bool:
+    """Whether a connection failed because this machine doesn't trust the server's certificate."""
+
+    while error is not None:
+        if isinstance(error, ssl.SSLCertVerificationError):
+            return True
+        error = error.__cause__ or error.__context__
+    return False
 
 
 def build_transport(args: argparse.Namespace) -> httpx.BaseTransport:
@@ -715,10 +840,19 @@ def build_transport(args: argparse.Namespace) -> httpx.BaseTransport:
     if args.connect_to:
         host = urlsplit(model.https_origin(args.ingress_origin)).hostname or ""
         transport = LocalIngress(transport, host, connect_to(args.connect_to))
+    if args.model_server and args.model_server_connect_to:
+        # MOSAIC never approves a gateway's own host as a model server, so the two can't collide.
+        transport = LocalIngress(
+            transport, connect_to(args.model_server)[0].strip("[]").casefold(),
+            connect_to(args.model_server_connect_to, "--model-server-connect-to"),
+        )
     return transport
 
 
-def run(client: httpx.Client, args: argparse.Namespace, sleep: Callable[[float], None]) -> Report:
+def run(
+    client: httpx.Client, args: argparse.Namespace, sleep: Callable[[float], None],
+    connect: Callable[[tuple[str, int], float], socket.socket],
+) -> Report:
     control = model.credential(model.ADMIN_CONTROL_TOKEN)
     base = f"{control_origin(args.api_base_url)}/api/v1"
     target = load_target(client, base, control, args)
@@ -732,7 +866,7 @@ def run(client: httpx.Client, args: argparse.Namespace, sleep: Callable[[float],
         check_token(target, ungranted, "The ungranted user's", model.token_audience(token))
         if model.object_id(ungranted) == model.object_id(token):
             raise VerificationFailed("The ungranted user's token is the granted user's")
-    verifier = Verifier(client, base, target, control, args, sleep)
+    verifier = Verifier(client, base, target, control, args, sleep, connect)
     if args.stage == "fence":
         verifier.fenced(token)
         return verifier.report
@@ -745,6 +879,11 @@ def run(client: httpx.Client, args: argparse.Namespace, sleep: Callable[[float],
         raise VerificationFailed("Apply your own grant first: nobody can call this API yet")
     if target.kind == "model" and not args.send_model_requests:
         raise VerificationFailed("--stage traffic calls a paid model. Add --send-model-requests")
+    if target.server and not args.model_server:
+        # The run contacts this address itself, so it has to be one the person running it named.
+        raise VerificationFailed(
+            "This API calls a private model server. Give its address with --model-server"
+        )
     applied_grant(target, args.entitlement, token)
     if target.kind == "model":
         verifier.model_traffic(token, ungranted)
@@ -766,6 +905,7 @@ def control_origin(value: str) -> str:
 def main(
     argv: list[str] | None = None, *, transport: httpx.BaseTransport | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    connect: Callable[[tuple[str, int], float], socket.socket] = socket.create_connection,
 ) -> int:
     args = parse_arguments(argv)
     try:
@@ -773,7 +913,7 @@ def main(
             timeout=60, follow_redirects=False, trust_env=False,
             transport=transport or build_transport(args),
         ) as client:
-            report = run(client, args, sleep)
+            report = run(client, args, sleep, connect)
             content = json.dumps(report.document(), indent=2, sort_keys=True).encode()
             Path(args.report).write_bytes(content)
             say(f"Wrote {args.report}")

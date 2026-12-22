@@ -624,6 +624,7 @@ def assess_declared_deployment(
     endpoint: str,
     gateway_sku: str | None,
     vertex_auth_mode: str | None = None,
+    protection: str | None = None,
 ) -> DeploymentFit:
     """The fit of a deployment an administrator declared, with the API shape they chose for it.
 
@@ -636,7 +637,7 @@ def assess_declared_deployment(
         return DeploymentFit(
             DeploymentCapability.CHAT,
             ApiShape(shape) if shape_fits_provider(shape, provider) else None,
-            " ".join(publication_blockers(provider, vertex_auth_mode)) or None,
+            " ".join(publication_blockers(provider, vertex_auth_mode, protection)) or None,
         )
     if not shape_fits_provider(shape, provider):
         if provider == ModelProvider.AWS_BEDROCK:

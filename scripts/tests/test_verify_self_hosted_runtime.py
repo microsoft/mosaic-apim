@@ -5,6 +5,8 @@ import hashlib
 import io
 import json
 import os
+import socket
+import ssl
 import tempfile
 import unittest
 from pathlib import Path
@@ -357,6 +359,151 @@ class SelfHostedVerifierTests(VerifierCase):
         self.assertEqual(seen[0].headers["Host"], "plant.edge.example.test")
         self.assertEqual(seen[0].extensions["sni_hostname"], "plant.edge.example.test")
         self.assertNotIn("sni_hostname", seen[1].extensions)
+
+
+SERVER = "vllm.plant.internal:8443"
+PRIVATE_MODEL = "fictional/Model-1"
+BOUNDARY = "self-hosted-openai-chat-boundary/1"
+
+
+class PrivateEstate(Estate):
+    """The same runtime in front of a private model server, which it calls in OpenAI's format."""
+
+    def __init__(self, rules: str = "self-hosted-openai-chat/1", **overrides: Any) -> None:
+        super().__init__("qualifying", **overrides)
+        self.rules = rules
+        self.direct: list[httpx.Request] = []
+        self.versions: set[str | None] = set()
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.host == "vllm.plant.internal":
+            self.direct.append(request)
+            answer = self.overrides.get("direct", httpx.Response(401, json={"error": "No key"}))
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        if f"https://{request.url.host}" == LOCAL:
+            self.versions.add(request.url.params.get("api-version"))
+            request = httpx.Request(
+                "POST", request.url.copy_merge_params({"api-version": "2024-10-21"}),
+                headers=request.headers, content=request.content)
+        return super().__call__(request)
+
+    def mosaic(self, request: httpx.Request) -> httpx.Response:
+        response = super().mosaic(request)
+        path = request.url.path.removeprefix("/api/v1")
+        if request.method != "GET":
+            return response
+        body = json.loads(response.content)
+        if path.endswith("/evidence"):
+            body["publications"][0].update(
+                rulesRevision=self.rules, operationPath="/private-chat/chat/completions")
+        elif path == "/publications/publication_1":
+            body.update(
+                deploymentName=PRIVATE_MODEL, modelEndpointId="endpoint_1",
+                privateBackend={"address": self.overrides.get("address", SERVER)})
+        elif path == "/model-endpoints/endpoint_1":
+            body = {"endpoint": f"https://{SERVER}/v1"}
+        return httpx.Response(200, json=body)
+
+
+class PrivateServerVerifierTests(VerifierCase):
+    def private(
+        self, estate: PrivateEstate, *extra: str, connect: Any = None
+    ) -> tuple[int, dict[str, Any], str]:
+        def refused(address: tuple[str, int], _timeout: float) -> socket.socket:
+            self.tried.append(address)
+            raise ConnectionRefusedError
+
+        self.tried: list[tuple[str, int]] = []
+        with patch.object(verifier.main, "__kwdefaults__", {
+            **verifier.main.__kwdefaults__, "connect": connect or refused,
+        }):
+            return self.traffic(estate, "--model-server", SERVER, *extra)
+
+    def test_a_keyed_server_is_called_through_the_gateway_and_refuses_everyone_else(self) -> None:
+        estate = PrivateEstate()
+        code, report, output = self.private(estate, "--record")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(report["rulesRevision"], "self-hosted-openai-chat/1")
+        self.assertEqual(
+            (report["results"]["backend"], report["results"]["policy"]), ("confirmed",) * 2)
+        self.assertNotIn("boundary", report["results"])
+        self.assertEqual(estate.versions, {None}, "OpenAI's format has no api-version")
+        self.assertEqual({body["model"] for body in estate.bodies}, {PRIVATE_MODEL})
+        uninvited = estate.direct[0]
+        self.assertEqual(str(uninvited.url), f"https://{SERVER}/v1/chat/completions")
+        self.assertFalse({"authorization", "api-key"} & set(uninvited.headers))
+        self.assertEqual(self.tried, [])
+        for private in (SERVER, "vllm.plant.internal", PRIVATE_MODEL):
+            self.assertNotIn(private, json.dumps(estate.recorded))
+
+    def test_a_server_that_answers_anyone_fails_even_though_the_gateway_reached_it(self) -> None:
+        for answer in (
+            httpx.Response(200, json={"choices": []}), httpx.Response(404),
+            httpx.Response(302, headers={"Location": "https://elsewhere.example.test"}),
+        ):
+            with self.subTest(status=answer.status_code):
+                code, report, _ = self.private(PrivateEstate(direct=answer))
+                self.assertEqual((code, report["results"]["backend"]), (1, "failed"))
+                self.assertEqual(report["steps"]["S7"], "confirmed")
+
+    def test_a_missing_client_certificate_can_be_refused_in_the_handshake_or_after(self) -> None:
+        for answer in (httpx.Response(400), httpx.ReadError("alert certificate required"),
+                       httpx.ConnectTimeout("no route")):
+            code, report, output = self.private(PrivateEstate(direct=answer))
+            self.assertEqual((code, report["results"]["backend"]), (0, "confirmed"), output)
+
+    def test_an_untrusted_server_certificate_measures_nothing(self) -> None:
+        error = httpx.ConnectError("certificate")
+        error.__cause__ = ssl.SSLCertVerificationError("self-signed")
+        code, report, output = self.private(PrivateEstate(direct=error))
+        self.assertEqual((code, report["results"]["backend"]), (1, "notRun"))
+        self.assertIn("--ca-bundle", output)
+
+    def test_a_network_boundary_holds_only_if_no_connection_opens(self) -> None:
+        estate = PrivateEstate(BOUNDARY)
+        code, report, output = self.private(estate)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(report["rulesRevision"], BOUNDARY)
+        self.assertEqual(
+            (report["results"]["boundary"], report["results"]["backend"]), ("confirmed",) * 2)
+        self.assertEqual((self.tried, estate.direct), ([("vllm.plant.internal", 8443)], []))
+
+        here, there = socket.socketpair()
+        self.addCleanup(there.close)
+        code, report, _ = self.private(estate, connect=lambda _address, _timeout: here)
+        self.assertEqual((code, report["results"]["boundary"]), (1, "failed"))
+        self.assertEqual(here.fileno(), -1, "the connection is closed again")
+
+    def test_a_name_that_is_not_in_dns_here_measures_nothing_until_its_address_is_given(
+        self,
+    ) -> None:
+        def unknown(_address: tuple[str, int], _timeout: float) -> socket.socket:
+            raise socket.gaierror
+
+        _, report, output = self.private(PrivateEstate(BOUNDARY), connect=unknown)
+        self.assertEqual(report["results"]["boundary"], "notRun")
+        self.assertIn("--model-server-connect-to", output)
+        self.private(PrivateEstate(BOUNDARY), "--model-server-connect-to", "10.20.0.9:8443")
+        self.assertEqual(self.tried, [("10.20.0.9", 8443)])
+
+    def test_a_server_that_was_down_never_passes_for_one_out_of_reach(self) -> None:
+        down = httpx.Response(502)
+        _, report, _ = self.private(PrivateEstate(BOUNDARY, blocked=down))
+        self.assertEqual((report["results"]["boundary"], report["results"]["backend"]),
+                         ("notRun", "failed"))
+        self.assertEqual(self.tried, [])
+
+    def test_only_the_model_server_named_on_the_command_line_is_contacted(self) -> None:
+        estate = PrivateEstate()
+        code, report, output = self.traffic(estate)
+        self.assertEqual((code, report), (1, {}))
+        self.assertIn("--model-server", output)
+        moved = PrivateEstate(address="10.0.0.5:8443")
+        code, report, output = self.private(moved)
+        self.assertEqual((code, report, moved.direct + estate.direct), (1, {}, []))
+        self.assertIn("isn't the --model-server", output)
 
 
 class McpEstate(Estate):

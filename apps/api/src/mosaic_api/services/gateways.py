@@ -147,8 +147,11 @@ class GatewayService:
         bootstrap_resource_id: str | None = None,
         environment_repository: EnvironmentRepository | None = None,
         connection_validator: ConnectionValidator | None = None,
+        endpoint_repository: ModelEndpointRepository | None = None,
     ) -> None:
         self._repository = repository
+        # None only in tests that register no self-hosted model servers.
+        self._endpoints = endpoint_repository
         self._client_factory = client_factory
         self._connection_validator = connection_validator
         self._principal_id = principal_id
@@ -273,6 +276,23 @@ class GatewayService:
                 raise ConflictError(
                     "A publication selects this gateway. Unpublish it and remove its "
                     "saved publication before forgetting this runtime."
+                )
+            approved = [
+                endpoint.name
+                for endpoint in (
+                    await self._endpoints.list_endpoints(actor.tenant_id) if self._endpoints else []
+                )
+                if endpoint.self_hosted is not None
+                and endpoint.self_hosted.runtime_id == runtime_id
+            ]
+            if approved:
+                # Registering this gateway again gives it the same ID, so an approval left behind
+                # would come back to life without anyone approving it.
+                raise ConflictError(
+                    f"{', '.join(sorted(approved))} {'is' if len(approved) == 1 else 'are'} "
+                    "approved for this gateway only. Remove "
+                    f"{'that endpoint' if len(approved) == 1 else 'those endpoints'} first.",
+                    details={"reason": "privateHostApproved"},
                 )
             await self._repository.delete_self_hosted_gateway(
                 record, self._audit(actor, "gateway.runtimeRemoved", gateway_id)

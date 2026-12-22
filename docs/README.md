@@ -30,6 +30,7 @@ to understand the boundaries, then follow the guide for the task you need to per
 | See which providers work today, or add one | [Model providers](model-providers.md) |
 | Publish or unpublish an individual model through a reviewed plan | [Model publishing](model-publishing.md) |
 | Run a gateway in a private network, on-premises or in another cloud, and prove it before opening it | [Self-hosted gateways](self-hosted-gateways.md) |
+| Register models you run yourself on vLLM or NVIDIA NIM | [Self-hosted models](self-hosted-models.md) |
 | Route compatible models across multiple deployments and regions | [Model pools](model-pools.md) |
 | Classify resources and enforce publication compatibility | [Environments](environments.md) |
 | Set the colors everyone sees, or choose your own | [Appearance](appearance.md) |
