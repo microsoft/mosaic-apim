@@ -746,8 +746,10 @@ textarea { font: inherit; }
   display: grid;
   align-content: start;
   gap: 12px;
-  border: 1px solid var(--mosaic-border-soft);
-  border-radius: 8px;
+  border: 1px solid var(--mosaic-edge);
+  border-radius: var(--mosaic-radius-panel);
+  background: var(--mosaic-surface);
+  box-shadow: var(--mosaic-shadow);
 }
 
 .personal-budget header {
