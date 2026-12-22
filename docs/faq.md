@@ -250,6 +250,14 @@ Creating an Azure model deployment is another distinct, explicit, potentially bi
 it does not automatically publish it, grant access, or add it to a pool. See
 [model endpoints](model-endpoints.md), [publishing](model-publishing.md), and [pools](model-pools.md).
 
+## Can I use a provider that isn't listed, or any OpenAI-compatible one?
+
+Not for live calls yet. You can register an OpenAI-compatible endpoint with a public HTTPS address, a
+Key Vault secret and exact model names, but MOSAIC can't forward calls to it until
+[#130](https://github.com/microsoft/mosaic-apim/issues/130) is done. After that, such a provider
+won't need its own adapter. See [model providers](model-providers.md) for what works today, and
+[ADR 0034](adr/0034-next-model-providers.md) for which providers come next.
+
 ## Can commercial MOSAIC manage Azure Government?
 
 Yes, through an explicitly configured Government management identity. Government model and MCP
