@@ -96,14 +96,16 @@ function alpha(color: string, opacity: number): string {
   return `rgba(${red}, ${green}, ${blue}, ${opacity})`
 }
 
-/** Black or white, whichever reads better on `background`. */
+/** White or near-black, whichever reads better on `background`. */
 export function readableOn(background: string): string {
-  return contrast('#ffffff', background) >= contrast('#0b0d12', background) ? '#ffffff' : '#0b0d12'
+  const better = contrast('#ffffff', background) >= contrast('#0b0d12', background) ? '#ffffff' : '#0b0d12'
+  // On a few mid-tones neither is enough. True black always is wherever white is not.
+  return contrast(better, background) >= MIN_TEXT_CONTRAST ? better : '#000000'
 }
 
 /** `color`, moved toward black or white only as far as it takes to reach `ratio` on `background`. */
 export function readableAs(color: string, background: string, ratio = MIN_TEXT_CONTRAST): string {
-  const toward = luminance(background) > 0.4 ? '#000000' : '#ffffff'
+  const toward = contrast('#000000', background) >= contrast('#ffffff', background) ? '#000000' : '#ffffff'
   let result = color
   for (let step = 1; step <= 20 && contrast(result, background) < ratio; step += 1) {
     result = mix(color, toward, step * 0.05)
@@ -135,8 +137,8 @@ function oklch(lightness: number, chroma: number, hue: number): Rgb {
   ]
 }
 
-function wash(lightness: number, chroma: number, hue: number, opacity: number): string {
-  return alpha(hex(oklch(lightness, chroma, hue)), opacity)
+function wash(lightness: number, chroma: number, hue: number, opacity: number): Layer {
+  return { color: hex(oklch(lightness, chroma, hue)), opacity }
 }
 
 export function normalizePalette(value: unknown): Palette | null {
@@ -174,6 +176,8 @@ export interface ContrastCheck {
   key: 'text' | 'textMuted' | 'textOnBackdrop' | 'mutedOnBackdrop'
   label: string
   ratio: number
+  /** `ratio` as people see it. A failing one is rounded down, so 4.478 never reads as the 4.5 it misses. */
+  shown: string
   passes: boolean
 }
 
@@ -181,8 +185,8 @@ export interface ContrastCheck {
 export function contrastChecks(palette: Palette): ContrastCheck[] {
   const check = (key: ContrastCheck['key'], label: string, foreground: string, background: string): ContrastCheck => {
     const ratio = contrast(foreground, background)
-    // Judge the figure people see, so 4.46 shown as "4.5:1" is not then refused.
-    return { key, label, ratio, passes: Math.round(ratio * 10) / 10 >= MIN_TEXT_CONTRAST }
+    const passes = ratio >= MIN_TEXT_CONTRAST
+    return { key, label, ratio, passes, shown: passes ? ratio.toFixed(1) : (Math.floor(ratio * 100) / 100).toFixed(2) }
   }
   return [
     check('text', 'Text on panels', palette.text, palette.panel),
@@ -201,12 +205,66 @@ const STATUS: Record<ThemeBase, { success: string; warning: string; danger: stri
   dark: { success: '#62d38e', warning: '#f2c063', danger: '#ff9a94' },
 }
 
+interface Layer {
+  color: string
+  opacity: number
+}
+
+/** The wash and the opacity of each kind of glass. `washes` are in the order the tokens number them. */
+function glassLayers(palette: Palette, base: ThemeBase): { washes: Layer[]; surface: number; tray: number; glass: number } {
+  const dark = base === 'dark'
+  const hue = hueOf(palette.accent)
+  return {
+    washes: [
+      { color: palette.accent, opacity: dark ? 0.5 : 0.3 },
+      dark ? wash(0.5, 0.16, hue + 70, 0.42) : wash(0.84, 0.11, hue + 70, 0.55),
+      dark ? wash(0.46, 0.15, hue - 60, 0.4) : wash(0.86, 0.1, hue - 60, 0.5),
+    ],
+    surface: dark ? 0.6 : 0.68,
+    tray: dark ? 0.4 : 0.38,
+    glass: dark ? 0.66 : 0.7,
+  }
+}
+
+/**
+ * Whether text stays readable on every kind of glass, wherever the wash falls behind it.
+ *
+ * The contrast checks compare opaque colors, but glass lets the page through: white panels over a
+ * black page are really grey. Each surface is held here as the darkest and lightest value each
+ * color channel can take, with every wash either absent or at full strength, so no point on the
+ * page can read worse than this measures.
+ */
+export function glassIsReadable(palette: Palette, base: ThemeBase): boolean {
+  const { washes, surface, tray, glass } = glassLayers(palette, base)
+  type Range = [darkest: string, lightest: string]
+  const over = (behind: Range, color: string, opacity: number) => behind.map((shade) => mix(shade, color, opacity)) as Range
+  const channelwise = (pick: (...values: number[]) => number, first: string, second: string) => {
+    const other = rgb(second)
+    return hex(rgb(first).map((channel, index) => pick(channel, other[index])) as Rgb)
+  }
+  const page = washes.reduceRight<Range>((behind, layer) => {
+    const [darkest, lightest] = over(behind, layer.color, layer.opacity)
+    return [channelwise(Math.min, behind[0], darkest), channelwise(Math.max, behind[1], lightest)]
+  }, [palette.backdrop, palette.backdrop])
+  const workspace = over(page, palette.panel, tray)
+  const surfaces = [workspace, over(workspace, palette.panel, surface), over(page, palette.panel, glass)]
+  return [palette.text, palette.textMuted].every((color) => surfaces.every(([darkest, lightest]) => {
+    // Text whose own brightness lies inside the range could meet its match somewhere on the page.
+    const inside = luminance(color) > luminance(darkest) && luminance(color) < luminance(lightest)
+    return !inside && contrast(color, darkest) >= MIN_TEXT_CONTRAST && contrast(color, lightest) >= MIN_TEXT_CONTRAST
+  }))
+}
+
 /** Every `--mosaic-*` custom property for a palette. */
 export function paletteTokens(palette: Palette, base: ThemeBase): Record<string, string> {
   const dark = base === 'dark'
   const { accent, backdrop, panel, border, text, textMuted } = palette
   const accentInk = readableAs(accent, panel)
-  const hue = hueOf(accent)
+  const layers = glassLayers(palette, base)
+  // A palette that reads only on opaque panels gets them, and no wash behind its text.
+  const seeThrough = glassIsReadable(palette, base)
+  const glass = (opacity: number) => seeThrough ? alpha(panel, opacity) : panel
+  const aurora = layers.washes.map(({ color, opacity }) => seeThrough ? alpha(color, opacity) : 'transparent')
   const rail = dark ? mix(panel, text, 0.06) : mix(text, '#000000', 0.12)
   const railText = readableOn(rail)
   const status = STATUS[base]
@@ -216,13 +274,13 @@ export function paletteTokens(palette: Palette, base: ThemeBase): Record<string,
   const soft = dark ? 0.2 : 0.13
   return {
     '--mosaic-bg': backdrop,
-    '--mosaic-aurora-1': alpha(accent, dark ? 0.5 : 0.3),
-    '--mosaic-aurora-2': dark ? wash(0.5, 0.16, hue + 70, 0.42) : wash(0.84, 0.11, hue + 70, 0.55),
-    '--mosaic-aurora-3': dark ? wash(0.46, 0.15, hue - 60, 0.4) : wash(0.86, 0.1, hue - 60, 0.5),
-    '--mosaic-surface': alpha(panel, dark ? 0.6 : 0.68),
+    '--mosaic-aurora-1': aurora[0],
+    '--mosaic-aurora-2': aurora[1],
+    '--mosaic-aurora-3': aurora[2],
+    '--mosaic-surface': glass(layers.surface),
     '--mosaic-surface-solid': panel,
-    '--mosaic-tray': alpha(panel, dark ? 0.4 : 0.38),
-    '--mosaic-glass': alpha(panel, dark ? 0.66 : 0.7),
+    '--mosaic-tray': glass(layers.tray),
+    '--mosaic-glass': glass(layers.glass),
     '--mosaic-surface-subtle': alpha(text, dark ? 0.07 : 0.045),
     '--mosaic-surface-strong': alpha(text, dark ? 0.13 : 0.09),
     '--mosaic-border': border,

@@ -41,8 +41,9 @@ The page is a backdrop washed with the accent color. The rail is a solid dark pa
 is frosted glass that blurs what scrolls beneath it; the workspace and its panels are translucent
 glass over the backdrop. Only the top bar and sticky section rails use backdrop blur, because
 only they have content moving behind them. Menus, dialogs, and drawers stay solid, so their text
-never competes with what is behind them. Reduced transparency, forced colors, and browsers
-without backdrop blur get solid surfaces throughout.
+never competes with what is behind them. Reduced transparency, increased contrast, forced
+colors, browsers without backdrop blur, and palettes whose text would be hard to read through
+glass get solid surfaces throughout.
 
 Primary mobile navigation is modal, traps focus, restores the opener, and makes the underlying
 header/content inert. The portal opens on Usage & cost, followed by Catalog, My access,

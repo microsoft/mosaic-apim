@@ -76,7 +76,7 @@ export function PaletteEditor({ palette, base, onChange }: { palette: Palette; b
             <li key={check.key}>
               <span>{check.label}</span>
               <Badge appearance="tint" color={check.passes ? 'success' : 'danger'} icon={check.passes ? <CheckmarkRegular /> : <WarningRegular />}>
-                {check.ratio.toFixed(1)}:1 {check.passes ? 'Readable' : `Needs ${MIN_TEXT_CONTRAST}:1`}
+                {check.shown}:1 {check.passes ? 'Readable' : `Needs ${MIN_TEXT_CONTRAST}:1`}
               </Badge>
             </li>
           ))}

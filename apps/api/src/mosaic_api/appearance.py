@@ -4,6 +4,7 @@ A palette is six colors. Both apps derive every other color from them, including
 on the accent, so only the pairs a person chooses directly need checking here.
 """
 
+import math
 import re
 from typing import Annotated, Literal, Self
 
@@ -59,11 +60,13 @@ class Palette(MosaicModel):
             ("Secondary text on the page background", self.text_muted, self.backdrop),
         )
         for label, foreground, background in pairs:
-            # Judge the figure the editor shows, which is rounded to one decimal place.
-            ratio = round(contrast(foreground, background), 1)
+            ratio = contrast(foreground, background)
             if ratio < MIN_TEXT_CONTRAST:
+                # Rounded down, so a near miss such as 4.478 never reads as 4.5.
+                shown = math.floor(ratio * 100) / 100
                 raise ValueError(
-                    f"{label} has a contrast of {ratio}:1. It needs at least {MIN_TEXT_CONTRAST}:1."
+                    f"{label} has a contrast of {shown:.2f}:1. "
+                    f"It needs at least {MIN_TEXT_CONTRAST}:1."
                 )
         return self
 

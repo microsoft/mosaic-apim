@@ -110,10 +110,22 @@
 }
 
 /*
- * People who ask for less transparency, or use forced colors, get solid surfaces everywhere.
+ * People who ask for less transparency or more contrast, or use forced colors, get solid surfaces
+ * everywhere. So does a browser that cannot blur, below; the two conditions cannot share a rule.
  * `!important` is needed because the theme provider sets these tokens on <html> itself.
  */
-@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  :root {
+    --mosaic-surface: var(--mosaic-surface-solid) !important;
+    --mosaic-tray: var(--mosaic-surface-solid) !important;
+    --mosaic-glass: var(--mosaic-surface-solid) !important;
+    --mosaic-aurora-1: transparent !important;
+    --mosaic-aurora-2: transparent !important;
+    --mosaic-aurora-3: transparent !important;
+  }
+}
+
+@supports not (backdrop-filter: blur(16px)) {
   :root {
     --mosaic-surface: var(--mosaic-surface-solid) !important;
     --mosaic-tray: var(--mosaic-surface-solid) !important;
@@ -204,7 +216,7 @@ code,
   }
 }
 
-@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
   .topbar {
     background: var(--mosaic-bg);
     backdrop-filter: none;

@@ -2664,22 +2664,22 @@ def _check_portal_appearance(page: Page, theme: Theme) -> None:
             rail = page.locator(".sidebar").evaluate(SHELL_PAINT)
             if rail["blur"] != "none" or _translucent(rail["background"]):
                 raise CaptureError(f"portal: {reason} left the rail translucent: {rail}")
+            for selector in (".content", ".usage-kpi-card"):
+                panel = page.locator(selector).first.evaluate(SHELL_PAINT)
+                if panel["background"] != expected:
+                    raise CaptureError(f"portal: {reason} left {selector} translucent: {panel}")
 
         for feature, value in (
             ("prefers-reduced-transparency", "reduce"),
+            ("prefers-contrast", "more"),
             ("forced-colors", "active"),
         ):
             session.send(
                 "Emulation.setEmulatedMedia",
                 {"features": [{"name": feature, "value": value}]},
             )
-            if feature == "prefers-reduced-transparency":
-                solid_everywhere("reduced transparency")
-                panel = page.locator(".usage-kpi-card").first.evaluate(SHELL_PAINT)
-                if panel["background"] != expected:
-                    raise CaptureError(
-                        f"portal: reduced transparency left panels translucent: {panel}"
-                    )
+            if feature != "forced-colors":
+                solid_everywhere(feature)
             else:
                 # Forced colors replace every background, so only the blur is ours to check.
                 for selector in (".sidebar", ".topbar"):
@@ -2687,6 +2687,8 @@ def _check_portal_appearance(page: Page, theme: Theme) -> None:
                         raise CaptureError(f"portal: {feature} did not disable {selector} blur")
             session.send("Emulation.setEmulatedMedia", {"features": []})
 
+        # Stand in for a browser without blur: drop the rules that need it, and apply the ones that
+        # are only for its absence.
         page.evaluate(
             """() => {
               for (const sheet of document.styleSheets) {
@@ -2694,7 +2696,10 @@ def _check_portal_appearance(page: Page, theme: Theme) -> None:
                   const rule = sheet.cssRules[index];
                   if (rule instanceof CSSSupportsRule &&
                       rule.conditionText.includes('backdrop-filter')) {
+                    const absent = rule.conditionText.trim().startsWith('not')
+                      ? [...rule.cssRules].map(inner => inner.cssText) : [];
                     sheet.deleteRule(index);
+                    for (const text of absent.reverse()) sheet.insertRule(text, index);
                   }
                 }
               }

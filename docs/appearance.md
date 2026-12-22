@@ -37,8 +37,9 @@ The console and the portal are separate sites and keep separate choices.
 
 MOSAIC derives everything else. Two derived colors matter most:
 
-- **Text on the accent** is black or white, whichever reads better. A pale accent gets dark
-  button text and a deep one gets light text.
+- **Text on the accent** is near-black or white, whichever reads better, or true black on the few
+  mid-tones where neither reaches 4.5:1. A pale accent gets dark button text and a deep one gets
+  light text.
 - **The accent as text**, for links and selected items, is moved toward black or white only as
   far as it takes to read on a panel. A lime accent still fills buttons as lime, and its links
   are a darker green.
@@ -59,8 +60,14 @@ for body text:
 - Secondary text on the page background
 
 The editors show each pair's ratio as you type and a small preview painted with the draft. The
-API applies the same rule to organization colors, so a request that bypasses the console is
-refused with the failing pair named.
+exact ratio decides, so 4.478:1 fails, and a failing ratio is shown to two decimal places. The API
+applies the same rule to organization colors, so a request that bypasses the console is refused
+with the failing pair named.
+
+These pairs are opaque colors, but glass lets the page show through. A light panel over a black
+page, for example, is really grey. Both apps therefore also work out how text would read on each
+glass surface with the wash at its strongest. If any text would fall below 4.5:1, that palette gets
+solid surfaces and no wash. It can still be saved, and the preview shows the result.
 
 ## Organization colors
 
@@ -135,8 +142,10 @@ colors ever reach a style rule.
 
 ## Accessibility and performance
 
-- **Reduced transparency** (the operating system's setting), **forced colors**, and browsers
-  without backdrop blur get solid surfaces in place of glass.
+- **Reduced transparency** and **increased contrast** (the operating system's settings), **forced
+  colors**, and browsers without backdrop blur get solid surfaces in place of glass, with no blur
+  and no wash.
+- A palette whose text would be hard to read through glass gets solid surfaces too.
 - **Reduced motion** is honored as before.
 - Only the top bar and sticky section menus use backdrop blur. The backdrop is one fixed layer
   that does not repaint while the page scrolls.

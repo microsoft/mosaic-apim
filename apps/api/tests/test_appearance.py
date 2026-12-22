@@ -107,6 +107,21 @@ def test_a_palette_people_could_not_read_is_refused(client: TestClient) -> None:
     assert "It needs at least 4.5:1." in response.text
 
 
+def test_contrast_is_judged_before_it_is_rounded(client: TestClient) -> None:
+    def save(text: str) -> tuple[int, str]:
+        light = {**LIGHT, "backdrop": "#ffffff", "text": text}
+        response = client.put("/api/v1/appearance", json={"scheme": {"light": light, "dark": DARK}})
+        return response.status_code, response.text
+
+    # 4.478:1, which rounds to the minimum without reaching it.
+    status, body = save("#777777")
+    assert status == 422
+    assert "Text on panels has a contrast of 4.47:1. It needs at least 4.5:1." in body
+
+    # The lightest grey that passes on white.
+    assert save("#767676")[0] == 200
+
+
 def test_a_scheme_needs_both_modes_and_no_extra_colors(client: TestClient) -> None:
     assert client.put("/api/v1/appearance", json={"scheme": {"light": LIGHT}}).status_code == 422
     extra = {**LIGHT, "banner": "#ff0000"}
