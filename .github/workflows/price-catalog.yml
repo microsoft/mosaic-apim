@@ -2,8 +2,9 @@ name: Price catalog refresh
 
 # Every Monday, reads Azure's public prices and proposes what changed as one pull request into
 # development: the packaged prices, the published package, and the list of meters no definition
-# reads. A maintainer reviews it. It never adds a model, and never merges. docs/pricing.md explains
-# the refresh, and docs/walkthroughs/review-price-refresh.md the review.
+# reads. A maintainer reviews it. It never adds a model, and never merges. When Azure's prices match
+# development again, it closes a proposal that is still open. docs/pricing.md explains the refresh,
+# and docs/walkthroughs/review-price-refresh.md the review.
 #
 # It uses no secret. The API needs no sign-in, and GitHub's own token pushes the branch.
 on:
@@ -52,13 +53,10 @@ jobs:
           args=(--description "$RUNNER_TEMP/description.md" --output "$GITHUB_OUTPUT")
           [ "$ALLOW_LARGE_CHANGE" = true ] && args+=(--allow-large-change)
           uv run --no-sync python -m scripts.price_refresh "${args[@]}"
-      - name: Report that nothing changed
-        if: steps.refresh.outputs.changed != 'true'
-        run: echo "Azure's prices and meters match development. No pull request is needed." >> "$GITHUB_STEP_SUMMARY"
       # The only step that holds the token.
-      - name: Push the branch and open or update the pull request
-        if: steps.refresh.outputs.changed == 'true'
+      - name: Open, update or close the pull request
         env:
+          CHANGED: ${{ steps.refresh.outputs.changed }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BRANCH: automation/price-catalog-refresh
@@ -71,6 +69,41 @@ jobs:
           git config user.email "$BOT_EMAIL"
           gh auth setup-git
 
+          # The branch is rebuilt from development each time, so find out first whether that would
+          # lose someone else's work. A merge commit counts, because it can hold resolved conflicts.
+          # So does a commit of this workflow that someone amended, which only the committer shows.
+          refs=$(git ls-remote origin "refs/heads/$BRANCH")
+          tip=${refs%%[[:space:]]*}
+          others=0
+          if [ -n "$tip" ]; then
+            git fetch --quiet origin "refs/heads/$BRANCH"
+            people=$(git log --format='%ae%n%ce' "HEAD..$tip")
+            others=$(grep -cvxF -e "$BOT_EMAIL" -e "" <<< "$people" || true)
+          fi
+          number=$(gh pr list --head "$BRANCH" --base development --state open \
+            --json number,isCrossRepository --jq '[.[] | select(.isCrossRepository | not)][0].number // empty')
+
+          if [ "$CHANGED" != true ]; then
+            echo "Azure's prices and meters match development. No pull request is needed." >> "$GITHUB_STEP_SUMMARY"
+            if [ "$others" -gt 0 ]; then
+              if [ -n "$number" ]; then
+                echo "::error::https://github.com/$GH_REPO/pull/$number is out of date: Azure's prices match development. It has commits this workflow didn't make, so it was left open. Close it, or keep only those commits."
+                exit 1
+              fi
+            elif [ -n "$tip" ]; then
+              # Deleting the branch closes its pull request. The lease stops this if someone pushed
+              # to the branch in the meantime.
+              git push --quiet --force-with-lease="refs/heads/$BRANCH:$tip" origin ":refs/heads/$BRANCH"
+              echo "The earlier proposal is out of date, so its branch was deleted." >> "$GITHUB_STEP_SUMMARY"
+              if [ -n "$number" ]; then
+                echo "::notice::Closed https://github.com/$GH_REPO/pull/$number"
+                gh pr comment "$number" --body "Closed because Azure's prices and meters match \`development\` again, so there's nothing left to propose: $RUN_URL" \
+                  || echo "::warning::The pull request was closed, but the comment that says why couldn't be added."
+              fi
+            fi
+            exit 0
+          fi
+
           # Only the files this refresh owns may change.
           git add -- catalog/public-catalog.json catalog/azure-unread-meters.json \
             apps/api/src/mosaic_api/data/model_prices.json \
@@ -81,15 +114,11 @@ jobs:
             exit 1
           fi
 
-          # The branch is rebuilt from development each time. Stop if that would lose a commit
-          # someone else added and that hasn't merged.
-          tip=$(git ls-remote origin "refs/heads/$BRANCH" | cut -f1)
-          if [ -n "$tip" ]; then
-            git fetch --quiet origin "refs/heads/$BRANCH"
-            others=$(git log --no-merges --format=%ae "HEAD..$tip" | grep -cvxF "$BOT_EMAIL" || true)
+          # Someone else's commits are safe to replace once their pull request has merged.
+          if [ "$others" -gt 0 ]; then
             merged=$(gh pr list --head "$BRANCH" --base development --state merged --limit 100 \
               --json headRefOid --jq '.[].headRefOid' | grep -cxF "$tip" || true)
-            if [ "$others" -gt 0 ] && [ "$merged" -eq 0 ]; then
+            if [ "$merged" -eq 0 ]; then
               echo "::error::$BRANCH has commits this workflow didn't make. Merge its pull request, or delete the branch, then run this again."
               exit 1
             fi
@@ -101,8 +130,6 @@ jobs:
 
           cat "$DESCRIPTION" >> "$GITHUB_STEP_SUMMARY"
 
-          number=$(gh pr list --head "$BRANCH" --base development --state open \
-            --json number,isCrossRepository --jq '[.[] | select(.isCrossRepository | not)][0].number // empty')
           if [ -n "$number" ]; then
             gh api --silent -X PATCH "repos/$GH_REPO/pulls/$number" -F "body=@$DESCRIPTION"
             echo "::notice::Updated https://github.com/$GH_REPO/pull/$number"

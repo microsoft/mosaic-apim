@@ -473,6 +473,16 @@ class RetailReadTests(unittest.TestCase):
             with self.subTest(link=link), self.assertRaises(RetailReadError):
                 _read(lambda _, page=page: httpx.Response(200, json=page))
 
+    def test_a_next_page_that_is_neither_null_nor_text_is_refused(self) -> None:
+        # Each of these is falsy or unusable, so reading on would silently drop the later pages.
+        for link in (False, 0, [], {}, True, 1):
+            page = {"Items": [_listed("Azure OpenAI")], "NextPageLink": link}
+            with (
+                self.subTest(link=link),
+                self.assertRaisesRegex(RetailReadError, "empty or incomplete page"),
+            ):
+                _read(lambda _, page=page: httpx.Response(200, json=page))
+
     def test_a_product_that_vanished_stops_the_build(self) -> None:
         with self.assertRaisesRegex(RetailReadError, "lists nothing for"):
             build_with_index(date(2026, 12, 22), {"Azure OpenAI": [_listed("Azure OpenAI")]})

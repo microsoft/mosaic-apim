@@ -663,7 +663,9 @@ demand. It reads the Retail Prices API once, then writes three files:
 - **It never adds a model.** A meter that no definition reads is listed as new the first time it
   appears. It stays unpriced until someone adds a reviewed definition to `data/model_catalog.json`.
 - **A quiet week changes nothing.** When no price or meter changed, there's no pull request, and
-  the read dates in the files stay as they were. The run's summary says so.
+  the read dates in the files stay as they were. The run's summary says so. If an earlier proposal is
+  still open, the run closes it, because Azure no longer lists what it proposed. It leaves one that
+  holds someone else's commits open, and fails so that a maintainer sees it.
 - **A doubtful read writes nothing.** Throttled and failed requests are tried up to six times,
   waiting as long as the API asks, up to two minutes. The run fails if a page is incomplete, if a
   product the definitions read is missing, or if more than a quarter of today's prices are no

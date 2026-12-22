@@ -455,7 +455,8 @@ copy instead, by default in public repositories.
 
 The [Price catalog refresh](../.github/workflows/price-catalog.yml) workflow runs on `development`
 every Monday, and on demand. When Azure's public prices or meters changed, it pushes
-`automation/price-catalog-refresh` and opens or updates one pull request into `development`.
+`automation/price-catalog-refresh` and opens or updates one pull request into `development`. When
+they match `development` again, it closes that pull request and deletes the branch.
 GitHub Actions can open it only if **Allow GitHub Actions to create and approve pull requests** is
 on in the repository's Actions settings. If it's off, the run ends with a link that opens it
 instead. GitHub doesn't start CI for a branch a workflow pushes, so close and reopen the pull

@@ -253,7 +253,9 @@ import. The seed's format, the shared pricer and the v1 package are unchanged.
 
 - **A workflow proposes the refresh, and a maintainer decides.** It runs weekly and on demand, and
   keeps one pull request into `development`. It uses no secret, and can write only to its branch's
-  pull request and four files. It never edits the definitions, merges, or activates anything.
+  pull request and four files. It never edits the definitions, merges, or activates anything. When
+  Azure's prices match `development` again, it closes a proposal that's still open. It never
+  replaces or deletes a branch that holds someone else's unmerged commits, merges included.
 - **It reads the whole service at once.** A query for each product the definitions name would never
   show a new product. When this was written, the API listed 25 products and the definitions read 8.
 - **Meters no definition reads are a committed list, not a long report.** There are more than

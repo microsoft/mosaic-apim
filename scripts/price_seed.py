@@ -233,6 +233,8 @@ def _page(client: httpx.Client, url: str, sleep: Callable[[float], None]) -> dic
                     or not isinstance(page.get("Items"), list)
                     or not page["Items"]
                     or "NextPageLink" not in page
+                    # Anything else, such as false or an empty list, would end paging early.
+                    or not isinstance(page["NextPageLink"], str | None)
                 ):
                     raise RetailReadError("The API returned an empty or incomplete page")
                 return page

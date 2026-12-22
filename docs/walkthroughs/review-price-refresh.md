@@ -20,10 +20,11 @@ Look for **Refresh the Azure price catalog**. If it isn't there, open the latest
 
 | The run says | What to do |
 | --- | --- |
-| Azure's prices and meters match `development` | Nothing. There's no pull request this week. |
+| Azure's prices and meters match `development` | Nothing. There's no pull request this week. If an earlier one was still open, the run closed it and deleted its branch, because Azure no longer lists what it proposed. |
+| The pull request is out of date, and has commits this workflow didn't make | Close it, or keep only those commits. Don't merge its prices: Azure no longer lists them. |
 | The branch is ready, but GitHub Actions couldn't open the pull request | Select the link in the run's summary, then **Create pull request**. The summary holds the description. The next run copies it into the pull request. |
 | Nothing was written | The read failed or looked wrong. Run the workflow again. If it reports many prices no longer listed, check the Azure pricing page before you accept a large change. |
-| The branch has commits this workflow didn't make | Merge or close the open pull request and delete its branch, then run the workflow again. |
+| The branch has commits this workflow didn't make, which includes **Update branch** and any other merge | Merge or close the open pull request and delete its branch, then run the workflow again. |
 
 If CI hasn't run on the latest commit, close the pull request and reopen it. GitHub doesn't start CI
 for a branch that a workflow pushed.
