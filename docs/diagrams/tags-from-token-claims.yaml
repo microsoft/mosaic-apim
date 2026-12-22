@@ -1,0 +1,39 @@
+# How a tag gets its value, and how it reaches a report (ADR 0099).
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/tags-from-token-claims.yaml --out docs/images/diagrams --theme both
+name: tags-from-token-claims
+title: >-
+  How tags work: API Management settles a call's access, cost center and limits first, then reads only the token claims an
+  administrator listed, cleans each value, and records it in the call's trace. The rollup job totals calls by tag value,
+  and Analytics adds the tags an administrator set by hand on a cost center, model or MCP server.
+canvas: {width: 2000, height: 960, icon_size: 92}
+
+nodes:
+  - {id: caller, x: 160, y: 270, icon: users, badge: 1, title: "Caller's token", caption: "department is\nHuman Resources (EMEA)"}
+  - {id: apim, x: 540, y: 270, icon: apim, badge: 2, title: API Management, caption: "Settles access, cost\ncenter and limits first"}
+  - {id: logs, x: 1300, y: 270, icon: log-analytics, badge: 4, title: Call trace, caption: "t=department:\nhuman-resources-emea"}
+  - {id: rollups, x: 1590, y: 270, icon: cosmos, badge: 5, title: Usage rollups, caption: "Totals by\ntag value"}
+  - {id: report, x: 1860, y: 270, icon: dashboard, badge: 6, title: Analytics, caption: "Calls, tokens\nand cost by tag"}
+  - {id: admin, x: 540, y: 740, icon: users, title: Administrator, caption: "Cost centers > Tags"}
+
+boxes:
+  - {id: read, x: 780, y: 130, w: 370, h: 280, badge: 3, badge_kind: step, align: left,
+     heading: Then read the listed claims,
+     text: "Keep letters, digits, dots\n    and dashes, or only the\n    values on a list\nCut to a set length\nNo value: record unknown"}
+  - {id: static, x: 1300, y: 660, w: 420, h: 160, align: left,
+     heading: Tags set by hand,
+     text: "program=apollo on a cost center,\nmodel or MCP server.\nThe gateway never sees them"}
+
+labels:
+  - {x: 40, y: 925, size: 21, color: muted,
+     text: "Nothing that decides access, who pays or a limit reads a tag. Claims that identify a person are off until an administrator allows them."}
+
+edges:
+  - {from: caller.e, to: apim.w, label: Call}
+  - {from: apim.e, to: read.w}
+  - {from: read.e, to: logs.w}
+  - {from: logs.e, to: rollups.w}
+  - {from: rollups.e, to: report.w}
+  - {from: admin.e, to: read.s, label: "Which claims to read,\napplied after a review", label_at: [985, 560], label_align: left}
+  - {from: admin.e, to: static.w}
+  - {from: static.e, to: report.s}

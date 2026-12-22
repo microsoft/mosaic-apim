@@ -6,6 +6,11 @@ design.
 
 A tag is a label on a call. It never decides who gets in, who pays or what limit applies.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/tags-from-token-claims-dark.png">
+  <img src="images/diagrams/tags-from-token-claims.png" width="100%" alt="How tags work: 1 a caller's token says their department is Human Resources (EMEA); 2 API Management settles access, cost center and limits first; 3 it then reads only the claims an administrator listed and cleans each value; 4 the call's trace records department as human-resources-emea; 5 the rollup job totals calls by tag value; 6 Analytics shows calls, tokens and cost by tag, and adds the tags an administrator set by hand, which the gateway never sees.">
+</picture>
+
 ## Two kinds of tag
 
 | | Static | From the sign-in token |
