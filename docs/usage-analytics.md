@@ -5,7 +5,7 @@ model APIs and MCP servers it governs, how to set up a gateway so that its use c
 current the figures are, and what each one means. The README's
 [Usage and analytics](analytics-reference.md#usage-and-analytics) section lists the views and routes, and
 [ADR 0019](adr/0019-usage-telemetry.md) records the design, and
-[ADR 0039](adr/0039-self-hosted-usage.md) covers self-hosted gateways. [Pricing](pricing.md) explains how
+[ADR 0040](adr/0040-self-hosted-usage.md) covers self-hosted gateways. [Pricing](pricing.md) explains how
 MOSAIC turns the usage into cost.
 
 ## How MOSAIC measures usage

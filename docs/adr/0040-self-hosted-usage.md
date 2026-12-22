@@ -1,4 +1,4 @@
-# ADR 0039: Count self-hosted gateways' calls from Application Insights
+# ADR 0040: Count self-hosted gateways' calls from Application Insights
 
 **Status:** Accepted. Tested with fictional gateways only. No live self-hosted gateway has been read.
 
