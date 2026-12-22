@@ -335,7 +335,8 @@ portal at `http://localhost:5174` signs you in as the demo end user, Megan Bowen
 
 Before each capture, the script checks every visible text node, form value, and selected option
 against these rules. Anything that matches is pixelated and then blurred, so no letter shape
-survives to be read back. Taller text gets coarser cells and a wider blur, because a large heading
+survives to be read back. The pixel cells are twice as wide as they are high, so that neighboring
+letters share one, even in monospaced text. Taller text gets coarser cells and a wider blur, because a large heading
 keeps its word shapes at the cell size that hides body text.
 
 Text that has scrolled beneath an opaque bar is left alone, since the bar already hides it. The
