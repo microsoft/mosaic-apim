@@ -211,12 +211,13 @@ and removes it at the end. It needs:
 
 - a non-production gateway that MOSAIC already manages, with its token logs turned on;
 - the pretend model running somewhere the gateway can reach over public HTTPS;
-- a random key in a Key Vault secret that the gateway's identity can read;
+- a random key for the pretend model. The gateway holds it for the length of the run, or reads it
+  from Key Vault if you give a secret URI;
 - a host you own that answers HTTPS with a certificate for another name. The script reads its reply
   first, so it can tell that server's answer from the gateway's.
 
-Without `--run` it only reads, and says whether the gateway is ready. Remove the pretend model and
-the secret afterward.
+Without `--run` it only reads, and says whether the gateway is ready. Remove the pretend model
+afterward.
 
 | Format | Check | Result |
 | --- | --- | --- |

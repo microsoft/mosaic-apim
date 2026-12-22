@@ -221,10 +221,9 @@ async def test_the_certificate_step_trusts_only_the_other_servers_own_reply(
         assert gateway.detour is None
 
 
-async def test_the_fixture_writes_one_publication_and_removes_all_of_it() -> None:
+@pytest.mark.parametrize("secret", [None, SECRET])
+async def test_the_fixture_writes_one_publication_and_removes_all_of_it(secret: Any) -> None:
     apim = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)
-    for name in GATE_NAMED_VALUES:
-        apim.seed(f"namedValues/{name}", {"properties": {"value": "none"}})
     fixture = proof_module.Fixture(
         build_arm_client(apim),
         ApimResourceId.parse(RESOURCE_ID),
@@ -232,8 +231,14 @@ async def test_the_fixture_writes_one_publication_and_removes_all_of_it() -> Non
     )
 
     await fixture.require_untouched_gateway()
-    await fixture.create(SECRET)
+    await fixture.create(PROVIDER_KEY, secret)
 
+    # The shared budget lists aren't there, and aren't added: the policy holds an empty one.
+    assert not any(name in str(apim.written) for name in GATE_NAMED_VALUES)
+    held = apim.written[f"namedValues/{proof_module.NAME}-key"]["properties"]
+    assert held["secret"] is True
+    assert ("keyVault" in held) is (secret is not None)
+    assert held.get("value") == (None if secret is not None else PROVIDER_KEY)
     written = {path for path in apim.write_paths("PUT")}
     assert all(proof_module.NAME in path for path in written), written
     backend = apim.written[f"backends/{proof_module.NAME}"]["properties"]
@@ -242,16 +247,6 @@ async def test_the_fixture_writes_one_publication_and_removes_all_of_it() -> Non
         await fixture.require_untouched_gateway()
     assert await fixture.remove() == []
     assert all(proof_module.NAME in path for path in apim.write_paths("DELETE"))
-
-
-async def test_a_gateway_without_mosaics_lists_is_left_alone() -> None:
-    apim = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)
-    fixture = proof_module.Fixture(
-        build_arm_client(apim), ApimResourceId.parse(RESOURCE_ID), "https://stub.example.com/v1"
-    )
-    with pytest.raises(proof_module.ProofFailed, match="won't add them"):
-        await fixture.require_untouched_gateway()
-    assert apim.write_paths("PUT") == []
 
 
 async def test_a_lost_connection_is_not_a_pass_or_a_failure() -> None:

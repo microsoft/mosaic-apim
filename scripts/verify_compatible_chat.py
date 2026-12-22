@@ -4,8 +4,9 @@ It writes one publication with MOSAIC's own policy renderer and writer, in front
 (scripts/compatible_chat_stub.py), calls it, checks what the pretend model received, and removes
 everything it wrote. No model runs. See "Models outside Azure" in docs/verification.md.
 
-It writes only resources whose names start with ``mosaic-proof-chat``, refuses to start if any of
-them exists, and refuses a gateway that lacks MOSAIC's shared named values rather than create them.
+It writes only resources whose names start with ``mosaic-proof-chat``, and refuses to start if any
+of them exists. It never touches the budget lists a gateway's publications share: its own policy
+holds an empty list in their place, so it also runs on a gateway that doesn't have them yet.
 The report holds results only: no key, no address and no tenant or resource ID.
 """
 
@@ -27,6 +28,7 @@ from typing import Any
 import httpx
 from azure.core.credentials_async import AsyncTokenCredential
 from azure.identity.aio import AzureCliCredential
+from mosaic_api.budgets import NONE_BLOCKED
 from mosaic_api.domain import (
     ApimResourceId,
     ApiShape,
@@ -197,16 +199,38 @@ class Fixture:
     async def require_untouched_gateway(self) -> None:
         found = await self.existing()
         require(not found, f"Already on this gateway: {', '.join(found)}. Nothing was changed.")
-        for name in GATE_NAMED_VALUES:
-            require(
-                await self.client.get_named_value(name) is not None,
-                "This gateway has no MOSAIC budget lists, and this script won't add them.",
-            )
 
-    async def create(self, secret: KeyVaultSecretId) -> None:
+    def fragment(self) -> tuple[str, str]:
+        """MOSAIC's own policy, with an empty budget list where it names each shared one.
+
+        API Management replaces a named value's reference with its text before it compiles a
+        policy, so this is the policy a gateway with nobody blocked runs.
+        """
+
         policy = render_governed_policy(self.publication, snapshot())
+        fragment = policy.fragment_xml
+        for name in GATE_NAMED_VALUES:
+            fragment = fragment.replace("{{" + name + "}}", NONE_BLOCKED)
+        return fragment, policy.api_policy_xml
+
+    async def put_key(self, provider_key: str, secret: KeyVaultSecretId | None) -> None:
+        """The pretend model's key: from Key Vault as MOSAIC does it, or held by the gateway."""
+
+        name = f"{NAME}-key"
+        if secret is not None:
+            await self.writer.put_named_value(name, secret_identifier=secret.versionless)
+            return
+        await self.arm.put(
+            self.writer.resource_id(f"namedValues/{name}"),
+            {"properties": {"displayName": name, "value": provider_key, "secret": True}},
+            params=self.writer._params,
+            redact=(provider_key,),
+        )
+
+    async def create(self, provider_key: str, secret: KeyVaultSecretId | None = None) -> None:
+        fragment, api_policy = self.fragment()
         writer = self.writer
-        await writer.put_named_value(f"{NAME}-key", secret_identifier=secret.versionless)
+        await self.put_key(provider_key, secret)
         await self.point_at(self.base_url)
         await writer.put_api(
             NAME,
@@ -216,8 +240,8 @@ class Fixture:
             description="Temporary. Removed when the proof ends.",
             use_default_subscription_key_names=True,
         )
-        await writer.put_policy_fragment(NAME, policy.fragment_xml, description="Temporary proof")
-        await writer.put_api_policy(NAME, policy.api_policy_xml)
+        await writer.put_policy_fragment(NAME, fragment, description="Temporary proof")
+        await writer.put_api_policy(NAME, api_policy)
         for operation in operations_for(self.publication):
             await writer.put_api_operation(
                 NAME,
@@ -558,7 +582,7 @@ async def run(args: argparse.Namespace) -> int:
     provider_key = os.environ["MOSAIC_PROOF_PROVIDER_KEY"]
     reader_token = os.environ["MOSAIC_PROOF_READER_TOKEN"]
     resource = ApimResourceId.parse(args.gateway)
-    secret = KeyVaultSecretId.parse(args.key_secret_uri)
+    secret = KeyVaultSecretId.parse(args.key_secret_uri) if args.key_secret_uri else None
     base_url = custom_base_url(args.stub_origin.rstrip("/") + BASE_PATH)
     report, started = Report(), datetime.now(UTC)
     left: list[str] = []
@@ -576,7 +600,7 @@ async def run(args: argparse.Namespace) -> int:
             print("Ready. The gateway has none of this script's resources. Nothing was changed.")
             return 0
         try:
-            await fixture.create(secret)
+            await fixture.create(provider_key, secret)
             reader = ApimCredentialClient(arm, resource)
             keys = {
                 name: (await reader.read_key(name, NAME, "primary")).get_secret_value()
@@ -634,7 +658,9 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--gateway", required=True, help="API Management resource ID")
     parser.add_argument("--stub-origin", required=True, help="https:// origin of the pretend model")
     parser.add_argument(
-        "--key-secret-uri", required=True, help="Key Vault secret holding the pretend model's key"
+        "--key-secret-uri",
+        help="Key Vault secret holding the pretend model's key. Without it, the gateway holds the "
+        "key itself for the length of the run",
     )
     parser.add_argument(
         "--mismatched-host",
