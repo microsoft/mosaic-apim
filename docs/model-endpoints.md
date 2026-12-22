@@ -9,6 +9,7 @@
 - [Endpoints reached with an API key](#endpoints-reached-with-an-api-key)
 - [AWS Bedrock endpoints](#aws-bedrock-endpoints)
 - [Anthropic API endpoints](#anthropic-api-endpoints)
+- [OpenAI API endpoints](#openai-api-endpoints)
 - [Google Vertex AI and OpenAI-compatible endpoints](#native-google-vertex-ai-and-custom-chat)
 
 [Model providers](model-providers.md) compares what each provider supports today, and explains how to
@@ -223,8 +224,8 @@ the name between MOSAIC's last read and PUT. Avoid concurrent external deploymen
 account. Provisioning does not publish to APIM, create a grant, or add a pool member; batch
 deployments remain ineligible for synchronous publication and pools.
 
-API-key-only Azure registrations, AWS Bedrock, the Anthropic API, and OpenAI-compatible endpoints do
-not support this management workflow. Commercial and Government resources use their stored cloud and management
+API-key-only Azure registrations, AWS Bedrock, the Anthropic API, the OpenAI API, and OpenAI-compatible
+endpoints do not support this management workflow. Commercial and Government resources use their stored cloud and management
 connection throughout. See [ADR 0028](adr/0028-reviewed-azure-model-deployment.md).
 
 <a id="native-google-vertex-ai-and-custom-chat"></a>
@@ -281,7 +282,8 @@ Remove it and register it again.
 
 ### OpenAI-compatible endpoints
 
-Choose **OpenAI compatible** for any provider that serves Chat Completions over public HTTPS. Give:
+Choose **OpenAI compatible** for any provider that serves Chat Completions over public HTTPS. OpenAI
+itself has [its own tab](#openai-api-endpoints), and MOSAIC refuses its address here. Give:
 
 - **Endpoint URL.** The provider's address with its base path. MOSAIC adds `/chat/completions`, and
   uses `/v1` if you give no path.
@@ -677,3 +679,53 @@ Estimates change straight away, for past days too.
 
 It covers where Anthropic runs the model. Where Anthropic stores data is a workspace setting in the
 Claude Console.
+
+## OpenAI API endpoints
+
+MOSAIC can use models directly from OpenAI, with a project's API key held in Key Vault. A model can be
+[published on its own](model-publishing.md#models-from-the-openai-api), but not added to a model pool.
+Requests to these models, prompts included, leave Azure, and OpenAI processes them.
+[ADR 0045](adr/0045-openai-api.md) explains the design.
+
+1. **Create an API key** in the OpenAI project whose models you want to serve. Don't use an
+   administrator key. It manages your whole organization and can't call a model. MOSAIC refuses one you
+   paste, and flags one it reads from Key Vault.
+2. **Register the endpoint.** On the Models page, **Register endpoint** > **OpenAI API**. Choose the
+   region, then paste the key, or give the URI of the Key Vault secret that holds it. The same request is
+   `POST /api/v1/model-endpoints` with `provider` set to `openAi` and `endpoint` set to the region's
+   address.
+3. **Declare the model IDs to serve**, exactly as OpenAI writes them, up to 50.
+4. **Check the key.** After you register, choose **Check key** on the endpoint.
+
+### Regions
+
+The project the key belongs to has to be set up for the region at OpenAI. MOSAIC offers the addresses in
+[OpenAI's data residency guide](https://developers.openai.com/api/docs/guides/data-residency), as read on
+22 December 2026, and refuses any other.
+
+| Region | Address | What OpenAI does there |
+| --- | --- | --- |
+| Global | `api.openai.com` | No country is promised for storing or processing requests |
+| United States, Europe, Australia, India, Japan, United Arab Emirates | `us.`, `eu.`, `au.`, `in.`, `jp.` or `ae.api.openai.com` | Stores and processes requests |
+| Canada, Singapore, South Korea, United Kingdom | `ca.`, `sg.`, `kr.` or `gb.api.openai.com` | Stores data. It may process requests in other countries |
+
+MOSAIC tells you this when you register and again in the review. It doesn't block any of them.
+
+What MOSAIC does with the endpoint:
+
+- **It tells endpoints apart by name.** Projects share an address. Register one endpoint for each
+  project, such as production and development, and give each its own name.
+- **It sends the key to OpenAI only when you choose Check key.** It works
+  [as it does for Anthropic](#check-key): one request that lists models and runs none, sent by MOSAIC and
+  not your gateway. A good answer means that OpenAI accepts the key. It isn't proof that the key may
+  call a particular model.
+- **It explains a refusal, and doesn't stop you from publishing.** With HTTP 401, the key may be wrong,
+  turned off, or from a project in another region. With HTTP 403, the key may not be allowed to list
+  models, and could still be able to call one.
+- **It doesn't work with gateways in Azure Government.** There, MOSAIC uses a backend key only for
+  [AWS Bedrock](#for-azure-government-gateways).
+- **It leaves the price to an administrator**, under the `openai` cloud. See
+  [prices for the OpenAI API](pricing.md#the-openai-api).
+
+An endpoint registered earlier as **OpenAI compatible** at OpenAI's address keeps working as it did. To
+get the key check, the region notices and token counts for streamed calls, register it again here.

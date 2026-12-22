@@ -651,7 +651,8 @@ def test_seeded_ptu_rates_apply_to_every_model_of_a_publisher() -> None:
         ("https://contoso.openai.azure.us/", "government"),
         ("https://contoso.cognitiveservices.azure.us", "government"),
         ("https://contoso.openai.azure.cn/", None),
-        ("https://api.openai.com/v1", None),
+        ("https://api.openai.com/v1", "openai"),
+        ("https://api.openai.com.evil.example/v1", None),
         ("https://models.example.com", None),
     ],
 )
