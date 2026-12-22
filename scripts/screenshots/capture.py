@@ -463,7 +463,7 @@ def draft_change_request(page: Page) -> None:
 
     page.get_by_role("spinbutton", name="New shared budget").fill("200")
     page.get_by_role("textbox", name="Why").fill(
-        "The market research agent pilot runs into next month, and the forecast passes the "
+        "The research pilot runs into next month, and the forecast passes the "
         "budget before this month ends."
     )
 
@@ -2350,12 +2350,14 @@ SHOTS: list[Shot] = [
         "portal",
         "/managed-cost-centers",
         "light",
-        "Customer Support",
+        "Only this cost center is shown",
         actions=(
             open_contact_center("/managed-cost-centers/{center}"),
             wait_for_text("An administrator reviews it."),
             wait_for_text("Notification preferences"),
+            wait_for_text("Spend by day"),
         ),
+        height=1050,
         delegated_reviewer=True,
     ),
     Shot(
@@ -2363,7 +2365,7 @@ SHOTS: list[Shot] = [
         "portal",
         "/managed-cost-centers",
         "light",
-        "Customer Support",
+        "Only this cost center is shown",
         actions=(
             open_contact_center("/managed-cost-centers/{center}?tab=usage"),
             wait_for_text("What it is spent on"),
@@ -2376,7 +2378,7 @@ SHOTS: list[Shot] = [
         "portal",
         "/managed-cost-centers",
         "dark",
-        "Customer Support",
+        "Only this cost center is shown",
         actions=(
             open_contact_center("/managed-cost-centers/{center}?tab=budgets"),
             wait_for_text("Where each person stands"),
@@ -2389,7 +2391,7 @@ SHOTS: list[Shot] = [
         "portal",
         "/managed-cost-centers",
         "light",
-        "Customer Support",
+        "Only this cost center is shown",
         actions=(
             open_contact_center("/managed-cost-centers/{center}/change"),
             draft_change_request,
@@ -2402,7 +2404,7 @@ SHOTS: list[Shot] = [
         "portal",
         "/managed-cost-centers",
         "light",
-        "Customer Support",
+        "Only this cost center is shown",
         actions=(
             open_contact_center("/managed-cost-centers/{center}?tab=changes"),
             wait_for_text("Approved and applied"),

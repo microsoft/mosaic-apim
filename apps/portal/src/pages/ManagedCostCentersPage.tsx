@@ -6,7 +6,7 @@ import { ApiError, usePortalApi } from '../api'
 import { approvalsKey } from '../approvals'
 import { EmptyState, ErrorState, Loading } from '../components/AsyncState'
 import { ContactChangeRequests } from '../components/ContactChangeRequests'
-import { CenterBudgetViews, CenterKpis, CenterUsageViews, SharedBudgetCard } from '../components/ContactCenterViews'
+import { CenterBudgetViews, CenterKpis, CenterUsageViews, SharedBudgetCard, SpendByDay } from '../components/ContactCenterViews'
 import { PageHeader } from '../components/PageHeader'
 import { SectionLayout, usePageSection } from '../components/SectionLayout'
 import { centerPath, contactCenterKey, contactLine, describeChange, type ContactSummary, type ContactUsageRange } from '../contact-centers'
@@ -88,6 +88,7 @@ function Overview({ account, centerId, summary, onOpen }: {
     queryKey: [...contactCenterKey(account, centerId), 'changes'],
     queryFn: () => api.listContactChangeRequests(centerId), retry: false,
   })
+  const usage = useCenterUsage(account, centerId, '30d')
   const count = waiting.data?.items.length ?? 0
   const toReview = `${count}${waiting.data?.nextCursor ? '+' : ''}`
   const pending = changes.data?.filter((request) => request.state === 'pending') ?? []
@@ -108,6 +109,8 @@ function Overview({ account, centerId, summary, onOpen }: {
       </article>
     </div>
     <NoticeHint />
+    {usage.isPending && <Loading label="Loading spend by day" />}
+    {usage.isSuccess && <SpendByDay usage={usage.data} />}
   </>
 }
 
@@ -128,14 +131,18 @@ const ranges: { value: ContactUsageRange; label: string }[] = [
   { value: '7d', label: 'Last 7 days' }, { value: '30d', label: 'Last 30 days' }, { value: '90d', label: 'Last 90 days' },
 ]
 
-function Usage({ account, centerId }: { account: string | undefined; centerId: string }) {
+function useCenterUsage(account: string | undefined, centerId: string, range: ContactUsageRange) {
   const api = usePortalApi()
-  const [params, setParams] = useSearchParams()
-  const range = ranges.find((item) => item.value === params.get('range'))?.value ?? '30d'
-  const usage = useQuery({
+  return useQuery({
     queryKey: [...contactCenterKey(account, centerId), 'usage', range],
     queryFn: () => api.getContactUsage(centerId, range), retry: false, staleTime: 60_000,
   })
+}
+
+function Usage({ account, centerId }: { account: string | undefined; centerId: string }) {
+  const [params, setParams] = useSearchParams()
+  const range = ranges.find((item) => item.value === params.get('range'))?.value ?? '30d'
+  const usage = useCenterUsage(account, centerId, range)
   return <>
     <div className="filter-row"><label><span>Period</span>
       <select value={range} onChange={(event) => {

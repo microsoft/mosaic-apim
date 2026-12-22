@@ -62,7 +62,7 @@ export function SharedBudgetCard({ budget, name }: { budget: ContactBudget | nul
   </article>
 }
 
-export function SpendTrend({ points, name }: { points: ContactTrendPoint[]; name: string }) {
+function SpendTrend({ points, name }: { points: ContactTrendPoint[]; name: string }) {
   const priced = points.some((point) => point.cost !== null)
   const value = (point: ContactTrendPoint) => (priced ? point.cost : point.requests) ?? 0
   const text = (point: ContactTrendPoint) => priced ? dollars(point.cost) : `${formatNumber(point.requests ?? 0)} calls`
@@ -111,14 +111,17 @@ function SpendTable({ first, rows }: {
 const callerKinds = { person: 'Person', application: 'Application', agent: 'Agent' } as const
 const resourceKinds = { model: 'Model', mcp: 'MCP server', pool: 'Model pool' } as const
 
-export function CenterUsageViews({ usage }: { usage: ContactUsage }) {
+export function SpendByDay({ usage }: { usage: ContactUsage }) {
   const { totals, previous } = usage
-  const name = usage.scope.center.name
+  return <Section title="Spend by day" description={<>Last {parseInt(usage.range)} days. {dollars(totals.cost)} in all
+    {previous?.cost != null && <>, {dollars(previous.cost)} in the {parseInt(usage.range)} days before</>}.</>}>
+    <SpendTrend points={usage.trend} name={usage.scope.center.name} />
+  </Section>
+}
+
+export function CenterUsageViews({ usage }: { usage: ContactUsage }) {
   return <>
-    <Section title="Spend by day" description={<>{dollars(totals.cost)} in all
-      {previous?.cost != null && <>, {dollars(previous.cost)} in the period before</>}.</>}>
-      <SpendTrend points={usage.trend} name={name} />
-    </Section>
+    <SpendByDay usage={usage} />
     <Section title="Who is spending" description="People, applications and agents charged to this cost center.">
       <SpendTable first="Caller" rows={usage.callers.map((row, index) => ({
         key: `${index}`, name: row.name ?? UNNAMED, note: callerKinds[row.kind], row,
@@ -158,7 +161,7 @@ export function CenterBudgetViews({ budgets }: { budgets: ContactBudgets }) {
             <tbody>{roleBudgets.people.map((person, index) => <tr key={index}>
               <th scope="row">{person.name ?? UNNAMED}</th><td>{person.roleName}</td>
               <td><div className="quota-stack">{person.limits.map((limit) => <div key={`${limit.unit}:${limit.period}`} className="bar-cell">
-                <span>{limit.used === null ? 'Not priced' : `${limit.lowerBound ? 'At least ' : ''}${limitAmount({ unit: limit.unit, amount: limit.used })}`} of {limitAmount(limit)} {usedPeriods[limit.period]}</span>
+                <span>{limit.used === null ? 'Not priced' : `${limit.lowerBound ? 'At least ' : ''}${limit.unit === 'usd' ? dollars(limit.used) : formatNumber(limit.used)}`} of {limitAmount(limit)} {usedPeriods[limit.period]}</span>
                 <ProgressBar aria-label={`${person.name ?? UNNAMED}, ${usedPeriods[limit.period]}`} value={Math.min(limit.share ?? 0, 1)} max={1} color={barColor(limit.share ?? 0)} />
               </div>)}</div></td>
               <td><Badge appearance="tint" color={levelLabels[person.level].color}>{levelLabels[person.level].label}</Badge></td>

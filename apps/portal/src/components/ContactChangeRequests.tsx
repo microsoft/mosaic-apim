@@ -51,7 +51,7 @@ export function ContactChangeRequests({ centerId, account }: { centerId: string;
           <div><h2>{text.title}</h2><p>{text.subject} · asked by {request.requestedByYou ? 'you' : request.requesterName ?? 'another contact'} on {shortDate(request.createdAt)}</p></div>
           <Badge className="card-header-badge" appearance="tint" color={status.color}>{status.label}</Badge>
         </div>
-        <dl className="metadata-list">
+        <dl className="metadata-list center-facts">
           {text.before && <div><dt>When asked</dt><dd>{text.before}</dd></div>}
           <div><dt>Asked for</dt><dd>{text.after}</dd></div>
           {text.approved && <div><dt>Approved</dt><dd>{text.approved}</dd></div>}

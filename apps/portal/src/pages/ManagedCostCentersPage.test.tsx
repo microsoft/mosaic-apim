@@ -174,7 +174,7 @@ describe('change requests', () => {
     await user.clear(amount)
     await user.type(amount, '200')
     await user.type(screen.getByRole('textbox', { name: /Why/ }), 'The pilot runs on.')
-    expect(screen.getByText(/from \$140.00 a month, block calls at 100% to \$200.00 a month/)).toBeVisible()
+    expect(screen.getByText(/from \$140\.00 a month to \$200\.00 a month\./)).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Send to administrators' }))
     await waitFor(() => expect(mocks.createContactChangeRequest).toHaveBeenCalledWith('insights', {
       change: { kind: 'sharedBudget', amount: 200 }, justification: 'The pilot runs on.', idempotencyKey: expect.any(String),

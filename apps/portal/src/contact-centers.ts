@@ -154,14 +154,15 @@ const atLimit = (action: BudgetAction | null | undefined) =>
 /** A request in words: what it is about, what is set today, and what was asked for. */
 export function describeChange({ change, before, approvedAmount }: Pick<ContactChangeRequest, 'change' | 'before'> & { approvedAmount?: number | null }) {
   if (change.kind === 'sharedBudget') {
-    const switching = change.action && change.action !== before.action ? `, and ${atLimit(change.action)}` : ''
+    // What happens at 100% is worth saying only when it would change.
+    const switches = Boolean(change.action && change.action !== before.action)
     return {
       title: before.amount === change.amount
         ? `Change what happens when the shared budget is used up`
         : `${before.amount === null ? 'Set' : before.amount < change.amount ? 'Raise' : 'Lower'} the shared budget to ${dollars(change.amount)} a month`,
       subject: 'Shared budget',
-      before: before.amount === null ? 'No shared budget' : `${dollars(before.amount)} a month, ${atLimit(before.action)}`,
-      after: `${dollars(change.amount)} a month${switching}`,
+      before: before.amount === null ? 'No shared budget' : `${dollars(before.amount)} a month${switches ? ` that would ${atLimit(before.action)}` : ''}`,
+      after: `${dollars(change.amount)} a month${switches ? ` that would ${atLimit(change.action)}` : ''}`,
       approved: approvedAmount ? `${dollars(approvedAmount)} a month` : null,
     }
   }

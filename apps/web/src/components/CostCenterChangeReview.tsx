@@ -1,4 +1,4 @@
-import { Badge, Button, Field, Input, MessageBar, MessageBarBody, MessageBarTitle, Text, Textarea, Title3 } from '@fluentui/react-components'
+import { Badge, Button, Field, Input, MessageBar, MessageBarBody, MessageBarTitle, ProgressBar, Text, Textarea, Title3 } from '@fluentui/react-components'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
@@ -63,6 +63,8 @@ function Comparison({ detail, amount }: { detail: AdminCostCenterChangeDetail; a
   return <div className={styles.grid}>
     <div className={styles.stack}>
       <Text weight="semibold">Today: {valueText(change, current)}</Text>
+      {shared && standing && <ProgressBar aria-label={`${formatPercent(standing.used)} of today's budget used`} thickness="large" max={1}
+        value={Math.min(standing.used ?? 0, 1)} color={(standing.used ?? 0) >= 1 ? 'error' : (standing.used ?? 0) >= 0.8 ? 'warning' : 'success'} />}
       {shared && standing && <Text>{formatCost(standing.monthToDate, 'Not priced yet')} spent this month, {formatPercent(standing.used)} of it.
         {standing.forecast !== null && ` Forecast ${formatCost(standing.forecast)}.`}</Text>}
       {shared && current?.action && <Text className={styles.muted}>At 100% it {actionText[current.action]}.</Text>}

@@ -4145,7 +4145,7 @@ async def seed_contact_center(services: DemoServices, app: FastAPI) -> dict[str,
         ChangeRequestCreate(
             change=SharedBudgetChange(amount=max(10.0, round(budget.amount * 1.45, -1))),
             justification=(
-                "The market research agent pilot runs into next month. The forecast passes the "
+                "The research pilot runs into next month. The forecast passes the "
                 "budget before this month ends, and calls would be blocked."
             ),
             idempotency_key=uuid5(NAMESPACE_URL, "demo-shared-budget"),
