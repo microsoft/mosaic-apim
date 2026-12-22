@@ -58,7 +58,7 @@ import { PolicyFacetItem } from './PolicyFacets'
 import { ModelAccessReview } from './ModelAccessReview'
 import { ModelAccessRecovery } from './ModelAccessRecovery'
 import { GuidedRelease } from './GuidedRelease'
-import { ExternalEndpointGuidance } from './ExternalEndpointFields'
+import { ExecutionReadiness, ExternalEndpointGuidance } from './ExternalEndpointFields'
 import { isExternalModelProvider } from '../key-endpoint'
 import { WorkspaceDialog, WorkspaceDialogActions, WorkspaceDialogContent } from './WorkspaceDialog'
 import styles from './ImportFromGatewayDialog.module.css'
@@ -670,7 +670,7 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
               </>}>
             <div className={styles.intro}>
               <Text>{executionBlocked
-                ? 'Review saved configuration and unresolved execution evidence. This review cannot change the gateway or caller access.'
+                ? 'Review the saved settings and what Apply is waiting for.'
                 : 'Preview the changes MOSAIC would apply. Nothing changes until you apply all pending changes.'}</Text>
               {runtimeConfig.authMode === 'local' && (
                 <Text>Local development mode: responses may be simulated and do not prove a live APIM change.</Text>
@@ -931,16 +931,7 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
                   </MessageBar>
                 )}
                 {executionBlocked && (
-                  <MessageBar intent="warning">
-                    <MessageBarBody>
-                      <MessageBarTitle>Offline review only - Apply is blocked</MessageBarTitle>
-                      {(plan.executionBlockedReasons?.length ? plan.executionBlockedReasons
-                        : ['Executable gateway evidence is missing. Request a fresh review.']).map(reason => (
-                        <Text block key={reason}>{reason}</Text>
-                      ))}
-                      <Text block>No APIM changes or caller access result from this review.</Text>
-                    </MessageBarBody>
-                  </MessageBar>
+                  <ExecutionReadiness plan={plan} />
                 )}
                 <ChangeReview plan={plan} context={editContext} />
                 {plan.warnings.filter(warning => !executionBlocked

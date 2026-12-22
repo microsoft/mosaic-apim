@@ -336,7 +336,7 @@ function sampleKind(operation: ConnectionOperation): SampleOperationKind | null 
 
 export interface ConnectionSamples {
   credential: 'key' | 'token'
-  /** `messages` is the Anthropic Messages API, which takes no `api-version`. */
+  /** The Anthropic Messages API and OpenAI-compatible endpoints take no `api-version`. */
   kind: SampleOperationKind
   operation: ConnectionOperation
   curl: string
@@ -356,6 +356,7 @@ export type SampleInput = Pick<
   | 'costCenterHeader'
   | 'azureCloud'
   | 'apiVersion'
+  | 'apiShape'
 >
 
 function shellDoubleQuoted(text: string) {
@@ -409,8 +410,9 @@ export function buildSamples(
   if (!chosen) return null
 
   const url = operationUrl(connection.endpoint, chosen.operation.path)
-  // The Anthropic Messages API takes no api-version; the gateway adds anthropic-version.
-  const needsApiVersion = chosen.kind !== 'messages'
+  // Azure's APIs take an api-version. The Anthropic Messages API doesn't (the gateway adds
+  // anthropic-version), and neither does an OpenAI-compatible endpoint.
+  const needsApiVersion = chosen.kind !== 'messages' && connection.apiShape !== 'openAiChat'
   const apiVersion = connection.apiVersion
   const query = needsApiVersion
     ? `${url.includes('?') ? '&' : '?'}api-version=${apiVersion ? encodeURIComponent(apiVersion) : '$MOSAIC_API_VERSION'}`

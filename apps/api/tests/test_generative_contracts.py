@@ -5,6 +5,7 @@ import html
 import json
 import xml.etree.ElementTree as ET
 from io import BytesIO
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote
 
@@ -45,10 +46,12 @@ from mosaic_api.integrations.apim.policy_capabilities import policy_support_on_t
 from mosaic_api.integrations.generative_protocols import (
     MAX_IMAGES,
     OAUTH_URL,
+    RUNTIME_PROOFS,
     STS_URL,
     VERTEX_MODEL,
     VERTEX_ORIGIN,
     admit_custom_chat_url,
+    custom_base_url,
     custom_operation_url,
     impersonation_request,
     jwt_bearer_exchange,
@@ -171,8 +174,9 @@ async def test_native_registration_and_checks_are_offline_and_blocked(mode: str)
     assert saved.access.can_read is False
     checked = await service.preflight(ACTOR, saved.id)
     assert checked.status == "pending" and checked.access.checked_at is None
-    assert "unproved" in (checked.access.message or "")
-    assert "schema recognition" in (checked.access.message or "")
+    message = checked.access.message or ""
+    assert "Not proven on a real gateway: keyless sign-in to Google." in message
+    assert ("stored Google credential" in message) is (mode != "workloadIdentityFederation")
     assert checked.runtime_access == []
     assert not gateways.publications
     with pytest.raises(ConflictError, match="Discovery is not supported"):
@@ -329,12 +333,52 @@ def test_registration_refuses_unsupported_contracts(payload: dict[str, Any]) -> 
         "https://models.example.com#fragment",
         "https://models.example.com:8443",
         "https://metadata.google.internal",
-        "https://models.example.com/other",
+        "https://models.example.com/openai/../admin",
+        "https://models.example.com/openai/%2e%2e/admin",
+        "https://models.example.com//evil.example.net/v1",
+        "https://models.example.com/v1;key=secret",
+        "https://models.example.com/{{named-value}}",
+        "https://models.example.com/@(context)",
+        "https://models.example.com/a/b/c/d/e/f/g",
+        "https://models.example.com/v1/chat/completions",
+        "https://models.example.com/openai/v1/Chat/Completions/",
     ],
 )
 def test_custom_host_syntax_is_not_arbitrary_forwarding(url: str) -> None:
     with pytest.raises(ValueError):
         admit_custom_chat_url(url)
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "base"),
+    [
+        ("https://models.example.com", "https://models.example.com/v1"),
+        ("https://models.example.com/", "https://models.example.com/v1"),
+        ("https://Models.Example.com/v1/", "https://models.example.com/v1"),
+        ("https://api.groq.com/openai/v1", "https://api.groq.com/openai/v1"),
+        ("https://api.fireworks.ai/inference/v1", "https://api.fireworks.ai/inference/v1"),
+        ("https://api.cohere.ai/compatibility/v1", "https://api.cohere.ai/compatibility/v1"),
+    ],
+)
+def test_base_paths_are_kept_and_only_the_operation_is_added(endpoint: str, base: str) -> None:
+    assert custom_base_url(endpoint) == base
+    assert custom_operation_url(endpoint) == base + "/chat/completions"
+
+
+def test_a_confirmed_proof_must_name_its_evidence_in_the_verification_record() -> None:
+    record = (Path(__file__).parents[3] / "docs" / "verification.md").read_text(encoding="utf-8")
+    for proof in RUNTIME_PROOFS:
+        assert proof.confirmed is (proof.record is not None)
+        if proof.record is not None:
+            assert f'<a id="{proof.record}"></a>' in record, proof
+    assert {(proof.shape, proof.key) for proof in RUNTIME_PROOFS} == {
+        ("openAiChat", "forwarding"),
+        ("openAiChat", "egress"),
+        ("openAiChat", "tokenPolicies"),
+        ("vertexGemini", "forwarding"),
+        ("vertexGemini", "tokenExchange"),
+        ("vertexGemini", "tokenPolicies"),
+    }
 
 
 def test_slash_model_http_declaration_delete_is_exact_and_safe(
@@ -374,7 +418,7 @@ def test_legacy_generic_opt_in_preserves_identity_without_cloud(
     assert new["credentialReferenceId"] == old["credentialReferenceId"]
     assert new["compatibleChat"] is True and new["status"] == "pending"
     assert endpoint_repository.endpoints[old["id"]].uses_backend_key()
-    assert "egress enforcement" in new["access"]["message"]
+    assert "Not proven on a real gateway" in new["access"]["message"]
     assert fake_aoai.requests == []
 
 
@@ -436,16 +480,18 @@ async def test_draft_save_and_review_are_offline_but_apply_is_blocked(
     assert plan.digest == (await publishing.plan(ACTOR, publication.id)).digest
     with pytest.raises(ValidationError, match="no forwarding policy"):
         render_publication_policy(publication)
-    with pytest.raises(ValidationError, match="no forwarding policy"):
-        render_governed_policy(
-            publication, ModelAccessSnapshot(version=1, settings=ModelAccessSettings())
-        )
-    with pytest.raises(ValidationError, match=r"blocked|unproved"):
+    if endpoint.vertex is not None:
+        with pytest.raises(ValidationError, match="no forwarding policy"):
+            render_governed_policy(
+                publication, ModelAccessSnapshot(version=1, settings=ModelAccessSettings())
+            )
+    assert [check.state for check in plan.execution_checks] == ["unproven"] * 3
+    with pytest.raises(ValidationError, match="Not proven on a real gateway"):
         await publishing.apply(ACTOR, publication.id)
     await gateways.save_publish_plan(plan.model_copy(update={
         "executable": True, "execution_blocked_reasons": [],
     }))
-    with pytest.raises(ValidationError, match=r"blocked|unproved"):
+    with pytest.raises(ValidationError, match="Not proven on a real gateway"):
         await publishing.apply(ACTOR, publication.id, plan.id)
     recorded = await publishing.get_publication(ACTOR, publication.id)
     assert recorded.created_resources() == [] and recorded.applied_access is None

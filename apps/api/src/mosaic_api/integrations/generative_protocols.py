@@ -1,7 +1,8 @@
 """Offline, versioned external model contracts. Nothing here opens a network connection.
 
-These contracts are deliberately not a gateway transport. Authentication execution, deployed
-egress enforcement and native APIM metering remain independent publication gates.
+A contract says what MOSAIC accepts and where it forwards. It doesn't say that a real gateway does
+it: :data:`RUNTIME_PROOFS` records that separately, and Apply stays refused until every proof a
+format needs is confirmed (ADR 0036).
 """
 
 import base64
@@ -17,7 +18,7 @@ from urllib.parse import urlencode, urlsplit
 
 from PIL import Image, UnidentifiedImageError
 
-CONTRACT_VERSION = "2026-11-18"
+CONTRACT_VERSION = "2026-12-22"
 VERTEX_ORIGIN = "https://aiplatform.us.rep.googleapis.com"
 VERTEX_MODEL = "gemini-3.8-flash"
 STS_URL = "https://sts.googleapis.com/v1/token"
@@ -27,49 +28,161 @@ MAX_IMAGE_BYTES = 4 * 1024 * 1024
 MAX_IMAGES = 8
 MAX_IMAGE_PIXELS = 16_000_000
 
-VERTEX_ENFORCEMENT_BLOCKER = (
-    "Native Vertex APIM schema recognition, separate streaming-operation token accounting and "
-    "required enforcement have not been proved. Publication is blocked."
+CHAT_PATH = "/chat/completions"
+MAX_BASE_PATH_SEGMENTS = 6
+_BASE_PATH_SEGMENT = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?")
+
+# The Chat Completions fields MOSAIC forwards. An allowlist, because a provider's own fields can
+# start tools or searches the provider runs itself, which this contract leaves out. The offline
+# validator and the gateway policy both read it, so they can't disagree.
+CHAT_REQUEST_FIELDS: tuple[str, ...] = (
+    "model",
+    "messages",
+    "stream",
+    "temperature",
+    "top_p",
+    "n",
+    "max_tokens",
+    "max_completion_tokens",
+    "stop",
+    "presence_penalty",
+    "frequency_penalty",
+    "logit_bias",
+    "user",
+    "seed",
+    "response_format",
+    "tools",
+    "tool_choice",
+    "parallel_tool_calls",
+    "stream_options",
+    "logprobs",
+    "top_logprobs",
+    "reasoning_effort",
+    "metadata",
+    "store",
+    "service_tier",
+    "modalities",
 )
-CUSTOM_PUBLICATION_BLOCKER = (
-    "Custom chat publication requires deployed exact-host admission and DNS-rebinding-safe "
-    "egress enforcement evidence. URL validation is not that evidence; credentialed forwarding "
-    "is blocked."
+CHAT_REFUSED_MESSAGE_FIELDS: tuple[str, ...] = (
+    "audio",
+    "video",
+    "input_audio",
+    "file",
+    "attachments",
+)
+CHAT_IMAGE_PREFIXES: tuple[str, ...] = ("data:image/png;base64,", "data:image/jpeg;base64,")
+
+
+@dataclass(frozen=True)
+class RuntimeProof:
+    """One thing only a real gateway can show about a format, and whether one has shown it.
+
+    ``record`` names the dated entry in ``docs/verification.md`` that holds the evidence. A proof
+    without one is unproven, so confirming a proof and recording its evidence are one change.
+    """
+
+    key: str
+    shape: str
+    label: str
+    detail: str
+    record: str | None = None
+
+    @property
+    def confirmed(self) -> bool:
+        return self.record is not None
+
+
+TOKEN_POLICIES_PROOF = "tokenPolicies"
+RUNTIME_PROOFS: tuple[RuntimeProof, ...] = (
+    RuntimeProof(
+        "forwarding",
+        "openAiChat",
+        "Calls reach only the approved host",
+        "The gateway forwards to the one approved address, and removes the caller's own key or "
+        "token first.",
+    ),
+    RuntimeProof(
+        "egress",
+        "openAiChat",
+        "The key can't be sent anywhere else",
+        "A wrong certificate or a redirect stops the call, and the key isn't sent on.",
+    ),
+    RuntimeProof(
+        TOKEN_POLICIES_PROOF,
+        "openAiChat",
+        "Token limits and usage",
+        "The gateway counts tokens, streamed and not, so limits and cost reports work.",
+    ),
+    RuntimeProof(
+        "forwarding",
+        "vertexGemini",
+        "Calls reach only Google",
+        "The gateway forwards to the one approved Google address, and removes the caller's own "
+        "key or token first. MOSAIC can't write this policy yet.",
+    ),
+    RuntimeProof(
+        "tokenExchange",
+        "vertexGemini",
+        "Keyless sign-in to Google",
+        "The gateway swaps its Azure identity for a short-lived Google token, so no key is "
+        "stored. MOSAIC can't write this policy yet.",
+    ),
+    RuntimeProof(
+        TOKEN_POLICIES_PROOF,
+        "vertexGemini",
+        "Token limits and usage",
+        "The gateway counts Gemini tokens, streamed and not, so limits and cost reports work.",
+    ),
+)
+_PROVIDER_SHAPES = {"googleVertex": "vertexGemini", "openAiCompatible": "openAiChat"}
+UNSUPPORTED_VERTEX_AUTH = (
+    "MOSAIC signs in to Google only with workload identity federation. This endpoint uses a "
+    "stored Google credential, which can't be published."
 )
 
 
-def vertex_auth_blocker(auth_mode: str) -> str:
-    if auth_mode == "workloadIdentityFederation":
-        return (
-            "APIM managed identity -> Google STS -> service-account impersonation composition "
-            "is unproved. The Google Azure VM guide is not APIM runtime evidence."
-        )
-    if auth_mode == "serviceAccountKey":
-        return (
-            "Key Vault service-account signing -> Google OAuth JWT-bearer execution is unproved "
-            "in APIM. A .NET PFX proof does not establish an APIM signer."
-        )
-    return (
-        "Google service-account-bound API-key authorization and acceptance on the exact us "
-        "Vertex route are unproved. x-goog-api-key forwarding is not enabled."
+def runtime_proofs(provider: str) -> tuple[RuntimeProof, ...]:
+    """Every proof a provider's format needs, confirmed or not, in the order to show them."""
+
+    shape = _PROVIDER_SHAPES.get(provider)
+    return tuple(proof for proof in RUNTIME_PROOFS if proof.shape == shape)
+
+
+def token_policies_confirmed(shape: str | None) -> bool:
+    """Whether a real gateway has counted this format's tokens. Documentation isn't enough."""
+
+    return any(
+        proof.confirmed
+        for proof in RUNTIME_PROOFS
+        if proof.shape == shape and proof.key == TOKEN_POLICIES_PROOF
     )
 
 
 def publication_blockers(provider: str, auth_mode: str | None = None) -> tuple[str, ...]:
-    if provider == "googleVertex":
-        auth = (
-            vertex_auth_blocker(auth_mode)
-            if auth_mode is not None
-            else "Selected Vertex authentication execution has not been proved in APIM."
-        )
-        return auth, VERTEX_ENFORCEMENT_BLOCKER
-    return (CUSTOM_PUBLICATION_BLOCKER,)
+    """Why Apply is refused for a provider, or nothing when every proof is confirmed."""
+
+    unsupported = (
+        (UNSUPPORTED_VERTEX_AUTH,)
+        if provider == "googleVertex" and auth_mode not in {None, "workloadIdentityFederation"}
+        else ()
+    )
+    return unsupported + tuple(
+        f"Not proven on a real gateway: {proof.label[0].lower()}{proof.label[1:]}."
+        for proof in runtime_proofs(provider)
+        if not proof.confirmed
+    )
 
 
 def admit_custom_chat_url(url: str) -> str:
-    """Validate public-host syntax only; never claim this proves DNS or gateway egress."""
+    """Validate public-host syntax only; never claim this proves DNS or gateway egress.
+
+    A base path is allowed because compatible providers put the API under one, such as
+    ``/openai/v1``. Each segment is a plain name, so nothing in it can climb out of the path or
+    carry a credential.
+    """
     parts = urlsplit(url)
     host = parts.hostname or ""
+    segments = [segment for segment in parts.path.split("/") if segment]
     if (
         parts.scheme != "https"
         or parts.username is not None
@@ -77,7 +190,9 @@ def admit_custom_chat_url(url: str) -> str:
         or parts.query
         or parts.fragment
         or parts.port not in {None, 443}
-        or parts.path not in {"", "/", "/v1", "/v1/"}
+        or "//" in parts.path
+        or len(segments) > MAX_BASE_PATH_SEGMENTS
+        or not all(_BASE_PATH_SEGMENT.fullmatch(segment) for segment in segments)
         or not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?", host)
         or "." not in host
         or host.lower().endswith(
@@ -94,7 +209,12 @@ def admit_custom_chat_url(url: str) -> str:
         or not re.fullmatch(r"[a-zA-Z]{2,63}", host.rsplit(".", 1)[-1])
     ):
         raise ValueError(
-            "Custom chat requires a public HTTPS DNS host, optional /v1, no URL secrets"
+            "Give a public HTTPS address with a DNS name and, if the provider needs one, a plain "
+            "base path such as /v1 or /openai/v1. It can't hold a port, a query or a credential"
+        )
+    if [segment.lower() for segment in segments[-2:]] == ["chat", "completions"]:
+        raise ValueError(
+            "Give the base address without /chat/completions. MOSAIC adds that part itself"
         )
     try:
         ipaddress.ip_address(host)
@@ -105,6 +225,17 @@ def admit_custom_chat_url(url: str) -> str:
         ):
             return url.rstrip("/")
     raise ValueError("Custom chat requires a public DNS hostname, not an IP address")
+
+
+def custom_base_url(endpoint: str) -> str:
+    """The backend address a custom chat endpoint forwards to, without the operation path.
+
+    ``/v1`` is assumed when the address has no base path, as it is for most compatible servers.
+    """
+
+    base = admit_custom_chat_url(endpoint)
+    parts = urlsplit(base)
+    return f"https://{(parts.hostname or '').lower()}{parts.path or '/v1'}"
 
 
 @dataclass(frozen=True)
@@ -219,8 +350,7 @@ def vertex_operation_url(
 
 
 def custom_operation_url(endpoint: str) -> str:
-    origin = admit_custom_chat_url(endpoint)
-    return origin + ("/chat/completions" if origin.endswith("/v1") else "/v1/chat/completions")
+    return custom_base_url(endpoint) + CHAT_PATH
 
 
 def _image(data: object, mime: object) -> None:
@@ -250,7 +380,8 @@ def validate_request(
     """Validate the bounded envelope without translating, dropping defaults or opaque signatures.
 
     The unchanged body is returned. Function calls/results belong to the application, not MOSAIC.
-    This local validator is not claimed to be an enforced APIM inbound policy.
+    The gateway enforces the chat contract's field, tool and image rules in its own policy; image
+    sizes and dimensions are checked only here.
     """
     if len(json.dumps(body, allow_nan=False).encode()) > MAX_REQUEST_BYTES:
         raise ValueError("Request exceeds the contract byte limit")
@@ -318,34 +449,7 @@ def validate_request(
             raise ValueError("Chat requires messages and the exact declared body.model")
         if body.get("stream", False) is not streaming:
             raise ValueError("Chat streaming flag does not match the selected operation")
-        if set(body) - {
-            "model",
-            "messages",
-            "stream",
-            "temperature",
-            "top_p",
-            "n",
-            "max_tokens",
-            "max_completion_tokens",
-            "stop",
-            "presence_penalty",
-            "frequency_penalty",
-            "logit_bias",
-            "user",
-            "seed",
-            "response_format",
-            "tools",
-            "tool_choice",
-            "parallel_tool_calls",
-            "stream_options",
-            "logprobs",
-            "top_logprobs",
-            "reasoning_effort",
-            "metadata",
-            "store",
-            "service_tier",
-            "modalities",
-        }:
+        if set(body) - set(CHAT_REQUEST_FIELDS):
             raise ValueError("Unsupported custom chat request field")
         modalities = body.get("modalities", ["text"])
         if not isinstance(modalities, list) or any(modality != "text" for modality in modalities):
@@ -353,7 +457,8 @@ def validate_request(
         for message in body["messages"]:
             if not isinstance(message, dict):
                 raise ValueError("Invalid chat message")
-            if set(message) & {"audio", "video", "input_audio", "file", "attachments"}:
+            # Clients echo an assistant message back with its unused fields as null.
+            if any(message.get(name) is not None for name in CHAT_REFUSED_MESSAGE_FIELDS):
                 raise ValueError("Audio/video/files are outside this chat contract")
             parts = message.get("content")
             if isinstance(parts, list):

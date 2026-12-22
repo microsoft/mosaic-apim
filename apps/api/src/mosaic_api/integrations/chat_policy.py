@@ -1,0 +1,161 @@
+"""The policy parts particular to OpenAI-compatible chat backends (ADR 0036).
+
+The provider is outside Azure and MOSAIC has never met it, so this format gets more than the
+shared governed policy: requests are held to the declared contract, headers that would pick an
+account at the provider are removed, and the gateway owns one forward that never follows a redirect.
+The backend's address and certificate checks live in the backend MOSAIC writes, where nothing a
+caller sends can reach them.
+"""
+
+import json
+import xml.etree.ElementTree as ET
+
+from mosaic_api.domain import ApiShape, Publication
+from mosaic_api.integrations.generative_protocols import (
+    CHAT_IMAGE_PREFIXES,
+    CHAT_PATH,
+    CHAT_REFUSED_MESSAGE_FIELDS,
+    CHAT_REQUEST_FIELDS,
+)
+
+# Removed besides every credential: two that choose which of the provider's accounts is charged,
+# and two that can carry a caller's session or proxy credential for another host.
+CHAT_REMOVED_HEADERS: tuple[str, ...] = (
+    "OpenAI-Organization",
+    "OpenAI-Project",
+    "Cookie",
+    "Proxy-Authorization",
+)
+# Response headers that would move the caller elsewhere, set state on the gateway's host, or name
+# the provider account behind the gateway.
+CHAT_REMOVED_RESPONSE_HEADERS: tuple[str, ...] = (
+    "Location",
+    "Set-Cookie",
+    "openai-organization",
+    "openai-project",
+)
+CHAT_REDIRECT_BODY = json.dumps(
+    {
+        "error": {
+            "message": "The model backend returned an unsupported redirect.",
+            "type": "api_error",
+        }
+    },
+    separators=(",", ":"),
+)
+CHAT_REQUEST_REFUSED = (
+    "Unsupported chat request. Send only standard Chat Completions fields, text or inline PNG "
+    "and JPEG images, and function tools that your application runs."
+)
+CHAT_FORWARD_NOTES: tuple[str, ...] = (
+    "Prompts, inline images and function messages leave Azure for the approved address.",
+    "The gateway checks the server's certificate chain and name before it sends the key, and never "
+    "follows a redirect.",
+    "MOSAIC doesn't send the key to the provider to check it, so an authorized gateway request is "
+    "what tells whether the provider accepts it.",
+    "Ask for usage when you stream, with stream_options.include_usage. Without it, a stream can "
+    "end with no token count, and MOSAIC records that call's usage as unknown.",
+)
+
+
+def is_external_chat(publication: Publication) -> bool:
+    return publication.api_shape == ApiShape.OPENAI_CHAT
+
+
+def chat_request_guard() -> list[str]:
+    """Lines of a policy expression that is true when a request is outside the contract."""
+
+    def names(values: tuple[str, ...]) -> str:
+        return "new [] { " + ", ".join(json.dumps(value) for value in values) + " }"
+
+    images = " && ".join(
+        f"!url.StartsWith({json.dumps(prefix)}, StringComparison.Ordinal)"
+        for prefix in CHAT_IMAGE_PREFIXES
+    )
+    return [
+        "try {",
+        "var body = context.Request.Body.As<JObject>(preserveContent: true);",
+        f"var allowed = {names(CHAT_REQUEST_FIELDS)};",
+        "foreach (var field in body.Properties()) {",
+        "if (!allowed.Contains(field.Name)) { return true; } }",
+        'var stream = body["stream"];',
+        "if (stream != null && stream.Type != JTokenType.Boolean) { return true; }",
+        'var modalities = body["modalities"];',
+        "if (modalities != null && (!(modalities is JArray) || "
+        '((JArray)modalities).Any(item => (string)item != "text"))) { return true; }',
+        'var tools = body["tools"];',
+        "if (tools != null && (!(tools is JArray) || "
+        '((JArray)tools).Any(tool => (string)tool["type"] != "function"))) { return true; }',
+        'var choice = body["tool_choice"];',
+        'if (choice is JObject && (string)choice["type"] != "function") { return true; }',
+        'if (choice != null && !(choice is JObject) && !(new [] { "auto", "none", "required" })'
+        ".Contains((string)choice)) { return true; }",
+        'var messages = body["messages"] as JArray;',
+        "if (messages == null || messages.Count == 0) { return true; }",
+        f"var media = {names(CHAT_REFUSED_MESSAGE_FIELDS)};",
+        "foreach (var message in messages) {",
+        "if (!(message is JObject)) { return true; }",
+        "if (media.Any(name => message[name] != null && "
+        "message[name].Type != JTokenType.Null)) { return true; }",
+        'var parts = message["content"] as JArray;',
+        "if (parts == null) { continue; }",
+        "foreach (var part in parts) {",
+        'var type = (string)part["type"];',
+        'if (type == "text") { continue; }',
+        'if (type != "image_url") { return true; }',
+        'var url = (string)part["image_url"]["url"];',
+        f"if (url == null || ({images})) {{ return true; }}",
+        "} }",
+        "return false;",
+        "} catch { return true; }",
+    ]
+
+
+def append_chat_route(fragment: ET.Element) -> None:
+    """Remove the caller's provider headers and send every call to the one operation.
+
+    The backend's URL carries the approved base path, so only the operation is written here. No
+    query parameter is copied: the contract has none, and one could carry a credential.
+    """
+
+    for name in CHAT_REMOVED_HEADERS:
+        ET.SubElement(fragment, "set-header", {"name": name, "exists-action": "delete"})
+    ET.SubElement(
+        fragment, "rewrite-uri", {"template": CHAT_PATH, "copy-unmatched-params": "false"}
+    )
+
+
+def append_owned_forward(
+    policies: ET.Element, *, removed_headers: tuple[str, ...], redirect_body: str
+) -> None:
+    """Forward once, unbuffered so streams flow, and turn a redirect into an error.
+
+    There is no ``<base/>`` in the backend section, because an inherited forward would send each
+    request a second time.
+    """
+
+    ET.SubElement(
+        ET.SubElement(policies, "backend"),
+        "forward-request",
+        {"buffer-response": "false", "follow-redirects": "false"},
+    )
+    outbound = ET.SubElement(policies, "outbound")
+    ET.SubElement(outbound, "base")
+    for name in removed_headers:
+        ET.SubElement(outbound, "set-header", {"name": name, "exists-action": "delete"})
+    redirected = ET.SubElement(
+        ET.SubElement(outbound, "choose"),
+        "when",
+        {
+            "condition": "@(context.Response.StatusCode >= 300 && "
+            "context.Response.StatusCode < 400)"
+        },
+    )
+    response = ET.SubElement(redirected, "return-response")
+    ET.SubElement(response, "set-status", {"code": "502", "reason": "Bad Gateway"})
+    header = ET.SubElement(
+        response, "set-header", {"name": "Content-Type", "exists-action": "override"}
+    )
+    ET.SubElement(header, "value").text = "application/json"
+    ET.SubElement(response, "set-body").text = redirect_body
+    ET.SubElement(ET.SubElement(policies, "on-error"), "base")
