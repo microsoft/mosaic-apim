@@ -17,9 +17,13 @@ providers are built. [ADR 0034](adr/0034-next-model-providers.md) records which 
 | --- | --- | --- | --- | --- |
 | Azure OpenAI | Yes | Yes | Yes | Yes |
 | Microsoft Foundry | Yes | Yes | Yes | Yes |
-| AWS Bedrock, Claude only | Yes | [One model and region](model-publishing.md#standalone-bedrock) | Yes | No |
+| AWS Bedrock, Claude only | Yes | [Two exact routes](model-publishing.md#standalone-bedrock) | Yes | No |
 | Google Vertex AI, Gemini | Yes | Not yet | No | No |
 | OpenAI-compatible endpoint | Yes | Not yet | No | No |
+
+From an Azure Government gateway, Azure OpenAI and [Claude on AWS
+Bedrock](model-endpoints.md#for-azure-government-gateways) work. Bedrock is the only backend such a
+gateway reaches with a key.
 
 "Not yet" means MOSAIC saves the registration and lets you review a draft, but it can't write a
 policy that forwards calls.
@@ -78,7 +82,10 @@ themselves to the gateway, and a caller's credential must never reach the provid
   keys.
 - **Today:** the gateway uses its managed identity for Azure, or an API key it reads from Key Vault
   ([ADR 0018](adr/0018-key-authenticated-backends.md)). `BACKEND_KEY_HEADERS` names the header for
-  each shape. It has none for `openAiChat` or `vertexGemini`.
+  each shape. It has none for `openAiChat` or `vertexGemini`. A gateway in Azure Government takes a
+  key only for Bedrock, from a vault in Azure Government. That rule is in
+  `integrations/bedrock_govcloud.py`
+  ([ADR 0036](adr/0036-bedrock-from-azure-government.md)).
 - **A new provider needs:** one of those two, or a new mode. Two are missing:
   - **Token exchange.** Google, OpenAI and Anthropic each document swapping an Entra token for a
     short-lived token of their own, so no key has to be stored. MOSAIC records that intent for

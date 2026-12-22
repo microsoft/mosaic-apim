@@ -114,7 +114,7 @@ and capability ([ADR 0012](adr/0012-format-aware-model-publishing.md)):
 | --- | --- | --- |
 | Azure OpenAI | Azure OpenAI chat, responses, completion, embeddings, image and transcription models | Chat completions, completions, embeddings, image generations, audio transcriptions and translations, and responses |
 | Foundry Models | Foundry (AI Services) chat and embeddings models | The Foundry Models inference routes under `/models` |
-| Anthropic Messages | Claude models on Foundry; the bounded standalone Bedrock tuple below | `/anthropic/v1/messages` and `/anthropic/v1/messages/count_tokens`; governed access exposes Messages only |
+| Anthropic Messages | Claude models on Foundry; the bounded standalone Bedrock routes below | `/anthropic/v1/messages` and `/anthropic/v1/messages/count_tokens`; governed access exposes Messages only |
 
 Deployments no shape can serve, such as realtime, video and text-to-speech models, are listed as not
 publishable with a reason, and creating a publication for one is refused. A publication also records
@@ -171,6 +171,20 @@ token counts are estimates, and limits are not shared across gateways. Outside t
 fixtures, the runtime remains ineligible until separate non-production proof qualifies it.
 
 ## Standalone Bedrock
+
+Two exact routes can be published on their own. Every other Bedrock model needs a
+[pool](model-pools.md#claude-on-aws-bedrock).
+
+| Gateway | Model | Host | Limits |
+| --- | --- | --- | --- |
+| Azure Commercial, v2 tier | `anthropic.claude-sonnet-5` | `https://bedrock-mantle.us-east-1.api.aws` | Calls and tokens |
+| Azure Government, any tier but Consumption | `anthropic.claude-sonnet-5-5` | `https://bedrock-mantle.us-gov-west-1.api.aws` | Calls |
+
+An Azure Government gateway can publish the first route too. The review then warns that prompts go
+to a commercial AWS region. See
+[For Azure Government gateways](model-endpoints.md#for-azure-government-gateways) for its key and
+connection, and [In Azure Government](#in-azure-government) for what else differs. The rest of this
+section describes the Commercial route.
 
 The first standalone AWS route is deliberately bounded: explicitly declare
 `anthropic.claude-sonnet-5` at `https://bedrock-mantle.us-east-1.api.aws` with the Anthropic
@@ -249,8 +263,24 @@ curl -N "$MOSAIC_MESSAGES_URL" \
   -d '{"model":"anthropic.claude-sonnet-5","max_tokens":1024,"stream":true,"messages":[{"role":"user","content":"Hello"}]}'
 ```
 
+### In Azure Government
+
+The Government route has the same steps, policy and request rules as the Commercial one, except:
+
+- **Callers use keys only.** Azure Government gateways don't take Entra sign-in.
+- **Only calls can be limited.** The gateway can't count Claude tokens, so a token limit is refused.
+  Token use may be unknown, which isn't zero, and a budget can't see it.
+- **The review says prompts leave Azure Government**, and which AWS region processes them.
+- **Sonnet 5.5 takes `adaptive` or `between_tools` thinking.** AWS documents that it doesn't accept
+  `disabled`, so the gateway refuses that before calling AWS.
+- **The gateway reads the key from an Azure Government Key Vault.** MOSAIC never does.
+
+This route is tested offline only. Before you rely on it, get approval for a bounded test on a
+non-production gateway and AWS account.
+
 Sources: [AWS native Messages](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-messages-api.html),
 [Sonnet 5 model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5.html),
+[Sonnet 5.5 model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-5.html),
 [native request/response](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-anthropic-claude-messages-request-response.html),
 [AWS API keys](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html),
 [APIM forward-request](https://learn.microsoft.com/azure/api-management/forward-request-policy)

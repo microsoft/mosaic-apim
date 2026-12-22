@@ -170,6 +170,12 @@ the portal never names a pool's members. An administrator who must tell them can
 model's display name. A Bedrock member's calls stay unpriced until an administrator names its
 cloud and adds a [price](analytics-reference.md#pricing).
 
+A pool on an Azure Government gateway can have Bedrock members too, once their endpoints are
+[registered for Azure Government](model-endpoints.md#for-azure-government-gateways). The plan says
+that requests leave Azure Government and which AWS region processes them. All the pool's Claude
+members have to be on Bedrock, because calling Claude with a gateway's managed identity isn't
+verified in Azure Government. Its grants can limit calls, not tokens.
+
 ## Who can call a pool
 
 A new pool is open: its own subscription admits every caller, and an

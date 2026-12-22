@@ -38,6 +38,9 @@ for `openAiChat`, and rank 5 is #130 itself, so #130 has to start before either 
      gateways and requires a backend in the gateway's own Azure cloud;
    - FIPS hosts are refused;
    - standalone publication accepts one model in `us-east-1` only.
+
+   [ADR 0036](0036-bedrock-from-azure-government.md) has since closed the first gap, added a
+   GovCloud model for the third, and kept FIPS hosts refused.
 2. **The OpenAI API** has broad demand, and of the ten hosted APIs compared, it's the only one with
    a FedRAMP certification that names it. Its cost API makes a billing connector practical. OpenAI's
    primary API is now Responses, which MOSAIC publishes only from Azure, so the first version is
