@@ -175,8 +175,9 @@ gateway's page under **Gateways** > **Self-hosted gateways**.
 ## Publish and prove it
 
 1. In **Models**, publish the model. Choosing it also chooses its gateway.
-2. Save the draft and review it. The review shows the server's address, how the gateway signs in, the
-   certificate's expiry, and each check that isn't proven.
+2. Save the draft and review it. The review shows the server's address, how the gateway signs in, and
+   each check that isn't proven. While Apply is off, it reads saved settings only, so it doesn't look at
+   the client certificate.
 3. When Apply is on for your kind of server, follow
    [From closed to open](self-hosted-gateways.md#from-closed-to-open). The API is attached while it
    refuses everyone. You prove it with your own grant, and then open it.
@@ -231,7 +232,7 @@ zero.
 | The address, or the gateway | Remove the endpoint and register it again. A new address needs a new approval |
 | The key | Store a new version in Key Vault. To use another secret, edit the endpoint |
 | NIM's protection, or its client certificate | Edit the endpoint. Published models need a new review, Apply and proof run |
-| The gateway's own record | MOSAIC keeps the approval while the endpoint exists. Remove the endpoint first |
+| Forget the gateway in MOSAIC | Remove the endpoints approved for it first |
 
 Removing the endpoint removes its approval. MOSAIC refuses while a model from it is still published.
 Nothing changes on the server.
