@@ -2090,7 +2090,9 @@ class McpPublishingService:
                 pools=sorted(pools.values(), key=lambda pool: pool.cost_center_id),
                 model_caller=model_caller,
                 tags=applied_tags(
-                    await load_tags(self._cost_centers, publication.tenant_id), grants
+                    await load_tags(self._cost_centers, publication.tenant_id),
+                    grants,
+                    tokens=not government,
                 ),
             ),
             warnings,

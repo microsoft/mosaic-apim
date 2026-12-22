@@ -2066,7 +2066,11 @@ class ModelPoolService:
                 quotas=sorted(
                     quotas.values(), key=lambda quota: (quota.pool_model_id, quota.cost_center_id)
                 ),
-                tags=applied_tags(await load_tags(self._cost_centers, pool.tenant_id), grants),
+                tags=applied_tags(
+                    await load_tags(self._cost_centers, pool.tenant_id),
+                    grants,
+                    tokens=settings.entra_enabled,
+                ),
             ),
             warnings,
         )

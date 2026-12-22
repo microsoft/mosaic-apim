@@ -2020,6 +2020,7 @@ class PublishingService:
                 tags=applied_tags(
                     await load_tags(self._cost_centers, publication.tenant_id),
                     grants,
+                    tokens=settings.entra_enabled,
                     model_api_id=publication.model_api_id,
                 ),
             ),

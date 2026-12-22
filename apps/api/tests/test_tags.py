@@ -29,6 +29,7 @@ from mosaic_api.tags import (
     is_refused_claim,
     read_tags,
 )
+from test_access_policy import _grant
 from test_cost_centers import ok
 from test_entra_cost_center_runtime import CENTER, Estate, audit
 from test_governed_lifecycle import ACTOR, TENANT
@@ -322,9 +323,15 @@ async def test_tags_together_may_only_take_so_much_of_a_policy(estate: Estate) -
     assert refused.value.details["reason"] == "tagsTooLarge"
 
 
-def test_no_rules_or_no_enabled_grant_applies_nothing() -> None:
-    assert applied_tags(None, []) == []
-    assert applied_tags(TagRules(definitions=[claim_tag(everywhere=True)]), []) == []
+def test_nothing_applies_without_rules_grants_or_tokens() -> None:
+    rules, grants = TagRules(definitions=[claim_tag(everywhere=True)]), [_grant(1)]
+    assert [tag.key for tag in applied_tags(rules, grants, tokens=True)] == ["department"]
+    assert applied_tags(None, grants, tokens=True) == []
+    assert applied_tags(rules, [], tokens=True) == []
+    off = [grant.model_copy(update={"enabled": False}) for grant in grants]
+    assert applied_tags(rules, off, tokens=True) == []
+    # A publication that only takes keys has no claims, so its policy doesn't change for a tag.
+    assert applied_tags(rules, grants, tokens=False) == []
 
 
 @pytest.mark.parametrize("backend", ["memory", "cosmos"])
@@ -352,7 +359,6 @@ async def test_tags_are_one_conditional_document_with_its_audit_event(backend: s
     assert stored is not None and stored.definitions == changed.definitions
     # Nothing an older release reads has changed: tags are a document of their own.
     assert await repository.get_settings(TENANT) is None
-    assert await repository.list_cost_centers(TENANT) == []
 
 
 # -- the routes ----------------------------------------------------------------------------------

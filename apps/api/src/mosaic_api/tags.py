@@ -239,15 +239,19 @@ class TaggedGrant(Protocol):
 
 
 def applied_tags(
-    rules: TagRules | None, grants: Iterable[TaggedGrant], *, model_api_id: str | None = None
+    rules: TagRules | None,
+    grants: Iterable[TaggedGrant],
+    *,
+    tokens: bool,
+    model_api_id: str | None = None,
 ) -> list[AppliedTag]:
     """The claims a publication's policy records, given the grants it enforces.
 
     Only a tag that can apply to one of its calls is included, so a publication no tag reaches
-    keeps the policy it had.
+    keeps the policy it had. One that accepts no ``tokens`` has no claims to read.
     """
 
-    if rules is None or not rules.enabled:
+    if rules is None or not rules.enabled or not tokens:
         return []
     codes = {grant.cost_center_id: grant.cost_center_code for grant in grants if grant.enabled}
     if not codes:

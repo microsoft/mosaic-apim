@@ -117,7 +117,12 @@ class TagService:
         ) -> None:
             if snapshot is None or item.unpublished_at is not None:
                 return
-            wanted = applied_tags(rules, snapshot.grants, model_api_id=model_api_id)
+            wanted = applied_tags(
+                rules,
+                snapshot.grants,
+                tokens=snapshot.settings.entra_enabled,
+                model_api_id=model_api_id,
+            )
             if not wanted and not snapshot.tags:
                 return
             found.append(
