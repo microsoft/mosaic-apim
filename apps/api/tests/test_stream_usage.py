@@ -1,4 +1,4 @@
-"""Asking for token counts on streamed calls, for the providers MOSAIC does it for (ADR 0040).
+"""Asking for token counts on streamed calls, for the providers MOSAIC does it for (ADR 0042).
 
 These read the rendered policy. What its C# does to a body was checked by compiling and running it
 offline, and a real gateway still has to show it: that's the ``streamUsage`` proof.
@@ -100,7 +100,7 @@ def test_the_review_says_what_changes_and_what_callers_will_see() -> None:
 
     [facet] = _transformations(policy)
     assert facet.attributes == {"stream_options.include_usage": "true"}
-    assert "Nothing else in the request changes." in " ".join(facet.details)
+    assert "The caller's other stream options are kept." in " ".join(facet.details)
     said = " ".join(detail for item in policy.facets for detail in item.details)
     assert STREAM_USAGE_NOTE in said
     # The reminder that callers must ask for it themselves would be wrong here.

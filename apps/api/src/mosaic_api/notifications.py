@@ -90,7 +90,12 @@ class NotificationSubject(MosaicModel):
 
     resource: EntitlementResource | None = None
     request_id: Identifier | None = None
-    request_kind: Literal["resource", "costCenter", "costCenterMembership"] | None = Field(
+    request_kind: (
+        Literal["resource", "costCenter", "costCenterMembership", "costCenterChange"] | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
+    # Set only on a notice asking a cost-center contact to review a request. It names the review
+    # page's kind, so links and authorization never mistake the contact for the requester.
+    review_kind: Literal["resourceAccess", "costCenterMembership"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     entitlement_id: Identifier | None = None

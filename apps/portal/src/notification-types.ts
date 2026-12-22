@@ -1,3 +1,4 @@
+import type { ReviewKind } from './approvals'
 import type { EntitlementResource, RequestKind } from './types'
 
 export type NotificationCategory = 'requestLifecycle' | 'accessLifecycle' | 'operationalIssues' | 'usageAndBudgets' | 'integrationHealth'
@@ -44,7 +45,9 @@ export interface NotificationPreferences extends NotificationPreferencesInput {
 export interface NotificationSubject {
   resource?: EntitlementResource | null
   requestId?: string | null
-  requestKind?: RequestKind | null
+  requestKind?: RequestKind | 'costCenterChange' | null
+  /** Set when the notice asks a cost-center contact to review the request, not follow their own. */
+  reviewKind?: ReviewKind | null
   entitlementId?: string | null
   budgetId?: string | null
   costCenterId?: string | null

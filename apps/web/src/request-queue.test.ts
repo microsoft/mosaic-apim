@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { adminRequestKey, adminRequestLink, combineAdminRequests } from './request-queue'
-import { costCenterCreationRequest, costCenterMembershipRequest } from './test/cost-center-fixtures'
+import { adminRequestKey, adminRequestLink, combineAdminRequests, requestKindLabels, requestSubject } from './request-queue'
+import { costCenterChangeRequest, costCenterCreationRequest, costCenterMembershipRequest } from './test/cost-center-fixtures'
 import type { AccessRequest } from './types'
 
 const resource: AccessRequest = {
@@ -28,6 +28,17 @@ describe('kind-aware administrative request queue', () => {
     expect(center?.request).toBe(costCenterCreationRequest)
     expect(center?.request).not.toHaveProperty('resource')
     expect(queue.find((item) => item.requestKind === 'resource')?.request).toBe(resource)
+  })
+
+  it('names each kind and never mistakes a change request for a resource request', () => {
+    const change = { ...costCenterChangeRequest, id: resource.id }
+    const queue = combineAdminRequests([resource], [costCenterCreationRequest], [{ ...costCenterMembershipRequest, id: resource.id }], [change])
+    const named = Object.fromEntries(queue.map((item) => [requestKindLabels[item.requestKind], requestSubject(item, () => 'Chat API')]))
+    expect(named).toEqual({
+      'Resource access': 'Chat API', 'Cost-center creation': costCenterCreationRequest.name, 'Cost-center membership': 'Research',
+      'Cost-center change': 'Raise Research’s shared budget to $200.00 a month',
+    })
+    expect(adminRequestLink('costCenterChange', 'change/1')).toBe('/entitlements?tab=requests&selected=change%2F1&requestKind=costCenterChange')
   })
 
   it('sorts the combined queue deterministically, newest first', () => {

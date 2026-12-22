@@ -102,6 +102,13 @@ from mosaic_api.integrations.apim.policy_capabilities import (
 from mosaic_api.integrations.apim.policy_semantics import content_digest
 from mosaic_api.integrations.apim.writer import DEFAULT_SUBSCRIPTION_KEY_NAMES, ApimWriter
 from mosaic_api.integrations.backend_keys import backend_key_name
+from mosaic_api.integrations.bedrock_govcloud import (
+    endpoint_region,
+    government_key_backends,
+    government_key_refused,
+    leaves_government_notice,
+    vault_cloud_reason,
+)
 from mosaic_api.integrations.policy import PublicationPolicy
 from mosaic_api.integrations.pool_policy import (
     PoolRoute,
@@ -459,6 +466,15 @@ class _Assessment:
             if item.keyed() and not item.member.drained
         )
 
+    def government_keys(self) -> frozenset[str]:
+        """The keyed backends a Government gateway's policy may send a key: AWS Bedrock's."""
+
+        return government_key_backends(
+            (item.member.backend_name, str(item.endpoint.endpoint))
+            for item in self.members
+            if item.endpoint is not None
+        )
+
     def anthropic(self) -> dict[str, AnthropicTarget]:
         """The active members on the Anthropic API, by backend, and where each is processed."""
 
@@ -585,9 +601,7 @@ def _fit(entry: _Inventory, deployment: ObservedModelDeployment, gateway: Gatewa
     endpoint = entry.endpoint
     if gateway.azure_cloud != endpoint.azure_cloud:
         raise ValidationError("A pool and every member must be in the same Azure cloud.")
-    if gateway.azure_cloud == "government" and (
-        endpoint.uses_backend_key() or endpoint.is_bedrock()
-    ):
+    if government_key_refused(gateway, endpoint):
         raise ValidationError(
             "Government pool backends require the gateway's Government managed identity."
         )
@@ -1226,6 +1240,8 @@ def _policy(
     snapshot: PoolAccessSnapshot | None,
     keyed: frozenset[str],
     anthropic: dict[str, AnthropicTarget],
+    *,
+    government_keys: frozenset[str],
 ) -> PublicationPolicy:
     """The pool's policy: governed by a reviewed access snapshot, or open to its subscription."""
 
@@ -1238,6 +1254,7 @@ def _policy(
         routes=with_anthropic_targets(_routes(pool, keyed), anthropic),
         preset=pool.breaker_preset,
         safeguard=pool.safeguard,
+        government_keys=government_keys,
     )
 
 
@@ -2868,9 +2885,7 @@ class ModelPoolService:
         else:
             if gateway.azure_cloud != endpoint.azure_cloud:
                 problems.append("A pool and every member must be in the same Azure cloud.")
-            if gateway.azure_cloud == "government" and (
-                endpoint.uses_backend_key() or endpoint.is_bedrock()
-            ):
+            if government_key_refused(gateway, endpoint):
                 problems.append("Government pool backends require Government managed identity.")
             verdict = permits(catalog, gateway.environment, endpoint.environment)
             fingerprint = (
@@ -2884,6 +2899,9 @@ class ModelPoolService:
                 warnings.append(
                     _bedrock_disclosure(endpoint, label, entry.region, member.deployment_name)
                 )
+                if gateway.azure_cloud == "government":
+                    notice = leaves_government_notice(endpoint_region(endpoint))
+                    warnings.append(f"{label}: {notice}")
             if endpoint.is_anthropic_api():
                 warnings.append(member_disclosure(endpoint, label))
             if deployment is None:
@@ -3026,6 +3044,11 @@ class ModelPoolService:
             secret = KeyVaultSecretId.parse(str(credential.secret_uri))
         except ValueError:
             item.problems.append(f"{label}: {_BAD_KEY_SECRET}")
+            return
+        if endpoint.is_bedrock() and (
+            reason := vault_cloud_reason(secret, endpoint.azure_cloud)
+        ):
+            item.problems.append(f"{label}: {reason}")
             return
         item.key_secret = secret.versionless
 
@@ -3754,7 +3777,14 @@ class ModelPoolService:
             await self._reject_desired_collisions(actor, pool)
             await self._reject_collisions(actor, pool, gateway, client)
             snapshot, access_warnings = await self._access_snapshot(pool, gateway, shape)
-            policy = _policy(pool, shape, snapshot, assessment.keyed(), assessment.anthropic())
+            policy = _policy(
+                pool,
+                shape,
+                snapshot,
+                assessment.keyed(),
+                assessment.anthropic(),
+                government_keys=assessment.government_keys(),
+            )
             require_supported_limits(
                 await pool_policy_capabilities(self._endpoints, pool, gateway),
                 required_emitted_policies(policy.fragment_xml, policy.api_policy_xml),
@@ -3865,7 +3895,14 @@ class ModelPoolService:
         assessment = await self._assess(actor, pool, gateway)
         shape = self._require_shape(pool, assessment)
         snapshot, _ = await self._access_snapshot(pool, gateway, shape, boundary="apply")
-        policy = _policy(pool, shape, snapshot, assessment.keyed(), assessment.anthropic())
+        policy = _policy(
+            pool,
+            shape,
+            snapshot,
+            assessment.keyed(),
+            assessment.anthropic(),
+            government_keys=assessment.government_keys(),
+        )
         require_supported_limits(
             await pool_policy_capabilities(self._endpoints, pool, gateway),
             required_emitted_policies(policy.fragment_xml, policy.api_policy_xml),
@@ -4406,6 +4443,11 @@ class ModelPoolService:
                     shape,
                     _keyed_backends(desired),
                     _anthropic_backends(desired),
+                    government_keys=government_key_backends(
+                        (item.name, str(item.payload["url"]))
+                        for item in desired
+                        if item.kind == PublishedResourceKind.BACKEND
+                    ),
                 )
         except asyncio.CancelledError:
             await self._interrupted(pool, run, STALE_RUN_MESSAGE)
@@ -4633,6 +4675,8 @@ class ModelPoolService:
         shape: str,
         keyed: frozenset[str],
         anthropic: dict[str, AnthropicTarget],
+        *,
+        government_keys: frozenset[str],
     ) -> None:
         """Fail closed, then put back no more access than the last applied snapshot allowed.
 
@@ -4668,7 +4712,14 @@ class ModelPoolService:
                 actual, PublishedResourceKind.POLICY_FRAGMENT, pool.fragment_name
             ):
                 try:
-                    restored = _policy(pool, shape, candidate, keyed, anthropic)
+                    restored = _policy(
+                        pool,
+                        shape,
+                        candidate,
+                        keyed,
+                        anthropic,
+                        government_keys=government_keys,
+                    )
                     await ensure_blocked_list(self._blocked_list, client, writer, pool.tenant_id)
                     await writer.put_policy_fragment(
                         pool.fragment_name,

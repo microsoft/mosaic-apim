@@ -168,6 +168,8 @@ class RequestCounts(MosaicModel):
     pending_resource_count: int = Field(ge=0)
     pending_cost_center_count: int = Field(ge=0)
     pending_membership_count: int = Field(default=0, ge=0)
+    # Administrators only: a contact follows change requests in their cost center, not here.
+    pending_change_count: int = Field(default=0, ge=0)
     pending_count: int = Field(ge=0)
 
     @model_validator(mode="after")
@@ -176,6 +178,7 @@ class RequestCounts(MosaicModel):
             self.pending_resource_count
             + self.pending_cost_center_count
             + self.pending_membership_count
+            + self.pending_change_count
         ):
             raise ValueError("The pending total must include all request kinds")
         return self

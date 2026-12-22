@@ -1,4 +1,4 @@
-"""Asking a Chat Completions provider for the token counts of a streamed call (ADR 0040).
+"""Asking a Chat Completions provider for the token counts of a streamed call (ADR 0042).
 
 A provider that speaks Chat Completions leaves token counts out of a stream unless the request sets
 ``stream_options.include_usage``. Without them, MOSAIC can't say what a streamed call used. For the
