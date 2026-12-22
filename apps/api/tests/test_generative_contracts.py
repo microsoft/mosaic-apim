@@ -388,6 +388,7 @@ def test_a_confirmed_proof_must_name_its_evidence_in_the_verification_record() -
         ("openAiChat", "forwarding"),
         ("openAiChat", "egress"),
         ("openAiChat", "tokenPolicies"),
+        ("openAiChat", "streamUsage"),
         ("vertexGemini", "forwarding"),
         ("vertexGemini", "tokenExchange"),
         ("vertexGemini", "tokenPolicies"),

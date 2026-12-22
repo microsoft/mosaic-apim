@@ -68,11 +68,16 @@ from mosaic_api.integrations.backend_keys import (
     strip_caller_credentials,
 )
 from mosaic_api.integrations.bedrock import (
-    BEDROCK_NOTES,
     BEDROCK_REDIRECT_BODY,
     BEDROCK_REMOVED_RESPONSE_HEADERS,
     MESSAGES_PATH,
     is_standalone,
+    standalone_notes,
+)
+from mosaic_api.integrations.bedrock_govcloud import (
+    StandaloneContract,
+    key_allowed_on_government,
+    standalone_contract,
 )
 from mosaic_api.integrations.chat_policy import (
     CHAT_REDIRECT_BODY,
@@ -94,6 +99,13 @@ from mosaic_api.integrations.policy import (
     add_shape_headers,
     managed_identity_resource,
     shape_removed_headers,
+)
+from mosaic_api.integrations.stream_usage import (
+    STREAM_USAGE_REFUSED,
+    append_stream_usage,
+    asks_for_stream_usage,
+    stream_usage_facet,
+    stream_usage_guard,
 )
 from mosaic_api.role_budgets import BLOCKED_PEOPLE_NAMED_VALUES
 
@@ -748,7 +760,11 @@ def _validate(publication: Publication, snapshot: ModelAccessSnapshot) -> None:
         raise ValidationError(
             "The publication and applied access snapshot must use the same cloud."
         )
-    if snapshot.azure_cloud == "government" and publication.backend_key_name is not None:
+    if (
+        snapshot.azure_cloud == "government"
+        and publication.backend_key_name is not None
+        and not key_allowed_on_government(publication.provider, publication.api_shape)
+    ):
         raise ValidationError("Government model backends require Government managed identity.")
     validate_cloud_access(
         snapshot.azure_cloud,
@@ -2395,8 +2411,9 @@ def governed_operations(publication: Publication) -> tuple[OperationSpec, ...]:
     return operations
 
 
-def _bedrock_request_guard(fragment: ET.Element) -> None:
-    # Sonnet 5's documented 128K provider bound is not a MOSAIC generation default.
+def _bedrock_request_guard(fragment: ET.Element, contract: StandaloneContract) -> None:
+    # The model's documented provider bound is not a MOSAIC generation default.
+    maximum, thinking = contract.max_output_tokens, contract.thinking
     _reject(
         fragment,
         _expression([
@@ -2409,13 +2426,13 @@ def _bedrock_request_guard(fragment: ET.Element) -> None:
             "{ return true; }",
             'var maximum = body["max_tokens"];',
             "if (maximum == null || maximum.Type != JTokenType.Integer ||",
-            "    (decimal)maximum <= 0 || (decimal)maximum > 128000) { return true; }",
+            f"    (decimal)maximum <= 0 || (decimal)maximum > {maximum}) {{ return true; }}",
             'var stream = body["stream"];',
             "if (stream != null && stream.Type != JTokenType.Boolean) { return true; }",
             'var thinking = body["thinking"];',
             'if (thinking != null && (!(thinking is JObject) || '
-            '((string)thinking["type"] != "adaptive" && '
-            '(string)thinking["type"] != "disabled") || '
+            f'((string)thinking["type"] != "{thinking[0]}" && '
+            f'(string)thinking["type"] != "{thinking[1]}") || '
             'thinking["budget_tokens"] != null)) { return true; }',
             'var tier = body["service_tier"];',
             'if (tier != null) { return true; }',
@@ -2440,7 +2457,7 @@ def _bedrock_request_guard(fragment: ET.Element) -> None:
         with_caller=True,
         message=(
             "Invalid or unsupported Bedrock Messages request. Use max_tokens from 1 to "
-            "128000, native client tools, adaptive/disabled thinking, omit service_tier "
+            f"{maximum}, native client tools, {'/'.join(thinking)} thinking, omit service_tier "
             "and anthropic-version 2023-06-01 without beta headers."
         ),
     )
@@ -2505,7 +2522,7 @@ def render_governed_policy(
         )
         _operation_guard(fragment, publication, operations)
         if is_standalone(publication):
-            _bedrock_request_guard(fragment)
+            _bedrock_request_guard(fragment, standalone_contract(publication.deployment_name))
         if external_chat:
             _reject(
                 fragment,
@@ -2514,6 +2531,15 @@ def render_governed_policy(
                 code=400,
                 with_caller=True,
                 message=CHAT_REQUEST_REFUSED,
+            )
+        if asks_for_stream_usage(publication):
+            _reject(
+                fragment,
+                _expression(stream_usage_guard()),
+                reason="request",
+                code=400,
+                with_caller=True,
+                message=STREAM_USAGE_REFUSED,
             )
         _variable(
             fragment,
@@ -2574,6 +2600,8 @@ def render_governed_policy(
         append_publication_route(fragment, publication)
         if external_chat:
             append_chat_route(fragment)
+        if asks_for_stream_usage(publication):
+            append_stream_usage(fragment)
         if key_name is not None:
             set_backend_key(fragment, shape=publication.api_shape, named_value=key_name)
         elif private is not None:
@@ -2663,6 +2691,10 @@ def render_governed_policy(
     api_policy_xml = _serialize(policies)
     facets, unrecognized = _facets(publication, snapshot, fragment, policies, operations)
     facets = publication_facets(facets, publication)
+    if asks_for_stream_usage(publication):
+        facets = [
+            *(facet for facet in facets if facet.element != "set-body"), stream_usage_facet()
+        ]
     if is_standalone(publication) or external_chat:
         facets.append(PolicyFacet(
             kind=PolicyFacetKind.AUTHORIZATION,
@@ -2675,7 +2707,7 @@ def render_governed_policy(
                 else "Owns one unbuffered Bedrock inference forward; redirects are refused."
             ),
             details=list(
-                chat_forward_notes(publication) if external_chat else BEDROCK_NOTES
+                chat_forward_notes(publication) if external_chat else standalone_notes(publication)
             ),
             attributes={"buffer-response": "false", "follow-redirects": "false",
                         "inherited-backend": "intentionally replaced"},

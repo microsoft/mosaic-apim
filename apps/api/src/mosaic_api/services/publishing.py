@@ -116,11 +116,12 @@ from mosaic_api.integrations.apim.policy_capabilities import (
 from mosaic_api.integrations.apim.writer import DEFAULT_SUBSCRIPTION_KEY_NAMES, ApimWriter
 from mosaic_api.integrations.backend_keys import backend_key_name
 from mosaic_api.integrations.bedrock import (
-    BEDROCK_NOTES,
     inherited_policy_digest,
     is_standalone,
+    standalone_notes,
     standalone_reason,
 )
+from mosaic_api.integrations.bedrock_govcloud import government_key_refused, require_vault_cloud
 from mosaic_api.integrations.chat_policy import chat_plan_notes, is_external_chat
 from mosaic_api.integrations.generative_protocols import (
     CHAT_PATH,
@@ -132,6 +133,7 @@ from mosaic_api.integrations.generative_protocols import (
     runtime_proofs,
     vertex_operation_url,
 )
+from mosaic_api.integrations.openai_api import publication_notices as openai_notices
 from mosaic_api.integrations.policy import PublicationPolicy, render_publication_policy
 from mosaic_api.integrations.private_hosts import admit_private_chat_url
 from mosaic_api.integrations.rbac import permits as arm_permits
@@ -730,7 +732,7 @@ class PublishingService:
             raise ValidationError(
                 "A gateway and its model backend must be in the same Azure cloud."
             )
-        if gateway.azure_cloud == "government" and endpoint.uses_backend_key():
+        if government_key_refused(gateway, endpoint):
             raise ValidationError(
                 "Government model backends require the gateway's managed identity."
             )
@@ -1442,7 +1444,7 @@ class PublishingService:
             routes = [admit_private_chat_url(str(endpoint.endpoint)).base_url + CHAT_PATH]
             authentication = _PROTECTION_LABELS[private.protection]
             configuration = private.model_dump(mode="json")
-        elif endpoint.compatible_chat:
+        elif endpoint.compatible_chat or endpoint.is_openai_api():
             routes = [custom_operation_url(str(endpoint.endpoint))]
             authentication = "API key from Key Vault"
             configuration = {"compatibleChat": True}
@@ -1536,6 +1538,7 @@ class PublishingService:
                     if runtime is None or private is None
                     else self._private_warnings(publication, runtime)
                 ),
+                *(openai_notices(endpoint) if endpoint.is_openai_api() else []),
                 "This review read MOSAIC's saved settings only. It didn't check the gateway, the "
                 "key, the provider or the model.",
                 *blockers,
@@ -1820,7 +1823,7 @@ class PublishingService:
             raise ValidationError(
                 "A gateway and its model backend must be in the same Azure cloud."
             )
-        if gateway.azure_cloud == "government" and endpoint.uses_backend_key():
+        if government_key_refused(gateway, endpoint):
             raise ValidationError(
                 "Government model backends require the gateway's managed identity."
             )
@@ -1860,6 +1863,8 @@ class PublishingService:
                 "again, then plan again.",
                 details={"publicationId": publication.id, "modelEndpointId": endpoint.id},
             ) from None
+        if endpoint.is_bedrock():
+            require_vault_cloud(secret, endpoint.azure_cloud)
         return _Backend(origin, secret.versionless)
 
     async def _inherited_review(
@@ -2373,11 +2378,13 @@ class PublishingService:
 
         warnings: list[str] = []
         if endpoint.is_bedrock():
-            warnings.extend(BEDROCK_NOTES)
+            warnings.extend(standalone_notes(publication))
         if endpoint.is_anthropic_api():
             warnings.extend(publication_notices(endpoint))
         if is_external_chat(publication):
             warnings.append(boundary_notice(endpoint.provider, str(endpoint.endpoint)))
+            if endpoint.is_openai_api():
+                warnings.extend(openai_notices(endpoint))
             warnings.extend(chat_plan_notes(publication))
         runtime = next(
             (item for item in endpoint.runtime_access if item.gateway_id == gateway.id), None

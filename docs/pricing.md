@@ -167,6 +167,11 @@ Provider operations and access checks can incur object-read, query, storage, and
   short-lived role session credentials outside MOSAIC with signed `AssumeRole`, store those
   resulting credentials in the vault, leave `awsExternalId` unset, and arrange their rotation.
   Give the external source identity only `sts:AssumeRole` on the one billing-reader role.
+- AWS GovCloud (US) usage is billed through the standard AWS account linked to the GovCloud one, and
+  [AWS makes its billing information available only there](https://docs.aws.amazon.com/govcloud-us/latest/UserGuide/usage-and-payment.html).
+  AWS says its Cost and Usage Report covers both. So connect a report from the standard account, or
+  import one from it, for a Bedrock endpoint in GovCloud. A connection to the GovCloud account isn't
+  tested.
 - Restrict the role to `s3:ListBucket` on the one bucket with the configured prefix condition,
   and `s3:GetObject` on that prefix's manifest/report objects. Add only the necessary
   `kms:Decrypt` permission if the export is KMS-encrypted. No Bedrock invocation, Cost Explorer,
@@ -318,13 +323,14 @@ Azure AI host family:
 | `.azure.us` or `.usgovcloudapi.net` | Azure Government |
 | `.azure.com` | Azure Commercial |
 | `api.anthropic.com`, the whole host | Anthropic API, whose key is `anthropic` |
+| `api.openai.com`, or one of its [regional hosts](model-endpoints.md#regions) | OpenAI API, whose key is `openai` |
 | Anything else | None until an administrator names one |
 
 On the **Endpoint facts** tab, an administrator can override the cloud MOSAIC detected for an
 endpoint, or name one for an endpoint whose host doesn't say. A cloud other than Azure Commercial or
-Azure Government is a custom one, such as `openai` for an OpenAI-compatible provider, or a name for
+Azure Government is a custom one, such as `groq` for an OpenAI-compatible provider, or a name for
 another sovereign cloud. Its key is up to 40 lowercase letters, digits, and hyphens. MOSAIC ships no
-prices for custom clouds or for the Anthropic API, so their prices are entered like any other.
+prices for custom clouds, the Anthropic API or the OpenAI API, so their prices are entered like any other.
 
 These overrides affect prices only. They never change a resource's Azure management connection,
 credential authority, runtime cloud, or same-cloud publishing rules.
@@ -348,6 +354,16 @@ Three things make the estimate differ from Anthropic's bill:
 - While it's off, a caller or the Anthropic workspace's own default can still ask for US processing.
   MOSAIC doesn't see that, so it estimates those calls without the extra 10%.
 - MOSAIC doesn't price cache reads and writes separately.
+
+### The OpenAI API
+
+Enter [OpenAI's price](https://developers.openai.com/api/docs/pricing) for each model, for the `openai`
+cloud and every deployment type.
+
+OpenAI charges 10% more for some newer models when a region also processes the requests
+([its guide](https://developers.openai.com/api/docs/guides/data-residency) says which). MOSAIC doesn't
+add that for you. For an endpoint in one of those regions, enter the higher price for that endpoint's
+deployment.
 
 ## How a deployment finds its price
 
@@ -453,6 +469,10 @@ A provisioned deployment costs its capacity whether or not anyone calls it:
 - **By the month:** an amount you enter for that one deployment, such as a reservation's monthly
   cost. Choose the deployment and **Monthly amount** when adding the price. It's spread evenly over
   the days of each month.
+
+A model on a [self-hosted vLLM or NVIDIA NIM server](self-hosted-models.md) is priced the same way, and
+only by the month: enter what its GPU servers cost. It has no public price, no PTUs and no hourly rate. If
+one server runs several models, split its cost between them.
 
 MOSAIC charges a deployment from the day Azure created it. When it can't read that, it charges from
 the day it first saw a governed API that fronts the deployment.

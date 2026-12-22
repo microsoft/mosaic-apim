@@ -153,10 +153,11 @@ REDACTION_PATTERNS = [
     r"azure-api\.us|openai\.azure\.us|cognitiveservices\.azure\.us|"
     r"vault\.usgovcloudapi\.net|"
     r"logic\.azure\.com|api\.powerplatform\.com|graph\.microsoft\.com|"
-    r"graph\.microsoft\.us|trafficmanager\.net)\b",
+    r"graph\.microsoft\.us|trafficmanager\.net)\b(?::\d{2,5})?",
     r"\b(?:graph\.microsoft\.(?:com|us)|dod-graph\.microsoft\.us|"
     r"microsoftgraph\.chinacloudapi\.cn)\b",
     r"\bapi\.anthropic\.com\b",
+    r"\b(?:[a-z]{2}\.)?api\.openai\.com\b",
     r"\bbedrock-(?:mantle\.[a-z0-9-]+\.api\.aws|runtime\.[a-z0-9-]+\.amazonaws\.com)\b",
     r"//iam\.googleapis\.com/[^\s\"'<>]+",
     r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.googleapis\.com\b",
@@ -440,6 +441,37 @@ def _fictional_edge(page: Page) -> None:
     _settle(page)
 
 
+def open_contact_center(path: str) -> Action:
+    """Add the fictional contact's second center, then open a page about it.
+
+    ``{center}`` and ``{change}`` in the path are its ID and its waiting change request's.
+    """
+
+    def act(page: Page) -> None:
+        api = page.evaluate("window.__MOSAIC_CONFIG__.apiBaseUrl")
+        if not isinstance(api, str) or not re.fullmatch(r"http://127\.0\.0\.1:\d+", api):
+            raise CaptureError("Contact captures require the local fictional API.")
+        added = page.request.post(f"{api}/_demo/contact-center")
+        if not added.ok:
+            raise CaptureError("The fictional contact's cost center was not available.")
+        ids = added.json()
+        target = path.format(center=ids["centerId"], change=ids["changeRequestId"])
+        page.goto(page.evaluate("window.location.origin") + target)
+        _settle(page)
+
+    return act
+
+
+def draft_change_request(page: Page) -> None:
+    """Fill the change form. Nothing is sent."""
+
+    page.get_by_role("spinbutton", name="New shared budget").fill("200")
+    page.get_by_role("textbox", name="Why").fill(
+        "The research pilot runs into next month, and the forecast passes the "
+        "budget before this month ends."
+    )
+
+
 def _review_fictional_edge(page: Page) -> None:
     _fictional_edge(page)
     click_button("Publish a model")(page)
@@ -467,6 +499,61 @@ def _review_fictional_edge_mcp(page: Page) -> None:
     _assert_fictional_local_review(page)
     if not page.get_by_text("Attach shared OAuth discovery", exact=True).is_visible():
         raise CaptureError("The MCP review must show both APIM attachments.")
+
+
+PRIVATE_SERVER = "vllm.models.contoso.com:8443"
+PRIVATE_SECRET = "https://kv-contoso-ai.vault.azure.net/secrets/demo-vllm-key"
+PRIVATE_MODEL = "fictional/Plant-Chat"
+
+
+def _register_private_server(page: Page) -> None:
+    """Fill the Self-hosted tab for the fictional edge gateway. Never submitted."""
+
+    _fictional_edge(page)
+    click_tab("Self-hosted")(page)
+    gateway = page.get_by_role("combobox", name="Self-hosted gateway")
+    gateway.locator("option", has_text="plant-edge").wait_for(state="attached")
+    select_option("Self-hosted gateway", "plant-edge")(page)
+    fill_textbox("Server address", f"https://{PRIVATE_SERVER}")(page)
+    page.get_by_role("checkbox", name=re.compile(r"^I approve plant-edge to call")).check()
+    fill_textbox("Key Vault secret URI", PRIVATE_SECRET)(page)
+    fill_text("Model 1 ID", PRIVATE_MODEL)(page)
+
+
+def _review_private_server(page: Page) -> None:
+    """Register the fictional vLLM server through MOSAIC's API, then review a draft for it."""
+
+    _fictional_edge(page)
+    api = page.evaluate("window.__MOSAIC_CONFIG__.apiBaseUrl")
+    parent_id = page.request.post(f"{api}/_demo/self-hosted-parent").json()["id"]
+    runtime = page.request.get(f"{api}/api/v1/gateways/{parent_id}/self-hosted").json()[0]
+    registered = page.request.post(f"{api}/api/v1/model-endpoints", data={
+        "name": "Plant vLLM",
+        "provider": "openAiCompatible",
+        "compatibleChat": True,
+        "endpoint": f"https://{PRIVATE_SERVER}",
+        "environment": "production",
+        "credentialSecretUri": PRIVATE_SECRET,
+        "deployments": [{
+            "deploymentName": PRIVATE_MODEL, "modelName": PRIVATE_MODEL, "apiShape": "openAiChat",
+        }],
+        "selfHosted": {
+            "runtimeId": runtime["id"], "server": "vllm", "protection": "apiKey",
+            "approvedAddress": PRIVATE_SERVER,
+        },
+    })
+    if not registered.ok:
+        raise CaptureError(f"The fictional model server was refused: {registered.text()[:300]}")
+    page.reload()
+    _settle(page)
+    click_button("Publish a model")(page)
+    page.get_by_role("combobox", name="Gateway", exact=True).select_option(label="Field Lab APIM")
+    page.get_by_role("checkbox", name=f"Publish {PRIVATE_MODEL}", exact=True).check()
+    click_button(re.compile(r"^Configure$"))(page)
+    click_button("Save publication draft")(page)
+    click_button("Review publication")(page)
+    _visible_text(page, "Only plant-edge is approved to call this address.").wait_for()
+    page.evaluate("window.scrollTo(0, 0)")
 
 
 def self_hosted_stage(stage: str) -> Action:
@@ -622,6 +709,21 @@ def fill_textbox(name: str, text: str) -> Action:
         page.get_by_role("textbox", name=name, exact=True).filter(visible=True).first.fill(text)
 
     return act
+
+
+def register_for_government_gateways(page: Page) -> None:
+    """Fill the AWS Bedrock tab for the fictional Government gateway, and never submit it."""
+
+    page.get_by_role("radio", name=re.compile(r"^Azure Government gateways")).check()
+    page.get_by_role("combobox", name=re.compile(r"^Azure Government connection")).select_option(
+        label="Government management"
+    )
+    fill_textbox("Endpoint URL", "https://bedrock-mantle.us-gov-west-1.api.aws")(page)
+    fill_textbox(
+        "Key Vault secret URI",
+        "https://kv-contoso-gov.vault.usgovcloudapi.net/secrets/demo-bedrock-key",
+    )(page)
+    fill_text("Model 1 ID", "anthropic.claude-sonnet-5-5")(page)
 
 
 def open_custom_colors(page: Page) -> None:
@@ -1023,6 +1125,18 @@ def _review_declared_release(
 
 # Fictional. The console masks it, and the demo has nothing that could send it to Anthropic.
 ANTHROPIC_DEMO_KEY = "demo-anthropic-key-not-a-real-key-0000"
+OPENAI_DEMO_KEY = "demo-openai-key-not-a-real-key-0000"
+
+# Filled in and never submitted.
+REGISTER_OPENAI: tuple[Action, ...] = (
+    click_tab("OpenAI API"),
+    select_option("OpenAI region", "Europe"),
+    fill_labelled(r"^OpenAI project key", OPENAI_DEMO_KEY),
+    fill_text("Model 1 ID", "gpt-4.1"),
+    click_button("Add a model"),
+    fill_text("Model 2 ID", "gpt-4.1-mini"),
+    fill_textbox("Display name", "Support assistant"),
+)
 
 
 def open_anthropic_endpoint(page: Page) -> None:
@@ -2251,12 +2365,14 @@ SHOTS: list[Shot] = [
         height=1450,
     ),
     Shot(
-        "portal-approval-queue", "portal", "/approvals", "light", "Approval queue",
-        actions=(wait_for_text("Customer Support"), wait_for_text("GPT-4o mini")),
+        "portal-approval-queue", "portal", "/managed-cost-centers?tab=approvals", "light",
+        "Customer Support",
+        actions=(wait_for_text("GPT-4o mini"),),
         delegated_reviewer=True,
     ),
     Shot(
-        "portal-approval-review", "portal", "/approvals", "light", "Approval queue",
+        "portal-approval-review", "portal", "/managed-cost-centers?tab=approvals", "light",
+        "Customer Support",
         actions=(
             click_link("GPT-4o mini"),
             wait_for_text("Recorded form v3"),
@@ -2355,6 +2471,11 @@ SHOTS: list[Shot] = [
         actions=(click_tab("AWS Bedrock"),), height=1500,
     ),
     Shot(
+        "console-register-bedrock-government", "console", "/models?register=1", "light",
+        "Register model endpoint",
+        actions=(click_tab("AWS Bedrock"), register_for_government_gateways), height=1500,
+    ),
+    Shot(
         "console-register-anthropic", "console", "/models?register=1", "light",
         "Register model endpoint",
         # Filled in and never submitted.
@@ -2367,6 +2488,14 @@ SHOTS: list[Shot] = [
             fill_textbox("Display name", "Claude research"),
         ),
         height=1240,
+    ),
+    Shot(
+        "console-register-openai", "console", "/models?register=1", "light",
+        "Register model endpoint", actions=REGISTER_OPENAI, height=1240,
+    ),
+    Shot(
+        "console-register-openai-mobile", "console", "/models?register=1", "dark",
+        "Register model endpoint", actions=REGISTER_OPENAI, width=390, height=1900,
     ),
     Shot(
         "console-register-vertex", "console", "/models?register=1", "light",
@@ -2453,6 +2582,15 @@ SHOTS: list[Shot] = [
         "Published models",
         actions=(_review_self_hosted_stage("opening", "Every check is confirmed"),), height=1500,
     ),
+    # A model server on the same network. The gateway's page, next, lists the approval.
+    Shot(
+        "console-register-self-hosted", "console", "/models?register=1", "light",
+        "Register model endpoint", actions=(_register_private_server,), height=1900,
+    ),
+    Shot(
+        "console-self-hosted-model-review", "console", "/models?tab=published", "light",
+        "Published models", actions=(_review_private_server,), height=2100,
+    ),
     Shot(
         "console-self-hosted-gateways", "console", "/gateways?tab=self-hosted", "light",
         "Self-hosted gateways",
@@ -2463,6 +2601,88 @@ SHOTS: list[Shot] = [
             wait_for_text("Publications on this runtime"),
         ),
         height=1100,
+    ),
+    # These add a contact, two roles and a waiting request to Customer Insights, so they follow
+    # every shot that shows that center or the pending count.
+    Shot(
+        "portal-managed-center",
+        "portal",
+        "/managed-cost-centers",
+        "light",
+        "Only this cost center is shown",
+        actions=(
+            open_contact_center("/managed-cost-centers/{center}"),
+            wait_for_text("An administrator reviews it."),
+            wait_for_text("Notification preferences"),
+            wait_for_text("Spend by day"),
+        ),
+        height=1050,
+        delegated_reviewer=True,
+    ),
+    Shot(
+        "portal-managed-center-usage",
+        "portal",
+        "/managed-cost-centers",
+        "light",
+        "Only this cost center is shown",
+        actions=(
+            open_contact_center("/managed-cost-centers/{center}?tab=usage"),
+            wait_for_text("What it is spent on"),
+        ),
+        height=1450,
+        delegated_reviewer=True,
+    ),
+    Shot(
+        "portal-managed-center-budgets",
+        "portal",
+        "/managed-cost-centers",
+        "dark",
+        "Only this cost center is shown",
+        actions=(
+            open_contact_center("/managed-cost-centers/{center}?tab=budgets"),
+            wait_for_text("Where each person stands"),
+        ),
+        height=1450,
+        delegated_reviewer=True,
+    ),
+    Shot(
+        "portal-change-request",
+        "portal",
+        "/managed-cost-centers",
+        "light",
+        "Only this cost center is shown",
+        actions=(
+            open_contact_center("/managed-cost-centers/{center}/change"),
+            draft_change_request,
+            wait_for_text("You are asking for"),
+        ),
+        delegated_reviewer=True,
+    ),
+    Shot(
+        "portal-change-requests",
+        "portal",
+        "/managed-cost-centers",
+        "light",
+        "Only this cost center is shown",
+        actions=(
+            open_contact_center("/managed-cost-centers/{center}?tab=changes"),
+            wait_for_text("Approved and applied"),
+        ),
+        delegated_reviewer=True,
+    ),
+    Shot(
+        "console-change-request-review",
+        "console",
+        "/entitlements?tab=requests",
+        "light",
+        "Requests",
+        actions=(
+            open_contact_center(
+                "/entitlements?tab=requests&selected={change}"
+                "&requestKind=costCenterChange&mode=review"
+            ),
+            wait_for_text("Approve a different amount"),
+        ),
     ),
     # Keep the unapplied key-setting change last, after provider reviews and connection shots.
     Shot(

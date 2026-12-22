@@ -28,6 +28,7 @@ from mosaic_api.integrations.generative_protocols import (
     CHAT_REFUSED_MESSAGE_FIELDS,
     CHAT_REQUEST_FIELDS,
 )
+from mosaic_api.integrations.stream_usage import STREAM_USAGE_NOTE, asks_for_stream_usage
 
 # Removed besides the credentials every key backend strips: Google's key header, which means nothing
 # here but could be a caller's own; two that choose which of the provider's accounts is charged; and
@@ -69,16 +70,19 @@ CHAT_PLAN_NOTES: tuple[str, ...] = (
 )
 
 
-CHAT_FORWARD_NOTES: tuple[str, ...] = (
+_FORWARD_NOTE = (
     "The gateway checks the server's certificate chain and name before it sends the key, and never "
-    "follows a redirect.",
-    *CHAT_PLAN_NOTES,
+    "follows a redirect."
 )
 
 
 PRIVATE_KEY_NOTE = (
     "MOSAIC can't reach a private server to check its key, so an authorized gateway request is "
     "what tells whether the server accepts it."
+)
+PRIVATE_USAGE_NOTE = (
+    "If the server still reports no counts for a stream, MOSAIC records that call's usage as "
+    "unknown, not zero."
 )
 _PRIVATE_NOTES: dict[str, str] = {
     "apiKey": PRIVATE_KEY_NOTE,
@@ -97,14 +101,14 @@ def chat_plan_notes(publication: Publication) -> tuple[str, ...]:
     """What an administrator may have to act on for this publication's backend."""
 
     private = publication.private_backend
-    if private is None:
-        return CHAT_PLAN_NOTES
-    return (_PRIVATE_NOTES[private.protection], *CHAT_PLAN_NOTES[1:])
+    if private is not None:
+        return (_PRIVATE_NOTES[private.protection], STREAM_USAGE_NOTE, PRIVATE_USAGE_NOTE)
+    return (STREAM_USAGE_NOTE,) if asks_for_stream_usage(publication) else CHAT_PLAN_NOTES
 
 
 def chat_forward_notes(publication: Publication) -> tuple[str, ...]:
     if publication.private_backend is None:
-        return CHAT_FORWARD_NOTES
+        return (_FORWARD_NOTE, *chat_plan_notes(publication))
     return (
         "The gateway checks the server's certificate chain and name on every call, and never "
         "follows a redirect.",

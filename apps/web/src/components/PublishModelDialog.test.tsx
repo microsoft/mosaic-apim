@@ -297,6 +297,22 @@ describe('PublishModelDialog', () => {
     })
   })
 
+  it('publishes Bedrock on an Azure Government gateway with keys only', async () => {
+    const user = userEvent.setup()
+    api.listGateways.mockResolvedValue([gateway({ azureCloud: 'government' })])
+    api.listPublishableModels.mockResolvedValue([{
+      ...publishableModel, provider: 'awsBedrock', deploymentName: 'anthropic.claude-sonnet-5-5',
+    }])
+    api.createPublication.mockResolvedValue({ ...modelPublication, provider: 'awsBedrock' })
+    renderDialog()
+    await user.click(await screen.findByRole('checkbox', { name: 'Publish anthropic.claude-sonnet-5-5' }))
+    await user.click(screen.getByRole('button', { name: 'Configure' }))
+    await user.click(screen.getByRole('button', { name: 'Save publication draft' }))
+    await screen.findByText('Publication draft saved')
+    // Azure Government gateways don't take Entra sign-in, and the API refuses it.
+    expect(api.createPublication.mock.calls[0][0].governedAccess).toEqual({ keysEnabled: true, entraEnabled: false })
+  })
+
   it('keeps a failed explicit Bedrock review visible and focused', async () => {
     const user = userEvent.setup()
     renderDialog({

@@ -6,6 +6,7 @@
 - [Publication targets](#publication-targets)
 - [Standalone Bedrock](#standalone-bedrock)
 - [Claude from the Anthropic API](#claude-from-the-anthropic-api)
+- [Models from the OpenAI API](#models-from-the-openai-api)
 - [Catalog summaries](#catalog-summaries)
 - [Unpublishing](#unpublishing)
 
@@ -112,8 +113,8 @@ and capability ([ADR 0012](adr/0012-format-aware-model-publishing.md)):
 | --- | --- | --- |
 | Azure OpenAI | Azure OpenAI chat, responses, completion, embeddings, image and transcription models | Chat completions, completions, embeddings, image generations, audio transcriptions and translations, and responses |
 | Foundry Models | Foundry (AI Services) chat and embeddings models | The Foundry Models inference routes under `/models` |
-| Anthropic Messages | Claude models on Foundry or the Anthropic API; the bounded standalone Bedrock tuple below | `/anthropic/v1/messages` and `/anthropic/v1/messages/count_tokens`; governed access exposes Messages only |
-| OpenAI-compatible chat | Declared models on an OpenAI-compatible endpoint | `/v1/chat/completions`, with governed access only |
+| Anthropic Messages | Claude models on Foundry or the Anthropic API; the bounded standalone Bedrock routes below | `/anthropic/v1/messages` and `/anthropic/v1/messages/count_tokens`; governed access exposes Messages only |
+| OpenAI-compatible chat | Declared models on the OpenAI API or an OpenAI-compatible endpoint, and models on a [self-hosted server](self-hosted-models.md) | `/v1/chat/completions`, with governed access only |
 
 Deployments no shape can serve, such as realtime, video and text-to-speech models, are listed as not
 publishable with a reason, and creating a publication for one is refused. A publication also records
@@ -164,7 +165,9 @@ The first profile is offline-verified only: one existing single-replica Linux x6
 private AKS, a Commercial Developer parent, and governed Azure OpenAI Chat Completions
 (`2024-10-21`) with JSON or streaming, direct delegated Entra access, and workload identity to
 the backend. Custom inherited APIM policies, caller or backend keys, other operations, and
-multi-runtime delivery are outside this profile. Required policy, ingress, identity, topology,
+multi-runtime delivery are outside this profile. A [self-hosted vLLM or NVIDIA NIM
+server](self-hosted-models.md) has its own rules on keys and API format, and can be reviewed but not
+applied yet. Required policy, ingress, identity, topology,
 and grant/budget attribution evidence is not inferred from ARM writes or parent logs. Streaming
 token counts are estimates, and limits are not shared across gateways. Outside the fictional
 fixtures, no runtime has been proven yet.
@@ -175,6 +178,20 @@ only your own grant needs the local ingress and topology confirmed. Any other pl
 measure and record evidence, and what happens when it expires.
 
 ## Standalone Bedrock
+
+Two exact routes can be published on their own. Every other Bedrock model needs a
+[pool](model-pools.md#claude-on-aws-bedrock).
+
+| Gateway | Model | Host | Limits |
+| --- | --- | --- | --- |
+| Azure Commercial, v2 tier | `anthropic.claude-sonnet-5` | `https://bedrock-mantle.us-east-1.api.aws` | Calls and tokens |
+| Azure Government, any tier but Consumption | `anthropic.claude-sonnet-5-5` | `https://bedrock-mantle.us-gov-west-1.api.aws` | Calls |
+
+An Azure Government gateway can publish the first route too. The review then warns that prompts go
+to a commercial AWS region. See
+[For Azure Government gateways](model-endpoints.md#for-azure-government-gateways) for its key and
+connection, and [In Azure Government](#in-azure-government) for what else differs. The rest of this
+section describes the Commercial route.
 
 The first standalone AWS route is deliberately bounded: explicitly declare
 `anthropic.claude-sonnet-5` at `https://bedrock-mantle.us-east-1.api.aws` with the Anthropic
@@ -253,8 +270,24 @@ curl -N "$MOSAIC_MESSAGES_URL" \
   -d '{"model":"anthropic.claude-sonnet-5","max_tokens":1024,"stream":true,"messages":[{"role":"user","content":"Hello"}]}'
 ```
 
+### In Azure Government
+
+The Government route has the same steps, policy and request rules as the Commercial one, except:
+
+- **Callers use keys only.** Azure Government gateways don't take Entra sign-in.
+- **Only calls can be limited.** The gateway can't count Claude tokens, so a token limit is refused.
+  Token use may be unknown, which isn't zero, and a budget can't see it.
+- **The review says prompts leave Azure Government**, and which AWS region processes them.
+- **Sonnet 5.5 takes `adaptive` or `between_tools` thinking.** AWS documents that it doesn't accept
+  `disabled`, so the gateway refuses that before calling AWS.
+- **The gateway reads the key from an Azure Government Key Vault.** MOSAIC never does.
+
+This route is tested offline only. Before you rely on it, get approval for a bounded test on a
+non-production gateway and AWS account.
+
 Sources: [AWS native Messages](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-messages-api.html),
 [Sonnet 5 model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5.html),
+[Sonnet 5.5 model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-5.html),
 [native request/response](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-anthropic-claude-messages-request-response.html),
 [AWS API keys](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html),
 [APIM forward-request](https://learn.microsoft.com/azure/api-management/forward-request-policy)
@@ -280,8 +313,34 @@ Claude on Foundry.
   States. Until [**Check key**](model-endpoints.md#check-key) shows that Anthropic accepts the key, it
   says that too. These are notices and never block the plan.
 
-A gateway in Azure Government can't use an Anthropic API endpoint, because MOSAIC doesn't use backend
-keys there yet.
+A gateway in Azure Government can't use an Anthropic API endpoint. There, MOSAIC uses a backend key
+only for [AWS Bedrock](model-endpoints.md#for-azure-government-gateways).
+
+## Models from the OpenAI API
+
+A model declared on an [OpenAI API endpoint](model-endpoints.md#openai-api-endpoints) is published on its
+own, with governed access. Callers send Chat Completions requests to `/v1/chat/completions` on your
+gateway, with the same [limits on what they can send](model-endpoints.md#openai-compatible-endpoints) as
+for any OpenAI-compatible provider.
+
+**You can review a publication today, but not apply it.** Three of its four gateway checks are confirmed.
+The fourth, **Streamed calls report their tokens**, [hasn't been run](verification.md#models-outside-azure)
+on a real gateway, so the review says **Not proven** and Apply stays off.
+
+**Streamed calls are counted.** OpenAI leaves token counts out of a stream unless the caller asks. When
+a caller streams and hasn't asked, the gateway sets `stream_options.include_usage` for them. It keeps
+any other stream options they sent.
+
+> **Tell callers who stream.** The stream ends with one more chunk, which has `usage` and an empty
+> `choices` list. Code that reads `choices[0]` from every chunk fails on it, so it has to check that the
+> list isn't empty first.
+
+A streamed call whose body the gateway can't add the field to, such as one whose `stream_options` isn't
+an object, is refused with a `400`. It's never sent on uncounted.
+
+The review also says where requests go: outside Azure, to OpenAI, and what the chosen
+[region](model-endpoints.md#regions) promises. Until **Check key** shows that OpenAI accepts the key, it
+says that too. These are notices and never block the plan.
 
 ## Catalog summaries
 

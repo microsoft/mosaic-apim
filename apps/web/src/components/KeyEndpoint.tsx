@@ -36,6 +36,7 @@ import {
   bedrockModelName,
   blankDeclaration,
   effectiveShape,
+  isExternalModelProvider,
   shapesFor,
   suggestedShape,
   type DeclarationDraft,
@@ -241,8 +242,9 @@ function DeclareDeploymentDialog({
   const motion = useDialogFocusReturn({ open, surfaceRef })
   const bedrock = endpoint.provider === 'awsBedrock'
   const anthropic = endpoint.provider === 'anthropic'
+  const company = keyCheckCompany(endpoint.provider)
   // These declare one model ID, and its name and API follow from it.
-  const external = anthropic || endpoint.provider === 'googleVertex' || endpoint.compatibleChat === true
+  const external = company !== null || endpoint.provider === 'googleVertex' || endpoint.compatibleChat === true
   const [deploymentName, setDeploymentName] = useState('')
   const [modelName, setModelName] = useState('')
   const [apiShape, setApiShape] = useState<ApiShape | null>(null)
@@ -306,7 +308,7 @@ function DeclareDeploymentDialog({
                 <AnnounceProvider value={announcement}><div ref={errorRef} tabIndex={-1}>
                   <ErrorState
                     title={
-                      bedrock || anthropic
+                      bedrock || company
                         ? "MOSAIC didn't declare this model"
                         : "MOSAIC didn't declare this deployment"
                     }
@@ -345,8 +347,8 @@ function DeclareDeploymentDialog({
               ) : (
                 <>
                   <Text size={200} className={styles.muted}>
-                    {anthropic
-                      ? "Enter the model ID exactly as Anthropic writes it. MOSAIC doesn't check it, so a wrong ID shows up when a request reaches it."
+                    {company
+                      ? `Enter the model ID exactly as ${company} writes it. MOSAIC doesn't check it, so a wrong ID shows up when a request reaches it.`
                       : external
                       ? 'Declare an exact model ID. This saves intent only; upstream execution and publication eligibility remain separate.'
                       : "Use the deployment's name exactly as the resource shows it. MOSAIC can't confirm it exists without calling the model, so a wrong name shows up as a 404 when the published API is called."}
@@ -358,7 +360,7 @@ function DeclareDeploymentDialog({
                         setDeploymentName(data.value)
                         if (external) setModelName(anthropic ? anthropicModelName(data.value) : data.value)
                       }}
-                      placeholder={anthropic ? 'claude-sonnet-5-6' : 'claude-sonnet-4-5'}
+                      placeholder={anthropic ? 'claude-sonnet-5-6' : company ? 'gpt-4.1' : 'claude-sonnet-4-5'}
                     />
                   </Field>
                   {!external && <Field label="Model" required>
@@ -368,7 +370,7 @@ function DeclareDeploymentDialog({
                       placeholder="claude-sonnet-4-5"
                     />
                   </Field>}
-                  {!anthropic && <Field label="API" hint="The API MOSAIC publishes this deployment through.">
+                  {!company && <Field label="API" hint="The API MOSAIC publishes this deployment through.">
                     <Select
                       value={shape}
                       onChange={(event) => setApiShape(event.target.value as ApiShape)}
@@ -596,8 +598,10 @@ export function DeclaredDeploymentsCard({
   const [status, setStatus] = useState<string | null>(null)
   const declared = endpoint.declaredDeployments ?? []
   const bedrock = endpoint.provider === 'awsBedrock'
-  const anthropic = endpoint.provider === 'anthropic'
-  const external = anthropic || endpoint.provider === 'googleVertex' || endpoint.compatibleChat === true
+  const company = keyCheckCompany(endpoint.provider)
+  const family = endpoint.provider === 'anthropic' ? 'Claude' : company
+  const poolable = !isExternalModelProvider(endpoint.provider)
+  const external = company !== null || endpoint.provider === 'googleVertex' || endpoint.compatibleChat === true
   const endpointPools = useEndpointPools(endpoint.id)
   const deploymentPools = useMemo(
     () => (endpointPools.data ? poolsByDeployment(endpointPools.data) : undefined),
@@ -611,7 +615,7 @@ export function DeclaredDeploymentsCard({
     onSuccess: async (_, deploymentName) => {
       setStatus(
         `Removed ${deploymentName} from ${endpoint.name}. Nothing changed in ` +
-          `${anthropic ? 'your Anthropic account' : bedrock ? 'AWS' : external ? 'the provider' : 'Azure'}.`,
+          `${company ? `your ${company} account` : bedrock ? 'AWS' : external ? 'the provider' : 'Azure'}.`,
       )
       await queryClient.invalidateQueries({ queryKey: ['model-endpoints'] })
       await queryClient.invalidateQueries({ queryKey: ['publishable-models'] })
@@ -637,9 +641,10 @@ export function DeclaredDeploymentsCard({
               Sonnet 5 on Mantle in us-east-1 also supports standalone governed publication.
               Registration does not check model availability with AWS or grant caller access.
             </Text>
-          ) : anthropic ? (
+          ) : company ? (
             <Text size={200} className={styles.muted}>
-              You declared these by model ID. Each can be published on its own or in a model pool.
+              You declared these by model ID. Each can be published on its own
+              {poolable ? ' or in a model pool.' : ". Model pools can't use them yet."}
             </Text>
           ) : external ? (
             <Text size={200} className={styles.muted}>
@@ -673,16 +678,16 @@ export function DeclaredDeploymentsCard({
         <div ref={errorRef} tabIndex={-1}>
           <ErrorState
             title={
-              bedrock || anthropic ? "MOSAIC didn't remove this model" : "MOSAIC didn't remove this deployment"
+              bedrock || company ? "MOSAIC didn't remove this model" : "MOSAIC didn't remove this deployment"
             }
             error={remove.error}
           />
         </div>
       )}
       {declared.length === 0 ? (
-        bedrock || anthropic ? (
+        bedrock || company ? (
           <EmptyState title="No models declared">
-            Declare the {bedrock ? 'Bedrock' : 'Claude'} model IDs you want to serve.
+            Declare the {bedrock ? 'Bedrock' : family} model IDs you want to serve.
           </EmptyState>
         ) : (
           <EmptyState title="No deployments declared">
@@ -690,7 +695,7 @@ export function DeclaredDeploymentsCard({
           </EmptyState>
         )
       ) : (
-        <Table aria-label={bedrock ? 'Declared Bedrock models' : anthropic ? 'Declared Claude models' : 'Declared model deployments'}>
+        <Table aria-label={bedrock ? 'Declared Bedrock models' : family ? `Declared ${family} models` : 'Declared model deployments'}>
           <TableHeader>
             <TableRow>
               <TableHeaderCell>{bedrock || external ? 'Model ID' : 'Deployment'}</TableHeaderCell>

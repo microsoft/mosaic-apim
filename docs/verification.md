@@ -239,14 +239,23 @@ and removes it at the end. It needs:
 Without `--run` it only reads, and says whether the gateway is ready. Remove the pretend model
 afterward.
 
+Add `--provider openAi` to run them for the OpenAI API, along with the check only it needs: **Streamed
+calls report their tokens**. It still calls the pretend model, and nothing reaches OpenAI. It confirms
+that the gateway asks for token counts on a streamed call, keeps the caller's other stream options,
+leaves other calls as they were sent, and refuses a call it can't add the field to.
+
 | Format | Check | Result |
 | --- | --- | --- |
 | OpenAI-compatible | Calls reach only the approved host | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
 | OpenAI-compatible | The key can't be sent anywhere else | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
 | OpenAI-compatible | Token limits and usage | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
+| OpenAI API | The three checks above, which it shares | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
+| OpenAI API | Streamed calls report their tokens | Not run |
 | Vertex AI | Calls reach only Google | Not run; the policy isn't built |
 | Vertex AI | Keyless sign-in to Google | Not run; the policy isn't built |
 | Vertex AI | Token limits and usage | Not run |
+
+[Self-hosted vLLM and NVIDIA NIM servers](#self-hosted-model-servers) have checks of their own.
 
 <a id="compatible-chat-proof-2026-12-22"></a>
 
@@ -310,6 +319,24 @@ writes the report that MOSAIC records as evidence. It has three stages:
 [Self-hosted gateways](self-hosted-gateways.md#run-the-verifier) covers its flags and tokens, and the
 [runbook](e2e/runbook.md#prove-a-self-hosted-gateway) covers a disposable fixture. Record live results
 in the [proof record](e2e/self-hosted-proof.md), which currently says that nothing has been run.
+
+### Self-hosted model servers
+
+Apply stays off for [vLLM and NVIDIA NIM servers](self-hosted-models.md) until a real self-hosted gateway
+has shown each of these. The checks above don't count, because they ran on a gateway Azure runs, calling a
+public address. **None has been run.**
+
+| Check | What has to be shown | Needed for |
+| --- | --- | --- |
+| Calls reach only the approved private address | The gateway calls the approved host and port, refuses a wrong certificate or a redirect, and removes the caller's credentials | Every server |
+| Token limits and usage on a self-hosted gateway | It counts this format's tokens, streamed and not | Every server |
+| Streamed calls report their tokens | It asks for token counts on a stream, changes nothing else, and the server accepts it | Every server |
+| The key reaches only the model server | It reads the key from Key Vault and sends it to that server alone | Servers with a key |
+| The gateway presents its client certificate | The server accepts the gateway, and refuses a call without the certificate | NIM with mutual TLS |
+
+The live run needs a non-production API Management service on the Developer tier, a cluster with one
+self-hosted gateway, and a small model on each server. To confirm a check, add its dated result here with
+an anchor, and name that anchor in `SELF_HOSTED_PROOFS`.
 
 ## Entra-backed center evidence
 

@@ -1,3 +1,4 @@
+import type { AdminCostCenterChangeRequest } from './cost-center-changes'
 export type AzureCloud = 'commercial' | 'government'
 
 export interface AzureConnection {
@@ -1053,6 +1054,7 @@ export interface RequestCounts {
   pendingResourceCount: number
   pendingCostCenterCount: number
   pendingMembershipCount?: number
+  pendingChangeCount?: number
   pendingCount: number
 }
 
@@ -1060,6 +1062,7 @@ export type AdminRequest =
   | { requestKind: 'resource'; request: AccessRequest }
   | { requestKind: 'costCenter'; request: AdminCostCenterRequest }
   | { requestKind: 'costCenterMembership'; request: AdminCostCenterMembershipRequest }
+  | { requestKind: 'costCenterChange'; request: AdminCostCenterChangeRequest }
 
 export interface PolicyPreview {
   contentSha256: string
@@ -1673,7 +1676,7 @@ export interface GatewayPolicyView {
   mosaicManagedCount: number
 }
 
-export type ModelProvider = 'azureOpenAi' | 'azureAiFoundry' | 'openAiCompatible' | 'awsBedrock' | 'googleVertex' | 'anthropic'
+export type ModelProvider = 'azureOpenAi' | 'azureAiFoundry' | 'openAiCompatible' | 'awsBedrock' | 'googleVertex' | 'anthropic' | 'openAi'
 /** What an administrator decided about an endpoint on the Anthropic API. */
 export interface AnthropicSettings {
   /** Every message must be processed in the United States, which costs 10% more. */

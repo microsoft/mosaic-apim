@@ -216,8 +216,13 @@ only a monthly amount for these models. See
 [provisioned throughput](pricing.md#provisioned-throughput) for how a monthly amount is spread over
 days and shared between teams.
 
-The gateway counts tokens for limits. When a caller streams, the gateway asks the server for its token
-counts. If a server doesn't report them, that call's usage is unknown, not zero.
+Tokens still matter for limits, and for sharing the monthly amount between teams. When a caller streams,
+the gateway asks the server for its token counts, by setting `stream_options.include_usage`. NVIDIA's
+documentation doesn't mention that field. If a server reports no counts, that call's usage is unknown, not
+zero.
+
+> **Tell callers who stream.** The stream ends with one more chunk, which has `usage` and an empty
+> `choices` list. Code that reads `choices[0]` from every chunk fails on it.
 
 ## Change or remove it
 

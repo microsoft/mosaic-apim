@@ -19,7 +19,7 @@ from apim_double import CONTRIBUTOR_PERMISSIONS, RESOURCE_ID, FakeApim
 from conftest import build_arm_client
 from mosaic_api.domain import ApimResourceId, KeyVaultSecretId
 from mosaic_api.integrations.chat_policy import CHAT_REMOVED_HEADERS
-from mosaic_api.integrations.generative_protocols import validate_request
+from mosaic_api.integrations.generative_protocols import runtime_proofs, validate_request
 from mosaic_api.services.budget_gate import GATE_NAMED_VALUES
 
 # The pytest console entry point doesn't put the repository root on sys.path.
@@ -48,8 +48,8 @@ def stub() -> Iterator[str]:
 class FakeGateway(httpx.AsyncBaseTransport):
     """Does to a call what the published policy does, or skips one part to act as a bad gateway."""
 
-    def __init__(self, stub: str, *, broken: str = "") -> None:
-        self.stub, self.broken = stub, broken
+    def __init__(self, stub: str, *, broken: str = "", asks: bool = False) -> None:
+        self.stub, self.broken, self.asks = stub, broken, asks
         self.inner = httpx.AsyncHTTPTransport()
         self.used = 0
         # None forwards to the pretend model. Otherwise what a wrong-certificate backend does.
@@ -62,7 +62,8 @@ class FakeGateway(httpx.AsyncBaseTransport):
         if request.url.host != "gateway.example.com":
             return await self.inner.handle_async_request(request)
         key = request.headers.get("ocp-apim-subscription-key")
-        body = json.loads(await request.aread())
+        text = (await request.aread()).decode()
+        body = json.loads(text)
         if key is None:
             return httpx.Response(401)
         if self.detour is not None:
@@ -77,6 +78,19 @@ class FakeGateway(httpx.AsyncBaseTransport):
             )
         except ValueError:
             return httpx.Response(400)
+        if self.asks and body.get("stream"):
+            options = body.get("stream_options")
+            if not isinstance(options, dict | None) and self.broken != "uncounted":
+                return httpx.Response(400)
+            if self.broken == "rewrites":
+                text = json.dumps({**body, "stream_options": {"include_usage": True}})
+            elif options is None:
+                text = '{ "stream_options": { "include_usage": true },' + text.split("{", 1)[1]
+            elif options.get("include_usage") is not True:
+                kept = {} if self.broken == "drops" else options
+                text = json.dumps({**body, "stream_options": {**kept, "include_usage": True}})
+        elif self.asks and self.broken == "always":
+            text = json.dumps(body)
         if key == KEYS[proof_module.TIGHT]:
             if self.used >= proof_module.TIGHT_TOKENS_PER_MINUTE:
                 return httpx.Response(429)
@@ -88,13 +102,14 @@ class FakeGateway(httpx.AsyncBaseTransport):
             name: value for name, value in request.headers.items() if name.lower() not in dropped
         }
         headers["Authorization"] = f"Bearer {PROVIDER_KEY}"
+        headers["Content-Type"] = "application/json"
         if self.broken == "twice":
             await self.inner.handle_async_request(
                 httpx.Request(
                     "POST",
                     f"{self.stub}{stub_module.BASE_PATH}/chat/completions",
                     headers=headers,
-                    json=body,
+                    content=text.encode(),
                 )
             )
         response = await self.inner.handle_async_request(
@@ -102,7 +117,7 @@ class FakeGateway(httpx.AsyncBaseTransport):
                 "POST",
                 f"{self.stub}{stub_module.BASE_PATH}/chat/completions",
                 headers=headers,
-                json=body,
+                content=text.encode(),
             )
         )
         if response.status_code == 302:
@@ -114,8 +129,8 @@ class FakeGateway(httpx.AsyncBaseTransport):
         return response
 
 
-async def _proof(stub: str, broken: str = "") -> AsyncIterator[Any]:
-    async with httpx.AsyncClient(transport=FakeGateway(stub, broken=broken)) as http:
+async def _proof(stub: str, broken: str = "", *, asks: bool = False) -> AsyncIterator[Any]:
+    async with httpx.AsyncClient(transport=FakeGateway(stub, broken=broken, asks=asks)) as http:
         yield proof_module.Proof(
             http,
             "https://gateway.example.com/proof",
@@ -157,6 +172,62 @@ async def test_a_call_forwarded_twice_is_a_failed_check_and_not_a_crash(stub: st
         await proof.report.step("forwarding", "one", proof.only_the_gateways_key)
         assert proof.report.result("forwarding") == "failed"
         assert "arrived at the backend 2 times" in proof.report.steps[0]["detail"]
+
+
+STREAM_USAGE_STEPS = (
+    "asks_for_counts",
+    "keeps_other_options",
+    "leaves_other_calls_alone",
+    "refuses_unusable_options",
+)
+
+
+@pytest.fixture
+def quick(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stream without its pauses, for steps that don't measure them."""
+
+    monkeypatch.setattr(stub_module, "STREAM_GAP_SECONDS", 0)
+
+
+async def test_the_streamed_usage_steps_pass_against_a_gateway_that_asks(
+    stub: str, quick: None
+) -> None:
+    async for proof in _proof(stub, asks=True):
+        for step in STREAM_USAGE_STEPS:
+            assert await getattr(proof, step)()
+
+
+@pytest.mark.parametrize(
+    ("broken", "asks", "step", "failure"),
+    [
+        # As the compatible provider's policy leaves it: the call goes through, uncounted.
+        ("", False, "asks_for_counts", "wasn't asked"),
+        # Reading the JSON and writing it back is the change this looks for.
+        ("rewrites", True, "asks_for_counts", "Something else in the call changed"),
+        ("drops", True, "keeps_other_options", "include_obfuscation"),
+        ("always", True, "leaves_other_calls_alone", "didn't arrive as it was sent"),
+    ],
+)
+async def test_a_gateway_that_edits_a_call_wrongly_fails(
+    stub: str, quick: None, broken: str, asks: bool, step: str, failure: str
+) -> None:
+    async for proof in _proof(stub, broken, asks=asks):
+        with pytest.raises(proof_module.ProofFailed, match=failure):
+            await getattr(proof, step)()
+
+
+def test_the_provider_decides_the_policy_and_its_checks() -> None:
+    compatible, openai = proof_module.PROVIDERS
+    for provider, expected in ((compatible, False), (openai, True)):
+        fixture = proof_module.Fixture(
+            build_arm_client(FakeApim()),
+            ApimResourceId.parse(RESOURCE_ID),
+            "https://stub.example.com/openai/v1",
+            provider,
+        )
+        assert ("include_usage" in fixture.fragment()[0]) is expected
+        proofs = {proof.key for proof in runtime_proofs(provider)}
+        assert set(proof_module.checks_for(provider)) == proofs
 
 
 class SwitchedBackend:

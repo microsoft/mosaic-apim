@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider, useMutation } from '@tanstack/react-q
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createMemoryRouter, type LoaderFunction, RouterProvider, useLocation, useNavigate } from 'react-router-dom'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ModelsPage } from './ModelsPage'
 import { accessPlan, modelPublication } from '../test/model-access'
 import { anthropicPool, draftPool, poolGateway } from '../test/pool-fixtures'
@@ -3365,6 +3365,140 @@ describe('ModelsPage model endpoints', () => {
       })
     })
 
+    describe('for Azure Government gateways', () => {
+      const GOV_URL = 'https://bedrock-mantle.us-gov-west-1.api.aws'
+      const GOV_SECRET_URI = 'https://kv-contoso-gov.vault.usgovcloudapi.net/secrets/bedrock-key'
+      const HOST = {
+        id: 'host', name: 'Host managed identity', azureCloud: 'commercial' as const,
+        azureTenantId: 'tenant-test', authentication: 'managedIdentity', clientId: null,
+        status: 'ready', statusMessage: null, revision: 1, inUse: true,
+      }
+      const GOVERNMENT = {
+        ...HOST, id: 'connection_gov', name: 'Government management',
+        azureCloud: 'government' as const, authentication: 'servicePrincipal',
+      }
+
+      async function chooseGovernment(user: ReturnType<typeof userEvent.setup>) {
+        const dialog = await openTab(user, 'AWS Bedrock')
+        expect(within(dialog).getByRole('radio', { name: /^Azure Commercial gateways/ })).toBeChecked()
+        await waitFor(() => expect(api.listAzureConnections).toHaveBeenCalled())
+        await user.click(within(dialog).getByRole('radio', { name: /^Azure Government gateways/ }))
+        return dialog
+      }
+
+      afterEach(() => {
+        api.listAzureConnections.mockImplementation(async () => [HOST])
+      })
+
+      it('registers a key in an Azure Government vault, and never takes a pasted one', async () => {
+        const user = userEvent.setup()
+        api.listAzureConnections.mockResolvedValue([HOST, GOVERNMENT])
+        api.registerModelEndpoint.mockResolvedValue(bedrockEndpoint({ azureCloud: 'government', keyStoredByMosaic: false }))
+        const dialog = await chooseGovernment(user)
+
+        expect(within(dialog).queryByRole('radio', { name: 'Paste the Bedrock API key' })).not.toBeInTheDocument()
+        expect(within(dialog).queryByLabelText(/^Bedrock API key/)).not.toBeInTheDocument()
+        expect(within(dialog).getByText('Requests leave Azure Government')).toBeVisible()
+        expect(within(dialog).getByText(/MOSAIC never reads the key or sends it to AWS/)).toBeVisible()
+        await user.selectOptions(
+          within(dialog).getByRole('combobox', { name: /Azure Government connection/ }), 'connection_gov',
+        )
+        await user.click(within(dialog).getByLabelText(/Endpoint URL/))
+        await user.paste(GOV_URL)
+        expect(within(dialog).getByText('Requests leave Azure Government for AWS GovCloud (US)')).toBeVisible()
+        // The URL says where prompts enter AWS, which isn't always where they're processed.
+        expect(within(dialog).getByText(
+          /enter AWS in us-gov-west-1\. With a cross-region model ID, such as one that starts with us-gov\., AWS may process them in other regions too\./,
+        )).toBeVisible()
+        await user.click(within(dialog).getByLabelText(/Key Vault secret URI/))
+        await user.paste(GOV_SECRET_URI)
+        await user.click(within(dialog).getByLabelText('Model 1 ID'))
+        await user.paste('anthropic.claude-sonnet-5-5')
+        await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+
+        await waitFor(() => expect(api.registerModelEndpoint).toHaveBeenCalledTimes(1))
+        expect(api.registerModelEndpoint.mock.calls[0][0]).toEqual({
+          endpoint: GOV_URL,
+          provider: 'awsBedrock',
+          azureCloud: 'government',
+          azureConnectionId: 'connection_gov',
+          credentialSecretUri: GOV_SECRET_URI,
+          name: undefined,
+          environment: 'development',
+          deployments: [{
+            deploymentName: 'anthropic.claude-sonnet-5-5', modelName: 'claude-sonnet-5-5',
+            apiShape: 'anthropicMessages',
+          }],
+        })
+      })
+
+      it('says plainly when prompts would go to a commercial AWS region, and still allows it', async () => {
+        const user = userEvent.setup()
+        api.listAzureConnections.mockResolvedValue([HOST, GOVERNMENT])
+        const dialog = await chooseGovernment(user)
+        await user.click(within(dialog).getByLabelText(/Endpoint URL/))
+        await user.paste(BEDROCK_URL)
+        expect(within(dialog).getByText(
+          'Requests leave Azure Government for a commercial AWS region (us-east-1)',
+        )).toBeVisible()
+        expect(within(dialog).getByText(
+          /It isn't AWS GovCloud\. With a cross-region model ID, such as one that starts with us\. or global\., AWS may process them in other regions too\./,
+        )).toBeVisible()
+        expect(within(dialog).getByRole('button', { name: 'Register' })).toBeEnabled()
+      })
+
+      it('needs a connection, and says so', async () => {
+        const user = userEvent.setup()
+        const dialog = await chooseGovernment(user)
+        expect(await within(dialog).findByText(/Add one in Settings first/)).toBeVisible()
+        await user.click(within(dialog).getByLabelText(/Endpoint URL/))
+        await user.paste(GOV_URL)
+        await user.click(within(dialog).getByLabelText(/Key Vault secret URI/))
+        await user.paste(GOV_SECRET_URI)
+        await user.click(within(dialog).getByLabelText('Model 1 ID'))
+        await user.paste('anthropic.claude-sonnet-5-5')
+        await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+        expect(api.registerModelEndpoint).not.toHaveBeenCalled()
+      })
+
+      it('never carries a key entered for one cloud to the other', async () => {
+        const user = userEvent.setup()
+        api.listAzureConnections.mockResolvedValue([HOST, GOVERNMENT])
+        const dialog = await openTab(user, 'AWS Bedrock')
+        await user.click(within(dialog).getByLabelText(/^Bedrock API key/))
+        await user.paste(API_KEY)
+        await user.click(within(dialog).getByRole('radio', { name: /^Azure Government gateways/ }))
+        await user.click(within(dialog).getByLabelText(/Key Vault secret URI/))
+        await user.paste(GOV_SECRET_URI)
+        await user.click(within(dialog).getByRole('radio', { name: /^Azure Commercial gateways/ }))
+        expect(within(dialog).getByLabelText(/^Bedrock API key/)).toHaveValue('')
+        await user.click(within(dialog).getByRole('radio', { name: 'Use a key already in Key Vault' }))
+        expect(within(dialog).getByLabelText(/Key Vault secret URI/)).toHaveValue('')
+      })
+
+      it('shows where a registered endpoint sends requests, and that its key is never read', async () => {
+        api.listModelEndpoints.mockResolvedValue([bedrockEndpoint({
+          azureCloud: 'government', keyStoredByMosaic: false, endpoint: `${GOV_URL}/`,
+        })])
+        renderPage()
+        expect(await screen.findByText("MOSAIC doesn't read keys kept in Azure Government")).toBeVisible()
+        expect(screen.getByText('Requests leave Azure Government for AWS GovCloud (US)')).toBeVisible()
+        expect(screen.getByText(/checks that the secret exists and never reads it/)).toBeVisible()
+      })
+    })
+
+    it.each(['Azure Commercial gateways', 'Azure Government gateways'])(
+      'refuses a FIPS host with the reason, for %s', async (gateways) => {
+        const user = userEvent.setup()
+        const dialog = await openTab(user, 'AWS Bedrock')
+        await user.click(within(dialog).getByRole('radio', { name: new RegExp(`^${gateways}`) }))
+        await user.click(within(dialog).getByLabelText(/Endpoint URL/))
+        await user.paste('https://bedrock-runtime-fips.us-gov-west-1.amazonaws.com')
+        expect(within(dialog).getByText(/doesn't say whether a FIPS host serves it/)).toBeVisible()
+        await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+        expect(api.registerModelEndpoint).not.toHaveBeenCalled()
+      })
+
     it('offers the model an ID serves, and never replaces a name the administrator typed', async () => {
       const user = userEvent.setup()
       const dialog = await openTab(user, 'AWS Bedrock')
@@ -3742,6 +3876,189 @@ describe('ModelsPage model endpoints', () => {
       expect(
         within(dialog).queryByRole('list', { name: 'Publications blocking removal' }),
       ).not.toBeInTheDocument()
+    })
+  })
+
+  describe('an OpenAI API endpoint', () => {
+    const MODEL_ID = 'gpt-4.1-2025-04-14'
+    // Fictional, and recognisable, so a test can tell where it went.
+    const API_KEY = 'fictional-openai-KEY-for-tests-3456'
+    const WAITING = ['Streamed calls report their tokens']
+
+    function openAiEndpoint(overrides: Partial<ModelEndpoint> = {}): ModelEndpoint {
+      return modelEndpoint({
+        id: 'endpoint_openai',
+        name: 'Support assistant',
+        provider: 'openAi',
+        endpoint: 'https://eu.api.openai.com/',
+        azureResourceId: null,
+        subscriptionId: null,
+        resourceGroup: null,
+        accountName: null,
+        projectName: null,
+        authMode: 'apiKey',
+        credentialReferenceId: 'credential_openai',
+        keyStoredByMosaic: true,
+        status: 'pending',
+        declaredDeployments: [
+          {
+            deploymentName: MODEL_ID,
+            modelName: MODEL_ID,
+            apiShape: 'openAiChat',
+            declaredAt: '2026-09-01T12:00:00Z',
+            declaredBy: 'admin-object-id',
+          },
+        ],
+        access: {
+          ...CURRENT_CHECK,
+          canRead: false,
+          evaluation: 'notEvaluated',
+          checkedAt: '2026-09-01T12:00:00Z',
+          missingActions: [],
+          remediation: null,
+          message: "MOSAIC hasn't checked the key with OpenAI yet.",
+          unprovenChecks: WAITING,
+        },
+        runtimeAccess: [],
+        detailEvidence: { endpointSource: 'registeredUrl', providerSource: 'registrationHint' },
+        capabilities: { managementApiVersion: '2024-10-01', notes: [] },
+        inventory: {
+          deployments: 0,
+          availableModels: 0,
+          succeededDeployments: 0,
+          deprecatedDeployments: 0,
+        },
+        lastSyncedAt: null,
+        ...overrides,
+      })
+    }
+
+    async function openTab(user: ReturnType<typeof userEvent.setup>) {
+      renderPage('/models?register=1')
+      const dialog = await screen.findByRole('region', { name: 'Register model endpoint' })
+      await user.click(within(dialog).getByRole('tab', { name: 'OpenAI API' }))
+      return dialog
+    }
+
+    it('registers a region, a pasted key and model IDs without asking for an address', { timeout: 10_000 }, async () => {
+      const user = userEvent.setup()
+      api.registerModelEndpoint.mockResolvedValue(openAiEndpoint())
+      const dialog = await openTab(user)
+
+      expect(within(dialog).getByText('Requests leave Azure')).toBeVisible()
+      expect(within(dialog).queryByLabelText(/Endpoint URL/)).not.toBeInTheDocument()
+      const region = within(dialog).getByRole('combobox', { name: 'OpenAI region' })
+      expect(region).toHaveValue('api.openai.com')
+      expect(within(dialog).getByText(/doesn't promise a country/)).toBeVisible()
+      await user.selectOptions(region, 'Canada (storage only)')
+      expect(within(dialog).getByText(/may process requests in other countries/)).toBeVisible()
+      await user.selectOptions(region, 'Europe')
+      expect(within(dialog).getByText(/stores and processes these requests in this region: Europe/)).toBeVisible()
+
+      const key = within(dialog).getByLabelText(/^OpenAI project key/)
+      expect(key).toHaveAttribute('type', 'password')
+      await user.click(key)
+      await user.paste('   ')
+      await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+      expect(await within(dialog).findByText('Paste the OpenAI project key.')).toBeVisible()
+      expect(api.registerModelEndpoint).not.toHaveBeenCalled()
+
+      await user.click(key)
+      await user.paste(` ${API_KEY}\n`)
+      await user.click(within(dialog).getByLabelText('Model 1 ID'))
+      await user.paste(` ${MODEL_ID} `)
+      await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+
+      await waitFor(() => expect(api.registerModelEndpoint).toHaveBeenCalledTimes(1))
+      expect(api.registerModelEndpoint.mock.calls[0][0]).toEqual({
+        provider: 'openAi',
+        endpoint: 'https://eu.api.openai.com',
+        apiKey: API_KEY,
+        name: undefined,
+        environment: 'development',
+        deployments: [{ deploymentName: MODEL_ID, modelName: MODEL_ID, apiShape: 'openAiChat' }],
+      })
+      // The key goes to OpenAI only when an administrator chooses Check key.
+      expect(api.preflightModelEndpoint).not.toHaveBeenCalled()
+    })
+
+    it.each(['Azure AI with an API key', 'OpenAI compatible'])('sends an OpenAI URL on the %s tab to its own', async (tab) => {
+      const user = userEvent.setup()
+      renderPage('/models?register=1')
+      const dialog = await screen.findByRole('region', { name: 'Register model endpoint' })
+      await user.click(within(dialog).getByRole('tab', { name: tab }))
+      await user.click(within(dialog).getByLabelText(/Endpoint URL/))
+      await user.paste('https://api.openai.com/v1')
+      expect(within(dialog).getByText("That's the OpenAI API. Register it on the OpenAI API tab.")).toBeVisible()
+      await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+      expect(api.registerModelEndpoint).not.toHaveBeenCalled()
+    })
+
+    it('shows what publishing waits for beside a key it can already check', async () => {
+      const user = userEvent.setup()
+      const checked = openAiEndpoint({
+        status: 'connected',
+        access: {
+          ...openAiEndpoint().access,
+          canRead: true,
+          evaluation: 'probe',
+          message: 'OpenAI accepted the API key.',
+        },
+      })
+      api.listModelEndpoints.mockResolvedValueOnce([openAiEndpoint()]).mockResolvedValue([checked])
+      api.preflightModelEndpoint.mockResolvedValue(checked)
+
+      renderPage()
+
+      const details = await screen.findByRole('region', { name: 'Model endpoint details' })
+      expect(within(details).getByText('OpenAI API')).toBeVisible()
+      expect(within(details).getByText('1 gateway check not proven')).toBeVisible()
+      expect(within(details).getByText('Key not checked yet')).toBeVisible()
+      expect(within(details).getByRole('table', { name: 'Declared OpenAI models' })).toBeVisible()
+      expect(within(details).getByText(/Model pools can't use them yet/)).toBeVisible()
+
+      await user.click(within(details).getByRole('button', { name: 'Check key' }))
+
+      expect(await screen.findByText('OpenAI accepts the key')).toBeVisible()
+      expect(screen.getByText('1 gateway check not proven')).toBeVisible()
+    })
+
+    it('declares a model by its ID alone', async () => {
+      const user = userEvent.setup()
+      api.listModelEndpoints.mockResolvedValue([openAiEndpoint()])
+      api.declareModelDeployment.mockResolvedValue(openAiEndpoint())
+
+      renderPage()
+
+      await user.click(await screen.findByRole('button', { name: 'Declare a model' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Declare a model on Support assistant' })
+      expect(within(dialog).getByText(/exactly as OpenAI writes it/)).toBeVisible()
+      expect(within(dialog).queryByRole('combobox')).not.toBeInTheDocument()
+      await user.click(within(dialog).getByLabelText(/Model ID/))
+      await user.paste('ft:gpt-4.1-mini:contoso::Abc123')
+      await user.click(within(dialog).getByRole('button', { name: /^Declare/ }))
+
+      await waitFor(() =>
+        expect(api.declareModelDeployment).toHaveBeenCalledWith('endpoint_openai', {
+          deploymentName: 'ft:gpt-4.1-mini:contoso::Abc123',
+          modelName: 'ft:gpt-4.1-mini:contoso::Abc123',
+          apiShape: 'openAiChat',
+        }),
+      )
+    })
+
+    it('says removing the endpoint changes nothing at OpenAI', async () => {
+      const user = userEvent.setup()
+      api.listModelEndpoints.mockResolvedValue([openAiEndpoint()])
+
+      renderPage()
+
+      const details = await screen.findByRole('region', { name: 'Model endpoint details' })
+      await openRowMenu(user, details)
+      await user.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+      const dialog = await screen.findByRole('alertdialog', { name: 'Remove Support assistant?' })
+      expect(within(dialog).getByText(/Nothing changes at OpenAI: the key keeps working there/)).toBeVisible()
+      expect(within(dialog).queryByText(/model pool/)).not.toBeInTheDocument()
     })
   })
 

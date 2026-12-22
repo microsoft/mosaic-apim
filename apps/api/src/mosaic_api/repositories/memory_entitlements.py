@@ -3,6 +3,7 @@ from heapq import nlargest
 
 from mosaic_api.approval_answers import require_policy_answer_evidence
 from mosaic_api.approvals import ApprovalDecisionProvenance, ApprovalPolicy
+from mosaic_api.cost_center_change_requests import CostCenterChangeRequest, change_guard_id
 from mosaic_api.cost_center_delegation import (
     ReviewItem,
     ReviewKind,
@@ -28,6 +29,11 @@ from mosaic_api.repositories.access_request_writes import (
     require_unchanged_form,
 )
 from mosaic_api.repositories.base import DirectoryRepository
+from mosaic_api.repositories.change_request_writes import (
+    CHANGE_REQUEST_CHANGED,
+    CHANGE_REQUEST_OPEN,
+    validate_change_write,
+)
 from mosaic_api.repositories.cost_center_request_writes import (
     REQUEST_CHANGED,
     require_request_change,
@@ -57,6 +63,8 @@ class InMemoryEntitlementRepository:
         self.cost_center_requests: dict[tuple[str, str], CostCenterRequest] = {}
         self.membership_requests: dict[tuple[str, str], MembershipRequest] = {}
         self.membership_guards: dict[tuple[str, str], str] = {}
+        self.change_requests: dict[tuple[str, str], CostCenterChangeRequest] = {}
+        self.change_guards: dict[tuple[str, str], str] = {}
         self.audit_events: dict[str, AuditEvent] = {}
         self.notification_events = notification_events if notification_events is not None else {}
         self.approval_policies = approval_policies if approval_policies is not None else {}
@@ -270,9 +278,10 @@ class InMemoryEntitlementRepository:
     async def create_access_request(
         self, access_request: AccessRequest, audit_event: AuditEvent,
         *, form_guard: RequestFormHead | None = None,
+        review_events: Sequence[NotificationEvent] = (),
     ) -> AccessRequest:
         return await self.create_access_request_with_events(
-            access_request, audit_event, [access_request_event(access_request)],
+            access_request, audit_event, [access_request_event(access_request), *review_events],
             form_guard=form_guard,
         )
 
@@ -307,9 +316,10 @@ class InMemoryEntitlementRepository:
         self, access_request: AccessRequest, audit_event: AuditEvent, *,
         center_guard: CostCenter | None = None,
     ) -> AccessRequest:
+        event = access_request_event(access_request, by_contact=center_guard is not None)
         self._check_center(center_guard, access_request.tenant_id, access_request.cost_center_id)
         return await self.save_access_request_with_events(
-            access_request, audit_event, [access_request_event(access_request)]
+            access_request, audit_event, [event]
         )
 
     def _save_request_events(
@@ -344,9 +354,10 @@ class InMemoryEntitlementRepository:
         *,
         center_guard: CostCenter | None = None,
     ) -> AccessRequest:
+        event = access_request_event(access_request, by_contact=center_guard is not None)
         self._check_center(center_guard, access_request.tenant_id, access_request.cost_center_id)
         return await self.approve_access_request_with_events(
-            access_request, entitlement, audit_events, [access_request_event(access_request)]
+            access_request, entitlement, audit_events, [event]
         )
 
     async def list_cost_center_requests(
@@ -451,6 +462,86 @@ class InMemoryEntitlementRepository:
             self.membership_guards[guard_key] = request.id
         elif owner == request.id:
             del self.membership_guards[guard_key]
+        self.audit_events[audit.id] = audit.model_copy(deep=True)
+        for event in events:
+            self.notification_events[(event.tenant_id, event.id)] = event.model_copy(deep=True)
+        return saved.model_copy(deep=True)
+
+    async def list_change_requests(
+        self,
+        tenant_id: str,
+        *,
+        state: str | None = None,
+        cost_center_id: str | None = None,
+    ) -> list[CostCenterChangeRequest]:
+        return sorted(
+            [
+                item.model_copy(deep=True)
+                for (tenant, _), item in self.change_requests.items()
+                if tenant == tenant_id
+                and (state is None or item.state == state)
+                and (cost_center_id is None or item.cost_center.id == cost_center_id)
+            ],
+            key=lambda item: (item.created_at, item.id),
+            reverse=True,
+        )
+
+    async def get_change_request(
+        self, tenant_id: str, request_id: str
+    ) -> CostCenterChangeRequest | None:
+        stored = self.change_requests.get((tenant_id, request_id))
+        return stored.model_copy(deep=True) if stored is not None else None
+
+    async def create_change_request(
+        self,
+        request: CostCenterChangeRequest,
+        audit: AuditEvent,
+        events: Sequence[NotificationEvent],
+        *,
+        center_guard: CostCenter,
+    ) -> CostCenterChangeRequest:
+        self._check_center(center_guard, request.tenant_id, request.cost_center.id)
+        validated = validate_change_write(request, audit, events)
+        if (request.tenant_id, request.id) in self.change_requests or (
+            request.tenant_id,
+            change_guard_id(request),
+        ) in self.change_guards:
+            raise ConflictError(CHANGE_REQUEST_OPEN)
+        return self._save_change_events(validated, audit, events)
+
+    async def save_change_request(
+        self,
+        request: CostCenterChangeRequest,
+        audit: AuditEvent,
+        events: Sequence[NotificationEvent],
+        *,
+        center_guard: CostCenter | None = None,
+    ) -> CostCenterChangeRequest:
+        self._check_center(center_guard, request.tenant_id, request.cost_center.id)
+        previous = self.change_requests.get((request.tenant_id, request.id))
+        if not request.etag or previous is None or previous.etag != request.etag:
+            raise ConflictError(CHANGE_REQUEST_CHANGED)
+        return self._save_change_events(
+            validate_change_write(request, audit, events, previous), audit, events
+        )
+
+    def _save_change_events(
+        self,
+        request: CostCenterChangeRequest,
+        audit: AuditEvent,
+        events: Sequence[NotificationEvent],
+    ) -> CostCenterChangeRequest:
+        if audit.id in self.audit_events or any(
+            (event.tenant_id, event.id) in self.notification_events for event in events
+        ):
+            raise ConflictError(CHANGE_REQUEST_CHANGED)
+        saved = request.model_copy(update={"etag": new_id("etag")}, deep=True)
+        self.change_requests[(request.tenant_id, request.id)] = saved
+        guard_key = (request.tenant_id, change_guard_id(request))
+        if request.pending:
+            self.change_guards[guard_key] = request.id
+        elif self.change_guards.get(guard_key) == request.id:
+            del self.change_guards[guard_key]
         self.audit_events[audit.id] = audit.model_copy(deep=True)
         for event in events:
             self.notification_events[(event.tenant_id, event.id)] = event.model_copy(deep=True)

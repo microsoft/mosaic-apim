@@ -132,9 +132,9 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-self-hosted-gateways.png" alt="A self-hosted gateway under its parent APIM service, with a published model open to callers and all five checks confirmed">
-      <p><b>Self-hosted gateways.</b> See each runtime's local address and image, and how far every
-      publication on it has been proven.</p>
+      <img src="images/screenshots/console-self-hosted-gateways.png" alt="A self-hosted gateway under its parent APIM service, with a published model open to callers, all five checks confirmed, and one approved model server">
+      <p><b>Self-hosted gateways.</b> See each runtime's local address and image, how far every
+      publication on it has been proven, and which model servers it may call.</p>
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/console-self-hosted-publication-review.png" alt="The first review of a model published to a self-hosted gateway: stage one, attached closed, with five checks not proven">
@@ -156,6 +156,18 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       <img src="images/screenshots/console-self-hosted-verified.png" alt="A review in the open stage, dark theme: all five checks confirmed with the day each was measured and expires">
       <p><b>Opening a proven runtime.</b> Every check is confirmed, with the day it was measured and
       the day it expires, so a colleague's grant can be applied. The proof runs shown are fictional.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-register-self-hosted.png" alt="The Self-hosted tab of the Register model endpoint editor, with a vLLM server, the gateway that will call it, and a ticked approval that names both">
+      <p><b>Register a self-hosted model.</b> Register a vLLM or NVIDIA NIM server on your own network,
+      and approve its exact address for the one gateway that may call it.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-self-hosted-model-review.png" alt="The review of a self-hosted model: the approved server address, how the gateway signs in, and gateway checks that are not proven, with Apply turned off">
+      <p><b>Self-hosted model review.</b> See where calls will go and how the gateway signs in. Apply stays
+      off until a live gateway has proven each check.</p>
     </td>
   </tr>
   <tr>
@@ -209,10 +221,17 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
     </td>
   </tr>
   <tr>
-    <td colspan="2" valign="top">
-      <img src="images/screenshots/console-register-bedrock.png" alt="Bedrock declaration-only registration with four Guided release stages and operator-managed key guidance">
-      <p><b>Register Bedrock.</b> Save an endpoint and explicitly declared models without calling
-      AWS. Registration is separate from reviewed publication, access grants and usable connections.</p>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-register-bedrock.png" alt="Bedrock registration that asks which gateways will call the endpoint, with four Guided release stages and operator-managed key guidance">
+      <p><b>Register Bedrock.</b> Choose which gateways will call the endpoint, then save it and its
+      declared models without calling AWS. Registration is separate from reviewed publication,
+      access grants and usable connections.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-register-bedrock-government.png" alt="Bedrock registration for Azure Government gateways, with a notice that requests leave Azure Government for AWS GovCloud, a connection, and a Key Vault secret instead of a pasted key">
+      <p><b>Register Bedrock for Azure Government.</b> The form names the AWS region
+      prompts go to. The key stays in an Azure Government Key Vault, which the gateway reads and
+      MOSAIC doesn't.</p>
     </td>
   </tr>
   <tr>
@@ -227,6 +246,18 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       <p><b>Anthropic API endpoint.</b> MOSAIC sends the key to Anthropic only when an administrator
       chooses <b>Check key</b>, and says until then that it hasn't been checked. US processing is
       changed here too.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-register-openai.png" alt="The OpenAI API tab of the Register model endpoint editor, with the Europe region chosen, a masked key and two model IDs">
+      <p><b>Register the OpenAI API.</b> Choose the region instead of typing an address, and see what
+      OpenAI promises for it. Then give a project's key and the exact model IDs. Saving calls nobody and
+      publishes nothing.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-register-openai-mobile.png" alt="The OpenAI API registration form at 390 pixels in dark mode">
+      <p><b>Register the OpenAI API on a phone.</b> The same choices and warning, in one column.</p>
     </td>
   </tr>
   <tr>
@@ -899,13 +930,49 @@ appearance menu; connection drawers and dialogs remain solid for readability.
   <tr>
     <td width="50%" valign="top">
       <img src="images/screenshots/portal-approval-queue.png" alt="An approval queue scoped to the reviewer's assigned cost center">
-      <p><b>Delegated queue.</b> Choose an assigned center and find membership and resource-access
-      requests without entering the administrator console.</p>
+      <p><b>Requests to decide.</b> A cost center's contact finds its membership and resource-access
+      requests beside its figures, without entering the administrator console.</p>
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/portal-approval-review.png" alt="A center-first request review with recorded answers, decision consequences and a reason field">
       <p><b>Review a request.</b> Read the original answers and record one shared decision. Approving
       resource access saves a grant; it does not apply the gateway plan.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-managed-center.png" alt="A contact's cost center with this month's spend, its shared budget and what is waiting">
+      <p><b>A cost center you look after.</b> A contact sees this month's spend and
+      forecast, the shared budget, and the requests waiting for them or for an administrator.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-managed-center-usage.png" alt="Spend by day, by caller and by resource for one cost center">
+      <p><b>Who and what is spending.</b> Spend by day, then by person, application
+      and agent, and by model or MCP server, for this cost center only.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-managed-center-budgets.png" alt="A shared budget, budgets by role with each person's use, and pooled quotas in dark theme">
+      <p><b>Budgets and limits.</b> The shared budget, where each person stands against
+      their role's budget, and how much of each pooled quota is used.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-change-request.png" alt="A form asking for a larger shared budget, with today's amount, spend and forecast">
+      <p><b>Ask for a change.</b> A contact proposes a budget and says why. Nothing changes
+      until an administrator approves.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-change-requests.png" alt="One change request waiting for an administrator and one approved and applied">
+      <p><b>Follow a change request.</b> Each request shows what was asked, the decision, who made
+      it, and whether it has been applied.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-change-request-review.png" alt="An administrator review comparing today's budget with the amount asked for">
+      <p><b>Review a budget change.</b> An administrator compares the request with today's budget
+      and spend, approves this amount or another, or denies it with a reason.</p>
     </td>
   </tr>
   <tr>

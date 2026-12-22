@@ -63,6 +63,12 @@ User-role technical contact for Customer Support. The regular requester remains 
 The review reuses the recorded GPT-4o mini example under that center; capture does not decide the
 request or write membership, grants, or gateways.
 
+The other contact captures add a second fictional cost center for that reviewer on demand, through a
+route only the demo API has. It makes them both contacts of Customer Insights, gives the center two
+roles, and sends two change requests through the normal services: one approved and applied, one left
+waiting. Those shots run after every other view of that center, because they change its roles and the
+pending count. Drafting a change in the form sends nothing.
+
 Billing screenshots use only generated fictional Azure Cost Details rows, normalized through
 the production pricing service. One deployment-bound list is approved on the capture's UTC date
 at the same rate as the public seed, so provenance changes without changing its numerical rate;
@@ -71,7 +77,7 @@ configurations have no credentials, remain **Untested**, and make no provider ca
 worker and all source schedules stay disabled. This demonstrates review and evidence, not live
 provider connectivity, automatic activation, or a markup feature.
 
-The Anthropic API registration shot is filled in and never submitted. The endpoint shot saves one
+The Anthropic API and OpenAI API registration shots are filled in and never submitted. The endpoint shot saves one
 fictional endpoint through the normal loopback demo API and never chooses **Check key**. The demo has
 no client that could send a key to Anthropic, so the key stays **Not checked yet**.
 
@@ -207,7 +213,8 @@ the end of `SHOTS`. The Vertex, OpenAI-compatible and Bedrock reviews save ficti
 publications through the loopback demo API, and review without applying or granting access. The
 self-hosted shots run after them so their fictional parent and publication drafts do not appear in the
 provider views. Their later stages apply grants and record invented proof runs through MOSAIC's own
-services, on the fictional runtime only. `console-model-change-review` stays last: it saves unapplied GPT-4o access intent that would
+services, on the fictional runtime only. The self-hosted model review registers a fictional vLLM server for that
+runtime, and saves a draft. `console-model-change-review` stays last: it saves unapplied GPT-4o access intent that would
 otherwise make connection shots show pending changes. No connection or estate-overview shots
 follow this terminal mutation block.
 Registration form shots never submit. The redactor covers visible sensitive input placeholders as
@@ -445,12 +452,14 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-appearance` | Console | `/settings?tab=appearance`, a fictional coral palette typed into **Your custom colors** and saved in the browser only, so the page shows Custom applied; organization colors untouched | Dark base, custom palette | Custom colors, console |
 | `portal-custom-colors` | Portal | `/catalog`, account menu **Custom colors** dialog with a draft teal palette, preview, and contrast results; never saved | Light | Custom colors, portal |
 | `console-gateways` | Console | `/gateways`, compact list with selected gateway overview | Light | Gateways |
-| `console-self-hosted-gateways` | Console | `/gateways?tab=self-hosted`, fictional runtime with one published model open to callers and its checks confirmed | Light | Self-hosted gateways |
+| `console-self-hosted-gateways` | Console | `/gateways?tab=self-hosted`, fictional runtime with one published model open to callers and its checks confirmed, and one approved model server | Light | Self-hosted gateways |
 | `console-self-hosted-publication-review` | Console | `/models?tab=published`, first review of a self-hosted publication: attached closed, with nothing proven | Light | Self-hosted publication review |
 | `console-self-hosted-publication-review-narrow` | Console | Same publication review at 430 px, with the stages, parent, API, and local runtime stacked | Light | Self-hosted publication review |
 | `console-self-hosted-mcp-review` | Console | `/mcps?tab=published`, first review of a self-hosted MCP server, with OAuth discovery among its checks | Light | Self-hosted MCP review |
 | `console-self-hosted-qualifying` | Console | `/models?tab=published`, review with ingress and topology confirmed, allowing only the administrator's own grant | Light | Proving a runtime |
 | `console-self-hosted-verified` | Console | `/models?tab=published`, review with every check confirmed, opening the model to a colleague | Dark | Opening a proven runtime |
+| `console-register-self-hosted` | Console | `/models?register=1`, **Self-hosted** tab for a fictional vLLM server, with its gateway chosen and its exact address approved; never submitted | Light | Register a self-hosted model |
+| `console-self-hosted-model-review` | Console | `/models?tab=published`, review of a model on that server: the approved address, how the gateway signs in, and the checks not proven yet | Light | Self-hosted model review |
 | `console-government-gateway` | Console | `/gateways`, fictional Government gateway selected with AzGov and Production context | Light | Government gateway |
 | `console-gateway-overview` | Console | Contoso AI Gateway, **Overview** section | Dark | Gateway overview |
 | `console-gateway-apis` | Console | Contoso AI Gateway, **APIs and endpoints** section | Light | APIs and endpoints |
@@ -458,8 +467,11 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-catalog-summary-review` | Console | `/models`, GPT-4o mini **Edit catalog summary > Review summary**, before/after copy and exact-offering preview; never saved | Light | Review catalog copy |
 | `console-register-key-endpoint` | Console | `/models?register=1`, **Azure AI with an API key** tab with a pasted, masked key, filled in and never submitted | Light | Register with an API key |
 | `console-register-bedrock` | Console | `/models?register=1`, **AWS Bedrock** declaration-only registration with Guided release stages, never submitted | Light | Register Bedrock |
+| `console-register-bedrock-government` | Console | The same tab for **Azure Government gateways**, with a connection, a GovCloud host and an Azure Government Key Vault secret, filled in and never submitted | Light | Register Bedrock for Azure Government |
 | `console-register-anthropic` | Console | `/models?register=1`, **Anthropic API** tab with a pasted, masked key and two model IDs, filled in and never submitted | Light | Register the Anthropic API |
 | `console-anthropic-endpoint` | Console | `/models?tab=endpoints`, fictional Claude research endpoint saved through the loopback demo API, with **Check key** never chosen and US processing required | Dark | Anthropic API endpoint |
+| `console-register-openai` | Console | `/models?register=1`, **OpenAI API** tab with the Europe region, a pasted, masked key and two model IDs, filled in and never submitted | Light | Register the OpenAI API |
+| `console-register-openai-mobile` | Console | The same OpenAI registration at 390px | Dark | Register the OpenAI API on a phone |
 | `console-register-vertex` | Console | `/models?register=1`, **Google Vertex AI**, the data-leaves-Azure warning and fictional sign-in fields; never submitted | Light | Register Google Vertex AI |
 | `console-register-vertex-mobile` | Console | The same Vertex registration at 390px | Dark | Register on a phone |
 | `console-register-custom-chat` | Console | `/models?register=1`, **OpenAI compatible**, the data-leaves-Azure warning, an address with a base path, an exact model ID and a Key Vault reference; never submitted | Light | Register an OpenAI-compatible endpoint |
@@ -506,6 +518,7 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-cost-center-membership-review` | Console | `/entitlements?tab=requests`, pending Customer Support join in full-workspace review, never approved | Light | Review membership |
 | `console-cost-center-self-service` | Console | `/settings?tab=costCenters`, saved creation-request and membership-request switches, both explicitly enabled for the fictional demo | Dark | Self-service controls |
 | `console-mcp-publish` | Console | `/mcps`, full-workspace **Review changes** for the published Docs MCP server, intended changes and impact with collapsed execution, never applied | Light | MCP publish review |
+| `console-change-request-review` | Console | `/entitlements?tab=requests&requestKind=costCenterChange&mode=review`, a contact's proposed budget beside today's; never decided | Light | Review a budget change |
 | `console-model-change-review` | Console | `/entitlements?tab=settings`, GPT-4o key setting saved but never applied, current edit separated from an earlier pending grant | Light | Model change review |
 | `console-unpublish-review` | Console | `/models`, GPT-4o selected, detail **More actions > Unpublish**, recorded removals, impact and callers losing access, never confirmed | Light | Unpublish review |
 | `console-budgets` | Console | Customer Support detail, **Budget** section | Dark | Budgets |
@@ -557,8 +570,13 @@ to include both the daily trend and the complete last-24-hours chart.
 | `portal-cost-center-join` | Portal | Published Claims Operations join form with justification filled in, never submitted | Light | Request to join |
 | `portal-cost-center-membership-status` | Portal | `/requests?kind=costCenterMembership&status=completed`, approved Finance join with confirmed directory membership and distinct token/access guidance | Dark | Membership progress |
 | `portal-cost-center-request` | Portal | `/cost-centers/new`, proposal with optional group and contact suggestions, never submitted | Light | Request a cost center |
-| `portal-approval-queue` | Portal | `/approvals`, fictional technical POC's Customer Support membership and resource queue | Light | Delegated approval queue |
-| `portal-approval-review` | Portal | `/approvals` opens the resource request's direct review route, with recorded answers and decision consequences; never submitted | Light | Review delegated access |
+| `portal-approval-queue` | Portal | `/managed-cost-centers?tab=approvals`, fictional technical POC's Customer Support membership and resource queue | Light | Delegated approval queue |
+| `portal-approval-review` | Portal | `/managed-cost-centers?tab=approvals` opens the resource request's direct review route, with recorded answers and decision consequences; never submitted | Light | Review delegated access |
+| `portal-managed-center` | Portal | `/managed-cost-centers/{center}`, fictional contact's Customer Insights with this month, the shared budget and what's waiting | Light | A contact's cost center |
+| `portal-managed-center-usage` | Portal | `/managed-cost-centers/{center}?tab=usage`, spend by day, caller and resource | Light | Who and what is spending |
+| `portal-managed-center-budgets` | Portal | `/managed-cost-centers/{center}?tab=budgets`, shared budget, each person by role, and pooled quotas | Dark | A center's budgets |
+| `portal-change-request` | Portal | `/managed-cost-centers/{center}/change`, a drafted amount, never sent | Light | Ask for a change |
+| `portal-change-requests` | Portal | `/managed-cost-centers/{center}?tab=changes`, one request waiting and one applied | Light | Follow a change request |
 | `portal-cost-center-request-status` | Portal | `/requests?kind=costCenter&status=completed`, approved Knowledge Engineering with setup still required | Dark | Track incomplete setup |
 | `portal-automatic-access` | Portal | `/access`, exact Customer Insights MCP offering's inherited-access drawer | Light | Automatic access |
 | `portal-usage` | Portal | `/usage`, the default portal landing page with icon-based, collapsible section navigation | Light | Usage & cost |

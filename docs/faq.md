@@ -243,6 +243,20 @@ at $100, and assign them through Entra groups. Amounts are in dollars or tokens,
 month, and a role can block only the person who used theirs up. The cost center's shared budget still
 applies to everyone together. See [budgets by role](budgets-and-alerts.md#budgets-by-role).
 
+## What can a cost center's contact see and change?
+
+They see their own cost centers' spend, budgets and limits, including each person's name and use, and
+decide who joins and who gets resources. They change nothing else themselves: a budget or setting change
+is a request that an administrator approves. Being a contact gives no access to a model. See
+[what a contact can see and ask for](cost-centers.md#what-a-contact-can-see-and-ask-for).
+
+## Why didn't a contact get an email about a request?
+
+Email and Teams messages start off for everyone. The contact turns them on for **Access requests** in
+**Notification preferences**, and an administrator must have that channel set up. The request is in the
+portal inbox and queue either way. See
+[notices to cost-center contacts](approvals-and-notifications.md#notices-to-cost-center-contacts).
+
 ## Is a dollar budget a hard spending cap?
 
 No. Dollar budgets are evaluated from delayed priced rollups. A blocking cost-center budget writes
@@ -271,7 +285,8 @@ interchangeable. See [model pools](model-pools.md).
 No. Inventory detection, deployment discovery, publication, token metering, and pricing are
 different capabilities. Current publishing paths distinguish Azure OpenAI, Foundry model
 inference, and Anthropic Messages shapes; Claude on AWS Bedrock is available as a key-authenticated
-pool-member path, and Claude from the Anthropic API can be published on its own or in a pool. Anthropic token metering needs an eligible v2 APIM tier; classic tiers can use
+pool-member path, and Claude from the Anthropic API can be published on its own or in a pool. Models from
+the OpenAI API are published on their own. Anthropic token metering needs an eligible v2 APIM tier; classic tiers can use
 call limits instead.
 
 Creating an Azure model deployment is another distinct, explicit, potentially billable operation:
@@ -288,6 +303,22 @@ Anthropic processes those requests outside Azure. By default it may process them
 States. Turn on **Require US processing** on the endpoint to prevent that, for 10% more. See
 [model providers](model-providers.md#what-works-today) for its FedRAMP status.
 
+## Can I use GPT models directly from OpenAI?
+
+Not fully yet. You can register the [OpenAI API](model-endpoints.md#openai-api-endpoints) with a
+project's key kept in Key Vault, check the key, and review a publication. Apply stays off until one
+check has passed on a real gateway. See
+[models from the OpenAI API](model-publishing.md#models-from-the-openai-api).
+
+OpenAI processes those requests outside Azure. Choose a region when you register. MOSAIC says what
+OpenAI promises for each, and leaves the decision to you.
+
+## Why does a streamed OpenAI response end with an empty `choices` list?
+
+That last chunk carries the token counts. OpenAI sends it only when asked, so the gateway asks on every
+streamed call to the OpenAI API. Without it, MOSAIC couldn't count the call. Client code should check
+that `choices` isn't empty before it reads the first one.
+
 ## Can models and MCP servers run on-premises or in another cloud?
 
 Their traffic can. You can publish to a self-hosted API Management gateway in your own Kubernetes
@@ -295,6 +326,19 @@ cluster, so callers and local MCP servers stay on your network. The first suppor
 runtime on private AKS. On-premises and other-cloud clusters follow the same pattern, but nobody has
 proven them yet. MOSAIC and API Management's management service stay in Azure. See
 [Self-hosted gateways](self-hosted-gateways.md).
+
+## Can I publish a model I run myself, on vLLM or NVIDIA NIM?
+
+You can register one and review its publication. Apply stays off until a live self-hosted gateway has
+proven that path. An administrator approves the server's exact address for one self-hosted gateway, and
+no other gateway may call it. See [Self-hosted vLLM and NVIDIA NIM](self-hosted-models.md).
+
+## Why does MOSAIC refuse my model server's address?
+
+MOSAIC accepts one exact HTTPS address on your network: a full DNS name, or a private IP address in its
+usual form. It always refuses plain HTTP, the gateway's own machine, cloud metadata addresses, public IP
+addresses and one-word names. Approval can't override those. See
+[Addresses MOSAIC never allows](self-hosted-models.md#addresses-mosaic-never-allows).
 
 ## Why can't I open a self-hosted gateway to callers yet?
 
@@ -345,6 +389,21 @@ center setup and access-mode workflow; this redesign adds no Government function
 Management metadata, usage, and the separately stored management credential are processed in the
 commercial hosting arrangement. This requires organizational approval and is not a sovereignty
 or compliance guarantee. See [Azure Government](azure-government.md).
+
+## Can an Azure Government gateway use Claude?
+
+Yes, through AWS Bedrock. Register the Bedrock host for Azure Government gateways, with its API key
+in an Azure Government Key Vault. You can then publish Claude Sonnet 5.5 in AWS GovCloud (US), or
+put other Claude models in a pool. Prompts leave Azure Government for AWS, and MOSAIC names the AWS
+region in every review. If you choose a commercial AWS region, MOSAIC warns you but doesn't stop
+you. Grants can limit calls, not tokens. See
+[For Azure Government gateways](model-endpoints.md#for-azure-government-gateways).
+
+## Why does MOSAIC refuse Bedrock's FIPS hosts?
+
+AWS documents the Messages API on its regular Bedrock hosts, and doesn't say whether a FIPS host
+serves it or accepts a Bedrock API key. MOSAIC won't send a key to a host on a guess. See
+[ADR 0041](adr/0041-bedrock-from-azure-government.md).
 
 ## What keeps working if MOSAIC is unavailable?
 

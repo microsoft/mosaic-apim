@@ -173,10 +173,10 @@ class Report:
             checks["policy"] = self.check("S3", "S5", "S6")
             checks["backend"] = self.check("S7")
             if self.target.boundary:
-                checks["boundary"] = self.check("S15")
+                checks["boundary"] = self.check("S16")
             elif self.target.server:
                 # A key or certificate protects nothing if the server answers without it.
-                checks["backend"] = self.check("S7", "S15")
+                checks["backend"] = self.check("S7", "S16")
         else:
             checks["policy"] = self.check("S12", "S13")
             checks["backend"] = self.check("S7")
@@ -553,9 +553,9 @@ class Verifier:
                 )
 
         if self.target.boundary:
-            self.report.step("S15", "callers can't reach the model server directly", unreachable)
+            self.report.step("S16", "callers can't reach the model server directly", unreachable)
         else:
-            self.report.step("S15", "the model server refuses a call without its key or "
+            self.report.step("S16", "the model server refuses a call without its key or "
                              "certificate", unanswered)
 
     def limit(self, token: str) -> None:

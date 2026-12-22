@@ -32,7 +32,9 @@ from mosaic_api.domain import (
 )
 from mosaic_api.errors import ConflictError, DomainError, NotFoundError, ValidationError
 from mosaic_api.integrations import generative_protocols
+from mosaic_api.integrations.chat_policy import PRIVATE_USAGE_NOTE
 from mosaic_api.integrations.generative_protocols import publication_blockers
+from mosaic_api.integrations.stream_usage import STREAM_USAGE_NOTE, STREAM_USAGE_REFUSED
 from mosaic_api.repositories.observation_writes import (
     MODEL_ENDPOINT_AUTHORED_FIELDS,
     merge_observation,
@@ -389,7 +391,7 @@ def test_public_evidence_opens_nothing_private() -> None:
     """The gate as shipped, with no fixture. It opens only when a live proof is recorded."""
 
     assert publication_blockers("openAiCompatible") == ()
-    for protection, expected in (("apiKey", 3), ("mutualTls", 3), ("networkBoundary", 2)):
+    for protection, expected in (("apiKey", 4), ("mutualTls", 4), ("networkBoundary", 3)):
         blockers = publication_blockers("openAiCompatible", None, protection)
         assert len(blockers) == expected
         assert all("Not proven on a self-hosted gateway" in reason for reason in blockers)
@@ -420,6 +422,9 @@ async def test_a_review_says_what_would_happen_and_apply_is_refused(
     assert ("Client certificate in API Management" in fields) == (server is NIM_MTLS)
     assert plan.warnings[0].startswith("The self-hosted gateway plant-edge sends prompts")
     assert "leave Azure" not in " ".join(plan.warnings)
+    # The gateway asks for a stream's token counts, so callers aren't told to.
+    assert STREAM_USAGE_NOTE in plan.warnings and PRIVATE_USAGE_NOTE in plan.warnings
+    assert "Ask for usage when you stream" not in " ".join(plan.warnings)
     with pytest.raises(ValidationError, match="Not proven on a self-hosted gateway"):
         await plant.harness.service.apply(ACTOR, runtime.publication_id, plan.id)
     assert plant.harness.apim.write_paths("PUT") == []
@@ -448,6 +453,20 @@ async def _open(runtime: Runtime, rules: str, results: dict[str, str]) -> None:
     await runtime.record(results, rules_revision=rules)
 
 
+def _asks_for_stream_usage(fragment: str) -> None:
+    """One edit to the body, and a refusal for a stream it can't be made to."""
+
+    branches = ET.fromstring(fragment).findall("choose/when")
+    edits = [
+        when.findtext("set-body") or ""
+        for when in branches
+        if when.find("set-body") is not None and when.find("return-response") is None
+    ]
+    assert len(edits) == 1 and 'body["stream_options"]["include_usage"] = true;' in edits[0]
+    refusals = [when.findtext("return-response/set-body") for when in branches]
+    assert refusals.count(STREAM_USAGE_REFUSED) == 1
+
+
 async def test_a_private_vllm_server_is_published_through_its_gateway(
     plant: Plant, confirmed: None
 ) -> None:
@@ -473,6 +492,7 @@ async def test_a_private_vllm_server_is_published_through_its_gateway(
     assert headers["authorization"] == f"Bearer {GATEWAY_KEY}"
     assert not any(value.startswith("caller") for value in headers.values())
     assert "authentication-managed-identity" not in plant.fragment()
+    _asks_for_stream_usage(plant.fragment())
 
     api_xml = written[f"apis/{API}/policies/policy"]["properties"]["value"]
     api = html.unescape(api_xml)
@@ -505,6 +525,7 @@ async def test_a_nim_server_is_called_with_the_gateways_certificate(
     presented = fragment.findall("authentication-certificate")
     assert [item.attrib for item in presented] == [{"certificate-id": CERTIFICATE}]
     assert fragment.find("authentication-managed-identity") is None
+    _asks_for_stream_usage(plant.fragment())
     # Nothing the caller sent goes on, though no key replaces it.
     headers, removed_query = forwarded(plant.fragment(), {})
     assert not any("caller" in value for value in headers.values())

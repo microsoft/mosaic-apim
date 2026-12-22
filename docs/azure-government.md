@@ -18,7 +18,7 @@ transferring restricted data.
 | Browser to MOSAIC | Existing commercial Entra sign-in and MOSAIC `Admin` or `User` role |
 | MOSAIC to Government management APIs and logs | Service principal in the Government tenant, using its Government authority and scoped Azure role assignments |
 | Client to Government APIM | APIM subscription key owned by the exact applied direct MOSAIC grant and its cost center |
-| Government APIM to a Government model backend | The gateway's own Government managed identity and backend role; a separately supported backend-key configuration where applicable |
+| Government APIM to a Government model backend | The gateway's own Government managed identity and backend role. For [Claude on AWS Bedrock](model-endpoints.md#for-azure-government-gateways) only, an API key the gateway reads from an Azure Government Key Vault |
 
 A commercial control-plane token is not a Government gateway credential. Entering a Government
 email address does not prove ownership of a Government account, and MOSAIC does not look it up or
@@ -63,14 +63,18 @@ returned to the end-user portal. Government backend secrets must stay in a compa
 backend vault, not either commercial MOSAIC vault.
 
 **Current limits:** Government gateways are registered by their explicit ARM resource ID.
-Government backend-secret vault flows and unverified Government Anthropic endpoint shapes are
-blocked explicitly; no commercial credential or hostname is substituted. Use a supported
-Government managed-identity backend rather than configuring one of those blocked flows.
+A Government gateway reaches Azure backends with its managed identity only: an Azure backend with an
+API key is refused, and so is Claude on an Azure endpoint, which isn't verified there. No commercial
+credential or hostname is substituted. The one backend a Government gateway reaches with a key is
+[Claude on AWS Bedrock](model-endpoints.md#for-azure-government-gateways), from an Azure Government
+Key Vault that MOSAIC checks but never reads. Its requests leave Azure Government, and every review
+says so.
 
 ## Publish and grant access
 
 Register Government gateways and backends with the Government connection and classify their
-environment independently. Keep the model backend in the same cloud as its gateway. MOSAIC's
+environment independently. Keep the model backend in the same cloud as its gateway. For AWS Bedrock,
+which isn't in an Azure cloud, that means the cloud its API key's vault is in. MOSAIC's
 reviewed plan/apply gate and observe/manage distinction still apply.
 
 Government runtime verification requires operations to inherit the reviewed API policy. An
@@ -151,6 +155,7 @@ is separate work.
 | Token test passes but a resource is inaccessible | Exact Government principal object ID, Azure role, scope, tenant, resource ID, and network path; token acquisition proves none of those permissions |
 | Key access is unavailable | Managed gateway, successful apply, direct active grant, allowed cost center, supported capability, and completed key setup |
 | Key works but a model hop fails | Government gateway identity's backend role/audience and backend/network compatibility |
+| A Bedrock endpoint's key can't be confirmed | The secret exists and is enabled in the Government vault, the gateway's identity has Key Vault Secrets User there, and the connection's service principal has Reader |
 | Government usage is missing | Government connection credentials, resource-centric monitoring permission, diagnostics, retention, and reported query freshness/error |
 
 Never paste a client secret, access token, subscription key, or real resource capture into an

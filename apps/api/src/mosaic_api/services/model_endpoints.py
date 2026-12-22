@@ -86,6 +86,7 @@ from mosaic_api.errors import (
     UpstreamAuthorizationError,
     ValidationError,
 )
+from mosaic_api.integrations import openai_api
 from mosaic_api.integrations.anthropic import (
     ADMIN_KEY_MESSAGE,
     ANTHROPIC_ENDPOINT_NOTES,
@@ -114,6 +115,16 @@ from mosaic_api.integrations.aoai.backend_key_access import (
 from mosaic_api.integrations.aoai.deployment_access import deployment_access
 from mosaic_api.integrations.aoai.key_check import KeyCheckOutcome, KeyCheckResult
 from mosaic_api.integrations.apim import classify_url
+from mosaic_api.integrations.bedrock_govcloud import (
+    KEY_CHECK_REASON,
+    REPLACE_KEY_REASON,
+    SecretPresence,
+    endpoint_region,
+    government_endpoint_notes,
+    government_key_access,
+    require_government_registration,
+    require_vault_cloud,
+)
 from mosaic_api.integrations.generative_protocols import (
     admit_custom_chat_url,
     custom_base_url,
@@ -127,6 +138,7 @@ from mosaic_api.integrations.key_vault import (
     KeyStore,
     stored_key_name,
 )
+from mosaic_api.integrations.openai_key_check import OPENAI_KEY_CHECK
 from mosaic_api.integrations.private_hosts import PrivateAddress, admit_private_chat_url
 from mosaic_api.integrations.provider_key_check import ProviderKeyCheck, key_check_verdict
 from mosaic_api.integrations.rbac import permits
@@ -159,6 +171,7 @@ logger = structlog.get_logger()
 
 EndpointClientFactory = Callable[[CognitiveServicesResourceId], CognitiveServicesClient]
 ScannerFactory = Callable[[AzureResourceContext], SubscriptionScanner]
+VaultLocatorFactory = Callable[[AzureResourceContext], KeyVaultLocator]
 IdentityResolver = Callable[[], Awaitable[str | None]]
 # Reads a Key Vault secret's value, for one request, with MOSAIC's identity.
 SecretResolver = Callable[[str], Awaitable[str]]
@@ -166,7 +179,10 @@ SecretResolver = Callable[[str], Awaitable[str]]
 KeyProbe = Callable[[str, str], Awaitable[KeyCheckResult]]
 SendProviderKey = Callable[[ProviderKeyCheck, str, str], Awaitable[KeyCheckResult]]
 # Providers whose key is checked only when an administrator chooses Check key.
-PROVIDER_KEY_CHECKS: dict[str, ProviderKeyCheck] = {ModelProvider.ANTHROPIC: ANTHROPIC_KEY_CHECK}
+PROVIDER_KEY_CHECKS: dict[str, ProviderKeyCheck] = {
+    ModelProvider.ANTHROPIC: ANTHROPIC_KEY_CHECK,
+    ModelProvider.OPENAI: OPENAI_KEY_CHECK,
+}
 
 STALE_RUN_MESSAGE = "The API restarted while this sync was running; its result is unknown."
 
@@ -310,6 +326,22 @@ COMPATIBLE_ENDPOINT_NOTES: tuple[str, ...] = (
 )
 
 
+def _admin_key_message(endpoint: ModelEndpoint, key: str) -> str | None:
+    """Why a key can't be used at all, when it's one that manages the provider's organization."""
+
+    if endpoint.is_anthropic_api() and is_admin_key(key):
+        return ADMIN_KEY_MESSAGE
+    if endpoint.is_openai_api() and openai_api.is_admin_key(key):
+        return openai_api.ADMIN_KEY_MESSAGE
+    return None
+
+
+def _bedrock_notes(azure_cloud: AzureCloud, region: str | None) -> tuple[str, ...]:
+    if azure_cloud == "government":
+        return government_endpoint_notes(region)
+    return BEDROCK_ENDPOINT_NOTES
+
+
 PRIVATE_ENDPOINT_NOTES: tuple[str, ...] = (
     "MOSAIC can't reach this server, because it's on your network. A proof run on the self-hosted "
     "gateway is what shows it works.",
@@ -410,6 +442,7 @@ class ModelEndpointService:
         key_probe: KeyProbe | None = None,
         provider_key_probe: SendProviderKey | None = None,
         vault_locator: KeyVaultLocator | None = None,
+        vault_locator_factory: VaultLocatorFactory | None = None,
         key_store: KeyStore | None = None,
         connection_validator: ConnectionValidator | None = None,
         scanner_factory: ScannerFactory | None = None,
@@ -432,6 +465,8 @@ class ModelEndpointService:
         self._key_probe = key_probe
         self._provider_key_probe = provider_key_probe
         self._vault_locator = vault_locator
+        # Finds a vault through an endpoint's own Azure connection, as Azure Government needs.
+        self._vault_locator_factory = vault_locator_factory
         # None where this deployment has no Key Vault of its own: an administrator then gives the
         # URI of a secret they stored, and MOSAIC refuses to take a key.
         self._key_store = key_store
@@ -506,16 +541,15 @@ class ModelEndpointService:
             if detected_cloud is not None and detected_cloud != request.azure_cloud:
                 raise ValidationError("The endpoint hostname belongs to a different Azure cloud.")
         if request.azure_cloud == "government" and not request.azure_resource_id:
-            raise ValidationError(
-                "Government model endpoints must be registered by ARM resource ID. "
-                "Government backend-key vault access is not configured for this deployment."
-            )
+            require_government_registration(request)
         if request.azure_resource_id:
             return await self._register_azure(actor, request)
         if request.provider == ModelProvider.AWS_BEDROCK:
             return await self._register_bedrock(actor, request)
         if request.provider == ModelProvider.ANTHROPIC:
             return await self._register_anthropic(actor, request)
+        if request.provider == ModelProvider.OPENAI:
+            return await self._register_openai(actor, request)
         if request.provider != ModelProvider.OPENAI_COMPATIBLE:
             return await self._register_keyed(actor, request)
         return await self._register_compatible(actor, request)
@@ -704,6 +738,28 @@ class ModelEndpointService:
         )
 
     @classmethod
+    def _unchecked_while_blocked(cls, endpoint: ModelEndpoint) -> bool:
+        """Whether nothing is read or checked for this endpoint until its format is proven.
+
+        A provider with a Check key of its own isn't held back: whether its key works is worth
+        knowing before a gateway may use it. A self-hosted server with no key has nothing to read.
+        """
+
+        if endpoint.auth_mode == EndpointAuthMode.NONE:
+            return True
+        return endpoint.provider not in PROVIDER_KEY_CHECKS and bool(
+            cls._external_blockers(endpoint)
+        )
+
+    @staticmethod
+    def _unproven(endpoint: ModelEndpoint) -> list[str]:
+        return [
+            proof.label
+            for proof in runtime_proofs(endpoint.provider, endpoint.backend_protection())
+            if not proof.confirmed
+        ]
+
+    @classmethod
     def _external_registered(cls, endpoint: ModelEndpoint) -> ModelEndpoint:
         """An external endpoint nobody has checked: just registered, changed, or still blocked."""
 
@@ -713,11 +769,7 @@ class ModelEndpointService:
             "access": EndpointAccess(
                 # With nothing blocking it, an unchecked endpoint has no result to report.
                 message=" ".join(blockers) or None,
-                unproven_checks=[
-                    proof.label
-                    for proof in runtime_proofs(endpoint.provider, endpoint.backend_protection())
-                    if not proof.confirmed
-                ],
+                unproven_checks=cls._unproven(endpoint),
             ),
             "runtime_access": [],
             "capabilities": ModelEndpointCapabilities(notes=[
@@ -739,6 +791,12 @@ class ModelEndpointService:
         saved record still says what the earlier version did.
         """
 
+        if endpoint.is_openai_api():
+            return endpoint.model_copy(update={
+                "access": endpoint.access.model_copy(
+                    update={"unproven_checks": self._unproven(endpoint)}
+                )
+            })
         if not endpoint.is_governed_external() or endpoint.access.checked_at is not None:
             return endpoint
         return self._external_registered(endpoint)
@@ -920,21 +978,38 @@ class ModelEndpointService:
     ) -> ModelEndpoint:
         """Register an AWS Bedrock host, reached with a Bedrock API key held in Key Vault.
 
-        Every AWS account in a region shares the region's hosts, so a host is registered once.
-        MOSAIC never sends the key to AWS: it confirms the key is in Key Vault, and the first
-        request through a pool is what tells whether AWS accepts it (ADR 0024).
+        Every AWS account in a region shares the region's hosts, so a host is registered once for
+        each Azure cloud, whose gateways need the key in a vault of their own (ADR 0041). MOSAIC
+        never sends the key to AWS: it confirms the key is in Key Vault, and the first request
+        through a pool is what tells whether AWS accepts it (ADR 0024).
         """
 
         assert request.endpoint is not None
         url = BedrockEndpointUrl.parse(str(request.endpoint))
+        cloud = request.azure_cloud
+        if request.credential_secret_uri is not None:
+            require_vault_cloud(
+                KeyVaultSecretId.parse(str(request.credential_secret_uri)), cloud
+            )
         for existing in await self._repository.list_endpoints(actor.tenant_id):
-            if existing.is_bedrock() and urlparse(str(existing.endpoint)).hostname == url.host:
+            if (
+                existing.is_bedrock()
+                and existing.azure_cloud == cloud
+                and urlparse(str(existing.endpoint)).hostname == url.host
+            ):
                 raise ConflictError(
                     f"{url.host} is already registered, as {existing.name}. To use another "
-                    "Bedrock API key, replace that endpoint's key.",
+                    "Bedrock API key, "
+                    + (
+                        "store it as a new version of that endpoint's Key Vault secret."
+                        if cloud == "government"
+                        else "replace that endpoint's key."
+                    ),
                     details={"id": existing.id, "name": existing.name},
                 )
-        same_url = await self._repository.find_endpoint_by_url(actor.tenant_id, url.origin)
+        same_url = await self._repository.find_endpoint_by_url(
+            actor.tenant_id, url.origin, azure_cloud=cloud
+        )
         if same_url:
             raise ConflictError(
                 "This endpoint URL is already registered with MOSAIC",
@@ -946,10 +1021,12 @@ class ModelEndpointService:
             default_name=url.host,
             key_name=url.slug,
             location=url.region,
-            notes=BEDROCK_ENDPOINT_NOTES,
-            credential_seed=("bedrock",),
+            notes=_bedrock_notes(cloud, url.region),
+            credential_seed=(cloud_qualified_key("bedrock", cloud),),
         )
-        endpoint_id = deterministic_id("endpoint", actor.tenant_id, "bedrock", url.host)
+        endpoint_id = deterministic_id(
+            "endpoint", actor.tenant_id, "bedrock", cloud_qualified_key(url.host, cloud)
+        )
         return await self._register_with_key(actor, request, target, endpoint_id)
 
     async def _register_anthropic(
@@ -963,27 +1040,8 @@ class ModelEndpointService:
         chooses it.
         """
 
-        name = (request.name or ANTHROPIC_LABEL).strip()
-        existing = await self._repository.list_endpoints(actor.tenant_id)
-        for endpoint in existing:
-            if endpoint.is_anthropic_api() and endpoint.name.casefold() == name.casefold():
-                raise ConflictError(
-                    f"An Anthropic API endpoint named {endpoint.name} is already registered. Give "
-                    "this one another name, or replace that endpoint's key.",
-                    details={"id": endpoint.id, "name": endpoint.name},
-                )
-        # Seeded by the name, so sending one registration twice can't create two endpoints. An
-        # endpoint renamed since keeps the ID its first name gave it, so a later one skips it.
-        taken = {endpoint.id for endpoint in existing}
-        endpoint_id = next(
-            candidate
-            for number in count()
-            if (
-                candidate := deterministic_id(
-                    "endpoint", actor.tenant_id, "anthropic", name.casefold(), str(number)
-                )
-            )
-            not in taken
+        endpoint_id = await self._id_for_name(
+            actor, ModelProvider.ANTHROPIC, ANTHROPIC_LABEL, request.name or ANTHROPIC_LABEL
         )
         target = _KeyedTarget(
             host=ANTHROPIC_HOST,
@@ -994,6 +1052,58 @@ class ModelEndpointService:
             credential_seed=("anthropic", endpoint_id),
         )
         return await self._register_with_key(actor, request, target, endpoint_id)
+
+    async def _register_openai(
+        self, actor: Actor, request: ModelEndpointCreate
+    ) -> ModelEndpoint:
+        """Register the OpenAI API at one of its hosts, reached with a project key in Key Vault.
+
+        As with Anthropic, every customer shares the hosts and a key belongs to one project, so
+        projects are separate endpoints told apart by name, and registering never sends the key.
+        """
+
+        url = openai_api.OpenAiEndpointUrl.parse(str(request.endpoint))
+        endpoint_id = await self._id_for_name(
+            actor, ModelProvider.OPENAI, openai_api.OPENAI_LABEL, request.name or url.label
+        )
+        target = _KeyedTarget(
+            host=url.host,
+            origin=url.origin,
+            default_name=url.label,
+            key_name="openai",
+            location=url.region.name if url.region else None,
+            notes=openai_api.OPENAI_ENDPOINT_NOTES,
+            credential_seed=("openai", endpoint_id),
+        )
+        return await self._register_with_key(actor, request, target, endpoint_id)
+
+    async def _id_for_name(
+        self, actor: Actor, provider: ModelProvider, label: str, name: str
+    ) -> str:
+        """An ID for an endpoint on a host every customer shares, unless its name is taken."""
+
+        name = name.strip().casefold()
+        existing = await self._repository.list_endpoints(actor.tenant_id)
+        for endpoint in existing:
+            if endpoint.provider == provider and endpoint.name.casefold() == name:
+                raise ConflictError(
+                    f"An {label} endpoint named {endpoint.name} is already registered. Give this "
+                    "one another name, or replace that endpoint's key.",
+                    details={"id": endpoint.id, "name": endpoint.name},
+                )
+        # Seeded by the name, so sending one registration twice can't create two endpoints. An
+        # endpoint renamed since keeps the ID its first name gave it, so a later one skips it.
+        taken = {endpoint.id for endpoint in existing}
+        return next(
+            candidate
+            for number in count()
+            if (
+                candidate := deterministic_id(
+                    "endpoint", actor.tenant_id, str(provider), name, str(number)
+                )
+            )
+            not in taken
+        )
 
     async def _register_with_key(
         self,
@@ -1303,6 +1413,8 @@ class ModelEndpointService:
                 raise ValidationError("Custom chat requires an existing API-key secret reference")
             if not endpoint.environment:
                 raise ValidationError("Assign an exact environment before opting into custom chat")
+            if openai_api.is_openai_domain(urlparse(str(endpoint.endpoint)).hostname):
+                raise ValidationError(openai_api.REGISTER_AS_OPENAI_MESSAGE)
             try:
                 admit_custom_chat_url(str(endpoint.endpoint))
             except ValueError as error:
@@ -1360,9 +1472,12 @@ class ModelEndpointService:
                 )
             if endpoint.uses_backend_key():
                 try:
-                    secret_uri = AnyHttpUrl(KeyVaultSecretId.parse(str(secret_uri)).versionless)
+                    secret = KeyVaultSecretId.parse(str(secret_uri))
                 except ValueError as error:
                     raise ValidationError(str(error)) from None
+                if endpoint.is_bedrock():
+                    require_vault_cloud(secret, endpoint.azure_cloud)
+                secret_uri = AnyHttpUrl(secret.versionless)
             credential_id = endpoint.credential_reference_id or deterministic_id(
                 "credential", actor.tenant_id, str(endpoint.endpoint).rstrip("/")
             )
@@ -1385,7 +1500,7 @@ class ModelEndpointService:
                 "updated_at": utc_now(),
             }
         )
-        if updated.is_governed_external():
+        if updated.is_governed_external() and not updated.is_openai_api():
             updated = self._external_registered(updated)
         saved = await self._repository.save_endpoint(
             updated, self._audit(actor, "modelEndpoint.updated", updated.id, details)
@@ -1393,7 +1508,7 @@ class ModelEndpointService:
         if (
             secret_uri is not None
             and saved.uses_backend_key()
-            and not self._external_blockers(saved)
+            and not self._unchecked_while_blocked(saved)
         ):
             # A new secret makes every earlier check stale, MOSAIC's and the gateways' alike.
             recorded = await self._repository.record_endpoint_state(
@@ -1473,11 +1588,12 @@ class ModelEndpointService:
         """
 
         if endpoint.azure_cloud == "government":
-            raise ValidationError("Government backend-secret resolution is not configured.")
+            raise ValidationError(REPLACE_KEY_REASON)
         if not endpoint.uses_backend_key():
             raise ValidationError(
                 "Only an endpoint MOSAIC reaches with an API key from Key Vault takes a new key: "
-                "an Azure OpenAI or Foundry resource, AWS Bedrock, or the Anthropic API.",
+                "an Azure OpenAI or Foundry resource, AWS Bedrock, the Anthropic API, or the "
+                "OpenAI API.",
                 details={"id": endpoint.id, "authMode": str(endpoint.auth_mode)},
             )
         if not endpoint.key_stored_by_mosaic:
@@ -1486,8 +1602,8 @@ class ModelEndpointService:
                 "Store the new key there, and MOSAIC and API Management read it from there.",
                 details={"id": endpoint.id, "reason": "keyNotStoredByMosaic"},
             )
-        if endpoint.is_anthropic_api() and is_admin_key(key.get_secret_value()):
-            raise ValidationError(ADMIN_KEY_MESSAGE, details={"id": endpoint.id})
+        if (refused := _admin_key_message(endpoint, key.get_secret_value())) is not None:
+            raise ValidationError(refused, details={"id": endpoint.id})
         secret = await self._key_secret(endpoint)
         if secret is None or self._key_store is None:
             raise ConflictError(
@@ -1722,7 +1838,7 @@ class ModelEndpointService:
         """
 
         endpoint = await self.get_endpoint(actor, endpoint_id)
-        if self._external_blockers(endpoint) or endpoint.auth_mode == EndpointAuthMode.NONE:
+        if self._unchecked_while_blocked(endpoint):
             recorded = await self._repository.record_endpoint_state(
                 self._external_registered(endpoint)
             )
@@ -1918,7 +2034,7 @@ class ModelEndpointService:
         self, endpoint: ModelEndpoint, *, check_provider_key: bool = False
     ) -> ModelEndpoint:
         """Verify control-plane access, or keep an unproven external endpoint's blockers."""
-        if self._external_blockers(endpoint) or endpoint.auth_mode == EndpointAuthMode.NONE:
+        if self._unchecked_while_blocked(endpoint):
             return self._external_registered(endpoint)
 
         if endpoint.uses_backend_key():
@@ -2009,12 +2125,12 @@ class ModelEndpointService:
         read the key too. The key lives in a local for the length of that one call. Every failure
         is recorded rather than raised, so a registration survives a vault that was briefly
         unreachable. AWS has no unbilled read a Bedrock API key can make, so a Bedrock key is read
-        but never sent (ADR 0024). An Anthropic key is sent only when an administrator chooses
-        Check key (ADR 0039).
+        but never sent (ADR 0024). An Anthropic or OpenAI key is sent only when an administrator
+        chooses Check key (ADR 0039, and the OpenAI API decision record).
         """
 
         if endpoint.azure_cloud == "government":
-            raise ValidationError("Government backend-secret resolution is not configured.")
+            return await self._apply_government_key_preflight(endpoint, secret)
         secret = await self._key_secret(endpoint, secret)
         checked_at = utc_now()
         principal_id = await self._resolve_principal_id()
@@ -2035,16 +2151,68 @@ class ModelEndpointService:
         notes = (
             BEDROCK_ENDPOINT_NOTES if endpoint.is_bedrock()
             else ANTHROPIC_ENDPOINT_NOTES if endpoint.is_anthropic_api()
+            else openai_api.OPENAI_ENDPOINT_NOTES if endpoint.is_openai_api()
             else (COMPATIBLE_ENDPOINT_NOTES[0], *PRIVATE_ENDPOINT_NOTES)
             if endpoint.self_hosted is not None
             else COMPATIBLE_ENDPOINT_NOTES if endpoint.is_governed_external()
             else KEYED_ENDPOINT_NOTES
         )
+        return self._with_key_checks(endpoint, access, status, runtime, notes, checked_at)
+
+    async def _apply_government_key_preflight(
+        self, endpoint: ModelEndpoint, secret: KeyVaultSecretId | None = None
+    ) -> ModelEndpoint:
+        """Check a Government Bedrock endpoint's key without reading it (ADR 0041).
+
+        Azure Resource Manager, through the endpoint's Azure Government connection, says whether
+        the vault and the secret exist and who can read them, and never the secret's value. MOSAIC
+        needs no data-plane role on the vault, and holds no Government key at any point.
+        """
+
+        if not endpoint.is_bedrock():
+            raise ValidationError(KEY_CHECK_REASON)
+        secret = await self._key_secret(endpoint, secret)
+        checked_at = utc_now()
+        locator = (
+            self._vault_locator_factory(
+                AzureResourceContext(endpoint.azure_cloud, endpoint.azure_connection_id)
+            )
+            if self._vault_locator_factory is not None
+            else None
+        )
+        vault_id = (
+            await locator.locate(secret.vault_name)
+            if secret is not None and locator is not None
+            else None
+        )
+        presence = SecretPresence.UNKNOWN
+        if secret is not None and locator is not None and vault_id is not None:
+            presence = await locator.client(vault_id).secret_presence(secret.secret_name)
+        access, status = government_key_access(
+            secret, vault_found=vault_id is not None, presence=presence
+        )
+        runtime = await self._key_runtime_access(
+            endpoint.tenant_id, secret, vault_id, locator=locator, azure_cloud="government"
+        )
+        notes = government_endpoint_notes(endpoint_region(endpoint))
+        return self._with_key_checks(endpoint, access, status, runtime, notes, checked_at)
+
+    @classmethod
+    def _with_key_checks(
+        cls,
+        endpoint: ModelEndpoint,
+        access: EndpointAccess,
+        status: ModelEndpointStatus,
+        runtime: list[GatewayRuntimeAccess],
+        notes: tuple[str, ...],
+        checked_at: datetime,
+    ) -> ModelEndpoint:
         return endpoint.model_copy(
             update={
                 "access": access.model_copy(update={
                     "checked_at": checked_at,
                     "rules_revision": ENDPOINT_READINESS_RULES_REVISION,
+                    "unproven_checks": cls._unproven(endpoint),
                 }),
                 "status": status,
                 "runtime_access": runtime,
@@ -2169,12 +2337,12 @@ class ModelEndpointService:
                     ),
                     ModelEndpointStatus.PENDING,
                 )
-            if endpoint.is_anthropic_api() and is_admin_key(key):
+            if (refused := _admin_key_message(endpoint, key)) is not None:
                 return (
                     EndpointAccess(
                         can_read=False,
                         evaluation=AccessEvaluation.PROBE,
-                        message=ADMIN_KEY_MESSAGE,
+                        message=refused,
                     ),
                     ModelEndpointStatus.DEGRADED,
                 )
@@ -2251,17 +2419,25 @@ class ModelEndpointService:
         )
 
     async def _key_runtime_access(
-        self, tenant_id: str, secret: KeyVaultSecretId | None, vault_id: str | None
+        self,
+        tenant_id: str,
+        secret: KeyVaultSecretId | None,
+        vault_id: str | None,
+        *,
+        locator: KeyVaultLocator | None = None,
+        azure_cloud: AzureCloud = "commercial",
     ) -> list[GatewayRuntimeAccess]:
-        """Report, for every registered gateway, whether its identity can read the key."""
+        """Report, for every registered gateway in the vault's cloud, whether it can read the key.
+
+        ``locator`` reads the vault through another Azure connection than MOSAIC's own.
+        """
 
         if secret is None:
             return []
         gateways: list[Gateway] = await self._gateways.list_gateways(tenant_id)
+        locator = locator or self._vault_locator
         client = (
-            self._vault_locator.client(vault_id)
-            if vault_id is not None and self._vault_locator is not None
-            else None
+            locator.client(vault_id) if vault_id is not None and locator is not None else None
         )
         vault = await client.get_vault() if client is not None else None
         properties = vault.get("properties") if isinstance(vault, dict) else None
@@ -2273,7 +2449,7 @@ class ModelEndpointService:
         check = RuntimeAccessCheck(client) if client is not None else None
         results: list[GatewayRuntimeAccess] = []
         for gateway in gateways:
-            if gateway.azure_cloud != "commercial":
+            if gateway.azure_cloud != azure_cloud:
                 continue
             try:
                 results.append(
@@ -2350,6 +2526,10 @@ class ModelEndpointService:
         self, actor: Actor, endpoint_id: str
     ) -> tuple[ModelEndpointSyncRun, asyncio.Task[None]]:
         endpoint = await self.get_endpoint(actor, endpoint_id)
+        if endpoint.is_openai_api():
+            raise ConflictError(
+                openai_api.NO_DISCOVERY_MESSAGE, details={"authMode": str(endpoint.auth_mode)}
+            )
         if endpoint.is_governed_external():
             raise ConflictError(
                 "Discovery is not supported. Declare exact model IDs; configuration checks "

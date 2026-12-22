@@ -2,12 +2,14 @@
 
 It answers with a fixed sentence and fixed token counts, and remembers what each request carried so
 the verifier can tell what the gateway forwarded. Header values are never kept: only their names,
-and a SHA-256 of the credential. Run it as a file, or pass its source to a plain Python image.
+and a SHA-256 of the credential. Of a body it keeps the stream options and a SHA-256. Run it as a
+file, or pass its source to a plain Python image.
 """
 
 import hashlib
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -26,6 +28,20 @@ def usage(completion: int) -> dict[str, int]:
         "completion_tokens": completion,
         "total_tokens": PROMPT_TOKENS + completion,
     }
+
+
+def digest(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def without_added_options(text: str) -> str:
+    """A body as it was before stream_options was put in front of it, to compare as text."""
+
+    front = re.match(r'\s*\{\s*"stream_options"\s*:\s*', text)
+    if front is None:
+        return text
+    _, end = json.JSONDecoder().raw_decode(text, front.end())
+    return "{" + text[end:].lstrip().removeprefix(",")
 
 
 class Stub(ThreadingHTTPServer):
@@ -72,7 +88,7 @@ class Handler(BaseHTTPRequestHandler):
             self._record()
             self._json(404, {})
 
-    def _record(self) -> None:
+    def _record(self, text: str = "", options: object = None) -> None:
         parts = urlsplit(self.path)
         credential = self.headers.get("Authorization", "")
         with self.server.lock:
@@ -81,13 +97,17 @@ class Handler(BaseHTTPRequestHandler):
                     "path": parts.path,
                     "query": parts.query,
                     "headers": sorted({name.lower() for name in self.headers}),
-                    "credential": hashlib.sha256(credential.encode()).hexdigest(),
+                    "credential": digest(credential),
+                    "body": digest(text),
+                    "restOfBody": digest(without_added_options(text)),
+                    "streamOptions": options,
                 }
             )
 
     def do_POST(self) -> None:
-        self._record()
-        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
+        text = self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode()
+        body = json.loads(text or "{}")
+        self._record(text, body.get("stream_options"))
         if urlsplit(self.path).path != f"{BASE_PATH}/chat/completions":
             self._json(404, {"error": {"message": "Unknown route", "type": "stub"}})
         elif body["messages"][-1]["content"] == "redirect":
