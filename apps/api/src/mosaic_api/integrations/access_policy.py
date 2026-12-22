@@ -66,7 +66,23 @@ from mosaic_api.integrations.backend_keys import (
     set_backend_key,
     strip_caller_credentials,
 )
-from mosaic_api.integrations.bedrock import BEDROCK_NOTES, MESSAGES_PATH, is_standalone
+from mosaic_api.integrations.bedrock import (
+    BEDROCK_NOTES,
+    BEDROCK_REDIRECT_BODY,
+    BEDROCK_REMOVED_RESPONSE_HEADERS,
+    MESSAGES_PATH,
+    is_standalone,
+)
+from mosaic_api.integrations.chat_policy import (
+    CHAT_FORWARD_NOTES,
+    CHAT_REDIRECT_BODY,
+    CHAT_REMOVED_RESPONSE_HEADERS,
+    CHAT_REQUEST_REFUSED,
+    append_chat_route,
+    append_owned_forward,
+    chat_request_guard,
+    is_external_chat,
+)
 from mosaic_api.integrations.policy import (
     METRIC_NAMESPACE,
     PublicationPolicy,
@@ -2224,6 +2240,12 @@ def _operations_facet(
     if publication.api_shape == ApiShape.ANTHROPIC_MESSAGES:
         summary = "Governed access permits only the Anthropic Messages operation."
         denied = "All other operations, including token counting, are denied."
+    elif is_external_chat(publication):
+        summary = "Governed access permits only chat completions within the declared contract."
+        denied = (
+            "Requests with fields outside standard Chat Completions, remote images, audio, files "
+            "or tools the provider runs are denied."
+        )
     else:
         summary = (
             "Governed token limits permit only supported chat-completions and responses operations."
@@ -2434,10 +2456,16 @@ def render_governed_policy(
     The supplied snapshot, rather than mutable publication access settings or grants, is the
     authority for this rendering. Only the publication's identity and routing metadata are used.
     """
-    if publication.api_shape in {ApiShape.VERTEX_GEMINI, ApiShape.OPENAI_CHAT}:
+    if publication.api_shape == ApiShape.VERTEX_GEMINI:
         raise ValidationError(
-            "External model execution policies are unproved. Use offline draft review; "
-            "no forwarding policy can be rendered for this contract."
+            "MOSAIC can't sign in to Google from a gateway yet, so it writes no forwarding policy "
+            "for Vertex AI."
+        )
+    external_chat = is_external_chat(publication)
+    if external_chat and publication.backend_key_name is None:
+        raise ValidationError(
+            "An OpenAI-compatible endpoint is published with a key from Key Vault. MOSAIC never "
+            "sends it the gateway's Azure identity."
         )
     _validate(publication, snapshot)
     if publication.is_self_hosted() != (self_hosted_gateway is not None):
@@ -2462,6 +2490,15 @@ def render_governed_policy(
         _operation_guard(fragment, publication, operations)
         if is_standalone(publication):
             _bedrock_request_guard(fragment)
+        if external_chat:
+            _reject(
+                fragment,
+                _expression(chat_request_guard()),
+                reason="request",
+                code=400,
+                with_caller=True,
+                message=CHAT_REQUEST_REFUSED,
+            )
         _variable(
             fragment,
             "mosaic-mcp-call",
@@ -2518,6 +2555,8 @@ def render_governed_policy(
                 fragment, "rewrite-uri",
                 {"template": MESSAGES_PATH, "copy-unmatched-params": "false"},
             )
+        if external_chat:
+            append_chat_route(fragment)
         if key_name is not None:
             set_backend_key(fragment, shape=publication.api_shape, named_value=key_name)
         else:
@@ -2577,30 +2616,17 @@ def render_governed_policy(
     ET.SubElement(inbound, "base")
     ET.SubElement(inbound, "include-fragment", {"fragment-id": publication.fragment_name})
     if is_standalone(publication):
-        ET.SubElement(
-            ET.SubElement(policies, "backend"), "forward-request",
-            {"buffer-response": "false", "follow-redirects": "false"},
+        append_owned_forward(
+            policies,
+            removed_headers=BEDROCK_REMOVED_RESPONSE_HEADERS,
+            redirect_body=BEDROCK_REDIRECT_BODY,
         )
-        outbound = ET.SubElement(policies, "outbound")
-        ET.SubElement(outbound, "base")
-        for name in ("Location", "x-amzn-requestid", "x-amzn-errortype", "x-amz-request-id"):
-            ET.SubElement(outbound, "set-header", {"name": name, "exists-action": "delete"})
-        redirected = ET.SubElement(
-            ET.SubElement(outbound, "choose"), "when",
-            {"condition": "@(context.Response.StatusCode >= 300 && "
-             "context.Response.StatusCode < 400)"},
+    elif external_chat:
+        append_owned_forward(
+            policies,
+            removed_headers=CHAT_REMOVED_RESPONSE_HEADERS,
+            redirect_body=CHAT_REDIRECT_BODY,
         )
-        response = ET.SubElement(redirected, "return-response")
-        ET.SubElement(response, "set-status", {"code": "502", "reason": "Bad Gateway"})
-        header = ET.SubElement(
-            response, "set-header", {"name": "Content-Type", "exists-action": "override"}
-        )
-        ET.SubElement(header, "value").text = "application/json"
-        ET.SubElement(response, "set-body").text = (
-            '{"type":"error","error":{"type":"api_error",'
-            '"message":"The model backend returned an unsupported redirect."}}'
-        )
-        ET.SubElement(ET.SubElement(policies, "on-error"), "base")
     else:
         backend = ET.SubElement(policies, "backend")
         if self_hosted_gateway is None:
@@ -2613,13 +2639,18 @@ def render_governed_policy(
             ET.SubElement(ET.SubElement(policies, section), "base")
     api_policy_xml = _serialize(policies)
     facets, unrecognized = _facets(publication, snapshot, fragment, policies, operations)
-    if is_standalone(publication):
+    if is_standalone(publication) or external_chat:
         facets.append(PolicyFacet(
             kind=PolicyFacetKind.AUTHORIZATION,
             element="forward-request",
             section=PolicySection.BACKEND,
-            summary="Owns one unbuffered Bedrock inference forward; redirects are refused.",
-            details=list(BEDROCK_NOTES),
+            summary=(
+                "Forwards each call once to the approved address, unbuffered. Redirects are "
+                "refused."
+                if external_chat
+                else "Owns one unbuffered Bedrock inference forward; redirects are refused."
+            ),
+            details=list(CHAT_FORWARD_NOTES if external_chat else BEDROCK_NOTES),
             attributes={"buffer-response": "false", "follow-redirects": "false",
                         "inherited-backend": "intentionally replaced"},
             managed_by_mosaic=True,

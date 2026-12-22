@@ -25,6 +25,7 @@ from mosaic_api.integrations.apim.policy_capabilities import (
     required_limit_policies,
 )
 from mosaic_api.integrations.apim.preflight import capabilities_from_service
+from mosaic_api.integrations.generative_protocols import token_policies_confirmed
 from mosaic_api.model_pools import ModelPool, PoolSafeguard
 from mosaic_api.observed import ObservedModelDeployment, ObservedProduct
 from mosaic_api.repositories import GatewayRepository, ModelEndpointRepository
@@ -92,7 +93,7 @@ def deployment_policy_capabilities(
             if shape_fits_provider(shape, endpoint.provider)
             else CapabilitySupport.UNAVAILABLE
         )
-        if endpoint.is_governed_external():
+        if endpoint.is_governed_external() and not token_policies_confirmed(shape):
             support = CapabilitySupport.UNKNOWN
     else:
         shape, support = _observed_schema(endpoint, deployment)
@@ -128,7 +129,7 @@ async def _deployment_schema(
             if shape_fits_provider(shape, endpoint.provider)
             else CapabilitySupport.UNAVAILABLE
         )
-        if endpoint.is_governed_external():
+        if endpoint.is_governed_external() and not token_policies_confirmed(shape):
             support = CapabilitySupport.UNKNOWN
     else:
         deployments = await endpoints.list_observed_for_endpoint(

@@ -3,6 +3,7 @@
 [Documentation](README.md) | [MOSAIC](../README.md)
 
 - [Verifying a real gateway](#verifying-a-real-gateway)
+- [Models outside Azure](#models-outside-azure)
 - [Verifying a promotion](#verifying-a-promotion)
 - [Verifying a self-hosted runtime](#verifying-a-self-hosted-runtime)
 - [Entra-backed center evidence](#entra-backed-center-evidence)
@@ -215,6 +216,62 @@ change first. These are model calls and cost money.
 
 Repeat for a pool and an MCP server if you use them, and with an application's token if applications
 hold access through a group. No live result is recorded for this yet.
+
+## Models outside Azure
+
+Apply opens for an OpenAI-compatible endpoint or Vertex AI only when each check below has evidence
+from a real gateway ([ADR 0037](adr/0037-forwarding-to-openai-compatible-endpoints.md)). Offline
+tests don't count. To confirm a check, add its dated result here with an anchor, and name that
+anchor in `RUNTIME_PROOFS`.
+
+`scripts\verify_compatible_chat.py` runs the OpenAI-compatible checks. It puts MOSAIC's own policy
+in front of a pretend model, `scripts\compatible_chat_stub.py`, so no model runs and nothing is
+billed for tokens. It writes one temporary publication, whose names start with `mosaic-proof-chat`,
+and removes it at the end. It needs:
+
+- a non-production gateway that MOSAIC already manages, with its token logs turned on;
+- the pretend model running somewhere the gateway can reach over public HTTPS;
+- a random key for the pretend model. The gateway holds it for the length of the run, or reads it
+  from Key Vault if you give a secret URI;
+- a host you own that answers HTTPS with a certificate for another name. The script reads its reply
+  first, so it can tell that server's answer from the gateway's.
+
+Without `--run` it only reads, and says whether the gateway is ready. Remove the pretend model
+afterward.
+
+| Format | Check | Result |
+| --- | --- | --- |
+| OpenAI-compatible | Calls reach only the approved host | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
+| OpenAI-compatible | The key can't be sent anywhere else | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
+| OpenAI-compatible | Token limits and usage | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
+| Vertex AI | Calls reach only Google | Not run; the policy isn't built |
+| Vertex AI | Keyless sign-in to Google | Not run; the policy isn't built |
+| Vertex AI | Token limits and usage | Not run |
+
+<a id="compatible-chat-proof-2026-12-22"></a>
+
+### OpenAI-compatible forwarding, 22 December 2026
+
+`scripts\verify_compatible_chat.py`, at commit `54f61b9`, ran against one non-production API
+Management gateway on the Developer tier, with the pretend model behind it. Every step passed:
+
+| Check | What the gateway did |
+| --- | --- |
+| Calls reach only the approved host | One call arrived once, on the base path, with the gateway's key and none of the caller's keys, cookies, account headers or query parameters |
+| Calls reach only the approved host | It refused six kinds of bad call, and none reached the model: no key, another model, an unknown field, a remote image, a tool the provider runs, and another operation |
+| Calls reach only the approved host | A streamed answer arrived in seven events over 1.6 seconds, so it wasn't buffered |
+| The key can't be sent anywhere else | A redirect became a 502, and its target was never called |
+| The key can't be sent anywhere else | A server whose certificate has another name got through only with the name check off. With it on, the call failed, and the gateway's log names the certificate |
+| Token limits and usage | Two calls each counted exactly the 100 tokens the model reported, and a later call got a 429 |
+| Token limits and usage | Streamed calls reached the same limit, by API Management's estimate |
+| Token limits and usage | The gateway's log held the exact token counts of ordinary and streamed calls |
+
+Afterward, everything it added was gone, and nothing else on the gateway had changed.
+
+**What this doesn't show.** No real provider or model was called. Other tiers, including v2, weren't
+tried; Microsoft documents the token policies for them. The key was held by the gateway for the run
+and not read from Key Vault, which is how other key-based publications already work. The gateway
+didn't have MOSAIC's budget lists, so the policy ran with empty ones.
 
 ## Verifying a promotion
 

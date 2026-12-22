@@ -1701,6 +1701,14 @@ export interface ReadinessCheckEvidence {
   freshness?: ReadinessFreshness
 }
 
+/** One thing a real gateway has to show before Apply opens. */
+export interface ExecutionCheck {
+  key: string
+  label: string
+  detail: string
+  state: 'confirmed' | 'unproven' | 'failed' | 'expired'
+}
+
 export interface EndpointAccess extends ReadinessCheckEvidence {
   canRead: boolean
   evaluation: AccessEvaluation
@@ -1708,6 +1716,8 @@ export interface EndpointAccess extends ReadinessCheckEvidence {
   missingActions: string[]
   remediation?: AccessRemediation | null
   message?: string | null
+  /** What a real gateway still has to show before anything from this endpoint can be applied. */
+  unprovenChecks?: string[]
 }
 
 /** Whether one gateway's managed identity can call an endpoint at runtime. */
@@ -2308,6 +2318,8 @@ export interface PublishPlan {
   warnings: string[]
   executable?: boolean
   executionBlockedReasons?: string[]
+  /** What Apply waits for on a model outside Azure. Absent for every other plan. */
+  executionChecks?: ExecutionCheck[]
   target?: 'model' | 'mcp' | 'pool'
   /** Publish plans are applied; unpublish plans delete what MOSAIC created. Older plans omit it. */
   operation?: 'publish' | 'unpublish'
