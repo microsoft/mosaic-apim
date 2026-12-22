@@ -200,6 +200,9 @@ class UsageMetrics(MosaicModel):
     # the member's own price. Calls MOSAIC couldn't place on a member count in the figures above
     # and in no member. Left out of stored documents when empty, so other figures hash as before.
     members: dict[str, MemberUsage] | None = Field(default=None, exclude_if=_no_members)
+    # Whether these figures cover a self-hosted gateway, whose calls can go unreported. Set as a
+    # report adds them up, and never stored.
+    best_effort: bool = Field(default=False, exclude=True)
 
     @property
     def errors(self) -> int:
@@ -225,6 +228,7 @@ class UsageMetrics(MosaicModel):
         self.backend_throttled += other.backend_throttled
         self.key_requests += other.key_requests
         self.unknown_outcomes += other.unknown_outcomes
+        self.best_effort = self.best_effort or other.best_effort
         self.total_time_ms += other.total_time_ms
         self.backend_time_ms += other.backend_time_ms
         latency = list(self.latency)

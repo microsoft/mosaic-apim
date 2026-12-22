@@ -30,6 +30,10 @@ from mosaic_api.usage_telemetry import UsageFact, UsageMetrics, UsageRollupState
 
 NEAR = 0.8
 DENIED_CALLERS = 100
+NOT_JUDGED = (
+    "Grants a self-hosted gateway serves are never listed as unused, because calls to them can go "
+    "unreported."
+)
 _Index = dict[str, list[tuple[date, str, UsageMetrics]]]
 
 
@@ -181,7 +185,9 @@ def limits_report(context: Context, inputs: LimitInputs, now: datetime) -> Analy
         if not members:
             members = {None}
         ref = grant_ref(scope, entitlement)
-        state = scope.states.get(binding.gateway_id)
+        # A self-hosted gateway's own source is what knows this use, never the managed one's logs.
+        local = scope.best_effort_api(entitlement)
+        state = scope.best_effort_apis[local] if local else scope.states.get(binding.gateway_id)
         reporting = _reporting(state)
         first_day = (
             date.fromisoformat(state.data_available_from)
@@ -291,6 +297,7 @@ def limits_report(context: Context, inputs: LimitInputs, now: datetime) -> Analy
                     status=_status(utilization, throttled + in_window.quota),
                     throttled=throttled,
                     quota_refused=in_window.quota,
+                    best_effort=local is not None,
                 )
             )
     rows.sort(
@@ -331,6 +338,7 @@ def hygiene_report(
     unused: list[AnalyticsUnusedGrant] = []
     unused_keys: list[AnalyticsUnusedKey] = []
     judged = 0
+    local = False
     for entitlement in scope.entitlements.values():
         if not entitlement.enabled or not scope.entitlement_allowed(entitlement):
             continue
@@ -348,6 +356,11 @@ def hygiene_report(
                     **grant_ref(scope, entitlement), reason=reason or "notApplied"
                 )
             )
+            continue
+        if scope.best_effort_api(entitlement) is not None:
+            # Its calls can go unreported, and its reports don't say which used a key. Calling
+            # either unused could lead someone to remove access that's in use.
+            local = True
             continue
         links = grant_links(scope, entitlement)
         metrics = UsageMetrics()
@@ -394,7 +407,7 @@ def hygiene_report(
     unused.sort(key=lambda row: (row.granted_at, row.subject_label.casefold()))
     unused_keys.sort(key=lambda row: (-row.token_requests, row.subject_label.casefold()))
     return AnalyticsHygiene(
-        **context.report(),
+        **context.report(NOT_JUDGED if local else ""),
         judged_grants=judged,
         unused_grants=unused[: context.limit],
         unused_keys=unused_keys[: context.limit],

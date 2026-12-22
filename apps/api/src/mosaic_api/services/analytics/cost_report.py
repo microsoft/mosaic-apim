@@ -121,6 +121,7 @@ def _cost_rows(
             total_tokens=metrics.total_tokens,
             cost=round_cost(cost),
             cost_share=_share(cost, total),
+            best_effort=metrics.best_effort,
         )
         for key, (label, detail, kind, metrics, cost) in rows.items()
     ]
@@ -220,13 +221,19 @@ def cost_report(
     # Callers only: a security group's row repeats its members' calls, so ranking it beside them
     # would count those calls twice.
     for row in [*consumer_report.people, *consumer_report.applications]:
-        metrics = UsageMetrics(requests=row.requests, total_tokens=row.total_tokens)
+        metrics = UsageMetrics(
+            requests=row.requests, total_tokens=row.total_tokens, best_effort=row.best_effort
+        )
         cost = unrounded.callers.get(row.key)
         by_consumer[f"{row.kind}:{row.key}"] = (row.label, row.detail, row.kind, metrics, cost)
 
     by_cost_center: dict[str, tuple[str, str | None, str | None, UsageMetrics, float | None]] = {}
     for center in consumer_report.cost_centers:
-        metrics = UsageMetrics(requests=center.requests, total_tokens=center.total_tokens)
+        metrics = UsageMetrics(
+            requests=center.requests,
+            total_tokens=center.total_tokens,
+            best_effort=center.best_effort,
+        )
         cost = unrounded.cost_centers.get(center.key)
         by_cost_center[center.key] = (center.label, center.code, "costCenter", metrics, cost)
 
@@ -270,6 +277,7 @@ def _deployment_rows(
     names = {key.casefold(): key for key in [*metrics_by_key, *costs.idle_keys()]}
     minutes = max(0.0, (min(window.end, now) - window.start).total_seconds() / 60)
     today = window.today
+    local = scope.best_effort_deployments()
     rows: list[AnalyticsCostDeploymentRow] = []
     for folded in sorted(set(metrics_by_key) | idle_keys):
         key = names.get(folded, folded)
@@ -328,6 +336,7 @@ def _deployment_rows(
                 cost=round_cost(cost),
                 cost_share=_share(cost, total),
                 gateways=len(reached.get(folded, set())),
+                best_effort=metrics.best_effort or folded in local,
             )
         )
     rows.sort(
@@ -367,6 +376,7 @@ CHARGEBACK_COLUMNS = [
     ("Cost (USD)", "cost"),
     ("Priced", "priced"),
     ("Note", "note"),
+    ("May be missing calls", "best_effort"),
 ]
 # Costs are exported to the ten-thousandth of a dollar, as round_cost rounds them.
 _COST_UNITS = 10_000
@@ -429,6 +439,7 @@ def _less(whole: UsageMetrics, parts: Iterable[UsageMetrics]) -> UsageMetrics:
         prompt_tokens=max(0, whole.prompt_tokens - taken.prompt_tokens),
         completion_tokens=max(0, whole.completion_tokens - taken.completion_tokens),
         total_tokens=max(0, whole.total_tokens - taken.total_tokens),
+        best_effort=whole.best_effort,
     )
 
 
@@ -711,6 +722,7 @@ def _charge_row(base: Mapping[str, Any], amount: _Amount, cost: float | None) ->
     status = _status(amount, cost)
     return {
         **base,
+        "best_effort": amount.metrics.best_effort,
         "requests": amount.metrics.requests,
         "prompt_tokens": amount.metrics.prompt_tokens,
         "completion_tokens": amount.metrics.completion_tokens,

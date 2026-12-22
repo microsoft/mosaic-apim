@@ -72,6 +72,7 @@ def usage_values(
         "request_share": share(metrics.requests, requests),
         "token_share": share(metrics.total_tokens, tokens),
         "cost": None if cost is None else round(cost, 4),
+        "best_effort": metrics.best_effort,
     }
 
 
@@ -214,13 +215,19 @@ def period_start(summary: UsageSummary) -> datetime:
 def entries(
     summaries: Iterable[UsageSummary], scope: Scope, dimension: SummaryDimension
 ) -> Iterator[tuple[UsageSummary, UsageSummaryEntry]]:
-    """Every entry of one dimension the request may see."""
+    """Every entry of one dimension the request may see.
+
+    A self-hosted gateway's are marked, so every figure they're added to is as well.
+    """
 
     for summary in summaries:
         if summary.dimension != dimension or not scope.in_scope(summary.gateway_id):
             continue
         for entry in summary.entries:
             if scope.entry_allowed(summary.gateway_id, dimension, entry.key):
+                if summary.runtime_id is not None:
+                    metrics = entry.metrics.model_copy(update={"best_effort": True})
+                    entry = entry.model_copy(update={"metrics": metrics})
                 yield summary, entry
 
 
@@ -349,6 +356,7 @@ def rank(
             request_share=share(item.metrics.requests, requests),
             token_share=share(item.metrics.total_tokens, tokens),
             cost=None if item.cost is None else round(item.cost, 4),
+            best_effort=item.metrics.best_effort,
         )
         for item in ordered[:limit]
     ]

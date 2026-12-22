@@ -7,6 +7,8 @@ tokens, so a million prompt and a hundred thousand completion tokens cost $3.50.
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -17,12 +19,14 @@ from mosaic_api.cost_centers import CostCenterResourceAccess
 from mosaic_api.domain import (
     ApiShape,
     Entitlement,
+    EntitlementEnforcement,
     EntitlementResource,
     EntitlementSubject,
     GatewayRuntimeChoice,
     ModelApi,
     ModelProvider,
     Publication,
+    TokenEnforcement,
 )
 from mosaic_api.integrations.loganalytics import LogQueryAccessError, Row
 from mosaic_api.role_budgets import PeriodUse
@@ -363,3 +367,177 @@ async def test_a_quiet_source_reads_as_zero_and_never_as_proof(edge: Edge) -> No
     source = edge.harness.state.usage_service._source
     local = [item for item in grants if item.entitlement.id == "grant-edge"]
     assert local and await source.notification_coverage(actor, local) == (None, None)
+
+
+async def test_each_row_that_may_be_missing_calls_says_so(edge: Edge) -> None:
+    _two_calls(edge, 17)
+    await edge.roll_up()
+
+    def marked(report: str, table: str, name: str = "label") -> dict[str, bool]:
+        rows = edge.harness.get(f"/api/v1/analytics/{report}", range="30d")[table]
+        return {row[name]: row["bestEffort"] for row in rows}
+
+    for report, table in (("overview", "topApis"), ("models", "apis"), ("cost", "apis")):
+        apis = marked(report, table)
+        assert apis.pop("Plant assistant") is True, report
+        assert apis and not any(apis.values()), report
+    # Bob called it and Carol didn't. Only Research, which paid for it, is affected.
+    for report, table in (
+        ("overview", "topCallers"),
+        ("consumers", "people"),
+        ("cost", "consumers"),
+    ):
+        people = marked(report, table)
+        assert [name for name, low in people.items() if low] == ["Bob"], report
+        assert len(people) > 1, report
+    for report, table in (
+        ("overview", "topCostCenters"),
+        ("consumers", "costCenters"),
+        ("cost", "costCenters"),
+    ):
+        centers = marked(report, table)
+        assert [name for name, low in centers.items() if low] == ["Research"], report
+        assert len(centers) > 1, report
+    grants = marked("consumers", "grants", "entitlementId")
+    assert [grant for grant, low in grants.items() if low] == ["grant-edge"]
+    # The deployment is shared with the managed gateway, so its total is a minimum as well.
+    assert marked("models", "deployments", "deploymentName")["chat"] is True
+    assert marked("cost", "deployments", "deploymentName")["chat"] is True
+
+
+async def test_an_api_with_no_reported_calls_is_still_marked(unread: Edge) -> None:
+    report = unread.harness.get("/api/v1/analytics/models", range="30d")
+    [local] = [row for row in report["apis"] if row["apiName"] == "edge-chat"]
+    assert (local["requests"], local["bestEffort"]) == (0, True)
+
+
+@pytest.mark.parametrize("sourced", [True, False])
+async def test_a_self_hosted_grant_is_never_called_unused(budgets: Budgets, sourced: bool) -> None:
+    edge = Edge(budgets)
+    edge.sources = edge.sources if sourced else []
+    await edge.publish()
+    await edge.roll_up()
+    report = edge.harness.get("/api/v1/analytics/hygiene")
+    # The managed gateway's logs cover the whole window, and never hold this grant's calls.
+    assert report["judgedGrants"] > 0
+    assert "grant-edge" not in {row["entitlementId"] for row in report["unusedGrants"]}
+
+
+async def test_a_self_hosted_grants_key_is_never_called_unused(edge: Edge) -> None:
+    entitlements = edge.harness.state.entitlement_repository
+    grant = await entitlements.get_entitlement(TENANT, "grant-edge")
+    binding = grant.binding.model_copy(update={"apim_subscription_name": "edge-key"})
+    await entitlements.save_entitlement(
+        grant.model_copy(update={"binding": binding}), _audit("entitlement")
+    )
+    _two_calls(edge, 17)
+    await edge.roll_up()
+    # The gateway's traces don't say whether a call used the key.
+    report = edge.harness.get("/api/v1/analytics/hygiene")
+    assert "grant-edge" not in {row["entitlementId"] for row in report["unusedKeys"]}
+
+
+async def _limit(edge: Edge) -> dict[str, Any]:
+    """The Limits report's row for the self-hosted grant, with a limit of two million a month."""
+
+    entitlements = edge.harness.state.entitlement_repository
+    grant = await entitlements.get_entitlement(TENANT, "grant-edge")
+    enforcement = EntitlementEnforcement(
+        tokens=TokenEnforcement(
+            counter_key_expression='@("bob")', token_quota=2_000_000, token_quota_period="Monthly"
+        )
+    )
+    await entitlements.save_entitlement(
+        grant.model_copy(update={"enforcement": enforcement}), _audit("entitlement")
+    )
+    rows = edge.harness.get("/api/v1/analytics/limits", range="30d")["rows"]
+    [row] = [item for item in rows if item["entitlementId"] == "grant-edge"]
+    return dict(row)
+
+
+async def test_use_against_a_limit_comes_from_the_gateways_own_source(edge: Edge) -> None:
+    _two_calls(edge, 17)
+    await edge.roll_up()
+    row = await _limit(edge)
+    assert (row["limits"][0]["used"], row["bestEffort"]) == (1_100_000, True)
+
+
+async def test_without_a_source_use_against_a_limit_is_unknown(unread: Edge) -> None:
+    row = await _limit(unread)
+    assert (row["limits"][0]["used"], row["utilization"], row["status"]) == (None, None, "unknown")
+    assert row["bestEffort"] is True
+
+
+async def test_an_apis_error_rate_leaves_out_calls_that_never_said_how_they_ended(
+    edge: Edge,
+) -> None:
+    for number, status in enumerate((200, 500, None)):
+        edge.runtime.serve(
+            datetime(2026, 3, 17, 10, tzinfo=UTC),
+            f"call-{number}",
+            api="edge-chat",
+            status=status,
+            backend_status=status,
+        )
+    await edge.roll_up()
+    rows = edge.harness.get("/api/v1/analytics/models", range="30d")["apis"]
+    [local] = [row for row in rows if row["apiName"] == "edge-chat"]
+    assert (local["requests"], local["errors"], local["errorRate"]) == (3, 1, 0.5)
+
+
+async def test_an_export_keeps_its_warning(edge: Edge) -> None:
+    _two_calls(edge, 17)
+    await edge.roll_up()
+
+    def exported(view: str, column: str) -> dict[str, str]:
+        response = edge.harness.client.get(
+            "/api/v1/analytics/export", params={"view": view, "range": "30d"}
+        )
+        assert response.status_code == 200, response.text
+        rows = list(csv.DictReader(io.StringIO(response.text.lstrip("\ufeff"))))
+        return {row[column]: row["May be missing calls"] for row in rows}
+
+    people = exported("people", "Name")
+    assert (people["Bob"], people["Carol"]) == ("true", "false")
+    assert exported("apis", "API name")["edge-chat"] == "true"
+    assert exported("costCenters", "Cost center")["Research"] == "true"
+    charged = exported("chargeback", "Cost center name")
+    assert (charged["Research"], charged["General"]) == ("true", "false")
+
+
+async def test_a_report_explains_its_marks_only_when_it_has_some(edge: Edge) -> None:
+    def notes(report: str, **filters: str) -> str:
+        return " ".join(edge.harness.get(f"/api/v1/analytics/{report}", **filters)["notes"])
+
+    assert "“At least” marks figures" in notes("overview", range="30d")
+    assert "“At least”" not in notes("overview", range="30d", resourceId="model-api-chat")
+    assert "never listed as unused" in notes("hygiene")
+
+
+async def test_an_api_moved_off_the_managed_gateway_isnt_shown_as_removed(edge: Edge) -> None:
+    moved = datetime(2026, 3, 1, tzinfo=UTC)
+    await edge.harness.state.usage_rollup_repository.update_rollup_state(
+        TENANT,
+        GATEWAY,
+        lambda state: state.model_copy(
+            update={
+                "apis": [
+                    *state.apis,
+                    state.apis[0].model_copy(
+                        update={
+                            "api_name": "edge-chat",
+                            "display_name": "Old name",
+                            "removed_at": moved,
+                        }
+                    ),
+                ]
+            }
+        ),
+    )
+    rows = edge.harness.get("/api/v1/analytics/models", range="30d")["apis"]
+    [local] = [row for row in rows if row["apiName"] == "edge-chat"]
+    assert (local["label"], local["removed"], local["bestEffort"]) == (
+        "Plant assistant",
+        False,
+        True,
+    )

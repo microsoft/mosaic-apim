@@ -250,6 +250,16 @@ def consumers_report(
                 group.members.add(object_id)
             grant_info.setdefault(f"group:{group_key}", grant)
     requests, tokens = linked.requests, linked.total_tokens
+    best_effort = scope.best_effort_grants()
+    for local in best_effort.values():
+        # Their totals may be missing calls even when none was reported.
+        for tallies, tally_key in (
+            (people, local.subject_object_id),
+            (cost_centers, local.cost_center_id),
+            (groups, local.subject_id or local.subject_object_id),
+        ):
+            if tally_key is not None and tally_key in tallies:
+                tallies[tally_key].metrics.best_effort = True
 
     person_rows: list[AnalyticsConsumerRow] = []
     app_rows: list[AnalyticsConsumerRow] = []
@@ -298,6 +308,10 @@ def consumers_report(
             continue
         grants[entitlement.id] = _Tally()
         grant_info[entitlement.id] = grant_for(entitlement, scope)
+
+    for key, local in best_effort.items():
+        if (merged := _grant_key(key, local)) in grants:
+            grants[merged].metrics.best_effort = True
 
     grant_rows: list[AnalyticsGrantRow] = []
     for merged, grant_tally in grants.items():

@@ -49,6 +49,8 @@ _GRANT_REF = [
     ("Gateway", "gateway_name"),
     ("Entitlement ID", "entitlement_id"),
 ]
+# Last in every view of use, so the figures keep their warning outside MOSAIC.
+_MAY_MISS = ("May be missing calls", "best_effort")
 _CONSUMER = [
     ("Name", "label"),
     ("Detail", "detail"),
@@ -84,9 +86,9 @@ COLUMNS: dict[ExportView, list[tuple[str, str]]] = {
         ("Errors", "errors"),
         ("Cost (USD)", "cost"),
     ],
-    "people": _CONSUMER,
-    "applications": _CONSUMER,
-    "groups": [*_CONSUMER, ("Members seen", "members")],
+    "people": [*_CONSUMER, _MAY_MISS],
+    "applications": [*_CONSUMER, _MAY_MISS],
+    "groups": [*_CONSUMER, ("Members seen", "members"), _MAY_MISS],
     "grants": [
         ("Subject", "subject_label"),
         ("Subject detail", "subject_detail"),
@@ -104,12 +106,14 @@ COLUMNS: dict[ExportView, list[tuple[str, str]]] = {
         ("Key requests", "key_requests"),
         ("Peak tokens a minute", "peak_minute_tokens"),
         ("Peak requests a minute", "peak_minute_requests"),
+        _MAY_MISS,
     ],
     "clientApps": [
         ("Client application", "label"),
         ("Client application ID", "client_app_id"),
         *_USAGE,
         ("APIs", "apis"),
+        _MAY_MISS,
     ],
     "apis": [
         ("API", "label"),
@@ -127,8 +131,9 @@ COLUMNS: dict[ExportView, list[tuple[str, str]]] = {
         ("p95 latency (ms)", "p95_latency_ms"),
         ("Average latency (ms)", "average_latency_ms"),
         ("Models", "models"),
+        _MAY_MISS,
     ],
-    "models": [("Model", "model"), ("APIs", "apis"), *_USAGE],
+    "models": [("Model", "model"), ("APIs", "apis"), *_USAGE, _MAY_MISS],
     "deployments": [
         ("Endpoint", "endpoint_name"),
         ("Endpoint ID", "endpoint_id"),
@@ -142,6 +147,7 @@ COLUMNS: dict[ExportView, list[tuple[str, str]]] = {
         ("Peak utilization", "utilization"),
         ("Backend throttled", "backend_throttled"),
         ("Gateways", "gateways"),
+        _MAY_MISS,
     ],
     "denials": _DENIALS,
     "limits": [
@@ -161,6 +167,7 @@ COLUMNS: dict[ExportView, list[tuple[str, str]]] = {
         ("Window end (UTC)", "window_end"),
         ("Throttled", "throttled"),
         ("Quota refused", "quota_refused"),
+        _MAY_MISS,
     ],
     "unusedGrants": [
         *_GRANT_REF,
@@ -211,6 +218,7 @@ COLUMNS: dict[ExportView, list[tuple[str, str]]] = {
         ("Cost share", "cost_share"),
         ("Why it has no price", "unpriced_message"),
         ("Price ID", "price_id"),
+        _MAY_MISS,
     ],
     "costCenters": [
         ("Cost center", "label"),
@@ -219,6 +227,7 @@ COLUMNS: dict[ExportView, list[tuple[str, str]]] = {
         *_USAGE,
         ("Grants", "grants"),
         ("Callers", "callers"),
+        _MAY_MISS,
     ],
     # Model use through MCP servers. Every call is also the application's own in other views.
     "onBehalf": [
@@ -231,6 +240,7 @@ COLUMNS: dict[ExportView, list[tuple[str, str]]] = {
         ("Application", "application_label"),
         ("Application object ID", "application_object_id"),
         *_USAGE,
+        _MAY_MISS,
     ],
     # Built by the chargeback export itself; see cost_report.CHARGEBACK_COLUMNS.
     "chargeback": [],

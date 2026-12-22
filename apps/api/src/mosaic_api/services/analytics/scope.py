@@ -262,8 +262,9 @@ class Scope:
     # The model MOSAIC knows each model API calls, by gateway ID and API name, for naming calls
     # whose LLM log named none. Filled only for the APIs a report has such calls for.
     models: dict[tuple[str, str], str] = field(default_factory=dict)
-    # The APIs self-hosted gateways serve or have reported, by gateway ID and API name.
-    best_effort_apis: set[tuple[str, str]] = field(default_factory=set)
+    # The APIs self-hosted gateways serve or have reported, by gateway ID and API name, with the
+    # state of the source that reports their calls. None without one.
+    best_effort_apis: dict[tuple[str, str], UsageRollupState | None] = field(default_factory=dict)
 
     # -- which gateways count ---------------------------------------------------------------
 
@@ -341,19 +342,58 @@ class Scope:
         Without a source for the gateway, none of its calls are counted.
         """
 
-        apis = {
+        if self.filters.subject_kind is None and self.filters.cost_center_id is None:
+            return bool(self._best_effort_in_scope())
+        return bool(self.best_effort_grants())
+
+    def _best_effort_in_scope(self) -> set[tuple[str, str]]:
+        return {
             (gateway_id, api_name)
             for gateway_id, api_name in self.best_effort_apis
             if self.in_scope(gateway_id) and self.api_allowed(gateway_id, api_name)
         }
-        if self.filters.subject_kind is None and self.filters.cost_center_id is None:
-            return bool(apis)
-        return any(
-            (api := self.grant_api(gateway_id, grant)) is not None
-            and (gateway_id, api.api_name) in apis
-            for gateway_id in {gateway_id for gateway_id, _ in apis}
-            for key, grant in self.grants.items()
+
+    def best_effort_grants(self) -> dict[str, GrantInfo]:
+        """The grants in scope on an API a self-hosted gateway serves, by grant key."""
+
+        apis = self._best_effort_in_scope()
+        gateway_ids = {gateway_id for gateway_id, _ in apis}
+        return {
+            key: grant
+            for key, grant in (self.grants.items() if apis else ())
             if self.grant_allowed(key)
+            and any(
+                (api := self.grant_api(gateway_id, grant)) is not None
+                and (gateway_id, api.api_name) in apis
+                for gateway_id in gateway_ids
+            )
+        }
+
+    def best_effort_deployments(self) -> set[str]:
+        """The deployments behind those APIs, casefolded. A managed gateway may call them too."""
+
+        return {
+            key.casefold()
+            for name in self._best_effort_in_scope()
+            if (api := self.apis.get(name)) is not None
+            for key in (api.deployment_key, *(member.deployment_key for member in api.members))
+            if key
+        }
+
+    def best_effort_api(self, entitlement: Entitlement) -> tuple[str, str] | None:
+        """The self-hosted gateway's API an entitlement grants, or None for a managed one."""
+
+        gateway_id = self.entitlement_gateway(entitlement)
+        resource_id = api_resource_id(entitlement.resource)
+        return next(
+            (
+                name
+                for name in self.best_effort_apis
+                if name[0] == gateway_id
+                and (api := self.apis.get(name)) is not None
+                and resource_id in {api.resource_id, api.publication_id}
+            ),
+            None,
         )
 
     def entitlement_gateway(self, entitlement: Entitlement) -> str | None:

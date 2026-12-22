@@ -167,6 +167,9 @@ HOURS_NOTE = (
     "by the hour."
 )
 MONTHS_NOTE = "Ranges longer than 92 days are shown by whole calendar month."
+MAY_MISS_NOTE = (
+    "“At least” marks figures that include a self-hosted gateway, whose calls can go unreported."
+)
 HYGIENE_NOTE = "Access hygiene always covers the last 30 days, whatever range is chosen."
 NO_PRICES = "This deployment has no price list, so MOSAIC can't put a cost on usage."
 
@@ -202,6 +205,7 @@ def _deployment_split(api: RolledUpApi, metrics: UsageMetrics) -> list[tuple[str
                 prompt_tokens=usage.prompt_tokens,
                 completion_tokens=usage.completion_tokens,
                 total_tokens=usage.total_tokens,
+                best_effort=metrics.best_effort,
             ),
         )
         for key, usage in sorted((metrics.members or {}).items())
@@ -283,16 +287,18 @@ class AnalyticsService:
         governed = published.managed
         self_hosted = published.self_hosted_by_gateway()
         # APIs a gateway no longer has are still named from what its rollups remember.
-        apis: dict[tuple[str, str], RolledUpApi] = dict(self_hosted)
+        apis: dict[tuple[str, str], RolledUpApi] = {}
         for state in (*runtime_states, *states):
             for api in state.apis:
                 apis[(state.gateway_id, api.api_name)] = api
-        for gateway_id, current in governed.items():
-            for api in current:
-                remembered = apis.get((gateway_id, api.api_name))
-                apis[(gateway_id, api.api_name)] = _with_past_members(
-                    api.with_publication_history(remembered), remembered
-                )
+        published_now = self_hosted | {
+            (gateway_id, api.api_name): api
+            for gateway_id, found in governed.items()
+            for api in found
+        }
+        for name, api in published_now.items():
+            remembered = apis.get(name)
+            apis[name] = _with_past_members(api.with_publication_history(remembered), remembered)
         allowed_apis: set[tuple[str, str]] | None = None
         resource_ids: set[str] | None = None
         if filters.resource_id is not None:
@@ -307,8 +313,12 @@ class AnalyticsService:
             gateways=selected,
             gateway_ids=gateway_ids,
             states=reporting_states(states, runtime_states),
-            best_effort_apis=set(self_hosted)
-            | {(state.gateway_id, api.api_name) for state in runtime_states for api in state.apis},
+            best_effort_apis=dict.fromkeys(self_hosted)
+            | {
+                (state.gateway_id, api.api_name): state
+                for state in runtime_states
+                for api in state.apis
+            },
             governed=governed,
             apis=apis,
             allowed_apis=allowed_apis,
@@ -942,13 +952,16 @@ class AnalyticsService:
             notes.append(HOURS_NOTE)
         elif window.range == "custom" and window.granularity == "month":
             notes.append(MONTHS_NOTE)
+        best_effort = scope.best_effort()
+        if best_effort:
+            notes.append(MAY_MISS_NOTE)
         base = {
             "data_source": self._source,
             "generated_at": now,
             "window": window.model(),
             "freshness": freshness,
             "notes": notes,
-            "best_effort": scope.best_effort(),
+            "best_effort": best_effort,
         }
         top_limit = limit if limit > ROW_LIMIT else DENIAL_ROWS
         return Context(
