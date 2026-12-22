@@ -12,7 +12,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from mosaic_api.domain import utc_now
+from mosaic_api.domain import EntitlementSubjectKind, utc_now
 from mosaic_api.errors import ConflictError, NotFoundError
 from mosaic_api.integrations.graph import DirectoryLookup
 from mosaic_api.observed import ObservedModelDeployment
@@ -118,6 +118,7 @@ from mosaic_api.usage_telemetry import (
     UsageSummaryEntry,
     period_bucket,
     reporting_states,
+    served_since,
 )
 
 # An export keeps this many rows of each list, where the console keeps ROW_LIMIT.
@@ -236,12 +237,8 @@ def _best_effort_apis(
             found[(published.runtime_gateways[runtime_id], api.api_name)] = (
                 state if state is not None and state.stopped_at is None else None
             )
-    for state in states:
-        for api in state.apis:
-            # Nothing marks an API removed once its gateway stops being counted.
-            left = api.removed_at or state.stopped_at or state.last_run_at
-            if since is None or left is None or left.astimezone(UTC).date() >= since:
-                found.setdefault((state.gateway_id, api.api_name), state)
+    for state, api, _ in served_since(states, since):
+        found.setdefault((state.gateway_id, api.api_name), state)
     return found
 
 
@@ -792,7 +789,9 @@ class AnalyticsService:
 
         By cost center, then by the caller's object ID in lowercase. The calls are those Analytics
         shows for the caller under the cost center's grants, priced the same way. A key's calls
-        count for the person its grant names. None when this deployment has no price list.
+        count for the person its grant names. Someone whose grant is on a self-hosted gateway is
+        here with no use at all, as their calls can go unreported; ``reported`` tells them apart.
+        None when this deployment has no price list.
         """
 
         actor = Actor(object_id="system:budgets", tenant_id=tenant_id)
@@ -838,7 +837,7 @@ class AnalyticsService:
         await self._name(scope, relevant, people=True)
         # Their figures may be missing calls even when none was reported, as in every report.
         may_miss = {
-            (str(grant.cost_center_id), grant.subject_object_id.lower())
+            (str(grant.cost_center_id), grant.subject_object_id.lower()): grant.subject_kind
             for grant in scope.best_effort_grants().values()
             if grant.subject_object_id
         }
@@ -862,6 +861,15 @@ class AnalyticsService:
                 lower_bound=unpriced,
                 best_effort=key in best_effort or (cost_center_id, object_id) in may_miss,
             )
+        for (cost_center_id, object_id), kind in may_miss.items():
+            # Only a person's own grant: a group's object ID isn't anyone who calls.
+            if cost_center_id not in wanted or kind != EntitlementSubjectKind.USER:
+                continue
+            use = found[cost_center_id].setdefault(
+                object_id, PersonUse(object_id=object_id, name="", reported=False)
+            )
+            for period in starts:
+                use.periods.setdefault(period, PeriodUse(best_effort=True))
         return found
 
     async def _facts(self, scope: Scope, day: date, links: set[str]) -> list[UsageFact]:

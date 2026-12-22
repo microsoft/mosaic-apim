@@ -36,12 +36,14 @@ from mosaic_api.services.usage_rollup import RuntimeUsageSource, UsageRollupServ
 from runtime_logs_double import FakeRuntimeLogs
 from test_budgets import Budgets, budgets
 from test_cost import (
+    ALICE,
     ANALYSTS,
     BOB,
     CAROL,
     ENDPOINT,
     GATEWAY,
     MARCH_SO_FAR,
+    NOW,
     TENANT,
     _audit,
     _grant,
@@ -50,6 +52,7 @@ from test_cost import (
     settings,
 )
 from test_cost_center_analytics import GENERAL, RESEARCH
+from test_role_budgets import Roles
 
 __all__ = ["budgets", "harness", "settings"]
 
@@ -357,7 +360,8 @@ async def test_a_grant_on_a_shared_deployment_stays_the_managed_gateways(edge: E
     )
     local = await edge.harness.state.entitlement_repository.get_entitlement(TENANT, "grant-edge")
     source = edge.harness.state.usage_service._source
-    assert await source.self_hosted(TENANT, [grant, local]) == {"grant-edge": "bestEffort"}
+    found = await source.self_hosted(TENANT, [grant, local], since=NOW.date())
+    assert found == {"grant-edge": "bestEffort"}
 
 
 async def test_a_quiet_source_reads_as_zero_and_never_as_proof(edge: Edge) -> None:
@@ -606,3 +610,105 @@ async def test_an_api_that_left_within_the_range_is_still_marked(edge: Edge) -> 
     assert overview["bestEffort"] is True
     # But nobody is asked to set up reporting for what's no longer there.
     assert "aren't counted yet" not in " ".join(overview["notes"])
+
+
+@pytest.mark.parametrize(
+    ("left", "period", "marked"),
+    [
+        (datetime(2026, 3, 10, tzinfo=UTC), "30d", True),
+        (datetime(2026, 2, 10, tzinfo=UTC), "7d", False),
+        (datetime(2026, 2, 10, tzinfo=UTC), "90d", True),
+    ],
+)
+async def test_the_portal_marks_only_ranges_a_self_hosted_gateway_served_in(
+    edge: Edge, left: datetime, period: str, marked: bool
+) -> None:
+    await _unpublish(edge, left)
+    edge.harness.sign_in(BOB, ["User"])
+    report = edge.harness.get("/api/v1/me/usage", period=period)
+    [row] = [item for item in report["byResource"] if item["entitlementId"] == "grant-edge"]
+    assert row["selfHosted"] == ("bestEffort" if marked else None)
+    # A cost center's figures are this month's, whatever range is on screen.
+    [center] = [item for item in report["costCenters"] if item["costCenter"]["id"] == RESEARCH]
+    assert center["bestEffort"] is (left.month == NOW.month)
+
+
+async def test_days_a_self_hosted_gateway_served_never_prove_what_wasnt_used(edge: Edge) -> None:
+    left = datetime(2026, 3, 10, 9, tzinfo=UTC)
+    await _unpublish(edge, left)
+    # The managed gateway reports the API now, from long before it moved.
+    await edge.harness.state.usage_rollup_repository.update_rollup_state(
+        TENANT,
+        GATEWAY,
+        lambda state: state.model_copy(
+            update={
+                "apis": [
+                    *state.apis,
+                    state.apis[0].model_copy(
+                        update={"api_name": "edge-chat", "resource_id": "model-api-edge"}
+                    ),
+                ],
+                "instrumented_apis": [*(api.api_name for api in state.apis), "edge-chat"],
+                "diagnostics_error": None,
+            }
+        ),
+    )
+    actor = Actor(object_id=BOB, tenant_id=TENANT, group_ids=frozenset({ANALYSTS}))
+    grants = await edge.harness.state.portal_service.my_entitlements(actor)
+    local = [item for item in grants if item.entitlement.id == "grant-edge"]
+    source = edge.harness.state.usage_service._source
+    since, until = await source.notification_coverage(actor, local)
+    assert since == left and until > left
+
+
+async def test_a_personal_budget_with_no_reported_use_says_at_least(edge: Edge) -> None:
+    await _grant(
+        edge.harness,
+        "grant-alice-edge",
+        EntitlementSubject(kind="user", id=f"principal-{ALICE}"),
+        "model-api-edge",
+        _traced("k-alice-edge"),
+    )
+    entitlements = edge.harness.state.entitlement_repository
+    grant = await entitlements.get_entitlement(TENANT, "grant-alice-edge")
+    await entitlements.save_entitlement(
+        grant.model_copy(update={"cost_center_id": RESEARCH}), _audit("entitlement")
+    )
+    await edge.roll_up()
+    await edge.budgets.manage_gateway()
+    roles = Roles(edge.budgets)
+    limits = [
+        {"unit": "tokens", "period": period, "amount": 900_000} for period in ("month", "day")
+    ]
+    view = roles.save([{"id": "daily", "name": "Daily user", "default": True, "limits": limits}])
+
+    # She has used nothing MOSAIC knows of, so she isn't listed among those who have.
+    listed = {person["objectId"] for person in view["people"]}
+    assert BOB in listed and ALICE not in listed
+    assert view["peopleTotal"] == len(listed)
+
+    def mine(object_id: str) -> list[tuple[str, float, bool]]:
+        edge.harness.sign_in(object_id, ["User"])
+        [budget] = edge.harness.get("/api/v1/me/role-budgets")
+        return [(item["period"], item["used"], item["bestEffort"]) for item in budget["limits"]]
+
+    assert mine(ALICE) == [("month", 0, True), ("day", 0, True)]
+    # Someone with use this month and none today gets both.
+    edge.harness.now += timedelta(days=1)
+    roles.service._portal_usage.clear()
+    [month, day] = mine(BOB)
+    assert month[1] > 0 and month[2] and day == ("day", 0, True)
+
+
+async def test_the_model_report_counts_a_self_hosted_gateways_calls(edge: Edge) -> None:
+    def chat() -> dict[str, Any]:
+        rows = edge.harness.get("/api/v1/analytics/models", range="30d")["models"]
+        [row] = [item for item in rows if item["model"] == "gpt-4o"]
+        return dict(row)
+
+    before = chat()
+    _two_calls(edge, 17)
+    await edge.roll_up()
+    after = chat()
+    assert after["requests"] - before["requests"] == 2
+    assert after["totalTokens"] - before["totalTokens"] == 1_100_000

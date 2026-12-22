@@ -44,6 +44,10 @@ The token metric is the only source that splits prompt and completion tokens and
 responses without reading the body, which would make the gateway hold back a stream. It names a
 grant, not a call, so MOSAIC combines the two by grant and hour.
 
+A grant is enough to say whose tokens they are, because a self-hosted gateway takes only direct
+grants: MOSAIC refuses to publish a security group's there. Allowing those would mean naming the
+member in the metric too, which already has the five dimensions API Management allows.
+
 API Management's own sampling setting doesn't apply to
 [what a policy traces](https://learn.microsoft.com/azure/api-management/trace-policy), but a
 verbosity of Error drops MOSAIC's traces.
@@ -64,7 +68,8 @@ service. Reports add them together. A source that fails, or that loses calls, ca
 overwrite the managed gateway's figures.
 
 Choosing another resource, or none, keeps what was counted. A day up to the one the resource was
-chosen on never goes down, so calls only the new resource has that day can be missing.
+chosen on never goes down, in calls or in tokens, for the gateway or for any one grant. So calls
+only the new resource has that day can be missing.
 
 ### Say what may be missing
 
@@ -73,7 +78,10 @@ source is named, when none of its calls are counted. In the portal, a grant on s
 no figures rather than zero.
 
 Once an API is unpublished or moves to the managed gateway, only ranges that reach back to when the
-self-hosted gateway served it are marked.
+self-hosted gateway served it are marked, in the console and the portal alike.
+
+A person's own budget is marked even when none of their calls was reported. They aren't counted
+among the people who used the cost center.
 
 A call whose outcome trace never arrived counts as a call with an unknown outcome. It's left out of
 success and error rates.

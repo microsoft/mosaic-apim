@@ -20,9 +20,9 @@ job writes, replaces and re-folds the two apart, so neither source can change th
 
 import hashlib
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 
 from pydantic import Field
@@ -726,6 +726,23 @@ def usage_rollup_state_id(tenant_id: str, gateway_id: str, runtime_id: str | Non
     return deterministic_id(
         "usagerollupstate", tenant_id, gateway_id, *_runtime_part(runtime_id)
     )
+
+
+def served_since(
+    states: Iterable[UsageRollupState], since: date | None
+) -> Iterator[tuple[UsageRollupState, RolledUpApi, datetime | None]]:
+    """What self-hosted gateways served on some day from ``since``, and when each API last was.
+
+    ``states`` are the self-hosted gateways' own. An API unpublished or moved to a managed gateway
+    before ``since`` is left out: nothing from then on can be missing its calls.
+    """
+
+    for state in states:
+        for api in state.apis:
+            # Nothing marks an API removed once its gateway stops being counted.
+            left = api.removed_at or state.stopped_at or state.last_run_at
+            if since is None or left is None or left.astimezone(UTC).date() >= since:
+                yield state, api, left
 
 
 def reporting_states(

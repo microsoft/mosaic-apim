@@ -62,6 +62,7 @@ from mosaic_api.usage_telemetry import (
     month_start,
     reporting_states,
     rollup_stale_after,
+    served_since,
     subscription_attribution_key,
 )
 
@@ -406,9 +407,13 @@ class UsageSource(Protocol):
         ...
 
     async def self_hosted(
-        self, tenant_id: str, grants: Sequence[Entitlement]
+        self, tenant_id: str, grants: Sequence[Entitlement], *, since: date
     ) -> Mapping[str, SelfHostedUsage]:
-        """How the calls are counted for each grant on an API a self-hosted gateway serves."""
+        """How calls are counted for each grant on an API a self-hosted gateway serves.
+
+        One it served on some day from ``since`` is here too, though a managed gateway has it now:
+        the calls it took then can still be missing.
+        """
         ...
 
     async def on_behalf_usage(
@@ -461,7 +466,7 @@ class SimulatedUsageSource:
         return None
 
     async def self_hosted(
-        self, tenant_id: str, grants: Sequence[Entitlement]
+        self, tenant_id: str, grants: Sequence[Entitlement], *, since: date
     ) -> Mapping[str, SelfHostedUsage]:
         return {}
 
@@ -941,16 +946,18 @@ class RollupUsageSource:
         }
 
     async def self_hosted(
-        self, tenant_id: str, grants: Sequence[Entitlement]
+        self, tenant_id: str, grants: Sequence[Entitlement], *, since: date
     ) -> Mapping[str, SelfHostedUsage]:
-        return {
-            grant_id: (
-                "bestEffort"
-                if state is not None and state.last_success_at is not None
-                else "notReported"
-            )
-            for grant_id, state in (await self._runtime_states(tenant_id, grants)).items()
+        runtimes = await self._repository.list_runtime_rollup_states(tenant_id)
+        served = {api.resource_id for _, api, _ in served_since(runtimes, since)}
+        found: dict[str, SelfHostedUsage] = {
+            grant.id: "bestEffort" for grant in grants if grant.resource.id in served
         }
+        # What serves the API now decides for the grants on it.
+        for grant_id, state in (await self._runtime_states(tenant_id, grants)).items():
+            counted = state is not None and state.last_success_at is not None
+            found[grant_id] = "bestEffort" if counted else "notReported"
+        return found
 
     async def daily_usage(
         self,
@@ -1121,7 +1128,13 @@ class RollupUsageSource:
         ):
             # A self-hosted gateway's reports can be lost, so they never prove what wasn't used.
             return None, None
-        starts: list[datetime] = []
+        resources = {item.entitlement.resource.id for item in entitlements}
+        runtimes = await self._repository.list_runtime_rollup_states(actor.tenant_id)
+        # Nor do they for the days before an API moved to a managed gateway.
+        left = [at for _, api, at in served_since(runtimes, None) if api.resource_id in resources]
+        starts: list[datetime] = [at.astimezone(UTC) for at in left if at is not None]
+        if len(starts) != len(left):
+            return None, None
         ends: list[datetime] = []
         for item in entitlements:
             link = links.get(item.entitlement.id)
@@ -1151,7 +1164,7 @@ class RollupUsageSource:
                     )
                 )
                 ends.append(state.queried_through.astimezone(UTC))
-        return (max(starts), min(ends)) if starts else (None, None)
+        return (max(starts), min(ends)) if ends else (None, None)
 
     async def on_behalf_usage(self, actor: Actor, *, start: date, end: date) -> list[OnBehalfUse]:
         """Only the caller's own entries, from the facts that hold any. See ADR 0025.
@@ -1489,8 +1502,11 @@ class UsageService:
         generation_start = min(start, quota_start, recent_start)
         usage = await self._source.daily_usage(actor, entitlements, start=generation_start, end=end)
         measured = self._source.data_source != "simulated"
+        # A row's figures reach back to the period's start, or to its longest quota's if earlier.
         self_hosted = await self._source.self_hosted(
-            actor.tenant_id, [item.entitlement for item in entitlements]
+            actor.tenant_id,
+            [item.entitlement for item in entitlements],
+            since=min(start, quota_start),
         )
         # The caller's model use through MCP servers: only their own share of each application's
         # calls. It's reported apart, because the applications' grants paid for it.
@@ -2087,11 +2103,12 @@ class UsageService:
             return None
         everyone = await self._grants.list_entitlements(tenant_id)
         grants = [item for item in everyone if item.cost_center_id == cost_center_id]
+        now = self._clock().astimezone(UTC)
         totals = await self._center_totals(
             tenant_id,
             grants,
-            await self._source.self_hosted(tenant_id, grants),
-            self._clock().astimezone(UTC),
+            await self._source.self_hosted(tenant_id, grants, since=month_start(now.date())),
+            now,
         )
         return totals[1] if totals is not None else None
 
@@ -2121,8 +2138,8 @@ class UsageService:
         if not mine:
             return []
         everyone = await self._grants.list_entitlements(actor.tenant_id)
-        self_hosted = await self._source.self_hosted(actor.tenant_id, everyone)
         first = month_start(now.date())
+        self_hosted = await self._source.self_hosted(actor.tenant_id, everyone, since=first)
         found: list[CostCenterUsage] = []
         for cost_center_id, held in sorted(mine.items()):
             cost_center = book.get(cost_center_id)

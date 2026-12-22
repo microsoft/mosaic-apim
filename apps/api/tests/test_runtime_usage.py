@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 import pytest
 from loganalytics_double import GatewayCall
@@ -36,12 +37,16 @@ from mosaic_api.integrations.loganalytics import (
 from mosaic_api.services.analytics.rows import Activity, kpis
 from mosaic_api.services.telemetry import published_apis
 from mosaic_api.services.usage_rollup import (
+    DayFold,
+    LinkResolver,
     RuntimeUsageSource,
     UsageRollupService,
     merge_run,
 )
 from mosaic_api.usage_telemetry import (
+    RolledUpApi,
     SummaryDimension,
+    SummaryPeriod,
     UsageFact,
     UsageMetrics,
     UsageRollupState,
@@ -178,10 +183,15 @@ class RuntimeHarness:
         )
 
     async def entries(
-        self, dimension: SummaryDimension, day: str = DAY, *, runtime: bool = True
+        self,
+        dimension: SummaryDimension,
+        day: str = DAY,
+        *,
+        runtime: bool = True,
+        period: SummaryPeriod = "day",
     ) -> dict[str, UsageMetrics]:
         summaries = await self.base.rollups.list_summaries(
-            TENANT, period="day", start=day, end=day, dimensions=[dimension]
+            TENANT, period=period, start=day, end=day, dimensions=[dimension]
         )
         return {
             entry.key: entry.metrics
@@ -507,6 +517,76 @@ async def test_a_new_source_never_lowers_a_day_already_counted(edge: RuntimeHarn
     assert (await edge.entries("total"))[""].requests == 3
     # A day after the choice is that resource's alone, and is read again as usual.
     assert not edge.sources[0].may_hold_more(TODAY + timedelta(days=1))
+
+
+@pytest.mark.parametrize("calls_were_lost", [False, True])
+async def test_a_new_source_never_lowers_tokens_already_counted(
+    edge: RuntimeHarness, calls_were_lost: bool
+) -> None:
+    for number in range(2):
+        edge.runtime.serve(at(NOW, 10, number), f"call-{number}")
+    if calls_were_lost:
+        # Only the token metric arrived, so the day has tokens and no calls.
+        edge.runtime.traces.clear()
+    await edge.run()
+    held = (await edge.entries("total"))[""]
+    assert (held.requests, held.total_tokens) == (0 if calls_were_lost else 2, 200)
+
+    # The new resource has as many calls, but the tokens of only one of them.
+    edge.sources = [replace(SOURCE, set_at=NOW)]
+    del edge.runtime.metrics[3:]
+    await edge.run()
+    assert (await edge.entries("total"))[""].total_tokens == 200
+    assert (await edge.entries("total", "2026-03-01", period="month"))[""].total_tokens == 200
+
+
+async def test_a_new_source_never_moves_one_grants_calls_to_another(edge: RuntimeHarness) -> None:
+    edge.runtime.serve(at(NOW, 10), "call-old")
+    await edge.run()
+    edge.sources = [replace(SOURCE, set_at=NOW)]
+    edge.runtime.traces.clear()
+    edge.runtime.metrics.clear()
+    # As many calls and tokens in all, but another grant's.
+    edge.runtime.serve(at(NOW, 11), "call-new", grant="k-other")
+    await edge.run()
+    assert set(await edge.entries("grant")) == {"trace:k-edge"}
+
+    # Once it has everything the last one had, it takes over.
+    edge.runtime.serve(at(NOW, 10), "call-old")
+    await edge.run()
+    assert set(await edge.entries("grant")) == {"trace:k-edge", "trace:k-other"}
+
+
+async def test_the_model_breakdown_counts_calls_with_or_without_tokens(
+    edge: RuntimeHarness,
+) -> None:
+    edge.runtime.serve(at(NOW, 10), "call-1")
+    edge.runtime.serve(at(NOW, 11), "call-2", prompt=None)
+    await edge.run()
+    model = (await edge.entries("model"))["|edge-chat"]
+    assert (model.requests, model.metered_requests, model.total_tokens) == (2, 1, 100)
+
+    # Even when no tokens arrive at all.
+    edge.runtime.metrics.clear()
+    edge.base.now += timedelta(days=1)
+    edge.runtime.serve(at(edge.base.now, 10), "call-3", prompt=None)
+    await edge.run()
+    day = (TODAY + timedelta(days=1)).isoformat()
+    model = (await edge.entries("model", day))["|edge-chat"]
+    assert (model.requests, model.total_tokens) == (1, 0)
+
+
+@pytest.mark.parametrize(("kind", "counted"), [("model", True), ("mcp", False)])
+def test_only_a_model_apis_calls_reach_the_model_breakdown(
+    kind: Literal["model", "mcp"], counted: bool
+) -> None:
+    api = RolledUpApi(
+        api_name="edge", resource_id="edge", kind=kind, display_name="Edge", first_seen_at=NOW
+    )
+    fold = DayFold(LinkResolver(GATEWAY, {}), [api], self_hosted=True)
+    fold.add_calls([{"hour": 9, "v": "1", "g": "k-edge", "api": "edge", "requests": 2}])
+    assert fold.entries["total"][""].metrics.requests == 2
+    assert ("model" in fold.entries) is counted
 
 
 async def test_a_gateway_that_lost_its_source_is_marked_stopped(edge: RuntimeHarness) -> None:

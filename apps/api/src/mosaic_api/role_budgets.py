@@ -263,6 +263,9 @@ class PersonUse:
     # False for applications and agents, None when MOSAIC can't tell what the caller is.
     person: bool | None = True
     periods: dict[BudgetPeriod, PeriodUse] = field(default_factory=dict)
+    # False for someone no use was reported for. They're here because it could be missing, so they
+    # aren't among the people who used the cost center.
+    reported: bool = True
 
     def use(self, limit: RoleLimit) -> float | None:
         use = self.periods.get(limit.period) or PeriodUse()

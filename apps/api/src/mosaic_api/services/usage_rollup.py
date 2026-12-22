@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import time as monotonic
+from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
@@ -324,8 +325,11 @@ class LinkResolver:
 class DayFold:
     """Folds one gateway-day of query rows into facts and summary entries."""
 
-    def __init__(self, resolver: LinkResolver, apis: Sequence[RolledUpApi]) -> None:
+    def __init__(
+        self, resolver: LinkResolver, apis: Sequence[RolledUpApi], *, self_hosted: bool = False
+    ) -> None:
         self._resolver = resolver
+        self._self_hosted = self_hosted
         self._apis = {api.api_name: api for api in apis}
         self._pools = {api.api_name: PoolMembers.of(api) for api in apis if api.kind == "pool"}
         self.facts: dict[tuple[UsageLink, str, str | None], _Fact] = {}
@@ -433,7 +437,12 @@ class DayFold:
             deployment_key = served_by or (known.deployment_key if known else None)
             if deployment_key:
                 self._entry("deployment", deployment_key).metrics.add(plain)
-            if model or _carries_tokens(metrics):
+            if (
+                model
+                or _carries_tokens(metrics)
+                # A self-hosted gateway never names the model, and reports tokens apart from calls.
+                or (self._self_hosted and known is not None and known.is_llm)
+            ):
                 # Calls whose LLM log named no model are kept under none, so the model breakdown
                 # still adds up to the total. Reports name the model MOSAIC knows for the API.
                 self._entry("model", f"{(model or '').casefold()}|{api}").metrics.add(metrics)
@@ -731,14 +740,31 @@ def fold_month(
     return folded
 
 
-def _held_requests(summaries: Iterable[UsageSummary], runtime_id: str | None) -> int:
-    """The calls one source's stored totals hold, leaving out the gateway's other sources."""
+def _held(summaries: Iterable[UsageSummary], runtime_id: str | None) -> dict[str, UsageMetrics]:
+    """One source's stored figures by entry, leaving out the gateway's other sources."""
 
-    return sum(
-        entry.metrics.requests
-        for summary in summaries
-        if summary.runtime_id == runtime_id
-        for entry in summary.entries
+    held: dict[str, UsageMetrics] = defaultdict(UsageMetrics)
+    for summary in summaries:
+        if summary.runtime_id == runtime_id:
+            for entry in summary.entries:
+                held[entry.key].add(entry.metrics)
+    return held
+
+
+def _lowers(held: UsageMetrics, found: UsageMetrics | None, runtime_id: str | None) -> bool:
+    """Whether putting ``found`` in place of ``held`` would lose calls.
+
+    Or tokens, from a self-hosted gateway: it reports them apart from its calls, so either can
+    arrive, or be kept, without the other.
+    """
+
+    found = found or UsageMetrics()
+    if held.requests > found.requests:
+        return True
+    return runtime_id is not None and (
+        held.prompt_tokens > found.prompt_tokens
+        or held.completion_tokens > found.completion_tokens
+        or held.total_tokens > found.total_tokens
     )
 
 
@@ -1482,7 +1508,7 @@ class UsageRollupService:
             return None
         window = QueryWindow(start, end)
         runtime_id = source.runtime_id if source else None
-        fold = DayFold(resolver, apis)
+        fold = DayFold(resolver, apis, self_hosted=source is not None)
         if source is None:
             await self._read_gateway(gateway, apis, window, fold)
         else:
@@ -1493,7 +1519,7 @@ class UsageRollupService:
         ):
             # Log Analytics keeps logs for its own retention, so re-reading an older day can find
             # fewer calls than MOSAIC already rolled up. So can reading a self-hosted gateway from
-            # a newly chosen resource. A re-read never lowers a day's figures.
+            # a newly chosen resource, in calls or tokens. A re-read never lowers a day's figures.
             logger.info("usage_rollup_day_kept", gateway_id=gateway.id, day=iso_day(day))
             return fold.rows, 0, fold.unknown_versions
         items = fold.items(
@@ -1574,17 +1600,26 @@ class UsageRollupService:
     async def _would_lower(
         self, gateway: Gateway, day: date, fold: DayFold, runtime_id: str | None
     ) -> bool:
+        # Another resource can hold as many calls as the last one, made by other people. So a
+        # self-hosted gateway's day is kept if any one grant's figures would go down.
+        dimensions: list[SummaryDimension] = ["total"] if runtime_id is None else ["total", "grant"]
         stored = await self._repository.list_summaries(
             gateway.tenant_id,
             period="day",
             start=iso_day(day),
             end=iso_day(day),
-            dimensions=["total"],
+            dimensions=dimensions,
             gateway_ids=[gateway.id],
         )
-        held = _held_requests(stored, runtime_id)
-        found = fold.entries.get("total", {}).get("")
-        return held > (found.metrics.requests if found else 0)
+        found: dict[str, UsageMetrics] = defaultdict(UsageMetrics)
+        if total := fold.entries.get("total", {}).get(""):
+            found[""] = total.metrics
+        for fact in fold.facts.values():
+            found[f"{fact.link}:{fact.link_key}"].add(fact.metrics)
+        return any(
+            _lowers(metrics, found.get(key), runtime_id)
+            for key, metrics in _held(stored, runtime_id).items()
+        )
 
     async def _replace_bucket(
         self, gateway: Gateway, bucket: str, items: Sequence[RollupItem]
@@ -1623,9 +1658,9 @@ class UsageRollupService:
             dimensions=["total"],
             gateway_ids=[gateway.id],
         )
-        held = _held_requests(stored, runtime_id)
+        held = _held(stored, runtime_id).get("", UsageMetrics())
         found = folded.get("total", {}).get("")
-        if held > (found.metrics.requests if found else 0):
+        if _lowers(held, found.metrics if found else None, runtime_id):
             # Daily summaries expire after the retention period, so a month refolded after some of
             # its days are gone would count fewer calls than it did. A month is never lowered.
             logger.info("usage_rollup_month_kept", gateway_id=gateway.id, month=iso_day(first))
