@@ -19,6 +19,7 @@ Start with the [architecture](docs/architecture.md), [workflow diagrams](docs/wo
 | --- | --- |
 | Understand the components, identities, and trust boundaries | [Architecture](docs/architecture.md) |
 | Follow a request from approval to a live call | [Workflows](docs/workflows.md) |
+| Do a common job step by step, such as a budget for each person by role | [Walkthroughs](docs/walkthroughs/README.md) |
 | Answer questions about Entra, limits, billing, and failure behavior | [FAQ](docs/faq.md) |
 | See the applications | [Selected screenshots](#screenshots) and [full gallery](docs/gallery.md) |
 | Run locally or deploy to Azure | [Development](docs/development.md) and [deployment](docs/deployment.md) |
