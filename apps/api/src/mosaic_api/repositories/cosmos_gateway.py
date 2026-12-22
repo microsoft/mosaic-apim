@@ -18,6 +18,7 @@ from mosaic_api.domain import (
     PublishPlan,
     PublishRun,
     PublishRunStatus,
+    SelfHostedEvidence,
     SelfHostedGateway,
     deterministic_id,
     utc_now,
@@ -117,6 +118,31 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
             runtime, None, audit_event, "replace",
             conflict_message="The self-hosted gateway changed; reload it and try again",
         )
+
+    async def add_self_hosted_evidence(
+        self, evidence: SelfHostedEvidence, audit_event: AuditEvent
+    ) -> SelfHostedEvidence:
+        await self._mutate(
+            evidence, None, audit_event, "create",
+            conflict_message="This proof run is already recorded",
+        )
+        return evidence
+
+    async def list_self_hosted_evidence(
+        self, tenant_id: str, *, runtime_id: str | None = None, scope: str | None = None
+    ) -> list[SelfHostedEvidence]:
+        clause = ""
+        parameters: list[dict[str, object]] = []
+        if runtime_id is not None:
+            clause += " AND c.runtimeId = @runtime"
+            parameters.append({"name": "@runtime", "value": runtime_id})
+        if scope is not None:
+            clause += " AND (c.evidenceScope = @scope OR c.fenceScope = @scope)"
+            parameters.append({"name": "@scope", "value": scope})
+        items = await self._query(
+            SelfHostedEvidence, tenant_id, "selfHostedEvidence", clause, parameters
+        )
+        return sorted(items, key=lambda item: (item.checked_at, item.created_at))
 
     async def find_gateway_by_resource_id(
         self, tenant_id: str, azure_resource_id: str, *, azure_cloud: str = "commercial"

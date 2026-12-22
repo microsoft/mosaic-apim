@@ -773,7 +773,8 @@ function PublishMcpServerSession({ open, mutationKey, onClose, onPublished, init
                     <MessageBarBody>This plan lists no resource operations. Shared MCP discovery may still be checked and repaired during apply; gateway behavior is not live-verified.</MessageBarBody>
                   </MessageBar>
                 )}
-                <ChangeReview plan={plan} context={editContext} />
+                <ChangeReview plan={plan} context={editContext}
+                  onEvidenceRecorded={() => refreshEvidence.mutate()} />
                 {plan.warnings.map((warning) => (
                   <MessageBar key={warning} intent="warning" layout="multiline">
                     <MessageBarBody><MessageBarTitle>Plan warning</MessageBarTitle>{warning}</MessageBarBody>

@@ -1,0 +1,58 @@
+# One MOSAIC and one APIM service, with gateways in Azure, on-premises and in another cloud.
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/hybrid-self-hosted-gateways.yaml --out docs/images/diagrams --theme both
+name: hybrid-self-hosted-gateways
+title: >-
+  Hybrid architecture: MOSAIC manages one APIM service, whose Azure-managed gateway serves cloud callers
+  while self-hosted gateways serve callers in a private Azure network, on-premises and in another cloud.
+canvas: {width: 2000, height: 1330, icon_size: 88}
+
+groups:
+  - {x: 30, y: 40, w: 1940, h: 500, title: Azure, subtitle: "Management, and the default gateway"}
+  - {x: 30, y: 660, w: 620, h: 460, title: Private Azure network, subtitle: "AKS; live proof pending"}
+  - {x: 690, y: 660, w: 620, h: 460, style: gray, title: On-premises, subtitle: "Same pattern; not proven yet"}
+  - {x: 1350, y: 660, w: 620, h: 460, style: gray, title: Another cloud, subtitle: "Same pattern; not proven yet"}
+
+nodes:
+  - {id: api, x: 210, y: 310, icon: app-service, title: MOSAIC, caption: "Reviews plans and\nrecords evidence"}
+  - {id: apim, x: 620, y: 310, size: 104, icon: apim, title: APIM service, caption: "Owns every API, policy\nand association"}
+  - {id: cloud, x: 1060, y: 150, size: 70, icon: users, label: right, title: Cloud callers}
+  - {id: managed, x: 1060, y: 340, icon: apim, title: Azure-managed gateway, caption: "Refuses APIs published\nto a self-hosted gateway"}
+  - {id: models, x: 1560, y: 210, icon: foundry, label: right, title: Azure models, caption: "Azure OpenAI and\nMicrosoft Foundry"}
+  - {id: bedrock, x: 1560, y: 420, size: 78, icon: "text:AWS", label: right, title: Amazon Bedrock, caption: "Azure-managed\ngateway only"}
+
+  - {id: c1, x: 130, y: 880, size: 74, icon: users, title: Callers}
+  - {id: g1, x: 340, y: 880, icon: apim, title: Self-hosted, caption: "Local HTTPS\ningress"}
+  - {id: m1, x: 550, y: 880, size: 74, icon: "text:MCP", title: MCP server}
+  - {id: c2, x: 790, y: 880, size: 74, icon: users, title: Callers}
+  - {id: g2, x: 1000, y: 880, icon: apim, title: Self-hosted, caption: "Local HTTPS\ningress"}
+  - {id: m2, x: 1210, y: 880, size: 74, icon: "text:MCP", title: MCP server}
+  - {id: c3, x: 1450, y: 880, size: 74, icon: users, title: Callers}
+  - {id: g3, x: 1660, y: 880, icon: apim, title: Self-hosted, caption: "Local HTTPS\ningress"}
+  - {id: m3, x: 1870, y: 880, size: 74, icon: "text:MCP", title: MCP server}
+
+labels:
+  - {x: 30, y: 1236, size: 21, color: muted,
+     text: "Callers stay on their own network. A self-hosted gateway checks tokens, grants and limits locally, and never falls back to the Azure-managed gateway."}
+  - {x: 30, y: 1268, size: 21, color: muted,
+     text: "Each gateway counts its own limits. MOSAIC's usage reports and budgets don't count calls that a self-hosted gateway serves."}
+
+edges:
+  - {from: api.e, to: apim.w, label: "Reviewed plan\nand apply"}
+  - {from: cloud.s, to: managed.n}
+  - {from: managed.e, from_offset: -16, to: models.w, mid: 1330}
+  - {from: managed.e, from_offset: 16, to: bedrock.w, mid: 1330}
+  - {from: g1.n, to: apim.s, via: [[340, 600], [620, 600]], style: dashed}
+  - {from: g2.n, to: apim.s, via: [[1000, 600], [620, 600]], style: dashed,
+     label: "Each gateway pulls its configuration outbound", label_at: [650, 586], label_align: left}
+  - {from: g3.n, to: apim.s, via: [[1660, 600], [620, 600]], style: dashed}
+  - {from: c1.e, to: g1.w}
+  - {from: g1.e, to: m1.w}
+  - {from: c2.e, to: g2.w}
+  - {from: g2.e, to: m2.w}
+  - {from: c3.e, to: g3.w}
+  - {from: g3.e, to: m3.w}
+  - {from: [340, 1040], to: models.n, via: [[340, 1170], [1988, 1170], [1988, 100], [1560, 100]]}
+  - {from: [1000, 1040], to: models.n, via: [[1000, 1170], [1988, 1170], [1988, 100], [1560, 100]]}
+  - {from: [1660, 1040], to: models.n, via: [[1660, 1170], [1988, 1170], [1988, 100], [1560, 100]],
+     label: "Model calls with the runtime's own workload identity, no key", label_at: [1030, 1158], label_align: left}

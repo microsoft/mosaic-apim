@@ -250,6 +250,22 @@ Creating an Azure model deployment is another distinct, explicit, potentially bi
 it does not automatically publish it, grant access, or add it to a pool. See
 [model endpoints](model-endpoints.md), [publishing](model-publishing.md), and [pools](model-pools.md).
 
+## Can models and MCP servers run on-premises or in another cloud?
+
+Their traffic can. You can publish to a self-hosted API Management gateway in your own Kubernetes
+cluster, so callers and local MCP servers stay on your network. The first supported profile is one
+runtime on private AKS. On-premises and other-cloud clusters follow the same pattern, but nobody has
+proven them yet. MOSAIC and API Management's management service stay in Azure. See
+[Self-hosted gateways](self-hosted-gateways.md).
+
+## Why can't I open a self-hosted gateway to callers yet?
+
+Its evidence isn't complete. MOSAIC can't see inside your cluster, so it opens the API only after a
+proof run confirms every check and every kind of limit the policy uses. The review lists what's
+missing. You can still attach the API closed, apply your own grant to run the proof, and remove every
+caller at any time. See
+[From closed to open](self-hosted-gateways.md#from-closed-to-open).
+
 ## Does MOSAIC deploy new model versions by itself?
 
 No. **Model discovery** shows new and changed versions when an administrator runs it on a registered
