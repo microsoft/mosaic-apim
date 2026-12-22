@@ -76,6 +76,10 @@ It implements the worker's
 `authorize_recipient(event, object_id, persona)` callback must resolve **current** subject
 visibility from durable source records. Portal delivery fails closed when this callback is
 absent. Administrator recipients additionally require fresh actual-role verification.
+A notice that asks a cost center's contact to review a request, or tells one about a change
+request, is visible only while that person is the cost center's contact. That's read from the cost
+center each time, never from the notice's own audience, so removing a contact also stops messages
+already queued. See [ADR 0040](adr/0040-cost-center-contacts.md).
 The host uses `recipient_visibility=NotificationVisibility(...)`, with the grant resolver's
 `expand` and recipient-specific `contains` callbacks. Fan-out expands group grant audiences once
 per pass, bounded to 10,000 users, and shares an immutable verified membership set across that

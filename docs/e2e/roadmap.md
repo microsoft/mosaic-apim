@@ -2031,7 +2031,11 @@ blanket approval.
 4. **Model pools (A19, R15 to R18).** Approve the test resources, dedicated grants, capacity
    changes and billed-call bounds first. These live journeys are unrun; built source and
    Bedrock API-key member support do not prove failover, governance, metering or health.
-5. **Gemini and Bedrock, independently.** Proceed with the separate Phase 10 design tracks
+5. **Cost-center contacts.** Unrun live: a review notice reaching a contact by Graph email and by the
+   private Teams app, and its link returning a signed-out contact to the exact request. Offline tests
+   cover the audience, the link, the sign-in return address and removal. Each needs its own send and
+   recipient approval.
+6. **Gemini and Bedrock, independently.** Proceed with the separate Phase 10 design tracks
    [#130](https://github.com/microsoft/mosaic-apim/issues/130) and
    [#131](https://github.com/microsoft/mosaic-apim/issues/131), then offline implementation and
    coverage. GM3 and BR3 each require their own least-privilege non-production live approval,
