@@ -1,0 +1,32 @@
+# Workflow: discover a new model version and draft its onboarding.
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/workflow-model-discovery.yaml --out docs/images/diagrams --theme both
+name: workflow-model-discovery
+title: >-
+  Discover a new model version in four steps that change nothing outside MOSAIC: read the account, compare with the
+  last complete read, review each exact version, and save a draft. Deploying, publishing and granting access stay
+  separate reviewed steps.
+canvas: {width: 2000, height: 880, icon_size: 92}
+
+groups:
+  - {x: 40, y: 30, w: 1920, h: 370, title: Discover and draft, subtitle: "Nothing changes in Azure, on a gateway or in access"}
+  - {x: 40, y: 470, w: 1920, h: 370, align: right, title: Act on it later, subtitle: Each step has its own review}
+
+nodes:
+  - {id: s1, x: 300, y: 200, icon: foundry, badge: 1, title: Read the account, caption: "Model catalog and\ndeployments"}
+  - {id: s2, x: 750, y: 200, icon: cosmos, badge: 2, title: Compare, caption: "With the last\ncomplete read"}
+  - {id: s3, x: 1200, y: 200, icon: advisor, badge: 3, title: Review a version,
+     caption: "Catalog, deployment,\npublication and access"}
+  - {id: s4, x: 1650, y: 200, icon: workbooks, badge: 4, title: Save a draft,
+     caption: "Environment, gateway\nand cost centers"}
+  - {id: s5, x: 450, y: 640, icon: foundry, badge: 5, title: Deploy, caption: "Reviewed Azure\ndeployment"}
+  - {id: s6, x: 1000, y: 640, icon: apim, badge: 6, title: Publish, caption: "Plan and explicit\napply on a gateway"}
+  - {id: s7, x: 1550, y: 640, icon: entra-id, badge: 7, title: Grant access, caption: "For each cost center\nthat should call it"}
+
+edges:
+  - {from: s1.e, to: s2.w}
+  - {from: s2.e, to: s3.w}
+  - {from: s3.e, to: s4.w}
+  - {from: s4.s, to: s5.w, via: [[1650, 435], [130, 435], [130, 640]], style: dashed}
+  - {from: s5.e, to: s6.w}
+  - {from: s6.e, to: s7.w}
