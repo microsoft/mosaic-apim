@@ -43,6 +43,7 @@ from mosaic_api.repositories.observation_writes import (
     MODEL_ENDPOINT_AUTHORED_FIELDS,
     merge_observation,
 )
+from mosaic_api.services.model_access import ENVIRONMENTS_SCOPE, gateway_mutation_scope
 from mosaic_api.services.self_hosted import (
     CERTIFICATE_WARNING,
     PRIVATE_CHAT_BOUNDARY_RULES,
@@ -442,6 +443,31 @@ async def test_only_the_approved_gateway_can_publish_the_model(plant: Plant) -> 
     for access in (None, ModelAccessSettings(keys_enabled=True, entra_enabled=True)):
         with pytest.raises(ValidationError, match="Microsoft Entra only"):
             await plant.publish(endpoint, governed_access=access)
+
+
+async def test_registering_takes_its_locks_in_the_order_every_change_does(
+    plant: Plant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Environments, then the gateway, so two changes never each hold what the other needs."""
+
+    gateways = plant.harness.gateways
+    taken: list[str] = []
+    lease, lock = gateways.acquire_scope_lease, gateways.acquire_publication_lock
+
+    async def leased(tenant_id: str, scope: str, owner_id: str, *, lease_seconds: float) -> None:
+        taken.append(scope)
+        await lease(tenant_id, scope, owner_id, lease_seconds=lease_seconds)
+
+    async def locked(tenant_id: str, publication_id: str, owner_id: str) -> None:
+        taken.append(publication_id)
+        await lock(tenant_id, publication_id, owner_id)
+
+    monkeypatch.setattr(gateways, "acquire_scope_lease", leased)
+    monkeypatch.setattr(gateways, "acquire_publication_lock", locked)
+    await plant.register(VLLM)
+
+    assert taken == [ENVIRONMENTS_SCOPE, gateway_mutation_scope(plant.gateway.id)]
+    assert not gateways.scope_leases and not gateways.publication_locks
 
 
 # -- past the gate, offline ---------------------------------------------------------------------

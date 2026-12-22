@@ -161,7 +161,7 @@ from mosaic_api.services.environments import load_environment_catalog
 from mosaic_api.services.model_access import (
     ENVIRONMENTS_SCOPE,
     endpoint_mutation_scope,
-    gateway_mutation_scope,
+    environment_guard,
     publication_lock,
     scope_lease,
 )
@@ -563,7 +563,6 @@ class ModelEndpointService:
         saved under the gateway's lock, which forgetting the gateway takes too.
         """
 
-        address = admit_private_chat_url(str(request.endpoint))
         runtime = await self._gateways.get_self_hosted_gateway(
             actor.tenant_id, requested.runtime_id
         )
@@ -571,11 +570,9 @@ class ModelEndpointService:
             raise NotFoundError(
                 "The self-hosted gateway was not found", details={"id": requested.runtime_id}
             )
-        async with publication_lock(
-            self._gateways, actor.tenant_id, gateway_mutation_scope(runtime.parent_gateway_id)
-        ):
-            settings = await self._approve_private_host(actor, request, requested, address)
-            return await self._register_external(actor, request, settings)
+        return await self._register_external(
+            actor, request, requested, gateway_id=runtime.parent_gateway_id
+        )
 
     async def _approve_private_host(
         self,
@@ -628,30 +625,45 @@ class ModelEndpointService:
         self,
         actor: Actor,
         request: ModelEndpointCreate,
-        private: SelfHostedModelSettings | None = None,
+        requested: SelfHostedModelCreate | None = None,
+        *,
+        gateway_id: str | None = None,
     ) -> ModelEndpoint:
-        """Store declarations and references only; no key reads, probes or gateway changes."""
+        """Store declarations and references only; no key reads, probes or gateway changes.
+
+        ``requested`` and ``gateway_id`` are for a self-hosted server: what it was registered with,
+        and the gateway service whose lock its approval needs.
+        """
         assert request.endpoint is not None
         assert request.provider is not None
         assert request.environment is not None
+        address = (
+            admit_private_chat_url(str(request.endpoint)) if requested is not None else None
+        )
         url = (
-            admit_private_chat_url(str(request.endpoint)).base_url
-            if private is not None
+            address.base_url
+            if address is not None
             else custom_base_url(str(request.endpoint))
             if request.compatible_chat else str(request.endpoint).rstrip("/")
         )
         project = request.vertex.project_id if request.vertex else ""
         identity = f"{request.provider}:{url}:{project}:{request.environment}"
-        if private is not None:
+        if requested is not None:
             # One server can be approved for several gateways, each on its own.
-            identity = f"selfHosted:{private.runtime_id}:{identity}"
+            identity = f"selfHosted:{requested.runtime_id}:{identity}"
         endpoint_id = deterministic_id("endpoint", actor.tenant_id, identity)
         credential_id = deterministic_id("credential", actor.tenant_id, identity)
-        if private is not None:
+        if requested is not None:
             # A reference outlives its endpoint. Changing an approved address or gateway means
             # registering the server again, which mustn't find the last registration's in its way.
             credential_id = new_id("credential")
-        async with scope_lease(self._gateways, actor.tenant_id, ENVIRONMENTS_SCOPE):
+        async with environment_guard(
+            self._gateways, actor.tenant_id, gateway_ids=[gateway_id] if gateway_id else []
+        ):
+            private = (
+                await self._approve_private_host(actor, request, requested, address)
+                if requested is not None and address is not None else None
+            )
             catalog = await load_environment_catalog(self._environments, actor.tenant_id)
             _validate_environment_key(
                 {environment.key for environment in catalog.environments}, request.environment
