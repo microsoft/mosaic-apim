@@ -143,8 +143,8 @@ class TagDefinition(MosaicModel):
     claim: str | None = Field(default=None, pattern=CLAIM_PATTERN)
     # What a call without exactly one value for the claim records.
     fallback: str = Field(default=DEFAULT_FALLBACK, pattern=TAG_VALUE_PATTERN)
-    # How much of a value is kept, when any value is allowed.
-    max_length: int = Field(default=32, ge=1, le=MAX_TAG_VALUE_LENGTH)
+    # How much of a value is kept, when any value is allowed. An application's ID fits whole.
+    max_length: int = Field(default=40, ge=1, le=MAX_TAG_VALUE_LENGTH)
     # Empty when any value is allowed, once cleaned.
     values: list[TagAllowedValue] = Field(default_factory=list, max_length=MAX_ALLOWED_VALUES)
 

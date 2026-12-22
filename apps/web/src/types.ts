@@ -331,6 +331,59 @@ export interface AttributionPolicy {
   headerConflict: boolean
 }
 
+/** One cost center or model API a tag is on, with the value a static tag has there. */
+export interface TagUse {
+  costCenterId?: string | null
+  modelApiId?: string | null
+  value?: string | null
+}
+
+export interface TagAllowedValue {
+  /** The text the claim must hold, compared without case. */
+  match: string
+  value: string
+}
+
+export interface TagDefinition {
+  key: string
+  label: string
+  source: 'static' | 'claim'
+  /** On every governed call, not only the uses below. Claim tags only. */
+  everywhere: boolean
+  uses: TagUse[]
+  claim?: string | null
+  fallback: string
+  maxLength: number
+  /** Empty when any value is allowed, once cleaned. */
+  values: TagAllowedValue[]
+}
+
+/** A published model, pool or MCP server that records a tag, or will once it's applied. */
+export interface TagPublication {
+  kind: 'model' | 'pool' | 'mcp'
+  id: string
+  name: string
+  gatewayId: string
+  appliedKeys: string[]
+  wantedKeys: string[]
+  waiting: boolean
+}
+
+export interface TagSettingsUpdate {
+  revision: string | null
+  enabled: boolean
+  personalClaimsAllowed: boolean
+  definitions: TagDefinition[]
+}
+
+export interface TagSettings extends TagSettingsUpdate {
+  /** Tags whose claim is known to identify a person. */
+  personalKeys: string[]
+  policyBytes: number
+  policyLimitBytes: number
+  publications: TagPublication[]
+}
+
 export interface AttributionPolicyUpdate {
   revision: string | null
   mode: AttributionMode

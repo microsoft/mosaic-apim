@@ -28,6 +28,7 @@ from mosaic_api.tags import (
     is_personal_claim,
     is_refused_claim,
     read_tags,
+    recorded_value,
 )
 from test_access_policy import _grant
 from test_cost_centers import ok
@@ -120,6 +121,12 @@ def test_a_claim_tag_is_bounded_when_it_is_saved(values: dict[str, Any], message
 def test_a_static_tag_has_a_plain_value_wherever_it_is_used(values: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
         TagDefinition.model_validate(static_tag(**values))
+
+
+def test_an_application_id_is_kept_whole_by_default() -> None:
+    application = "12345678-ABCD-4bcd-8bcd-1234567890ab"
+    applied = TagDefinition.model_validate(claim_tag("app", claim="azp")).compiled()
+    assert recorded_value(applied, {"azp": [application]}) == application.lower()
 
 
 def test_the_tenant_has_a_limited_number_of_tags() -> None:

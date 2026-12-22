@@ -217,6 +217,22 @@ change first. These are model calls and cost money.
 Repeat for a pool and an MCP server if you use them, and with an application's token if applications
 hold access through a group. No live result is recorded for this yet.
 
+### Check what tags record
+
+Tests run the compiled policy, not a gateway, so check [tags](tags.md) by hand on a non-production one.
+Use a caller whose access token holds the claim. These are model calls and cost money.
+
+1. Define a tag from `azp`, on every call, then review and apply one model. The review names the claim.
+2. Call the model with a token. In Log Analytics, the call's trace has `t=`, your tag's key, a colon and
+   the application's ID. `g=`, `m=`, `a=`, `s=` and `w=` read as they did before.
+3. Call it with a key, if the model accepts them. The tag records its fallback, and the call succeeds.
+4. Add a tag for a custom claim, apply, and call again. If it records the fallback although the token has
+   the claim, the claim may hold several values or something other than text.
+5. Give the tag an allowed-values list without the caller's value, apply, and call. It records `other`.
+6. Turn tags off and apply. The trace has no `t=`.
+
+Repeat for a pool and an MCP server if you use them. No live result is recorded for this yet.
+
 ## Models outside Azure
 
 Apply opens for an OpenAI-compatible endpoint or Vertex AI only when each check below has evidence
