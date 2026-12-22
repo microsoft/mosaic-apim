@@ -55,7 +55,7 @@ for `openAiChat`, and rank 5 is #130 itself, so #130 has to start before either 
 
 ### One generic interface instead of an adapter per provider
 
-Every provider compared speaks an API shape MOSAIC defines. So a provider that only offers an
+Every chat provider compared speaks an API shape MOSAIC defines. So a provider that only offers an
 OpenAI-compatible API gets no adapter of its own: it's registered through the
 [generic interface](../model-providers.md#the-generic-openai-compatible-interface). A named
 integration has to add something that interface can't, such as keyless authentication, a billing
@@ -66,11 +66,12 @@ connector, or a tested federal configuration.
 | Provider | Decision | Why |
 | --- | --- | --- |
 | Fireworks AI, Together AI, Groq, Cerebras | Through the generic interface | OpenAI-compatible; none has a FedRAMP listing |
+| Cohere, chat only | Through the generic interface | Its [compatibility API](https://docs.cohere.com/docs/compatibility-api) serves Chat Completions. Its FedRAMP High authorization is through Second Front's platform and doesn't clearly cover the public API. Its chat models are also in Foundry and Bedrock |
 | Azure Databricks | On demand | Takes Entra tokens, which suits MOSAIC well, but its model serving isn't available in Azure Government yet |
 | xAI, Mistral | On demand | Already in Foundry and Bedrock. xAI's FedRAMP High authorization is in process; Mistral has no listing |
 | Snowflake Cortex | On demand | In government regions it reaches models only through cross-region calls to AWS, and its Azure Government region closes in early 2027 |
 | Google Gemini API (AI Studio) | Not planned | No usage API or residency control found; Google points to Vertex AI for enterprise data terms |
-| Cohere, Voyage AI, Jina AI | Not planned | Reranking and embeddings outside Azure need a shape MOSAIC doesn't have |
+| Embeddings and reranking from Cohere, Voyage AI and Jina AI | Not planned | Outside Azure, these need a shape MOSAIC doesn't have |
 | Ollama, Hugging Face TGI | Not planned | Ollama has no local authentication. TGI was archived in March 2026 |
 
 ## Consequences
@@ -123,6 +124,7 @@ All read on 22 December 2026.
   [API Management regions](https://learn.microsoft.com/en-us/azure/api-management/api-management-region-availability),
   [Azure Government models](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure-gov)
 - **Others:** [FedRAMP marketplace](https://www.fedramp.gov/marketplace/products/),
+  [Cohere's FedRAMP announcement](https://www.secondfront.com/resources/news/cohere-achieves-fedramp-high-authorization-through-second-front-expanding-secure-ai-access-for-federal-agencies/),
   [Databricks regions](https://learn.microsoft.com/en-us/azure/databricks/resources/feature-region-support),
   [Snowflake regions](https://docs.snowflake.com/en/user-guide/intro-regions),
   [Snowflake cross-region inference](https://docs.snowflake.com/en/user-guide/snowflake-cortex/cross-region-inference)

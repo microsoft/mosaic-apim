@@ -138,7 +138,7 @@ These gaps are in the way:
 | Key header | No `Authorization: Bearer` entry for `openAiChat` | Everyone |
 | Safe outbound calls | Nothing yet proves the gateway reaches only the approved host | Everyone |
 | Token counting | Unknown until tested on a gateway | Everyone |
-| Address | Only the root or `/v1` is accepted | Groq (`/openai/v1`), Fireworks (`/inference/v1`), Databricks, Snowflake |
+| Address | Only the root or `/v1` is accepted | Groq (`/openai/v1`), Fireworks (`/inference/v1`), Cohere (`/compatibility/v1`), Databricks, Snowflake |
 | Private hosts | Refused; only public DNS names are accepted | Self-hosted vLLM and NIM |
 | No key | No mode for a backend that takes none | NIM |
 
