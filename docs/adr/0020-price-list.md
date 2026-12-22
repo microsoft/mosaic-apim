@@ -40,8 +40,8 @@ modelled on SimpleChat's `model_capabilities.json`:
   fails if a price cites no source or a source the seed doesn't list.
 
 `scripts/price_seed.py` builds the seed from the public Azure Retail Prices API, which needs no
-sign-in. It queries the Foundry Models service's consumption prices once per product, and records
-each query's URL as a source with the day it was read.
+sign-in. It reads the Foundry Models service's consumption prices, and records a query URL for each
+product as a source with the day it was read.
 - Azure Government is the `usgovarizona`, `usgovtexas`, and `usgovvirginia` regions. Every other
   region is Azure Commercial.
 - Standard and regional provisioned types are processed in the resource's region, so they're
@@ -245,3 +245,28 @@ and still produce wrong costs. Follow the existing
 [upgrade compatibility/quiescence protocol](../upgrades.md#check-durable-state-compatibility-and-backup-prerequisites),
 not a new migration or deployment tool. [Pricing operations](../pricing.md#public-catalog-maintenance-without-redeployment)
 documents the import contract, limits, conflicts, source qualifications and recovery procedure.
+
+## Extension 2026-12-22: A weekly refresh and a published package
+
+Issue #228 keeps the seed current between releases, and publishes it for the runtime catalog's
+import. The seed's format, the shared pricer and the v1 package are unchanged.
+
+- **A workflow proposes the refresh, and a maintainer decides.** It runs weekly and on demand, and
+  keeps one pull request into `development`. It uses no secret, and can write only to its branch's
+  pull request and four files. It never edits the definitions, merges, or activates anything. When
+  Azure's prices match `development` again, it closes a proposal that's still open. It never
+  replaces or deletes a branch that holds someone else's unmerged commits, merges included.
+- **It reads the whole service at once.** A query for each product the definitions name would never
+  show a new product. When this was written, the API listed 25 products and the definitions read 8.
+- **Meters no definition reads are a committed list, not a long report.** There are more than
+  2,000. The pull request shows only the ones that are new, so a new model is noticed.
+- **The published package is built only from the two reviewed files.** A test fails if it differs
+  from them, so it can't say anything a reviewer didn't see. It carries Commercial prices only,
+  because the import rightly refuses a Government price that cites the Retail Prices API.
+- **A read that looks wrong changes nothing.** An incomplete page, a missing product, or the loss
+  of more than a quarter of the prices fails the run.
+- **Read dates are honest.** The two documentation pages keep the date a person read them; the
+  script used to stamp them with the day it ran. A week with no change leaves every date alone.
+
+Where an installation looks for a newer package, whether the package is signed, and its revision
+and minimum application version are decided later, with the check for updates in the application.

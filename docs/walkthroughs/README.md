@@ -37,6 +37,12 @@ The examples use a fictional organization, Contoso, and a cost center named Rese
 | [Charge the right cost center when a call names none](charge-calls-without-the-header.md) | Calls without the header charged where you decided, and a check that proves it |
 | [See who spent what and charge it back](chargeback.md) | Spend by cost center and by person, every deployment priced, and an export for finance |
 
+## Maintain MOSAIC
+
+| Walkthrough | What you end up with |
+| --- | --- |
+| [Review the weekly price refresh](review-price-refresh.md) | Azure's latest public prices checked, merged, and ready to import |
+
 ## Which one do I need?
 
 | If you want to | Use |
