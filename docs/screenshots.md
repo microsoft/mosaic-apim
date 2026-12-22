@@ -421,15 +421,6 @@ Every shot below appears in [the gallery](gallery.md). The README selects the co
 and portal catalog in both themes, grant call-quota authoring, and guided public-price review;
 keep those shared images and descriptions in step.
 
-**Capture warning (PR #182):** `console-grant-call-quota`, `console-access-request-approval`,
-`console-bulk-approval`, and `console-approval-policy` were independently captured for PR #182.
-Other refreshed images, including the formerly pending `console-gateway-limit-refusal`, are
-inherited from merged `main`, not independent PR #182 capture evidence.
-
-Issue #145 separately regenerates `console-pricing`, `console-billing-data`, and
-`console-billing-review`, and adds `console-pricing-catalog` and
-`console-pricing-catalog-review` through the same fictional capture/redaction pipeline.
-
 Both apps' shots show the compact primary rail, the frosted top bar, and glass panels over the
 accent-washed backdrop, in the built-in palettes unless a row says otherwise. Connection drawers
 and dialogs are solid. The Usage & cost overview uses a taller viewport

@@ -2368,8 +2368,10 @@ def _blur(
         # Taller text needs coarser cells: at the size that hides body text, a large heading still
         # keeps its word shapes. No region is left more than three cells high.
         cell = max(8, (bottom - top) // 3)
+        # Cells are twice as wide as they are high. A monospaced letter is about one cell high and
+        # wide, so with square cells each letter keeps a column of its own and can be guessed.
         small = region.resize(
-            (max((right - left) // cell, 1), max((bottom - top) // cell, 1)),
+            (max((right - left) // (cell * 2), 1), max((bottom - top) // cell, 1)),
             Image.Resampling.BILINEAR,
         )
         smeared = small.resize(region.size, Image.Resampling.BILINEAR)
