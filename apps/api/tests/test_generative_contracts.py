@@ -481,7 +481,7 @@ async def test_draft_save_and_review_are_offline_but_apply_is_blocked(
     )
     # Raw setting names and codes never reach the page.
     assert not {"apiKey", "workloadIdentityFederation"} & set(shown.values())
-    assert any("No APIM resources" in impact for impact in plan.review.impact)
+    assert any("nobody gained or lost access" in impact for impact in plan.review.impact)
     assert plan.model_dump(by_alias=True)["executable"] is False
     assert plan.model_dump(by_alias=True)["executionBlockedReasons"]
     assert PublishPlan.model_validate_json(plan.model_dump_json()).executable is False

@@ -1437,13 +1437,9 @@ class PublishingService:
                 baseline="new" if not publication.applied_access else "partial",
                 target=review,
                 impact=[
-                    "Save and Review change MOSAIC records only. No APIM resources, grants, "
-                    "credentials, subscriptions or caller access are created or changed.",
-                    "Desired grants and caller methods do not authorize any caller until a "
-                    "separately supported governed apply succeeds. Existing applied access "
-                    "is unchanged; this blocked review is not an applied grant snapshot.",
-                    "Apply is refused server-side while execution blockers remain. Required "
-                    "enforcement is not silently removed.",
+                    "This review changed nothing in API Management, and nobody gained or lost "
+                    "access.",
+                    "Grants for this model take effect only after it's applied.",
                 ],
             ),
         )

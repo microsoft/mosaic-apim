@@ -96,11 +96,11 @@ identifiers and secrets blurred. Directory data and checks are simulated, not li
 **Guided Bedrock release.** Review pending gateway changes before an explicit apply, with
 registration, publication and usable caller access kept separate.
 
-<img src="docs/images/screenshots/console-register-vertex.png" width="720" alt="Native Vertex registration with fixed US multi-region and explicit unresolved execution warnings">
+<img src="docs/images/screenshots/console-register-vertex.png" width="720" alt="The Google Vertex AI registration form, with a warning that data leaves Azure">
 
-**Explicit native Vertex registration.** Save exact Gemini routing and authentication intent
-without calling Google; reviewed publication, executable gateway evidence and caller access remain
-separate.
+**Models outside Azure.** Register Gemini on Google Vertex AI, or any OpenAI-compatible provider,
+with a clear warning that data leaves Azure. Publishing waits until the gateway's part has been
+proven.
 
 <a id="light-and-dark"></a>
 <a id="administrator-console"></a>

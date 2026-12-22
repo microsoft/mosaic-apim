@@ -82,9 +82,7 @@ export function ExecutionReadiness({ plan }: { plan: PublishPlan }) {
     <Title3 as="h3" id="execution-readiness">{waiting > 0
       ? `Apply is waiting for ${waiting} gateway ${waiting === 1 ? 'check' : 'checks'}`
       : 'Apply is blocked'}</Title3>
-    <Text block>{waiting > 0
-      ? 'Apply turns on when each check has been proven on a real gateway. '
-      : ''}This review changed nothing in API Management and gave nobody access.</Text>
+    {waiting > 0 && <Text block>Apply turns on when each check has been proven on a real gateway.</Text>}
     {reasons.map((reason) => <Text block key={reason}>{reason}</Text>)}
     {checks.length > 0 && <ReadinessChecklist label="Gateway checks" items={checks} />}
   </section>

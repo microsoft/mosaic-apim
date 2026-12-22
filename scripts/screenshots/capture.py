@@ -2192,7 +2192,7 @@ SHOTS: list[Shot] = [
         "Register model endpoint",
         actions=(
             click_tab("OpenAI compatible"),
-            fill_textbox("Endpoint URL", "https://models.contoso.com/v1"),
+            fill_textbox("Endpoint URL", "https://models.contoso.com/openai/v1"),
             fill_textbox("Key Vault secret URI",
                          "https://kv-contoso-ai.vault.azure.net/secrets/demo-custom-key"),
             fill_text("Model 1 ID", "fictional/Exact-Model"),
