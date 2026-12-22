@@ -302,6 +302,12 @@ async def test_the_gateway_must_stay_in_the_endpoints_environment(confirmed: Non
     )
     with pytest.raises(ConflictError):
         await harness.service.plan(ACTOR, publication_id)
+    offered = {
+        item.deployment_name: item
+        for item in await harness.service.publishable_models(ACTOR, harness.gateway_id)
+    }
+    assert offered[MODEL].publishable is False and offered[MODEL].reviewable is False
+    assert "same environment" in (offered[MODEL].unpublishable_reason or "")
 
 
 async def test_a_custom_inherited_policy_is_not_bypassed(confirmed: None) -> None:

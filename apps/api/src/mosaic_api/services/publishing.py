@@ -1126,6 +1126,9 @@ class PublishingService:
                 policy_fit = token_capability.support == CapabilitySupport.AVAILABLE or unmetered
                 verdict = permits(catalog, gateway.environment, endpoint.environment)
                 observed = deployment if isinstance(deployment, ObservedModelDeployment) else None
+                other_environment = endpoint.is_governed_external() and (
+                    not endpoint.environment or endpoint.environment != gateway.environment
+                )
                 candidates.append(
                     PublishableModel(
                         model_endpoint_id=endpoint.id,
@@ -1138,15 +1141,20 @@ class PublishingService:
                         model_publisher=observed.model_publisher if observed else None,
                         capability=fit.capability,
                         api_shape=fit.api_shape,
-                        publishable=fit.publishable and policy_fit and bedrock_reason is None,
+                        publishable=(
+                            fit.publishable and policy_fit and bedrock_reason is None
+                            and not other_environment
+                        ),
                         reviewable=(
                             endpoint.is_governed_external()
-                            and bool(endpoint.environment)
-                            and endpoint.environment == gateway.environment
+                            and not other_environment
                             and verdict.level != VerdictLevel.BLOCKED
                         ),
                         unpublishable_reason=bedrock_reason or fit.unpublishable_reason or (
-                            token_capability.message if not policy_fit else None
+                            token_capability.message if not policy_fit
+                            else "A model outside Azure is published only through a gateway in the "
+                            "same environment as its endpoint." if other_environment
+                            else None
                         ),
                         token_limits_supported=(
                             token_capability.support == CapabilitySupport.AVAILABLE
