@@ -19,11 +19,17 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Literal, Protocol
 
-from mosaic_api.budgets import BLOCKED_COST_CENTERS_NAMED_VALUE, BLOCKED_LIST_PATTERN, budget_key
+from mosaic_api.budgets import (
+    BLOCKED_COST_CENTERS_NAMED_VALUE,
+    BLOCKED_LIST_PATTERN,
+    BUDGET_KEY_LENGTH,
+    budget_key,
+)
 from mosaic_api.domain import (
     COST_CENTER_CODE_PATTERN,
     COST_CENTER_HEADER,
     ON_BEHALF_HEADER,
+    SELF_HOSTED_CHAT_API_VERSION,
     ApiShape,
     AppliedCostCenterPool,
     EntitlementEnforcement,
@@ -53,6 +59,7 @@ from mosaic_api.integrations.backend_keys import (
     set_backend_key,
     strip_caller_credentials,
 )
+from mosaic_api.integrations.bedrock import BEDROCK_NOTES, MESSAGES_PATH, is_standalone
 from mosaic_api.integrations.policy import (
     METRIC_NAMESPACE,
     PublicationPolicy,
@@ -62,6 +69,7 @@ from mosaic_api.integrations.policy import (
     managed_identity_resource,
     shape_removed_headers,
 )
+from mosaic_api.role_budgets import BLOCKED_PEOPLE_NAMED_VALUES
 
 MAX_FRAGMENT_BYTES = 512 * 1024
 _GUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
@@ -115,7 +123,9 @@ DENIAL_TRACE_PREFIX = "mosaic-deny v=1"
 # client application. API Management refuses an empty one, and with it the whole call.
 TRACE_METADATA_ABSENT = "-"
 _DENIAL_REASON = re.compile(r"[a-z][a-z-]{1,31}")
-_STATUS_REASONS = {401: "Unauthorized", 403: "Forbidden", 503: "Service Unavailable"}
+_STATUS_REASONS = {
+    400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 503: "Service Unavailable",
+}
 _DENIED = "Model access denied."
 _GROUPS_OVERAGE_DENIED = (
     "Model access denied. Your token doesn't list your groups because you belong to too many; "
@@ -147,6 +157,18 @@ BUDGET_DENIED = (
 BLOCKED_LIST_UNREADABLE = (
     "Access is unavailable: this gateway's list of cost centers whose budgets block their calls "
     "isn't one MOSAIC wrote."
+)
+# The caller's key on the gateway's lists of blocked people. See ADR 0033.
+_PERSON_KEY = '(string)context.Variables["mosaic-person-key"]'
+_BLOCKED_PEOPLE = ", ".join('"{{' + name + '}}"' for name in BLOCKED_PEOPLE_NAMED_VALUES)
+PERSON_BUDGET_DENIED = (
+    '@("Access denied. You have used your own budget under cost center " + '
+    '(string)context.Variables["mosaic-cost-center"] + ", so your calls charged to it are refused '
+    'until the budget resets or an administrator changes it.")'
+)
+BLOCKED_PEOPLE_UNREADABLE = (
+    "Access is unavailable: this gateway's lists of people whose budgets block their calls aren't "
+    "ones MOSAIC wrote."
 )
 # Response headers the gateway adds from the limits that applied to a call.
 REMAINING_TOKENS_HEADER = "x-mosaic-remaining-tokens"
@@ -411,7 +433,11 @@ def _cost_center_ids(parent: ET.Element, grants: Sequence[AccessPolicyGrant]) ->
     _variable(parent, "mosaic-cost-center-id", _expression([*lines, 'return "";']))
 
 
-def append_budget_check(parent: ET.Element, grants: Sequence[AccessPolicyGrant]) -> None:
+def append_budget_check(
+    parent: ET.Element,
+    publication: AccessPolicyPublication,
+    grants: Sequence[AccessPolicyGrant],
+) -> None:
     """Refuse a call charged to a cost center whose budget blocks its calls. See ADR 0023.
 
     Runs once the grant and its cost center are known, and before anything counts the call. The
@@ -454,6 +480,71 @@ def append_budget_check(parent: ET.Element, grants: Sequence[AccessPolicyGrant])
         reason="budget",
         with_caller=True,
         message=BUDGET_DENIED,
+    )
+    _append_person_budget_check(parent, publication, grants, pattern)
+
+
+def _append_person_budget_check(
+    parent: ET.Element,
+    publication: AccessPolicyPublication,
+    grants: Sequence[AccessPolicyGrant],
+    pattern: str,
+) -> None:
+    """Refuse a call by someone who has used up their own budget under its cost center. ADR 0033.
+
+    The person is the validated token's, or for a key alone, the one its grant names. Their key is
+    a hash of the cost center's key and their object ID, so the lists hold no identities.
+    """
+
+    lines = [
+        f"var center = {_BUDGET_KEY};",
+        f"var person = {_CALLER};",
+        'var grant = (string)context.Variables["mosaic-grant"];',
+    ]
+    lines += [
+        f'if (person == "" && grant == {_literal(grant_counter_identity(publication, grant))}) '
+        f"{{ person = {_literal(grant.object_id.lower())}; }}"
+        for grant in grants
+        if not grant.is_group_grant
+    ]
+    lines += [
+        'if (center == "" || person == "") { return ""; }',
+        "var hash = System.Security.Cryptography.SHA256.Create().ComputeHash("
+        'System.Text.Encoding.UTF8.GetBytes(center + ":" + person));',
+        'return BitConverter.ToString(hash).Replace("-", "")'
+        f".Substring(0, {BUDGET_KEY_LENGTH}).ToLowerInvariant();",
+    ]
+    _variable(parent, "mosaic-person-key", _expression(lines))
+    _reject(
+        parent,
+        _expression(
+            [
+                f"var lists = new string[] {{ {_BLOCKED_PEOPLE} }};",
+                "foreach (var blocked in lists) {",
+                "    if (!System.Text.RegularExpressions.Regex.IsMatch(blocked, "
+                f"{pattern})) {{ return true; }}",
+                "}",
+                "return false;",
+            ]
+        ),
+        reason="person-budget-list",
+        with_caller=True,
+        code=503,
+        message=BLOCKED_PEOPLE_UNREADABLE,
+    )
+    _reject(
+        parent,
+        _expression(
+            [
+                f"var lists = new string[] {{ {_BLOCKED_PEOPLE} }};",
+                f"var key = {_PERSON_KEY};",
+                'return key != "" && ("," + String.Join(",", lists) + ",")'
+                '.Contains("," + key + ",");',
+            ]
+        ),
+        reason="person-budget",
+        with_caller=True,
+        message=PERSON_BUDGET_DENIED,
     )
 
 
@@ -1238,7 +1329,7 @@ def _authentication(
 
     _select_grant(fragment)
     _cost_center_ids(fragment, grants)
-    append_budget_check(fragment, grants)
+    append_budget_check(fragment, publication, grants)
 
 
 def _resolve_token_grant(
@@ -1308,6 +1399,34 @@ def _operation_guard(
             else "This operation is not available with governed token limits."
         ),
     )
+    if publication.api_shape == ApiShape.VERTEX_GEMINI:
+        bindings = " || ".join(
+            f"(context.Operation.Id == {_literal(op.name)} && "
+            f"context.Request.OriginalUrl.Path.EndsWith({_literal(op.url_template)}, "
+            "StringComparison.Ordinal))"
+            for op in operations
+        )
+        _reject(
+            fragment, f"@(!({bindings}))", reason="model", with_caller=True,
+            message="The native operation must match this publication's exact model route.",
+        )
+        _reject(
+            fragment,
+            _expression([
+                "if (context.Request.Body == null) { return true; }",
+                "try {",
+                "    var body = context.Request.Body.As<JObject>(preserveContent: true);",
+                "    if (body == null) { return true; }",
+                '    var model = body["model"];',
+                "    return model != null && (model.Type != JTokenType.String ||",
+                "        !String.Equals((string)model, "
+                f"{_literal(publication.deployment_name)}, StringComparison.Ordinal));",
+                "} catch { return true; }",
+            ]),
+            reason="model", with_caller=True,
+            message="The request must not override this publication's native model binding.",
+        )
+        return
     unscoped = [op for op in operations if not op.url_template.startswith("/openai/deployments/")]
     if unscoped:
         needs_model = " || ".join(f"context.Operation.Id == {_literal(op.name)}" for op in unscoped)
@@ -1822,10 +1941,14 @@ def _facets(
 
 def governed_operations(publication: Publication) -> tuple[OperationSpec, ...]:
     supported = (
-        _ANTHROPIC_OPERATIONS
+        {"generate-content", "stream-generate-content"}
+        if publication.api_shape == ApiShape.VERTEX_GEMINI
+        else _ANTHROPIC_OPERATIONS
         if publication.api_shape == ApiShape.ANTHROPIC_MESSAGES
         else _SUPPORTED_OPERATIONS
     )
+    if publication.is_self_hosted():
+        supported = frozenset({"chat-completions"})
     operations = tuple(
         op for op in operations_for(publication) if op.name in supported and op.method == "POST"
     )
@@ -1834,19 +1957,78 @@ def governed_operations(publication: Publication) -> tuple[OperationSpec, ...]:
     return operations
 
 
+def _bedrock_request_guard(fragment: ET.Element) -> None:
+    # Sonnet 5's documented 128K provider bound is not a MOSAIC generation default.
+    _reject(
+        fragment,
+        _expression([
+            'var version = context.Request.Headers.GetValueOrDefault("anthropic-version", "");',
+            'if (version != "" && version != "2023-06-01") { return true; }',
+            'if (context.Request.Headers.ContainsKey("anthropic-beta")) { return true; }',
+            "try {",
+            "var body = context.Request.Body.As<JObject>(preserveContent: true);",
+            'if (body["anthropic_beta"] != null || body["anthropic_version"] != null) '
+            "{ return true; }",
+            'var maximum = body["max_tokens"];',
+            "if (maximum == null || maximum.Type != JTokenType.Integer ||",
+            "    (decimal)maximum <= 0 || (decimal)maximum > 128000) { return true; }",
+            'var stream = body["stream"];',
+            "if (stream != null && stream.Type != JTokenType.Boolean) { return true; }",
+            'var thinking = body["thinking"];',
+            'if (thinking != null && (!(thinking is JObject) || '
+            '((string)thinking["type"] != "adaptive" && '
+            '(string)thinking["type"] != "disabled") || '
+            'thinking["budget_tokens"] != null)) { return true; }',
+            'var tier = body["service_tier"];',
+            'if (tier != null) { return true; }',
+            'var messages = body["messages"] as JArray;',
+            "if (messages == null || messages.Count == 0) { return true; }",
+            'var tools = body["tools"] as JArray;',
+            'if (body["tools"] != null && tools == null) { return true; }',
+            "if (tools != null) { foreach (var tool in tools) {",
+            'if (!(tool is JObject)) { return true; }',
+            'var type = (string)tool["type"];',
+            'if (type == null || type == "custom") {',
+            'if (!(tool["input_schema"] is JObject)) { return true; }',
+            '} else if (type != "computer_toolset_20260801" && '
+            'type != "browser_toolset_20260801" && type != "bash_20250124" && '
+            'type != "text_editor_20250728" && type != "memory_20250818") { return true; }',
+            "} }",
+            "return false;",
+            "} catch { return true; }",
+        ]),
+        reason="request",
+        code=400,
+        with_caller=True,
+        message=(
+            "Invalid or unsupported Bedrock Messages request. Use max_tokens from 1 to "
+            "128000, native client tools, adaptive/disabled thinking, omit service_tier "
+            "and anthropic-version 2023-06-01 without beta headers."
+        ),
+    )
+
+
 def render_governed_policy(
     publication: Publication,
     snapshot: ModelAccessSnapshot,
     *,
     delegated_scope: str = "Models.Invoke",
     application_role: str = "Models.Invoke.Application",
+    self_hosted_gateway: str | None = None,
 ) -> PublicationPolicy:
     """Return in-process XML and redacted facets; reject unsafe intent with ValidationError.
 
     The supplied snapshot, rather than mutable publication access settings or grants, is the
     authority for this rendering. Only the publication's identity and routing metadata are used.
     """
+    if publication.api_shape in {ApiShape.VERTEX_GEMINI, ApiShape.OPENAI_CHAT}:
+        raise ValidationError(
+            "External model execution policies are unproved. Use offline draft review; "
+            "no forwarding policy can be rendered for this contract."
+        )
     _validate(publication, snapshot)
+    if publication.is_self_hosted() != (self_hosted_gateway is not None):
+        raise ValidationError("The reviewed policy must name the exact self-hosted runtime.")
     operations = governed_operations(publication)
     grants = sorted(
         (grant for grant in snapshot.grants if grant.enabled),
@@ -1865,6 +2047,8 @@ def render_governed_policy(
             application_role=application_role,
         )
         _operation_guard(fragment, publication, operations)
+        if is_standalone(publication):
+            _bedrock_request_guard(fragment)
         _variable(
             fragment,
             "mosaic-mcp-call",
@@ -1905,17 +2089,36 @@ def render_governed_policy(
                 removed_query_parameters=("subscription-key",),
             )
         add_shape_headers(fragment, publication.api_shape)
+        if is_standalone(publication):
+            for header in fragment.findall("set-header[@name='anthropic-version']"):
+                header.set("exists-action", "override")
+            for name in (
+                "X-Amz-Security-Token", "X-Amz-Date", "X-Amz-Content-Sha256",
+                "X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Signature",
+                "X-Amz-SignedHeaders", "X-Amz-Expires", "Host",
+                "X-Amzn-Bedrock-GuardrailIdentifier", "X-Amzn-Bedrock-GuardrailVersion",
+                "X-Amzn-Bedrock-Trace", "X-Amzn-Bedrock-PerformanceConfig-Latency",
+                "X-Amzn-Bedrock-Service-Tier", "anthropic-workspace-id",
+            ):
+                ET.SubElement(fragment, "set-header", {"name": name, "exists-action": "delete"})
+            ET.SubElement(
+                fragment, "rewrite-uri",
+                {"template": MESSAGES_PATH, "copy-unmatched-params": "false"},
+            )
         if key_name is not None:
             set_backend_key(fragment, shape=publication.api_shape, named_value=key_name)
         else:
+            auth_attributes = {
+                "resource": managed_identity_resource(
+                    publication.api_shape, azure_cloud=snapshot.azure_cloud
+                )
+            }
+            if self_hosted_gateway is not None:
+                auth_attributes["authentication-provider"] = "WorkloadIdentity"
             ET.SubElement(
                 fragment,
                 "authentication-managed-identity",
-                {
-                    "resource": managed_identity_resource(
-                        publication.api_shape, azure_cloud=snapshot.azure_cloud
-                    ),
-                },
+                auth_attributes,
             )
         ET.SubElement(fragment, "set-backend-service", {"backend-id": publication.backend_name})
         if snapshot.publication_enforcement is not None:
@@ -1935,12 +2138,79 @@ def render_governed_policy(
 
     policies = ET.Element("policies")
     inbound = ET.SubElement(policies, "inbound")
+    if self_hosted_gateway is not None:
+        _reject(
+            inbound,
+            "@(context.Deployment.Gateway == null || context.Deployment.Gateway.IsManaged"
+            f" || context.Deployment.Gateway.Id != {_literal(self_hosted_gateway)})",
+            reason="wrong-runtime",
+            message="This API is not available on this gateway.",
+        )
+        _reject(
+            inbound,
+            _expression([
+                "var query = context.Request.OriginalUrl.Query;",
+                'var names = query.Keys.Where(name => String.Equals(name, "api-version", '
+                "StringComparison.OrdinalIgnoreCase)).ToArray();",
+                'if (names.Length != 1 || names[0] != "api-version") { return true; }',
+                "var values = query[names[0]];",
+                "return values == null || values.Length != 1"
+                f" || values[0] != {_literal(SELF_HOSTED_CHAT_API_VERSION)};",
+            ]),
+            reason="api-version",
+            code=400,
+            message=f"Send one api-version parameter with value {SELF_HOSTED_CHAT_API_VERSION}.",
+        )
     ET.SubElement(inbound, "base")
     ET.SubElement(inbound, "include-fragment", {"fragment-id": publication.fragment_name})
-    for section in ("backend", "outbound", "on-error"):
-        ET.SubElement(ET.SubElement(policies, section), "base")
+    if is_standalone(publication):
+        ET.SubElement(
+            ET.SubElement(policies, "backend"), "forward-request",
+            {"buffer-response": "false", "follow-redirects": "false"},
+        )
+        outbound = ET.SubElement(policies, "outbound")
+        ET.SubElement(outbound, "base")
+        for name in ("Location", "x-amzn-requestid", "x-amzn-errortype", "x-amz-request-id"):
+            ET.SubElement(outbound, "set-header", {"name": name, "exists-action": "delete"})
+        redirected = ET.SubElement(
+            ET.SubElement(outbound, "choose"), "when",
+            {"condition": "@(context.Response.StatusCode >= 300 && "
+             "context.Response.StatusCode < 400)"},
+        )
+        response = ET.SubElement(redirected, "return-response")
+        ET.SubElement(response, "set-status", {"code": "502", "reason": "Bad Gateway"})
+        header = ET.SubElement(
+            response, "set-header", {"name": "Content-Type", "exists-action": "override"}
+        )
+        ET.SubElement(header, "value").text = "application/json"
+        ET.SubElement(response, "set-body").text = (
+            '{"type":"error","error":{"type":"api_error",'
+            '"message":"The model backend returned an unsupported redirect."}}'
+        )
+        ET.SubElement(ET.SubElement(policies, "on-error"), "base")
+    else:
+        backend = ET.SubElement(policies, "backend")
+        if self_hosted_gateway is None:
+            ET.SubElement(backend, "base")
+        else:
+            # The self-hosted profile refuses custom inherited policy before replacing
+            # the backend forward, so SSE can stream without dropping customer policy.
+            ET.SubElement(backend, "forward-request", {"buffer-response": "false"})
+        for section in ("outbound", "on-error"):
+            ET.SubElement(ET.SubElement(policies, section), "base")
     api_policy_xml = _serialize(policies)
     facets, unrecognized = _facets(publication, snapshot, fragment, policies, operations)
+    if is_standalone(publication):
+        facets.append(PolicyFacet(
+            kind=PolicyFacetKind.AUTHORIZATION,
+            element="forward-request",
+            section=PolicySection.BACKEND,
+            summary="Owns one unbuffered Bedrock inference forward; redirects are refused.",
+            details=list(BEDROCK_NOTES),
+            attributes={"buffer-response": "false", "follow-redirects": "false",
+                        "inherited-backend": "intentionally replaced"},
+            managed_by_mosaic=True,
+        ))
     return PublicationPolicy(
         fragment_xml=fragment_xml,
         api_policy_xml=api_policy_xml,

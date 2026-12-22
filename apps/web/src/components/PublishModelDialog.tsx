@@ -9,6 +9,7 @@ import {
   DialogTitle,
   Field,
   Input,
+  Link,
   MessageBar,
   MessageBarBody,
   MessageBarTitle,
@@ -35,6 +36,7 @@ import { runtimeConfig } from '../runtime-config'
 import type {
   ApiShape,
   Gateway,
+  GatewayRuntimeChoice,
   PublishedResourceKind,
   Publication,
   PublishableModel,
@@ -50,10 +52,14 @@ import { ErrorState, Loading } from './AsyncState'
 import { useFocusAwareAnnounce } from './useFocusAwareAnnounce'
 import { PolicyCapabilityError } from './PolicyCapabilityFeedback'
 import { ChangeReview, TechnicalExecution } from './ChangeReview'
+import { GatewayRuntimePicker, azureManaged, runtimeRefusal, useGatewayRuntimes } from './GatewayRuntimePicker'
 import { EnvironmentBadge } from './EnvironmentBadge'
 import { PolicyFacetItem } from './PolicyFacets'
 import { ModelAccessReview } from './ModelAccessReview'
 import { ModelAccessRecovery } from './ModelAccessRecovery'
+import { GuidedRelease } from './GuidedRelease'
+import { ExternalEndpointGuidance } from './ExternalEndpointFields'
+import { isExternalModelProvider } from '../key-endpoint'
 import { WorkspaceDialog, WorkspaceDialogActions, WorkspaceDialogContent } from './WorkspaceDialog'
 import styles from './ImportFromGatewayDialog.module.css'
 
@@ -84,6 +90,8 @@ const actionLabels: Record<PublishAction, string> = {
 }
 
 const kindLabels: Record<PublishedResourceKind, string> = {
+  gatewayApi: 'Gateway–API association',
+  publicationBinding: 'APIM publication binding',
   namedValue: 'Named value',
   policyFragment: 'Policy fragment',
   backend: 'Backend',
@@ -101,6 +109,8 @@ const shapeLabels: Record<ApiShape, string> = {
   azureOpenAi: 'Azure OpenAI API',
   foundryModels: 'Foundry Models API',
   anthropicMessages: 'Anthropic Messages API',
+  vertexGemini: 'Google Vertex Gemini API',
+  openAiChat: 'OpenAI-compatible Chat Completions',
 }
 
 function tokenCapability(model: PublishableModel | null, gatewayId: string): PolicyCapability | null {
@@ -117,12 +127,21 @@ function supportsTokenLimits(model: PublishableModel | null, gatewayId: string):
   return tokenCapability(model, gatewayId)?.support === 'available'
 }
 
+function selfHostedModel(model: PublishableModel) {
+  return model.provider === 'azureOpenAi' && model.apiShape === 'azureOpenAi'
+    && model.capability === 'chat' && !model.declared
+}
+
 function isPublishable(model: PublishableModel, gatewayId: string): boolean {
   const support = tokenCapability(model, gatewayId)?.support
   return model.publishable === true && (
     support === 'available'
     || (support === 'unavailable' && model.tokenLimitsSupported === false)
   )
+}
+
+function isReviewable(model: PublishableModel, gatewayId: string): boolean {
+  return isPublishable(model, gatewayId) || model.reviewable === true
 }
 
 function publicationBlockReason(model: PublishableModel, gatewayId: string): string {
@@ -368,6 +387,9 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
   const queryClient = useQueryClient()
   const [step, setStep] = useState<Step>(initialReview ? 'review' : 'choose')
   const [gatewayId, setGatewayId] = useState(initialReview?.publication.gatewayId ?? '')
+  const [runtimeChoice, setRuntimeChoice] = useState<GatewayRuntimeChoice>(
+    initialReview?.publication.runtimeTarget ?? azureManaged,
+  )
   const [modelKey, setModelKey] = useState('')
   const [form, setForm] = useState<FormState>(() => initialForm(null, ''))
   const [publication, setPublication] = useState<Publication | null>(initialReview?.publication ?? null)
@@ -391,6 +413,10 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
   const gatewayOptions: Gateway[] = useMemo(() => gateways.data ?? [], [gateways.data])
   const catalog = useEnvironmentCatalog()
   const selectedGateway = gatewayOptions.find((gateway) => gateway.id === gatewayId)
+  const runtimes = useGatewayRuntimes(gatewayId, open && !reviewingExistingPlan)
+  const isLocal = runtimeChoice.kind === 'selfHosted'
+  const localRuntime = isLocal ? runtimes.data?.find((row) => row.id === runtimeChoice.runtimeId) : undefined
+  const runtimeUnavailable = isLocal && (!localRuntime || runtimes.isError || Boolean(runtimeRefusal(selectedGateway, localRuntime)))
 
   useEffect(() => {
     if (!open || reviewingExistingPlan) {
@@ -417,12 +443,25 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
   const selectedModel = models.find(
     (model) => `${model.modelEndpointId}:${model.deploymentName}` === modelKey,
   ) ?? null
+  const bedrock = (publication?.provider ?? selectedModel?.provider) === 'awsBedrock'
+  const externalProvider = publication?.provider ?? selectedModel?.provider
+  const external = isExternalModelProvider(externalProvider)
+  const guided = bedrock || external
+
+  function canReviewModel(model: PublishableModel): boolean {
+    return isLocal
+      ? selfHostedModel(model) && isPublishable(model, gatewayId)
+      : isReviewable(model, gatewayId)
+  }
 
   const createAndPlan = useMutation({
     mutationKey,
     mutationFn: async () => {
       if (!selectedModel) throw new Error('Choose a model before reviewing the plan.')
-      if (!isPublishable(selectedModel, gatewayId)
+      if (runtimeUnavailable || (isLocal && !selfHostedModel(selectedModel))) {
+        throw new Error('The selected self-hosted runtime or model is unavailable. Choose a supported runtime explicitly.')
+      }
+      if (!canReviewModel(selectedModel)
         || form.tokenLimits !== supportsTokenLimits(selectedModel, gatewayId)) {
         throw new Error('Publication support has changed or is not confirmed. Your draft is retained. Return to the model list, refresh models, and select the deployment again.')
       }
@@ -433,20 +472,36 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
         displayName: form.displayName.trim() || undefined,
         apiName: form.apiName.trim() || undefined,
         apiPath: form.apiPath.trim() || undefined,
-        productName: form.productName.trim() || undefined,
-        subscriptionRequired: form.subscriptionRequired,
+        productName: isLocal ? undefined : form.productName.trim() || undefined,
+        subscriptionRequired: isLocal ? false : form.subscriptionRequired,
+        runtimeTarget: runtimeChoice,
+        ...(isLocal ? { governedAccess: { keysEnabled: false, entraEnabled: true } } : {}),
         enforcement: form.tokenLimits ? buildEnforcement(form) : null,
+        ...(guided ? { governedAccess: { keysEnabled: true, entraEnabled: true } } : {}),
       })
-      const createdPlan = await api.createPublishPlan(created.id)
+      const createdPlan = guided ? null : await api.createPublishPlan(created.id)
       return { created, createdPlan }
     },
     onSuccess: ({ created, createdPlan }) => {
-      setEditContext(creationContext(createdPlan))
+      if (createdPlan) setEditContext(creationContext(createdPlan))
       setPublication(created)
       setPlan(createdPlan)
       setReviewMessage('')
       setStep('review')
       void queryClient.invalidateQueries({ queryKey: ['publications'] })
+    },
+  })
+  const reviewSaved = useMutation({
+    onMutate: () => { apply.reset() },
+    mutationFn: async () => {
+      if (!publication) throw new Error('Save the publication draft before reviewing.')
+      return api.createPublishPlan(publication.id)
+    },
+    onSuccess: (freshPlan) => {
+      setPlan(freshPlan)
+      setInvalidPlan(false)
+      setReviewMessage('')
+      setStep('review')
     },
   })
 
@@ -467,6 +522,10 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
       setInvalidPlan(true)
       setRefreshError(null)
       setReviewMessage(error instanceof Error ? error.message : 'The publish plan is stale.')
+      if (publication.provider === 'awsBedrock' || isExternalModelProvider(publication.provider)) {
+        setStep('review')
+        return
+      }
       try {
         const freshPlan = await api.createPublishPlan(publication.id)
         setPlan(freshPlan)
@@ -480,6 +539,15 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
   })
   const applyError =
     apply.error && (apply.error as { status?: number }).status !== 409 ? apply.error : null
+  const refreshEvidence = useMutation({
+    mutationFn: () => api.createPublishPlan(publication!.id),
+    onSuccess: (freshPlan) => {
+      setPlan(freshPlan)
+      setInvalidPlan(false)
+      setRefreshError(null)
+    },
+    onError: (error) => { setInvalidPlan(true); setRefreshError(error) },
+  })
 
   const run = useQuery({
     queryKey: ['publish-run', publication?.id, runId],
@@ -521,7 +589,7 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
   const outcome = {
     choose: null,
     configure: createAndPlan.error,
-    review: apply.error,
+    review: apply.error ?? reviewSaved.error ?? reviewSaved.data ?? null,
     apply: finishedRun?.id ?? null,
   }[step]
   const shownRef = useRef({ step, outcome })
@@ -536,7 +604,8 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
     target?.focus()
   }, [open, step, outcome])
 
-  const canConfigure = Boolean(gatewayId && selectedModel && isPublishable(selectedModel, gatewayId))
+  const canConfigure = Boolean(gatewayId && selectedModel && !runtimeUnavailable
+    && canReviewModel(selectedModel))
   const tokenLimits = form.tokenLimits
   const capabilityChanged = !canConfigure || tokenLimits !== supportsTokenLimits(selectedModel, gatewayId)
   const selectedCapability = tokenCapability(selectedModel, gatewayId)
@@ -544,7 +613,12 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
     !capabilityChanged && form.apiName.trim() && form.apiPath.trim()
     && (!tokenLimits || form.counterKeyExpression.trim()),
   )
-  const missingAccessReview = Boolean(publication?.governedAccess && !plan?.accessSnapshot)
+  const runtimeBlocked = Boolean(plan?.runtimeReview?.blockers.length)
+  const executionBlocked = Boolean(plan && (
+    plan.executable === false || (external && plan.executable !== true)
+    || (plan.executionBlockedReasons?.length ?? 0) > 0
+  ))
+  const missingAccessReview = Boolean(!executionBlocked && publication?.governedAccess && !plan?.accessSnapshot)
   const createEnvironmentBlocked = environmentBlockedVerdict(createAndPlan.error)
   const applyEnvironmentBlocked = environmentBlockedVerdict(apply.error)
   // Applying writes every step, unchanged ones included, so a plan that changes nothing can't be applied.
@@ -552,28 +626,58 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
     plan && plan.steps.length > 0 && plan.steps.every((planStep) => planStep.action === 'noChange'),
   )
 
-  const title = initialReview?.plan.accessSnapshot ? 'Review model access' : initialReview ? 'Review model changes' : 'Publish a model'
-  const pending = createAndPlan.isPending || apply.isPending || Boolean(runId && (!currentRun || currentRun.status === 'running'))
-  const actions = (requestClose: () => void) => <WorkspaceDialogActions>
+  const title = executionBlocked ? 'Offline review'
+    : initialReview?.plan.accessSnapshot ? 'Review model access' : initialReview ? 'Review model changes' : 'Publish a model'
+  const pending = createAndPlan.isPending || reviewSaved.isPending || apply.isPending
+    || Boolean(runId && (!currentRun || currentRun.status === 'running'))
+  const actions = (requestClose: () => void) => <WorkspaceDialogActions
+    className={plan?.runtimeReview ? styles.runtimeReviewActions : undefined}>
     <Button appearance="secondary" disabled={pending} onClick={requestClose}>Close</Button>
     {step === 'configure' && <Button onClick={() => setStep('choose')}>Previous step</Button>}
-    {step === 'review' && !reviewingExistingPlan && <Button onClick={() => setStep('configure')}>Previous step</Button>}
+    {step === 'review' && !reviewingExistingPlan && !guided && <Button onClick={() => setStep('configure')}>Previous step</Button>}
     {step === 'choose' && <Button appearance="primary" disabled={!canConfigure} onClick={() => setStep('configure')}>Configure</Button>}
     {step === 'configure' && <Button appearance="primary" disabled={!canReview} disabledFocusable={createAndPlan.isPending}
-      onClick={() => createAndPlan.mutate()}>{createAndPlan.isPending ? 'Creating plan…' : 'Review plan'}</Button>}
-    {step === 'review' && <Button appearance="primary" disabled={invalidPlan || missingAccessReview || nothingToApply} disabledFocusable={apply.isPending}
-      onClick={() => apply.mutate()}>{apply.isPending ? 'Applying…' : 'Apply all pending changes'}</Button>}
+      onClick={() => createAndPlan.mutate()}>{createAndPlan.isPending ? (guided ? 'Saving draft…' : 'Creating plan…') : guided ? 'Save publication draft' : 'Review plan'}</Button>}
+    {step === 'review' && guided && (!plan || invalidPlan) && <Button appearance="primary"
+      disabledFocusable={reviewSaved.isPending} onClick={() => reviewSaved.mutate()}>
+      {reviewSaved.isPending ? 'Reviewing…' : 'Review publication'}
+    </Button>}
+    {step === 'review' && plan?.runtimeReview && <Button disabledFocusable={refreshEvidence.isPending}
+      onClick={() => { if (!refreshEvidence.isPending) refreshEvidence.mutate() }}>Refresh evidence</Button>}
+    {step === 'review' && (!guided || (plan && !invalidPlan)) && <Button appearance="primary"
+      disabled={invalidPlan || missingAccessReview || nothingToApply || executionBlocked
+        || runtimeBlocked || refreshEvidence.isPending} disabledFocusable={apply.isPending}
+      onClick={() => apply.mutate()}>{apply.isPending ? 'Applying…' : guided ? 'Apply reviewed plan' : 'Apply all pending changes'}</Button>}
   </WorkspaceDialogActions>
   const content = (requestClose: () => void) => (
         <>
           <WorkspaceDialogContent>
+            <GuidedRelease enabled={guided} stage={step === 'apply'
+              ? currentRun?.status === 'succeeded' ? 'connect' : 'apply' : 'review'}
+              guidance={external ? <ExternalEndpointGuidance vertex={externalProvider === 'googleVertex'} /> : <>
+                <h3>What changes access</h3>
+                <p>Saving registers configuration or publication intent. It does not call AWS,
+                  change the gateway or grant access.</p>
+                <p>Review shows the exact changes and affected grants. Only Apply reviewed plan
+                  changes API Management.</p>
+                <p>A connection is usable only with an applied grant, an allowed authentication
+                  method and working upstream credentials. Approval alone is not runtime access.</p>
+                <h3>Native Messages</h3>
+                <p>Client-side tools, images, adaptive thinking and prompt caching use native JSON
+                  and SSE. Your application executes tools. Thinking consumes output tokens.</p>
+                <p>Aggregate call and token limits are safeguards, not a per-request generation cap.
+                  Cache cost is unknown without separate read and write counts.</p>
+              </>}>
             <div className={styles.intro}>
-              <Text>Preview the changes MOSAIC would apply. Nothing changes until you apply all pending changes.</Text>
+              <Text>{executionBlocked
+                ? 'Review saved configuration and unresolved execution evidence. This review cannot change the gateway or caller access.'
+                : 'Preview the changes MOSAIC would apply. Nothing changes until you apply all pending changes.'}</Text>
               {runtimeConfig.authMode === 'local' && (
                 <Text>Local development mode: responses may be simulated and do not prove a live APIM change.</Text>
               )}
               <Text ref={stepRef} tabIndex={-1} size={200}>
-                Step {['choose', 'configure', 'review', 'apply'].indexOf(step) + 1} of 4
+                {guided ? 'Endpoint registration is saved. Publication and access are separate.'
+                  : `Step ${['choose', 'configure', 'review', 'apply'].indexOf(step) + 1} of 4`}
               </Text>
             </div>
 
@@ -603,6 +707,8 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
                     ))}
                   </Select>
                 </Field>
+                {selectedGateway && <GatewayRuntimePicker gateway={selectedGateway} choice={runtimeChoice}
+                  onChange={setRuntimeChoice} runtimes={runtimes} />}
                 {selectedGateway && (
                   <Text size={200}>
                     Gateway environment:{' '}
@@ -644,11 +750,13 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
                       <TableBody>
                         {visibleModels.map((model) => {
                           const key = `${model.modelEndpointId}:${model.deploymentName}`
-                          const publishableRow = isPublishable(model, gatewayId)
+                          const localUnsupported = isLocal && !selfHostedModel(model)
+                          const publishableRow = isPublishable(model, gatewayId) && !localUnsupported
+                          const reviewableRow = canReviewModel(model)
                           const environmentBlocked = model.environmentVerdict.level === 'blocked'
                           const environmentWarning = model.environmentVerdict.level === 'warning'
                           const blockedReasons = [
-                            !publishableRow
+                            localUnsupported ? 'The selected self-hosted runtime supports only governed Azure OpenAI Chat.' : !publishableRow
                               ? publicationBlockReason(model, gatewayId)
                               : null,
                             environmentBlocked ? model.environmentVerdict.reason : null,
@@ -661,7 +769,7 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
                                 <Checkbox
                                   aria-label={`Publish ${model.deploymentName}`}
                                   checked={modelKey === key}
-                                  disabled={!publishableRow || environmentBlocked}
+                                  disabled={!reviewableRow || environmentBlocked}
                                   onChange={(_, data) => {
                                     setModelKey(data.checked ? key : '')
                                     if (data.checked) setForm(initialForm(model, gatewayId))
@@ -681,7 +789,7 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
                                   {model.publicationStatus && <Badge appearance="tint">{model.publicationStatus}</Badge>}
                                   {(!publishableRow || environmentBlocked) && (
                                     <>
-                                      <Badge appearance="tint" color="warning">Not publishable</Badge>
+                                      <Badge appearance="tint" color="warning">{reviewableRow ? 'Review only' : 'Not publishable'}</Badge>
                                       <Text size={200}>
                                         {blockedReasons}
                                       </Text>
@@ -690,7 +798,9 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
                                   {environmentWarning && <Text size={200}>{model.environmentVerdict.reason}</Text>}
                                 </div>
                               </TableCell>
-                              <TableCell><RuntimeAccessNote model={model} /></TableCell>
+                              <TableCell>{isLocal
+                                ? <Text size={200}>Verify the selected runtime in review</Text>
+                                : <RuntimeAccessNote model={model} />}</TableCell>
                             </TableRow>
                           )
                         })}
@@ -712,14 +822,15 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
                 <Field label="API path" required>
                   <Input value={form.apiPath} onChange={(_, data) => setForm({ ...form, apiPath: data.value })} />
                 </Field>
-                <Field label="Product name">
+                {!isLocal && <><Field label="Product name">
                   <Input value={form.productName} onChange={(_, data) => setForm({ ...form, productName: data.value })} />
                 </Field>
                 <Switch
                   checked={form.subscriptionRequired}
                   label="Subscription required"
                   onChange={(_, data) => setForm({ ...form, subscriptionRequired: Boolean(data.checked) })}
-                />
+                /></>}
+                {isLocal && <Text block>Entra only. This publication has no APIM product or caller subscription key.</Text>}
                 {capabilityChanged && (
                   <MessageBar intent="warning">
                     <MessageBarBody>
@@ -789,15 +900,25 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
               </div>
             )}
 
-            {step === 'review' && plan && (
-              <div className={styles.nameCell}>
+            {step === 'review' && guided && (!plan || invalidPlan) && <div role="status"
+              ref={outcomeRef} tabIndex={-1}>
+              <Title3 as="h3">{invalidPlan ? 'Review required again' : 'Publication draft saved'}</Title3>
+              <Text block>{invalidPlan ? reviewMessage : 'No gateway changes or access grants have been applied. Review publication to inspect the exact proposed changes.'}</Text>
+            </div>}
+            {reviewSaved.isError && <div ref={outcomeRef} tabIndex={-1}>
+              <ErrorState context="action" title="Unable to review publication"
+                error={reviewSaved.error} announcementKey={reviewSaved.submittedAt} />
+            </div>}
+            {step === 'review' && plan && (!guided || !invalidPlan) && (
+              <div className={styles.nameCell} ref={guided ? outcomeRef : undefined}
+                tabIndex={guided ? -1 : undefined}>
                 {reviewMessage && (
                   <AnnounceProvider value={announcement}><div ref={applyError ? undefined : outcomeRef} tabIndex={-1}>
                     <MessageBar intent="warning">
                       <MessageBarBody>
                         <MessageBarTitle>MOSAIC didn't apply the plan you reviewed</MessageBarTitle>
                         {reviewMessage}
-                        {!invalidPlan && (
+                        {!invalidPlan && !guided && (
                           <Text block>MOSAIC has already re-planned. Review the fresh plan below before you apply it.</Text>
                         )}
                       </MessageBarBody>
@@ -809,8 +930,21 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
                     <MessageBarBody>This plan lists no resource operations. It is not a live verification of gateway behavior.</MessageBarBody>
                   </MessageBar>
                 )}
+                {executionBlocked && (
+                  <MessageBar intent="warning">
+                    <MessageBarBody>
+                      <MessageBarTitle>Offline review only - Apply is blocked</MessageBarTitle>
+                      {(plan.executionBlockedReasons?.length ? plan.executionBlockedReasons
+                        : ['Executable gateway evidence is missing. Request a fresh review.']).map(reason => (
+                        <Text block key={reason}>{reason}</Text>
+                      ))}
+                      <Text block>No APIM changes or caller access result from this review.</Text>
+                    </MessageBarBody>
+                  </MessageBar>
+                )}
                 <ChangeReview plan={plan} context={editContext} />
-                {plan.warnings.map((warning) => (
+                {plan.warnings.filter(warning => !executionBlocked
+                  || !plan.executionBlockedReasons?.includes(warning)).map((warning) => (
                   <MessageBar key={warning} intent="warning" layout="multiline">
                     <MessageBarBody><MessageBarTitle>Plan warning</MessageBarTitle>{warning}</MessageBarBody>
                   </MessageBar>
@@ -820,7 +954,7 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
                     <MessageBarBody>The governed-access snapshot is missing. Close and request a fresh model plan; access changes cannot be applied without reviewing all target grants.</MessageBarBody>
                   </MessageBar>
                 )}
-                <TechnicalExecution plan={plan}>
+                {!executionBlocked && <TechnicalExecution plan={plan}>
                 <ModelAccessReview plan={plan} />
                 <Title3 as="h3">Plan steps</Title3>
                 <div className={styles.tableScroll}>
@@ -858,7 +992,7 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
                     </ul>
                   </>
                 )}
-                </TechnicalExecution>
+                </TechnicalExecution>}
                 {applyEnvironmentBlocked && (
                   <MessageBar intent="error">
                     <MessageBarBody>
@@ -885,8 +1019,17 @@ function PublishModelSession({ open, mutationKey, onClose, onPublished, initialR
                     <RunResult run={currentRun} />
                   </div></AnnounceProvider>
                 )}
+                {guided && currentRun?.status === 'succeeded' && <section>
+                  <Title3 as="h3">Grant and connect</Title3>
+                  <Text block>Publication apply is complete. Review the applied grant snapshot above;
+                    it determines who has access. Saving or approving another grant does not apply it.</Text>
+                  <Text block>Create or select a grant, then review and apply its model access changes.
+                    Callers get connection details through their existing portal access.</Text>
+                  <Link href="/entitlements">Manage access grants</Link>
+                </section>}
               </div>
             )}
+            </GuidedRelease>
           </WorkspaceDialogContent>
           {surface === 'dialog' && actions(requestClose)}
         </>

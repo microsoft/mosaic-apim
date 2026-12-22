@@ -8,6 +8,7 @@
 - [Endpoint and gateway access](#endpoint-and-gateway-access)
 - [Endpoints reached with an API key](#endpoints-reached-with-an-api-key)
 - [AWS Bedrock endpoints](#aws-bedrock-endpoints)
+- [Native Google Vertex AI and custom chat](#native-google-vertex-ai-and-custom-chat)
 
 ## Model endpoints
 
@@ -135,9 +136,24 @@ prefix). It must be able to read its effective permissions, the subscription's r
 and, for provisioned deployments, the selected model's regional physical capacity. Account-only
 Reader does not authorize subscription-level quota reads. Missing, unknown, blocked, unmapped, or
 insufficient quota blocks creation; so do unverifiable write permissions. MOSAIC assigns no roles.
+The endpoint and the **Deploy model** workspace both show **Deployment readiness**. The summary distinguishes
+reading model inventory from creating deployments and reading regional quota. It shows
+which checks need attention. Ask an Azure administrator to grant the management identity the
+listed deployment actions on the Azure account, and **Cognitive Services Usages Reader** on the
+subscription if quota access is missing. An unreadable or empty quota response is not evidence
+that quota is exhausted. After changing access, recheck permissions before enabling deployment
+management or reviewing a deployment. Gateway invocation uses a different identity and is
+reported separately.
 
 Pay-as-you-go, provisioned throughput, batch, and other account-advertised SKUs use Azure's own
 capacity limits and quota `usageName` mapping, not a universal tokens-per-minute conversion.
+Azure sometimes lists the same deployment type more than once for a model. When the copies are
+identical, MOSAIC shows the type once. When they are a base model and its fine-tuning variant,
+for an Azure OpenAI model or a Foundry model from another publisher, MOSAIC uses the base-model
+row's limits and quota. It never substitutes fine-tuning quota for missing base-model quota.
+When the copies disagree in any other way, MOSAIC leaves that one deployment type out for that
+model version and says so in Deploy model; every other model and type stays available. To use a
+type that was left out, create the deployment in Azure AI Foundry, then sync models.
 Provisioned capacity can be billable while idle. Quota checks reserve nothing and are not a price
 quote. Partner-model Marketplace agreements and other prerequisites must already be satisfied in
 Azure; MOSAIC reports Azure's refusal instead of accepting terms or buying capacity.
@@ -164,6 +180,80 @@ deployments remain ineligible for synchronous publication and pools.
 API-key-only Azure registrations, AWS Bedrock, and OpenAI-compatible endpoints do not support this
 management workflow. Commercial and Government resources use their stored cloud and management
 connection throughout. See [ADR 0028](adr/0028-reviewed-azure-model-deployment.md).
+
+## Native Google Vertex AI and custom chat
+
+These are explicit, separately governed registration contracts, not Azure account discovery.
+**Register** saves endpoint, environment, exact declared models and credential references only.
+**Check configuration** is offline for these providers: it does not fetch credentials, resolve
+DNS, contact Google or test a key. A URL, declaration or successful synthetic protocol test is not
+proof that the gateway can invoke a model.
+
+The shared Guided release keeps **Register**, **Review**, **Apply publication**, and **Grant and
+connect** separate. Saving publication intent does not create a plan. Explicit Review describes
+the route, authentication, gateway blockers and caller consequences without changing APIM.
+Unresolved execution evidence keeps Apply blocked on the server as well as in the console.
+Neither declaration, publication intent nor a saved grant means a usable connection.
+
+### Native Vertex contract
+
+Choose **Google Vertex AI** and supply an exact Google Cloud project ID. The bounded contract is
+native Vertex **v1**, **gemini-3.8-flash**, Standard PayGo **us multi-region**, at the fixed
+`https://aiplatform.us.rep.googleapis.com` origin. This is not a US single-region deployment,
+the OpenAI compatibility endpoint, a model discovery service, or an automatic global fallback.
+Routes bind the project, `us` location, publisher and exact model:
+
+```text
+/v1/projects/{project}/locations/us/publishers/google/models/gemini-3.8-flash:generateContent
+/v1/projects/{project}/locations/us/publishers/google/models/gemini-3.8-flash:streamGenerateContent?alt=sse
+```
+
+Three authentication choices retain independent configuration and unresolved proof:
+
+| Choice | Stored intent | Still unproven for APIM execution |
+| --- | --- | --- |
+| Workload identity federation | Exact federation audience and service account; no backend secret | Gateway managed-identity subject token, fixed STS exchange and exact service-account impersonation |
+| Service-account signing | Exact service account and Key Vault reference; no pasted private key | Gateway-supported restricted-runtime signing, short-lived OAuth exchange, key representation and rotation |
+| Google authorization key | Key Vault reference to an operator-managed key | Service-account-bound authorization-key restrictions, exact native US route and streaming acceptance |
+
+These choices never fall back to one another. A Google API key without an authorized principal
+is not assumed to confer IAM access. The Google Azure federation guide describes VMs, not proof
+that APIM supports this exchange. Saving a secret reference neither reads it nor proves signing.
+MOSAIC does not enable an unproved signer, egress configuration or key route.
+
+The bounded request envelope allows inline PNG/JPEG images and application-executed functions.
+Native thought signatures and thinking defaults remain opaque and are not rewritten. Remote
+media, audio/video, hosted search/code tools and pools are outside this release. Native streaming
+uses a separate operation; APIM token-policy documentation listing a schema is not proof of
+recognition or counters for that operation. Missing accounting evidence means unknown, not zero
+cost or free usage.
+
+### Approved-public-HTTPS custom chat
+
+Choose **OpenAI compatible** to opt a new registration explicitly into the custom-chat contract.
+Supply an approved public HTTPS origin/base path, a Key Vault credential reference and exact
+case-sensitive model declarations. Only Chat Completions is in scope. Inline images and
+application-executed functions are allowed; remote media and server-executed tools are not.
+Slash-qualified model IDs remain body values and never become URL paths.
+
+Equivalent default bases such as `https://chat.example.com` and
+`https://chat.example.com/v1` identify the same effective `/v1/chat/completions` destination
+within one environment. Distinct environments keep separate endpoint and credential IDs.
+Existing legacy IDs are not silently migrated. Case-only sibling declarations are rejected
+because downstream accounting keys cannot yet distinguish them, while request matching remains
+exact and case-sensitive.
+
+Host admission rejects private/loopback/link-local/metadata addresses, non-HTTPS URLs,
+credentials in URLs, ambiguous encodings and unsupported ports. Public host syntax alone does
+not prove DNS-rebinding protection or constrained gateway egress. No registration probe is made;
+runtime stays unavailable until that execution boundary has controlled evidence. Eventual
+forwarding must remain unbuffered, accept only the reviewed operation/query and never follow
+credentialed redirects. Self-hosted APIM ingress/association work does not establish private
+model-backend reachability.
+
+No live provider call, permission assignment, deployment or gateway change is part of these
+offline workflows. See the [Phase 10 gates](e2e/roadmap.md#phase-10-gemini-and-aws-bedrock)
+for the separate owner-approved live prerequisites.
 
 ## Endpoint and gateway access
 
@@ -379,14 +469,16 @@ deployments. MOSAIC reaches Bedrock through its Anthropic Messages API, with a B
 in Key Vault. Requests to these models, prompts included, leave Azure, and AWS processes them.
 [ADR 0024](adr/0024-model-pools.md) records the design.
 
-1. **Create a long-term Bedrock API key in AWS.** A short-term key expires within 12 hours.
+1. **Provide an operator-managed Bedrock API key.** AWS recommends short-term keys for production
+   (at most 12 hours); long-term keys are for exploration. You own expiry and rotation; MOSAIC
+   does not renew keys. Allow for API Management's Key Vault refresh delay of up to four hours.
 2. **Register the host.** On the Models page, **Register endpoint** > **AWS Bedrock**. Give the
    Bedrock host for one AWS region: `https://bedrock-runtime.<region>.amazonaws.com`, which AWS
    recommends, or `https://bedrock-mantle.<region>.api.aws`. Then paste the key, which MOSAIC keeps
    as it does an Azure key, or give the URI of the Key Vault secret that holds it. The same request
    is `POST /api/v1/model-endpoints` with `provider` set to `awsBedrock`. MOSAIC also infers that
    provider from a Bedrock host given with a key or with model IDs.
-3. **Declare the model IDs to pool**, up to 50, each with the Anthropic Messages API. A model ID
+3. **Declare the model IDs to serve**, up to 50, each with the Anthropic Messages API. A model ID
    is `anthropic.<model>`, or an inference profile such as `us.anthropic.<model>` or
    `global.anthropic.<model>`. A Bedrock API key can't list models, so **Sync models** doesn't
    apply.
@@ -396,10 +488,13 @@ What MOSAIC does with it:
 - **It registers a host once.** Every AWS account in a region shares the region's hosts. To use
   another key, replace the endpoint's key. The region comes from the host. FIPS, China, and
   control-plane hosts are refused, and so is a model ARN, which provisioned throughput needs.
-- **It serves these models only through pools.** Publishing refuses a Bedrock endpoint.
-- **It never sends the key to AWS.** AWS has no unbilled request a Bedrock API key can make, so
+- **Pools remain supported.** Standalone governed publication is also available for the exact
+  `anthropic.claude-sonnet-5` declaration on `https://bedrock-mantle.us-east-1.api.aws`,
+  on an APIM v2 gateway. Other model/origin tuples are shown as not publishable with a reason.
+  See [standalone Bedrock publication](model-publishing.md#standalone-bedrock).
+- **Registration never sends the key to AWS.** AWS has no unbilled request a Bedrock API key can make, so
   registration and **Check access** only read the key from Key Vault, and say so. A pool member on
-  the endpoint is never more than *not confirmed*, and the first request through a pool is the
+  the endpoint is never more than *not confirmed*, and the first authorized runtime request is the
   key's first test. Each gateway's verdict is whether its managed identity can read the key from
   Key Vault, as for an Azure key.
 - **It reads capacity from the model ID.** Every ID MOSAIC accepts is pay-as-you-go. An
@@ -407,7 +502,9 @@ What MOSAIC does with it:
   such as `us.` or `eu.`, is a data zone. Any other ID's scope is unknown.
 - **It leaves the price to an administrator.** MOSAIC can't tell which cloud an AWS host is in, so
   calls to these models are unpriced until an administrator names the endpoint's cloud and adds a
-  [price](analytics-reference.md#pricing).
+  [price](analytics-reference.md#pricing). Standalone cost remains incomplete even with a price:
+  aggregate gateway usage cannot distinguish cache reads and writes. This does not change the
+  price of an eligible neighboring pool using the same endpoint and deployment.
 - **It warns that token counting may fail on `bedrock-runtime`.** AWS documents the Anthropic
   API's token counting only on `bedrock-mantle` hosts, so a pool's plan says a token count sent to
   a `bedrock-runtime` member may fail. A governed pool doesn't offer token counting.

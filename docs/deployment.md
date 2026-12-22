@@ -14,6 +14,14 @@ up MOSAIC. See [gateway deployment choices](#gateway-deployment-choices).
 For an existing environment, use [Upgrades and recovery](upgrades.md) instead of repeating
 initial provisioning.
 
+Deploy released code: `main` or a [release](https://github.com/microsoft/mosaic-apim/releases).
+A plain `git clone` checks out the default branch, `development`, which holds changes that haven't
+been through `staging` yet:
+
+```powershell
+git clone --branch main https://github.com/microsoft/mosaic-apim.git
+```
+
 - [Deploy with `azd`](#deploy-with-azd)
 - [Before you deploy](#before-you-deploy)
 - [What gets deployed](#what-gets-deployed)

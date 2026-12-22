@@ -15,6 +15,7 @@ import { Link } from 'react-router-dom'
 import { usePortalApi } from '../api'
 import { EmptyState, ErrorState, Loading } from '../components/AsyncState'
 import { BudgetBanner } from '../components/BudgetBanner'
+import { PersonalBudgets } from '../components/PersonalBudgets'
 import { SectionLayout, usePageSection } from '../components/SectionLayout'
 import { EnvironmentBadge } from '../components/EnvironmentBadge'
 import { PageHeader } from '../components/PageHeader'
@@ -694,6 +695,7 @@ export function UsagePage() {
         }
       />
       <BudgetBanner />
+      <PersonalBudgets />
       {usage.isLoading && <Loading label="Loading usage" />}
       {usage.isError && (
         <>

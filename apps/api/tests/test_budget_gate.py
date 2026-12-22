@@ -279,19 +279,23 @@ class _RacingGateway:
     """
 
     def __init__(self, during_write: Callable[[], Awaitable[None]] | None = None) -> None:
-        self.value: str | None = None
+        self.values: dict[str, str] = {}
         self.writes: list[str] = []
         self._during_write = during_write
         self.resource = ApimResourceId.parse(GATEWAY_RESOURCE)
 
-    async def get_named_value(self, _name: str) -> dict[str, Any] | None:
-        return None if self.value is None else {"properties": {"value": self.value}}
+    @property
+    def value(self) -> str | None:
+        return self.values.get(BLOCKED_COST_CENTERS_NAMED_VALUE)
 
-    async def put_plain_named_value(self, _name: str, value: str) -> dict[str, Any]:
+    async def get_named_value(self, name: str) -> dict[str, Any] | None:
+        return {"properties": {"value": self.values[name]}} if name in self.values else None
+
+    async def put_plain_named_value(self, name: str, value: str) -> dict[str, Any]:
         if self._during_write is not None:
             during, self._during_write = self._during_write, None
             await during()
-        self.value = value
+        self.values[name] = value
         self.writes.append(value)
         return {}
 
@@ -344,7 +348,9 @@ async def test_a_new_list_written_while_a_block_starts_holds_the_block() -> None
 
     assert await gate.ensure(cast(Any, gateway), cast(Any, gateway), TENANT)
 
-    assert gateway.writes == [NONE_BLOCKED, budget_key(RESEARCH)]
+    # Every list starts empty, and only the one that changed meanwhile is written again.
+    assert gateway.writes == [NONE_BLOCKED] * 5 + [budget_key(RESEARCH)]
+    assert gateway.value == budget_key(RESEARCH)
 
 
 async def test_with_budget_checks_off_the_list_blocks_no_one() -> None:

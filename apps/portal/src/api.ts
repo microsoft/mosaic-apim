@@ -25,6 +25,7 @@ import type {
   McpConnection,
   ModelConnection,
   MyUsageReport,
+  PersonalBudget,
   PortalBudgetAlert,
   PortalCostCenter,
   PortalCostCenterRequest,
@@ -111,6 +112,8 @@ export interface PortalApi {
   getMyUsage(period: UsagePeriod): Promise<MyUsageReport>
   /** Your cost centers whose monthly budgets are near, at, or past their limits. Totals only. */
   getMyBudgets(): Promise<PortalBudgetAlert[]>
+  /** Your own budgets, from your role in each of your cost centers. */
+  getMyRoleBudgets(): Promise<PersonalBudget[]>
   /** Connection metadata for one of the caller's own direct model grants. Contains no secret. */
   getMyEntitlementConnection(entitlementId: string): Promise<ModelConnection>
   /** Connection metadata for one of the caller's own MCP grants. Contains no secret. */
@@ -245,6 +248,7 @@ export function usePortalApi(): PortalApi {
       getMyUsage: (period) =>
         request<MyUsageReport>(`/api/v1/me/usage?period=${encodeURIComponent(period)}`),
       getMyBudgets: () => request<PortalBudgetAlert[]>('/api/v1/me/budgets'),
+      getMyRoleBudgets: () => request<PersonalBudget[]>('/api/v1/me/role-budgets'),
       getMyEntitlementConnection: (entitlementId) =>
         request<ModelConnection>(`${entitlementPath(entitlementId)}/connection`),
       getMcpConnection: (entitlementId) =>

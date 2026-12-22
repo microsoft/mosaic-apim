@@ -355,6 +355,74 @@ export interface BudgetView {
   status: BudgetStatus
 }
 
+export type BudgetUnit = 'usd' | 'tokens'
+/** UTC. Weeks start on Monday. */
+export type BudgetPeriod = 'day' | 'week' | 'month'
+
+export interface RoleLimit {
+  unit: BudgetUnit
+  period: BudgetPeriod
+  amount: number
+}
+
+export interface RoleMember {
+  kind: 'group' | 'person'
+  objectId: string
+  name: string
+}
+
+/** What each person who holds a role may use under one cost center. See ADR 0033. */
+export interface BudgetRole {
+  id: string
+  name: string
+  /** Held by everyone whom no other role covers. */
+  default: boolean
+  members: RoleMember[]
+  limits: RoleLimit[]
+}
+
+export interface RoleBudgetsUpdate {
+  roles: BudgetRole[]
+  action: BudgetAction
+}
+
+export interface RoleLimitStatus extends RoleLimit {
+  used: number | null
+  share: number | null
+  /** Some of their usage has no price, so they used at least `used`, or an unknown amount. */
+  lowerBound: boolean
+  resetsAt: string
+}
+
+export interface RolePerson {
+  objectId: string
+  name: string
+  detail: string | null
+  roleId: string
+  roleName: string
+  level: BudgetLevel
+  blockedAt: string | null
+  limits: RoleLimitStatus[]
+}
+
+export interface RoleBudgetsView {
+  costCenter: CostCenterRef
+  roles: BudgetRole[]
+  action: BudgetAction
+  updatedAt: string | null
+  updatedBy: string | null
+  people: RolePerson[]
+  peopleTotal: number
+  near: number
+  over: number
+  blocked: number
+  uncovered: number
+  unresolved: number
+  evaluatedAt: string | null
+  gateways: BudgetGateway[]
+  notes: string[]
+}
+
 export interface BudgetUpdate {
   amount: number
   thresholds: number[]
@@ -750,7 +818,7 @@ export interface ResolvedEntitlement {
 
 export type AccessRequestState = 'pending' | 'approved' | 'denied' | 'withdrawn'
 
-export type RequestQuestionKind = 'shortText' | 'paragraph' | 'singleChoice' | 'acknowledgment'
+export type RequestQuestionKind = 'shortText' | 'paragraph' | 'singleChoice' | 'multipleChoice' | 'acknowledgment'
 export interface RequestFormScope {
   resourceKinds: ('modelApi' | 'poolModel' | 'mcpServer')[]
   resources: EntitlementResource[]
@@ -765,7 +833,7 @@ interface RequestQuestionBase {
 }
 export type RequestQuestion = RequestQuestionBase & (
   | { kind: 'shortText' | 'paragraph'; maxLength: number }
-  | { kind: 'singleChoice'; options: { id: string; label: string }[] }
+  | { kind: 'singleChoice' | 'multipleChoice'; options: { id: string; label: string }[]; allowCustomAnswer?: boolean }
   | { kind: 'acknowledgment' }
 )
 export interface RequestQuestionView {
@@ -776,9 +844,10 @@ export interface RequestQuestionView {
   required: boolean
   maxLength: number | null
   options: { id: string; label: string }[]
+  allowCustomAnswer?: boolean
 }
 export interface RequestFormDefinition {
-  formatVersion: 1
+  formatVersion: 1 | 2
   enabled: boolean
   questions: RequestQuestion[]
 }
@@ -790,14 +859,16 @@ export interface RequestFormPublishInput {
 }
 export interface RequestFormResolution {
   status: 'configured' | 'notRequired'
+  formatVersion: 1 | 2
   revision: number
   contextRevision: string
   environment: string | null
   questions: RequestQuestionView[]
 }
-export interface RequestFormAnswer { questionId: string; value: string | boolean }
+export interface RequestChoiceAnswer { optionIds: string[]; customText?: string }
+export interface RequestFormAnswer { questionId: string; value: string | boolean | RequestChoiceAnswer }
 export interface RequestFormSnapshotView {
-  formatVersion: 1
+  formatVersion: 1 | 2
   revision: number
   questions: RequestQuestionView[]
   answers: RequestFormAnswer[]
@@ -1106,6 +1177,47 @@ export interface Gateway {
   updatedAt: string
 }
 
+export type GatewayRuntimeChoice =
+  | { kind: 'azureManaged' }
+  | { kind: 'selfHosted'; runtimeId: string }
+
+export interface SelfHostedGatewayCandidate {
+  gatewayName: string
+  resourceId: string
+}
+
+export interface SelfHostedGatewayCreate {
+  gatewayName: string
+  ingressOrigin: string
+  imageVersion: string
+  imageDigest?: string
+}
+
+export interface SelfHostedGateway extends SelfHostedGatewayCreate {
+  id: string
+  parentGatewayId: string
+  parentResourceId: string
+  createdAt: string
+}
+
+export interface SelfHostedRuntimeReview {
+  runtimeId: string
+  gatewayName: string
+  imageVersion: string
+  ingressOrigin: string
+  parentName: string
+  parentResourceId: string
+  parentIngress?: string | null
+  apiName: string
+  associationId: string
+  bindingId: string
+  operationPath: string
+  apiVersion?: string | null
+  discoveryAssociationId?: string | null
+  discoveryPath?: string | null
+  blockers: string[]
+}
+
 export type GatewaySyncStatus = 'running' | 'succeeded' | 'partial' | 'failed'
 
 export interface GatewaySyncRun {
@@ -1375,8 +1487,16 @@ export interface GatewayPolicyView {
   mosaicManagedCount: number
 }
 
-export type ModelProvider = 'azureOpenAi' | 'azureAiFoundry' | 'openAiCompatible' | 'awsBedrock'
+export type ModelProvider = 'azureOpenAi' | 'azureAiFoundry' | 'openAiCompatible' | 'awsBedrock' | 'googleVertex'
 export type EndpointAuthMode = 'managedIdentity' | 'apiKey'
+export interface VertexConfiguration {
+  projectId: string
+  location: 'us'
+  apiVersion: 'v1'
+  authMode: 'workloadIdentityFederation' | 'serviceAccountKey' | 'apiKey'
+  serviceAccount?: string | null
+  workloadIdentityAudience?: string | null
+}
 export type ModelEndpointStatus =
   | 'pending'
   | 'connected'
@@ -1549,6 +1669,8 @@ export interface ModelEndpoint {
   /** Legacy records are read-only until an administrator explicitly opts in. */
   managementMode?: ManagementMode
   credentialReferenceId?: string | null
+  vertex?: VertexConfiguration | null
+  compatibleChat?: boolean
   /**
    * True when MOSAIC keeps this endpoint's API key in its own Key Vault, because an administrator
    * gave MOSAIC the key. MOSAIC replaces it on request and deletes it with the endpoint.
@@ -1653,6 +1775,7 @@ export interface DeploymentAccess {
   requiredActions: string[]
   missingActions: string[]
   message: string
+  quotaStatus?: 'read' | 'denied' | 'empty' | 'unknown' | null
 }
 
 export interface DeploymentQuota {
@@ -1683,6 +1806,8 @@ export interface DeployableModel extends DeploymentModelRef {
   deprecationInference?: string | null
   capabilities: Record<string, string>
   skus: DeploymentSku[]
+  /** Deployment types Azure listed more than once with conflicting details; left out of skus. */
+  ambiguousSkus?: string[]
 }
 
 export interface DeploymentTarget {
@@ -1760,6 +1885,8 @@ export type PublishStepStatus =
 export type PublishRunStatus = 'running' | 'succeeded' | 'failed' | 'rolledBack' | 'rollbackFailed' | 'interrupted'
 export type PublishStage = 'prepare' | 'policy' | 'activate'
 export type PublishedResourceKind =
+  | 'gatewayApi'
+  | 'publicationBinding'
   | 'namedValue'
   | 'policyFragment'
   | 'backend'
@@ -1784,7 +1911,7 @@ export interface PublishedResource {
  * The curated operation set, backend host, and runtime auth a published model API uses. A Foundry
  * resource serves Anthropic models through the Anthropic Messages API (ADR 0012).
  */
-export type ApiShape = 'azureOpenAi' | 'foundryModels' | 'anthropicMessages'
+export type ApiShape = 'azureOpenAi' | 'foundryModels' | 'anthropicMessages' | 'vertexGemini' | 'openAiChat'
 
 export type DeploymentCapability =
   | 'chat'
@@ -1812,6 +1939,8 @@ export interface PublishableModel {
   apiShape?: ApiShape | null
   /** False when MOSAIC has no curated shape for this deployment; the reason says why. */
   publishable?: boolean
+  /** Allows an offline draft/review without asserting executable publication support. */
+  reviewable?: boolean
   unpublishableReason?: string | null
   /** False when the gateway's tier can't meter this shape; the note says why. */
   tokenLimitsSupported?: boolean
@@ -1883,6 +2012,7 @@ export interface PublicationLockInfo {
 }
 
 export interface Publication {
+  runtimeTarget?: GatewayRuntimeChoice | null
   azureCloud?: AzureCloud
   id: string
   tenantId: string
@@ -1923,6 +2053,7 @@ export interface Publication {
 }
 
 export interface McpPublication {
+  runtimeTarget?: GatewayRuntimeChoice | null
   azureCloud?: AzureCloud
   id: string
   tenantId: string
@@ -1961,6 +2092,7 @@ export interface McpPublishingCapability {
 }
 
 export interface McpPublicationCreate {
+  runtimeTarget?: GatewayRuntimeChoice
   gatewayId: string
   mcpEndpointId: string
   displayName?: string
@@ -2015,6 +2147,7 @@ export interface PlanReview {
 }
 
 export interface PublishPlan {
+  runtimeReview?: SelfHostedRuntimeReview | null
   id: string
   tenantId: string
   entityType: 'publishPlan'
@@ -2025,6 +2158,8 @@ export interface PublishPlan {
   facets: PolicyFacet[]
   policyContentSha256: string | null
   warnings: string[]
+  executable?: boolean
+  executionBlockedReasons?: string[]
   target?: 'model' | 'mcp' | 'pool'
   /** Publish plans are applied; unpublish plans delete what MOSAIC created. Older plans omit it. */
   operation?: 'publish' | 'unpublish'
@@ -2123,9 +2258,10 @@ export interface PoolAccessSnapshot {
 /**
  * How a pool model spreads requests over its members (ADR 0024). A breaker pool balances by weight
  * and skips a member that throttles; a preferential pool sends everything to provisioned members
- * first; a linear pool tries members in order.
+ * first; a linear pool tries members in order. A fallback pool chains tiers that each serve a
+ * different model through the same API, tried in order (ADR 0032).
  */
-export type ModelPoolType = 'breaker' | 'preferential' | 'linear'
+export type ModelPoolType = 'breaker' | 'preferential' | 'linear' | 'fallback'
 
 /** Which failures move a request on to another member and trip that member's breaker. */
 export type BreakerPreset = 'throttling' | 'throttlingAndErrors'
@@ -2151,6 +2287,15 @@ export interface PoolMember {
   weight: number
   drained: boolean
   backendName: string
+  /** Fallback pools: the tier the member serves, from 1. Every other pool keeps members in tier 1. */
+  tier?: number
+}
+
+/** The model one tier of a fallback pool model serves. */
+export interface PoolTierModel {
+  tier: number
+  modelName: string
+  expectedVersion?: string | null
 }
 
 export interface PoolModel {
@@ -2165,6 +2310,8 @@ export interface PoolModel {
   listed: boolean
   backendPoolName: string
   members: PoolMember[]
+  /** Fallback pools: the model each tier serves, in tier order. Tier 1's is `modelName`. */
+  tierModels?: PoolTierModel[]
 }
 
 /** One vendor's deployments, on many endpoints, served through one API on one gateway. */
@@ -2218,6 +2365,8 @@ export interface PoolMemberSpec {
   deploymentName: string
   weight?: number
   drained?: boolean
+  /** Fallback pools only. Each tier serves one model, and requests try tier 1 first. */
+  tier?: number
 }
 
 export interface PoolModelSpec {
@@ -2276,6 +2425,10 @@ export interface PoolMemberView {
   order?: number | null
   /** Breaker and preferential pools: the priority group, where 1 is tried first. */
   priority?: number | null
+  /** Fallback pools: the tier the member serves. */
+  tier?: number
+  /** Whether the member's backend has a circuit breaker of its own. */
+  circuitBreaker?: boolean
   region?: string | null
   environment?: string | null
   modelName?: string | null
@@ -2310,6 +2463,8 @@ export interface PoolModelView {
   listed: boolean
   backendPoolName?: string | null
   capacity: PoolCapacityBadge
+  /** Fallback pools: the model each tier serves, in the order requests try them. */
+  tierModels?: PoolTierModel[]
   members: PoolMemberView[]
 }
 
@@ -2339,9 +2494,12 @@ export interface PoolMemberHealth {
   region?: string | null
   drained: boolean
   apiKey: boolean
+  /** Fallback pools: the tier the member serves. */
+  tier?: number
   /**
    * Whether it takes requests only once others can't: a later member of a linear pool, a
-   * pay-as-you-go member of a preferential pool, or one reached with an API key.
+   * pay-as-you-go member of a preferential pool, a later tier of a fallback pool, or one reached
+   * with an API key.
    */
   overflow: boolean
   attempts: number
@@ -2523,6 +2681,8 @@ export interface KeySharedModel {
 }
 
 export interface ModelConnection {
+  selfHosted?: boolean
+  apiVersion?: string
   azureCloud?: AzureCloud
   entitlementId: string
   /** A pool model's pool ID. */
@@ -2563,6 +2723,7 @@ export interface ModelConnection {
 }
 
 export interface McpConnection {
+  selfHosted?: boolean
   azureCloud?: AzureCloud
   appliedMethods?: ModelAccessSettings | null
   subscriptionHeader?: string
@@ -3528,6 +3689,7 @@ export interface AnalyticsSpend {
   projected: boolean
   unpricedTokens: number
   unpricedItems: number
+  incompleteUsage?: boolean
 }
 
 export interface AnalyticsCostTrendPoint {
@@ -3606,6 +3768,7 @@ export type UnpricedReason =
   | 'notYetEffective'
   | 'noOutputPrice'
   | 'beforeDeployment'
+  | 'incompleteUsage'
 
 export type BillingProvider = 'azure' | 'aws' | 'gcp' | 'mosaicTemplate'
 export type ConnectedBillingProvider = 'azure' | 'aws' | 'gcp'

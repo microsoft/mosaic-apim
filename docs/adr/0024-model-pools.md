@@ -2,6 +2,11 @@
 
 **Status:** Accepted
 
+**Fallback amendment:** [ADR 0032](0032-cross-model-fallback-pools.md) adds a fallback pool
+type, whose pool models chain different models of one vendor and API shape in tiers. Each member is
+a target of its own, with a circuit breaker where the gateway has them, and each response names the
+model that served it.
+
 **Cost-center amendment:** [ADR 0030](0030-entra-backed-cost-centers.md) requires a verified
 exclusive Entra group for each custom center and applies Automatic, Request-only, or Not available
 to each exact pool model, including its pool scope. Automatic uses a stable group JWT grant,
@@ -198,6 +203,7 @@ Administrators choose a type, and MOSAIC derives the targets from it.
 | **Breaker** | One backend pool over every member, all at the same priority, round-robin or weighted. Every member has a circuit breaker. | Requests spread across members. A member that answers 429 is taken out for its `Retry-After`, and the request is retried on another member. |
 | **Preferential** | One backend pool with two priority groups: provisioned members at priority 1, pay-as-you-go members at priority 2. Every member has a circuit breaker. | Provisioned capacity takes all traffic while any provisioned member's breaker is closed. A provisioned member that answers 429 is skipped for its `Retry-After`, and the overflow spreads over the pay-as-you-go members. Traffic returns to provisioned capacity when the breaker closes. |
 | **Linear** | One target per member, in the order the administrator sets. No circuit breakers. | Every request starts at the first member and moves down the list on each cascading failure. Nothing is taken out, so the next request starts at the top again. |
+| **Fallback** ([ADR 0032](0032-cross-model-fallback-pools.md)) | One target per member, tier by tier. Each tier serves a different model. Members reached with the gateway's identity have circuit breakers. | Every request starts at tier 1 and moves to the next member, then the next tier, on each cascading failure. A tripped member is skipped until its breaker closes. |
 
 **Breaker and preferential pools use API Management's own balancing, priority groups, and
 breakers.** Priority groups are API Management's documented way to prefer some backends and fall
@@ -448,18 +454,10 @@ On the way out, it removes headers that identify a member:
 
 Token metrics carry Pool and Model dimensions, instead of Publication and Deployment.
 
-```mermaid
-flowchart LR
-    Client["Client: pool URL, key or token, model name"] --> Inbound
-    subgraph Gateway["The pool's API on the gateway"]
-        Inbound["Inbound: authenticate, resolve model, authorize, limits"] --> Backend["Backend: retry over the targets"]
-        Backend --> Outbound["Outbound: remove member headers"]
-    end
-    Backend --> Pool[("Backend pool with circuit breakers")]
-    Pool -->|priority 1| PTU["Provisioned member"]
-    Pool -->|priority 2| PAYG1["Pay-as-you-go member, region A"]
-    Pool -->|priority 2| PAYG2["Pay-as-you-go member, region B"]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/diagrams/adr-0024-pool-request-path-dark.png">
+  <img src="../images/diagrams/adr-0024-pool-request-path.png" width="100%" alt="A pool's request path: 1 the client calls with the pool URL, a key or token, and the model name; 2 the pool's API on the gateway runs inbound (authenticate, resolve the model, authorize, apply limits), backend (retry over the targets) and outbound (remove member headers) steps; 3 the backend pool with circuit breakers sends to the provisioned member at priority 1 and to pay-as-you-go members in regions A and B at priority 2.">
+</picture>
 
 ### Unpublishing a pool
 
@@ -764,11 +762,15 @@ So a Claude pool can take Bedrock members, like this:
   - MOSAIC reads the secret only to check that it's there and has no stray whitespace. It never
     sends the key to AWS, so a Bedrock member's readiness stays *not confirmed*. The first request
     through the pool tells whether AWS accepts the key.
-  - The console asks for a long-term key, because a short-term one expires within 12 hours.
+  - Key expiry and rotation are operator-managed. AWS recommends short-term keys for production;
+    long-term keys are for exploration. MOSAIC does not renew them.
   - Replacing a key MOSAIC stores writes a new version of the same secret. MOSAIC reads it at
     once, and API Management within four hours.
-- **Only through pools.** Publishing refuses a Bedrock endpoint, and the list of deployments to
-  publish leaves it out.
+- **Standalone amendment (#131).** The existing pool route remains unchanged. A separately
+  reviewed governed standalone route admits only Sonnet 5 on Mantle in us-east-1, with an
+  operator-managed key, native Messages and an APIM v2 gateway.
+  [Standalone Bedrock publication](../model-publishing.md#standalone-bedrock) records its
+  stricter inheritance/streaming contract, cost uncertainty and separate live-proof gate.
 - **Routing.** A key member, on Azure or on Bedrock, is always a target on its own.
   - The inbound policy puts the gateway's managed identity token in a variable, and acquires it
     only when some member is reached with it.

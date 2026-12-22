@@ -394,6 +394,8 @@ def test_every_refusal_records_a_fixed_reason_before_it_responds() -> None:
         "grant-mismatch",
         "budget-list",
         "budget",
+        "person-budget-list",
+        "person-budget",
         "operation",
         "model",
     }

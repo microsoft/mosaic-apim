@@ -65,11 +65,11 @@ from mosaic_api.cost_centers import (
     CostCenterLimit,
     CostCenterLimitsUpdate,
     CostCenterResourceAccess,
-    PocAssignmentsUpdate,
-    PocSelection,
     CostCenterResourceAccessMode,
     CostCenterUpdate,
     PersonLimits,
+    PocAssignmentsUpdate,
+    PocSelection,
     PooledQuota,
 )
 from mosaic_api.domain import (
@@ -186,6 +186,13 @@ from mosaic_api.repositories import (
     InMemoryEntitlementRepository,
     ModelEndpointRepository,
 )
+from mosaic_api.role_budgets import (
+    BudgetRole,
+    RoleBudgetsUpdate,
+    RoleLimit,
+    RoleMember,
+    RoleMemberKind,
+)
 from mosaic_api.services import (
     DirectoryService,
     EntitlementService,
@@ -215,6 +222,7 @@ from mosaic_api.services.notifications import NotificationDispatchResult
 from mosaic_api.services.pool_health import PoolHealthService
 from mosaic_api.services.portal_access import PortalAccessService
 from mosaic_api.services.pricing import PricingService
+from mosaic_api.services.role_budgets import RoleBudgetService
 from mosaic_api.services.teams import TeamsChannelDispatcher, TeamsPersonalDispatcher, TeamsService
 from mosaic_api.services.telemetry import TelemetryService, member_host
 from mosaic_api.services.usage import RollupUsageSource
@@ -225,6 +233,7 @@ from pydantic import SecretStr
 from scripts.screenshots.demo_fakes import (
     AI_RESOURCE_ID,
     DEV_GATEWAY_RESOURCE_ID,
+    EDGE_GATEWAY_RESOURCE_ID,
     FOUNDRY_NORTH_CENTRAL_RESOURCE_ID,
     FOUNDRY_RESOURCE_ID,
     FOUNDRY_WEST_RESOURCE_ID,
@@ -763,6 +772,7 @@ class DemoServices:
     portal_access: PortalAccessService
     analytics: AnalyticsService
     budgets: BudgetService
+    role_budgets: RoleBudgetService
     teams_provider: DemoTeamsProvider
     teams_vault: DemoTeamsVault
     pools: ModelPoolService
@@ -808,6 +818,9 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         raise SeedError("The screenshot estate requires the injected fictional Graph directory")
     apim = DemoApim()
     dev_apim = DemoApim(DEV_GATEWAY_RESOURCE_ID, public_ip="203.0.113.25")
+    edge_apim = DemoApim(EDGE_GATEWAY_RESOURCE_ID, public_ip="203.0.113.27")
+    edge_apim.sku_name = "Developer"
+    edge_apim.seed_self_hosted("plant-edge", resource_id=EDGE_GATEWAY_RESOURCE_ID)
     gov_apim = DemoApim(GOV_GATEWAY_RESOURCE_ID, public_ip="203.0.113.26", azure_cloud="government")
     # Both gateways already send their resource logs to Contoso's workspace, and log every call.
     send_logs_to_workspace(apim)
@@ -816,7 +829,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
     log_every_call(dev_apim)
     send_logs_to_workspace(gov_apim)
     log_every_call(gov_apim)
-    gateway_arm, gateway_http = _arm(gateway_handler(apim, dev_apim))
+    gateway_arm, gateway_http = _arm(gateway_handler(apim, dev_apim, edge_apim))
     ai_accounts = build_cognitive_accounts()
     ai_arm, ai_http = _arm(cognitive_handler(ai_accounts))
     state.demo_discovery_account = next(
@@ -1092,6 +1105,18 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         tenant_id=settings.tenant_id,
         email_directory=DemoNotificationDirectory(),
     )
+    # Each person's own budget, by role, is judged inside the same check.
+    role_budgets = RoleBudgetService(
+        state.budget_repository,
+        cost_center_repository=state.cost_center_repository,
+        gate=blocked_list,
+        analytics=state.analytics_service,
+        directory=lookup,
+        portal=state.portal_service,
+        tenant_id=settings.tenant_id,
+    )
+    budgets.use_roles(role_budgets)
+    state.role_budget_service = role_budgets
     state.budget_service = budgets
     teams_provider = DemoTeamsProvider()
     teams_vault = DemoTeamsVault()
@@ -1131,6 +1156,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         portal_access=portal_access,
         analytics=state.analytics_service,
         budgets=budgets,
+        role_budgets=role_budgets,
         teams_provider=teams_provider,
         teams_vault=teams_vault,
         pools=pools,
@@ -2670,15 +2696,22 @@ async def seed_estate(services: DemoServices, tenant_id: str) -> Estate:
         "environments": ["production"],
     }
     form = RequestFormDefinition.model_validate({
+        "formatVersion": 2,
         "questions": [
             {"id": "intended-use", "kind": "paragraph", "label": "Intended use",
              "helpText": "Describe the application without code, secrets or datasets.",
              "required": True, "scope": form_scope},
             {"id": "data-class", "kind": "singleChoice", "label": "Data class",
-             "required": True, "scope": form_scope, "options": [
+             "required": True, "allowCustomAnswer": True, "scope": form_scope, "options": [
                  {"id": "synthetic", "label": "Public / synthetic"},
                  {"id": "internal", "label": "Internal"},
                  {"id": "unsure", "label": "Unsure - needs review"},
+             ]},
+            {"id": "use-cases", "kind": "multipleChoice", "label": "Use cases",
+             "helpText": "Select all intended uses for this offering.", "required": True,
+             "allowCustomAnswer": True, "scope": form_scope, "options": [
+                 {"id": "summarize", "label": "Summarization"},
+                 {"id": "classify", "label": "Classification"},
              ]},
             {"id": "charge-reference", "kind": "shortText", "label": "Charge reference",
              "helpText": "Informational only. The selected cost center remains authoritative.",
@@ -2728,7 +2761,11 @@ async def seed_estate(services: DemoServices, tenant_id: str) -> Estate:
                 "revision": resolved.revision, "contextRevision": resolved.context_revision,
                 "answers": [
                     {"questionId": "intended-use", "value": purpose},
-                    {"questionId": "data-class", "value": "synthetic"},
+                    {"questionId": "data-class", "value": {"optionIds": ["synthetic"]}},
+                    {"questionId": "use-cases", "value": {
+                        "optionIds": ["summarize", "classify"],
+                        "customText": "Compare the results with mock review notes.",
+                    }},
                     {"questionId": "charge-reference", "value": "DEMO-167"},
                     {"questionId": "data-policy", "value": True},
                 ],
@@ -3782,6 +3819,58 @@ async def seed_budgets(services: DemoServices, estate: Estate, tenant_id: str) -
         raise SeedError(f"Gateways {unenforced} were not told about the blocked cost centers")
 
 
+async def seed_role_budgets(services: DemoServices, estate: Estate, tenant_id: str) -> None:
+    """Give General's people their own budgets, by role, sized from this month's use so far.
+
+    General has no shared budget here, so its roles are the only budget on it. One person has used
+    theirs up and is blocked, one is near theirs, and the rest have room left.
+    """
+
+    cost_center_id = estate.cost_centers["general"]
+    usage = await services.analytics.person_use(tenant_id, [cost_center_id])
+    people = (usage or {}).get(cost_center_id, {})
+
+    def spent(person: Person) -> float:
+        found = people.get(person.object_id)
+        month = found.periods.get("month") if found is not None else None
+        return (month.cost if month is not None else None) or 0.0
+
+    if not all(spent(person) for person in (ALEX, ISAIAH, DIEGO)):
+        # Only in the first minutes of a UTC month, before the demo's traffic adds up.
+        print("No use yet this month by General's people", flush=True)
+        return
+
+    def member(person: Person, kind: RoleMemberKind) -> RoleMember:
+        return RoleMember(kind=kind, object_id=person.object_id, name=person.label)
+
+    def dollars(person: Person, used: float) -> RoleLimit:
+        return RoleLimit(unit="usd", period="month", amount=_budget_amount(spent(person), used))
+
+    view = await services.role_budgets.save(
+        Actor(ADMIN.object_id, tenant_id),
+        cost_center_id,
+        RoleBudgetsUpdate(
+            action="block",
+            roles=[
+                BudgetRole(
+                    name="Engineer", members=[member(ALEX, "person")], limits=[dollars(ALEX, 0.6)]
+                ),
+                BudgetRole(
+                    name="Power user",
+                    members=[member(AI_MODEL_USERS, "group")],
+                    limits=[
+                        dollars(ISAIAH, 0.89),
+                        RoleLimit(unit="tokens", period="day", amount=500_000),
+                    ],
+                ),
+                BudgetRole(name="Daily user", default=True, limits=[dollars(DIEGO, 1.06)]),
+            ],
+        ),
+    )
+    if view.blocked != 1 or not all(gateway.enforcing for gateway in view.gateways):
+        raise SeedError("The gateways were not told about the person whose budget is used up")
+
+
 def build_settings(cors_origins: list[str]) -> Settings:
     return Settings(
         _env_file=None,
@@ -3854,6 +3943,23 @@ def build_demo_app(console_port: int, portal_port: int) -> FastAPI:
     )
     production_lifespan = app.router.lifespan_context
 
+    @app.post("/_demo/self-hosted-parent")
+    async def seed_self_hosted_parent(request: Request) -> dict[str, str]:
+        # Captures add the fictional parent on demand, leaving existing shots' estate unchanged.
+        service: GatewayService = request.app.state.gateway_service
+        admin = Actor(ADMIN.object_id, TENANT_ID)
+        existing = next(
+            (item for item in await service.list_gateways(admin)
+             if item.azure_resource_id == EDGE_GATEWAY_RESOURCE_ID), None,
+        )
+        if existing is None:
+            existing = await service.register(admin, GatewayCreate(
+                azure_resource_id=EDGE_GATEWAY_RESOURCE_ID, name="Field Lab APIM",
+                environment="production",
+            ))
+            await service.update(admin, existing.id, GatewayUpdate(management_mode="manage"))
+        return {"id": existing.id}
+
     @asynccontextmanager
     async def demo_lifespan(demo_app: FastAPI) -> AsyncIterator[None]:
         async with production_lifespan(demo_app):
@@ -3892,6 +3998,7 @@ def build_demo_app(console_port: int, portal_port: int) -> FastAPI:
                 await services.portal_access.resume_automatic_keys(TENANT_ID)
                 await seed_usage(services, estate, TENANT_ID)
                 await seed_budgets(services, estate, TENANT_ID)
+                await seed_role_budgets(services, estate, TENANT_ID)
                 await seed_approvals_and_notifications(demo_app, estate, services)
                 demo_app.state.demo_estate = estate
                 print(

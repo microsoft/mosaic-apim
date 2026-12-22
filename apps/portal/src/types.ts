@@ -144,7 +144,7 @@ export interface AccessRequestCreate {
   requestForm?: RequestFormSubmission
 }
 
-export type RequestQuestionKind = 'shortText' | 'paragraph' | 'singleChoice' | 'acknowledgment'
+export type RequestQuestionKind = 'shortText' | 'paragraph' | 'singleChoice' | 'multipleChoice' | 'acknowledgment'
 export interface RequestQuestionView {
   id: string
   kind: RequestQuestionKind
@@ -153,8 +153,10 @@ export interface RequestQuestionView {
   required: boolean
   maxLength: number | null
   options: { id: string; label: string }[]
+  allowCustomAnswer?: boolean
 }
-export interface RequestFormAnswer { questionId: string; value: string | boolean }
+export interface RequestChoiceAnswer { optionIds: string[]; customText?: string }
+export interface RequestFormAnswer { questionId: string; value: string | boolean | RequestChoiceAnswer }
 export interface RequestFormSubmission {
   revision: number
   contextRevision: string
@@ -162,13 +164,14 @@ export interface RequestFormSubmission {
 }
 export interface RequestFormResolution {
   status: 'configured' | 'notRequired'
+  formatVersion?: 1 | 2
   revision: number
   contextRevision: string
   environment: string | null
   questions: RequestQuestionView[]
 }
 export interface RequestFormSnapshotView {
-  formatVersion: 1
+  formatVersion: 1 | 2
   revision: number
   questions: RequestQuestionView[]
   answers: RequestFormAnswer[]
@@ -548,6 +551,29 @@ export interface PortalBudgetAlert {
   action: 'block' | 'continue'
 }
 
+export interface PersonalBudgetLimit {
+  unit: 'usd' | 'tokens'
+  /** UTC. Weeks start on Monday. */
+  period: 'day' | 'week' | 'month'
+  amount: number
+  /** What you've used, or null when MOSAIC can't price it. */
+  used: number | null
+  /** The share of the amount: 0.8 is 80%. */
+  share: number | null
+  /** Some of your usage has no price, so you've used at least `used`, or an unknown amount. */
+  lowerBound: boolean
+  resetsAt: string
+}
+
+/** Your own budgets under one of your cost centers, from the role you hold there. */
+export interface PersonalBudget {
+  costCenter: CostCenterRef
+  roleName: string
+  level: 'ok' | 'warning' | 'exceeded' | 'blocked'
+  action: 'block' | 'continue'
+  limits: PersonalBudgetLimit[]
+}
+
 export interface ConnectionOperation {
   name: string
   method: string
@@ -556,9 +582,11 @@ export interface ConnectionOperation {
 }
 
 /** The API a published model speaks. Claude models use the Anthropic Messages API (ADR 0012). */
-export type ApiShape = 'azureOpenAi' | 'foundryModels' | 'anthropicMessages'
+export type ApiShape = 'azureOpenAi' | 'foundryModels' | 'anthropicMessages' | 'vertexGemini' | 'openAiChat'
 
 export interface ModelConnection {
+  selfHosted?: boolean
+  apiVersion?: string
   azureCloud?: AzureCloud
   entitlementId: string
   publicationId: string
@@ -624,6 +652,7 @@ export type PrincipalKind =
   | 'securityGroup'
 
 export interface McpConnection {
+  selfHosted?: boolean
   azureCloud?: AzureCloud
   appliedMethods?: ModelAccessSettings | null
   subscriptionHeader?: string

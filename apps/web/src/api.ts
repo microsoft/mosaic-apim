@@ -40,6 +40,8 @@ import type {
   BudgetOverview,
   BudgetUpdate,
   BudgetView,
+  RoleBudgetsUpdate,
+  RoleBudgetsView,
   CatalogVisibility,
   ConsoleAccess,
   CostCenter,
@@ -85,6 +87,10 @@ import type {
   GrantOverlapReport,
   GrantKey,
   Gateway,
+  GatewayRuntimeChoice,
+  SelfHostedGateway,
+  SelfHostedGatewayCandidate,
+  SelfHostedGatewayCreate,
   GatewayPolicyView,
   GatewayRuntimeAccess,
   GatewaySuggestion,
@@ -112,6 +118,7 @@ import type {
   ModelEndpoint,
   ModelEndpointSuggestionView,
   ModelEndpointSyncRun,
+  DeploymentAccess,
   DeploymentCatalogue,
   ModelDiscoveryRun,
   ModelProposalContextUpdate,
@@ -317,6 +324,10 @@ export interface MosaicApi extends AdminApi {
   getCostCenterBudget(costCenterId: string): Promise<BudgetView | null>
   setCostCenterBudget(costCenterId: string, payload: BudgetUpdate): Promise<BudgetView>
   deleteCostCenterBudget(costCenterId: string): Promise<void>
+  /** A cost center's roles and each person's own budget. No roles is an empty list. */
+  getRoleBudgets(costCenterId: string): Promise<RoleBudgetsView>
+  setRoleBudgets(costCenterId: string, payload: RoleBudgetsUpdate): Promise<RoleBudgetsView>
+  deleteRoleBudgets(costCenterId: string): Promise<void>
   getOrganizationBudget(): Promise<BudgetView | null>
   setOrganizationBudget(payload: BudgetUpdate): Promise<BudgetView>
   deleteOrganizationBudget(): Promise<void>
@@ -363,6 +374,10 @@ export interface MosaicApi extends AdminApi {
     environment?: string | null
   }): Promise<Gateway>
   getGateway(gatewayId: string): Promise<Gateway>
+  listSelfHostedGateways(gatewayId: string): Promise<SelfHostedGateway[]>
+  listSelfHostedGatewayCandidates(gatewayId: string): Promise<SelfHostedGatewayCandidate[]>
+  registerSelfHostedGateway(gatewayId: string, value: SelfHostedGatewayCreate): Promise<SelfHostedGateway>
+  removeSelfHostedGateway(gatewayId: string, runtimeId: string): Promise<void>
   getGatewayTelemetry(gatewayId: string): Promise<GatewayTelemetry>
   enableGatewayTelemetry(gatewayId: string): Promise<GatewayTelemetry>
   refreshGatewayTelemetry(gatewayId: string): Promise<AnalyticsGatewayHealth>
@@ -396,6 +411,7 @@ export interface MosaicApi extends AdminApi {
     /** Null exactly when the deployment's `tokenLimitsSupported` is false. */
     enforcement: TokenEnforcement | null
     governedAccess?: ModelAccessSettings | null
+    runtimeTarget?: GatewayRuntimeChoice
   }): Promise<Publication>
   getPublication(publicationId: string): Promise<Publication>
   getPublicationLock(publicationId: string): Promise<PublicationLockInfo>
@@ -539,8 +555,10 @@ export interface MosaicApi extends AdminApi {
     azureConnectionId?: string | null
     azureResourceId?: string
     endpoint?: string
-    /** Set only for AWS Bedrock; MOSAIC infers every other kind from the URL. */
+    /** Explicitly selects a provider contract; a URL alone is not publication support. */
     provider?: ModelProvider
+    vertex?: import('./types').VertexConfiguration
+    compatibleChat?: boolean
     name?: string
     environmentLabel?: string
     credentialSecretUri?: string
@@ -567,6 +585,7 @@ export interface MosaicApi extends AdminApi {
   listModelEndpointSyncRuns(endpointId: string): Promise<ModelEndpointSyncRun[]>
   getModelEndpointSyncRun(endpointId: string, runId: string): Promise<ModelEndpointSyncRun>
   listModelDeployments(endpointId: string): Promise<ObservedModelDeployment[]>
+  getModelDeploymentAccess(endpointId: string): Promise<DeploymentAccess>
   getDeployableModels(endpointId: string): Promise<DeploymentCatalogue>
   discoverModelChanges(endpointId: string, requestId: string): Promise<ModelDiscoveryRun>
   listModelProposals(endpointId: string): Promise<ModelProposalList>
@@ -975,6 +994,17 @@ export function useMosaicApi(): MosaicApi {
         request<void>(`/api/v1/cost-centers/${encodeURIComponent(id)}/budget`, {
           method: 'DELETE',
         }),
+      getRoleBudgets: (id) =>
+        request<RoleBudgetsView>(`/api/v1/cost-centers/${encodeURIComponent(id)}/role-budgets`),
+      setRoleBudgets: (id, payload) =>
+        request<RoleBudgetsView>(`/api/v1/cost-centers/${encodeURIComponent(id)}/role-budgets`, {
+          method: 'PUT',
+          body: payload,
+        }),
+      deleteRoleBudgets: (id) =>
+        request<void>(`/api/v1/cost-centers/${encodeURIComponent(id)}/role-budgets`, {
+          method: 'DELETE',
+        }),
       getOrganizationBudget: () => request<BudgetView | null>('/api/v1/budgets/organization'),
       setOrganizationBudget: (payload) =>
         request<BudgetView>('/api/v1/budgets/organization', { method: 'PUT', body: payload }),
@@ -1056,6 +1086,12 @@ export function useMosaicApi(): MosaicApi {
           `/api/v1/principals/${encodeURIComponent(principalId)}/members?limit=${encodeURIComponent(String(limit))}`,
         ),
       listGateways: () => request<Gateway[]>('/api/v1/gateways'),
+      listSelfHostedGateways: (id) => request<SelfHostedGateway[]>(`/api/v1/gateways/${encodeURIComponent(id)}/self-hosted`),
+      listSelfHostedGatewayCandidates: (id) => request<SelfHostedGatewayCandidate[]>(`/api/v1/gateways/${encodeURIComponent(id)}/self-hosted/candidates`),
+      registerSelfHostedGateway: (id, value) => request<SelfHostedGateway>(`/api/v1/gateways/${encodeURIComponent(id)}/self-hosted`, {
+        method: 'POST', body: value,
+      }),
+      removeSelfHostedGateway: (id, runtimeId) => request<void>(`/api/v1/gateways/${encodeURIComponent(id)}/self-hosted/${encodeURIComponent(runtimeId)}`, { method: 'DELETE' }),
       registerGateway: (payload) =>
         request<Gateway>('/api/v1/gateways', { method: 'POST', body: payload }),
       getGateway: (id) => request<Gateway>(`/api/v1/gateways/${id}`),
@@ -1443,6 +1479,8 @@ export function useMosaicApi(): MosaicApi {
         request<ModelEndpointSyncRun>(`/api/v1/model-endpoints/${encodeURIComponent(id)}/sync-runs/${encodeURIComponent(runId)}`),
       listModelDeployments: (id) =>
         request<ObservedModelDeployment[]>(`/api/v1/model-endpoints/${id}/deployments`),
+      getModelDeploymentAccess: (id) =>
+        request<DeploymentAccess>(`/api/v1/model-endpoints/${encodeURIComponent(id)}/deployment-access`),
       getDeployableModels: (id) =>
         request<DeploymentCatalogue>(`/api/v1/model-endpoints/${encodeURIComponent(id)}/deployable-models`),
       discoverModelChanges: (id, requestId) =>

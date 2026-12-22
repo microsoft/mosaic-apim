@@ -50,8 +50,10 @@ from mosaic_api.domain import (
 )
 from mosaic_api.model_pools import (
     ModelPool,
+    ModelPoolType,
     PoolMember,
     PoolModel,
+    PoolTierModel,
     backend_pool_name,
     member_backend_name,
     model_pool_id,
@@ -988,3 +990,65 @@ async def test_a_share_mosaic_cant_follow_to_a_grant_never_names_the_pool(
     )
     assert row["estimatedCost"] == pytest.approx(HEDY_BEHALF_COST)
     _assert_hides_the_pool(report)
+
+
+async def test_a_fallback_tiers_calls_are_priced_at_the_model_that_served_them(
+    harness: Harness,
+) -> None:
+    """ADR 0032: a chain's later tier serves another model, and is priced at that model's price."""
+
+    await seed(harness)
+    state = harness.state
+    # Sweden is now the chain's second tier, and serves gpt-4o-mini.
+    await state.model_endpoint_repository.replace_observed_for_endpoint(
+        TENANT,
+        SWEDEN,
+        [
+            ObservedModelDeployment(
+                id="obs-chat-sweden",
+                tenant_id=TENANT,
+                endpoint_id=SWEDEN,
+                snapshot_id="snapshot-mini",
+                deployment_name="chat-sweden",
+                model_name="gpt-4o-mini",
+                model_version="2024-07-18",
+                model_format="OpenAI",
+                sku_name="GlobalStandard",
+                sku_capacity=100,
+            )
+        ],
+        "snapshot-mini",
+    )
+    pool = _pool()
+    model = pool.models[0]
+    chain = model.model_copy(
+        update={
+            "members": [
+                member.model_copy(update={"tier": 2 if member.model_endpoint_id == SWEDEN else 1})
+                for member in model.members
+            ],
+            "tier_models": [
+                PoolTierModel(tier=1, model_name="gpt-4o", expected_version="2024-11-20"),
+                PoolTierModel(tier=2, model_name="gpt-4o-mini", expected_version="2024-07-18"),
+            ],
+        }
+    )
+    await state.gateway_repository.save_model_pool(
+        pool.model_copy(update={"pool_type": ModelPoolType.FALLBACK, "models": [chain]}),
+        _audit("pool"),
+    )
+    await _roll_up(harness)
+
+    report = harness.get("/api/v1/analytics/cost", range="30d")
+
+    rows = {row["deploymentName"]: row for row in report["deployments"]}
+    east, sweden = rows["chat-east"], rows["chat-sweden"]
+    assert (east["modelName"], sweden["modelName"]) == ("gpt-4o", "gpt-4o-mini")
+    assert sweden["pricing"] == "tokens"
+    # Priced as gpt-4o-mini, far below the gpt-4o rate tier 1 is charged.
+    assert sweden["inputPerMillion"] < east["inputPerMillion"]
+    assert sweden["outputPerMillion"] < east["outputPerMillion"]
+    assert sweden["cost"] == pytest.approx(
+        (1_000_000 * sweden["inputPerMillion"] + 100_000 * sweden["outputPerMillion"]) / 1e6
+    )
+    assert east["cost"] == pytest.approx(EAST_COST)

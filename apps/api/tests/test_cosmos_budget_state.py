@@ -185,6 +185,31 @@ async def test_a_state_is_deleted_only_as_it_was_read() -> None:
     assert not await repository.delete_budget_state(TENANT, BUDGET)
 
 
+@pytest.mark.parametrize("backend", ["cosmos", "memory"])
+async def test_who_is_blocked_is_deleted_only_as_it_was_read(backend: str) -> None:
+    cosmos = Cosmos()
+    cosmos.container = _Deletable()
+    repository = (
+        InMemoryBudgetRepository()
+        if backend == "memory"
+        else CosmosBudgetRepository(
+            cast(CosmosClient, cosmos), "mosaic", "desired-state", "audit-events", "usage-rollups"
+        )
+    )
+    first = await repository.update_role_budget_state(TENANT, "research", lambda state: state)
+    again = await repository.update_role_budget_state(
+        TENANT, "research", lambda state: state.model_copy(update={"error": "busy"})
+    )
+
+    assert not await repository.delete_role_budget_state(TENANT, "research", etag=first.etag)
+    read = await repository.get_role_budget_state(TENANT, "research")
+    assert read is not None
+    assert (read.etag, read.error) == (again.etag, "busy")
+    assert await repository.delete_role_budget_state(TENANT, "research", etag=read.etag)
+    assert await repository.get_role_budget_state(TENANT, "research") is None
+    assert not await repository.delete_role_budget_state(TENANT, "research")
+
+
 async def test_the_in_memory_state_is_deleted_only_as_it_was_read() -> None:
     repository = InMemoryBudgetRepository()
     first = await repository.update_budget_state(TENANT, BUDGET, _judging(850, []))

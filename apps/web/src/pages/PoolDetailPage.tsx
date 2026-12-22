@@ -11,7 +11,7 @@ import {
   useRestoreFocusTarget,
 } from '@fluentui/react-components'
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { type Ref, useEffect, useRef, useState } from 'react'
+import { Fragment, type Ref, useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { PublishNotificationRun } from '../components/NotificationOperationRun'
 import { HistoryRegular, HeartPulseRegular, InfoRegular, LayerRegular, ShieldKeyholeRegular } from '@fluentui/react-icons'
@@ -65,6 +65,7 @@ import {
   poolRunOperation,
   poolWriteBlocker,
   specsWithMemberDrained,
+  triesInOrder,
 } from '../pools'
 import type { PoolLocationState } from '../pools'
 import { formatTimestamp, isUnpublished, lastAppliedLabel } from '../publication-state'
@@ -173,7 +174,7 @@ function MemberRow({
           {detail && <Text size={200} className={styles.muted}>{detail}</Text>}
         </div>
       </td>
-      {poolType !== 'linear' && (
+      {!triesInOrder(poolType) && (
         <td>
           <div className={styles.cellStack}>
             <Text>{turn == null ? member.weight : '—'}</Text>
@@ -225,10 +226,12 @@ function PoolModelCard({
   const keyed = model.members.filter((member) => member.apiKey && !member.drained).length
   const afterBackendPool = model.members.some((member) => !member.apiKey && !member.drained)
   const turn = (member: PoolMemberView) =>
-    poolType !== 'linear' && member.apiKey
+    !triesInOrder(poolType) && member.apiKey
       ? keyedTurn(member.drained ? null : member.order, keyed, afterBackendPool)
       : null
   const headingId = `pool-model-${model.id}`
+  const chain = poolType === 'fallback' ? (model.tierModels ?? []) : []
+  const tierName = (tier: number) => chain.find((item) => item.tier === tier)?.modelName ?? `Tier ${tier}`
   return (
     <Card className={styles.card} aria-labelledby={headingId}>
       <div className={styles.modelHeader}>
@@ -236,9 +239,18 @@ function PoolModelCard({
           <Title3 as="h3" id={headingId}>{model.displayName}</Title3>
           <Text size={200}>
             Callers send <span className={styles.code}>{model.publicName}</span>
-            {model.modelName && model.modelName !== model.publicName ? ` · ${model.modelName}` : ''}
-            {model.expectedVersion ? ` · version ${model.expectedVersion}` : ''}
+            {chain.length > 1
+              ? ` · ${chain.map((item) => item.modelName).join(' → ')}`
+              : `${model.modelName && model.modelName !== model.publicName ? ` · ${model.modelName}` : ''}${
+                  model.expectedVersion ? ` · version ${model.expectedVersion}` : ''
+                }`}
           </Text>
+          {chain.length > 1 && (
+            <Text size={200} className={styles.muted}>
+              Falls back tier by tier. Each response’s <span className={styles.code}>x-mosaic-served-model</span> header
+              names the model that answered.
+            </Text>
+          )}
           <Text size={200} className={styles.muted}>
             {active} of {plural(model.members.length, 'deployment')} active
             {model.listed ? '' : ' · Hidden from the portal catalog'}
@@ -254,30 +266,44 @@ function PoolModelCard({
         <table aria-label={`Deployments serving ${model.displayName}`}>
           <thead>
             <tr>
-              {poolType === 'linear' && <th>Order</th>}
+              {triesInOrder(poolType) && <th>Order</th>}
               {poolType === 'preferential' && <th>Priority</th>}
               <th>Deployment</th>
               <th>Region</th>
               <th>Capacity</th>
-              {poolType !== 'linear' && <th>Weight</th>}
+              {!triesInOrder(poolType) && <th>Weight</th>}
               <th>Readiness</th>
               <th>Drained</th>
             </tr>
           </thead>
           <tbody>
-            {model.members.map((member, index) => (
-              <MemberRow
-                key={`${member.modelEndpointId}::${member.deploymentName}`}
-                poolType={poolType}
-                member={member}
-                position={positions[index]}
-                share={shares[index]}
-                turn={turn(member)}
-                catalog={catalog}
-                drainDisabled={drainDisabled}
-                onDrain={(drained) => onDrain(member, drained)}
-              />
-            ))}
+            {model.members.map((member, index) => {
+              const tier = member.tier ?? 1
+              const firstOfTier =
+                chain.length > 1 && (index === 0 || (model.members[index - 1].tier ?? 1) !== tier)
+              return (
+                <Fragment key={`${member.modelEndpointId}::${member.deploymentName}`}>
+                  {firstOfTier && (
+                    <tr className={styles.tierRow}>
+                      <th scope="rowgroup" colSpan={7}>
+                        Tier {tier} · {tierName(tier)}
+                        {tier === 1 ? ' · tried first' : ' · when the tiers before it can’t answer'}
+                      </th>
+                    </tr>
+                  )}
+                  <MemberRow
+                    poolType={poolType}
+                    member={member}
+                    position={positions[index]}
+                    share={shares[index]}
+                    turn={turn(member)}
+                    catalog={catalog}
+                    drainDisabled={drainDisabled}
+                    onDrain={(drained) => onDrain(member, drained)}
+                  />
+                </Fragment>
+              )
+            })}
           </tbody>
         </table>
       </div>

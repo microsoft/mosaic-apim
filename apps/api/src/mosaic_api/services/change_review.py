@@ -15,7 +15,7 @@ from mosaic_api.domain import (
     ReviewField,
     ReviewSnapshot,
 )
-from mosaic_api.model_pools import ModelPool
+from mosaic_api.model_pools import ModelPool, is_fallback, tries_in_order
 
 Target = Publication | McpPublication | ModelPool
 Access = ModelAccessSnapshot | McpAccessSnapshot | PoolAccessSnapshot
@@ -135,8 +135,10 @@ def review_snapshot(
                 add(f"{key}/deployment", "Routing", f"{label} - deployment", member.deployment_name)
                 add(f"{key}/weight", "Routing", f"{label} - weight", member.weight)
                 add(f"{key}/drained", "Routing", f"{label} - drained", member.drained)
+                if is_fallback(target.pool_type):
+                    add(f"{key}/tier", "Routing", f"{label} - fallback tier", member.tier)
                 if not member.drained and (
-                    target.pool_type == "linear" or member.backend_name in keyed_backends
+                    tries_in_order(target.pool_type) or member.backend_name in keyed_backends
                 ):
                     order += 1
                     add(f"{key}/order", "Routing", f"{label} - attempt order", order)

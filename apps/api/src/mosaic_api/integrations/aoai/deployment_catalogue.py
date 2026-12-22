@@ -55,6 +55,61 @@ def _capacity(raw: object) -> DeploymentCapacity:
     )
 
 
+# Azure OpenAI meters start "OpenAI.<sku>."; Foundry models from other publishers start
+# "AIServices.<sku>.".
+_BASE_METER_PREFIXES = ("openai", "aiservices")
+
+
+def _base_row(sku_key: str, variants: list[JsonObject]) -> JsonObject | None:
+    """Return the base row when the only other row is its own fine-tuning meter."""
+    if len(variants) != 2:
+        return None
+    by_usage = {
+        usage.casefold(): row
+        for row in variants
+        if (usage := _text(row.get("usageName"))) is not None
+    }
+    base_rows = [
+        row
+        for usage_name, row in by_usage.items()
+        if usage_name.startswith(tuple(f"{prefix}.{sku_key}." for prefix in _BASE_METER_PREFIXES))
+        and not usage_name.endswith("-finetune")
+        and f"{usage_name}-finetune" in by_usage
+    ]
+    return base_rows[0] if len(base_rows) == 1 else None
+
+
+def _deployment_sku_rows(raw: object, *, base_model: bool) -> tuple[list[JsonObject], list[str]]:
+    """Return one row per deployment type, and the types left out as ambiguous.
+
+    ARM takes only the SKU name, so each name must resolve to one row's limits and quota
+    meter. Exact repeats collapse to one row. For a base model, a row paired with its own
+    fine-tuning meter resolves to the base row. Any other repeated name is left out of this
+    model's choices rather than guessed, and the rest of the catalogue stays usable.
+    """
+    groups: dict[str, list[JsonObject]] = {}
+    for sku in raw if isinstance(raw, list) else []:
+        name = _text(sku.get("name")) if isinstance(sku, dict) else None
+        if name is None:
+            raise UpstreamError("Azure returned an incomplete model SKU; retry the catalogue")
+        groups.setdefault(name.casefold(), []).append(sku)
+
+    rows: list[JsonObject] = []
+    ambiguous: list[str] = []
+    for sku_key, variants in groups.items():
+        distinct: list[JsonObject] = []
+        for row in variants:
+            if row not in distinct:
+                distinct.append(row)
+        if len(distinct) == 1:
+            rows.append(distinct[0])
+        elif base_model and (base := _base_row(sku_key, distinct)) is not None:
+            rows.append(base)
+        else:
+            ambiguous.append(str(distinct[0]["name"]))
+    return rows, sorted(ambiguous, key=str.casefold)
+
+
 def deployment_models(items: list[JsonObject], usages: list[JsonObject]) -> list[DeployableModel]:
     quotas: dict[str, DeploymentQuota] = {}
     seen: set[str] = set()
@@ -92,27 +147,25 @@ def deployment_models(items: list[JsonObject], usages: list[JsonObject]) -> list
                 "The deployment catalogue cannot be verified; retry or inspect the account "
                 "in Azure."
             )
+        source = _text(model.get("source"))
+        source_account = _text(model.get("sourceAccount"))
         identity = (
             model_format,
             name,
             version,
             _text(model.get("publisher")),
-            _text(model.get("source")),
-            _text(model.get("sourceAccount")),
+            source,
+            source_account,
         )
         if identity in model_identities:
             raise UpstreamError("Azure returned an ambiguous duplicate model version")
         model_identities.add(identity)
         skus: list[DeploymentSku] = []
-        sku_names: set[str] = set()
         raw_skus = model.get("skus", item.get("skus", []))
-        for sku in raw_skus if isinstance(raw_skus, list) else []:
-            if not isinstance(sku, dict) or not _text(sku.get("name")):
-                raise UpstreamError("Azure returned an incomplete model SKU; retry the catalogue")
-            sku_key = sku["name"].casefold()
-            if sku_key in sku_names:
-                raise UpstreamError("Azure returned ambiguous duplicate model deployment types")
-            sku_names.add(sku_key)
+        sku_rows, ambiguous_skus = _deployment_sku_rows(
+            raw_skus, base_model=not (source or source_account)
+        )
+        for sku in sku_rows:
             usage_name = _text(sku.get("usageName"))
             skus.append(
                 DeploymentSku(
@@ -129,8 +182,8 @@ def deployment_models(items: list[JsonObject], usages: list[JsonObject]) -> list
                 model_format=model_format,
                 model_version=version,
                 model_publisher=_text(model.get("publisher")),
-                source=_text(model.get("source")),
-                source_account=_text(model.get("sourceAccount")),
+                source=source,
+                source_account=source_account,
                 is_default_version=model.get("isDefaultVersion") is True,
                 lifecycle_status=_text(model.get("lifecycleStatus")),
                 deprecation_inference=(
@@ -138,6 +191,7 @@ def deployment_models(items: list[JsonObject], usages: list[JsonObject]) -> list
                 ),
                 capabilities=_capability_map(model.get("capabilities")),
                 skus=skus,
+                ambiguous_skus=ambiguous_skus,
             )
         )
     return sorted(

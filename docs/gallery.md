@@ -122,6 +122,22 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
 <table>
   <tr>
     <td width="50%" valign="top">
+      <img src="images/screenshots/console-self-hosted-gateways.png" alt="The self-hosted gateway registry with an existing child selected under its parent APIM service">
+      <p><b>Self-hosted gateways.</b> Register an existing child under its parent service and
+      distinguish the caller ingress and image details from runtime readiness.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-self-hosted-publication-review.png" alt="The Association map linking the parent, owned API, and selected runtime, with caller preview and Apply blocked">
+      <p><b>Self-hosted publication review.</b> Review the API attachment and binding, the proposed
+      local connection, and the missing evidence that blocks Apply. At
+      <a href="images/screenshots/console-self-hosted-publication-review-narrow.png">narrow widths</a>,
+      the association steps stack.</p>
+      <p>The <a href="images/screenshots/console-self-hosted-mcp-review.png">MCP server review</a>
+      also shows the shared OAuth discovery attachment and the local Streamable HTTP endpoint.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
       <img src="images/screenshots/console-gateways.png" alt="A compact registered-gateway list beside the selected gateway's overview and inventory counts">
       <p><b>Gateways.</b> A compact list selects an existing API Management service and opens its
       overview in the same workspace. The selected gateway shows its cloud, environment, read/manage mode,
@@ -172,11 +188,69 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td colspan="2" valign="top">
+      <img src="images/screenshots/console-register-bedrock.png" alt="Bedrock declaration-only registration with four Guided release stages and operator-managed key guidance">
+      <p><b>Register Bedrock.</b> Save an endpoint and explicitly declared models without calling
+      AWS. Registration is separate from reviewed publication, access grants and usable connections.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-register-vertex.png" alt="Native Vertex registration with fixed US multi-region, independent authentication choices and explicit execution-evidence limitations">
+      <p><b>Register native Vertex.</b> Declare the exact native Gemini route and authentication
+      intent without contacting Google; registration does not establish gateway readiness or access.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-register-custom-chat.png" alt="Governed custom chat registration with an exact model ID, a Key Vault reference and public HTTPS limitations">
+      <p><b>Register governed custom chat.</b> Review the approved origin, exact declared model and
+      external-processing boundary before saving configuration, separate from publication and grants.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <img src="images/screenshots/console-register-vertex-mobile.png" alt="Native Vertex registration at 390 pixels in dark mode with wrapped Guided stages and stacked consequence guidance">
+      <p><b>Register on mobile.</b> The same four stages and unresolved execution warnings remain
+      visible in a stacked workspace; no Google call or publication is made.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-vertex-review.png" alt="A fictional native Vertex publication reviewed offline with explicit execution blockers and disabled Apply">
+      <p><b>Review Vertex without applying.</b> Inspect saved routing, authentication and access
+      consequences while unproved execution keeps Apply blocked; this is not a usable connection.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-vertex-review-mobile.png" alt="The same blocked Vertex review at 390 pixels in dark mode">
+      <p><b>Keep blockers visible on mobile.</b> Review the same exact intent in a stacked workspace
+      without hiding the unavailable execution or creating gateway access.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-bedrock-release.png" alt="A fictional Bedrock publication in the full-workspace Guided release review before explicit Apply">
+      <p><b>Review Bedrock publication.</b> Inspect pending gateway changes beside the release
+      boundaries and native Messages guidance. Only Apply reviewed plan changes the gateway.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-bedrock-release-mobile.png" alt="The same fictional Bedrock Guided release review stacked at a mobile width in dark mode">
+      <p><b>Review on mobile.</b> The same release stages and explicit Apply action remain available
+      in a stacked workspace; this fictional review does not grant caller access.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
       <a id="endpoint-evidence"></a>
       <img src="images/screenshots/console-endpoint-evidence.png" alt="Inline unconfirmed endpoint URL and provider labels beside a dated, out-of-date access check">
       <p><b>Endpoint facts and saved access evidence.</b> See which details MOSAIC has not
       confirmed and when an access result was recorded under older readiness rules. Rechecking
       is explicit; historical role advice is not presented as a current recommendation.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <a id="deployment-readiness"></a>
+      <img src="images/screenshots/console-deployment-readiness.png" alt="Endpoint deployment readiness showing verified inventory read, missing account deployment write, and unverified subscription quota access">
+      <p><b>Deployment readiness.</b> See which identity needs permission and whether it belongs on
+      the Azure account or subscription. An unverified quota read does not mean quota is exhausted.</p>
     </td>
   </tr>
   <tr>
@@ -190,7 +264,7 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-deploy-model.png" alt="The Azure model deployment workspace with explicit management opt-in, a live model version, deployment type, native capacity, quota, and content-filter selection">
+      <img src="images/screenshots/console-deploy-model.png" alt="The Azure model deployment workspace showing deployment readiness, management opt-in, model version, and verified quota">
       <p><b>Deploy an Azure model.</b> Query an existing account's live model catalogue and configure
       a new deployment, with explicit management opt-in, native Azure capacity, and verified quota.
       Registration and deployment are connected without automatically publishing a model.</p>
@@ -240,6 +314,14 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       limits before saving it.</p>
     </td>
     <td width="50%" valign="top">
+      <img src="images/screenshots/console-pool-fallback.png" alt="The pool editor's Models step for a fallback chain, with Claude Haiku 4.5's deployments in tier 1, Claude Sonnet 4.5's in tier 2, and a Fall back to control below them">
+      <p><b>Fallback chain.</b> A fallback pool tries one model's deployments first, then each later
+      tier's model when every tier before it is throttled or failing. An administrator adds, orders,
+      and removes the models in the chain, and each response names the model that answered.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
       <img src="images/screenshots/console-endpoint-pools.png" alt="A selected endpoint's Used by pools card listing two Claude pools, their gateways, deployment dependencies, and publication state">
       <p><b>Pools on an endpoint.</b> The selected endpoint lists every pool that uses it and the
       deployments each pool depends on. Before removing an endpoint or a
@@ -445,6 +527,14 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
+      <img src="images/screenshots/console-role-budgets.png" alt="A cost center's roles with each person's amounts in dollars and tokens, above a table of people, their role, what they've used, and which one is blocked">
+      <p><b>Budgets by role.</b> Beneath its shared budget, a cost center can give each person an
+      amount of their own from their role, in dollars or tokens, per day, week or month. The table
+      shows who is near, over, or blocked, and a block stops only that person.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
       <img src="images/screenshots/console-email-settings.png" alt="Notifications Email setup with a Graph sending mailbox, read-only access checks, and the last explicit test result">
       <p><b>Email setup.</b> Configure one Microsoft Graph sending mailbox, check the API's managed
       identity, and send an explicit test. Separate checks explain missing access and how to fix it;
@@ -625,10 +715,10 @@ resource lists, forms, and connection drawers remain solid for readability.
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/portal-usage.png" alt="A budget banner, then measured requests, tokens, errors and throttling, estimated cost, and busiest resource, with a daily trend and the last 24 hours">
+      <img src="images/screenshots/portal-usage.png" alt="A budget banner and the person's own budget, then measured requests, tokens, errors and throttling, estimated cost, and busiest resource, with a daily trend and the last 24 hours">
       <p><b>Usage &amp; cost.</b> The portal's landing page shows a person's requests, tokens,
       errors, throttling, and estimated cost, measured from gateway logs. Daily trends and the
-      last 24 hours show when they used their resources.</p>
+      last 24 hours show when they used their resources, and anyone with a role sees their own budget.</p>
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/portal-usage-resources.png" alt="Usage by granted resource with requests, tokens, estimated cost, quotas, rate limits, and usage tracking">
@@ -694,25 +784,31 @@ resource lists, forms, and connection drawers remain solid for readability.
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-request-form-authoring.png" alt="Questions step in the administrator's versioned request-form editor with required fields, types and character bounds">
-      <p><b>Author request questions.</b> Define bounded required or optional questions in
-      Questions, target exact offerings and environments in Applicability, then explicitly Publish.
-      The active version and unsaved draft stay separate.</p>
+      <img src="images/screenshots/console-request-form-authoring.png" alt="Form editor with open text, single choice, multiple choice and options to allow custom answers">
+      <p><b>Author request questions.</b> Combine open text, single choice, and multiple choice,
+      with optional write-ins for either choice type. Set applicability before publishing a version.</p>
     </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/portal-request-form-questions.png" alt="Portal Questions step with a single-choice write-in and two predefined choices selected alongside a write-in">
+      <p><b>Answer in the portal.</b> Choose Other instead of a predefined answer for single choice,
+      or add it alongside other selections for multiple choice.</p>
+    </td>
+  </tr>
+  <tr>
     <td width="50%" valign="top">
       <img src="images/screenshots/portal-request-form.png" alt="The portal's Review step with fictional answers to the active v4 request form and a separate charged cost center">
       <p><b>Review before requesting.</b> Review the resolved offering, original question help
       and answers without changing charging eligibility or granting access. The final request records the
       reviewed version; a typed charge reference remains informational.</p>
     </td>
-  </tr>
-  <tr>
     <td width="50%" valign="top">
       <img src="images/screenshots/console-request-form-review.png" alt="A single approval's Evidence step showing immutable v3 answers after v4 publication">
-      <p><b>Read recorded evidence.</b> Review the submitted questions, original help/conditions, choice labels and
-      acknowledgments rather than today's form. Grant settings and final confirmation remain
+      <p><b>Read recorded evidence.</b> Review the submitted questions, original help, selected choice
+      labels, write-ins and acknowledgments rather than today's form. Grant settings and final confirmation remain
       separate, and approval saves intent rather than applying a gateway plan.</p>
     </td>
+  </tr>
+  <tr>
     <td width="50%" valign="top">
       <img src="images/screenshots/console-request-form-bulk.png" alt="Two form-bearing requests in bulk Evidence with separate recorded snapshots and the next Grant settings step">
       <p><b>Keep bulk evidence independent.</b> Review each selected requester's recorded

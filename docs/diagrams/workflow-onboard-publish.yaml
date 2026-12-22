@@ -1,0 +1,36 @@
+# Workflow: onboard and publish a model.
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/workflow-onboard-publish.yaml --out docs/images/diagrams --theme both
+name: workflow-onboard-publish
+title: >-
+  Onboard and publish a model in eight steps: register, verify and sync, check readiness and save intent change
+  nothing on a gateway; planning, explicit apply, recording results and granting access do.
+canvas: {width: 2000, height: 880, icon_size: 92}
+
+groups:
+  - {x: 40, y: 30, w: 1920, h: 370, title: Observe and save intent, subtitle: Nothing changes on a gateway yet}
+  - {x: 40, y: 470, w: 1920, h: 370, align: right, title: Review and apply, subtitle: Gateway changes need an explicit apply}
+
+nodes:
+  - {id: s1, x: 300, y: 200, icon: apim, badge: 1, title: Register, caption: "Gateway and\nmodel endpoint"}
+  - {id: s2, x: 750, y: 200, icon: monitor, badge: 2, title: Verify and sync, caption: "Check access and\nsync the inventory"}
+  - {id: s3, x: 1200, y: 200, icon: advisor, badge: 3, title: Check readiness,
+     caption: "Cloud, environment, API\nshape and runtime readiness"}
+  - {id: s4, x: 1650, y: 200, icon: cosmos, badge: 4, title: Save intent, caption: "Publication intent"}
+  - {id: s5, x: 300, y: 640, icon: workbooks, badge: 5, title: Plan and review,
+     caption: "Deterministic plan;\nreview its impact"}
+  - {id: s6, x: 750, y: 640, icon: apim, badge: 6, title: Explicit apply,
+     caption: "On a gateway in\nmanage mode"}
+  - {id: s7, x: 1200, y: 640, icon: cosmos, badge: 7, title: Record results,
+     caption: "Per-step results and\napplied resources"}
+  - {id: s8, x: 1650, y: 640, icon: entra-id, badge: 8, title: Grant access,
+     caption: "Configure grants and\napply access changes"}
+
+edges:
+  - {from: s1.e, to: s2.w}
+  - {from: s2.e, to: s3.w}
+  - {from: s3.e, to: s4.w}
+  - {from: s4.s, to: s5.w, via: [[1650, 435], [130, 435], [130, 640]]}
+  - {from: s5.e, to: s6.w}
+  - {from: s6.e, to: s7.w}
+  - {from: s7.e, to: s8.w}

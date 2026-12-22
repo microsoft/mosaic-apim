@@ -1,0 +1,38 @@
+# Sequence: request access and make it effective.
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/sequence-request-access.yaml --out docs/images/diagrams --theme both
+name: sequence-request-access
+title: >-
+  Request access and make it effective: a person submits a reviewed request, an administrator approves it as grant
+  intent, and only a separately reviewed apply writes authorization and limits to APIM.
+canvas: {width: 2000}
+
+sequence:
+  x: 170
+  x_end: 1830
+  numbered: true
+  participants:
+    - {id: person, icon: users, title: Person}
+    - {id: portal, icon: app-service, title: End-user portal}
+    - {id: api, icon: container-app, title: MOSAIC API}
+    - {id: cosmos, icon: cosmos, title: Cosmos DB}
+    - {id: admin, icon: users, title: Administrator}
+    - {id: apim, icon: apim, title: APIM gateway}
+  messages:
+    - {from: person, to: portal, text: "Choose an exact Request-only\noffering and eligible center", align: start}
+    - {from: portal, to: api, text: "Resolve applicable\nversioned questions", align: start}
+    - {from: api, to: portal, reply: true, text: "Applicable fields and\nopaque context revision", align: start}
+    - {from: person, to: portal, text: "Answer and review,\nif configured", align: start}
+    - {from: portal, to: api, text: "Submit with the reviewed\nrevision and answers", align: start}
+    - {from: api, to: api, text: "Verify center setup, membership,\nresource mode and availability"}
+    - {from: api, to: api, text: "Reject a stale schema\nor invalid answers"}
+    - {from: api, to: cosmos, text: "Save the request and\nimmutable evidence", align: start}
+    - {from: admin, to: api, text: "Review evidence and grant limits;\nexplicitly confirm approval", align: start}
+    - {from: api, to: api, text: Recheck current eligibility and mode}
+    - {from: api, to: cosmos, text: "Save linked individual\ngrant intent", align: start}
+    - {note: "Approval alone changes no gateway policy", over: [cosmos, apim], pad: 90}
+    - {from: admin, to: api, text: Review the plan and explicitly apply, align: start}
+    - {from: api, to: apim, text: "Write reviewed\nauthorization and limits", align: center}
+    - {from: api, to: cosmos, text: "Record the result\nand trusted binding", align: start}
+    - {from: person, to: portal, text: "Open applied\nconnection details", align: start}
+    - {from: person, to: apim, text: "Call with a membership-bearing runtime token or a separately allowed individual key", align: center}

@@ -1,5 +1,11 @@
 # Agent instructions
 
+## Work from `development`
+
+Branch from `development` and open pull requests into `development`. Don't open one into `staging`
+or `main` unless a maintainer asks for a promotion or a hotfix: maintainers promote changes there,
+and the `Branch flow` check fails anything else. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Keep the documentation screenshots current
 
 The README's [Screenshots](README.md#screenshots) section and the [full gallery](docs/gallery.md)

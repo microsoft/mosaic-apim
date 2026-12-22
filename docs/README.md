@@ -10,6 +10,7 @@ to understand the boundaries, then follow the guide for the task you need to per
 | Guide | What it answers |
 | --- | --- |
 | [Architecture](architecture.md) | What runs where, who owns state, which identity needs permissions, and where trust boundaries sit |
+| [Walkthroughs](walkthroughs/README.md) | Step-by-step instructions for common jobs: a first model, team access, budgets by role, chargeback, and more |
 | [Workflows](workflows.md) | How center setup, Automatic inheritance, request/approval/apply, removal, publishing, and budget feedback fit together |
 | [FAQ](faq.md) | Common questions about APIM, Entra groups, limits, costs, availability, and support |
 | [Capabilities and roadmap](overview.md) | Detailed implemented capabilities, deployment caveats, and the development sequence |
@@ -19,7 +20,7 @@ to understand the boundaries, then follow the guide for the task you need to per
 
 | Task | Guide |
 | --- | --- |
-| Run locally, contribute, and run quality checks | [Development](development.md) |
+| Run locally, contribute, and run quality checks | [Contributing](../CONTRIBUTING.md) and [development](development.md) |
 | Provision the reference Azure deployment | [Deployment](deployment.md) |
 | Deploy public hosting without azd | [Standalone Terraform](../infra/terraform/README.md) |
 | Design administrator-owned private endpoints, VNet/subnets and DNS | [Private-network reference](private-networking.md) |

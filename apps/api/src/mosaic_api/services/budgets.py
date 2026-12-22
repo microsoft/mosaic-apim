@@ -20,7 +20,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Literal
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
@@ -66,7 +66,9 @@ from mosaic_api.errors import ConflictError, NotFoundError, ValidationError
 from mosaic_api.integrations.email import EmailSender
 from mosaic_api.integrations.graph.notifications import NotificationDirectory
 from mosaic_api.notifications import CapabilityCheck, CapabilityRemediation
+from mosaic_api.pricing import BEDROCK_COST_NOTE
 from mosaic_api.repositories import BudgetRepository, CostCenterRepository, GatewayRepository
+from mosaic_api.role_budgets import period_end, period_start
 from mosaic_api.services.analytics import AnalyticsService
 from mosaic_api.services.analytics.models import AnalyticsSpend, BudgetSpend
 from mosaic_api.services.budget_email import Enforcement, budget_email, trial_email
@@ -80,6 +82,7 @@ from mosaic_api.services.budget_notification_bridge import BudgetNotificationBri
 from mosaic_api.services.cost_centers import load_book
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.portal import PortalService
+from mosaic_api.services.role_budgets import RoleBudgetService, RoleCheck
 
 logger = structlog.get_logger()
 
@@ -136,6 +139,7 @@ class _Judging:
 
     result: BudgetCheck
     judged: list[_Judged]
+    roles: RoleCheck
     email: EmailSettings | None
     book: CostCenterBook
 
@@ -221,6 +225,10 @@ def _recorder(
     return change
 
 
+def _day(moment: datetime) -> date:
+    return period_start("day", moment)
+
+
 class BudgetService:
     def __init__(
         self,
@@ -243,8 +251,15 @@ class BudgetService:
         email_directory: NotificationDirectory | None = None,
         enabled: bool = True,
         notification_bridge: BudgetNotificationBridge | None = None,
+        roles: RoleBudgetService | None = None,
     ) -> None:
         self._repository = repository
+        self._roles: RoleBudgetService | None = None
+        if roles is not None:
+            self.use_roles(roles)
+        self._pending_roles: set[str] = set()
+        self._roles_hot = False
+        self._roles_active = False
         self._cost_centers = cost_center_repository
         self._gateways = gateway_repository
         self._gate = gate
@@ -272,6 +287,12 @@ class BudgetService:
         self._last_check: datetime | None = None
         self._last_test: datetime | None = None
 
+    def use_roles(self, roles: RoleBudgetService) -> None:
+        """Judge people's own budgets inside this service's checks, and when roles change."""
+
+        self._roles = roles
+        roles.recheck = self._check_roles_now
+
     # -- lifecycle --------------------------------------------------------------------------
 
     def start(self) -> None:
@@ -298,11 +319,20 @@ class BudgetService:
             # The last check started in the month before, so judge the new month now.
             return MONTH_CHANGE_RETRY_SECONDS
         waits = [next_month_start(now) - now + timedelta(seconds=1)]
+        if self._roles_active:
+            # A person's budget can start afresh each day, which is also when a week starts.
+            waits.append(period_end("day", now) - now + timedelta(seconds=1))
         if self._next_full is not None:
             waits.append(self._next_full - now)
         # A full check still to do, because none has finished yet or one was asked for, is tried
         # again soon, as a budget close to a threshold is.
-        if self._hot or self._pending or self._full_requested or self._next_full is None:
+        if (
+            self._hot
+            or self._pending
+            or self._pending_roles
+            or self._full_requested
+            or self._next_full is None
+        ):
             waits.append(self._fast_interval)
         return max(1.0, min(wait.total_seconds() for wait in waits))
 
@@ -324,14 +354,16 @@ class BudgetService:
             or self._next_full is None
             or now >= self._next_full
             or month_of(now) != month_of(self._last_check or now)
+            or (self._roles_active and _day(now) != _day(self._last_check or now))
         )
         # Take the request now, so one made while this check runs, such as after a rollup, is
         # kept for the next pass rather than counted as done by this one.
         if full:
             self._full_requested = False
         pending, self._pending = self._pending, set()
+        roles, self._pending_roles = self._pending_roles, set()
         try:
-            done = await self.run_check(full=full, only=pending or None)
+            done = await self.run_check(full=full, only=pending or None, roles=roles)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -339,6 +371,7 @@ class BudgetService:
             done = None
         if done is None:
             self._pending |= pending
+            self._pending_roles |= roles
             if full:
                 # Busy, or it failed: ask again, after the fast interval rather than at once, so
                 # a store that's down isn't tried every second.
@@ -350,10 +383,15 @@ class BudgetService:
     # -- the check --------------------------------------------------------------------------
 
     async def run_check(
-        self, *, full: bool = True, only: Collection[str] | None = None
+        self,
+        *,
+        full: bool = True,
+        only: Collection[str] | None = None,
+        roles: Collection[str] = (),
     ) -> BudgetCheck | None:
         """Judge budgets now: every one when ``full``, otherwise ``only`` and those close to a
-        threshold. None when another check holds the lease.
+        threshold. None when another check holds the lease. ``roles`` names cost centers whose
+        roles just changed, whose people are judged too, and whose gateways are then written.
 
         The lease covers only the judging, which reads and writes MOSAIC's own records, as the
         lease's contract asks. Each email is claimed while judging, so the sends that follow the
@@ -372,7 +410,7 @@ class BudgetService:
         try:
             if self._notification_bridge is not None:
                 await self._notification_bridge.reconcile()
-            judging = await self._judge_all(tenant_id, full=full, only=only)
+            judging = await self._judge_all(tenant_id, full=full, only=only, roles=roles)
         finally:
             try:
                 await self._gateways.release_scope_lease(tenant_id, BUDGETS_SCOPE, self._owner)
@@ -385,6 +423,8 @@ class BudgetService:
             full
             or result.blocked
             or result.unblocked
+            or roles
+            or judging.roles.changed
             or (
                 self._notification_bridge is not None
                 and await self._notification_bridge.requires_gateway_sync()
@@ -407,7 +447,12 @@ class BudgetService:
         return result
 
     async def _judge_all(
-        self, tenant_id: str, *, full: bool, only: Collection[str] | None
+        self,
+        tenant_id: str,
+        *,
+        full: bool,
+        only: Collection[str] | None,
+        roles: Collection[str] = (),
     ) -> _Judging:
         now = self._clock()
         month = month_of(now)
@@ -454,7 +499,22 @@ class BudgetService:
             if evaluation.unblocked is not None:
                 result.unblocked.append(budget.cost_center_id or "")
         self._hot = any(is_hot(budget, states.get(budget.id), month) for budget in live)
-        return _Judging(result=result, judged=judged, email=email, book=book)
+        # People close to their own budgets keep every role on the fast interval, as a cost center
+        # close to its budget keeps that budget.
+        people = RoleCheck(active=self._roles_active, hot=self._roles_hot)
+        if self._roles is not None and (full or roles or self._roles_hot):
+            try:
+                people = await self._roles.judge(
+                    book, only=None if full or self._roles_hot else roles
+                )
+                self._roles_hot = people.hot
+            except Exception:
+                # The cost centers' own budgets are judged and saved already, and must still reach
+                # the gateways.
+                logger.exception("role_budget_check_failed")
+        self._roles_active = people.active
+        self._hot = self._hot or self._roles_hot
+        return _Judging(result=result, judged=judged, roles=people, email=email, book=book)
 
     async def _spend(
         self, tenant_id: str, budgets: Sequence[Budget]
@@ -486,6 +546,8 @@ class BudgetService:
     ) -> Evaluation:
         spent = _spent(figures)
         note = error if error is not None else (NO_FIGURES if spent is None else None)
+        if note is None and figures is not None and figures.incomplete_usage:
+            note = f"{BEDROCK_COST_NOTE} Known priced spend is a lower bound, not complete spend."
         decided: list[Evaluation] = []
         sources: list[BudgetNotificationOutbox] = []
 
@@ -502,6 +564,7 @@ class BudgetService:
                 forecast=figures.forecast if figures is not None else None,
                 through=figures.through if figures is not None else None,
                 unpriced_tokens=figures.unpriced_tokens if figures is not None else 0,
+                spend_is_lower_bound=figures.incomplete_usage if figures is not None else False,
                 now=now,
                 error=note,
             )
@@ -700,6 +763,21 @@ class BudgetService:
             done = None
         if done is None:
             self._pending.update(ids)
+            self.wake()
+
+    async def _check_roles_now(self, cost_center_id: str) -> None:
+        """Judge the people of a cost center whose roles just changed, or leave it to the loop."""
+
+        if not self._enabled:
+            return
+        self._roles_active = True
+        try:
+            done = await self.run_check(full=False, roles=[cost_center_id])
+        except Exception:
+            logger.exception("role_budget_check_failed", cost_center_id=cost_center_id)
+            done = None
+        if done is None:
+            self._pending_roles.add(cost_center_id)
             self.wake()
 
     # -- administrators ---------------------------------------------------------------------

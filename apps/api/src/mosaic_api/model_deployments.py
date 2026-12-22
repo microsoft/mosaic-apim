@@ -28,6 +28,9 @@ def deployment_lock_scope(endpoint: ModelEndpoint) -> str:
     return deterministic_id("endpointdeployment", endpoint.azure_cloud, account)
 
 
+DeploymentQuotaStatus = Literal["read", "denied", "empty", "unknown"]
+
+
 class DeploymentAccess(MosaicModel):
     can_deploy: bool = False
     evaluation: Literal["allowed", "denied", "unknown", "unsupported"] = "unknown"
@@ -36,6 +39,7 @@ class DeploymentAccess(MosaicModel):
     required_actions: list[str] = Field(default_factory=lambda: list(DEPLOYMENT_ACTIONS))
     missing_actions: list[str] = Field(default_factory=list)
     message: str
+    quota_status: DeploymentQuotaStatus | None = None
 
 
 class DeploymentModelRef(MosaicModel):
@@ -91,6 +95,9 @@ class DeployableModel(DeploymentModelRef):
     deprecation_inference: str | None = None
     capabilities: dict[str, str] = Field(default_factory=dict)
     skus: list[DeploymentSku] = Field(default_factory=list)
+    # Deployment types Azure listed more than once with conflicting limits or quota meters.
+    # They are left out of `skus` because ARM takes only the name and MOSAIC will not guess.
+    ambiguous_skus: list[str] = Field(default_factory=list)
 
     def reference(self) -> DeploymentModelRef:
         return DeploymentModelRef.model_validate(

@@ -1,0 +1,40 @@
+# Sequence: remove a member and finish credential revocation.
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/sequence-remove-member.yaml --out docs/images/diagrams --theme both
+name: sequence-remove-member
+title: >-
+  Remove a member and finish credential revocation: the Graph removal takes effect as tokens refresh, and
+  individual grants and keys need their own reviewed revoke and apply.
+canvas: {width: 2000}
+
+sequence:
+  x: 170
+  x_end: 1830
+  numbered: true
+  participants:
+    - {id: admin, icon: users, title: Administrator}
+    - {id: api, icon: container-app, title: MOSAIC API}
+    - {id: graph, icon: entra-id, title: Microsoft Graph}
+    - {id: entra, icon: entra-id, title: Microsoft Entra ID}
+    - {id: apim, icon: apim, title: APIM gateway}
+    - {id: caller, icon: users, title: Caller}
+  messages:
+    - {from: admin, to: api, text: "Remove a direct\ncenter-group member", align: start}
+    - {from: api, to: graph, text: "Delete the membership\nrelationship only", align: start}
+    - {alt: "[Directory updated]"}
+    - {from: graph, to: api, reply: true, text: Relationship removed, align: start}
+    - {from: api, to: admin, reply: true, text: "Directory updated; propagation\nand key follow-up remain", align: start}
+    - {note: "Issued tokens keep their claims until they expire: usually 60 to 90 minutes for people,\nabout 24 hours with managed-identity caching", over: [entra, apim], pad: 260}
+    - {from: caller, to: entra, text: "Acquire a token after\npropagation or cache refresh", align: start}
+    - {from: entra, to: caller, reply: true, text: "Token without the\ncenter group claim", align: start}
+    - {from: caller, to: apim, text: "Present the\nrefreshed token", align: start}
+    - {from: apim, to: apim, text: "Deny custom-center JWT access,\neven with an individual grant", side: left}
+    - {from: api, to: api, text: "Identify affected individual grants and keys;\nretain incomplete rechecks"}
+    - {from: api, to: admin, reply: true, text: "Individual-key revocation\npending review", align: start}
+    - {from: admin, to: api, text: "Recheck eligibility;\nreview revoke and apply", align: start}
+    - {from: api, to: apim, text: Apply affected individual grant and key changes, align: start}
+    - {note: "Removing a member neither rebuilds the Automatic grant nor revokes an existing key", over: [api, apim]}
+    - {else: "[Denied, throttled, failed or unknown]"}
+    - {from: graph, to: api, reply: true, text: "Actual failure or\nuncertain result", align: start}
+    - {from: api, to: admin, reply: true, text: "Not confirmed removed;\nrecovery guidance kept", align: start}
+    - {end: true}

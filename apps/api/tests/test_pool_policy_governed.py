@@ -31,10 +31,12 @@ from mosaic_api.errors import ValidationError
 from mosaic_api.integrations import access_policy, pool_policy
 from mosaic_api.integrations.access_policy import (
     BLOCKED_LIST_UNREADABLE,
+    BLOCKED_PEOPLE_UNREADABLE,
     BUDGET_DENIED,
     COST_CENTER_DENIED,
     COST_CENTER_KEYS_OFF_DENIED,
     COST_CENTER_MISMATCH_DENIED,
+    PERSON_BUDGET_DENIED,
 )
 from mosaic_api.integrations.policy import (
     METRIC_NAMESPACE,
@@ -466,6 +468,9 @@ _SELECTION = [
     "set mosaic-budget-key",
     "refuse budget-list",
     "refuse budget",
+    "set mosaic-person-key",
+    "refuse person-budget-list",
+    "refuse person-budget",
     "refuse operation",
     "set mosaic-mcp-call",
     "attribution",
@@ -619,6 +624,10 @@ def test_each_refusal_says_why_with_a_fixed_status_and_body() -> None:
         _Refusal("grant-mismatch", "403", "Forbidden", _DENIED, True),
         _Refusal("budget-list", "503", "Service Unavailable", BLOCKED_LIST_UNREADABLE, True),
         _Refusal("budget", "403", "Forbidden", BUDGET_DENIED, True),
+        _Refusal(
+            "person-budget-list", "503", "Service Unavailable", BLOCKED_PEOPLE_UNREADABLE, True
+        ),
+        _Refusal("person-budget", "403", "Forbidden", PERSON_BUDGET_DENIED, True),
         _Refusal("operation", "403", "Forbidden", _OPERATION_DENIED, True),
     ]
 

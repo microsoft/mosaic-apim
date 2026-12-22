@@ -228,6 +228,7 @@ const api = {
   getModelEndpointRuntimeAccess: vi.fn(),
   deleteModelEndpoint: vi.fn(),
   listModelDeployments: vi.fn(),
+  getModelDeploymentAccess: vi.fn(),
   getDeployableModels: vi.fn(),
   listModelDeploymentRuns: vi.fn(),
   planModelDeployment: vi.fn(),
@@ -301,6 +302,10 @@ async function openRowMenu(user: ReturnType<typeof userEvent.setup>, scope: HTML
 describe('ModelsPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    api.getModelDeploymentAccess.mockResolvedValue({
+      canDeploy: true, evaluation: 'allowed', requiredActions: [], missingActions: [],
+      message: 'Deployment permissions verified.', quotaStatus: 'read',
+    })
     api.listGateways.mockResolvedValue([gateway])
     api.listEnvironmentFindings.mockResolvedValue({
       items: [],
@@ -1296,6 +1301,10 @@ describe('ModelsPage model endpoints', () => {
     api.listSuggestedModelEndpoints.mockResolvedValue(suggestionView())
     api.listModelDeployments.mockResolvedValue([])
     api.listModelDeploymentRuns.mockResolvedValue([])
+    api.getModelDeploymentAccess.mockResolvedValue({
+      canDeploy: true, evaluation: 'allowed', requiredActions: [], missingActions: [],
+      message: 'Deployment permissions verified.', quotaStatus: 'read',
+    })
     api.getDeployableModels.mockResolvedValue({
       endpointId: 'endpoint_1', target: null, models: [], raiPolicies: [],
       checkedAt: '2026-09-01T12:00:00Z',
@@ -1617,6 +1626,29 @@ describe('ModelsPage model endpoints', () => {
     expect(
       screen.getByText(/does not hold Cognitive Services OpenAI User/i),
     ).toBeVisible()
+  })
+
+  it('explains account and subscription deployment permissions separately from gateway access', async () => {
+    api.listModelEndpoints.mockResolvedValue([modelEndpoint()])
+    api.getModelDeploymentAccess.mockResolvedValue({
+      canDeploy: false, evaluation: 'denied', scope: AI_RESOURCE_ID,
+      missingActions: ['Microsoft.CognitiveServices/accounts/deployments/write'], quotaStatus: 'empty',
+    })
+
+    renderPage()
+
+    const readiness = await screen.findByRole('region', { name: 'Deployment readiness' })
+    expect(await within(readiness).findByText('Create deployments')).toBeVisible()
+    expect(within(readiness).getByText('Action needed')).toBeVisible()
+    expect(screen.getByText('Microsoft.CognitiveServices/accounts/deployments/write')).toBeVisible()
+    expect(screen.getByText('Cognitive Services Usages Reader')).toBeVisible()
+    expect(screen.getByText('subscription scope')).toBeVisible()
+    expect(screen.getByText(/This does not mean quota is exhausted/)).toBeVisible()
+    expect(screen.getByText('Gateways calling this endpoint')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Deploy model' })).toBeEnabled()
+    await userEvent.click(within(readiness).getByRole('button', { name: 'Recheck deployment permissions' }))
+    await waitFor(() => expect(api.getModelDeploymentAccess).toHaveBeenCalledTimes(2))
+    expect(api.updateModelEndpoint).not.toHaveBeenCalled()
   })
 
   it('offers a runnable command when the gateway is missing its role', async () => {
@@ -3030,6 +3062,122 @@ describe('ModelsPage model endpoints', () => {
     })
   })
 
+  describe('native Vertex and governed custom chat', () => {
+    const secret = 'https://fictional-vault.vault.azure.net/secrets/fictional-reference'
+    const account = 'fictional@fictional-proof-project.iam.gserviceaccount.com'
+    const audience = '//iam.googleapis.com/projects/000000000000/locations/global/workloadIdentityPools/fictional/providers/fictional'
+
+    async function pasteField(user: ReturnType<typeof userEvent.setup>, workspace: HTMLElement, name: string, value: string) {
+      await user.click(within(workspace).getByRole('textbox', { name }))
+      await user.paste(value)
+    }
+
+    async function openExternal(user: ReturnType<typeof userEvent.setup>, tab: string) {
+      renderPage('/models?register=1')
+      const workspace = await screen.findByRole('region', { name: 'Register model endpoint' })
+      await user.click(within(workspace).getByRole('tab', { name: tab }))
+      return workspace
+    }
+
+    it('saves explicit Vertex federation intent without credentials, discovery or publication', async () => {
+      const user = userEvent.setup()
+      const saved = modelEndpoint({
+        provider: 'googleVertex',
+        vertex: {
+          projectId: 'fictional-proof-project', location: 'us', apiVersion: 'v1',
+          authMode: 'workloadIdentityFederation', serviceAccount: account,
+          workloadIdentityAudience: audience,
+        },
+      })
+      api.registerModelEndpoint.mockResolvedValue(saved)
+      api.listModelEndpoints.mockResolvedValueOnce([]).mockResolvedValue([saved])
+      const workspace = await openExternal(user, 'Google Vertex AI')
+      expect(within(workspace).getByRole('navigation', { name: 'Guided release' })).toBeVisible()
+      await pasteField(user, workspace, 'Google Cloud project ID', 'fictional-proof-project')
+      await user.click(within(workspace).getByRole('textbox', { name: 'Google service account' }))
+      await user.paste(account)
+      await user.click(within(workspace).getByRole('textbox', { name: 'Google federation audience' }))
+      await user.paste(audience)
+      expect(within(workspace).queryByLabelText('Key Vault secret URI')).not.toBeInTheDocument()
+      await user.click(within(workspace).getByRole('button', { name: 'Register' }))
+      await waitFor(() => expect(api.registerModelEndpoint).toHaveBeenCalledOnce())
+      expect(api.registerModelEndpoint.mock.calls[0][0]).toEqual({
+        provider: 'googleVertex', endpoint: 'https://aiplatform.us.rep.googleapis.com',
+        vertex: {
+          projectId: 'fictional-proof-project', location: 'us', apiVersion: 'v1',
+          authMode: 'workloadIdentityFederation', serviceAccount: account,
+          workloadIdentityAudience: audience,
+        },
+        name: undefined, environment: 'development',
+        deployments: [{
+          deploymentName: 'gemini-3.8-flash', modelName: 'gemini-3.8-flash', apiShape: 'vertexGemini',
+        }],
+      })
+      expect(api.createPublication).not.toHaveBeenCalled()
+      expect(api.createPublishPlan).not.toHaveBeenCalled()
+      expect(api.applyPublishPlan).not.toHaveBeenCalled()
+      expect(api.syncModelEndpoint).not.toHaveBeenCalled()
+      expect(await screen.findByRole('button', { name: 'Review publication eligibility' })).toBeVisible()
+      expect(api.listModelDeployments).not.toHaveBeenCalled()
+      expect(screen.getByTestId('location').textContent).not.toContain('fictional-proof-project')
+    })
+
+    it.each(['serviceAccountKey', 'apiKey'])('keeps Vertex %s references distinct from federation', async (authMode) => {
+      const user = userEvent.setup()
+      api.registerModelEndpoint.mockResolvedValue(modelEndpoint({ provider: 'googleVertex' }))
+      const workspace = await openExternal(user, 'Google Vertex AI')
+      await pasteField(user, workspace, 'Google Cloud project ID', 'fictional-proof-project')
+      await user.selectOptions(within(workspace).getByLabelText('Google authentication'), authMode)
+      if (authMode === 'serviceAccountKey') {
+        await pasteField(user, workspace, 'Google service account', account)
+      }
+      const label = authMode === 'serviceAccountKey' ? 'Signing credential Key Vault secret URI' : 'Key Vault secret URI'
+      await pasteField(user, workspace, label, secret)
+      expect(within(workspace).getByText(/Gateway authentication, native streaming and accounting remain unverified/)).toBeVisible()
+      await user.click(within(workspace).getByRole('button', { name: 'Register' }))
+      await waitFor(() => expect(api.registerModelEndpoint).toHaveBeenCalledOnce())
+      const payload = api.registerModelEndpoint.mock.calls[0][0]
+      expect(payload.vertex).toMatchObject({ authMode, location: 'us', apiVersion: 'v1' })
+      expect(payload.vertex.workloadIdentityAudience).toBeUndefined()
+      expect(payload.credentialSecretUri).toBe(secret)
+      expect(payload.apiKey).toBeUndefined()
+      expect(api.createPublishPlan).not.toHaveBeenCalled()
+    })
+
+    it('opts custom chat in explicitly and preserves slash-qualified model IDs as JSON values', async () => {
+      const user = userEvent.setup()
+      api.registerModelEndpoint.mockResolvedValue(modelEndpoint({ provider: 'openAiCompatible', compatibleChat: true }))
+      const workspace = await openExternal(user, 'OpenAI compatible')
+      await pasteField(user, workspace, 'Endpoint URL', 'https://fictional-models.example.com/v1')
+      await pasteField(user, workspace, 'Key Vault secret URI', secret)
+      await pasteField(user, workspace, 'Model 1 ID', 'fictional/Exact-Model')
+      await user.click(within(workspace).getByRole('button', { name: 'Register' }))
+      await waitFor(() => expect(api.registerModelEndpoint).toHaveBeenCalledOnce())
+      expect(api.registerModelEndpoint.mock.calls[0][0]).toMatchObject({
+        provider: 'openAiCompatible', compatibleChat: true, environment: 'development',
+        endpoint: 'https://fictional-models.example.com/v1', credentialSecretUri: secret,
+        deployments: [{ deploymentName: 'fictional/Exact-Model', modelName: 'fictional/Exact-Model', apiShape: 'openAiChat' }],
+      })
+      expect(api.createPublishPlan).not.toHaveBeenCalled()
+      expect(api.preflightModelEndpoint).not.toHaveBeenCalled()
+      expect(api.applyPublishPlan).not.toHaveBeenCalled()
+    })
+
+    it('clears credential references when changing provider or Google authentication mode', async () => {
+      const user = userEvent.setup()
+      const workspace = await openExternal(user, 'OpenAI compatible')
+      await pasteField(user, workspace, 'Key Vault secret URI', secret)
+      await user.click(within(workspace).getByRole('tab', { name: 'Google Vertex AI' }))
+      await user.selectOptions(within(workspace).getByLabelText('Google authentication'), 'apiKey')
+      expect(within(workspace).getByRole('textbox', { name: 'Key Vault secret URI' })).toHaveValue('')
+      await pasteField(user, workspace, 'Key Vault secret URI', secret)
+      await user.selectOptions(within(workspace).getByLabelText('Google authentication'), 'serviceAccountKey')
+      expect(within(workspace).getByRole('textbox', { name: 'Signing credential Key Vault secret URI' })).toHaveValue('')
+      expect(api.registerModelEndpoint).not.toHaveBeenCalled()
+      expect(screen.getByTestId('location').textContent).not.toContain('fictional-reference')
+    })
+  })
+
   describe('an AWS Bedrock endpoint', () => {
     const BEDROCK_URL = 'https://bedrock-runtime.us-east-1.amazonaws.com'
     const SECRET_URI = 'https://kv-contoso-ai.vault.azure.net/secrets/bedrock-us-west-2-key'
@@ -3105,8 +3253,8 @@ describe('ModelsPage model endpoints', () => {
       const key = within(dialog).getByLabelText(/^Bedrock API key/)
       expect(key).toHaveAttribute('type', 'password')
       expect(key).toHaveAttribute('autocomplete', 'new-password')
-      expect(within(dialog).getByText(/a short-term one expires within 12 hours/)).toBeVisible()
-      expect(within(dialog).getByText('Models to pool')).toBeVisible()
+      expect(within(dialog).getByText(/AWS recommends short-term keys for production/)).toBeVisible()
+      expect(within(dialog).getByText('Models to serve')).toBeVisible()
       // Bedrock is reached only through the Anthropic Messages API, so there's no API to choose.
       expect(within(dialog).queryByRole('combobox', { name: /API/ })).not.toBeInTheDocument()
 
@@ -3155,7 +3303,7 @@ describe('ModelsPage model endpoints', () => {
       await user.click(within(dialog).getByRole('radio', { name: 'Use a key already in Key Vault' }))
       expect(within(dialog).queryByLabelText(/^Bedrock API key/)).not.toBeInTheDocument()
       expect(
-        within(dialog).getByText(/The secret you stored a long-term Bedrock API key in/),
+        within(dialog).getByText(/The secret holding your operator-managed Bedrock API key/),
       ).toBeVisible()
       await user.click(within(dialog).getByLabelText(/Endpoint URL/))
       await user.paste('https://bedrock-mantle.us-west-2.api.aws')
@@ -3481,7 +3629,7 @@ describe('ModelsPage model endpoints', () => {
       expect(
         await screen.findByText(
           "Stored the new key for Bedrock us-east-1. MOSAIC doesn't check keys with AWS, so " +
-            'the next request through a model pool tells whether AWS accepts it. API ' +
+            'the next authorized request through a publication or model pool tells whether AWS accepts it. API ' +
             'Management picks it up within four hours.',
         ),
       ).toBeVisible()

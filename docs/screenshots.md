@@ -51,7 +51,8 @@ membership requests are off until an administrator enables them.
 
 Governance-form examples use only two exact existing Production model offerings. All other
 estate requests are seeded first through normal admission; the two designated pending examples
-are then submitted with explicit validated v3 answers, before publishing v4. No missing answers
+are then submitted with explicit validated v3 answers, including multiple selections and a
+fictional write-in, before publishing v4. No missing answers
 are filled in, no guard is bypassed, and catalog/grant/request counts are not inflated for the
 screenshots. New request-form captures only navigate or edit local drafts; they never publish,
 submit a request, approve a grant, enable a worker, or apply a plan.
@@ -68,6 +69,14 @@ a second draft proposes discounted input/output rates and excludes tax. Azure/AW
 configurations have no credentials, remain **Untested**, and make no provider calls. The billing
 worker and all source schedules stay disabled. This demonstrates review and evidence, not live
 provider connectivity, automatic activation, or a markup feature.
+
+Vertex and custom-chat registration shots fill fictional drafts in the real console and never
+submit them. The fixed native route, three distinct Google authentication choices, public-HTTPS
+boundary and unresolved execution warnings are design/configuration evidence, not proof of Google
+or APIM interoperability. Their mobile capture uses the same Guided release shell as Bedrock.
+Vertex review shots additionally save fictional endpoint/publication intent through the normal
+loopback demo API, generate an offline plan and require Apply to be disabled. They never apply it,
+fetch a credential or grant access.
 
 Public-catalog captures also use the production pricing service, with generated fictional JSON
 and explicit **Administrator supplied** evidence. One catalog activation preserves the existing
@@ -188,9 +197,15 @@ The demo API keeps its state in memory. If a shot's actions submit anything, res
 get the original estate back. Before committing, refresh every affected shot without
 `--reuse-servers`; changes to shared navigation require the full gallery.
 
-Browser contexts isolate each shot's UI state, not the shared demo API. Keep
-`console-model-change-review` last in `SHOTS`: it saves unapplied access intent that would
-otherwise make later connection shots show pending changes instead of the applied baseline.
+Browser contexts isolate each shot's UI state, not the shared demo API. Keep mutation shots at
+the end of `SHOTS`. The Vertex and Bedrock review pairs save fictional endpoints and publications
+through the loopback demo API, and review without applying or granting access. The self-hosted
+shots run after both pairs so their fictional parent and publication drafts do not appear in the
+provider views. `console-model-change-review` stays last: it saves unapplied GPT-4o access intent that would
+otherwise make connection shots show pending changes. No connection or estate-overview shots
+follow this terminal mutation block.
+Registration form shots never submit. The redactor covers visible sensitive input placeholders as
+well as values, including Bedrock host names.
 
 ### Focused cost-center layout regressions
 
@@ -289,7 +304,8 @@ portal at `http://localhost:5174` signs you in as the demo end user, Megan Bowen
   a Graph email double that accepts every message and delivers none, and the seed sets
   budgets from this month's spend so far: Customer Insights near its limit, Customer Support past
   its own and blocked at the gateways, Finance on track, and an organization budget that only
-  warns. Sizing them from the month's spend keeps those levels whatever the date, so in a capture's
+  warns. General has three roles, sized from its people's use so
+  that one person has used theirs up and only they are blocked. Sizing them from the month's spend keeps those levels whatever the date, so in a capture's
   first UTC day the amounts are only a few hours' worth. The demo runs no rollup or budget loop
   afterwards, so every shot in a run shows the same figures. Approval evaluation and notification
   workers are also disabled; the seed explicitly runs notification processing against local provider
@@ -422,22 +438,36 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-portal-handoff-light`, `console-portal-handoff-dark` | Console | `/` in the isolated fictional User-only access fixture; separate administrator explanation, configured portal link, and Sign out | Both | Portal handoff for end users |
 | `portal-catalog-light`, `portal-catalog-dark` | Portal | `/catalog`, full-width model-grouped rows with filters, blue-tinted glass navigation, and appearance controls | Both | Light and dark: portal catalog |
 | `console-gateways` | Console | `/gateways`, compact list with selected gateway overview | Light | Gateways |
+| `console-self-hosted-gateways` | Console | `/gateways?tab=self-hosted`, fictional existing child registered under its APIM parent | Light | Self-hosted gateways |
+| `console-self-hosted-publication-review` | Console | `/models?tab=published`, Association map and local caller preview with Apply blocked | Light | Self-hosted publication review |
+| `console-self-hosted-publication-review-narrow` | Console | Same publication review at 430 px, with the parent, API, and local runtime stacked | Light | Self-hosted publication review |
+| `console-self-hosted-mcp-review` | Console | `/mcps?tab=published`, Association map for the native MCP API and shared OAuth discovery, with Apply blocked | Light | Self-hosted MCP review |
 | `console-government-gateway` | Console | `/gateways`, fictional Government gateway selected with AzGov and Production context | Light | Government gateway |
 | `console-gateway-overview` | Console | Contoso AI Gateway, **Overview** section | Dark | Gateway overview |
 | `console-gateway-apis` | Console | Contoso AI Gateway, **APIs and endpoints** section | Light | APIs and endpoints |
 | `console-models` | Console | `/models`, compact list with selected publication detail, saved catalog summary, and explicit summary edit action | Dark | Models |
 | `console-catalog-summary-review` | Console | `/models`, GPT-4o mini **Edit catalog summary > Review summary**, before/after copy and exact-offering preview; never saved | Light | Review catalog copy |
 | `console-register-key-endpoint` | Console | `/models?register=1`, **Azure AI with an API key** tab with a pasted, masked key, filled in and never submitted | Light | Register with an API key |
+| `console-register-bedrock` | Console | `/models?register=1`, **AWS Bedrock** declaration-only registration with Guided release stages, never submitted | Light | Register Bedrock |
+| `console-register-vertex` | Console | `/models?register=1`, explicit **Google Vertex AI**, fixed native US multi-region and fictional federation fields; never submitted | Light | Register native Vertex |
+| `console-register-vertex-mobile` | Console | The same Vertex registration at 390px, wrapped stages and stacked unresolved-execution guidance | Dark | Register on mobile |
+| `console-register-custom-chat` | Console | `/models?register=1`, **OpenAI compatible**, public HTTPS origin, exact slash-qualified model and Key Vault reference; never submitted | Light | Register governed custom chat |
+| `console-vertex-review` | Console | `/models`, saved fictional native Vertex publication, no-write Review, explicit execution blockers and disabled Apply | Light | Review Vertex without applying |
+| `console-vertex-review-mobile` | Console | The same blocked Vertex review at 390px with stacked release guidance | Dark | Keep blockers visible on mobile |
+| `console-bedrock-release` | Console | `/models`, saved fictional Bedrock publication opened in the real reviewed Guided release workspace; no apply or grant | Light | Review Bedrock publication |
+| `console-bedrock-release-mobile` | Console | The same reviewed fictional publication at 390px, with stacked workspace and release stages | Dark | Review Bedrock on mobile |
 | `console-key-endpoint` | Console | `/models?tab=endpoints`, Fabrikam partner Foundry selected, scrolled to its **Access** card with **Replace API key** | Dark | Endpoint reached with an API key |
 | `console-endpoint-evidence` | Console | `/models?tab=endpoints`, fictional Contoso AI Lab selected, with unconfirmed URL/provider facts and a dated check saved under an older readiness-rule revision | Light | Endpoint facts and saved access evidence |
 | `console-model-discovery` | Console | Model endpoints → **Model discovery**, an exact catalog-only version selected beside source evidence and the intended onboarding context | Light | Discover model changes |
-| `console-deploy-model` | Console | `/models?tab=endpoints`, **Deploy model** on the fictional Azure OpenAI account; explicit deployment-management opt-in, fresh version/SKU/quota configuration, no Azure create | Light | Deploy an Azure model |
+| `console-deployment-readiness` | Console | `/models?tab=endpoints`, fictional Contoso Azure OpenAI selected with simulated missing deployment write and an empty subscription quota response; no roles changed | Dark | Deployment readiness |
+| `console-deploy-model` | Console | `/models?tab=endpoints`, **Deploy model** on the fictional Azure OpenAI account; deployment readiness, management opt-in, version/SKU/quota configuration, no Azure create | Light | Deploy an Azure model |
 | `console-deploy-model-review` | Console | The same workflow's **Review deployment** step with exact target, native capacity, quota, billing/residency warnings, and unsubmitted **Deploy to Azure** action | Dark | Review before Azure creation |
 | `console-pools` | Console | `/pools`, compact list with Anthropic Claude selected, **Overview** detail and separate Suggestions navigation | Light | Model pools |
 | `console-pool-detail` | Console | Anthropic Claude detail, **Models and deployments** with public per-model summaries and private deployments, both navigation rails compact | Dark | A model pool |
 | `console-pool-access` | Console | Anthropic Claude detail, **Access and connection** section with both navigation rails compact | Light | Who can call a pool |
 | `console-pool-health` | Console | Anthropic Claude detail, **Health** section for the last 24 hours with both navigation rails compact | Dark | Pool health |
 | `console-pool-editor` | Console | `/pools?tab=suggestions`, **Create pool** on the Claude Haiku 4.5 suggestion, **3. Models** step, never saved | Light | Create a pool |
+| `console-pool-fallback` | Console | `/pools?tab=suggestions`, **Create pool** on the Claude Haiku 4.5 suggestion as a **Fallback chain**, **3. Models** step with Claude Sonnet 4.5 added as tier 2, never saved | Dark | Fallback chain |
 | `console-endpoint-pools` | Console | `/models?tab=endpoints`, Contoso AI Foundry selected, scrolled to **Used by pools** dependencies | Dark | Pools on an endpoint |
 | `console-mcps` | Console | `/mcps`, selected published server with its model-calling identity | Light | MCP servers |
 | `console-identity` | Console | `/identity?tab=agents`, selected agent detail beside the list | Dark | Identity |
@@ -465,6 +495,7 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-model-change-review` | Console | `/entitlements?tab=settings`, GPT-4o key setting saved but never applied, current edit separated from an earlier pending grant | Light | Model change review |
 | `console-unpublish-review` | Console | `/models`, GPT-4o selected, detail **More actions > Unpublish**, recorded removals, impact and callers losing access, never confirmed | Light | Unpublish review |
 | `console-budgets` | Console | Customer Support detail, **Budget** section | Dark | Budgets |
+| `console-role-budgets` | Console | General detail, **Budget** section, **Budgets by role** | Light | Budgets by role |
 | `console-analytics` | Console | `/analytics`, **Overview** section | Dark | Analytics |
 | `console-analytics-filters` | Console | `/analytics`, grouped draft **Filters** open, never applied | Light | Analytics filters |
 | `console-request-notifications` | Console | `/dashboard`, pending-approvals popover open, separate from unread inbox bell | Light | Pending approvals |
@@ -496,6 +527,7 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-teams-private` | Console | `/settings?tab=notifications&notificationView=personalTeams`, saved bot registration, caller-scoped runtime access check, installation, opt-in and test | Dark | Private Teams access |
 | `portal-request-access` | Portal | `/catalog`, GPT-4o mini's exact Commercial offering with its administrator-authored summary selected in the access drawer, never submitted | Light | Request access |
 | `portal-request-form` | Portal | `/catalog`, exact Commercial GPT-4o mini under General in Offering/Questions/Review, fictional v4 question help and draft answers reviewed but never submitted | Light | Guided request form |
+| `portal-request-form-questions` | Portal | `/catalog`, Questions for Commercial GPT-4o mini, with single-choice Other and multiple selections plus a fictional write-in, never submitted | Light | Flexible request questions |
 | `portal-access` | Portal | `/access`, grouped model rows and an exact grant's **Connection details** open in a drawer | Light | My access |
 | `portal-connection-cost-center` | Portal | `/access`, the GPT-4o grant under General with **Connection details** open, scrolled to **Cost center header** | Light | Choosing a cost center |
 | `portal-pool-connection` | Portal | `/access`, Claude Sonnet 4.5 selected, **Connection details** drawer scrolled to **Authentication** and the shared-key note | Dark | Models that share a key |

@@ -123,7 +123,7 @@ describe('pool review values', () => {
     }], takeEditContext('description')).yours).toHaveLength(1)
   })
 
-  it.each(['breaker', 'preferential', 'linear'] as const)('records effective active attempt order for %s pools', (poolType) => {
+  it.each(['breaker', 'preferential', 'linear', 'fallback'] as const)('records effective active attempt order for %s pools', (poolType) => {
     const original = anthropicPool.models[0]
     const base = original.members[0]
     const member = (id: string) => ({ ...base, backendName: id, modelEndpointId: id, drained: false })
@@ -137,9 +137,12 @@ describe('pool review values', () => {
     const keyed = new Set(['east', 'west', 'drained'])
     const before = poolReviewValues(pool, keyed)
     expect(before['models/chat/members/east/order']).toBe('1')
-    expect(before['models/chat/members/west/order']).toBe(poolType === 'linear' ? '3' : '2')
+    expect(before['models/chat/members/west/order']).toBe(poolType === 'linear' || poolType === 'fallback' ? '3' : '2')
     expect(before['models/chat/members/drained/order']).toBeUndefined()
-    if (poolType !== 'linear') expect(before['models/chat/members/identity/order']).toBeUndefined()
+    if (poolType === 'breaker' || poolType === 'preferential') {
+      expect(before['models/chat/members/identity/order']).toBeUndefined()
+    }
+    expect(before['models/chat/members/east/tier']).toBe(poolType === 'fallback' ? '1' : undefined)
     const after = poolReviewValues({
       ...pool, models: [{ ...pool.models[0], members: [...pool.models[0].members].reverse() }],
     }, keyed)

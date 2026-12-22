@@ -794,8 +794,8 @@ async def test_plan_new_publication_is_fail_closed_before_activation(harness: Ha
     assert plan.target == "mcp"
     assert plan.mcp_access_snapshot is not None
     assert [step.kind for step in plan.steps] == [
-        # The gateway's blocked list, before the fragment that reads it. See ADR 0023.
-        PublishedResourceKind.NAMED_VALUE,
+        # The gateway's blocked lists, before the fragment that reads them. See ADR 0023 and 0033.
+        *[PublishedResourceKind.NAMED_VALUE] * 5,
         PublishedResourceKind.BACKEND,
         PublishedResourceKind.POLICY_FRAGMENT,
         PublishedResourceKind.API,
@@ -807,8 +807,8 @@ async def test_plan_new_publication_is_fail_closed_before_activation(harness: Ha
     ]
     assert plan.steps[0].name == "mosaic-blocked-cost-centers"
     assert plan.steps[0].action == PublishAction.CREATE
-    assert plan.steps[3].stage == "prepare"
-    assert plan.steps[5].name == MCP_METADATA_API_NAME
+    assert plan.steps[7].stage == "prepare"
+    assert plan.steps[9].name == MCP_METADATA_API_NAME
     assert plan.steps[-1].stage == "activate"
     assert any("0 bytes" in warning for warning in plan.warnings)
 
@@ -833,12 +833,12 @@ async def test_plan_backend_change_denies_first(harness: Harness) -> None:
 
     changed = await harness.service.plan(ACTOR, publication_id)
 
-    # The blocked list the first apply created stays, so the plan only keeps it.
+    # The blocked lists the first apply created stay, so the plan only keeps them.
     assert changed.steps[0].name == "mosaic-blocked-cost-centers"
-    assert changed.steps[0].action == PublishAction.NO_CHANGE
-    assert changed.steps[1].kind == PublishedResourceKind.API_POLICY
-    assert changed.steps[1].name == "mosaic-mcp-orders-mcp"
-    assert changed.steps[1].stage == "prepare"
+    assert {step.action for step in changed.steps[:5]} == {PublishAction.NO_CHANGE}
+    assert changed.steps[5].kind == PublishedResourceKind.API_POLICY
+    assert changed.steps[5].name == "mosaic-mcp-orders-mcp"
+    assert changed.steps[5].stage == "prepare"
 
 
 # -- the backend URL: API Management adds /mcp when it forwards a call --------------------------
@@ -945,7 +945,7 @@ async def test_a_backend_at_the_full_endpoint_is_denied_then_corrected(harness: 
 
     replanned = await harness.service.plan(ACTOR, publication_id)
 
-    deny, backend = replanned.steps[1:3]
+    deny, backend = replanned.steps[5:7]
     assert (deny.kind, deny.name, deny.stage) == (
         PublishedResourceKind.API_POLICY,
         "mosaic-mcp-orders-mcp",
@@ -973,7 +973,7 @@ async def test_a_backend_at_the_full_endpoint_is_denied_then_corrected(harness: 
     assert harness.apim.written[BACKEND]["properties"]["url"] == "https://mcp.contoso.test"
     # Once the backend is right, a plan has nothing to deny first.
     settled = await harness.service.plan(ACTOR, publication_id)
-    assert settled.steps[1].kind == PublishedResourceKind.BACKEND
+    assert settled.steps[5].kind == PublishedResourceKind.BACKEND
 
 
 @pytest.mark.parametrize(

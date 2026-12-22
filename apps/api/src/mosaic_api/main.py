@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse, Response
 
 from mosaic_api.analytics_api import analytics_router
 from mosaic_api.api import portal_router, router
+from mosaic_api.api_docs import RUNTIME_ASSET_POLICY, install_api_docs
 from mosaic_api.approvals_api import approvals_router
 from mosaic_api.auth import EntraAuthenticator, LocalAuthenticator
 from mosaic_api.azure_connections import (
@@ -182,6 +183,7 @@ from mosaic_api.services.notifications import NotificationService
 from mosaic_api.services.pool_health import PoolHealthService
 from mosaic_api.services.portal_access import PortalAccessService
 from mosaic_api.services.pricing import PricingService
+from mosaic_api.services.role_budgets import RoleBudgetService
 from mosaic_api.services.scheduled_features import ScheduledFeatureWorker
 from mosaic_api.services.teams import TeamsChannelDispatcher, TeamsPersonalDispatcher, TeamsService
 from mosaic_api.services.telemetry import TelemetryService
@@ -813,6 +815,8 @@ def create_app(
             scheduled_workers_always_on=app_settings.scheduled_workers_always_on,
             retail_prices=RetailPricesAdapter(feature_http_client),
         )
+        # A fallback pool's plan warns when a later tier costs more per token.
+        model_pool_service.use_pricer(pricing_service.pricer)
         billing_pricing_scheduler = BillingPricingScheduler(
             pricing_repository,
             gateway_repository,
@@ -997,6 +1001,18 @@ def create_app(
         app.state.usage_notification_producer = usage_producer
         app.state.teams_service = teams_service
         app.state.budget_notification_bridge = budget_bridge
+        role_budget_service = RoleBudgetService(
+            budget_repository,
+            cost_center_repository=cost_center_repository,
+            gate=blocked_list,
+            analytics=app.state.analytics_service,
+            directory=directory_lookup,
+            portal=app.state.portal_service,
+            tenant_id=app_settings.tenant_id,
+            priced=uses_rollups,
+            enabled=app_settings.budgets_enabled,
+        )
+        app.state.role_budget_service = role_budget_service
         budget_service = BudgetService(
             budget_repository,
             cost_center_repository=cost_center_repository,
@@ -1014,6 +1030,7 @@ def create_app(
             email_directory=notification_directory,
             enabled=app_settings.budgets_enabled,
             notification_bridge=budget_bridge,
+            roles=role_budget_service,
         )
         app.state.budget_repository = budget_repository
         app.state.budget_service = budget_service
@@ -1336,7 +1353,10 @@ def create_app(
         version="0.1.0",
         description="Desired-state control plane for Azure API Management AI gateway governance.",
         lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
     )
+    install_api_docs(app)
     # The instrumentation wraps the middleware stack when it is built, so it is the outermost
     # layer, around the middleware added below, and records the requests they answer themselves.
     instrument_requests(app, app_settings)
@@ -1358,6 +1378,7 @@ def create_app(
     async def correlation_id(request: Request, call_next: Any) -> Any:
         correlation = request.headers.get("X-Correlation-ID")
         response = await call_next(request)
+        response.headers["Content-Security-Policy"] = RUNTIME_ASSET_POLICY
         if request.url.path.startswith("/api/v1/"):
             response.headers["Cache-Control"] = "no-store, private"
         if request.url.path.endswith("/keys/reveal"):

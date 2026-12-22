@@ -46,6 +46,7 @@ import {
   safeguardFromFields,
   safeguardPolicyNote,
   specsFromDrafts,
+  triesInOrder,
 } from '../pools'
 import type { DraftPoolModel, PoolFamily, PoolPrefill, SafeguardFields } from '../pools'
 import { holdsApi } from '../publication-state'
@@ -193,7 +194,7 @@ export function PoolEditorDialog({ pool, initialGatewayId, prefill, onClose, onS
   const retriesValid =
     form.maxRetries.trim() !== '' && Number.isInteger(retries) && retries >= 0 && retries <= MAX_POOL_RETRIES
   const retriesProblem =
-    poolType !== 'linear' && !retriesValid ? `Enter a whole number of retries from 0 to ${MAX_POOL_RETRIES}.` : null
+    !triesInOrder(poolType) && !retriesValid ? `Enter a whole number of retries from 0 to ${MAX_POOL_RETRIES}.` : null
   const displayName = form.displayName.trim()
   const nameProblem = !displayName
     ? 'Enter a name for the pool.'
@@ -246,7 +247,7 @@ export function PoolEditorDialog({ pool, initialGatewayId, prefill, onClose, onS
         breakerPreset: form.breakerPreset,
         maxRetries: retriesValid ? retries : (pool?.maxRetries ?? DEFAULT_POOL_RETRIES),
         safeguard: safeguard.safeguard,
-        models: specsFromDrafts(drafts),
+        models: specsFromDrafts(drafts, poolType),
       }
       const saved = pool
         ? await api.updateModelPool(pool.id, intent)
@@ -514,9 +515,11 @@ export function PoolEditorDialog({ pool, initialGatewayId, prefill, onClose, onS
                     ))}
                   </RadioGroup>
                 </Field>
-                {poolType === 'linear' ? (
+                {triesInOrder(poolType) ? (
                   <Text size={200} className={styles.muted}>
-                    A linear pool tries each active deployment once, in order, so it has no retry count.
+                    {poolType === 'fallback'
+                      ? 'A fallback chain tries each active deployment once, tier by tier, so it has no retry count.'
+                      : 'A linear pool tries each active deployment once, in order, so it has no retry count.'}
                   </Text>
                 ) : (
                   <Field
@@ -619,7 +622,7 @@ export function PoolEditorDialog({ pool, initialGatewayId, prefill, onClose, onS
                   <dt>Routing</dt>
                   <dd>
                     {POOL_TYPE_LABELS[poolType]}, {BREAKER_PRESET_LABELS[form.breakerPreset].toLowerCase()}
-                    {poolType !== 'linear' && retriesValid
+                    {!triesInOrder(poolType) && retriesValid
                       ? `, up to ${retries} ${retries === 1 ? 'retry' : 'retries'}`
                       : ''}
                   </dd>

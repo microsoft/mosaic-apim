@@ -53,6 +53,9 @@ Action = Callable[[Page], None]
 # Resource, account, and host names from the demo estate. The patterns below catch the generic
 # shapes; these catch the bare names wherever the UI shows them on their own.
 RESOURCE_NAMES = [
+    "Field Lab APIM",
+    "field-lab-apim",
+    "plant-edge",
     *(person.label for person in PEOPLE),
     *(person.label.lower().replace(" ", "-") for person in PEOPLE),
     "jordan-rowan",
@@ -86,6 +89,10 @@ RESOURCE_NAMES = [
     "contoso-crm",
     "mosaic-mcp-metadata",
     "mosaic-blocked-cost-centers",
+    "mosaic-blocked-people-1",
+    "mosaic-blocked-people-2",
+    "mosaic-blocked-people-3",
+    "mosaic-blocked-people-4",
     "ai-starter",
     "ai-premium",
     "apim-contoso-dev",
@@ -120,6 +127,8 @@ RESOURCE_NAMES = [
     "Docs search MCP",
     "Orders MCP",
     "IT service desk MCP",
+    "Fictional Bedrock East",
+    "Fictional Claude release",
 ]
 
 # JavaScript regular expressions, matched case-insensitively against every visible text node and
@@ -147,6 +156,12 @@ REDACTION_PATTERNS = [
     r"graph\.microsoft\.us|trafficmanager\.net)\b",
     r"\b(?:graph\.microsoft\.(?:com|us)|dod-graph\.microsoft\.us|"
     r"microsoftgraph\.chinacloudapi\.cn)\b",
+    r"\bbedrock-(?:mantle\.[a-z0-9-]+\.api\.aws|runtime\.[a-z0-9-]+\.amazonaws\.com)\b",
+    r"//iam\.googleapis\.com/[^\s\"'<>]+",
+    r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.googleapis\.com\b",
+    r"\bfictional-vertex-project\b",
+    r"\bFictional (?:Vertex US|Gemini review)\b",
+    r"\bfictional-vertex-us[a-z0-9._/-]*\b",
     # IPv4 addresses, such as gateway egress addresses.
     r"\b\d{1,3}(?:\.\d{1,3}){3}\b",
     # MOSAIC record IDs and the APIM names derived from them, such as modelApi_<32 hex>,
@@ -334,7 +349,8 @@ FIND_SENSITIVE_TEXT = """
   }
   for (const field of document.querySelectorAll('input, textarea')) {
     if (collapsed(field)) continue
-    if (field.value && spans(field.value).length > 0) keep(field.getBoundingClientRect(), field)
+    const text = field.value || field.placeholder
+    if (text && spans(text).length > 0) keep(field.getBoundingClientRect(), field)
   }
   // A closed select shows its chosen option without a text node that has a layout box.
   for (const field of document.querySelectorAll('select')) {
@@ -392,6 +408,77 @@ def click_button(name: str | re.Pattern[str]) -> Action:
     return act
 
 
+def _fictional_edge(page: Page) -> None:
+    api = page.evaluate("window.__MOSAIC_CONFIG__.apiBaseUrl")
+    if not isinstance(api, str) or not re.fullmatch(r"http://127\.0\.0\.1:\d+", api):
+        raise CaptureError("Self-hosted captures require the local fictional API.")
+    parent = page.request.post(f"{api}/_demo/self-hosted-parent")
+    if not parent.ok:
+        raise CaptureError("The fictional APIM parent was not available.")
+    parent_id = parent.json()["id"]
+    path = f"{api}/api/v1/gateways/{parent_id}/self-hosted"
+    existing = page.request.get(path)
+    if not existing.ok:
+        raise CaptureError("The fictional runtime registry could not be read.")
+    if not existing.json():
+        registered = page.request.post(path, data={
+            "gatewayName": "plant-edge",
+            "ingressOrigin": "https://plant.edge.example.test",
+            "imageVersion": "2.13.2",
+            "imageDigest": f"sha256:{'a' * 64}",
+        })
+        if not registered.ok:
+            raise CaptureError("The fictional existing gateway could not be registered.")
+    page.reload()
+    _settle(page)
+
+
+def _review_fictional_edge(page: Page) -> None:
+    _fictional_edge(page)
+    click_button("Publish a model")(page)
+    page.get_by_role("combobox", name="Gateway", exact=True).select_option(label="Field Lab APIM")
+    page.get_by_role("combobox", name="Gateway runtime", exact=True).select_option(
+        label="plant-edge (self-hosted)"
+    )
+    commercial = page.get_by_role("row").filter(has_text="contoso-azure-")
+    commercial.get_by_role("checkbox", name="Publish gpt-4o-mini", exact=True).check()
+    click_button(re.compile(r"^Configure$"))(page)
+    click_button("Review plan")(page)
+    _assert_fictional_local_review(page)
+
+
+def _review_fictional_edge_mcp(page: Page) -> None:
+    _fictional_edge(page)
+    click_button("Publish an MCP server")(page)
+    page.get_by_role("combobox", name="Gateway", exact=True).select_option(label="Field Lab APIM")
+    page.get_by_role("combobox", name="Gateway runtime", exact=True).select_option(
+        label="plant-edge (self-hosted)"
+    )
+    page.get_by_role("checkbox", name="Publish IT Service Desk", exact=True).check()
+    click_button(re.compile(r"^Configure$"))(page)
+    click_button("Review plan")(page)
+    _assert_fictional_local_review(page)
+    if not page.get_by_text("Attach shared OAuth discovery", exact=True).is_visible():
+        raise CaptureError("The MCP review must show both APIM attachments.")
+
+
+def _assert_fictional_local_review(page: Page) -> None:
+    page.get_by_role("heading", name="Gateway\u2013API association", exact=True).wait_for()
+    if not page.get_by_role("button", name="Apply all pending changes").is_disabled():
+        raise CaptureError("The fictional self-hosted plan must remain blocked.")
+    page.evaluate("window.scrollTo(0, 0)")
+    for locator in (
+        page.get_by_text("Apply blocked", exact=True),
+        page.get_by_role("heading", name="Gateway\u2013API association", exact=True),
+        page.get_by_role("heading", name=re.compile(r"^Caller connection\b")),
+        page.get_by_text("No fallback to Azure ingress.", exact=False),
+    ):
+        box = locator.bounding_box()
+        viewport = page.viewport_size
+        if not box or not viewport or box["y"] < 0 or box["y"] + box["height"] > viewport["height"]:
+            raise CaptureError(f"The publication review is clipped: {locator}: {box}, {viewport}.")
+
+
 def select_first_resource(list_name: str) -> Action:
     def act(page: Page) -> None:
         page.get_by_role("list", name=list_name, exact=True).get_by_role("button").first.click()
@@ -423,7 +510,7 @@ def review_form_requests(page: Page) -> None:
     _visible_text(page, "Review recorded evidence").wait_for()
 
 
-def draft_governance_request(page: Page) -> None:
+def fill_governance_questions(page: Page) -> None:
     click_button("View access options for gpt-4o-mini")(page)
     select_access_offering("Azure Commercial")(page)
     select_option("Cost center for GPT-4o mini", "General")(page)
@@ -432,10 +519,20 @@ def draft_governance_request(page: Page) -> None:
     fill_textbox(
         "Intended usage", "Summarize synthetic research notes in a demonstration assistant."
     )(page)
-    page.get_by_role("combobox", name="Data class", exact=True).select_option("synthetic")
+    select_option("Data class", "Other")(page)
+    fill_textbox("Custom answer for Data class", "Fictional research notes")(page)
+    uses = page.get_by_role("group", name="Use cases (required)")
+    uses.get_by_role("checkbox", name="Summarization").check()
+    uses.get_by_role("checkbox", name="Classification").check()
+    uses.get_by_role("checkbox", name="Other (write in)").check()
+    fill_textbox("Custom answer for Use cases", "Compare drafts with fictional analyst notes.")(page)
     fill_textbox("Charge reference", "DEMO-167")(page)
     page.get_by_role("checkbox", name=re.compile("I acknowledge this statement")).check()
     fill_textbox("Justification (optional)", "Pilot for a fictional research team.")(page)
+
+
+def draft_governance_request(page: Page) -> None:
+    fill_governance_questions(page)
     click_button("Next: Review")(page)
     _visible_text(page, "Review your answers").wait_for()
 
@@ -570,6 +667,12 @@ def wait_for_list(name: str) -> Action:
     return act
 
 
+def choose_fallback_chain(page: Page) -> None:
+    """Choose the fallback pool type on the pool editor's Routing step."""
+
+    page.get_by_role("radio", name=re.compile(r"^Fallback chain")).check()
+
+
 def preview_cost_center_creation(page: Page) -> None:
     fill_textbox("Name", "Responsible AI evaluation")(page)
     fill_textbox("Code", "RAI-620")(page)
@@ -650,12 +753,20 @@ DASHBOARD_LOADED = (
 TELEMETRY_READY = "This gateway is ready for usage analytics."
 
 
-def configure_model_deployment(page: Page) -> None:
-    """Reach deployment configuration using only the locally seeded fictional Azure account."""
+def select_deployment_account(page: Page) -> Locator:
     if page.viewport_size and page.viewport_size["width"] <= 640:
         page.get_by_role("button", name="Back to list", exact=True).click()
-    page.get_by_role("button", name="Contoso Azure OpenAI").first.click()
-    page.get_by_role("button", name="Deploy model", exact=True).click()
+    accounts = page.get_by_role("list", name="Registered model endpoints", exact=True)
+    accounts.get_by_role("button", name=re.compile(r"^Contoso Azure OpenAI\b")).click()
+    detail = page.get_by_role("region", name="Model endpoint details", exact=True)
+    detail.get_by_role("heading", name="Contoso Azure OpenAI", exact=True).wait_for()
+    return detail
+
+
+def configure_model_deployment(page: Page) -> None:
+    """Reach deployment configuration using only the locally seeded fictional Azure account."""
+    detail = select_deployment_account(page)
+    detail.get_by_role("button", name="Deploy model", exact=True).click()
     page.get_by_text("Model configuration", exact=True).wait_for()
     opt_in = page.get_by_role("checkbox", name=re.compile(r"^Allow MOSAIC"))
     if opt_in.count():
@@ -667,6 +778,35 @@ def configure_model_deployment(page: Page) -> None:
     select_option("Deployment type", "GlobalStandard")(page)
     page.get_by_label("New deployment name", exact=False).fill("contoso-gpt-41-eval")
     page.get_by_text(re.compile(r"Subscription quota: 2000 available")).wait_for()
+
+
+def show_deployment_readiness(page: Page) -> None:
+    """Illustrate missing permissions without changing the seeded account or any Azure roles."""
+
+    def blocked_access(route: Route) -> None:
+        response = route.fetch()
+        payload = response.json()
+        payload.update(
+            canDeploy=False,
+            evaluation="denied",
+            missingActions=["Microsoft.CognitiveServices/accounts/deployments/write"],
+            quotaStatus="empty",
+        )
+        route.fulfill(response=response, json=payload)
+
+    page.route("**/api/v1/model-endpoints/*/deployment-access", blocked_access)
+    detail = select_deployment_account(page)
+    readiness = detail.get_by_role("region", name="Deployment readiness", exact=True)
+    readiness.get_by_text("Cognitive Services Usages Reader", exact=True).wait_for()
+    readiness.get_by_text("Not verified", exact=True).last.wait_for()
+    viewport = page.viewport_size
+    assert viewport is not None
+    try:
+        page.set_viewport_size({"width": 390, "height": viewport["height"]})
+        _assert_no_document_overflow(page, "deployment readiness at 390px", expected_width=390)
+    finally:
+        page.set_viewport_size(viewport)
+    readiness.scroll_into_view_if_needed()
 
 
 def preview_gateway_limit_refusal(page: Page) -> None:
@@ -692,6 +832,101 @@ def preview_gateway_limit_refusal(page: Page) -> None:
     page.get_by_text(
         "This resource does not use a documented LLM token API schema.", exact=True
     ).first.wait_for()
+
+
+def verify_guided_workspace(page: Page) -> None:
+    if page.get_by_role("navigation", name="Guided release").count() != 1:
+        raise CaptureError("The fictional provider workspace did not use Guided release")
+    if page.evaluate("document.documentElement.scrollWidth > window.innerWidth"):
+        raise CaptureError("The provider workspace overflows the document")
+
+
+def review_bedrock_release(page: Page) -> None:
+    _review_declared_release(page, vertex=False)
+
+
+def review_vertex_release(page: Page) -> None:
+    _review_declared_release(page, vertex=True)
+
+
+def _review_declared_release(page: Page, *, vertex: bool) -> None:
+    """Create only fictional saved intent through the normal API; never apply the review."""
+
+    api_base = page.evaluate("window.__MOSAIC_CONFIG__.apiBaseUrl")
+    if not isinstance(api_base, str) or not re.fullmatch(r"http://127\.0\.0\.1:\d+", api_base):
+        raise CaptureError("The provider fixture requires the injected loopback demo API")
+
+    def get(path: str) -> list[dict[str, object]]:
+        response = page.request.get(api_base + path)
+        if not response.ok:
+            raise CaptureError(f"Fictional provider fixture read failed: {response.status}")
+        return response.json()
+
+    def post(path: str, payload: dict[str, object]) -> dict[str, object]:
+        response = page.request.post(api_base + path, data=payload)
+        if not response.ok:
+            raise CaptureError(f"Fictional provider fixture save failed: {response.status}")
+        return response.json()
+
+    endpoints = get("/api/v1/model-endpoints")
+    endpoint_name = "Fictional Vertex US" if vertex else "Fictional Bedrock East"
+    publication_name = "Fictional Gemini review" if vertex else "Fictional Claude release"
+    model_id = "gemini-3.8-flash" if vertex else "anthropic.claude-sonnet-5"
+    endpoint = next((item for item in endpoints if item["name"] == endpoint_name), None)
+    if endpoint is None:
+        registration: dict[str, object] = {
+            "endpoint": "https://bedrock-mantle.us-east-1.api.aws",
+            "credentialSecretUri": "https://kv-contoso-ai.vault.azure.net/secrets/demo-bedrock-key",
+            "name": "Fictional Bedrock East", "environment": "production",
+            "deployments": [{
+                "deploymentName": "anthropic.claude-sonnet-5", "modelName": "claude-sonnet-5",
+                "apiShape": "anthropicMessages",
+            }],
+        }
+        if vertex:
+            registration = {
+                "provider": "googleVertex",
+                "endpoint": "https://aiplatform.us.rep.googleapis.com",
+                "name": endpoint_name, "environment": "production",
+                "vertex": {
+                    "projectId": "fictional-vertex-project", "location": "us",
+                    "apiVersion": "v1", "authMode": "workloadIdentityFederation",
+                    "serviceAccount": "fictional@fictional-vertex-project.iam.gserviceaccount.com",
+                    "workloadIdentityAudience": "//iam.googleapis.com/projects/000000000000/"
+                    "locations/global/workloadIdentityPools/fictional/providers/fictional",
+                },
+                "deployments": [{
+                    "deploymentName": model_id, "modelName": model_id, "apiShape": "vertexGemini",
+                }],
+            }
+        endpoint = post("/api/v1/model-endpoints", registration)
+    publications = get("/api/v1/publications")
+    if not any(item["displayName"] == publication_name for item in publications):
+        gateways = get("/api/v1/gateways")
+        gateway = next(item for item in gateways if item["name"] == "Contoso AI Gateway")
+        post("/api/v1/publications", {
+            "gatewayId": gateway["id"], "modelEndpointId": endpoint["id"],
+            "deploymentName": model_id,
+            "displayName": publication_name,
+            "governedAccess": {"keysEnabled": True, "entraEnabled": True},
+            "enforcement": None if vertex else {
+                "counterKeyExpression": "@(context.Subscription.Id)",
+                "tokensPerMinute": 12000, "estimatePromptTokens": True,
+            },
+        })
+    page.reload()
+    click_button(publication_name)(page)
+    selected = page.get_by_role("region", name="Published model details", exact=True).filter(
+        has=page.get_by_role("heading", name=publication_name, exact=True)
+    )
+    selected.get_by_role("button", name="Review publish plan", exact=True).click()
+    title = "Offline review" if vertex else "Review model access"
+    page.get_by_role("heading", name=title, exact=True).wait_for()
+    apply = page.get_by_role("button", name="Apply reviewed plan", exact=True)
+    apply.wait_for()
+    if vertex and apply.is_enabled():
+        raise CaptureError("Unproved Vertex execution must remain blocked")
+    verify_guided_workspace(page)
 
 
 SHOTS: list[Shot] = [
@@ -849,7 +1084,16 @@ SHOTS: list[Shot] = [
             click_button("Contoso AI Lab"),
             wait_for_text("MOSAIC access check out of date"),
         ),
-        height=1700,
+        height=2200,
+    ),
+    Shot(
+        "console-deployment-readiness",
+        "console",
+        "/models?tab=endpoints",
+        "dark",
+        "Model endpoints",
+        actions=(show_deployment_readiness,),
+        height=1200,
     ),
     Shot(
         "console-model-discovery",
@@ -873,7 +1117,7 @@ SHOTS: list[Shot] = [
         "light",
         "Model endpoints",
         actions=(configure_model_deployment,),
-        height=1700,
+        height=1950,
     ),
     Shot(
         "console-deploy-model-review",
@@ -969,6 +1213,29 @@ SHOTS: list[Shot] = [
             wait_for_text("Name callers send"),
         ),
         height=1200,
+    ),
+    Shot(
+        "console-pool-fallback",
+        "console",
+        "/pools?tab=suggestions",
+        "dark",
+        "Suggested pools",
+        # The same never-saved editor as console-pool-editor, as a fallback chain: Claude Haiku 4.5
+        # first, then Claude Sonnet 4.5 when every Haiku deployment is throttled or failing.
+        actions=(
+            click_button("Anthropic"),
+            click_button("Create pool for Anthropic on Contoso AI Gateway"),
+            wait_for_text("Create a model pool"),
+            click_tab("2. Routing"),
+            choose_fallback_chain,
+            click_tab("3. Models"),
+            wait_for_text("Name callers send"),
+            select_option("Fall back to", "claude-sonnet-4-5"),
+            click_button("Add fallback model"),
+            wait_for_text("Tier 2 · claude-sonnet-4-5"),
+        ),
+        # Tall enough to show both tiers and the Fall back to control below them.
+        height=1720,
     ),
     Shot(
         "console-endpoint-pools",
@@ -1137,15 +1404,15 @@ SHOTS: list[Shot] = [
         "console-request-form-authoring", "console", "/entitlements?tab=requestForm",
         "light", "Request form",
         actions=(click_button("Edit request form"), wait_for_text("Define questions")),
-        height=3100,
+        height=3900,
     ),
     Shot(
         "console-request-form-review", "console", "/entitlements?tab=requests",
-        "light", "Requests", actions=(review_form_request,), height=2050,
+        "light", "Requests", actions=(review_form_request,), height=2200,
     ),
     Shot(
         "console-request-form-bulk", "console", "/entitlements?tab=requests",
-        "dark", "Requests", actions=(review_form_requests,), height=2700,
+        "dark", "Requests", actions=(review_form_requests,), height=3020,
     ),
     Shot(
         "console-approval-policy",
@@ -1328,6 +1595,22 @@ SHOTS: list[Shot] = [
             scroll_to_text("A monthly amount in US dollars", margin=110),
         ),
         height=1200,
+    ),
+    Shot(
+        "console-role-budgets",
+        "console",
+        "/cost-centers",
+        "light",
+        "General",
+        # General's roles: each role's amounts per person, and where everyone stands, with only the
+        # person who used theirs up blocked.
+        actions=(
+            click_button(re.compile("^General")),
+            click_tab("Budget"),
+            wait_for_text("People ("),
+            scroll_to_text("Budgets by role", margin=100),
+        ),
+        height=1100,
     ),
     Shot(
         "console-analytics-filters",
@@ -1630,7 +1913,11 @@ SHOTS: list[Shot] = [
     ),
     Shot(
         "portal-request-form", "portal", "/catalog", "light", "Docs search MCP",
-        actions=(draft_governance_request,), height=1550,
+        actions=(draft_governance_request,), height=1780,
+    ),
+    Shot(
+        "portal-request-form-questions", "portal", "/catalog", "light", "Docs search MCP",
+        actions=(fill_governance_questions,), height=1900,
     ),
     Shot(
         "portal-access",
@@ -1759,7 +2046,7 @@ SHOTS: list[Shot] = [
             wait_for_text("Recorded form v3"),
             wait_for_text("Boundary & effect"),
         ),
-        height=1300, delegated_reviewer=True,
+        height=1400, delegated_reviewer=True,
     ),
     Shot(
         "portal-my-cost-centers",
@@ -1846,7 +2133,84 @@ SHOTS: list[Shot] = [
     Shot(
         "portal-budget-banner", "portal", "/access", "light", "near its monthly budget", height=720
     ),
-    # This saves an unapplied key-setting change; keep it after all connection screenshots.
+    Shot(
+        "console-register-bedrock", "console", "/models?register=1", "light",
+        "Register model endpoint",
+        actions=(click_tab("AWS Bedrock"),), height=1500,
+    ),
+    Shot(
+        "console-register-vertex", "console", "/models?register=1", "light",
+        "Register model endpoint",
+        actions=(
+            click_tab("Google Vertex AI"),
+            fill_textbox("Google Cloud project ID", "fictional-vertex-project"),
+            fill_textbox("Google service account",
+                         "fictional@fictional-vertex-project.iam.gserviceaccount.com"),
+            fill_textbox("Google federation audience",
+                         "//iam.googleapis.com/projects/000000000000/locations/global/"
+                         "workloadIdentityPools/fictional/providers/fictional"),
+            verify_guided_workspace,
+        ),
+        height=1750,
+    ),
+    Shot(
+        "console-register-vertex-mobile", "console", "/models?register=1", "dark",
+        "Register model endpoint",
+        actions=(click_tab("Google Vertex AI"), verify_guided_workspace), width=390, height=2350,
+    ),
+    Shot(
+        "console-register-custom-chat", "console", "/models?register=1", "light",
+        "Register model endpoint",
+        actions=(
+            click_tab("OpenAI compatible"),
+            fill_textbox("Endpoint URL", "https://models.contoso.com/v1"),
+            fill_textbox("Key Vault secret URI",
+                         "https://kv-contoso-ai.vault.azure.net/secrets/demo-custom-key"),
+            fill_text("Model 1 ID", "fictional/Exact-Model"),
+        ),
+        height=1700,
+    ),
+    # Draft-saving reviews share the API. Keep this terminal block after all read-only shots.
+    Shot(
+        "console-vertex-review", "console", "/models", "light",
+        "Publish a model", actions=(review_vertex_release,), height=2200,
+    ),
+    Shot(
+        "console-vertex-review-mobile", "console", "/models", "dark",
+        "Publish a model", actions=(review_vertex_release,), width=390, height=3400,
+    ),
+    Shot(
+        "console-bedrock-release", "console", "/models", "light", "Publish a model",
+        actions=(review_bedrock_release,), height=1700,
+    ),
+    Shot(
+        "console-bedrock-release-mobile", "console", "/models", "dark", "Publish a model",
+        actions=(review_bedrock_release,), width=390, height=1600,
+    ),
+    # Register the fictional edge parent after the provider reviews.
+    Shot(
+        "console-self-hosted-gateways", "console", "/gateways?tab=self-hosted", "light",
+        "Self-hosted gateways",
+        actions=(
+            _fictional_edge,
+            select_option("Parent APIM service", "Field Lab APIM"),
+            click_button(re.compile(r"plant-edge")),
+        ),
+    ),
+    Shot(
+        "console-self-hosted-publication-review", "console", "/models?tab=published", "light",
+        "Published models", actions=(_review_fictional_edge,), height=1450,
+    ),
+    Shot(
+        "console-self-hosted-publication-review-narrow",
+        "console", "/models?tab=published", "light", "Published models",
+        actions=(_review_fictional_edge,), width=430, height=2550,
+    ),
+    Shot(
+        "console-self-hosted-mcp-review", "console", "/mcps?tab=published", "light",
+        "Published MCP servers", actions=(_review_fictional_edge_mcp,), height=1670,
+    ),
+    # Keep the unapplied key-setting change last, after provider reviews and connection shots.
     Shot(
         "console-model-change-review",
         "console",
@@ -2866,6 +3230,20 @@ def _check_governance_navigation(page: Page, urls: dict[App, str]) -> None:
             raise CaptureError("portal form: Back lost the reviewed answer")
         if not page.get_by_role("checkbox", name=re.compile("I acknowledge")).is_checked():
             raise CaptureError("portal form: Back changed the acknowledgment")
+        use_cases = page.get_by_role("group", name="Use cases (required)")
+        if not use_cases.get_by_role("checkbox", name="Summarization").is_checked():
+            raise CaptureError("portal form: Back lost a selected choice")
+        custom = page.get_by_role("textbox", name="Custom answer for Use cases", exact=True)
+        if custom.input_value() != "Compare drafts with fictional analyst notes.":
+            raise CaptureError("portal form: Back lost the custom answer")
+        custom.fill("")
+        click_button("Next: Review")(page)
+        page.wait_for_function(
+            "() => document.activeElement?.getAttribute('aria-invalid') === 'true'"
+        )
+        if not custom.evaluate("(el) => el === document.activeElement"):
+            raise CaptureError("portal form: the missing write-in did not receive focus")
+        custom.fill("Compare drafts with fictional analyst notes.")
         page.get_by_role("textbox", name="Charge reference", exact=True).press("Enter")
         page.get_by_role("heading", name="Governance questions", exact=True).wait_for()
         for width in (1440, 390, 320):

@@ -21,6 +21,7 @@ from pydantic import (
 from pydantic.alias_generators import to_camel
 
 APIM_API_VERSION = "2024-05-01"
+SELF_HOSTED_CHAT_API_VERSION = "2024-10-21"
 # MCP servers are only visible on a preview contract. It is deliberately not the version the rest
 # of the inventory uses: a preview API that changes or disappears must degrade MCP discovery alone,
 # never the gateway sync that administrators depend on.
@@ -912,6 +913,7 @@ class ModelProvider(StrEnum):
     AZURE_OPENAI = "azureOpenAi"
     AZURE_AI_FOUNDRY = "azureAiFoundry"
     OPENAI_COMPATIBLE = "openAiCompatible"
+    GOOGLE_VERTEX = "googleVertex"
     # Amazon Bedrock's Anthropic Messages API, reached with a Bedrock API key. MOSAIC serves it only
     # as a member of a model pool (ADR 0024).
     AWS_BEDROCK = "awsBedrock"
@@ -927,6 +929,8 @@ class ApiShape(StrEnum):
     AZURE_OPENAI = "azureOpenAi"
     FOUNDRY_MODELS = "foundryModels"
     ANTHROPIC_MESSAGES = "anthropicMessages"
+    VERTEX_GEMINI = "vertexGemini"
+    OPENAI_CHAT = "openAiChat"
 
 
 def account_kind_provider(kind: str | None) -> ModelProvider | None:
@@ -1172,16 +1176,49 @@ class DeclaredDeployment(MosaicModel):
 
 
 class DeclaredDeploymentCreate(MosaicModel):
-    deployment_name: str = Field(min_length=1, max_length=64)
+    deployment_name: str = Field(min_length=1, max_length=120)
     model_name: str = Field(min_length=1, max_length=120)
     model_version: str | None = Field(default=None, max_length=64)
     api_shape: ApiShape
+
+    @model_validator(mode="before")
+    @classmethod
+    def preserve_external_identifiers(cls, value: Any) -> Any:
+        if isinstance(value, dict) and value.get("api_shape", value.get("apiShape")) in {
+            ApiShape.OPENAI_CHAT, ApiShape.VERTEX_GEMINI,
+        }:
+            for snake, camel in (
+                ("deployment_name", "deploymentName"), ("model_name", "modelName")
+            ):
+                name = value.get(snake, value.get(camel))
+                if isinstance(name, str) and name != name.strip():
+                    raise ValueError("Declare the exact model ID without surrounding whitespace")
+        return value
+
+    @model_validator(mode="after")
+    def validate_shape_identifiers(self) -> Self:
+        if self.api_shape == ApiShape.OPENAI_CHAT:
+            if any(part in {"", ".", ".."} for part in self.deployment_name.split("/")):
+                raise ValueError("Model ID slash-qualified segments must be nonempty identifiers")
+        else:
+            if not BEDROCK_MODEL_ID_PATTERN.fullmatch(self.deployment_name):
+                raise ValueError(
+                    "A deployment name is up to 64 letters, digits, periods, hyphens and "
+                    "underscores, starting with a letter or digit. A Bedrock model ID can "
+                    "also have colons"
+                )
+            if not _MODEL_NAME_PATTERN.fullmatch(self.model_name):
+                raise ValueError(
+                    "A model name is up to 120 letters, digits, periods, colons, hyphens and "
+                    "underscores, starting with a letter or digit"
+                )
+        return self
 
     @field_validator("deployment_name")
     @classmethod
     def validate_deployment_name(cls, value: str) -> str:
         value = value.strip()
-        if not BEDROCK_MODEL_ID_PATTERN.fullmatch(value):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}", value):
             raise ValueError(
                 "A deployment name is up to 64 letters, digits, periods, hyphens and underscores, "
                 "starting with a letter or digit. A Bedrock model ID can also have colons"
@@ -1192,7 +1229,7 @@ class DeclaredDeploymentCreate(MosaicModel):
     @classmethod
     def validate_model_name(cls, value: str) -> str:
         value = value.strip()
-        if not _MODEL_NAME_PATTERN.fullmatch(value):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}", value):
             raise ValueError(
                 "A model name is up to 120 letters, digits, periods, colons, hyphens and "
                 "underscores, starting with a letter or digit"
@@ -1222,6 +1259,12 @@ def shape_fits_provider(shape: str, provider: str) -> bool:
 
     if provider == ModelProvider.AWS_BEDROCK:
         return shape == ApiShape.ANTHROPIC_MESSAGES
+    if provider == ModelProvider.GOOGLE_VERTEX:
+        return shape == ApiShape.VERTEX_GEMINI
+    if provider == ModelProvider.OPENAI_COMPATIBLE:
+        return shape == ApiShape.OPENAI_CHAT
+    if shape in {ApiShape.VERTEX_GEMINI, ApiShape.OPENAI_CHAT}:
+        return False
     if shape == ApiShape.AZURE_OPENAI:
         return provider in {ModelProvider.AZURE_OPENAI, ModelProvider.AZURE_AI_FOUNDRY}
     return provider == ModelProvider.AZURE_AI_FOUNDRY
@@ -1237,10 +1280,25 @@ def validate_declarations(
     seen: set[str] = set()
     for declaration in declarations:
         name = declaration.deployment_name
-        if name.casefold() in seen:
-            raise ValueError(f"Deployment {name} is declared twice")
-        seen.add(name.casefold())
-        if provider != ModelProvider.AWS_BEDROCK and not DEPLOYMENT_NAME_PATTERN.fullmatch(name):
+        exact = provider in {ModelProvider.GOOGLE_VERTEX, ModelProvider.OPENAI_COMPATIBLE}
+        identity = name.casefold()
+        if identity in seen:
+            raise ValueError(
+                f"Deployment {name} is declared twice "
+                "(case-only siblings cannot be accounted for separately)"
+            )
+        seen.add(identity)
+        if exact and name != declaration.model_name:
+            raise ValueError("Declare the exact model ID in both deploymentName and modelName")
+        if provider == ModelProvider.GOOGLE_VERTEX and name != "gemini-3.8-flash":
+            raise ValueError("The native Vertex v1 contract supports exactly gemini-3.8-flash")
+        if provider == ModelProvider.AWS_BEDROCK and not BEDROCK_MODEL_ID_PATTERN.fullmatch(name):
+            raise ValueError("Invalid Bedrock model ID")
+        if not exact and not _MODEL_NAME_PATTERN.fullmatch(declaration.model_name):
+            raise ValueError("Invalid model name for this provider")
+        if provider not in {
+            ModelProvider.AWS_BEDROCK, ModelProvider.GOOGLE_VERTEX, ModelProvider.OPENAI_COMPATIBLE
+        } and not DEPLOYMENT_NAME_PATTERN.fullmatch(name):
             raise ValueError(
                 f"{name} isn't an Azure deployment name, which is up to 64 letters, digits, "
                 "periods, hyphens and underscores, starting with a letter or digit"
@@ -1272,6 +1330,38 @@ class EndpointDetailEvidence(MosaicModel):
     account_read_at: datetime | None = Field(default=None, exclude_if=_unset)
 
 
+class VertexConfiguration(MosaicModel):
+    """Selected native contract, not evidence that gateway authentication has been proved."""
+
+    project_id: str = Field(pattern=r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
+    location: Literal["us"] = "us"
+    api_version: Literal["v1"] = "v1"
+    auth_mode: Literal["workloadIdentityFederation", "serviceAccountKey", "apiKey"]
+    service_account: str | None = Field(default=None, exclude_if=_unset)
+    workload_identity_audience: str | None = Field(default=None, exclude_if=_unset)
+
+    @model_validator(mode="after")
+    def validate_authentication(self) -> Self:
+        if self.service_account is not None and not re.fullmatch(
+            r"[a-zA-Z0-9][a-zA-Z0-9._-]*@[a-z][a-z0-9-]*\.iam\.gserviceaccount\.com",
+            self.service_account,
+        ):
+            raise ValueError("Use a Google service-account email")
+        if self.auth_mode in {"workloadIdentityFederation", "serviceAccountKey"}:
+            if self.service_account is None:
+                raise ValueError("This authentication mode requires a serviceAccount")
+        if self.auth_mode == "workloadIdentityFederation":
+            if self.workload_identity_audience is None or not re.fullmatch(
+                r"//iam\.googleapis\.com/projects/[0-9]+/locations/global/"
+                r"workloadIdentityPools/[a-z0-9-]+/providers/[a-z0-9-]+",
+                self.workload_identity_audience,
+            ):
+                raise ValueError("WIF requires an exact Google workload identity provider audience")
+        elif self.workload_identity_audience is not None:
+            raise ValueError("workloadIdentityAudience applies only to federation")
+        return self
+
+
 class ModelEndpoint(Entity):
     """A registered provider endpoint MOSAIC reads models from.
 
@@ -1290,6 +1380,8 @@ class ModelEndpoint(Entity):
     name: str
     provider: ModelProvider
     endpoint: AnyHttpUrl
+    vertex: VertexConfiguration | None = Field(default=None, exclude_if=_unset)
+    compatible_chat: bool = Field(default=False, exclude_if=_unset)
     detail_evidence: EndpointDetailEvidence | None = Field(default=None, exclude_if=_unset)
     azure_resource_id: str | None = None
     azure_cloud: Literal["commercial", "government"] = "commercial"
@@ -1332,15 +1424,20 @@ class ModelEndpoint(Entity):
         )
 
     def uses_backend_key(self) -> bool:
-        """Whether MOSAIC and its gateways reach this endpoint with an API key from Key Vault.
+        """Whether this endpoint uses a backend secret reference.
 
-        An Azure endpoint registered by URL, or an AWS Bedrock endpoint. An OpenAI-compatible
-        endpoint has a key too, but MOSAIC never publishes it.
+        Legacy generic records remain inactive. External opt-ins still need separately proved
+        runtime execution; service-account signing material is not a Vertex API key.
         """
 
         return (
             self.auth_mode == EndpointAuthMode.API_KEY
-            and self.provider != ModelProvider.OPENAI_COMPATIBLE
+            and (self.provider != ModelProvider.OPENAI_COMPATIBLE or self.compatible_chat)
+        )
+
+    def is_governed_external(self) -> bool:
+        return self.provider == ModelProvider.GOOGLE_VERTEX or (
+            self.provider == ModelProvider.OPENAI_COMPATIBLE and self.compatible_chat
         )
 
     def is_bedrock(self) -> bool:
@@ -1459,6 +1556,7 @@ class ModelApi(Entity):
     selection: ImportSelection = ImportSelection.DETECTED
     imported_from_snapshot_id: str | None = None
     publication_id: str | None = None
+    cost_telemetry: Literal["aggregateOnly"] | None = Field(default=None, exclude_if=_unset)
     imported_at: datetime = Field(default_factory=utc_now)
     imported_by: str | None = None
 
@@ -2327,7 +2425,11 @@ class AccessRequestState(StrEnum):
 REQUESTER_DISPLAY_MAX_LENGTH = 200
 
 
-RequestQuestionKind = Literal["shortText", "paragraph", "singleChoice", "acknowledgment"]
+RequestQuestionKind = Literal[
+    "shortText", "paragraph", "singleChoice", "multipleChoice", "acknowledgment"
+]
+RequestFormFormatVersion = Literal[1, 2]
+REQUEST_CUSTOM_ANSWER_MAX_LENGTH = 200
 RequestResourceKind = Literal["modelApi", "poolModel", "mcpServer"]
 QuestionId = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")]
 
@@ -2403,15 +2505,23 @@ class RequestParagraphQuestion(RequestQuestionBase):
     max_length: int = Field(default=2000, ge=1, le=2000, strict=True)
 
 
-class RequestSingleChoiceQuestion(RequestQuestionBase):
-    kind: Literal["singleChoice"] = "singleChoice"
+class RequestChoiceQuestion(RequestQuestionBase):
     options: list[RequestChoice] = Field(min_length=2, max_length=12)
+    allow_custom_answer: bool = Field(default=False, strict=True, exclude_if=_unset)
 
     @model_validator(mode="after")
     def _unique_choices(self) -> Self:
         if len({item.id for item in self.options}) != len(self.options):
             raise ValueError("Choice IDs must be unique")
         return self
+
+
+class RequestSingleChoiceQuestion(RequestChoiceQuestion):
+    kind: Literal["singleChoice"] = "singleChoice"
+
+
+class RequestMultipleChoiceQuestion(RequestChoiceQuestion):
+    kind: Literal["multipleChoice"] = "multipleChoice"
 
 
 class RequestAcknowledgmentQuestion(RequestQuestionBase):
@@ -2422,18 +2532,25 @@ RequestQuestion = Annotated[
     RequestShortTextQuestion
     | RequestParagraphQuestion
     | RequestSingleChoiceQuestion
+    | RequestMultipleChoiceQuestion
     | RequestAcknowledgmentQuestion,
     Field(discriminator="kind"),
 ]
 
 
 class RequestFormDefinition(MosaicModel):
-    format_version: Literal[1] = 1
+    format_version: RequestFormFormatVersion = 1
     enabled: bool = Field(default=False, strict=True)
     questions: list[RequestQuestion] = Field(default_factory=list, max_length=20)
 
     @model_validator(mode="after")
     def _bounded_definition(self) -> Self:
+        if self.format_version == 1 and any(
+            item.kind == "multipleChoice"
+            or (isinstance(item, RequestChoiceQuestion) and item.allow_custom_answer)
+            for item in self.questions
+        ):
+            raise ValueError("Multiple choices and custom answers require form format version 2")
         if self.enabled and not self.questions:
             raise ValueError("An enabled form needs at least one question")
         if len({item.id for item in self.questions}) != len(self.questions):
@@ -2491,6 +2608,14 @@ class RequestFormPreviewInput(MosaicModel):
         return self
 
 
+class RequestChoiceAnswer(MosaicModel):
+    option_ids: list[QuestionId] = Field(max_length=12)
+    custom_text: StrictStr | None = Field(default=None, exclude_if=_unset)
+
+
+RequestAnswerValue = StrictStr | StrictBool | RequestChoiceAnswer
+
+
 class RequestQuestionView(MosaicModel):
     id: QuestionId
     kind: RequestQuestionKind
@@ -2499,10 +2624,54 @@ class RequestQuestionView(MosaicModel):
     required: bool
     max_length: int | None = Field(default=None, ge=1, le=2000)
     options: list[RequestChoice] = Field(default_factory=list, max_length=12)
+    allow_custom_answer: bool = Field(default=False, strict=True, exclude_if=_unset)
+
+    def answer_error(self, value: RequestAnswerValue | None) -> str | None:
+        if value is None:
+            return "Answer this required question." if self.required else None
+        if self.kind == "acknowledgment":
+            if not isinstance(value, bool):
+                return "Choose an acknowledgment, not a text or number."
+            if self.required and not value:
+                return "Acknowledge this statement before submitting."
+        elif self.kind in {"shortText", "paragraph"}:
+            if not isinstance(value, str):
+                return "Enter a text answer."
+            if self.required and not value.strip():
+                return "Answer this required question."
+            if len(value) > (self.max_length or 0):
+                return f"Use at most {self.max_length} characters."
+        else:
+            options = {item.id for item in self.options}
+            if self.kind == "singleChoice" and not self.allow_custom_answer:
+                if not isinstance(value, str) or value not in options:
+                    return "Choose one of the recorded options."
+            elif not isinstance(value, RequestChoiceAnswer):
+                return "Submit the selected choices and any custom answer."
+            else:
+                if len(set(value.option_ids)) != len(value.option_ids):
+                    return "Choose each option only once."
+                if not options.issuperset(value.option_ids):
+                    return "Choose only the available options."
+                custom = value.custom_text
+                if custom is not None:
+                    if not self.allow_custom_answer:
+                        return "This question does not accept a custom answer."
+                    if not custom.strip():
+                        return "Enter your custom answer or deselect Other."
+                    if len(custom) > REQUEST_CUSTOM_ANSWER_MAX_LENGTH:
+                        return f"Limit Other to {REQUEST_CUSTOM_ANSWER_MAX_LENGTH} characters."
+                selections = len(value.option_ids) + (custom is not None)
+                if not selections:
+                    return "Choose at least one answer."
+                if self.kind == "singleChoice" and selections != 1:
+                    return "Choose one option or enter a custom answer, not both."
+        return None
 
 
 class RequestFormResolution(MosaicModel):
     status: Literal["configured", "notRequired"]
+    format_version: RequestFormFormatVersion = 1
     revision: int = Field(ge=0)
     context_revision: str = Field(pattern=r"^[a-f0-9]{64}$")
     environment: str | None
@@ -2511,7 +2680,7 @@ class RequestFormResolution(MosaicModel):
 
 class RequestFormAnswer(MosaicModel):
     question_id: QuestionId
-    value: StrictStr | StrictBool
+    value: RequestAnswerValue
 
 
 class RequestFormSubmission(MosaicModel):
@@ -2529,7 +2698,7 @@ class RequestFormSubmission(MosaicModel):
 
 
 class RequestFormSnapshotView(MosaicModel):
-    format_version: Literal[1] = 1
+    format_version: RequestFormFormatVersion = 1
     revision: int = Field(ge=1)
     questions: list[RequestQuestionView] = Field(min_length=1, max_length=20)
     answers: list[RequestFormAnswer] = Field(default_factory=list, max_length=20)
@@ -2554,34 +2723,26 @@ class RequestFormSnapshot(RequestFormSnapshotView):
         if len(questions) != len(self.questions) or answers.keys() - questions.keys():
             raise ValueError("Recorded answers must match unique recorded questions")
         for item in self.questions:
-            value = answers.get(item.id)
-            if item.kind == "singleChoice":
+            if self.format_version == 1 and (
+                item.kind == "multipleChoice" or item.allow_custom_answer
+            ):
+                raise ValueError("Recorded choices require form format version 2")
+            if item.kind in {"singleChoice", "multipleChoice"}:
                 if (
                     not 2 <= len(item.options) <= 12
                     or len({choice.id for choice in item.options}) != len(item.options)
-                    or (value is not None and value not in {choice.id for choice in item.options})
                 ):
                     raise ValueError("The recorded choice evidence is invalid")
-            elif item.options:
-                raise ValueError("Only a choice question has options")
+            elif item.options or item.allow_custom_answer:
+                raise ValueError("Only a choice question has options or allows a write-in answer")
             if item.kind in {"shortText", "paragraph"}:
                 bound = 200 if item.kind == "shortText" else 2000
                 if item.max_length is None or item.max_length > bound:
                     raise ValueError("The recorded text bound is invalid")
-                if value is not None and (
-                    not isinstance(value, str) or len(value) > item.max_length
-                ):
-                    raise ValueError("The recorded text answer is invalid")
             elif item.max_length is not None:
                 raise ValueError("Only a text question has a character bound")
-            if item.kind == "acknowledgment" and value is not None and not isinstance(value, bool):
-                raise ValueError("The recorded acknowledgment is invalid")
-            if item.required and (
-                value is None
-                or (isinstance(value, str) and not value.strip())
-                or (item.kind == "acknowledgment" and value is not True)
-            ):
-                raise ValueError("The recorded required answer is missing")
+            if error := item.answer_error(answers.get(item.id)):
+                raise ValueError(error)
         return self
 
 
@@ -2924,6 +3085,8 @@ class PublishedResourceKind(StrEnum):
     API_OPERATION = "apiOperation"
     API_POLICY = "apiPolicy"
     API_OPERATION_POLICY = "apiOperationPolicy"
+    GATEWAY_API = "gatewayApi"
+    PUBLICATION_BINDING = "publicationBinding"
     PRODUCT = "product"
     PRODUCT_API = "productApi"
     SUBSCRIPTION = "subscription"
@@ -2951,6 +3114,65 @@ def _holds_api(resources: list[PublishedResource], api_name: str) -> bool:
         and item.created_by_mosaic
         for item in resources
     )
+
+
+class GatewayRuntimeChoice(MosaicModel):
+    kind: Literal["azureManaged", "selfHosted"]
+    runtime_id: str | None = Field(default=None, min_length=1, max_length=128, exclude_if=_unset)
+
+    @model_validator(mode="after")
+    def require_exact_choice(self) -> Self:
+        if (self.kind == "selfHosted") != (self.runtime_id is not None):
+            raise ValueError("A self-hosted choice must name one registered runtime")
+        return self
+
+
+class SelfHostedGatewayCreate(MosaicModel):
+    gateway_name: str = Field(max_length=80, pattern=r"^[A-Za-z0-9][A-Za-z0-9-]*$")
+    ingress_origin: str = Field(min_length=1, max_length=255)
+    image_version: str = Field(max_length=24, pattern=r"^\d+\.\d+\.\d+$")
+    image_digest: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+
+
+class SelfHostedGateway(Entity):
+    entity_type: Literal["selfHostedGateway"] = "selfHostedGateway"
+    parent_gateway_id: str
+    parent_resource_id: str
+    gateway_name: str
+    ingress_origin: str
+    image_version: str
+    image_digest: str | None = None
+    mcp_discovery_link: str | None = Field(default=None, exclude_if=_unset)
+
+
+class SelfHostedGatewayCandidate(MosaicModel):
+    gateway_name: str
+    resource_id: str
+
+
+class SelfHostedRuntimeReview(MosaicModel):
+    runtime_id: str
+    gateway_name: str
+    image_version: str
+    ingress_origin: str
+    parent_name: str
+    parent_resource_id: str
+    parent_ingress: str | None = None
+    api_name: str
+    association_id: str
+    binding_id: str
+    operation_path: str
+    api_version: str | None = None
+    discovery_association_id: str | None = Field(default=None, exclude_if=_unset)
+    discovery_path: str | None = Field(default=None, exclude_if=_unset)
+    blockers: list[str] = Field(default_factory=list)
+
+
+class AppliedSelfHostedRuntime(MosaicModel):
+    runtime_id: str
+    ingress_origin: str
+    runtime_fingerprint: str
+    evidence_scope: str
 
 
 class AppliedCostCenterPool(MosaicModel):
@@ -3290,6 +3512,11 @@ class Publication(Entity):
     key_lifecycle: dict[str, KeyState] = Field(default_factory=dict)
     key_policy_hashes: dict[str, str] = Field(default_factory=dict)
     access_state: Literal["pending", "applying", "applied", "failed", "unknown"] = "pending"
+    runtime_target: GatewayRuntimeChoice | None = Field(default=None, exclude_if=_unset)
+    applied_runtime: AppliedSelfHostedRuntime | None = Field(default=None, exclude_if=_unset)
+
+    def is_self_hosted(self) -> bool:
+        return self.runtime_target is not None and self.runtime_target.kind == "selfHosted"
 
     @model_validator(mode="after")
     def fill_legacy_shape(self) -> Self:
@@ -3378,6 +3605,11 @@ class McpPublication(Entity):
     # names one. Its model calls are then attributed to the person each MCP call served, never
     # authorized by them. The applied snapshot's ``model_caller`` says what's live. See ADR 0025.
     model_caller_id: str | None = Field(default=None, exclude_if=_unset)
+    runtime_target: GatewayRuntimeChoice | None = Field(default=None, exclude_if=_unset)
+    applied_runtime: AppliedSelfHostedRuntime | None = Field(default=None, exclude_if=_unset)
+
+    def is_self_hosted(self) -> bool:
+        return self.runtime_target is not None and self.runtime_target.kind == "selfHosted"
 
     def created_resources(self) -> list[PublishedResource]:
         """The subset rollback and unpublish are allowed to delete."""
@@ -3758,6 +3990,8 @@ class ModelEndpointCreate(MosaicModel):
     )
     environment: str | None = None
     provider: ModelProvider | None = None
+    vertex: VertexConfiguration | None = Field(default=None, exclude_if=_unset)
+    compatible_chat: bool = Field(default=False, exclude_if=_unset)
     credential_secret_uri: AnyHttpUrl | None = None
     api_key: SecretStr | None = Field(
         default=None,
@@ -3786,6 +4020,42 @@ class ModelEndpointCreate(MosaicModel):
 
     @model_validator(mode="after")
     def validate_identification(self) -> Self:
+        if self.provider == ModelProvider.GOOGLE_VERTEX or self.compatible_chat:
+            from mosaic_api.integrations.generative_protocols import (
+                VERTEX_ORIGIN,
+                admit_custom_chat_url,
+            )
+
+            if (
+                self.azure_resource_id or self.azure_connection_id
+                or self.azure_cloud != "commercial"
+            ):
+                raise ValueError("External registration takes no Azure resource or connection")
+            if self.endpoint is None or self.api_key is not None:
+                raise ValueError("Give an endpoint and secret reference, never inline credentials")
+            if not self.environment:
+                raise ValueError("Governed external registrations require an exact environment")
+            if self.provider == ModelProvider.GOOGLE_VERTEX:
+                if self.vertex is None or self.compatible_chat:
+                    raise ValueError("Native Vertex requires vertex settings, not compatibleChat")
+                if str(self.endpoint).rstrip("/") != VERTEX_ORIGIN:
+                    raise ValueError("Native Vertex uses only https://aiplatform.us.rep.googleapis.com")
+                needs_secret = self.vertex.auth_mode != "workloadIdentityFederation"
+                if needs_secret != (self.credential_secret_uri is not None):
+                    raise ValueError("Key modes require credentialSecretUri; WIF must omit it")
+            else:
+                if self.provider not in {None, ModelProvider.OPENAI_COMPATIBLE} or self.vertex:
+                    raise ValueError("compatibleChat applies only to OpenAI-compatible hosts")
+                self.provider = ModelProvider.OPENAI_COMPATIBLE
+                admit_custom_chat_url(str(self.endpoint))
+                if self.credential_secret_uri is None:
+                    raise ValueError("Custom chat requires credentialSecretUri")
+            if self.credential_secret_uri is not None:
+                KeyVaultSecretId.parse(str(self.credential_secret_uri))
+            validate_declarations(self.deployments or [], self.provider)
+            return self
+        if self.vertex is not None:
+            raise ValueError("vertex settings require provider googleVertex")
         if not self.azure_resource_id and not self.endpoint:
             raise ValueError(
                 "Provide an Azure resource ID for an Azure AI endpoint, or a URL for an AWS "
@@ -3883,6 +4153,7 @@ class ModelEndpointUpdate(MosaicModel):
     # A validation error's text never shows what was sent, which can be a key.
     model_config = ConfigDict(hide_input_in_errors=True)
 
+    compatible_chat: bool | None = Field(default=None, exclude_if=_unset)
     name: str | None = Field(default=None, min_length=1, max_length=120)
     management_mode: ManagementMode | None = None
     environment_label: str | None = Field(
@@ -4299,6 +4570,10 @@ class PublishPlan(Entity):
     pool_access_snapshot: PoolAccessSnapshot | None = None
     previous_access_version: int | None = None
     review: PlanReview | None = None
+    runtime_review: SelfHostedRuntimeReview | None = Field(default=None, exclude_if=_unset)
+    runtime_snapshot: AppliedSelfHostedRuntime | None = Field(default=None, exclude_if=_unset)
+    executable: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    execution_blocked_reasons: list[str] = Field(default_factory=list, exclude_if=_unset)
 
 
 class PublishStepResult(MosaicModel):
@@ -4310,6 +4585,9 @@ class PublishStepResult(MosaicModel):
     created_by_mosaic: bool = False
     error: str | None = None
     stage: Literal["prepare", "policy", "activate"] | None = None
+    write_outcome: Literal["pending", "created", "retained", "notCreated"] | None = Field(
+        default=None, exclude_if=_unset
+    )
 
 
 class PublishRun(Entity):
@@ -4335,12 +4613,13 @@ class PublishRun(Entity):
     access_snapshot: ModelAccessSnapshot | None = None
     mcp_access_snapshot: McpAccessSnapshot | None = None
     pool_access_snapshot: PoolAccessSnapshot | None = None
+    runtime_snapshot: AppliedSelfHostedRuntime | None = Field(default=None, exclude_if=_unset)
 
 
 class PublicationCreate(MosaicModel):
     gateway_id: str = Field(min_length=1, max_length=128)
     model_endpoint_id: str = Field(min_length=1, max_length=128)
-    deployment_name: str = Field(min_length=1, max_length=64)
+    deployment_name: str = Field(min_length=1, max_length=120)
     display_name: str | None = Field(default=None, min_length=1, max_length=200)
     api_name: str | None = Field(default=None, min_length=1, max_length=80)
     api_path: str | None = Field(default=None, min_length=1, max_length=200)
@@ -4350,6 +4629,7 @@ class PublicationCreate(MosaicModel):
     # which case it must be omitted. The publishable-models listing reports which applies.
     enforcement: TokenEnforcement | None = None
     governed_access: ModelAccessSettings | None = None
+    runtime_target: GatewayRuntimeChoice | None = None
 
     @field_validator("api_name", "product_name")
     @classmethod
@@ -4390,6 +4670,7 @@ class McpPublicationCreate(MosaicModel):
     display_name: str | None = Field(default=None, min_length=1, max_length=200)
     api_name: str | None = Field(default=None, min_length=1, max_length=80)
     api_path: str | None = Field(default=None, min_length=1, max_length=200)
+    runtime_target: GatewayRuntimeChoice | None = None
 
     @field_validator("api_name")
     @classmethod
@@ -4441,6 +4722,8 @@ class ModelConnection(MosaicModel):
     endpoint: str
     deployment_name: str
     tenant_id: str
+    self_hosted: bool | None = Field(default=None, exclude_if=_unset)
+    api_version: str | None = Field(default=None, exclude_if=_unset)
     runtime: EntitlementRuntime | None = None
     applied_methods: ModelAccessSettings | None = None
     entra_audience: str | None = None
@@ -4490,6 +4773,7 @@ class ModelConnection(MosaicModel):
 
 
 class McpConnection(MosaicModel):
+    self_hosted: bool | None = Field(default=None, exclude_if=_unset)
     """How a grantee connects to a governed MCP server, and whether the gateway enforces it yet.
 
     ``enforced`` is true only for a server MOSAIC publishes whose grant is applied. Grants on an
@@ -4708,6 +4992,7 @@ class PublishableModel(MosaicModel):
     capability: DeploymentCapability = DeploymentCapability.UNKNOWN
     api_shape: ApiShape | None = None
     publishable: bool = True
+    reviewable: bool = Field(default=False, exclude_if=_unset)
     unpublishable_reason: str | None = None
     token_limits_supported: bool = True
     token_limits_note: str | None = None

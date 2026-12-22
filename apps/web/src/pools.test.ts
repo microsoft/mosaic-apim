@@ -34,8 +34,14 @@ import {
   safeguardPolicyNote,
   sameFamily,
   specsWithMemberDrained,
+  specsFromDrafts,
   suggestedWeights,
+  tierKeys,
+  triesInOrder,
   uniquePoolName,
+  withFallback,
+  withTiersSwapped,
+  withoutTier,
   type DraftPoolModel,
 } from './pools'
 import {
@@ -646,5 +652,96 @@ describe('pool health', () => {
     expect(percentOf(5, 5)).toBe('100%')
     expect(percentOf(0, 5)).toBe('0%')
     expect(percentOf(0, 0)).toBeNull()
+  })
+})
+
+describe('fallback chains', () => {
+  const [opus, sonnet, gpt] = poolCandidates.models
+  const haiku = {
+    ...sonnet,
+    modelName: 'claude-haiku-4-5',
+    deployments: sonnet.deployments.map((deployment) => ({ ...deployment, deploymentName: 'claude-haiku-4-5' })),
+  }
+  const chain = () => withFallback(withFallback(draftFromCandidate(opus, 'fallback'), sonnet), haiku)
+
+  it('tries members in order, like a linear pool', () => {
+    expect(triesInOrder('fallback')).toBe(true)
+    expect(triesInOrder('linear')).toBe(true)
+    expect(triesInOrder('breaker')).toBe(false)
+  })
+
+  it('chains a model after the last tier with its eligible deployments', () => {
+    const draft = chain()
+    expect(tierKeys(draft)).toHaveLength(3)
+    expect(draft.members.filter((member) => member.tier === 2).map((member) => member.deploymentName)).toEqual([
+      'claude-sonnet-4-5',
+      'claude-sonnet-4-5',
+    ])
+    expect(draft.members.filter((member) => member.tier === 3)).toHaveLength(2)
+  })
+
+  it('skips deployments the chain already holds', () => {
+    expect(withFallback(chain(), sonnet).members).toHaveLength(chain().members.length)
+  })
+
+  it('removes a tier and moves the later ones up', () => {
+    const draft = withoutTier(chain(), 2)
+    expect(draft.fallbackKeys).toEqual([chain().fallbackKeys[1]])
+    expect(Math.max(...draft.members.map((member) => member.tier ?? 1))).toBe(2)
+    expect(withoutTier(chain(), 1)).toEqual(chain())
+  })
+
+  it('swaps two later tiers and keeps members in tier order', () => {
+    const draft = withTiersSwapped(chain(), 2, 3)
+    expect(draft.fallbackKeys).toEqual([...chain().fallbackKeys].reverse())
+    const tiers = draft.members.map((member) => member.tier ?? 1)
+    expect(tiers).toEqual([...tiers].sort((left, right) => left - right))
+    expect(withTiersSwapped(chain(), 1, 2)).toEqual(chain())
+  })
+
+  it('sends tiers only for a fallback pool', () => {
+    const fallback = specsFromDrafts([chain()], 'fallback')[0]
+    expect(fallback.members.map((member) => member.tier)).toContain(3)
+    const breaker = specsFromDrafts([draftFromCandidate(opus, 'breaker')], 'breaker')[0]
+    expect(breaker.members.every((member) => member.tier === undefined)).toBe(true)
+  })
+
+  it('refuses a chain on another pool type', () => {
+    expect(checkDrafts([chain()], 'linear').problems.join(' ')).toContain('only a fallback chain serves other models')
+    expect(checkDrafts([chain()], 'fallback').problems).toEqual([])
+  })
+
+  it('cautions when every deployment in a tier is drained', () => {
+    const draft = chain()
+    const drained = { ...draft, members: draft.members.map((member) => ({ ...member, drained: member.tier === 2 })) }
+    expect(checkDrafts([drained], 'fallback').cautions.join(' ')).toContain('every deployment in tier 2 is drained')
+  })
+
+  it('limits a chain to the attempts one request makes', () => {
+    const many = { ...gpt, deployments: Array.from({ length: 9 }, (_, index) => ({ ...gpt.deployments[0], deploymentName: `gpt-${index}` })) }
+    const problems = checkDrafts([withFallback(draftFromCandidate(opus, 'fallback'), many)], 'fallback').problems
+    expect(problems.join(' ')).toContain('a fallback chain tries at most 10 deployments')
+  })
+
+  it('reads tiers back from a saved pool', () => {
+    const pool = {
+      ...anthropicPool,
+      poolType: 'fallback' as const,
+      models: anthropicPool.models.map((model) => ({
+        ...model,
+        tierModels: [
+          { tier: 1, modelName: model.modelName ?? 'claude-opus-4-5', expectedVersion: null },
+          { tier: 2, modelName: 'claude-sonnet-4-5', expectedVersion: null },
+        ],
+        members: model.members.map((member, index) => ({ ...member, tier: index === 0 ? 1 : 2 })),
+      })),
+    }
+    const [draft] = draftsFromPool(pool)
+    expect(draft.fallbackKeys).toHaveLength(1)
+    expect(draft.members.map((member) => member.tier)).toEqual(pool.models[0].members.map((member) => member.tier))
+  })
+
+  it('names the order and the retries of a chain', () => {
+    expect(describeRetries('fallback', 3)).toBe('Every active deployment, tier by tier, until one answers')
   })
 })

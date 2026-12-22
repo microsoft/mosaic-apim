@@ -31,9 +31,12 @@ and the [azd reference](https://learn.microsoft.com/azure/developer/azure-develo
 before using them. A CLI accepting a command is not evidence that the deployment has succeeded.
 
 Choose an explicit source commit approved for your environment and review its changes and
-applicable [quality checks](development.md#quality-checks). This repository does not document a
-supported-version/downgrade matrix or an automatic release channel. Do not invent a tag name,
-follow a moving `latest` tag, or assume every commit on `main` is compatible with your state.
+applicable [quality checks](development.md#quality-checks). Take it from `main` or a
+[release](https://github.com/microsoft/mosaic-apim/releases): `main` only receives changes that
+have been through `staging`, while `development`, the default branch, holds unreleased work. This
+repository does not document a supported-version/downgrade matrix or an automatic release channel.
+Do not invent a tag name, follow a moving `latest` tag, or assume every commit on `main` is
+compatible with your state.
 
 | What changes | Update boundary |
 | --- | --- |
@@ -139,7 +142,9 @@ az acr repository show `
 A configured tag and its **current** registry digest do not prove which digest a running instance
 last pulled. Reconcile them with the last successful deployment/artifact record. Preserve a
 retained reference whose digest you can verify again before rollback. A moved tag or deleted image
-is not an exact rollback; rebuilding an old commit can also pick up changed base images.
+is not an exact rollback. Rebuilding an old commit isn't one either. Commits from before the
+Dockerfiles pinned their base images by digest can pick up changed base images, and the web and
+portal images upgrade an Alpine package at build time.
 
 Compare host settings through your protected configuration-management process. Do not dump
 `azd env get-values`, all app settings, tokens, or credential-bearing output into this guide,
@@ -208,6 +213,32 @@ terminal**. `azd deploy --timeout` only stops azd waiting; it does not cancel Az
 See [interrupted-operation recovery](access.md#recovering-an-interrupted-operation).
 
 ## Deploy application images
+
+### Rebuild for a base-image security fix
+
+A source-code update, moving base-image tag, or App Service restart does not patch an
+already-built image. Rebuild the affected services from an explicitly reviewed source revision
+and patched image inputs, then deploy the resulting immutable digests. A commit or push is not
+required to perform an operator-controlled remote build, but retain the Dockerfile fix in source
+control so later builds do not reintroduce the affected package.
+
+The console and portal use Node.js only in their build stages; their deployed runtime is nginx
+on Alpine. Their Dockerfiles pin a patched Node.js builder and explicitly upgrade the runtime's
+`brotli-libs` to at least `1.2.1-r0` for
+[CVE-2026-111497](https://github.com/google/brotli/releases/tag/v1.2.1).
+Keep these inputs maintained as newer security updates become available. An npm dependency
+update alone does not patch a native library inherited from the runtime base image.
+
+Inspect the final image's installed package versions, not just its build stage or successful
+build status. On the current Alpine release, require `brotli-libs >= 1.2.1-r0`; confirm the
+distribution's advisory if the base distribution changes. Exercise unprivileged startup,
+generated `config.js`, health, and static/SPA routes before rollout. Update one affected service
+at a time, verify the actual running image and frontend behavior, and preserve the existing
+registry identity and application configuration. A security scanner can take time to refresh:
+record verified package remediation separately from scanner or incident closure. Rolling back
+to an affected image reintroduces the vulnerability and requires explicit risk acceptance.
+
+### Deploy the reviewed services
 
 Proceed only after target, artifact, compatibility, backup, and maintenance decisions are recorded.
 For an application-only change, **skip provisioning and bootstrap**.

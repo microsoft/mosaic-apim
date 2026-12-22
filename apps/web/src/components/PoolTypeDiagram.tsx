@@ -27,6 +27,16 @@ export function PoolTypeDiagram({ type, className }: { type: ModelPoolType; clas
           <rect x="128" y="40" {...member} strokeDasharray="4 3" />
         </>
       )}
+      {type === 'fallback' && (
+        <>
+          <path d="M20 28 H32 M28 24 L32 28 L28 32" fill="none" stroke="currentColor" strokeWidth="1.5" />
+          <rect x="34" y="16" {...member} height={24} fill="currentColor" fillOpacity="0.2" />
+          <path d="M72 28 H84 M80 24 L84 28 L80 32" fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="3 2" />
+          <rect x="86" y="19" {...member} height={18} />
+          <path d="M124 28 H136 M132 24 L136 28 L132 32" fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="3 2" />
+          <rect x="138" y="22" {...member} />
+        </>
+      )}
       {type === 'linear' && (
         <>
           <path d="M20 28 H32 M28 24 L32 28 L28 32" fill="none" stroke="currentColor" strokeWidth="1.5" />

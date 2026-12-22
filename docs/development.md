@@ -4,9 +4,10 @@
 
 - [Prerequisites](#prerequisites)
 - [Local development](#local-development)
+- [Local runtime assets](#local-runtime-assets)
 - [Cost-center development and old MVP data](#cost-center-development-and-old-mvp-data)
 - [Quality checks](#quality-checks)
-- [Merging into `main`](#merging-into-main)
+- [Branches and merging](#branches-and-merging)
 
 ## Prerequisites
 
@@ -160,6 +161,79 @@ development must also supply an explicit portal origin. HTTP loopback is accepte
 console itself runs on loopback; a deployed console requires HTTPS. Missing or invalid configuration
 leaves Sign out available and shows guidance instead of a portal link.
 
+## Local runtime assets
+
+MOSAIC serves its runtime application assets from its own deployment, not third-party CDNs.
+This includes JavaScript, CSS, fonts, images, workers, and WebAssembly. Keep an explicit,
+versioned repository copy of any asset that would otherwise be downloaded at runtime.
+Dependencies installed normally through npm or Python and included in the deployed bundles
+do not need a second checked-in copy; do not commit `node_modules`.
+
+The console and portal bundle their dependencies with Vite. Their Application Insights SDK
+has CDN configuration synchronization disabled, so remote configuration cannot change the
+checked-in runtime behavior. Telemetry uploads remain enabled when configured. API calls,
+Entra sign-in redirects and provider-owned sign-in pages, external documentation links, and
+content returned by APIs are not vendored or redirected by this rule.
+
+The API serves Swagger UI at `/docs`, ReDoc at `/redoc`, and their assets at `/docs-assets/`.
+The files live inside `apps/api/src/mosaic_api/static/`, so the API wheel and existing Docker
+build include them without a runtime download. ReDoc's Montserrat and Roboto fonts (weights
+300, 400, and 700, including their language subsets) are vendored from pinned Fontsource
+distributions rather than loaded through Google Fonts. Swagger's remote validator is
+disabled. ReDoc's bundled search worker stays local; its branding image is also vendored.
+
+Both frontends and the API send an asset-source Content Security Policy. The frontend HTML
+also declares it for Vite development/preview. Scripts, styles, fonts, images, and workers
+cannot load from remote origins; media and web manifests are local as well. Local inline
+theme initialization and Fluent UI styles,
+data images/fonts, and locally generated blob images/workers remain supported. There is no
+`connect-src` or `default-src` restriction: this policy does not block legitimate external API
+or telemetry traffic. This is asset-source enforcement, not a complete XSS-hardening policy.
+If adding WebAssembly, bundle its bytes locally and explicitly review CSP execution support;
+do not enable unrestricted evaluation or add a CDN fallback.
+
+### Updating vendored documentation assets
+
+`static/vendor-manifest.json` records upstream versions, archive URLs and SHA-256 digests,
+local file digests, and the sole ReDoc patch. License files, Swagger's NOTICE, and bundled
+dependency/worker license notices are checked in beside the distributions.
+`.gitattributes` preserves the static files' exact bytes across operating systems.
+
+1. Download exact releases with `npm pack swagger-ui-dist@<version> redoc@<version>` into a
+   temporary directory, using the normal configured package registry. Verify archive hashes
+   and upstream license terms before importing; never download at application startup.
+2. From Swagger's `package/`, copy `swagger-ui-bundle.js`, its `.LICENSE.txt`, `swagger-ui.css`,
+   `LICENSE`, and `NOTICE` into a versioned static subdirectory. From ReDoc's `package/bundles/`,
+   copy `redoc.standalone.js`, its `.LICENSE.txt`, and the embedded worker's `.LICENSE.txt`;
+   copy `package/LICENSE` as well. Do not copy upstream example HTML or CDN initializers.
+3. Keep the ReDoc branding SVG locally. Apply the manifest's single URL replacement to the
+   imported standalone bundle, updating the versioned relative path if necessary. Preserve
+   the branding and notices; document any additional necessary patches. Inspect new releases
+   for secondary asset/configuration downloads rather than assuming "standalone" means offline.
+4. Update the manifest's versions, provenance, archive/file hashes, and patch description,
+   along    with the local URLs in `mosaic_api/api_docs.py`. For font updates, import pinned
+   `@fontsource/montserrat` and `@fontsource/roboto` packages: keep their `LICENSE`, `300.css`,
+   `400.css`, `700.css`, and every `files/` font referenced by those stylesheets. Update the
+   local imports in `docs-fonts.css` and record their hashes/provenance too. Remove superseded distributions.
+   The relative branding URL must continue to resolve beneath an API reverse-proxy root path.
+5. Run the focused API tests and nginx checks, build the wheel and confirm all static files
+   are included, then run the production-browser check below. Do not accept a missing local
+   asset or a remote fallback as success.
+
+```powershell
+uv run pytest apps\api\tests\test_api_docs.py
+uv run python -m unittest scripts.tests.test_spa_nginx
+npm run build --prefix apps\web
+npm run build --prefix apps\portal
+uv run --with "playwright>=1.58,<2" python -m playwright install chromium
+uv run --with "playwright>=1.58,<2" python -m pytest apps\web\tests\test_local_runtime_assets_browser.py
+```
+
+The browser check uses only the fictional demo estate and production-built frontends. It
+denies unexpected external requests, exercises both API documentation UIs and ReDoc search,
+enables telemetry with intercepted fictional uploads, checks external API connectivity,
+and proves that injected remote scripts, styles, fonts, and images are blocked.
+
 ## Cost-center development and old MVP data
 
 Custom centers use real Entra membership in connected deployments, through a separately consented
@@ -205,7 +279,7 @@ Run from the repository root after installing the application dependencies:
 
 ```powershell
 uv run ruff check apps/api e2e/mcp-servers
-uv run ruff check scripts/deploy_terraform.py scripts/architecture scripts/tests/test_deploy_terraform.py
+uv run ruff check scripts/deploy_terraform.py scripts/tests/test_deploy_terraform.py
 uv run mypy apps/api/src
 uv run pytest apps/api/tests
 
@@ -246,8 +320,10 @@ az bicep build --file infra\federal-demo\inference-only.bicep
 python -m unittest discover -s infra\federal-demo\tests -v
 ```
 
-[CI](../.github/workflows/ci.yml) runs these checks on every pull request to `main` and every push to
-it. It additionally runs the MCP fixture servers/deployment kit's isolated pinned-dependency tests
+[CI](../.github/workflows/ci.yml) runs these checks on every pull request into `development`,
+`staging` or `main`, and every push to them. Editing a pull request, which includes changing its
+base branch, runs CI again, so a retargeted pull request is tested against its new base. CI
+additionally runs the MCP fixture servers/deployment kit's isolated pinned-dependency tests
 and an M-protected Docker smoke check; their commands live in the
 [MCP fixture guide](../e2e/mcp-servers/README.md). The E2E browser checks use mocked traffic and
 temporary contexts, not live fixtures or persona profiles; CI installs Chromium's Linux system
@@ -278,19 +354,63 @@ not speech from NVDA or Narrator. Report any unperformed screen-reader spot chec
 Keep failed/debug captures out of Git; documentation images still come only from the official
 [fictional redacted capture](screenshots.md).
 
-## Merging into `main`
+<a id="merging-into-main"></a>
 
-Changes reach `main` only through a pull request. Two rulesets protect the branch:
+## Branches and merging
 
-- **Protect main** applies to everyone, administrators included. A pull request must pass the
-  `CI result` check and the Microsoft CLA check (`license/cla`), be up to date with `main`, and
-  have every review conversation resolved. It merges by squash or rebase, so the history stays
-  linear. Nobody can force-push to `main` or delete it. Copilot reviews each new pull request.
-- **Require review on main** adds one approval from someone with write access other than the last
-  person to push. A new push dismisses earlier approvals. [Code owners](../.github/CODEOWNERS) are
-  asked to review each pull request. Repository administrators can bypass this ruleset, and only
-  this one, when merging a pull request. That lets a sole maintainer merge their own work, and
-  GitHub records each bypass.
+Changes move through three long-lived branches. [CONTRIBUTING.md](../CONTRIBUTING.md) walks a
+contributor through it.
 
-CodeQL scans `main` on every push and weekly, and also scans pull requests opened from branches in
-this repository. It doesn't gate merging, because it doesn't scan pull requests from forks.
+```text
+feature branch → development → staging → main
+```
+
+- **`development`** is the default branch. Every change starts from it and returns to it through a
+  pull request, merged by squash so it lands as one commit.
+- **`staging`** takes promotions from `development`. A maintainer deploys it to a test estate and
+  runs the [live verification](verification.md) before promoting it further.
+- **`main`** takes promotions from `staging`, and hotfixes. It holds released code, and releases
+  are tagged from it.
+
+A promotion is a pull request from `development` into `staging`, or from `staging` into `main`,
+merged with a merge commit. Squashing or rebasing would give the promoted commits new SHAs, and the
+branches would drift apart until promotions conflicted. With merge commits,
+`git log --first-parent main` lists one entry per promotion. A hotfix branches from `main` as
+`hotfix/<topic>` and merges into `main`; a second pull request then brings the fix into
+`development`.
+
+Each push to `main` prepares a draft release, through the
+[Draft release](../.github/workflows/draft-release.yml) workflow. When no draft exists, it creates
+one for the next version: a minor version after a promotion, and a patch version after a hotfix.
+Its notes are generated from the pull requests merged since the latest release and grouped by
+[`release.yml`](../.github/release.yml). When a draft already exists, the workflow leaves its notes
+alone and moves its target to the new commit. A maintainer edits the notes and publishes the
+draft, which creates the tag.
+
+Three rulesets protect the branches. Nobody can force-push to them or delete them, and changes
+reach them only through pull requests.
+
+- **Protect development** applies to everyone, administrators included. A pull request must pass
+  `CI result` and the Microsoft CLA check (`license/cla`), be up to date with `development`, and
+  have every review conversation resolved. It merges by squash, so the history stays linear.
+  Copilot reviews each new pull request.
+- **Protect staging and main** applies to everyone, administrators included. A pull request must
+  pass `CI result`, `license/cla` and `Branch flow`, and have every review conversation resolved.
+  It merges with a merge commit. It doesn't have to be up to date: the merge commit a promotion
+  adds never reaches `development`, so that rule would block every later promotion. CI tests the
+  pull request's merge result instead.
+- **Require review** adds one approval on all three branches, from someone with write access. A new
+  push dismisses earlier approvals. [Code owners](../.github/CODEOWNERS) are asked to review each
+  pull request. Repository administrators can bypass this ruleset, and only this one, when merging
+  a pull request. That lets a sole maintainer merge their own work, and GitHub records each bypass.
+
+[`Branch flow`](../.github/workflows/branch-flow.yml) fails a pull request into `staging` unless it
+comes from this repository's `development`, and one into `main` unless it comes from `staging` or
+a `hotfix/*` branch. Editing a pull request, which includes changing its base branch, runs it
+again. Like CI, it runs the pull request's own copy of its workflow, so the required approval is
+what catches a pull request that edits it. GitHub blocks `pull_request_target`, which would run the
+default branch's copy instead, by default in public repositories.
+
+CodeQL scans the default branch on every push and weekly, and also scans pull requests into it
+opened from branches in this repository. It doesn't gate merging, because it doesn't scan pull
+requests from forks.

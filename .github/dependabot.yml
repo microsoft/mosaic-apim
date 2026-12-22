@@ -11,3 +11,21 @@ updates:
       github-actions:
         patterns:
           - "*"
+  # Each Dockerfile pins its base images to a digest, so a rebuild uses exactly the image that was
+  # tested. This keeps those digests current, so the images still get their security patches.
+  - package-ecosystem: docker
+    directories:
+      - /apps/api
+      - /apps/web
+      - /apps/portal
+      - /demo/federal
+      - /e2e/mcp-servers/m-agent
+      - /e2e/mcp-servers/m-tools
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      docker:
+        patterns:
+          - "*"

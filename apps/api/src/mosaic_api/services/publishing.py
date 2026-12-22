@@ -23,16 +23,18 @@ from typing import Any
 
 import structlog
 
-from mosaic_api.budgets import BLOCKED_COST_CENTERS_NAMED_VALUE
 from mosaic_api.domain import (
+    SELF_HOSTED_CHAT_API_VERSION,
     AiBackendKind,
     ApimResourceId,
     ApiShape,
     AppliedCostCenterPool,
+    AppliedSelfHostedRuntime,
     AuditEvent,
     BindingSource,
     CapabilitySupport,
     DeclaredDeployment,
+    DeploymentCapability,
     EntitlementBinding,
     EntitlementSubjectKind,
     Gateway,
@@ -46,6 +48,7 @@ from mosaic_api.domain import (
     ModelApi,
     ModelEndpoint,
     ModelProvider,
+    PlanReview,
     Publication,
     PublicationCreate,
     PublicationStatus,
@@ -61,6 +64,9 @@ from mosaic_api.domain import (
     PublishStepResult,
     PublishStepStatus,
     ReadinessFreshness,
+    ReviewField,
+    SelfHostedGateway,
+    SelfHostedRuntimeReview,
     TokenEnforcement,
     grant_precedence_key,
     model_access_subscription_name,
@@ -78,8 +84,9 @@ from mosaic_api.environments import (
     refuse_blocked_pairing,
 )
 from mosaic_api.errors import ConflictError, NotFoundError, ValidationError
-from mosaic_api.integrations.access_policy import validate_cloud_access
+from mosaic_api.integrations.access_policy import governed_operations, validate_cloud_access
 from mosaic_api.integrations.apim import ApimClient
+from mosaic_api.integrations.apim.client import gateway_api_segment
 from mosaic_api.integrations.apim.model_apis import (
     CURATED_SHAPE_VERSION,
     DeploymentFit,
@@ -102,7 +109,14 @@ from mosaic_api.integrations.apim.policy_capabilities import (
 )
 from mosaic_api.integrations.apim.writer import DEFAULT_SUBSCRIPTION_KEY_NAMES, ApimWriter
 from mosaic_api.integrations.backend_keys import backend_key_name
+from mosaic_api.integrations.bedrock import (
+    BEDROCK_NOTES,
+    inherited_policy_digest,
+    is_standalone,
+    standalone_reason,
+)
 from mosaic_api.integrations.policy import PublicationPolicy, render_publication_policy
+from mosaic_api.integrations.rbac import permits as arm_permits
 from mosaic_api.observed import ObservedApi, ObservedModelDeployment
 from mosaic_api.repositories import (
     CostCenterRepository,
@@ -117,7 +131,12 @@ from mosaic_api.services.automatic_keys import (
     reconcile_initial_keys,
     verify_key_runtime,
 )
-from mosaic_api.services.budget_gate import BlockedListGate, ensure_blocked_list, is_blocked_list
+from mosaic_api.services.budget_gate import (
+    BlockedListGate,
+    ensure_blocked_list,
+    gate_plan_steps,
+    is_blocked_list,
+)
 from mosaic_api.services.change_review import build_review, review_snapshot
 from mosaic_api.services.cost_centers import load_book
 from mosaic_api.services.directory import Actor
@@ -140,6 +159,22 @@ from mosaic_api.services.policy_capabilities import (
     publication_policy_capabilities,
     refresh_policy_gateway,
 )
+from mosaic_api.services.self_hosted import (
+    RUNTIME_ACTIONS,
+    RUNTIME_RULES,
+    EvidenceReader,
+    applied_runtime_snapshot,
+    binding_name,
+    binding_value,
+    child_candidate,
+    fingerprint,
+    matching_binding,
+    missing_evidence,
+    require_chat_profile,
+    require_runtime,
+    runtime_fingerprint,
+    simple_service_policy,
+)
 
 logger = structlog.get_logger()
 
@@ -157,6 +192,9 @@ DENY_ALL_FRAGMENT = (
     '<fragment><return-response><set-status code="403" reason="Access unavailable"/>'
     "</return-response></fragment>"
 )
+EXACT_RUNTIME_RESOURCES = {
+    PublishedResourceKind.GATEWAY_API, PublishedResourceKind.PUBLICATION_BINDING
+}
 
 # Dependency order: every resource is created after the resources it names. The fragment's
 # set-backend-service names the backend, and API Management validates a fragment asynchronously and
@@ -176,6 +214,8 @@ CREATE_ORDER: tuple[PublishedResourceKind, ...] = (
     PublishedResourceKind.PRODUCT,
     PublishedResourceKind.PRODUCT_API,
     PublishedResourceKind.SUBSCRIPTION,
+    PublishedResourceKind.PUBLICATION_BINDING,
+    PublishedResourceKind.GATEWAY_API,
 )
 
 
@@ -213,7 +253,10 @@ class _Backend:
 
 
 def _desired_resources(publication: Publication) -> list[_Resource]:
-    operations = operations_for(publication)
+    operations = (
+        governed_operations(publication) if publication.is_self_hosted()
+        else operations_for(publication)
+    )
     resources: list[_Resource] = []
     if publication.backend_key_name is not None:
         resources.append(
@@ -256,6 +299,8 @@ def _desired_resources(publication: Publication) -> list[_Resource]:
             f"apis/{publication.api_name}/policies/policy",
         )
     )
+    if publication.is_self_hosted():
+        return resources
     resources.append(
         _Resource(
             PublishedResourceKind.PRODUCT,
@@ -309,6 +354,7 @@ def publication_digest(
     snapshot: ModelAccessSnapshot | None = None,
     environment_fingerprint: str | None = None,
     key_secret: str | None = None,
+    inherited_policies: str | None = None,
 ) -> str:
     """A digest over the *intent*, not the observation.
 
@@ -366,6 +412,8 @@ def publication_digest(
     }
     if publication.backend_key_name is not None:
         intent["backendKey"] = {"namedValue": publication.backend_key_name, "secret": key_secret}
+    if inherited_policies is not None:
+        intent["inheritedPolicies"] = inherited_policies
     payload = json.dumps(intent, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode()).hexdigest()
 
@@ -423,6 +471,8 @@ _KIND_NOUNS: dict[PublishedResourceKind, str] = {
     PublishedResourceKind.PRODUCT: "product",
     PublishedResourceKind.PRODUCT_API: "product link",
     PublishedResourceKind.SUBSCRIPTION: "subscription",
+    PublishedResourceKind.GATEWAY_API: "gateway API association",
+    PublishedResourceKind.PUBLICATION_BINDING: "publication binding",
 }
 
 
@@ -435,6 +485,8 @@ def _resource_label(publication: Publication, item: PublishedResource) -> str:
 
 
 _REMOVAL_REASONS: dict[PublishedResourceKind, str] = {
+    PublishedResourceKind.GATEWAY_API: "Detach only this owned API association.",
+    PublishedResourceKind.PUBLICATION_BINDING: "Delete the owned APIM publication binding.",
     PublishedResourceKind.API: (
         "Delete the API that fronts this model. The gateway stops serving it."
     ),
@@ -480,12 +532,14 @@ class PublishingService:
         environment_repository: EnvironmentRepository | None = None,
         cost_center_repository: CostCenterRepository | None = None,
         blocked_list: BlockedListGate | None = None,
+        self_hosted_evidence: EvidenceReader | None = None,
     ) -> None:
         self._repository = repository
         self._cost_centers = cost_center_repository
         # What a new blocked list holds. Without it, a list MOSAIC creates blocks nothing until
         # the budget check writes it.
         self._blocked_list = blocked_list
+        self._self_hosted_evidence = self_hosted_evidence
         self._endpoints = endpoint_repository
         self._client_factory = client_factory
         self._writer_factory = writer_factory
@@ -608,21 +662,24 @@ class PublishingService:
         catalog = await load_environment_catalog(self._environments, actor.tenant_id)
         verdict = permits(catalog, gateway.environment, endpoint.environment)
         refuse_blocked_pairing(verdict)
-        if endpoint.provider == ModelProvider.OPENAI_COMPATIBLE:
+        external = endpoint.is_governed_external()
+        if external:
+            self._require_external_environment(endpoint, gateway)
+        if endpoint.provider == ModelProvider.OPENAI_COMPATIBLE and not external:
             raise ValidationError(
                 "MOSAIC has no curated API shape for OpenAI-compatible endpoints, so it cannot "
                 "publish from them yet.",
                 details={"modelEndpointId": endpoint.id, "provider": str(endpoint.provider)},
             )
         if endpoint.is_bedrock():
-            raise ValidationError(
-                "MOSAIC serves AWS Bedrock models only through a model pool. Add this model to a "
-                "pool on the gateway instead.",
-                details={"modelEndpointId": endpoint.id, "provider": str(endpoint.provider)},
-            )
+            reason = standalone_reason(endpoint, request.deployment_name, gateway)
+            if reason:
+                raise ValidationError(reason)
+            if request.governed_access is None:
+                raise ValidationError("Standalone Bedrock publication requires governed access.")
         deployment = await self._require_known_deployment(actor, endpoint, request.deployment_name)
         fit = self._fit(endpoint, deployment, gateway)
-        if not fit.publishable:
+        if fit.api_shape is None or (not fit.publishable and not external):
             raise ValidationError(
                 fit.unpublishable_reason or "MOSAIC can't publish this deployment yet.",
                 details={
@@ -630,10 +687,11 @@ class PublishingService:
                     "capability": str(fit.capability),
                 },
             )
-        if endpoint.uses_backend_key():
+        if endpoint.uses_backend_key() and not external:
             self._require_key_identity(gateway)
 
         names = default_names(endpoint.name, request.deployment_name)
+        settings = request.governed_access or (ModelAccessSettings() if external else None)
         target = publication_id(actor.tenant_id, gateway.id, endpoint.id, request.deployment_name)
         existing = await self._repository.get_publication(actor.tenant_id, target)
         if existing and (
@@ -645,6 +703,16 @@ class PublishingService:
                 "This model already has a publication on this gateway. Re-plan that publication "
                 "instead of publishing it again.",
                 details={"id": existing.id, "status": str(existing.status)},
+            )
+        choice = request.runtime_target
+        if existing and existing.is_self_hosted() and choice is None:
+            raise ConflictError("Choose a runtime explicitly before replacing the draft.")
+        if choice is not None and choice.kind == "selfHosted":
+            runtime = await require_runtime(self._repository, gateway, choice)
+            require_chat_profile(
+                gateway, runtime, endpoint.provider, fit.api_shape,
+                fit.capability == DeploymentCapability.CHAT, request.governed_access,
+                backend_key=endpoint.uses_backend_key(),
             )
         publication = Publication(
             id=target,
@@ -667,20 +735,47 @@ class PublishingService:
                 backend_key_name(names.backend_name) if endpoint.uses_backend_key() else None
             ),
             subscription_required=(
-                not request.governed_access.entra_enabled
-                if request.governed_access
+                not settings.entra_enabled
+                if settings
                 else request.subscription_required
             ),
             enforcement=request.enforcement,
-            governed_access=request.governed_access,
+            governed_access=settings,
             shape_version=CURATED_SHAPE_VERSION,
             api_shape=fit.api_shape,
+            runtime_target=choice,
             created_at=existing.created_at if existing else utc_now(),
         )
-        capabilities = await publication_policy_capabilities(self._endpoints, publication, gateway)
-        self._require_enforcement_fit(request.enforcement, capabilities)
+        if not external:
+            capabilities = await publication_policy_capabilities(
+                self._endpoints, publication, gateway
+            )
+            self._require_enforcement_fit(request.enforcement, capabilities)
         return await self._repository.save_publication(
             publication, self._audit(actor, "publication.created", publication.id)
+        )
+
+    @staticmethod
+    def _require_external_environment(endpoint: ModelEndpoint, gateway: Gateway) -> None:
+        if not endpoint.environment or gateway.environment != endpoint.environment:
+            raise ConflictError(
+                "External model drafts require a gateway in the exact endpoint environment.",
+                details={"reason": "externalEnvironmentMismatch"},
+            )
+
+    @staticmethod
+    def _require_external_execution(endpoint: ModelEndpoint) -> None:
+        from mosaic_api.integrations.generative_protocols import publication_blockers
+
+        raise ValidationError(
+            " ".join(publication_blockers(
+                endpoint.provider, endpoint.vertex.auth_mode if endpoint.vertex else None
+            )),
+            details={
+                "modelEndpointId": endpoint.id,
+                "reason": "externalExecutionUnproved",
+                "provider": str(endpoint.provider),
+            },
         )
 
     @staticmethod
@@ -690,12 +785,21 @@ class PublishingService:
         gateway: Gateway,
     ) -> DeploymentFit:
         if isinstance(deployment, DeclaredDeployment):
-            return assess_declared_deployment(
+            fit = assess_declared_deployment(
                 endpoint.provider,
                 deployment.api_shape,
                 endpoint=str(endpoint.endpoint),
                 gateway_sku=gateway.capabilities.sku_name,
             )
+            if endpoint.is_governed_external() and fit.api_shape is not None:
+                from mosaic_api.integrations.generative_protocols import publication_blockers
+
+                return DeploymentFit(
+                    fit.capability, fit.api_shape, " ".join(publication_blockers(
+                        endpoint.provider, endpoint.vertex.auth_mode if endpoint.vertex else None
+                    )),
+                )
+            return fit
         return assess_deployment(
             endpoint.provider,
             model_name=deployment.model_name,
@@ -750,7 +854,7 @@ class PublishingService:
     async def _require_known_deployment(
         self, actor: Actor, endpoint: ModelEndpoint, deployment_name: str
     ) -> ObservedModelDeployment | DeclaredDeployment:
-        if endpoint.uses_backend_key():
+        if endpoint.uses_backend_key() or endpoint.is_governed_external():
             declared = endpoint.declared(deployment_name)
             if declared is None:
                 raise ValidationError(
@@ -817,7 +921,14 @@ class PublishingService:
             return publication
         settings = request.governed_access or publication.governed_access
         gateway = await self._load_gateway(actor, publication.gateway_id)
-        if "enforcement" in changes and request.enforcement != publication.enforcement:
+        external = publication.provider == ModelProvider.GOOGLE_VERTEX or (
+            publication.provider == ModelProvider.OPENAI_COMPATIBLE
+            and publication.api_shape == ApiShape.OPENAI_CHAT
+        )
+        if (
+            "enforcement" in changes and request.enforcement != publication.enforcement
+            and not external
+        ):
             capabilities = await publication_policy_capabilities(
                 self._endpoints, publication, gateway
             )
@@ -836,6 +947,8 @@ class PublishingService:
                     ),
                 )
         validate_cloud_access(gateway.azure_cloud, settings)
+        if publication.is_self_hosted() and (settings is None or settings.keys_enabled):
+            raise ValidationError("Self-hosted publishing does not support caller keys.")
         if settings:
             changes["subscription_required"] = not settings.entra_enabled
         updated = Publication.model_validate(
@@ -914,6 +1027,8 @@ class PublishingService:
             ),
             "updated_at": utc_now(),
         }
+        if publication.provider == ModelProvider.AWS_BEDROCK:
+            changes["cost_telemetry"] = "aggregateOnly"
         if existing:
             record = existing.model_copy(update=changes)
         else:
@@ -952,11 +1067,13 @@ class PublishingService:
         catalog = await load_environment_catalog(self._environments, actor.tenant_id)
         candidates: list[PublishableModel] = []
         for endpoint in endpoints:
-            # A Bedrock model is served only through a pool, which is where it's offered.
-            if endpoint.provider == ModelProvider.OPENAI_COMPATIBLE or endpoint.is_bedrock():
+            if (
+                endpoint.provider == ModelProvider.OPENAI_COMPATIBLE
+                and not endpoint.compatible_chat
+            ):
                 continue
             deployments: list[ObservedModelDeployment | DeclaredDeployment]
-            if endpoint.uses_backend_key():
+            if endpoint.uses_backend_key() or endpoint.is_governed_external():
                 deployments = list(endpoint.declared_deployments)
             else:
                 deployments = list(
@@ -974,6 +1091,10 @@ class PublishingService:
                 existing = publications.get(f"{endpoint.id}|{deployment.deployment_name}")
                 api_name, api_path = suggested_names(endpoint.name, deployment.deployment_name)
                 fit = self._fit(endpoint, deployment, gateway)
+                bedrock_reason = (
+                    standalone_reason(endpoint, deployment.deployment_name, gateway)
+                    if endpoint.is_bedrock() else None
+                )
                 capabilities = deployment_policy_capabilities(gateway, endpoint, deployment)
                 token_capability = capabilities.policies["llm-token-limit"]
                 unmetered = (
@@ -996,8 +1117,14 @@ class PublishingService:
                         model_publisher=observed.model_publisher if observed else None,
                         capability=fit.capability,
                         api_shape=fit.api_shape,
-                        publishable=fit.publishable and policy_fit,
-                        unpublishable_reason=fit.unpublishable_reason or (
+                        publishable=fit.publishable and policy_fit and bedrock_reason is None,
+                        reviewable=(
+                            endpoint.is_governed_external()
+                            and bool(endpoint.environment)
+                            and endpoint.environment == gateway.environment
+                            and verdict.level != VerdictLevel.BLOCKED
+                        ),
+                        unpublishable_reason=bedrock_reason or fit.unpublishable_reason or (
                             token_capability.message if not policy_fit else None
                         ),
                         token_limits_supported=(
@@ -1030,6 +1157,9 @@ class PublishingService:
         publication = await self.get_publication(actor, target_id)
         if publication.access_state == "unknown":
             raise ConflictError("Recover this publication's interrupted apply before replanning")
+        endpoint = await self._load_endpoint(actor, publication.model_endpoint_id)
+        if endpoint.is_governed_external():
+            return await self._plan_external(actor, publication, endpoint)
         gateway = await self._load_gateway(actor, publication.gateway_id)
         self._require_writable(gateway)
         resource = gateway.arm_resource()
@@ -1043,7 +1173,7 @@ class PublishingService:
                     await publication_policy_capabilities(self._endpoints, publication, gateway),
                     boundary="plan",
                 )
-        endpoint = await self._load_endpoint(actor, publication.model_endpoint_id)
+        inherited = await self._bedrock_review(client, publication, endpoint, gateway)
         catalog = await load_environment_catalog(self._environments, actor.tenant_id)
         verdict = permits(catalog, gateway.environment, endpoint.environment)
         refuse_blocked_pairing(verdict)
@@ -1054,16 +1184,24 @@ class PublishingService:
         backend = await self._backend(publication, endpoint, gateway)
         origin = backend.origin
         snapshot, access_warnings = await self._access_snapshot(publication, gateway)
-        policy = self._policy(publication, snapshot)
+        runtime = await self._runtime(actor, publication, gateway, endpoint)
+        policy = self._policy(publication, snapshot, runtime)
         self._require_policy_fit(
             publication, policy,
             await publication_policy_capabilities(self._endpoints, publication, gateway),
             boundary="plan",
         )
         await self._reject_collisions(actor, publication, gateway, client)
+        runtime_review, runtime_snapshot, runtime_steps = (
+            await self._review_runtime(publication, gateway, runtime, client, backend, policy)
+            if runtime is not None else (None, None, [])
+        )
 
         if snapshot:
             steps = await self._governed_steps(publication, snapshot, client, resource)
+            if runtime_steps:
+                activation = next(i for i, step in enumerate(steps) if step.stage == "activate")
+                steps[activation:activation] = runtime_steps
             live = await client.get_api(publication.api_name)
             key_names = (
                 (live.get("properties") or {}).get("subscriptionKeyParameterNames")
@@ -1097,6 +1235,10 @@ class PublishingService:
                     )
                 )
 
+        digest = publication_digest(
+            publication, policy, origin, snapshot, environment_fingerprint=environment_fingerprint,
+            key_secret=backend.key_secret, inherited_policies=inherited,
+        )
         plan = PublishPlan(
             id=new_id("publishplan"),
             tenant_id=actor.tenant_id,
@@ -1105,19 +1247,16 @@ class PublishingService:
             steps=steps,
             facets=policy.facets,
             policy_content_sha256=policy.content_sha256,
-            digest=publication_digest(
-                publication,
-                policy,
-                origin,
-                snapshot,
-                environment_fingerprint=environment_fingerprint,
-                key_secret=backend.key_secret,
-            ),
-            warnings=[
-                *self._warnings(publication, gateway, endpoint),
+            digest=self._runtime_digest(digest, runtime_snapshot, runtime_steps, publication),
+            warnings=(self._warnings(publication, gateway, endpoint) if runtime is None else [
+                "Only the selected local ingress may serve this API. Streaming token counts are "
+                "estimates; counters do not synchronize across gateways.",
+            ]) + [
                 *([verdict.reason] if verdict.level == VerdictLevel.WARNING else []),
                 *access_warnings,
             ],
+            runtime_review=runtime_review,
+            runtime_snapshot=runtime_snapshot,
             actor_object_id=actor.object_id,
             access_snapshot=snapshot,
             previous_access_version=(
@@ -1142,15 +1281,327 @@ class PublishingService:
         )
         return plan
 
+    async def _plan_external(
+        self, actor: Actor, publication: Publication, endpoint: ModelEndpoint
+    ) -> PublishPlan:
+        """Review saved intent without probing providers, secrets, directory or gateway state."""
+        from mosaic_api.integrations.generative_protocols import (
+            CONTRACT_VERSION,
+            custom_operation_url,
+            publication_blockers,
+            vertex_operation_url,
+        )
+
+        gateway = await self._load_gateway(actor, publication.gateway_id)
+        self._require_external_environment(endpoint, gateway)
+        deployment = await self._require_known_deployment(
+            actor, endpoint, publication.deployment_name
+        )
+        if not isinstance(deployment, DeclaredDeployment) or (
+            deployment.api_shape != publication.api_shape
+        ):
+            raise ValidationError("The draft no longer matches its exact declared API contract")
+        catalog = await load_environment_catalog(self._environments, actor.tenant_id)
+        verdict = permits(catalog, gateway.environment, endpoint.environment)
+        refuse_blocked_pairing(verdict)
+        credential = (
+            await self._endpoints.get_credential(
+                actor.tenant_id, endpoint.credential_reference_id
+            ) if endpoint.credential_reference_id else None
+        )
+        blockers = list(publication_blockers(
+            endpoint.provider, endpoint.vertex.auth_mode if endpoint.vertex else None
+        ))
+        if endpoint.vertex is not None:
+            routes = [
+                vertex_operation_url(
+                    endpoint.vertex.project_id, publication.deployment_name, streaming=stream
+                ) for stream in (False, True)
+            ]
+            authentication = endpoint.vertex.auth_mode
+            configuration = endpoint.vertex.model_dump(mode="json")
+        elif endpoint.compatible_chat:
+            routes = [custom_operation_url(str(endpoint.endpoint))]
+            authentication = "apiKey"
+            configuration = {"compatibleChat": True}
+        else:
+            raise ValidationError("Native Vertex configuration is missing")
+        if endpoint.uses_backend_key() and credential is None:
+            blockers.append("The saved credential reference is missing; no secret was read.")
+        fingerprint = compatibility_fingerprint(
+            catalog, gateway.environment, endpoint.environment
+        )
+        intent = {
+            "contractVersion": CONTRACT_VERSION,
+            "publication": publication.model_dump(mode="json", exclude={
+                "etag", "updated_at", "status", "last_plan_id", "last_plan_digest",
+            }),
+            "routes": routes,
+            "configuration": configuration,
+            "credentialSecretUri": str(credential.secret_uri) if credential else None,
+            "gateway": gateway.id,
+            "gatewayResource": gateway.azure_resource_id,
+            "environmentFingerprint": fingerprint,
+            "blockers": blockers,
+        }
+        digest = hashlib.sha256(json.dumps(intent, sort_keys=True).encode()).hexdigest()
+        review = review_snapshot(publication, None)
+        review.fields.extend([
+            ReviewField(key="external/contractVersion", category="Routing",
+                        label="Offline protocol contract", value=CONTRACT_VERSION),
+            ReviewField(key="external/gateway", category="Routing",
+                        label="Gateway record (not checked)", value=gateway.id),
+            ReviewField(key="external/environment", category="Routing",
+                        label="Exact endpoint environment",
+                        value=endpoint.environment or "Unassigned"),
+            ReviewField(key="external/authMode", category="Authentication",
+                        label="Selected backend authentication (unproved)", value=authentication),
+            ReviewField(key="external/credential", category="Authentication",
+                        label="Credential reference (not read)",
+                        value=endpoint.credential_reference_id or "No secret: explicit WIF"),
+        ])
+        for key, value in configuration.items():
+            review.fields.append(ReviewField(
+                key=f"external/configuration/{key}", category="Authentication",
+                label=f"Declared backend {key}", value=str(value),
+            ))
+        for index, route in enumerate(routes):
+            review.fields.append(ReviewField(
+                key=f"external/routes/{index}", category="Routing",
+                label="Exact proposed upstream operation", value="POST " + route,
+            ))
+        settings = publication.governed_access
+        if settings is not None:
+            review.fields.extend([
+                ReviewField(key="external/callerKeys", category="Authentication",
+                            label="Desired caller keys", value=str(settings.keys_enabled)),
+                ReviewField(key="external/callerEntra", category="Authentication",
+                            label="Desired caller Entra", value=str(settings.entra_enabled)),
+            ])
+        plan = PublishPlan(
+            id=new_id("publishplan"), tenant_id=actor.tenant_id,
+            publication_id=publication.id, gateway_id=gateway.id, digest=digest,
+            executable=False, execution_blocked_reasons=blockers, steps=[],
+            actor_object_id=actor.object_id,
+            warnings=[
+                "Offline review only. No live collisions, credentials, permissions, availability, "
+                "network reachability, policy compilation or inference were checked.",
+                *blockers,
+            ],
+            review=PlanReview(
+                baseline="new" if not publication.applied_access else "partial",
+                target=review,
+                impact=[
+                    "Save and Review change MOSAIC records only. No APIM resources, grants, "
+                    "credentials, subscriptions or caller access are created or changed.",
+                    "Desired grants and caller methods do not authorize any caller until a "
+                    "separately supported governed apply succeeds. Existing applied access "
+                    "is unchanged; this blocked review is not an applied grant snapshot.",
+                    "Apply is refused server-side while execution blockers remain. Required "
+                    "enforcement is not silently removed.",
+                ],
+            ),
+        )
+        await self._repository.save_publish_plan(plan)
+        await self._repository.record_publication_state(publication.model_copy(update={
+            "status": (
+                publication.status if publication.status == PublicationStatus.PUBLISHED
+                else PublicationStatus.PLANNED
+            ),
+            "last_plan_id": plan.id, "last_plan_digest": plan.digest, "updated_at": utc_now(),
+        }))
+        return plan
+
     @staticmethod
     def _policy(
-        publication: Publication, snapshot: ModelAccessSnapshot | None
+        publication: Publication, snapshot: ModelAccessSnapshot | None,
+        runtime: SelfHostedGateway | None = None,
     ) -> PublicationPolicy:
         if snapshot is None:
+            if publication.is_self_hosted():
+                raise ValidationError("Self-hosted publishing requires a governed access snapshot.")
             return render_publication_policy(publication)
+        if runtime is not None and any(
+            grant.enabled and grant.subject.kind != EntitlementSubjectKind.USER
+            for grant in snapshot.grants
+        ):
+            raise ValidationError("This self-hosted profile supports only direct user grants.")
         from mosaic_api.integrations.access_policy import render_governed_policy
 
-        return render_governed_policy(publication, snapshot)
+        return render_governed_policy(
+            publication, snapshot, self_hosted_gateway=runtime.gateway_name if runtime else None
+        )
+
+    async def _runtime(
+        self, actor: Actor, publication: Publication, gateway: Gateway, endpoint: ModelEndpoint
+    ) -> SelfHostedGateway | None:
+        if not publication.is_self_hosted() or publication.runtime_target is None:
+            return None
+        runtime = await require_runtime(self._repository, gateway, publication.runtime_target)
+        fit = self._fit(
+            endpoint,
+            await self._require_known_deployment(actor, endpoint, publication.deployment_name),
+            gateway,
+        )
+        require_chat_profile(
+            gateway, runtime, endpoint.provider, publication.api_shape,
+            fit.capability == DeploymentCapability.CHAT, publication.governed_access,
+            backend_key=endpoint.uses_backend_key(),
+        )
+        return runtime
+
+    @staticmethod
+    def _runtime_items(
+        publication: Publication, runtime: SelfHostedGateway
+    ) -> tuple[_Resource, _Resource]:
+        marker = binding_name(publication)
+        return (
+            _Resource(PublishedResourceKind.PUBLICATION_BINDING, marker, f"namedValues/{marker}"),
+            _Resource(
+                PublishedResourceKind.GATEWAY_API, runtime.gateway_name,
+                gateway_api_segment(runtime.gateway_name, publication.api_name),
+            ),
+        )
+
+    async def _review_runtime(
+        self, publication: Publication, gateway: Gateway, runtime: SelfHostedGateway,
+        client: ApimClient, backend: _Backend, policy: PublicationPolicy,
+    ) -> tuple[SelfHostedRuntimeReview, AppliedSelfHostedRuntime | None, list[PublishPlanStep]]:
+        child = await client.get_self_hosted_gateway(runtime.gateway_name)
+        if child is None:
+            raise ConflictError("The selected self-hosted gateway no longer exists in APIM.")
+        child_candidate(gateway, child, expected_name=runtime.gateway_name)
+        await self._reject_foreign_links(publication, gateway, runtime, client)
+        await self._check_chat_operations(publication, client, publication.resources)
+        binding, association = self._runtime_items(publication, runtime)
+        live_binding = await client.get_named_value(binding.name)
+        live_association = await client.get_gateway_api(runtime.gateway_name, publication.api_name)
+        if live_binding is not None and not matching_binding(
+            live_binding, binding_value(publication, runtime.gateway_name)
+        ):
+            raise ConflictError("The APIM publication binding has drifted or is unowned.")
+        steps = []
+        for item, observed, reason in (
+            (binding, live_binding, "Record the model deployment and selected runtime in APIM."),
+            (association, live_association, "Attach this API to the selected self-hosted gateway."),
+        ):
+            exact = f"{gateway.arm_resource().canonical}/{item.segment}"
+            owned = any(
+                row.created_by_mosaic and row.kind == item.kind and row.resource_id == exact
+                for row in publication.resources
+            )
+            if (observed is not None) != owned:
+                raise ConflictError("An unowned or missing APIM runtime resource prevents review.")
+            steps.append(PublishPlanStep(
+                kind=item.kind, name=item.name, resource_id=exact, existed=owned,
+                action=PublishAction.NO_CHANGE if owned else PublishAction.CREATE,
+                reason="Retain the existing owned resource." if owned else reason, stage="policy",
+            ))
+        permissions = await client.effective_permissions()
+        inherited = await client.get_service_policy(strict=True)
+        scope = self._runtime_scope(publication, runtime, backend, policy, inherited)
+        blockers = await missing_evidence(self._self_hosted_evidence, scope)
+        if not simple_service_policy(inherited):
+            blockers.insert(0, "Custom parent policy is outside the first self-hosted profile.")
+        if not runtime.image_digest:
+            blockers.insert(0, "Record the running image digest before qualifying it.")
+        if not all(arm_permits(permissions or [], action) for action in RUNTIME_ACTIONS):
+            blockers.insert(0, "APIM association and binding permissions are unconfirmed.")
+        parent_origin = str(gateway.capabilities.gateway_url).rstrip("/").lower()
+        if runtime.ingress_origin == parent_origin:
+            blockers.insert(0, "The registered ingress is the parent Azure-managed ingress.")
+        operation = governed_operations(publication)[0]
+        operation_path = f"/{publication.api_path.strip('/')}/{operation.url_template.lstrip('/')}"
+        review = SelfHostedRuntimeReview(
+            runtime_id=runtime.id, gateway_name=runtime.gateway_name,
+            image_version=runtime.image_version, ingress_origin=runtime.ingress_origin,
+            parent_name=gateway.name, parent_resource_id=gateway.arm_resource().canonical,
+            parent_ingress=(str(gateway.capabilities.gateway_url).rstrip("/")
+                            if gateway.capabilities.gateway_url else None),
+            api_name=publication.api_name, association_id=steps[1].resource_id,
+            binding_id=steps[0].resource_id,
+            operation_path=operation_path,
+            api_version=SELF_HOSTED_CHAT_API_VERSION, blockers=blockers,
+        )
+        return review, applied_runtime_snapshot(runtime, scope) if not blockers else None, steps
+
+    @staticmethod
+    def _runtime_scope(
+        publication: Publication, runtime: SelfHostedGateway,
+        backend: _Backend, policy: PublicationPolicy, inherited: str | None,
+    ) -> str:
+        return fingerprint({
+            "runtime": runtime_fingerprint(runtime), "rules": RUNTIME_RULES,
+            "origin": backend.origin, "publication": publication.id,
+            "apiPath": publication.api_path,
+            "policy": policy.content_sha256, "inheritedPolicy": inherited,
+            "binding": binding_value(publication, runtime.gateway_name),
+        })
+
+    @staticmethod
+    def _runtime_digest(
+        digest: str, snapshot: AppliedSelfHostedRuntime | None,
+        steps: list[PublishPlanStep], publication: Publication,
+    ) -> str:
+        if not publication.is_self_hosted():
+            return digest
+        return fingerprint({
+            "intent": digest,
+            "qualification": snapshot.model_dump(mode="json") if snapshot else None,
+            "writes": [step.model_dump(mode="json") for step in steps],
+        })
+
+    async def _reject_foreign_links(
+        self, publication: Publication, gateway: Gateway, runtime: SelfHostedGateway,
+        client: ApimClient, *, include_selected: bool = False,
+    ) -> None:
+        selected_seen = False
+        for row in await client.list_self_hosted_gateways():
+            child = child_candidate(gateway, row)
+            selected = child.gateway_name.casefold() == runtime.gateway_name.casefold()
+            selected_seen = selected_seen or selected
+            if selected and not include_selected:
+                continue
+            if await client.get_gateway_api(child.gateway_name, publication.api_name) is not None:
+                raise ConflictError("This API is also attached to a different or unowned runtime.")
+        if not selected_seen:
+            raise ConflictError("The APIM gateway inventory does not include the selected runtime.")
+
+    @staticmethod
+    async def _check_chat_operations(
+        publication: Publication, client: ApimClient, owned: list[PublishedResource],
+        *, require_chat: bool = False,
+    ) -> None:
+        api = await client.get_api(publication.api_name)
+        if api is None and not require_chat:
+            return
+        properties = api.get("properties") if api else None
+        if not isinstance(properties, dict) or properties.get("serviceUrl"):
+            raise ConflictError("The self-hosted API configuration could not be verified.")
+        expected = governed_operations(publication)[0]
+        operations = await client.list_operations(publication.api_name, strict=True)
+        resource_id = (
+            f"{client.resource.canonical}/apis/{publication.api_name}/operations/{expected.name}"
+        )
+        if len(operations) > 1 or (require_chat and len(operations) != 1):
+            raise ConflictError("The self-hosted API must expose only the reviewed Chat operation.")
+        for operation in operations:
+            observed = operation.get("properties")
+            if (
+                operation.get("name") != expected.name or not isinstance(observed, dict)
+                or observed.get("method") != expected.method
+                or observed.get("urlTemplate") != expected.url_template
+                or not any(
+                    item.created_by_mosaic and item.kind == PublishedResourceKind.API_OPERATION
+                    and item.name == expected.name and item.resource_id == resource_id
+                    for item in owned
+                )
+            ):
+                raise ConflictError("The self-hosted API has an unknown or unowned operation.")
+            if await client.get_operation_policy(
+                publication.api_name, expected.name, strict=True
+            ) is not None:
+                raise ConflictError("An operation policy overrides the reviewed runtime guard.")
 
     @staticmethod
     def _require_policy_fit(
@@ -1181,6 +1632,8 @@ class PublishingService:
         its own because the digest covers it.
         """
 
+        if endpoint.is_governed_external():
+            self._require_external_execution(endpoint)
         if gateway.azure_cloud != endpoint.azure_cloud:
             raise ValidationError(
                 "A gateway and its model backend must be in the same Azure cloud."
@@ -1222,6 +1675,35 @@ class PublishingService:
                 details={"publicationId": publication.id, "modelEndpointId": endpoint.id},
             ) from None
         return _Backend(origin, secret.versionless)
+
+    async def _bedrock_review(
+        self, client: ApimClient, publication: Publication,
+        endpoint: ModelEndpoint, gateway: Gateway,
+    ) -> str | None:
+        if not is_standalone(publication):
+            return None
+        reason = standalone_reason(endpoint, publication.deployment_name, gateway)
+        if reason:
+            raise ValidationError(reason)
+        if publication.governed_access is None:
+            raise ValidationError("Standalone Bedrock publication requires governed access.")
+        declared = endpoint.declared(publication.deployment_name)
+        if declared is None or declared.api_shape != ApiShape.ANTHROPIC_MESSAGES:
+            raise ValidationError("Declare the Bedrock model with the Anthropic Messages shape.")
+        snapshot = publication.applied_access
+        expected: tuple[str, ...] = (
+            self._policy(publication, snapshot).api_policy_xml if snapshot else DENY_ALL_POLICY,
+        )
+        if (
+            publication.access_state == "failed"
+            and snapshot is not None
+            and not snapshot.settings.keys_enabled
+            and not snapshot.settings.entra_enabled
+            and not any(grant.enabled for grant in snapshot.grants)
+            and self._owns(publication, PublishedResourceKind.API, publication.api_name)
+        ):
+            expected += (DENY_ALL_POLICY,)
+        return await inherited_policy_digest(client, publication, expected_api_policies=expected)
 
     async def _access_snapshot(
         self, publication: Publication, gateway: Gateway, *,
@@ -1474,13 +1956,8 @@ class PublishingService:
     ) -> list[PublishPlanStep]:
         steps: list[PublishPlanStep] = []
         base: dict[tuple[PublishedResourceKind, str], PublishPlanStep] = {}
-        # First of all: every governed policy reads the gateway's blocked list. See ADR 0023.
-        steps.append(
-            BlockedListGate.plan_step(
-                resource,
-                exists=await client.get_named_value(BLOCKED_COST_CENTERS_NAMED_VALUE) is not None,
-            )
-        )
+        # First of all: every governed policy reads the gateway's blocked lists. See ADR 0023.
+        steps.extend(await gate_plan_steps(client, resource))
         for item in _desired_resources(publication):
             exists = await self._exists(client, publication, item)
             if exists and not self._owns(publication, item.kind, item.name):
@@ -1522,6 +1999,10 @@ class PublishingService:
                 }
             )
         )
+        if publication.is_self_hosted() and not api.existed:
+            steps.append(api_policy.model_copy(update={
+                "stage": "prepare", "reason": "Install deny-all before exposing any operation.",
+            }))
 
         grants = {
             grant.subscription_name: grant
@@ -1680,6 +2161,8 @@ class PublishingService:
         """
 
         warnings: list[str] = []
+        if endpoint.is_bedrock():
+            warnings.extend(BEDROCK_NOTES)
         runtime = next(
             (item for item in endpoint.runtime_access if item.gateway_id == gateway.id), None
         )
@@ -1798,6 +2281,8 @@ class PublishingService:
                 return any(entry.get("name") == publication.api_name for entry in linked)
             case PublishedResourceKind.SUBSCRIPTION:
                 return await client.get_subscription(item.name) is not None
+            case _:
+                raise ConflictError("This resource requires exact runtime ownership verification.")
 
     async def apply(self, actor: Actor, target_id: str, plan_id: str | None = None) -> PublishRun:
         owner = new_id("publishrun")
@@ -1814,6 +2299,9 @@ class PublishingService:
         self, actor: Actor, target_id: str, plan_id: str | None, owner: str
     ) -> PublishRun:
         publication = await self.get_publication(actor, target_id)
+        endpoint = await self._load_endpoint(actor, publication.model_endpoint_id)
+        if endpoint.is_governed_external():
+            self._require_external_execution(endpoint)
         if publication.access_state == "unknown":
             raise ConflictError("Recover this publication's interrupted apply before applying")
         gateway = await self._load_gateway(actor, publication.gateway_id)
@@ -1828,7 +2316,7 @@ class PublishingService:
                     await publication_policy_capabilities(self._endpoints, publication, gateway),
                     boundary="apply",
                 )
-        endpoint = await self._load_endpoint(actor, publication.model_endpoint_id)
+        inherited = await self._bedrock_review(client, publication, endpoint, gateway)
 
         resolved = plan_id or publication.last_plan_id
         if not resolved:
@@ -1839,6 +2327,11 @@ class PublishingService:
         plan = await self._repository.get_publish_plan(actor.tenant_id, resolved)
         if plan is None or plan.target != "model" or plan.publication_id != publication.id:
             raise NotFoundError("Publish plan was not found", details={"id": resolved})
+        if plan.executable is False or plan.execution_blocked_reasons:
+            raise ValidationError(
+                "This offline review cannot be applied.",
+                details={"executionBlockedReasons": plan.execution_blocked_reasons},
+            )
         if plan.operation != "publish" or any(
             step.action == PublishAction.DELETE
             # A publish plan deletes only a revoked grant's key, before it applies anything else.
@@ -1860,23 +2353,37 @@ class PublishingService:
         )
         backend = await self._backend(publication, endpoint, gateway)
         snapshot, _ = await self._access_snapshot(publication, gateway, boundary="apply")
-        policy = self._policy(publication, snapshot)
+        runtime = await self._runtime(actor, publication, gateway, endpoint)
+        policy = self._policy(publication, snapshot, runtime)
         self._require_policy_fit(
             publication, policy,
             await publication_policy_capabilities(self._endpoints, publication, gateway),
             boundary="apply",
         )
-        if (
-            publication_digest(
-                publication,
-                policy,
-                backend.origin,
-                snapshot,
-                environment_fingerprint=environment_fingerprint,
-                key_secret=backend.key_secret,
+        runtime_snapshot: AppliedSelfHostedRuntime | None = None
+        runtime_steps: list[PublishPlanStep] = []
+        if runtime is not None:
+            review, runtime_snapshot, runtime_steps = await self._review_runtime(
+                publication, gateway, runtime, client, backend, policy
             )
-            != plan.digest
-        ):
+            if (
+                runtime_snapshot is None or plan.runtime_snapshot != runtime_snapshot
+                or plan.runtime_review is None or plan.runtime_review.blockers
+            ):
+                raise ConflictError(
+                    "The selected self-hosted runtime is not verified for this reviewed plan.",
+                    details={"blockers": review.blockers, "reason": "localGatewayNotReady"},
+                )
+            approved_steps = [step for step in plan.steps if step.kind in EXACT_RUNTIME_RESOURCES]
+            if approved_steps != runtime_steps:
+                raise ConflictError("The reviewed gateway association or binding has changed.")
+        digest = publication_digest(
+            publication, policy, backend.origin, snapshot,
+            environment_fingerprint=environment_fingerprint, key_secret=backend.key_secret,
+            inherited_policies=inherited,
+        )
+        reviewed_digest = self._runtime_digest(digest, runtime_snapshot, runtime_steps, publication)
+        if reviewed_digest != plan.digest:
             raise ConflictError(
                 "This publication changed after the plan was produced. Re-plan it and review the "
                 "new changes before applying.",
@@ -1897,7 +2404,8 @@ class PublishingService:
         client = self._client_factory(resource)
         if snapshot:
             self._spawn(
-                self._run_governed_apply(publication, gateway, client, plan, policy, backend, run)
+                self._run_governed_apply(publication, gateway, client, plan, policy, backend, run,
+                                         runtime=runtime)
             )
         else:
             self._spawn(self._run_apply(publication, gateway, client, plan, policy, backend, run))
@@ -1928,6 +2436,7 @@ class PublishingService:
                 warnings=self._unpublish_warnings(publication),
                 actor_object_id=actor.object_id,
                 access_snapshot=publication.applied_access,
+                runtime_snapshot=publication.applied_runtime,
             )
             plan.review = build_review(publication, plan, publication.applied_access)
             await self._repository.save_publish_plan(plan)
@@ -1968,7 +2477,9 @@ class PublishingService:
             or plan.publication_id != publication.id
         ):
             raise NotFoundError("Unpublish plan was not found", details={"id": plan_id})
-        if unpublish_digest(publication) != plan.digest:
+        if unpublish_digest(publication) != plan.digest or (
+            publication.is_self_hosted() and plan.runtime_snapshot != publication.applied_runtime
+        ):
             raise ConflictError(
                 "This publication changed after its unpublish plan was made, so the plan no "
                 "longer says what unpublishing removes or who loses access. Review a new plan "
@@ -1995,7 +2506,10 @@ class PublishingService:
         if _is_governed(publication):
             # Keep the deny policy attached until the API itself is gone. Removing a policy first
             # can expose the backend under inherited APIM policies while cleanup is still running.
-            removals.sort(key=lambda item: item.kind != PublishedResourceKind.API)
+            removals.sort(key=lambda item: (
+                0 if item.kind == PublishedResourceKind.GATEWAY_API else
+                1 if item.kind == PublishedResourceKind.API else 2
+            ))
         return removals
 
     @staticmethod
@@ -2058,6 +2572,7 @@ class PublishingService:
             plan_digest=plan.digest,
             actor_object_id=actor.object_id,
             access_snapshot=plan.access_snapshot,
+            runtime_snapshot=plan.runtime_snapshot,
         )
 
     def _spawn(self, coroutine: Coroutine[Any, Any, None]) -> None:
@@ -2141,6 +2656,8 @@ class PublishingService:
         policy: PublicationPolicy,
         backend: _Backend,
         run: PublishRun,
+        *,
+        runtime: SelfHostedGateway | None = None,
     ) -> None:
         started = utc_now()
         writer = self._writer_factory(gateway.arm_resource())
@@ -2165,6 +2682,18 @@ class PublishingService:
                     )
                     write_started = False
                     try:
+                        if step.kind in EXACT_RUNTIME_RESOURCES:
+                            if runtime is None:
+                                raise ConflictError("The plan did not select a local runtime.")
+                            await self._apply_runtime_resource(
+                                publication, runtime, client, writer, step, result, run,
+                                results, owned,
+                            )
+                            continue
+                        if runtime is not None and step.stage == "activate":
+                            await self._require_runtime_activation(
+                                publication, gateway, runtime, client, backend, policy, run, owned,
+                            )
                         if is_blocked_list(step.kind, step.name):
                             # Before any policy that reads it. MOSAIC keeps it for the gateway, so
                             # the publication never owns it, and no rollback deletes it.
@@ -2200,6 +2729,10 @@ class PublishingService:
                         await self._write_governed_step(
                             writer, publication, policy, backend, step, item, plan.access_snapshot
                         )
+                        if runtime is not None and step.stage == "activate":
+                            await self._require_runtime_activation(
+                                publication, gateway, runtime, client, backend, policy, run, owned,
+                            )
                         result.status = PublishStepStatus.SUCCEEDED
                         owned = _merge_resources(
                             owned,
@@ -2217,6 +2750,16 @@ class PublishingService:
                         result.status = PublishStepStatus.FAILED
                         result.error = str(error)
                         failure = f"{step.kind} {step.name}: {error}"
+                        if result.write_outcome == "pending":
+                            await self._progress(publication, run, results, owned)
+                            actual = publication.model_copy(update={"resources": owned})
+                            await self._establish_deny(actual, client, writer)
+                            await self._interrupted(
+                                publication, run,
+                                "The APIM association or binding write is unconfirmed. "
+                                "Reconcile exact ownership before releasing this run.",
+                            )
+                            return
                         if write_started and result.created_by_mosaic:
                             # A failed ARM poll/response is not proof that the create did nothing.
                             # Retain confirmed creation for denial and subsequent reconciliation.
@@ -2263,6 +2806,87 @@ class PublishingService:
             raise
         finally:
             self._active.discard(publication.id)
+
+    async def _apply_runtime_resource(
+        self, publication: Publication, runtime: SelfHostedGateway, client: ApimClient,
+        writer: ApimWriter, step: PublishPlanStep, result: PublishStepResult, run: PublishRun,
+        results: list[PublishStepResult], owned: list[PublishedResource],
+    ) -> None:
+        binding, association = self._runtime_items(publication, runtime)
+        item = binding if step.kind == binding.kind else association
+        if step.resource_id != writer.resource_id(item.segment) or step.name != item.name:
+            raise ConflictError("This write does not match the reviewed APIM resource.")
+        marker = binding_value(publication, runtime.gateway_name)
+        existing = (
+            await client.get_named_value(item.name) if item == binding
+            else await client.get_gateway_api(
+                runtime.gateway_name, publication.api_name
+            )
+        )
+        if step.action == PublishAction.NO_CHANGE:
+            if (
+                existing is None
+                or not any(row.created_by_mosaic and row.kind == step.kind
+                           and row.resource_id == step.resource_id for row in owned)
+                or (item == binding and not matching_binding(existing, marker))
+            ):
+                raise ConflictError("The owned APIM resource changed after review.")
+            result.write_outcome = "retained"
+        else:
+            if existing is not None or step.action != PublishAction.CREATE:
+                result.write_outcome = "notCreated"
+                raise ConflictError("An unowned APIM resource appeared after review.")
+            result.write_outcome = "pending"
+            await self._progress(publication, run, results, owned)
+            status = (
+                await writer.create_publication_binding(item.name, marker)
+                if item == binding
+                else await writer.attach_gateway_api(runtime.gateway_name, publication.api_name)
+            )
+            if status != 201:
+                result.write_outcome = "notCreated"
+                raise ConflictError("APIM reported an existing resource; MOSAIC does not own it.")
+            result.created_by_mosaic = True
+            result.write_outcome = "created"
+            owned[:] = _merge_resources(owned, [
+                PublishedResource(kind=item.kind, name=item.name, resource_id=step.resource_id,
+                                  created_by_mosaic=True)
+            ])
+        result.status = PublishStepStatus.SUCCEEDED
+        await self._progress(publication, run, results, owned)
+
+    async def _require_runtime_activation(
+        self, publication: Publication, gateway: Gateway, runtime: SelfHostedGateway,
+        client: ApimClient, backend: _Backend, policy: PublicationPolicy, run: PublishRun,
+        owned: list[PublishedResource],
+    ) -> None:
+        choice = publication.runtime_target
+        assert choice is not None
+        current = await require_runtime(self._repository, gateway, choice)
+        inherited = await client.get_service_policy(strict=True)
+        scope = self._runtime_scope(publication, current, backend, policy, inherited)
+        child = await client.get_self_hosted_gateway(current.gateway_name)
+        if child is None:
+            raise ConflictError("The selected APIM gateway disappeared before activation.")
+        child_candidate(gateway, child, expected_name=current.gateway_name)
+        await self._reject_foreign_links(publication, gateway, runtime, client)
+        await self._check_chat_operations(publication, client, owned, require_chat=True)
+        marker = await client.get_named_value(binding_name(publication))
+        value = binding_value(publication, runtime.gateway_name)
+        if (
+            run.runtime_snapshot != applied_runtime_snapshot(current, scope)
+            or not simple_service_policy(inherited)
+            or await missing_evidence(self._self_hosted_evidence, scope)
+            or marker is None or not matching_binding(marker, value)
+            or await client.get_gateway_api(runtime.gateway_name, publication.api_name) is None
+        ):
+            raise ConflictError("APIM binding, association or runtime evidence changed.")
+        if (
+            await client.get_api_policy(publication.api_name, strict=True) != policy.api_policy_xml
+            or await client.get_policy_fragment(publication.fragment_name, strict=True)
+            != policy.fragment_xml
+        ):
+            raise ConflictError("The APIM runtime guard did not match the reviewed policy.")
 
     async def _delete_revoked_key(
         self,
@@ -2510,7 +3134,9 @@ class PublishingService:
             # If persisting progress fails here, the API stays denied and the lock is retained.
             await self._progress(publication, run, results, resources)
             candidate = safe_access_snapshot(publication, target)
-            if self._owns(actual, PublishedResourceKind.API, publication.api_name):
+            if not publication.is_self_hosted() and self._owns(
+                actual, PublishedResourceKind.API, publication.api_name
+            ):
                 try:
                     await self._assert_lock(publication, run)
                     restored = self._policy(publication, candidate)
@@ -2605,6 +3231,10 @@ class PublishingService:
             failure,
             *recovery_errors,
             (
+                "The API Management deny policy was written. Verify local ingress is fenced "
+                "before retrying or cleaning up."
+                if denied and publication.is_self_hosted()
+                else
                 "Access was restricted to the last safe snapshot. Subscriptions were retained "
                 "for a reviewed retry; suspension failures are listed above. No keys were rotated."
                 if denied
@@ -2726,8 +3356,21 @@ class PublishingService:
         )
         try:
             await self._assert_lock(publication, run)
+            runtime = None
             if governed:
                 client = self._client_factory(writer.resource)
+                if publication.is_self_hosted() and publication.runtime_target is not None:
+                    runtime = await require_runtime(
+                        self._repository, gateway, publication.runtime_target
+                    )
+                    await self._reject_foreign_links(publication, gateway, runtime, client)
+                    await self._require_fenced(publication, runtime)
+                    await self._check_chat_operations(publication, client, remaining)
+                    marker = await client.get_named_value(binding_name(publication))
+                    if marker is not None and not matching_binding(
+                        marker, binding_value(publication, runtime.gateway_name)
+                    ):
+                        raise ConflictError("The APIM publication binding has drifted.")
                 denied, guard_errors = await self._establish_deny(publication, client, writer)
                 errors.extend(guard_errors)
                 errors.extend(await self._suspend_owned_subscriptions(publication, client, writer))
@@ -2745,7 +3388,16 @@ class PublishingService:
                 )
                 try:
                     await self._progress(publication, run, [*results, result], remaining)
-                    await self._remove(writer, publication, step.kind, step.name)
+                    if runtime is not None and step.kind in EXACT_RUNTIME_RESOURCES:
+                        await self._remove_runtime_resource(
+                            publication, runtime, client, writer, step, remaining
+                        )
+                    else:
+                        if runtime is not None and step.kind == PublishedResourceKind.API:
+                            await self._reject_foreign_links(
+                                publication, gateway, runtime, client, include_selected=True
+                            )
+                        await self._remove(writer, publication, step.kind, step.name)
                 except asyncio.CancelledError:
                     raise
                 except Exception as error:
@@ -2804,6 +3456,38 @@ class PublishingService:
             raise
         finally:
             self._active.discard(publication.id)
+
+    async def _require_fenced(
+        self, publication: Publication, runtime: SelfHostedGateway
+    ) -> None:
+        # A cached allow can survive loss of cloud connectivity. An ARM deny is not a fence.
+        scope = fingerprint({"teardown": publication.id, "runtime": runtime_fingerprint(runtime)})
+        if await missing_evidence(self._self_hosted_evidence, scope, ("ingress", "topology")):
+            raise ConflictError(
+                "The local ingress is not confirmed fenced. Runtime cleanup cannot continue."
+            )
+
+    async def _remove_runtime_resource(
+        self, publication: Publication, runtime: SelfHostedGateway, client: ApimClient,
+        writer: ApimWriter, step: PublishPlanStep, remaining: list[PublishedResource],
+    ) -> None:
+        binding, association = self._runtime_items(publication, runtime)
+        item = binding if step.kind == binding.kind else association
+        if (
+            step.resource_id != writer.resource_id(item.segment) or step.name != item.name
+            or not any(row.created_by_mosaic and row.kind == item.kind
+                       and row.resource_id == step.resource_id for row in remaining)
+        ):
+            raise ConflictError("MOSAIC does not own this exact runtime resource.")
+        if item == association:
+            await writer.detach_gateway_api(runtime.gateway_name, publication.api_name)
+        else:
+            existing = await client.get_named_value(item.name)
+            if existing is None:
+                return
+            if not matching_binding(existing, binding_value(publication, runtime.gateway_name)):
+                raise ConflictError("The APIM binding changed and will not be removed.")
+            await writer.delete_named_value(item.name)
 
     async def _rollback(
         self,
@@ -2922,6 +3606,7 @@ class PublishingService:
             applied=True,
             access_snapshot=access_snapshot,
             access_state="applied" if access_snapshot else None,
+            applied_runtime=run.runtime_snapshot,
         )
         current = await self._repository.get_publication(publication.tenant_id, publication.id)
         if current is None:
@@ -3052,6 +3737,7 @@ class PublishingService:
         unpublished: bool = False,
         access_snapshot: ModelAccessSnapshot | None = None,
         access_state: str | None = None,
+        applied_runtime: AppliedSelfHostedRuntime | None = None,
     ) -> None:
         """Re-read before writing, so an apply never resurrects a publication that was removed."""
 
@@ -3068,12 +3754,15 @@ class PublishingService:
             updates["last_run_id"] = run_id
         if status in {PublicationStatus.FAILED, PublicationStatus.ROLLED_BACK}:
             updates["applied_review"] = None
+            updates["applied_runtime"] = None
         if applied:
             updates["last_applied_at"] = utc_now()
             updates["unpublished_at"] = None
             updates["applied_review"] = review_snapshot(publication, access_snapshot)
+            updates["applied_runtime"] = applied_runtime
         if unpublished:
             updates["applied_review"] = None
+            updates["applied_runtime"] = None
             updates["unpublished_at"] = utc_now()
             updates["key_policy_hashes"] = {}
             updates["key_lifecycle"] = {
@@ -3337,10 +4026,45 @@ class PublishingService:
         client = self._client_factory(gateway.arm_resource())
         writer = self._writer_factory(gateway.arm_resource())
         await self._assert_lock(publication, run)
-        # Pending steps identify writes the old process may have completed before it lost storage.
-        # Recovery retains that evidence rather than dropping an unrecorded resource on the floor.
+        runtime = None
+        if publication.is_self_hosted() and publication.runtime_target is not None:
+            runtime = await require_runtime(
+                self._repository, gateway, publication.runtime_target
+            )
+            await self._require_fenced(publication, runtime)
+        # A visible resource never resolves an unconfirmed association or binding create.
         resources = list(publication.resources)
         for step in run.steps:
+            if step.kind in EXACT_RUNTIME_RESOURCES:
+                if runtime is None:
+                    raise ConflictError("Recovery has no matching registered runtime.")
+                binding, association = self._runtime_items(publication, runtime)
+                item = binding if step.kind == binding.kind else association
+                exact_id = writer.resource_id(item.segment)
+                if step.resource_id != exact_id or step.name != item.name:
+                    raise ConflictError("The recovery journal names a different runtime resource.")
+                if step.write_outcome in {"pending", "created"}:
+                    live = (
+                        await client.get_named_value(item.name) if item == binding
+                        else await client.get_gateway_api(
+                            runtime.gateway_name, publication.api_name
+                        )
+                    )
+                    if live is not None and step.write_outcome == "pending":
+                        raise ConflictError(
+                            "An unconfirmed APIM resource still exists. Do not claim or detach it "
+                            "as part of recovery. Reconcile ownership first."
+                        )
+                    if live is not None:
+                        if item == binding and not matching_binding(
+                            live, binding_value(publication, runtime.gateway_name)
+                        ):
+                            raise ConflictError("The APIM publication binding has drifted.")
+                        resources = _merge_resources(resources, [PublishedResource(
+                            kind=step.kind, name=step.name, resource_id=step.resource_id,
+                            created_by_mosaic=True,
+                        )])
+                continue
             if not step.created_by_mosaic or step.action == PublishAction.DELETE:
                 continue
             item = _Resource(step.kind, step.name, "")

@@ -825,7 +825,12 @@ async def test_candidates_group_deployments_by_model_and_say_why_some_cant_be_po
 
     assert candidates.gateway_id == estate.gateway_id
     assert candidates.gateway_environment == "development"
-    assert candidates.pool_types == {"breaker": None, "preferential": None, "linear": None}
+    assert candidates.pool_types == {
+        "breaker": None,
+        "preferential": None,
+        "linear": None,
+        "fallback": None,
+    }
     gpt = _group(candidates, "gpt-4o", ApiShape.AZURE_OPENAI)
     assert gpt.model_format == "OpenAI"
     assert {item.model_endpoint_id for item in gpt.deployments} == {

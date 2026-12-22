@@ -52,7 +52,7 @@ models on [AWS Bedrock](model-endpoints.md#aws-bedrock-endpoints).
 
 ## Routing and failure handling
 
-Administrators choose one of three types for a pool, and MOSAIC derives what it
+Administrators choose one of four types for a pool, and MOSAIC derives what it
 writes from it:
 
 | Type | How requests are spread | When a deployment throttles |
@@ -60,6 +60,7 @@ writes from it:
 | **Breaker** | One API Management backend pool over every member, by weight | Its circuit breaker opens for its `Retry-After`, and the request is retried on another member |
 | **Preferential** | One backend pool with provisioned members at priority 1 and every other member at priority 2 | Provisioned capacity takes every request while any of it is available. A throttled member is skipped until its `Retry-After` passes, and overflow spreads over the priority 2 members |
 | **Linear** | Each member in the administrator's order, with no breakers | Each request starts at the first member and moves down the list. Nothing is taken out of rotation |
+| **Fallback chain** | Each member in turn, tier by tier, where each tier serves a different model | Each request starts at tier 1 and moves to the next member, then the next tier. A member's circuit breaker takes it out for its `Retry-After`, so later requests go straight to the next one |
 
 - **Failure handling.** **Throttling**, the default, moves a request on after a 429 or a 503, and
   trips a breaker on one 429. **Throttling and errors** also moves it on after a 500, 502, or 504,
@@ -74,7 +75,8 @@ writes from it:
   model, so the pool's own callers can't exhaust its deployments.
 - **Draining** a member keeps it in the pool's definition and takes it out of routing at the next
   apply.
-- A Consumption-tier gateway has no backend pools, so it runs only linear pools.
+- A Consumption-tier gateway has no backend pools or circuit breakers, so it runs only linear and
+  fallback pools, and there a fallback pool's every request starts at tier 1.
 - **Members reached with an API key**, on an Azure endpoint registered with a key or on AWS
   Bedrock, can't join an API Management backend pool, so each is a target of its own. In a breaker
   or preferential pool, the gateway tries each once, in the pool's order and with no circuit
@@ -83,6 +85,27 @@ writes from it:
   provisioned member is reached with a key, because it then comes after the backend pool. In a
   linear pool, they keep their place in the order. A model that would need more than 10 attempts
   is refused.
+
+## Fallback chains
+
+A fallback pool chains different models in tiers, such as a frontier model and then a smaller one
+([ADR 0032](adr/0032-cross-model-fallback-pools.md)). Callers still send the pool model's public
+name, and the policy writes each tier's deployment into the request.
+
+- **Tiers.** Tier 1 serves the pool model's own model. Each later tier serves a different model of
+  the same vendor and API shape, so a Claude model can fall back to another Claude model but not to
+  a GPT model. A tier can have several deployments, tried in the administrator's order, and every
+  tier counts toward the 10 attempts a request can make.
+- **Which model answered.** Each response carries `x-mosaic-served-model`, the model its tier
+  serves, and `x-mosaic-model-tier`, the tier's number. A request every tier failed gets the generic
+  error, without them.
+- **What the plan warns about.** A later tier with a smaller context window or output limit, without
+  a feature tier 1 has, or with capabilities MOSAIC couldn't read. A later tier whose token price is
+  higher than tier 1's. A tier whose deployments are all drained.
+- **Access, budgets, and cost.** A grant on the pool model covers every tier. The budget check,
+  pooled quotas, and the safeguard run before any tier is tried and count the pool model, so falling
+  back never gets a call past a limit. Each call is priced at the deployment that served it, at its
+  tier's model's price.
 
 ## Runtime request handling
 
@@ -315,7 +338,8 @@ pool. Pools add no routes of their own for access.
 
 ## Deferred work and verification
 
-ADR 0024's last phase, not built yet, adds a model router pool type on API Management's unified
+Fallback chains ([ADR 0032](adr/0032-cross-model-fallback-pools.md)) are built. ADR 0024's last
+phase, not built yet, adds a model router pool type on API Management's unified
 model API, once that's generally available.
 
 Pools have API Management test-double coverage. Live evidence for individual journeys is recorded

@@ -175,7 +175,7 @@ export const opusBedrockUsEast1 = deployment({
 export const poolCandidates: PoolCandidates = {
   gatewayId: poolGateway.id,
   gatewayEnvironment: 'production',
-  poolTypes: { breaker: null, preferential: null, linear: null },
+  poolTypes: { breaker: null, preferential: null, linear: null, fallback: null },
   models: [
     {
       modelName: 'claude-opus-4-5',

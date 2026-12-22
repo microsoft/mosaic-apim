@@ -19,6 +19,7 @@ Start with the [architecture](docs/architecture.md), [workflow diagrams](docs/wo
 | --- | --- |
 | Understand the components, identities, and trust boundaries | [Architecture](docs/architecture.md) |
 | Follow a request from approval to a live call | [Workflows](docs/workflows.md) |
+| Do a common job step by step, such as a budget for each person by role | [Walkthroughs](docs/walkthroughs/README.md) |
 | Answer questions about Entra, limits, billing, and failure behavior | [FAQ](docs/faq.md) |
 | See the applications | [Selected screenshots](#screenshots) and [full gallery](docs/gallery.md) |
 | Run locally or deploy to Azure | [Development](docs/development.md) and [deployment](docs/deployment.md) |
@@ -62,18 +63,10 @@ Provider detection alone does not imply support for publishing, token metering, 
 
 ## Architecture and trust boundaries
 
-```mermaid
-flowchart LR
-    Admin["Administrator console"] --> API["MOSAIC API"]
-    Portal["End-user portal"] --> API
-    API --> State[("Cosmos: intent, inventory, audit, rollups")]
-    API -->|"Directory reads; optional consented<br/>group creation and member edits"| Graph["Microsoft Graph / Entra groups"]
-    API -->|"Reviewed plan and explicit apply"| APIM["APIM gateway"]
-    Client["Application or agent"] -->|"Runtime token or allowed key"| APIM
-    APIM --> Backend["Model endpoint or MCP server"]
-    APIM -->|"Resource logs"| Logs["Log Analytics"]
-    Logs -->|"Background rollup"| API
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/diagrams/architecture-trust-boundaries-dark.png">
+  <img src="docs/images/diagrams/architecture-trust-boundaries.png" width="100%" alt="MOSAIC architecture: the administrator console and end-user portal call the MOSAIC API, which stores state in Cosmos DB, reads Microsoft Graph, and applies reviewed plans to the APIM gateway. Applications and agents call APIM, which reaches model endpoints and MCP servers. Asynchronously, APIM sends resource logs to Log Analytics, and background jobs query them every 15 minutes, roll usage into Cosmos DB and update APIM's budget blocked list.">
+</picture>
 
 Three paths have different timing and responsibilities: **configuration changes** are reviewed
 and applied, **runtime authorization and limits** execute in APIM, and **reporting and dollar-budget
@@ -97,9 +90,24 @@ The console gives administrators the estate view; the portal gives people their 
 access, and usage. These images show only the script-seeded fictional Contoso estate, with
 identifiers and secrets blurred. Directory data and checks are simulated, not live Entra evidence.
 
+<img src="docs/images/screenshots/console-bedrock-release.png" width="720" alt="A fictional Bedrock publication in the Guided release review workspace">
+
+**Guided Bedrock release.** Review pending gateway changes before an explicit apply, with
+registration, publication and usable caller access kept separate.
+
+<img src="docs/images/screenshots/console-register-vertex.png" width="720" alt="Native Vertex registration with fixed US multi-region and explicit unresolved execution warnings">
+
+**Explicit native Vertex registration.** Save exact Gemini routing and authentication intent
+without calling Google; reviewed publication, executable gateway evidence and caller access remain
+separate.
+
 <a id="light-and-dark"></a>
 <a id="administrator-console"></a>
 <a id="end-user-portal"></a>
+
+The [self-hosted gateway registry and publication reviews](docs/gallery.md#estate-administration)
+show the fictional target selection, APIM associations, and evidence required before applying
+model and MCP server publications.
 
 <table>
   <tr>
@@ -158,13 +166,17 @@ It also shows [cost-center requests and Automatic access](docs/gallery.md#cost-c
 including membership discovery and requests, administrator controls, and incomplete setup
 rather than treating approval as usable access.
 
-[Governance request forms](docs/gallery.md#governance-request-forms) show guided authoring,
+[Governance request forms](docs/gallery.md#governance-request-forms) show authoring with text,
+single-choice and multiple-choice fields, optional Other write-ins,
 requester review, and historical single/bulk answer evidence without equating answers with authority.
 [Screenshot maintenance](docs/screenshots.md) explains capture, redaction, and the shot inventory.
 
 [Gateway policy feedback](docs/gallery.md#gateway-policy-capability-feedback) shows refused
 grant limits and shared safeguards with field-specific recovery and a retained draft. Historical
 embeddings are unverified read-only intent, not current enforcement evidence.
+
+[Deployment readiness](docs/gallery.md#deployment-readiness) separates inventory access, account
+permissions to create deployments, and subscription access to read regional quota.
 
 **Capture warning (PR #182):** the previously pending gateway-feedback shot and other refreshed
 views are inherited from merged `main`, not independently regenerated on this branch.
@@ -211,7 +223,7 @@ links below lead to the relevant guide.
 | Topic | Guide |
 | --- | --- |
 | <a id="what-is-implemented"></a><a id="roadmap"></a><a id="azure-government-from-a-commercial-deployment"></a>Capabilities and direction | [Inventory and roadmap](docs/overview.md) |
-| <a id="prerequisites"></a><a id="local-development"></a><a id="merging-into-main"></a>Local setup and contribution | [Development](docs/development.md) |
+| <a id="prerequisites"></a><a id="local-development"></a><a id="merging-into-main"></a>Local setup and contribution | [Contributing](CONTRIBUTING.md) and [development](docs/development.md) |
 | <a id="deploy-with-azd"></a>Azure provisioning and configuration | [Deployment](docs/deployment.md) |
 | Public deployment without azd | [Standalone Terraform](infra/terraform/README.md) |
 | Administrator-managed private endpoints, VNet ranges and DNS | [Private-network architecture and setup](docs/private-networking.md) |
@@ -228,8 +240,9 @@ links below lead to the relevant guide.
 
 ## Quality checks
 
-[Development and quality checks](docs/development.md#quality-checks) contains the validation commands
-and contribution rules; [CI](.github/workflows/ci.yml) defines the required checks.
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how changes move from `development` through `staging`
+to `main`. [Development and quality checks](docs/development.md#quality-checks) contains the
+validation commands, and [CI](.github/workflows/ci.yml) defines the required checks.
 Infrastructure checks include Terraform formatting/validation and mocked-provider deployment
 tests, alongside Bicep compilation. Neither is evidence of a live Azure deployment.
 
