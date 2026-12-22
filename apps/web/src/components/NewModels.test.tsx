@@ -150,7 +150,7 @@ it('asks again when an enabled policy changes, and keeps the change out until Do
   await user.clear(screen.getByRole('spinbutton', { name: 'Most for input' }))
   await user.type(screen.getByRole('spinbutton', { name: 'Most for input' }), '1.5')
   await user.click(screen.getByRole('button', { name: 'Done' }))
-  expect(await screen.findByText('Only if tokens cost at most $1.50 in per million')).toBeVisible()
+  expect(await screen.findByText('Only if input costs at most $1.50 per million tokens')).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Save' }))
   expect(api.saveOnboardingPolicy).not.toHaveBeenCalled()
   await user.click(within(await screen.findByRole('dialog', { name: 'Save and keep this policy on?' })).getByRole('button', { name: 'Save and keep on' }))

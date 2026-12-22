@@ -34,6 +34,9 @@ export function regionLabel(region: string | null | undefined) {
 export const publisherOf = (model: DeploymentModelRef) => model.modelPublisher ?? model.modelFormat
 export const modelTitle = (model: DeploymentModelRef) => `${model.modelName} · ${model.modelVersion}`
 
+/** Short enough for a list row, and without seconds nobody needs. */
+export const shortTime = (value?: string | null) => value ? new Date(value).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : 'Never'
+
 export const KIND_LABELS: Record<CatalogEventKind, string> = {
   newModel: 'New model', newVersion: 'New version', newDeploymentType: 'New deployment type',
 }
@@ -158,7 +161,7 @@ export function describeSafety(policy: OnboardingPolicyInput) {
     limits.minimumAgeHours ? `Waits ${limits.minimumAgeHours} hour${limits.minimumAgeHours === 1 ? '' : 's'} after a model appears` : 'As soon as a model appears',
     `At most ${limits.maxAutomaticDeployments} in any 30 days`,
     limits.maxInputPrice != null || limits.maxOutputPrice != null
-      ? `Only if tokens cost at most ${[limits.maxInputPrice != null && `${price(limits.maxInputPrice)} in`, limits.maxOutputPrice != null && `${price(limits.maxOutputPrice)} out`].filter(Boolean).join(' and ')} per million`
+      ? `Only if ${[limits.maxInputPrice != null && `input costs at most ${price(limits.maxInputPrice)}`, limits.maxOutputPrice != null && `output costs at most ${price(limits.maxOutputPrice)}`].filter(Boolean).join(' and ')} per million tokens`
       : 'Any price, if the price list has one',
     ...(policy.deployment.skuPreference.some(isProvisioned)
       ? [limits.maxMonthlyCost != null ? `Provisioned capacity up to ${price(limits.maxMonthlyCost)} a month` : 'Never provisioned capacity, because no monthly limit is set'] : []),

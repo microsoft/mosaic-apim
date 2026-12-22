@@ -5,10 +5,9 @@ import type { ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMosaicApi } from '../api'
 import {
-  capabilityLabel, describeLimit, describePrice, historyLabel, KIND_LABELS, modelTitle, outcomeBadge, publisherOf, regionLabel, skuLabel, upgradeLabel,
+  capabilityLabel, describeLimit, describePrice, historyLabel, KIND_LABELS, modelTitle, outcomeBadge, publisherOf, regionLabel, shortTime, skuLabel, upgradeLabel,
 } from '../model-onboarding'
 import type { CatalogEventView, OnboardingPlan, PlanCheck } from '../onboarding-api'
-import { formatTimestamp } from '../publication-state'
 import { ErrorState } from './AsyncState'
 import styles from './ModelOnboarding.module.css'
 
@@ -23,7 +22,7 @@ function PlanSentences({ plan, done }: { plan: OnboardingPlan; done?: boolean })
   return <>
     <ol className={styles.steps}>
       <li><strong>{done ? 'Deployed' : 'Deploy'} in Azure.</strong> {configuration.model.modelName} ({configuration.model.modelVersion}) on {endpointName} as{' '}
-        <span className={styles.name} data-deployment-identifier>{configuration.deploymentName}</span>: {skuLabel(configuration.skuName)}, capacity {configuration.capacity.toLocaleString()}.{' '}
+        <span className={styles.name}>{configuration.deploymentName}</span>: {skuLabel(configuration.skuName)}, capacity {configuration.capacity.toLocaleString()}.{' '}
         {upgradeLabel(configuration.versionUpgradeOption)}.</li>
       {exposure.publication && <li><strong>{done ? 'Published' : 'Publish'}.</strong> On {exposure.gatewayName ?? 'a gateway'}, limited to {describeLimit(exposure.publication)}.</li>}
       {exposure.kind === 'pool' && <li><strong>{done ? 'Added' : 'Add'} to a pool.</strong> {exposure.joinsExistingModel
@@ -72,7 +71,7 @@ function Summary({ view }: { view: CatalogEventView }) {
       <p>{advisory.output.summary}</p>
       {advisory.output.points.length > 0 && <ul>{advisory.output.points.map(point => <li key={point.explanation}>{point.explanation}</li>)}</ul>}
       {advisory.output.missingInformation.length > 0 && <Text className={styles.muted}>Not known: {advisory.output.missingInformation.join('; ')}</Text>}
-      <Text size={200} className={styles.muted}>Written by {advisory.advisorName ?? 'your governed model'} on {formatTimestamp(advisory.generatedAt)} from the facts on this page.
+      <Text size={200} className={styles.muted}>Written by {advisory.advisorName ?? 'your governed model'} on {shortTime(advisory.generatedAt)} from the facts on this page.
         It doesn't decide anything.{summary.data?.outOfDate && ' The facts have changed since.'}</Text>
     </> : <Text>Ask your governed model to say what this model is, what it costs and how it compares. It gets only the facts on this page.</Text>}
     {available && <div className={styles.actions}><Button disabled={write.isPending} onClick={() => write.mutate()}>
@@ -106,7 +105,7 @@ export function NewModelDetail({ view, onWritePolicy }: { view: CatalogEventView
     <div className={styles.headline}><h3>{modelTitle(event.model)}</h3>
       <Badge appearance="outline" color={event.kind === 'newModel' ? 'brand' : 'informative'}>{KIND_LABELS[event.kind]}</Badge>
       <Badge appearance="tint" color={badge.color}>{badge.label}</Badge></div>
-    <Text className={styles.muted}>{[publisherOf(event.model), event.endpointName, regionLabel(event.location), plan?.resolution.environmentName, `found ${formatTimestamp(event.detectedAt)}`].filter(Boolean).join(' · ')}</Text>
+    <Text className={styles.muted}>{[publisherOf(event.model), event.endpointName, regionLabel(event.location), plan?.resolution.environmentName, `found ${shortTime(event.detectedAt)}`].filter(Boolean).join(' · ')}</Text>
     {event.addedSkuName && <Text>Azure now offers {skuLabel(event.addedSkuName)} for this version.</Text>}
     {act.isError && <ErrorState context="action" title="Nothing was changed" error={act.error} announcementKey={act.submittedAt} />}
 
@@ -120,7 +119,7 @@ export function NewModelDetail({ view, onWritePolicy }: { view: CatalogEventView
 
     {plan && (outcome === 'staged' || outcome === 'waiting') && <>
       {plan.reason && <MessageBar intent="warning" layout="multiline"><MessageBarBody>{plan.reason}{plan.policy.mode === 'autoApply' && ' So it is waiting for you.'}</MessageBarBody></MessageBar>}
-      <p className={styles.lead}>{outcome === 'waiting' ? `This deploys automatically after ${formatTimestamp(plan.notBefore)}.`
+      <p className={styles.lead}>{outcome === 'waiting' ? `This deploys automatically after ${shortTime(plan.notBefore)}.`
         : blocked ? "This plan can't run yet." : 'A plan is ready. Approve it and MOSAIC does the rest.'}</p>
       <Card title="What will happen" aside={<Text className={styles.muted}>From the policy “{plan.policy.name}”</Text>}><PlanSentences plan={plan} /></Card>
       <div className={styles.actions}>
@@ -128,7 +127,7 @@ export function NewModelDetail({ view, onWritePolicy }: { view: CatalogEventView
         {button('Dismiss', 'dismiss')}{button('Check again', 'refresh')}{byHand('Deploy it yourself instead')}
       </div>
       <Text className={styles.muted}>{act.isPending ? 'Checking Azure again…' : 'Approving creates a billed Azure deployment.'}</Text>
-      <Card title="Checked for this plan" aside={<Text className={styles.muted}>{formatTimestamp(plan.resolution.resolvedAt)}</Text>}>
+      <Card title="Checked for this plan" aside={<Text className={styles.muted}>{shortTime(plan.resolution.resolvedAt)}</Text>}>
         <Checks checks={plan.resolution.checks} />
         <Text>Price: {describePrice(plan.resolution.price)}</Text>
         <Text className={styles.muted}>MOSAIC checks all of this again when you approve. If anything has changed, it stops and shows you the new plan.</Text>
@@ -160,8 +159,8 @@ export function NewModelDetail({ view, onWritePolicy }: { view: CatalogEventView
     </>}
 
     {plan && <Card title="What happened"><ol className={styles.history}>
-      <li><span className={styles.muted}>{formatTimestamp(event.detectedAt)}</span><span>{event.detectedBy === 'schedule' ? 'Found by the scheduled check' : 'Found when an administrator read the catalog'}</span></li>
-      {plan.history.map((item, index) => <li key={index}><span className={styles.muted}>{formatTimestamp(item.at)}</span>
+      <li><span className={styles.muted}>{shortTime(event.detectedAt)}</span><span>{event.detectedBy === 'schedule' ? 'Found by the scheduled check' : 'Found when an administrator read the catalog'}</span></li>
+      {plan.history.map((item, index) => <li key={index}><span className={styles.muted}>{shortTime(item.at)}</span>
         <span>{historyLabel(item.action)}{item.note && `. ${item.note}`}</span></li>)}</ol></Card>}
     <details className={styles.technical}><summary>Technical details</summary><dl className={styles.facts}>
       <div><dt>Model format</dt><dd>{event.model.modelFormat}</dd></div>

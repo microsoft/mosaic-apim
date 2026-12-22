@@ -53,6 +53,7 @@ from mosaic_api.services.onboarding_rules import (
     choose_capacity,
     deployment_name,
     publisher_name,
+    sku_label,
 )
 from mosaic_api.services.pricing import PricingService
 
@@ -248,21 +249,21 @@ class OnboardingResolver:
         for wanted in policy.deployment.sku_preference:
             sku = offered.get(wanted.casefold())
             if sku is None:
-                reasons.append(f"{wanted} isn't offered for it")
+                reasons.append(f"{sku_label(wanted)} isn't offered for it")
                 continue
             capacity, reason = choose_capacity(
                 sku.capacity, sku.quota, policy.deployment.capacity
             )
             if capacity is None:
-                reasons.append(f"{sku.name}: {catalogue.quota_error or reason}")
+                reasons.append(f"{sku_label(sku.name)}: {catalogue.quota_error or reason}")
                 continue
             assert sku.quota is not None
             checks.append(
                 _check(
                     "quota",
                     "pass",
-                    f"{_amount(sku.quota.available)} of {_amount(sku.quota.limit)} {sku.name} "
-                    f"quota is free. The plan uses {capacity}.",
+                    f"{_amount(sku.quota.available)} of {_amount(sku.quota.limit)} "
+                    f"{sku_label(sku.name)} quota is free. The plan uses {capacity}.",
                 )
             )
             return sku, capacity
@@ -494,7 +495,7 @@ class OnboardingResolver:
 
 
 def _amount(value: float) -> str:
-    return f"{value:g}"
+    return f"{value:,.10g}"
 
 
 def _listing_check(model: DeployableModel) -> PlanCheck:

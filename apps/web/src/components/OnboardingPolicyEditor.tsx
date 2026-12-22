@@ -105,7 +105,7 @@ function DeployPart({ policy, onChange, choices }: PartProps & { choices?: Onboa
         : <><Text>but no more than</Text><NumberInput label="Most capacity" placeholder="No ceiling" value={capacity.ceiling} onChange={ceiling => set({ capacity: { ...capacity, ceiling } })} /></>}</div>
       <Text size={200} className={styles.muted}>For most pay-as-you-go models, one unit is 1,000 tokens a minute. Taking all the free quota leaves none for the next model.</Text></div></Row>
     <Row label="Name"><div className={styles.tight}><Input aria-label="Deployment name" value={deployment.nameTemplate} onChange={(_, data) => set({ nameTemplate: data.value })} />
-      <Text size={200} className={styles.muted}>{'{model} and {version} are filled in, and are both needed so that versions never share a name. {sku} is optional.'}</Text></div></Row>
+      <Text size={200} className={styles.muted}>{'{model} and {version} are filled in, and are both needed so that versions never share a name. {sku} adds the deployment type.'}</Text></div></Row>
     <Row label="Later upgrades" hint="Of this deployment"><Select aria-label="Later upgrades" value={deployment.versionUpgradeOption} onChange={(_, data) => set({ versionUpgradeOption: data.value as typeof deployment.versionUpgradeOption })}>
       {['NoAutoUpgrade', 'OnceCurrentVersionExpired', 'OnceNewDefaultVersionAvailable'].map(item => <option key={item} value={item}>{upgradeLabel(item)}</option>)}</Select></Row>
   </div>

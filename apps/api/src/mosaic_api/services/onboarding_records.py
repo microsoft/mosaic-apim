@@ -22,6 +22,7 @@ from mosaic_api.notifications import (
     NotificationTemplateData,
 )
 from mosaic_api.services.notification_events import build_notification_event
+from mosaic_api.services.onboarding_rules import sku_label
 
 ORIGIN = "modelOnboarding"
 
@@ -77,7 +78,8 @@ def detected_notification(events: Sequence[CatalogEvent], total: int) -> Notific
     listed = ", ".join(names) + (f" and {more} more" if more > 0 else "")
     if total == 1 and first.kind == "newDeploymentType":
         summary = (
-            f"{first.endpoint_name} now offers {first.added_sku_name} for {listed}. "
+            f"{first.endpoint_name} now offers {sku_label(first.added_sku_name or '')} for "
+            f"{listed}. "
             "Open New models to see what MOSAIC did about it."
         )
     else:

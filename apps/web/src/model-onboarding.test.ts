@@ -38,7 +38,7 @@ describe('a policy in sentences', () => {
       'Never in production', 'At any time of day', 'Waits 24 hours after a model appears', 'At most 3 in any 30 days', 'Any price, if the price list has one',
     ])
     expect(describeSafety(automatic({}, ['ProvisionedManaged'])).at(-1)).toBe('Never provisioned capacity, because no monthly limit is set')
-    expect(describeSafety(automatic({ maxInputPrice: 1 })).at(-1)).toContain('$1.00 in')
+    expect(describeSafety(automatic({ maxInputPrice: 1 })).at(-1)).toBe('Only if input costs at most $1.00 per million tokens')
   })
   it('sums up a preview', () => {
     const item = { eventId: 'e', model: plan.resolution.configuration!.model, endpointName: 'x', reasons: [] }

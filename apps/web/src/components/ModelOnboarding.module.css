@@ -27,6 +27,7 @@
 .card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; padding: 18px 20px; border: 1px solid var(--mosaic-border); border-radius: 12px; background: var(--mosaic-surface); }
 .cardHead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 16px; }
 .card h4 { margin: 0; font-size: 16px; font-weight: 600; }
+.card h4 svg { margin-inline-end: 4px; vertical-align: -0.15em; }
 .card p { margin: 0; line-height: 1.55; }
 
 .steps { display: grid; gap: 10px; margin: 0; padding-inline-start: 22px; line-height: 1.55; overflow-wrap: anywhere; }

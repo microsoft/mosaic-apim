@@ -10,7 +10,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-import httpx
 from aoai_double import AI_RESOURCE_ID, FakeDeploymentServices, role_assignment
 from apim_double import APIM_PRINCIPAL_ID, CONTRIBUTOR_PERMISSIONS, RESOURCE_ID, FakeApim
 from conftest import (
@@ -91,28 +90,6 @@ def catalog_model(
     }
 
 
-class OnboardingAzure(FakeDeploymentServices):
-    """Azure reports a created deployment's capabilities, which publishing depends on."""
-
-    def handler(self, request: httpx.Request) -> httpx.Response:
-        try:
-            return super().handler(request)
-        finally:
-            for item in self.deployments:
-                model = item["properties"].get("model") or {}
-                listed = next(
-                    (
-                        entry
-                        for entry in self.models
-                        if (entry["name"], entry["version"])
-                        == (model.get("name"), model.get("version"))
-                    ),
-                    None,
-                )
-                if item["name"] in self._created_names and listed is not None:
-                    item["properties"]["capabilities"] = listed["capabilities"]
-
-
 async def _yield(_seconds: float) -> None:
     """No waiting, but the deployment and publish tasks still get their turn."""
     await asyncio.sleep(0)
@@ -132,7 +109,7 @@ class Clock:
 class OnboardingEstate:
     def __init__(self, *, hosting_verified: bool = True) -> None:
         self.clock = Clock()
-        self.azure = OnboardingAzure()
+        self.azure = FakeDeploymentServices()
         self.azure.models = [catalog_model("gpt-4o", OLD)]
         # The gateway's identity may call the account, as it must before anything is published.
         self.azure.role_assignments.append(

@@ -474,6 +474,9 @@ class ModelOnboardingService:
             self._repository.list_plans(actor.tenant_id),
         )
         by_event = {plan.event_id: plan for plan in plans}
+        # Newest first, and by name among models one read found.
+        events.sort(key=lambda item: (item.model.model_name.casefold(), item.model.model_version))
+        events.sort(key=lambda item: item.detected_at, reverse=True)
         return [_view(event, by_event.get(event.id)) for event in events]
 
     async def get_event(self, actor: Actor, event_id: str) -> CatalogEventView:

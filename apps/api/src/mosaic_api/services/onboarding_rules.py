@@ -28,6 +28,12 @@ def publisher_name(model: DeploymentModelRef) -> str:
     return model.model_publisher or model.model_format
 
 
+def sku_label(name: str) -> str:
+    """A deployment type in words, as the console writes it: "Global Standard"."""
+
+    return re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name.removesuffix("Managed"))
+
+
 def not_covered(policy: OnboardingPolicyInput, event: CatalogEvent) -> list[str]:
     """Why the policy leaves this event alone. Empty when it covers it."""
 

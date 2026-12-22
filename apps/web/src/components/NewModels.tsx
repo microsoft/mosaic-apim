@@ -6,10 +6,9 @@ import { useSearchParams } from 'react-router-dom'
 import { useMosaicApi } from '../api'
 import { useEnvironmentCatalog } from '../environments'
 import {
-  describeDeployment, describeEndpoints, describeExposure, describeMatch, describeMode, describeSafety, KIND_LABELS, modelTitle, outcomeBadge, type PolicyNames,
+  describeDeployment, describeEndpoints, describeExposure, describeMatch, describeMode, describeSafety, KIND_LABELS, modelTitle, outcomeBadge, type PolicyNames, shortTime,
 } from '../model-onboarding'
 import type { CatalogEvent, CatalogEventView, OnboardingPolicy, OnboardingStatus } from '../onboarding-api'
-import { formatTimestamp } from '../publication-state'
 import { ErrorState, Loading } from './AsyncState'
 import { NewModelDetail } from './NewModelDetail'
 import { OnboardingPolicyEditor, PolicyRows } from './OnboardingPolicyEditor'
@@ -44,7 +43,7 @@ function Switches({ status }: { status: OnboardingStatus }) {
           {settings.watchEnabled && <Select size="small" aria-label="How often" value={hours} disabled={save.isPending} onChange={(_, data) => save.mutate({ watchIntervalHours: Number(data.value) })}>
             {[...(INTERVALS.some(([value]) => value === hours) ? [] : [[hours, `every ${hours} hours`] as const]), ...INTERVALS].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</Select>}
           <Text className={styles.muted}>{settings.watchEnabled
-            ? `${status.supportedEndpoints} endpoint${status.supportedEndpoints === 1 ? '' : 's'}. ${status.lastCheckedAt ? `Last read ${formatTimestamp(status.lastCheckedAt)}.` : 'Not read yet.'}`
+            ? `${status.supportedEndpoints} endpoint${status.supportedEndpoints === 1 ? '' : 's'}. ${status.lastCheckedAt ? `Last read ${shortTime(status.lastCheckedAt)}.` : 'Not read yet.'}`
             : 'Off. MOSAIC reads a catalog only when someone selects Discover changes.'}</Text></div>
       </div>
       <div className={styles.switchRow}>
@@ -150,7 +149,7 @@ export function NewModels() {
           { key: 'how', title: 'Ask first?', text: describeMode(item) }, { key: 'safety', title: 'Safety limits', text: describeSafety(item) },
         ]} />
         <div className={styles.actions}><Button appearance="primary" onClick={() => workbench.open('edit', item.id)}>Edit</Button><Button onClick={() => setRemoving(item)}>Delete</Button></div>
-        <Text size={200} className={styles.muted}>Last changed {formatTimestamp(item.updatedAt)}. Plans already prepared keep the policy as it was.</Text>
+        <Text size={200} className={styles.muted}>Last changed {shortTime(item.updatedAt)}. Plans already prepared keep the policy as it was.</Text>
       </div>} />
       : <ResourceWorkbench title="New models" description="Everything MOSAIC found on your Azure endpoints since their first read, and what happened to it."
         toolbar={<div className={styles.toggles} role="group" aria-label="Filter">{filters.map(item => <ToggleButton key={item.key} size="small" shape="circular" checked={filter === item.key}
@@ -161,7 +160,7 @@ export function NewModels() {
         emptySelection={needsYou ? `${needsYou} ${needsYou === 1 ? 'model needs' : 'models need'} you. Select one to see its plan.` : 'Select a model to see what was found and what MOSAIC did about it.'}
         missingSelection={events.isPending ? <Loading label="Loading this model" /> : filter !== 'all' ? "This model doesn't match the filter." : 'This model is no longer listed here.'}
         renderListItem={item => { const badge = outcomeBadge(item); return <div className={styles.listRow}><strong>{modelTitle(item.event.model)}</strong>
-          <span className={styles.listMeta}>{item.event.endpointName} · {formatTimestamp(item.event.detectedAt)}</span>
+          <span className={styles.listMeta}>{item.event.endpointName} · {shortTime(item.event.detectedAt)}</span>
           <span className={styles.badges}><Badge appearance="outline" color={item.event.kind === 'newModel' ? 'brand' : 'informative'}>{KIND_LABELS[item.event.kind]}</Badge>
             <Badge appearance="tint" color={badge.color}>{badge.label}</Badge></span></div> }}
         renderDetail={item => <NewModelDetail key={item.event.id} view={item} onWritePolicy={() => writePolicy(item.event)} />} />}

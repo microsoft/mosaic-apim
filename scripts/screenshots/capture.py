@@ -1213,7 +1213,7 @@ SHOTS: list[Shot] = [
             click_button("Change safety limits"),
             wait_for_text("Allow this policy to deploy on production endpoints"),
         ),
-        height=1100,
+        height=1300,
     ),
     Shot(
         "console-deploy-model",
