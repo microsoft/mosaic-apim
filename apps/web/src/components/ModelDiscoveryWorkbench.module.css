@@ -1,0 +1,263 @@
+.page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  color: var(--mosaic-text);
+}
+
+.back {
+  justify-self: start;
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px 24px;
+}
+
+.header > div {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.header h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.header p {
+  max-width: 75ch;
+  margin: 6px 0 0;
+  color: var(--mosaic-text-muted);
+  line-height: 1.5;
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tableScroll {
+  container: discovery-table / inline-size;
+  overflow-x: auto;
+  border: 1px solid var(--mosaic-edge);
+  border-radius: var(--mosaic-radius-panel);
+  background: var(--mosaic-surface);
+  box-shadow: var(--mosaic-shadow);
+}
+
+.tableScroll:focus-visible {
+  outline: 2px solid var(--mosaic-primary);
+  outline-offset: 2px;
+}
+
+.table {
+  width: 100%;
+  min-width: 860px;
+  border-collapse: collapse;
+}
+
+.table th,
+.table td {
+  padding: 12px 10px;
+  border-bottom: 1px solid var(--mosaic-border-soft);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.table thead th {
+  color: var(--mosaic-text-muted);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* A version is a row header, but it reads as part of the row, not of the tinted heading. */
+.table tbody th {
+  background: none;
+  color: var(--mosaic-text);
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+/* Tint rows, not cells: translucent tints overlap where cells meet. */
+.table .openRow {
+  background: var(--mosaic-primary-soft);
+}
+
+.table .openRow > * {
+  border-bottom-color: transparent;
+}
+
+.expander {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.expander:focus-visible {
+  border-radius: 4px;
+  outline: 2px solid var(--mosaic-primary);
+  outline-offset: 4px;
+}
+
+.expander svg {
+  flex: none;
+}
+
+.expander strong,
+.expander small,
+.fact small,
+.line {
+  display: block;
+}
+
+.expander small,
+.fact small,
+.muted {
+  color: var(--mosaic-text-muted);
+}
+
+.fact {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.yes, .no, .unknown, .gone {
+  flex: none;
+  margin-top: 1px;
+  font-size: 18px;
+}
+
+.yes { color: var(--mosaic-success); }
+.no { color: var(--mosaic-text-muted); }
+.unknown { color: var(--mosaic-warning); }
+.gone { color: var(--mosaic-danger); }
+
+.table .expandedRow {
+  background: var(--mosaic-surface-subtle);
+}
+
+.table .expanded {
+  padding: 0;
+}
+
+/* The table may scroll sideways, but the form stays inside the visible width. */
+.panel {
+  position: sticky;
+  left: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 20px 40px;
+  box-sizing: border-box;
+  width: 100cqw;
+  padding: 20px 24px 24px;
+}
+
+.panel h3,
+.evidence h4 {
+  margin: 0 0 6px;
+  font-size: 1rem;
+}
+
+.panel p {
+  margin: 0 0 12px;
+  color: var(--mosaic-text-muted);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.draft {
+  display: grid;
+  gap: 16px;
+}
+
+.draft p {
+  margin: 0;
+}
+
+.draftFields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 12px 16px;
+}
+
+.centers {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.centers legend {
+  padding: 0;
+}
+
+.centerList {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr));
+  max-height: 220px;
+  margin-top: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--mosaic-border-soft);
+  border-radius: 12px;
+  background: var(--mosaic-surface);
+}
+
+.centerList > p {
+  padding: 8px 12px;
+}
+
+.saveBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--mosaic-border-soft);
+  border-radius: 14px;
+  background: var(--mosaic-surface);
+}
+
+.saveBar[data-unsaved] {
+  border-color: var(--mosaic-primary);
+}
+
+.saveBar [role='status'] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.saveActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@container discovery-table (max-width: 720px) {
+  .panel {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 16px;
+  }
+}

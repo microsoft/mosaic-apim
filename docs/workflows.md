@@ -6,6 +6,7 @@ The diagrams distinguish **saved intent**, **applied gateway configuration**, an
 feedback**. Moving through one does not automatically complete the others.
 
 - [Onboard and publish a model](#onboard-and-publish-a-model)
+- [Discover a new model version](#discover-a-new-model-version)
 - [Set up an Entra-backed cost center](#set-up-an-entra-backed-cost-center)
 - [Inherit Automatic access](#inherit-automatic-access)
 - [Request access and make it effective](#request-access-and-make-it-effective)
@@ -30,6 +31,20 @@ new Azure model deployment requires endpoint opt-in, permission/quota checks, an
 billing-aware review; it does not complete publication, grants, or pool membership.
 
 See [gateways](gateways.md), [model endpoints](model-endpoints.md), and [model publishing](model-publishing.md).
+
+## Discover a new model version
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/workflow-model-discovery-dark.png">
+  <img src="images/diagrams/workflow-model-discovery.png" width="100%" alt="Discover a new model version. Discover and draft, with nothing changed in Azure, on a gateway or in access: 1 read the account's model catalog and deployments, 2 compare with the last complete read, 3 review a version's catalog, deployment, publication and access, 4 save a draft with an environment, gateway and cost centers. Act on it later, each with its own review: 5 deploy in Azure, 6 plan and explicitly apply the publication on a gateway, 7 grant access for each cost center that should call it.">
+</picture>
+
+Discovery reads one registered Azure account when an administrator asks. A listed version isn't a
+deployment, and a deployment isn't access. A draft records intent only, so steps 5 to 7 are done
+separately. A model can serve several cost centers, and publishing it needs none.
+
+See [model endpoints](model-endpoints.md#discover-model-changes) and the
+[walkthrough](walkthroughs/new-model-version.md).
 
 ## Set up an Entra-backed cost center
 

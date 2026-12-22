@@ -315,3 +315,8 @@
   font-weight: 600;
   background: var(--mosaic-surface-subtle);
 }
+
+/* The detail pane lets any word break, which squeezes table columns to slivers. Tables scroll instead. */
+.page :global(.table-scroll) table {
+  overflow-wrap: break-word;
+}

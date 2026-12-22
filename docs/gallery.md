@@ -23,12 +23,13 @@ changes, regenerate them and update their descriptions as described in
 
 ## Light and dark
 
-The blue mosaic-tile mark anchors collapsible primary navigation in both apps. Section menus
-separate administrative workflows; the portal opens on Usage & cost, with model-first lists
-and accessible detail drawers that leave the page layout in place.
+The mosaic-tile mark tops a compact navigation rail in both apps, which expands to show labels.
+Section menus separate administrative workflows; the portal opens on Usage & cost, with
+model-first lists and accessible detail drawers that leave the page layout in place.
 
-Both apps follow the operating system's light or dark setting, and the console can pin either
-one using the sidebar's **Light / Dark / System** controls or **Settings > Appearance**.
+Both apps follow the operating system's light or dark setting. The rail's appearance menu pins
+**Light**, **Dark**, or **System**, or switches to a person's own **Custom** colors. An
+administrator can replace the light and dark colors for everyone in **Settings > Appearance**.
 
 <table>
   <tr>
@@ -40,9 +41,10 @@ one using the sidebar's **Light / Dark / System** controls or **Settings > Appea
     <td><img src="images/screenshots/console-dashboard-dark.png" alt="The console overview in the dark theme"></td>
   </tr>
   <tr>
-    <td colspan="2"><b>Console overview.</b> Registered identity counts open their corresponding
-    Identity sections. Gateway usage, cost and forecast, telemetry freshness, rankings, budgets,
-    pools needing attention, and environment inventory summarize the fictional estate.</td>
+    <td colspan="2"><b>Console overview.</b> Pending requests and registered identity counts open
+    their sections. One request figure leads the week's usage beside its daily graph; cost and
+    forecast, telemetry freshness, rankings, budgets, pools needing attention, and environment
+    inventory summarize the fictional estate.</td>
   </tr>
   <tr>
     <td><img src="images/screenshots/portal-catalog-light.png" alt="The portal catalog in the light theme"></td>
@@ -52,6 +54,17 @@ one using the sidebar's **Light / Dark / System** controls or **Settings > Appea
     <td colspan="2"><b>Portal catalog.</b> Model-first rows group known offerings and show their
     clouds, environments, and existing access. Search and cloud/environment/cost-center/type filters narrow the list;
     access options open in an overlay drawer without rearranging the catalog.</td>
+  </tr>
+  <tr>
+    <td><img src="images/screenshots/console-appearance.png" alt="Settings Appearance in a person's custom coral palette, with six color fields, a live preview, and contrast results"></td>
+    <td><img src="images/screenshots/portal-custom-colors.png" alt="The portal's custom colors dialog with a draft teal palette, its preview, and contrast results"></td>
+  </tr>
+  <tr>
+    <td><b>Custom colors, console.</b> Choose six colors and see a preview and each text pair's
+    contrast before saving; here a person's saved palette recolors the whole console. The same page
+    sets the organization's light and dark colors.</td>
+    <td><b>Custom colors, portal.</b> Portal users reach the same editor from the account menu.
+    This draft is never saved, so the catalog behind it keeps the built-in colors.</td>
   </tr>
 </table>
 
@@ -89,9 +102,6 @@ one using the sidebar's **Light / Dark / System** controls or **Settings > Appea
 ## Administrator console
 
 ### Gateway policy capability feedback
-
-**Capture warning (PR #182):** this previously pending shot is inherited from merged `main`,
-not independently regenerated on this branch.
 
 <img src="images/screenshots/console-gateway-limit-refusal.png" width="720" alt="A retained new-grant draft with separate grant-limit and shared-publication-safeguard refusals for historical unverified embeddings">
 
@@ -251,6 +261,21 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       <img src="images/screenshots/console-deployment-readiness.png" alt="Endpoint deployment readiness showing verified inventory read, missing account deployment write, and unverified subscription quota access">
       <p><b>Deployment readiness.</b> See which identity needs permission and whether it belongs on
       the Azure account or subscription. An unverified quota read does not mean quota is exhausted.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <a id="model-discovery"></a>
+      <img src="images/screenshots/console-model-discovery.png" alt="Table of exact model versions with columns for change, provider catalog, Azure deployment, publication, caller access and draft">
+      <p><b>Discover model changes.</b> See which exact versions are new, changed or gone from an
+      Azure account, and how far each has got: listed, deployed, published, or callable.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <img src="images/screenshots/console-model-discovery-draft.png" alt="An expanded model version with its onboarding draft: environment, gateway, ticked cost centers including General, and a bar saying the draft is saved">
+      <p><b>Draft a rollout.</b> Record the environment, gateway and any number of cost centers
+      meant for a version. Saving a draft doesn't deploy, publish, or grant access.</p>
     </td>
   </tr>
   <tr>
@@ -670,9 +695,9 @@ of the main review; Technical execution retains the complete target and resource
 
 ## End-user portal
 
-The portal shares the console's cool-neutral palette, blue-tinted glass navigation, rounded
-controls, and full-width workspace. Choose Light, Dark, or System beside the account menu;
-resource lists, forms, and connection drawers remain solid for readability.
+The portal shares the console's palette, compact rail, frosted top bar, glass panels, and
+full-width workspace. Choose Light, Dark, System, or your own Custom colors from the rail's
+appearance menu; connection drawers and dialogs remain solid for readability.
 
 <table>
   <tr>
