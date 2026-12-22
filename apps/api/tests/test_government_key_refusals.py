@@ -383,7 +383,7 @@ class TestEndpoints:
         self, world: KeyWorld, cloud: dict[str, Any]
     ) -> None:
         # The request schema refuses its connection, and the service refuses it without one.
-        with pytest.raises((ValidationError, SchemaError), match="connection|Government"):
+        with pytest.raises((ValidationError, SchemaError), match=r"connection|Government"):
             await world.service.register(
                 ACTOR,
                 ModelEndpointCreate.model_validate(
