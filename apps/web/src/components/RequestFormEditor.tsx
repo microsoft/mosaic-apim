@@ -77,7 +77,7 @@ export function RequestFormEditor({ resources, environments }: {
     retry: false,
     onSuccess: saved => {
       client.setQueryData(['request-form'], saved)
-      setNotice(`Published request form v${saved.revision}. ${saved.definition.enabled ? 'Matching new requests record this form for human review.' : 'No new requests will collect this form.'} Existing requests, grants and policy revisions are unchanged.`)
+      setNotice(`Published request form v${saved.revision}. ${saved.definition.enabled ? 'Matching new requests now record these answers.' : 'No new requests will collect this form.'} Existing requests and grants are unchanged. Approval policies that check answers wait for a person on new requests until you recheck them.`)
       setDraft(null); setBaseline(null)
     },
   })
@@ -270,9 +270,9 @@ export function RequestFormEditor({ resources, environments }: {
       {draft.questions.map(item => <section className="governance-question" key={item.id}><h4>{item.label}</h4>
         <Text>{kindLabels[item.kind]}{'options' in item && choiceDescription(item)} · {item.required ? 'Required' : 'Optional'} · {item.scope.resourceKinds.length ? item.scope.resourceKinds.join(', ') : 'All types'} · {item.scope.environments.join(', ') || 'All environments'} · {item.scope.resources.length ? `${item.scope.resources.length} exact offering(s)` : 'All matching offerings'}</Text>
       </section>)}
-      <Text>Matching new form-bearing requests require human single/bulk review in Phase 1. Automatic policies do not evaluate these answers. Existing no-form requests and policy revisions are unchanged. Approval creates grant intent only; gateway apply stays separate.</Text>
+      <Text>A person reviews matching new requests unless an approval policy checks these answers. A policy that checks an earlier version of this form stops approving new requests until you recheck it. Approval creates grant intent only; gateway apply stays separate.</Text>
       <Text>A charge reference is informational. The existing eligible cost-center selector alone binds charging. No answers grant identity, membership, funding eligibility, scope or relaxed limits. No credentials/uploads/datasets.</Text>
-      {draft.enabled && !baseline?.enabled && <Checkbox label="Enable this form and require human review for matching new requests"
+      {draft.enabled && !baseline?.enabled && <Checkbox label="Enable this form for matching new requests"
         checked={confirmed} onChange={(_, data) => setConfirmed(data.checked === true)} />}
     </div>}
     {step > 0 && <div className="governance-actions"><Button disabled={publish.isPending} onClick={() => setStep(step - 1)}>Previous step</Button></div>}

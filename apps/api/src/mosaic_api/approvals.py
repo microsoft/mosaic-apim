@@ -12,6 +12,7 @@ from mosaic_api.domain import (
     EntitlementResourceKind,
     Entity,
     MosaicModel,
+    QuestionId,
     ResourceSummary,
 )
 from mosaic_api.scheduling import UtcInstant, WeeklySchedule
@@ -19,7 +20,7 @@ from mosaic_api.scheduling import UtcInstant, WeeklySchedule
 MAX_BULK_APPROVALS = 100
 APPROVAL_EXECUTION_CONCURRENCY = 4
 POLICY_SYSTEM_ACTOR = "system:approval-policies"
-APPROVAL_EVALUATOR_VERSION = "1"
+APPROVAL_EVALUATOR_VERSION = "2"
 APPROVAL_PROMPT_VERSION = "1"
 
 RecordId = Annotated[str, Field(min_length=1, max_length=256)]
@@ -28,6 +29,14 @@ BulkApprovalStatus = Literal[
     "approved", "alreadyApproved", "conflict", "validationFailed", "failed"
 ]
 ApprovalOrigin = Literal["manual", "bulk", "policy"]
+ApprovalAnswerOperator = Literal["oneOf", "onlyFrom", "acknowledged"]
+ApprovalAnswerStatus = Literal["matched", "notMatched", "notAnswered", "writeIn", "invalid"]
+
+
+def _absent(value: object) -> bool:
+    """Keep documents written without an optional field unchanged."""
+
+    return value is None
 
 
 class ApprovalBlocker(MosaicModel):
@@ -160,6 +169,61 @@ class ApprovalGrantTemplate(MosaicModel):
     note: str | None = Field(default=None, max_length=1000)
 
 
+class ApprovalAnswerCondition(MosaicModel):
+    """One check on a structured answer. Typed text can never be a condition.
+
+    ``onlyFrom`` needs every selected option to be accepted, so an accepted choice can't hide an
+    unaccepted one.
+    """
+
+    question_id: QuestionId
+    operator: ApprovalAnswerOperator
+    option_ids: list[QuestionId] = Field(default_factory=list, max_length=12)
+
+    @model_validator(mode="after")
+    def _operator_options(self) -> Self:
+        if len(set(self.option_ids)) != len(self.option_ids):
+            raise ValueError("List each accepted option once")
+        if (self.operator == "acknowledged") == bool(self.option_ids):
+            raise ValueError("Choose accepted options for a choice question, and only for one")
+        return self
+
+
+class ApprovalAnswerRule(MosaicModel):
+    """Every condition must match answers recorded on this exact form version."""
+
+    form_revision: int = Field(ge=1, strict=True)
+    conditions: list[ApprovalAnswerCondition] = Field(min_length=1, max_length=20)
+
+    @model_validator(mode="after")
+    def _one_condition_per_question(self) -> Self:
+        ids = [item.question_id for item in self.conditions]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Check each question only once")
+        return self
+
+
+class ApprovalAnswerResult(MosaicModel):
+    question_id: QuestionId
+    status: ApprovalAnswerStatus
+
+
+class ApprovalAnswerEvaluation(MosaicModel):
+    """How each check went. It names no recorded answer; those stay on the request."""
+
+    form_revision: int
+    recorded_form_revision: int | None = None
+    conditions: list[ApprovalAnswerResult] = Field(default_factory=list)
+
+
+class ApprovalAnswerProvenance(MosaicModel):
+    """The exact checks a decision relied on. The answers stay in the request's snapshot."""
+
+    form_revision: int = Field(ge=1)
+    schema_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    conditions: list[ApprovalAnswerCondition] = Field(min_length=1, max_length=20)
+
+
 class ApprovalPolicyInput(MosaicModel):
     name: str = Field(min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=1000)
@@ -169,6 +233,7 @@ class ApprovalPolicyInput(MosaicModel):
     schedule: WeeklySchedule
     minimum_request_age_seconds: int = Field(default=3600, ge=0, le=31_536_000, strict=True)
     grant_template: ApprovalGrantTemplate
+    answer_rule: ApprovalAnswerRule | None = Field(default=None, exclude_if=_absent)
 
     @model_validator(mode="after")
     def _compatible_template(self) -> Self:
@@ -182,6 +247,8 @@ class ApprovalPolicyInput(MosaicModel):
 
 class ApprovalPolicy(ApprovalPolicyInput, Entity):
     entity_type: Literal["approvalPolicy"] = "approvalPolicy"
+    # Set by the service from the form version the rule names, never by a caller.
+    answer_schema_hash: str | None = Field(default=None, exclude_if=_absent)
     revision: int = Field(default=1, ge=1)
     created_by: str | None = None
     updated_by: str | None = None
@@ -207,6 +274,8 @@ class ApprovalDecisionProvenance(MosaicModel):
     batch_id: str | None = None
     policy_id: str | None = None
     policy_revision: int | None = Field(default=None, ge=1)
+    policy_name: str | None = Field(default=None, max_length=120, exclude_if=_absent)
+    answer_evidence: ApprovalAnswerProvenance | None = Field(default=None, exclude_if=_absent)
     evaluator_version: str = APPROVAL_EVALUATOR_VERSION
     context_revision: str | None = None
     matched_facts: list[str] = Field(default_factory=list, max_length=30)
@@ -224,6 +293,8 @@ class ApprovalDecisionProvenance(MosaicModel):
             raise ValueError(
                 "Policy decisions require system attribution and policy/context versions"
             )
+        if self.origin != "policy" and self.answer_evidence is not None:
+            raise ValueError("Only a policy decision relies on answer checks")
         return self
 
 
@@ -238,6 +309,7 @@ class ApprovalPolicyEvaluation(Entity):
     next_eligible_at: UtcInstant | None = None
     explanation: str = Field(max_length=2000)
     blockers: list[ApprovalBlocker] = Field(default_factory=list)
+    answers: ApprovalAnswerEvaluation | None = Field(default=None, exclude_if=_absent)
     evaluator_version: str = APPROVAL_EVALUATOR_VERSION
 
 
