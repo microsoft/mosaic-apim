@@ -1210,11 +1210,12 @@ function ModelEndpoints({ onMessage, onReview }: {
   ])
   const [anthropic, setAnthropic] = useState<AnthropicDraft>(blankAnthropicDraft)
   const [openAi, setOpenAi] = useState<OpenAiDraft>(blankOpenAiDraft)
-  // On a phone the providers' tabs scroll sideways, so the chosen one is kept in view.
+  // On a phone the providers' tabs scroll sideways, so the chosen one is kept in view. It's found by
+  // its value, because the tabs don't mark the new one as selected until after this has run.
   const providerTabs = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const tabs = providerTabs.current
-    const chosen = tabs?.querySelector<HTMLElement>('[aria-selected="true"]')
+    const chosen = tabs?.querySelector<HTMLElement>(`[role="tab"][value="${mode}"]`)
     if (tabs && chosen) {
       tabs.scrollLeft += chosen.getBoundingClientRect().left - tabs.getBoundingClientRect().left
         - (tabs.clientWidth - chosen.offsetWidth) / 2
