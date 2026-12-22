@@ -1,6 +1,6 @@
 import { Badge, Button, MessageBar, MessageBarBody, MessageBarTitle, Text } from '@fluentui/react-components'
 import {
-  ArrowUploadRegular, CheckmarkCircleFilled, CircleRegular, ClockRegular, DismissCircleRegular, LockClosedRegular,
+  ArrowUploadRegular, CheckmarkCircleFilled, CircleRegular, LockClosedRegular,
 } from '@fluentui/react-icons'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useRef } from 'react'
@@ -8,6 +8,7 @@ import { useMosaicApi } from '../api'
 import { confirmedCount, evidenceQueryKey, parseProofReport, stageLabel } from '../self-hosted-evidence'
 import type { SelfHostedCheckName, SelfHostedLimitKind, SelfHostedRuntimeReview, SelfHostedStage } from '../types'
 import { ErrorState } from './AsyncState'
+import { ReadinessChecklist } from './ReadinessChecklist'
 import styles from './RuntimeEvidence.module.css'
 
 const checks: Record<SelfHostedCheckName, { label: string; detail: string }> = {
@@ -26,15 +27,6 @@ const stages: { stage: SelfHostedStage; note: string }[] = [
   { stage: 'qualifying', note: 'Only your own grant. Needs local ingress and topology.' },
   { stage: 'open', note: 'Any grant. Needs every check, renewed every 30 days.' },
 ]
-const states = {
-  confirmed: { label: 'Confirmed', icon: <CheckmarkCircleFilled aria-hidden />, className: styles.good },
-  failed: { label: 'Failed', icon: <DismissCircleRegular aria-hidden />, className: styles.bad },
-  expired: { label: 'Expired', icon: <ClockRegular aria-hidden />, className: styles.warn },
-  unproven: { label: 'Not proven', icon: <CircleRegular aria-hidden />, className: styles.warn },
-}
-
-const day = (value?: string | null) => value ? new Date(value).toLocaleDateString(undefined, { dateStyle: 'medium' }) : '—'
-
 export function RecordProofRun({ gatewayId, runtimeId, onRecorded }: {
   gatewayId: string
   runtimeId: string
@@ -112,29 +104,16 @@ export function RuntimeEvidence({ gatewayId, runtime, onRecorded }: {
       </li>)}
     </ol>
     <Verdict runtime={runtime} />
-    <div className={styles.scroll} tabIndex={0} role="region" aria-label="Runtime checks">
-      <table className={styles.table}>
-        <thead><tr>
-          <th scope="col">Check</th><th scope="col">State</th><th scope="col">Needed to</th>
-          <th scope="col">Measured</th><th scope="col">Expires</th>
-        </tr></thead>
-        <tbody>{runtime.checks.map((item) => {
-          const state = states[item.state]
-          return <tr key={item.check}>
-            <th scope="row"><strong>{checks[item.check].label}</strong>
-              <Text block size={200}>{checks[item.check].detail}</Text>
-              {item.check === 'policy' && item.state === 'confirmed' && unseen.length > 0 && <Text block size={200}>
-                Not seen working yet: {unseen.map((kind) => limitLabels[kind]).join(', ')}
-              </Text>}
-            </th>
-            <td><span className={state.className}>{state.icon} {state.label}</span></td>
-            <td>{item.neededFor === 'qualifying' ? 'Qualify' : 'Open'}</td>
-            <td>{day(item.checkedAt)}</td>
-            <td>{day(item.expiresAt)}</td>
-          </tr>
-        })}</tbody>
-      </table>
-    </div>
+    <ReadinessChecklist label="Runtime checks" items={runtime.checks.map((item) => ({
+      key: item.check,
+      ...checks[item.check],
+      state: item.state,
+      neededTo: item.neededFor === 'qualifying' ? 'Qualify' : 'Open',
+      checkedAt: item.checkedAt ?? null,
+      expiresAt: item.expiresAt ?? null,
+      note: item.check === 'policy' && item.state === 'confirmed' && unseen.length > 0
+        && `Not seen working yet: ${unseen.map((kind) => limitLabels[kind]).join(', ')}`,
+    }))} />
     {runtime.appliedStage
       ? <RecordProofRun gatewayId={gatewayId} runtimeId={runtime.runtimeId} onRecorded={onRecorded} />
       : <Text block size={200}>After you apply, run the self-hosted verifier from a machine that can reach {runtime.ingressOrigin}, then record its report here.</Text>}
