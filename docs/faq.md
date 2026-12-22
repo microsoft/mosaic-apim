@@ -266,6 +266,20 @@ missing. You can still attach the API closed, apply your own grant to run the pr
 caller at any time. See
 [From closed to open](self-hosted-gateways.md#from-closed-to-open).
 
+## Does MOSAIC deploy new model versions by itself?
+
+No. **Model discovery** shows new and changed versions when an administrator runs it on a registered
+Azure account. The administrator can save a draft for a version, but deploying, publishing and
+granting access each stay a separate reviewed step. A listed version isn't deployed, and a deployed
+version isn't available to anyone yet. See
+[Discover model changes](model-endpoints.md#discover-model-changes).
+
+## Does a model have to belong to a cost center?
+
+No. You publish a model on a gateway, not to a cost center. Access is granted afterwards, and one
+model can serve any number of cost centers. The built-in General cost center covers grants that
+don't belong to a team. See [Cost centers](cost-centers.md).
+
 ## Can I use a provider that isn't listed, or any OpenAI-compatible one?
 
 Not for live calls yet. You can register an OpenAI-compatible endpoint with a public HTTPS address, a

@@ -101,6 +101,25 @@ async def test_unqualified_mcp_review_lists_both_links_and_never_admits_a_caller
     assert not harness.apim.writes
 
 
+async def test_changing_how_the_runtime_signs_in_to_the_server_needs_new_evidence() -> None:
+    harness, choice = await prepare()
+    await local_endpoint(harness)
+    scopes: list[str] = []
+
+    async def watch(_tenant_id: str, scope: str) -> None:
+        scopes.append(scope)
+
+    harness.service._self_hosted_evidence = watch
+    publication_id = await harness.create(runtime_target=choice)
+    await harness.service.plan(ACTOR, publication_id)
+    await harness.service.plan(ACTOR, publication_id)
+    await harness.set_endpoint(
+        auth_mode=McpAuthMode.MANAGED_IDENTITY, resource_audience="api://another-workload",
+    )
+    await harness.service.plan(ACTOR, publication_id)
+    assert scopes[0] == scopes[1] != scopes[2]
+
+
 async def test_an_mcp_application_grant_needs_every_check_not_only_the_qualifying_ones() -> None:
     harness, choice = await prepare()
     await local_endpoint(harness)

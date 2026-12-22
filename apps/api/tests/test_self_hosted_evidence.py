@@ -320,6 +320,30 @@ async def test_unpublishing_waits_for_callers_to_be_refused_locally(runtime: Run
     assert (await unpublish()).status == PublishRunStatus.SUCCEEDED
 
 
+async def test_a_fence_does_not_survive_a_later_apply(runtime: Runtime) -> None:
+    """Letting someone back in, even briefly, may leave the runtime holding that allow."""
+
+    await runtime.apply()
+    await runtime.record(CLOSED)
+    own = await runtime.harness.grant(ACTOR.object_id)
+    await runtime.apply()
+    await runtime.disable(own)
+    await runtime.apply()
+    await runtime.record({}, fence="confirmed")
+
+    await runtime.harness.grants.update_entitlement(ACTOR, own.id, EntitlementUpdate(enabled=True))
+    await runtime.apply()
+    await runtime.disable(own)
+    await runtime.apply()
+    service = runtime.harness.service
+    removal = await service.plan_unpublish(ACTOR, runtime.publication_id)
+    with pytest.raises(ConflictError, match="not confirmed fenced"):
+        await service.unpublish(ACTOR, runtime.publication_id, removal.id)
+    await runtime.record({}, fence="confirmed")
+    assert await service.unpublish(ACTOR, runtime.publication_id, removal.id)
+    await service.wait_for_idle()
+
+
 async def test_only_a_fresh_report_of_the_applied_configuration_is_recorded(
     runtime: Runtime,
 ) -> None:

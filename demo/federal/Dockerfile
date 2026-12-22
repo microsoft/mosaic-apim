@@ -1,5 +1,5 @@
 # Build from the repository root: docker build -f demo/federal/Dockerfile .
-FROM python:3.13.16-slim-bookworm@sha256:5024f48ba9441d4b13a95d3945abc6365538e3a31109833367a1923523c6efed AS builder
+FROM python:3.13.16-slim-bookworm@sha256:73aa5faee130c60da030e105ec971ccf57473fbd22ce73bd6fc9ba99a40b838d AS builder
 ARG PIP_INDEX_URL=https://pypi.org/simple
 WORKDIR /app
 COPY demo/federal/requirements.txt .
@@ -7,7 +7,7 @@ RUN python -m venv /app/.venv \
     && /app/.venv/bin/pip install --index-url "${PIP_INDEX_URL}" --no-cache-dir \
       --require-hashes --only-binary=:all: -r requirements.txt
 
-FROM python:3.13.16-slim-bookworm@sha256:5024f48ba9441d4b13a95d3945abc6365538e3a31109833367a1923523c6efed AS runtime
+FROM python:3.13.16-slim-bookworm@sha256:73aa5faee130c60da030e105ec971ccf57473fbd22ce73bd6fc9ba99a40b838d AS runtime
 ENV PATH="/app/.venv/bin:${PATH}" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

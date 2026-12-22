@@ -107,7 +107,8 @@ Set the tokens as environment variables, as for the
 | `MOSAIC_SMOKE_UNGRANTED_USER_RUNTIME_TOKEN` | Someone with no grant. For an MCP server, `MOSAIC_SMOKE_MCP_UNGRANTED_USER_RUNTIME_TOKEN` |
 | `MOSAIC_SMOKE_APPLICATION_INSIGHTS_TOKEN` | Yours, for `https://api.applicationinsights.io`, to look for traces |
 
-**Closed stage.** It makes no model call.
+**Closed stage.** Nothing it sends can be billed: every request that should be refused is one the
+model would reject before doing any work.
 
 ```powershell
 kubectl get pods -l app=<gateway-label> -o json > pods.json
@@ -132,10 +133,18 @@ python scripts\verify_self_hosted_runtime.py --stage traffic `
 - `--prove-limit` calls until the gateway's own limit refuses. Each run sees the first limit it
   reaches, so give your grant a small limit of the kind you want to prove, and run once per kind.
 - `--await-budget-block` waits while you block the grant's cost center, and reports how long the
-  block took to reach the runtime.
+  block took to reach the runtime. Waiting isn't billed.
+- `--application-insights-app-id` looks for this run's own calls. The verifier gives each request a
+  trace ID, so set the API's Application Insights diagnostic to the **W3C** or **Legacy** correlation
+  protocol. With correlation off, attribution can't be confirmed.
+- `--tool` and `--tool-arguments` name a safe, read-only tool to call on your MCP server. Without
+  them, the verifier calls the test fixture's `echo` and `add`, which a real server won't have.
 - `--connect-to 127.0.0.1:8443` reaches a private address through a port-forward. The certificate is
   still checked against the real name.
 - `--ca-bundle` adds the certificate authority that signed the local certificate.
+
+The token must belong to the person who holds the grant you name. The verifier reads the grant from
+what was last applied, not from its connection details, so it still works after evidence expires.
 
 If the verifier can't connect, it reports the step as not run, not as failed. A wrong answer is a
 failure, and recording it withdraws an earlier confirmation of the same check.
@@ -167,8 +176,9 @@ under their name. MOSAIC refuses a report that:
   grant and apply, and the API is attached closed again. After a configuration change, it's also how
   you start proving again.
 - **Unpublish.** A gateway that has lost contact with Azure can keep serving its last configuration.
-  So disable the grants, apply, then run `--stage fence` with the token of someone who used to have
-  access. Unpublish within an hour of recording that they're refused.
+  So disable the grants, apply, then run `--stage fence` with the token of someone whose grant you
+  disabled. Only the grant lookup's own refusal counts: a spent quota or a blocked budget can lift by
+  itself. Unpublish within an hour of recording it. Any apply in between voids it.
 
 An apply still needs MOSAIC's write access to API Management and a service-level policy this profile
 supports, even when it only closes the API. If you can't apply, stop the runtime in your cluster.

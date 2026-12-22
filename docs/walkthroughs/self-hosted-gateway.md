@@ -52,8 +52,10 @@ If you ran it without `--record`, select **Record proof run** and choose `proof.
 1. Open **Entitlements** and grant the model to yourself, with a small call limit such as 5 calls a
    minute.
 2. Review and apply the change. The review says that Apply is allowed for your own grant only.
-3. Run the [traffic stage](../self-hosted-gateways.md#run-the-verifier) with your grant's ID.
-4. The policy also has a tokens-per-minute limit. Give your grant a small one, apply, and run the
+3. Set the API's Application Insights diagnostic to the W3C or Legacy correlation protocol, so that
+   the verifier can find its own calls.
+4. Run the [traffic stage](../self-hosted-gateways.md#run-the-verifier) with your grant's ID.
+5. The policy also has a tokens-per-minute limit. Give your grant a small one, apply, and run the
    traffic stage again with `--prove-limit`.
 
 When every check reads **Confirmed** and no limit is listed as not seen, the runtime is proven.

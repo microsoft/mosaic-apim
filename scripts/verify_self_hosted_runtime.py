@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 import re
+import secrets
 import ssl
 import sys
 import time
@@ -40,10 +41,14 @@ INSIGHTS_ORIGIN = "https://api.applicationinsights.io"
 INSIGHTS_TOKEN = "MOSAIC_SMOKE_APPLICATION_INSIGHTS_TOKEN"
 WRONG_RUNTIME = ("This API is not available on this gateway.",
                  "This MCP resource is not available on this gateway.")
+# What the grant lookup answers someone with no grant. A budget, quota or limit words its own
+# refusal, and those can lift on their own, so they never show that access is gone.
+MODEL_LOOKUP_REFUSAL = "Model access denied."
 BUDGET_MESSAGE = "has used its monthly budget"
 FENCE_CONFIRMATIONS = 3
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,128}")
 OPERATION = re.compile(r"(?:/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+")
+TOOL_NAME = re.compile(r"[A-Za-z0-9_./-]{1,128}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 Outcome = Literal["confirmed", "failed", "notRun"]
@@ -86,6 +91,10 @@ class Target:
     path: str
     image_digest: str | None
     limits: list[str]
+    # What the last apply compiled, read as an administrator. It says who holds access without
+    # asking for connection details, which MOSAIC withholds once evidence expires.
+    tenant: str = ""
+    access: dict[str, Any] = field(default_factory=dict)
 
     @property
     def query(self) -> dict[str, str]:
@@ -98,6 +107,9 @@ class Report:
 
     target: Target
     started: datetime
+    # The trace ID every request of a step carries, so telemetry can be matched to this run.
+    traces: dict[str, str] = field(default_factory=dict)
+    current: str = ""
     steps: dict[str, Outcome] = field(default_factory=dict)
     observed: set[str] = field(default_factory=set)
     fence: Outcome = "notRun"
@@ -105,6 +117,7 @@ class Report:
     def step(self, name: str, label: str, action: Callable[[], None]) -> bool:
         """Run one step. Only a wrong answer is a failure; a lost connection measured nothing."""
 
+        self.current = self.traces[name] = secrets.token_hex(16)
         try:
             action()
         except VerificationFailed as error:
@@ -198,14 +211,50 @@ def load_target(client: httpx.Client, base: str, token: str, args: argparse.Name
         raise VerificationFailed("The registered ingress is the Azure-managed gateway")
     digest = runtime.get("imageDigest")
     limits = publication.get("limits")
+    identifier = str(publication.get("publicationId"))
+    kind_path = "publications" if kind == "model" else "mcp-publications"
+    response = client.get(f"{base}/{kind_path}/{quote(identifier)}", headers=model.bearer(token))
+    model.expect(response, {200}, "Applied publication")
+    applied = model.object_body(response, "Applied publication")
     return Target(
         gateway_id=args.gateway_id, runtime_id=runtime["id"],
-        publication_id=str(publication.get("publicationId")), kind=kind,
+        publication_id=identifier, kind=kind,
         stage=publication.get("stage"), scope=publication.get("evidenceScope"),
         ingress=ingress, managed=managed, path=path,
         image_digest=digest if isinstance(digest, str) and DIGEST.fullmatch(digest) else None,
         limits=[str(item) for item in limits] if isinstance(limits, list) else [],
+        tenant=str(applied.get("tenantId") or ""),
+        access=model.mapping(applied.get("appliedAccess")),
     )
+
+
+def grants_of(target: Target) -> list[dict[str, Any]]:
+    grants = target.access.get("grants")
+    return [model.mapping(item) for item in grants] if isinstance(grants, list) else []
+
+
+def applied_grant(target: Target, entitlement: str, token: str) -> dict[str, Any]:
+    """The enabled grant this run uses, which must belong to the person whose token it sends."""
+
+    grant = next((
+        item for item in grants_of(target)
+        if item.get("entitlementId") == entitlement and item.get("enabled") is True
+    ), None)
+    if grant is None:
+        raise VerificationFailed("That grant isn't enabled in what was last applied")
+    if model.guid(grant.get("objectId")) != model.object_id(token):
+        raise VerificationFailed("The runtime token isn't the grant holder's")
+    return grant
+
+
+def unbillable(deployment: str) -> dict[str, Any]:
+    """A chat request a model refuses before doing any work, because it has no messages.
+
+    Every probe that should be refused by the gateway sends this. If a gateway lets one through
+    by mistake, the model answers 400 and nothing is generated or billed.
+    """
+
+    return {"model": deployment, "messages": [], "stream": False}
 
 
 def chat(deployment: str, token_parameter: str, *, stream: bool = False) -> dict[str, Any]:
@@ -221,16 +270,27 @@ def deployment_of(target: Target) -> str:
 
 
 def message_of(response: httpx.Response) -> str:
-    """The gateway's own error message, whichever of its two shapes carries it."""
+    """The gateway's own error message: plain text from MOSAIC's policy, JSON from its limits."""
 
     try:
         body = model.mapping(response.json())
     except ValueError:
-        return ""
+        return response.text[:1000].strip()
     for value in (body.get("message"), model.mapping(body.get("error")).get("message")):
         if isinstance(value, str):
             return value
     return ""
+
+
+def lookup_refused(target: Target, response: httpx.Response) -> bool:
+    """Whether the grant lookup made this refusal, rather than a limit, a budget or the backend."""
+
+    if response.status_code != 403:
+        return False
+    if target.kind == "mcp":
+        # The token was checked for the scope first, so this can only mean no grant.
+        return "insufficient_scope" in response.headers.get("WWW-Authenticate", "")
+    return message_of(response) == MODEL_LOOKUP_REFUSAL
 
 
 class Verifier:
@@ -242,24 +302,33 @@ class Verifier:
         self.control_token, self.args, self.sleep = control_token, args, sleep
         self.report = Report(target, datetime.now(UTC))
         self.model_calls = 0
-        self.mcp_grant: mcp.McpGrant | None = None
+        client.event_hooks["request"].append(self.trace)
+
+    def trace(self, request: httpx.Request) -> None:
+        """Name the step in both correlation formats API Management can record."""
+
+        if self.report.current and str(request.url).startswith(f"{self.target.ingress}/"):
+            request.headers["traceparent"] = (
+                f"00-{self.report.current}-{secrets.token_hex(8)}-01"
+            )
+            request.headers["Request-Id"] = f"|{self.report.current}."
 
     def call(
-        self, origin: str, token: str | None, *, version: str = API_VERSION
+        self, origin: str, token: str | None, *, version: str = API_VERSION,
+        billable: bool = False,
     ) -> httpx.Response:
-        """One small request. MCP opens a session, which a refusal never does."""
+        """One request. Unless it's meant to be served, it can't cost anything or hold a session."""
 
         headers = model.bearer(token) if token else {}
         if self.target.kind == "model":
             return self.client.post(
                 f"{origin}{self.target.path}", params={"api-version": version}, headers=headers,
-                json=chat(deployment_of(self.target), self.args.chat_token_parameter),
+                json=(
+                    chat(deployment_of(self.target), self.args.chat_token_parameter) if billable
+                    else unbillable(deployment_of(self.target))
+                ),
             )
-        body = {
-            "jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {"protocolVersion": mcp.PROTOCOL_VERSION, "capabilities": {},
-                       "clientInfo": mcp.CLIENT_INFO},
-        }
+        body = {"jsonrpc": "2.0", "id": 1, "method": mcp.POOL_PROBE}
         return self.client.post(
             f"{origin}{self.target.path}", headers={**headers, "Accept": mcp.ACCEPT}, json=body
         )
@@ -300,9 +369,13 @@ class Verifier:
         if ungranted is None:
             raise VerificationFailed("supply an ungranted user's token to check the grant lookup")
         response = self.call(self.target.ingress, ungranted)
-        model.expect(response, {403}, "a valid token without a grant")
         if message_of(response) in WRONG_RUNTIME:
             raise VerificationFailed("the local ingress isn't the runtime this API is attached to")
+        if not lookup_refused(self.target, response):
+            raise VerificationFailed(
+                f"a valid token without a grant got HTTP {response.status_code}, not the grant "
+                "lookup's refusal"
+            )
 
     def topology(self) -> None:
         """Count what's running from ``kubectl get pods -o json``, and compare its image."""
@@ -335,18 +408,10 @@ class Verifier:
         url = f"{self.target.ingress}{self.target.path}"
 
         def ordinary() -> None:
-            response = self.client.get(
-                f"{self.base}/entitlements/{self.args.entitlement}/connection",
-                headers=model.bearer(self.control_token),
-            )
-            model.expect(response, {200}, "connection details")
-            endpoint = model.object_body(response, "connection details").get("endpoint")
-            if model.https_origin(str(endpoint)) != self.target.ingress:
-                raise VerificationFailed("connection details don't name the local ingress")
             refused = self.call(self.target.ingress, token, version=OTHER_API_VERSION)
             model.expect(refused, {400}, "another api-version")
             self.spend()
-            answered = self.call(self.target.ingress, token)
+            answered = self.call(self.target.ingress, token, billable=True)
             model.expect(answered, {200}, "the granted call")
             if not model.object_body(answered, "the granted call").get("choices"):
                 raise VerificationFailed("the granted call returned no model response")
@@ -387,7 +452,7 @@ class Verifier:
     def limit(self, token: str) -> None:
         while True:
             self.spend()
-            response = self.call(self.target.ingress, token)
+            response = self.call(self.target.ingress, token, billable=True)
             if response.status_code == 200:
                 continue
             message = message_of(response)
@@ -405,54 +470,102 @@ class Verifier:
             self.report.observed.add(kind)
             return
 
+    def mcp_grant(self, token: str) -> mcp.McpGrant:
+        """The grant as the MCP verifier needs it, built from what was applied."""
+
+        applied = applied_grant(self.target, self.args.entitlement, token)
+        audience = model.guid(self.target.access.get("audience"))
+        tenant = model.guid(self.target.tenant)
+        if audience is None or tenant is None:
+            raise VerificationFailed("The applied publication has no usable tenant or audience")
+        code = applied.get("costCenterCode")
+        return mcp.McpGrant(
+            kind="user", entitlement_id=self.args.entitlement, label="Your grant",
+            server_id="", publication_id=self.target.publication_id, tenant_id=tenant,
+            audience=audience, server_url=f"{self.target.ingress}{self.target.path}",
+            metadata_url=f"{self.target.ingress}{mcp.METADATA_PREFIX}{self.target.path}",
+            scope=f"api://{audience}/{mcp.MCP_SCOPE}", client_id=None,
+            cost_center=code if isinstance(code, str) and mcp.COST_CENTER_CODE.fullmatch(code)
+            else None,
+            via_group=False, limits={}, control_token=self.control_token,
+        )
+
     def mcp_traffic(self, token: str, ungranted: str | None) -> None:
-        response = self.client.get(
-            f"{self.base}/entitlements/{self.args.entitlement}/mcp-connection",
-            headers=model.bearer(self.control_token),
-        )
-        model.expect(response, {200}, "MCP connection details")
-        grant = self.mcp_grant = mcp.grant_from(
-            model.object_body(response, "MCP connection details"), kind="user", label="Your grant",
-            entitlement_id=self.args.entitlement, control_token=self.control_token,
-            origin=self.target.ingress,
-        )
+        grant = self.mcp_grant(token)
 
         def refusals() -> None:
             if ungranted is None:
                 raise VerificationFailed("supply an ungranted user's token")
             mcp.check_refusals(self.client, grant, token, stranger=ungranted, missing_scope=None)
 
+        def tools() -> None:
+            if self.args.tool:
+                self.approved_tool(grant, token)
+            else:
+                mcp.check_tools(self.client, grant, token)
+
         self.report.step("S11", "OAuth discovery names the local ingress",
                          lambda: mcp.check_discovery(self.client, grant, set()))
         self.report.step("S13", "the runtime refuses callers without access", refusals)
-        if self.report.step("S12", "tools are listed and called locally",
-                            lambda: mcp.check_tools(self.client, grant, token)):
+        if self.report.step("S12", "tools are listed and called locally", tools):
             self.report.step("S7", "the runtime's own identity reaches the server", lambda: None)
         if self.args.prove_limit:
             self.report.step("S8", "the runtime enforces a limit",
                              lambda: self.mcp_limit(grant, token))
 
-    def mcp_limit(self, grant: mcp.McpGrant, token: str) -> None:
+    def approved_tool(self, grant: mcp.McpGrant, token: str) -> None:
+        """Call the one tool the administrator named. Its output is never printed or kept."""
+
         session = mcp.new_session(self.client, grant, token)
+        session.cost_center = grant.cost_center
         with mcp.closing_session(session):
-            spent = mcp.use_tools(session, grant.cost_center, until_refused=True,
-                                  max_calls=self.args.max_model_calls)
-        refused = spent.refusal.refused_by() if spent.refusal else None
-        if refused is None:
-            raise VerificationFailed("no limit refused a call")
-        self.report.observed.add("callLimit" if refused == "rate" else "callQuota")
+            mcp.open_session(session)
+            if self.args.tool not in mcp.list_tools(session):
+                raise VerificationFailed("the server doesn't list the --tool you named")
+            called = session.send(
+                "tools/call", {"name": self.args.tool, "arguments": self.args.tool_arguments}
+            )
+            mcp.tool_result(called, session, self.args.tool)
+
+    def mcp_limit(self, grant: mcp.McpGrant, token: str) -> None:
+        """Call until a limit refuses, naming no session, so a spent quota leaves none open."""
+
+        for _ in range(self.args.max_model_calls):
+            answer = mcp.pool_probe(self.client, grant, token, None)
+            refused = answer.refused_by()
+            if refused is not None:
+                self.report.observed.add("callLimit" if refused == "rate" else "callQuota")
+                return
+            # Neither MOSAIC's policy nor a limit answers 400, so that one is the server's.
+            if not answer.ok and answer.status != 400:
+                raise VerificationFailed(
+                    f"HTTP {answer.status} didn't come from one of the gateway's limits"
+                )
+        raise VerificationFailed(f"no limit refused {self.args.max_model_calls} calls")
 
     def attribution(self) -> None:
         """Find this run's traces where the runtime sends them."""
 
         token = model.credential(INSIGHTS_TOKEN)
-        tenant = model.token_claims(self.control_token).get("tid")
-        key = mcp.grant_trace_key(str(tenant), self.target.publication_id, self.args.entitlement)
+        key = mcp.grant_trace_key(
+            self.target.tenant, self.target.publication_id, self.args.entitlement
+        )
+        # A shared resource holds other APIs' traces, so count only this run's own requests.
+        steps = (("S5", "S6"), ("S3",)) if self.target.kind == "model" else (("S12",), ("S13",))
+        served_ids, refused_ids = (
+            ",".join(f"'{self.report.traces[name]}'" for name in names
+                     if self.report.steps.get(name) == "confirmed")
+            for names in steps
+        )
+        if not served_ids or not refused_ids:
+            raise VerificationFailed("this run has no served and refused calls to look for")
         since = self.report.started.strftime("%Y-%m-%dT%H:%M:%SZ")
         query = (
             f"traces | where timestamp >= datetime({since}) "
-            f"| summarize served=countif(message has 'mosaic-attribution' and message has '{key}'),"
-            " refused=countif(message has 'mosaic-deny')"
+            f"| summarize served=countif(operation_Id in ({served_ids})"
+            f" and message contains 'mosaic-attribution' and message contains '{key}'),"
+            f" refused=countif(operation_Id in ({refused_ids})"
+            " and message contains 'mosaic-deny' and message contains 'r=no-grant')"
         )
         url = f"{INSIGHTS_ORIGIN}/v1/apps/{self.args.application_insights_app_id}/query"
         deadline = time.monotonic() + self.args.telemetry_timeout
@@ -475,8 +588,7 @@ class Verifier:
         say("Block the grant's cost center by budget now. Waiting for the runtime to refuse it.")
         started = time.monotonic()
         while time.monotonic() - started < self.args.await_budget_block:
-            if self.target.kind == "model":
-                self.spend()
+            # These can't be billed: the gateway checks the budget before it calls the backend.
             response = self.call(self.target.ingress, token)
             if response.status_code == 403 and BUDGET_MESSAGE in message_of(response):
                 say(f"INFO: the block took {int(time.monotonic() - started)} seconds to arrive")
@@ -492,14 +604,28 @@ class Verifier:
                              lambda: self.budget_block(token))
 
     def fenced(self, token: str) -> None:
+        former = {
+            model.guid(item.get("objectId")) for item in grants_of(self.target)
+            if item.get("enabled") is not True
+        }
+        if former and model.object_id(token) not in former:
+            raise VerificationFailed(
+                "--stage fence needs the token of someone whose grant was taken away. Anyone else "
+                "was always refused, so their refusal shows nothing"
+            )
+
         def refused() -> None:
             for attempt in range(FENCE_CONFIRMATIONS):
                 if attempt:
                     self.sleep(self.args.interval)
                 response = self.call(self.target.ingress, token)
-                model.expect(response, {403}, "a former caller")
                 if message_of(response) in WRONG_RUNTIME:
                     raise VerificationFailed("that isn't the runtime this API is attached to")
+                if not lookup_refused(self.target, response):
+                    raise VerificationFailed(
+                        f"a former caller got HTTP {response.status_code}, not the grant lookup's "
+                        "refusal, so access may only be blocked for now"
+                    )
 
         self.report.step("S14", "the runtime refuses its former callers", refused)
         self.report.fence = self.report.steps["S14"]
@@ -530,10 +656,15 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--pods-json", help="Saved `kubectl get pods -o json` for the gateway")
     parser.add_argument("--send-model-requests", action="store_true",
                         help="Acknowledge that --stage traffic calls a paid model")
-    parser.add_argument("--max-model-calls", type=int, default=12)
+    parser.add_argument("--max-model-calls", type=int, default=12,
+                        help="Most billed model calls in the run, or MCP calls for --prove-limit")
     parser.add_argument("--chat-token-parameter", default="max_completion_tokens",
                         choices=("max_completion_tokens", "max_tokens"))
     parser.add_argument("--prove-limit", action="store_true", help="Call until a limit refuses")
+    parser.add_argument("--tool", help="A safe, read-only tool to call on an MCP server that "
+                        "doesn't have the test fixture's echo and add")
+    parser.add_argument("--tool-arguments", default="{}", metavar="JSON",
+                        help="Arguments for --tool, as a JSON object")
     parser.add_argument("--application-insights-app-id", help="Where the runtime sends its traces")
     parser.add_argument("--telemetry-timeout", type=int, default=600, metavar="SECONDS")
     parser.add_argument("--await-budget-block", type=int, default=0, metavar="SECONDS")
@@ -551,6 +682,14 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
         parser.error("--max-model-calls must be from 1 to 100")
     if args.interval < 1 or args.telemetry_timeout < 0 or args.await_budget_block < 0:
         parser.error("Timeouts can't be negative, and --interval must be at least 1")
+    if args.tool is not None and not TOOL_NAME.fullmatch(args.tool):
+        parser.error("--tool isn't a usable tool name")
+    try:
+        args.tool_arguments = json.loads(args.tool_arguments)
+    except ValueError:
+        args.tool_arguments = None
+    if not isinstance(args.tool_arguments, dict):
+        parser.error("--tool-arguments must be a JSON object")
     app = args.application_insights_app_id
     if app is not None and not model.GUID.fullmatch(app):
         parser.error("--application-insights-app-id must be the resource's Application ID")
@@ -606,8 +745,7 @@ def run(client: httpx.Client, args: argparse.Namespace, sleep: Callable[[float],
         raise VerificationFailed("Apply your own grant first: nobody can call this API yet")
     if target.kind == "model" and not args.send_model_requests:
         raise VerificationFailed("--stage traffic calls a paid model. Add --send-model-requests")
-    if model.object_id(token) != model.object_id(control):
-        say("INFO: the runtime token belongs to someone other than the administrator")
+    applied_grant(target, args.entitlement, token)
     if target.kind == "model":
         verifier.model_traffic(token, ungranted)
     else:

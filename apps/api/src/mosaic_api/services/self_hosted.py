@@ -508,7 +508,17 @@ async def missing_evidence(
 
 
 def teardown_scope(publication: Publication | McpPublication, runtime: SelfHostedGateway) -> str:
-    return fingerprint({"teardown": publication.id, "runtime": runtime_fingerprint(runtime)})
+    """What a fence covers: this runtime as the latest apply left it.
+
+    Any later apply, even one that failed, may have sent the runtime an allow it still holds. So
+    a fence stands only until the next run, and cleanup after one needs a new measurement.
+    """
+
+    applied = publication.last_applied_at
+    return fingerprint({
+        "teardown": publication.id, "runtime": runtime_fingerprint(runtime),
+        "run": publication.last_run_id, "applied": applied.isoformat() if applied else None,
+    })
 
 
 async def require_fenced_ingress(

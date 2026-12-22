@@ -2,6 +2,7 @@ from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Protocol
 
+from mosaic_api.appearance import AppearanceSettings
 from mosaic_api.billing_pricing import (
     BillingAcquisitionRun,
     BillingConnection,
@@ -46,6 +47,7 @@ from mosaic_api.domain import (
 )
 from mosaic_api.environments import EnvironmentCatalog, EnvironmentUsage
 from mosaic_api.model_deployments import ModelDeploymentPlan, ModelDeploymentRun
+from mosaic_api.model_lifecycle import DiscoveryRow, LifecycleRecord, SavedProposalContext
 from mosaic_api.model_pools import ModelPool
 from mosaic_api.notifications import NotificationEvent
 from mosaic_api.observed import ObservedEndpointEntity, ObservedEntity
@@ -120,6 +122,22 @@ class DirectoryRepository(Protocol):
     async def delete_membership(
         self, membership: GroupMembership, audit_event: AuditEvent
     ) -> None: ...
+
+
+class AppearanceRepository(Protocol):
+    """Persistence for the organization's color scheme."""
+
+    async def ready(self) -> bool: ...
+
+    async def close(self) -> None: ...
+
+    async def get_appearance(self, tenant_id: str) -> AppearanceSettings | None: ...
+
+    async def save_appearance(
+        self, settings: AppearanceSettings, audit_event: AuditEvent
+    ) -> AppearanceSettings:
+        """Create the settings, or replace the version that was read."""
+        ...
 
 
 class EnvironmentRepository(Protocol):
@@ -412,7 +430,27 @@ class EndpointStateRepository(Protocol):
     async def delete_observed_for_endpoint(self, tenant_id: str, endpoint_id: str) -> int: ...
 
 
-class ModelEndpointRepository(EndpointStateRepository, Protocol):
+class ModelLifecycleRepository(Protocol):
+    """Persistence for model discovery runs, their rows, and onboarding drafts."""
+
+    async def get_lifecycle[R: LifecycleRecord](
+        self, record_type: type[R], tenant_id: str, record_id: str
+    ) -> R | None: ...
+
+    async def list_discovery_rows(self, tenant_id: str, run_id: str) -> list[DiscoveryRow]: ...
+
+    async def list_proposal_contexts(
+        self, tenant_id: str, endpoint_id: str
+    ) -> list[SavedProposalContext]: ...
+
+    async def save_lifecycle(
+        self, records: list[LifecycleRecord], audit: AuditEvent | None = None
+    ) -> None:
+        """Create or conditionally replace records in one tenant batch."""
+        ...
+
+
+class ModelEndpointRepository(EndpointStateRepository, ModelLifecycleRepository, Protocol):
     """Persistence for registered model endpoints and the models MOSAIC observed on them.
 
     Structurally parallel to :class:`GatewayRepository`, but keyed on ``endpointId`` rather than

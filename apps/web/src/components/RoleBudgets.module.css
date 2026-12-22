@@ -63,10 +63,17 @@
 
 .table th,
 .table td {
-  padding: 8px 12px 8px 0;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--mosaic-border-soft);
   text-align: left;
   vertical-align: top;
+}
+
+/* A person's name is a row header, but it reads as part of the row, not of the tinted heading. */
+.table tbody th {
+  background: none;
+  color: var(--mosaic-text);
+  font-size: 14px;
 }
 
 .table thead th {

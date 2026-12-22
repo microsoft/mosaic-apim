@@ -36,7 +36,8 @@ The closed stage is safe without evidence because the policy that's written refu
 qualifying stage exposes the runtime to one person, who is already trusted to apply changes to it.
 
 **Evidence is bound to the configuration, not to the grants.** Its scope covers the runtime record
-(address, image version and digest), rules revision, backend, API path, inherited policy and binding.
+(address, image version and digest), rules revision, backend and how the runtime signs in to it, API
+path, inherited policy and binding.
 The plan digest still pins the exact policy, so what was reviewed is what's applied. Limits are bound
 by kind: call limit, call quota, tokens per minute and token quota. MOSAIC reads the kinds from the
 policy and accepts only ones a run saw refuse a call.
@@ -52,8 +53,9 @@ because the remaining callers would keep access nobody has measured.
 
 **Unpublishing needs a fence.** A gateway that can't reach Azure can keep serving a cached
 configuration, so a policy written in Azure doesn't show that callers are refused. Cleanup needs a
-proof run from the last hour in which the runtime refused a former caller. MOSAIC checks this before
-it claims the run, so a refusal leaves nothing to recover.
+proof run from the last hour in which the runtime's grant lookup refused a former caller. The fence is
+bound to the latest run, because any later apply may have sent the runtime an allow it still holds.
+MOSAIC checks this before it claims the run, so a refusal leaves nothing to recover.
 
 ## Consequences
 
