@@ -252,7 +252,9 @@ function Review({ draftId, stage, leave, onSelectDraft, onClose }: {
     activate.mutate(approval)
   }
   async function reload() {
-    activate.reset()
+    // A refusal is an answer, so an earlier send is no longer in doubt. If that one was saved, the
+    // draft read here says so.
+    activate.reset(); setUncertain(false); setMessage('')
     setChecked(false); setBackdateAccepted(false)
     await Promise.all([draft.refetch(), preview.refetch(), client.invalidateQueries({ queryKey: ['pricing', 'catalog'] })])
   }
@@ -266,10 +268,18 @@ function Review({ draftId, stage, leave, onSelectDraft, onClose }: {
   if (!draft.data) return <Frame {...frame} title="New prices" step={1} pendingLabel="" actions={<Button onClick={close}>Close</Button>}>
     {draft.isError ? <ErrorState error={draft.error} /> : <Loading label="Loading these prices" />}</Frame>
   const current = draft.data
-  if (recorded) return <Frame {...frame} title={effectiveFrom > today() && recordedId ? 'New prices are scheduled' : 'New prices are in use'} step={3} pendingLabel=""
+  // Opened from History, or again after a reload. These prices may have been replaced since.
+  if (recorded && !(recordedId && submitted)) return <Frame {...frame} title={draftTitle(current)} step={3} pendingLabel=""
+    actions={<Button appearance="primary" onClick={onClose}>Close</Button>}>
+    <div ref={result} tabIndex={-1} role="status" aria-label="Price update result"><MessageBar layout="multiline"><MessageBarBody>
+      These prices have already been put to use. History shows when, and lets you use earlier prices again.
+    </MessageBarBody></MessageBar></div>
+    <TechnicalDetails draft={current} />
+  </Frame>
+  if (recorded && submitted) return <Frame {...frame} title={submitted.effectiveFrom > today() ? 'New prices are scheduled' : 'New prices are in use'} step={3} pendingLabel=""
     actions={<Button appearance="primary" onClick={onClose}>Done</Button>}>
     <div ref={result} tabIndex={-1} role="status" aria-label="Price update result"><MessageBar intent="success" layout="multiline"><MessageBarBody>
-      {recordedId && submitted ? `${draftTitle(current)}, from ${dateLabel(submitted.effectiveFrom)}.` : `${draftTitle(current)}.`} You can go back to earlier prices from History.
+      {draftTitle(current)}, from {dateLabel(submitted.effectiveFrom)}. You can go back to earlier prices from History.
     </MessageBarBody></MessageBar></div>
     <TechnicalDetails draft={current} />
   </Frame>
@@ -308,7 +318,9 @@ function Review({ draftId, stage, leave, onSelectDraft, onClose }: {
         <ul className={styles.sources}>{gaps.map((gap) => <li key={gap.key}>
           <strong>{gap.model ?? 'Unknown model'}</strong>
           <span className={styles.muted}>{typeLabel(gap.deploymentType, 'Unknown type')}, {gap.region ? regionLabel(gap.region) : 'unknown region'}, {cloudName(gap.cloud)}</span>
-          <span>{gap.message}</span></li>)}</ul></details>}
+          <span>{gap.message}</span></li>)}</ul>
+        {gaps.length < plan.totalGaps && <div className={styles.under}><Button size="small" disabled={preview.isFetchingNextPage} onClick={() => { void preview.fetchNextPage() }}>
+          Show {Math.min(100, plan.totalGaps - gaps.length)} more deployments</Button></div>}</details>}
       {current.missingPrices.length > 0 && <details className={styles.fold}><summary>{plural(current.missingPrices.length, 'model')} in this set {current.missingPrices.length === 1 ? 'has' : 'have'} no new price</summary>
         <p>If MOSAIC already has a price for one, it keeps that price.</p>
         <ul>{current.missingPrices.map((item) => <li key={item}>{item}</li>)}</ul></details>}

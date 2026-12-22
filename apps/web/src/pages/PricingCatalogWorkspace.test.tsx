@@ -420,6 +420,48 @@ describe('Update prices', () => {
     expect(api.activatePublicCatalog).toHaveBeenCalledOnce()
   })
 
+  it('can start over after a change that was sent again is refused', async () => {
+    const user = userEvent.setup()
+    api.activatePublicCatalog.mockRejectedValueOnce(new Error('Connection interrupted'))
+      .mockRejectedValueOnce(new ApiError('The public catalog changed', 409))
+    renderWorkspace(draft.id, 'review')
+    await fill(user)
+    await user.click(useThem())
+    await user.click(await screen.findByRole('button', { name: 'Check now' }))
+    await user.click(await screen.findByRole('button', { name: 'Send the same change again' }))
+    expect(await screen.findByText('The public catalog changed')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Reload and check again' }))
+    expect(await screen.findByRole('button', { name: 'Use these prices' })).toBeDisabled()
+    expect(screen.queryByText('MOSAIC didn’t confirm the change')).not.toBeInTheDocument()
+    expect(screen.getByLabelText(/Note for the history/)).toHaveValue('Reviewed')
+    await user.click(screen.getByRole('checkbox', { name: /I checked the changes/ }))
+    await waitFor(() => expect(useThem()).toBeEnabled())
+  })
+
+  it('doesn’t call prices current when an earlier import is opened', async () => {
+    api.getPublicCatalogDraft.mockResolvedValue({ ...signedDraft, status: 'activated', activationId: 'long-ago' })
+    renderWorkspace(signedDraft.id)
+    expect(await screen.findByRole('dialog', { name: 'MOSAIC prices, version 2' })).toBeVisible()
+    expect(screen.getByText(/already been put to use/)).toBeVisible()
+    expect(screen.queryByText(/are in use/)).not.toBeInTheDocument()
+    expect(api.previewPublicCatalog).not.toHaveBeenCalled()
+  })
+
+  it('lists every deployment that would have no price', async () => {
+    const user = userEvent.setup()
+    const gaps = (start: number, size: number) => Array.from({ length: size }, (_, index) => ({
+      ...preview.gaps[0], key: `gap-${start + index}`, model: `unpriced-${start + index}`,
+    }))
+    api.previewPublicCatalog.mockImplementation(async (_id: string, _day: string, offset = 0) => offset
+      ? { ...preview, changes: [], totalGaps: 130, gaps: gaps(100, 30), nextOffset: null }
+      : { ...preview, totalGaps: 130, gaps: gaps(0, 100), nextOffset: 100 })
+    renderWorkspace(draft.id)
+    await user.click(await screen.findByText('130 deployments would still have no price'))
+    await user.click(screen.getByRole('button', { name: 'Show 30 more deployments' }))
+    expect(await screen.findByText('unpriced-129')).toBeVisible()
+    expect(screen.queryByRole('button', { name: /more deployments/ })).not.toBeInTheDocument()
+  })
+
   it('asks before throwing away what was typed', async () => {
     const user = userEvent.setup()
     renderWorkspace(draft.id, 'review')
