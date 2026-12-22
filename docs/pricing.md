@@ -572,6 +572,8 @@ on their next book snapshot; no restart, rebuild or package-file replacement is 
 `pricing.catalogAcquired`, `pricing.catalogAcquisitionFailed`, `pricing.catalogActivated` and
 `pricing.catalogRecovered` record source/method fingerprints, actor, date and revision context. For an
 import, `signedByMosaic` says whether MOSAIC had signed the file.
+`pricing.catalogOnlineChecksChanged`, `pricing.catalogUpdateCheckStarted` and
+`pricing.catalogUpdateChecked` record who turned online checks on or off, who ran one, and what it found.
 Historical public versions and source receipts remain available in the retained snapshots.
 
 ### JSON package and bounds
