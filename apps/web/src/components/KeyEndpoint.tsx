@@ -625,6 +625,8 @@ export function DeclaredDeploymentsCard({
   const statusRef = useFocusOnChange(status, true)
   const errorRef = useFocusOnChange(remove.error, true)
 
+  const idLabel = bedrock || external ? 'Model ID' : 'Deployment'
+
   return (
     <Card className={className}>
       <div className={styles.panelHeader}>
@@ -692,55 +694,57 @@ export function DeclaredDeploymentsCard({
           </EmptyState>
         )
       ) : (
-        <Table aria-label={bedrock ? 'Declared Bedrock models' : family ? `Declared ${family} models` : 'Declared model deployments'}>
-          <TableHeader>
-            <TableRow>
-              <TableHeaderCell>{bedrock || external ? 'Model ID' : 'Deployment'}</TableHeaderCell>
-              <TableHeaderCell>Model</TableHeaderCell>
-              <TableHeaderCell>API</TableHeaderCell>
-              <TableHeaderCell>Source</TableHeaderCell>
-              {showPools && <TableHeaderCell>Pools</TableHeaderCell>}
-              <TableHeaderCell>Actions</TableHeaderCell>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {declared.map((deployment) => {
-              const removing = remove.isPending && remove.variables === deployment.deploymentName
-              return (
-                <TableRow key={deployment.deploymentName}>
-                  <TableCell>{deployment.deploymentName}</TableCell>
-                  <TableCell>
-                    {deployment.modelName}
-                    {deployment.modelVersion ? ` · ${deployment.modelVersion}` : ''}
-                  </TableCell>
-                  <TableCell>{API_SHAPE_LABELS[deployment.apiShape]}</TableCell>
-                  <TableCell>Declared, not discovered</TableCell>
-                  {showPools && (
-                    <TableCell>
-                      <DeploymentPoolsCell
-                        deploymentName={deployment.deploymentName}
-                        pools={deploymentPools}
-                      />
+        <div className={styles.declaredTable}>
+          <Table aria-label={bedrock ? 'Declared Bedrock models' : family ? `Declared ${family} models` : 'Declared model deployments'}>
+            <TableHeader>
+              <TableRow>
+                <TableHeaderCell>{idLabel}</TableHeaderCell>
+                <TableHeaderCell>Model</TableHeaderCell>
+                <TableHeaderCell>API</TableHeaderCell>
+                <TableHeaderCell>Source</TableHeaderCell>
+                {showPools && <TableHeaderCell>Pools</TableHeaderCell>}
+                <TableHeaderCell>Actions</TableHeaderCell>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {declared.map((deployment) => {
+                const removing = remove.isPending && remove.variables === deployment.deploymentName
+                return (
+                  <TableRow key={deployment.deploymentName}>
+                    <TableCell data-label={idLabel}>{deployment.deploymentName}</TableCell>
+                    <TableCell data-label="Model">
+                      {deployment.modelName}
+                      {deployment.modelVersion ? ` · ${deployment.modelVersion}` : ''}
                     </TableCell>
-                  )}
-                  <TableCell>
-                    <Button
-                      appearance="subtle"
-                      aria-label={`Remove ${deployment.deploymentName}`}
-                      disabledFocusable={remove.isPending}
-                      onClick={() => {
-                        setStatus(null)
-                        remove.mutate(deployment.deploymentName)
-                      }}
-                    >
-                      {removing ? 'Removing…' : 'Remove'}
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              )
-            })}
-          </TableBody>
-        </Table>
+                    <TableCell data-label="API">{API_SHAPE_LABELS[deployment.apiShape]}</TableCell>
+                    <TableCell data-label="Source">Declared, not discovered</TableCell>
+                    {showPools && (
+                      <TableCell data-label="Pools">
+                        <DeploymentPoolsCell
+                          deploymentName={deployment.deploymentName}
+                          pools={deploymentPools}
+                        />
+                      </TableCell>
+                    )}
+                    <TableCell>
+                      <Button
+                        appearance="subtle"
+                        aria-label={`Remove ${deployment.deploymentName}`}
+                        disabledFocusable={remove.isPending}
+                        onClick={() => {
+                          setStatus(null)
+                          remove.mutate(deployment.deploymentName)
+                        }}
+                      >
+                        {removing ? 'Removing…' : 'Remove'}
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                )
+              })}
+            </TableBody>
+          </Table>
+        </div>
       )}
       <DeclareDeploymentDialog
         endpoint={endpoint}

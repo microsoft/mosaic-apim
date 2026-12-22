@@ -73,6 +73,48 @@
   gap: 16px;
 }
 
+.declaredTable {
+  min-width: 0;
+  container-type: inline-size;
+}
+
+/* Too narrow for its columns, so each model becomes a labeled stack with Remove in view. */
+@container (max-width: 560px) {
+  .declaredTable table,
+  .declaredTable tbody {
+    display: block;
+  }
+
+  .declaredTable thead {
+    display: none;
+  }
+
+  .declaredTable tr {
+    display: grid;
+    gap: 6px;
+    padding: 12px 0;
+  }
+
+  .declaredTable td {
+    display: block;
+    height: auto;
+    padding: 0;
+    border: 0;
+  }
+
+  .declaredTable td[data-label] {
+    display: grid;
+    grid-template-columns: 72px minmax(0, 1fr);
+    gap: 12px;
+    overflow-wrap: anywhere;
+  }
+
+  .declaredTable td[data-label]::before {
+    content: attr(data-label);
+    color: var(--colorNeutralForeground3);
+  }
+}
+
 @media (max-width: 640px) {
   .declarationRow,
   .declarationHeader,
