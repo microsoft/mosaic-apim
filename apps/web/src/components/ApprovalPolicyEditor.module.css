@@ -1,0 +1,53 @@
+.stack { display: grid; gap: 20px; min-width: 0; align-content: start; }
+.tight { display: grid; gap: 6px; min-width: 0; justify-items: start; }
+.tight > :global(.fui-MessageBar) { justify-self: stretch; }
+.muted { color: var(--mosaic-text-muted); }
+
+.switchRow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; padding: 14px 20px; border: 1px solid var(--mosaic-border); border-radius: 14px; background: var(--mosaic-surface-subtle); }
+.switchRow > :last-child { flex: 1 1 260px; }
+.switchRow :global(.fui-Switch__label) { font-size: 17px; font-weight: 500; }
+
+.rows { margin: 0; border: 1px solid var(--mosaic-border); border-radius: 14px; }
+.row { display: grid; grid-template-columns: 170px minmax(0, 1fr) auto; gap: 8px 24px; align-items: center; padding: 14px 20px; border-top: 1px solid var(--mosaic-border-soft); }
+.row:first-child { border-top: 0; }
+.row dt { font-weight: 600; }
+.row dd { margin: 0; min-width: 0; overflow-wrap: anywhere; line-height: 1.5; }
+.row dd > span { display: block; }
+
+.field { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 8px 24px; align-items: start; padding: 14px 0; border-top: 1px solid var(--mosaic-border-soft); }
+.field:first-child { border-top: 0; padding-top: 0; }
+.fieldLabel { padding-top: 6px; font-weight: 600; }
+.fieldLabel small { display: block; font-weight: 400; color: var(--mosaic-text-muted); }
+.checks { display: flex; flex-wrap: wrap; gap: 0 12px; }
+.inline { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.number { width: 140px; }
+.window { display: grid; gap: 10px; }
+.window + .window { padding-top: 14px; border-top: 1px dashed var(--mosaic-border); }
+
+.answers { display: grid; gap: 10px; }
+.answer { display: grid; grid-template-columns: minmax(170px, 220px) minmax(0, 1fr); gap: 8px 24px; align-items: start; padding: 14px 18px; border: 1px solid var(--mosaic-border); border-radius: 14px; }
+.answer h3 { margin: 0; font-size: 14px; font-weight: 500; line-height: 1.4; }
+.answer :global(.fui-Switch) { margin-inline-start: -8px; }
+.typed { display: grid; gap: 6px; padding: 12px 18px; border: 1px dashed var(--mosaic-border); border-radius: 14px; color: var(--mosaic-text-muted); line-height: 1.5; }
+
+.big { font-size: 18px; font-weight: 500; line-height: 1.4; }
+.scroll { overflow-x: auto; }
+.table { width: 100%; border-collapse: collapse; text-align: left; }
+.table th { font-weight: 600; }
+.table thead th { font-size: 13px; color: var(--mosaic-text-muted); }
+.table th, .table td { padding: 10px 12px; border-bottom: 1px solid var(--mosaic-border-soft); vertical-align: top; }
+.table :global(.fui-Badge) { white-space: nowrap; }
+
+.dialog.dialog { width: 760px; max-width: calc(100vw - 32px); }
+.fold { border-top: 1px solid var(--mosaic-border-soft); }
+
+@media (max-width: 700px) {
+  .row, .field, .answer { grid-template-columns: minmax(0, 1fr); }
+  .row > :last-child { justify-self: start; }
+  .fieldLabel { padding-top: 0; }
+  /* Each request becomes a short stack, so the reason isn't off to the side. */
+  .table, .table tbody, .table tr, .table th, .table td { display: block; }
+  .table thead { display: none; }
+  .table tr { display: grid; gap: 6px; padding: 12px 0; border-bottom: 1px solid var(--mosaic-border-soft); }
+  .table th, .table td { padding: 0; border: 0; background: none; }
+}

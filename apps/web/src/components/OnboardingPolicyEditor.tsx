@@ -6,10 +6,11 @@ import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query'
 import { type ReactNode, useRef, useState } from 'react'
 import type { WeeklyTimeWindow } from '../admin-types'
 import { useMosaicApi } from '../api'
+import { DAY_NAMES, zoneLabel } from '../approval-policy'
 import { environmentLabel } from '../environments'
 import {
   capabilityLabel, describeDeployment, describeEndpoints, describeExposure, describeMatch, describeMode, describePreview, describeSafety, isProvisioned,
-  modelTitle, newPolicy, newPublication, type PolicyNames, type PolicyPart, policyProblems, PREVIEW_LABELS, regionLabel, skuLabel, upgradeLabel, zoneLabel,
+  modelTitle, newPolicy, newPublication, type PolicyNames, type PolicyPart, policyProblems, PREVIEW_LABELS, regionLabel, skuLabel, upgradeLabel,
 } from '../model-onboarding'
 import type { CatalogEvent, OnboardingChoices, OnboardingPolicy, OnboardingPolicyInput } from '../onboarding-api'
 import type { Gateway, ModelPool } from '../types'
@@ -20,7 +21,6 @@ import styles from './ModelOnboarding.module.css'
 
 type PartKey = PolicyPart
 interface PartProps { policy: OnboardingPolicyInput; onChange: (policy: OnboardingPolicyInput) => void }
-const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 const TIME_ZONES = ['UTC', 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'Europe/London', 'Europe/Paris', 'Asia/Kolkata', 'Asia/Singapore', 'Asia/Tokyo', 'Australia/Sydney']
 const LOCAL_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone
 
@@ -164,7 +164,7 @@ function SafetyPart({ policy, onChange }: PartProps) {
         const name = schedule.windows.length > 1 ? ` ${index + 1}` : ''
         const update = (change: Partial<WeeklyTimeWindow>) => setWindows(schedule.windows.map((item, i) => i === index ? { ...item, ...change } : item))
         return <div className={styles.window} key={index}>
-          <div className={styles.boxes} role="group" aria-label={`Days${name}`}>{DAYS.map((day, value) => <Checkbox key={day} label={day.slice(0, 3)} aria-label={day} checked={window.daysOfWeek.includes(value)}
+          <div className={styles.boxes} role="group" aria-label={`Days${name}`}>{DAY_NAMES.map((day, value) => <Checkbox key={day} label={day.slice(0, 3)} aria-label={day} checked={window.daysOfWeek.includes(value)}
             onChange={(_, data) => update({ daysOfWeek: toggled(window.daysOfWeek, value, data.checked === true).sort() })} />)}</div>
           <div className={styles.inline}><Input type="time" aria-label={`Start time${name}`} value={window.startTime} onChange={(_, data) => update({ startTime: data.value })} /><Text>to</Text>
             <Input type="time" aria-label={`End time${name}`} value={window.endTime} onChange={(_, data) => update({ endTime: data.value })} />

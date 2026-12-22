@@ -63,7 +63,10 @@ selection opens detail in the same workspace with a labeled return to the list.
 
 New, edit, import, publish, approval, and plan review take over the full available workspace, not
 a modal or permanent side form. Editing is explicit; Back, section navigation, browser navigation,
-and page unload protect unsaved drafts. Canceling a discard decision retains the draft and focus.
+and page unload protect unsaved drafts. A record with several independent parts may instead read as
+plain sentences on one page, with a pop-up to edit each part; approval policies do. The pop-up edits
+its own copy, unfinished pop-up edits count as an unsaved draft, and the page's Save is still the only
+write. Canceling a discard decision retains the draft and focus.
 Saving returns with the saved record selected. Destructive confirmations and ephemeral credential
 reveals may remain modal. Credentials and drafts never enter URLs, history state, or browser storage.
 Directory onboarding starts with Entra search, then selection and an explicit Add action.

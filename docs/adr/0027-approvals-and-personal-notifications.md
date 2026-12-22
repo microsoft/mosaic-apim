@@ -11,6 +11,9 @@ and observed receipt remain distinct evidence.
 **Extended by:** [ADR 0037](0037-model-catalog-watcher-and-onboarding-policies.md), which applies the
 same policy and advisor rules to onboarding new models.
 
+**Amendment:** [ADR 0036](0036-answer-based-approval-conditions.md) lets a policy check a request's
+form answers.
+
 **Builds on:** [ADR 0001](0001-apim-runtime-boundary.md),
 [ADR 0002](0002-cosmos-partitioning.md), [ADR 0008](0008-portal-identity-and-role-separation.md),
 [ADR 0019](0019-usage-telemetry.md), and [ADR 0023](0023-budgets-and-notifications.md).

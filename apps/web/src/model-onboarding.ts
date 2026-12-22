@@ -1,5 +1,6 @@
 import { validTimeZone } from './admin-governance'
 import type { WeeklyTimeWindow } from './admin-types'
+import { DAY_NAMES, zoneLabel } from './approval-policy'
 import { environmentLabel } from './environments'
 import type { CatalogEvent, CatalogEventKind, CatalogEventView, EventOutcome, OnboardingPlan, OnboardingPolicyInput, PolicyPreview } from './onboarding-api'
 import type { DeploymentModelRef, EnvironmentCatalogView } from './types'
@@ -68,17 +69,15 @@ export function describePrice(value: OnboardingPlan['resolution']['price']) {
   return `${parts.join(' and ')} per million tokens, from the price list.`
 }
 
-const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 function clock(value: string) {
   const [hour, minute] = value.split(':').map(Number)
   return new Date(2026, 0, 1, hour, minute).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 }
 export function describeWindow(window: WeeklyTimeWindow) {
   const days = [...window.daysOfWeek].sort().join('')
-  const names = days === '01234' ? 'weekdays' : days === '0123456' ? 'every day' : list.format(window.daysOfWeek.map(day => DAYS[day]))
+  const names = days === '01234' ? 'weekdays' : days === '0123456' ? 'every day' : list.format(window.daysOfWeek.map(day => DAY_NAMES[day]))
   return `${names || 'no days'}, ${clock(window.startTime)} to ${clock(window.endTime)}${window.endTime < window.startTime ? ' the next day' : ''}`
 }
-export const zoneLabel = (zone: string) => zone.replaceAll('_', ' ')
 
 export interface PolicyNames {
   endpoints?: { id: string; name: string; location: string | null; environment: string | null }[]
