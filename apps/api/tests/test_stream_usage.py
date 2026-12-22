@@ -1,4 +1,4 @@
-"""Asking for token counts on streamed calls, for the providers MOSAIC does it for (ADR 0042).
+"""Asking for token counts on streamed calls, for the providers MOSAIC does it for.
 
 These read the rendered policy. What its C# does to a body was checked by compiling and running it
 offline, and a real gateway still has to show it: that's the ``streamUsage`` proof.

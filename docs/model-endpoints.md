@@ -683,7 +683,7 @@ Claude Console.
 MOSAIC can use models directly from OpenAI, with a project's API key held in Key Vault. A model can be
 [published on its own](model-publishing.md#models-from-the-openai-api), but not added to a model pool.
 Requests to these models, prompts included, leave Azure, and OpenAI processes them.
-[ADR 0042](adr/0042-openai-api.md) records the design.
+The [decision record](adr/next-openai-api.md) explains the design.
 
 1. **Create an API key** in the OpenAI project whose models you want to serve. Don't use an
    administrator key. It manages your whole organization and can't call a model. MOSAIC refuses one you

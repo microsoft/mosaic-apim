@@ -80,7 +80,7 @@ more than any other choice, so reuse one if you can.
   MOSAIC writes no policy for it.
 - **A provider that leaves token counts out of a stream needs:** a place in `STREAM_USAGE_PROVIDERS`.
   The gateway then asks for them, as `integrations/stream_usage.py` does for the OpenAI API, and Apply
-  waits for the `streamUsage` proof ([ADR 0042](adr/0042-openai-api.md)).
+  waits for the `streamUsage` proof ([decision record](adr/next-openai-api.md)).
 - **A new shape needs:** a fixed list of operations
   ([ADR 0010](adr/0010-publishing-models-into-apim.md)), the backend address, the headers it takes,
   and where a response reports tokens. MOSAIC doesn't translate between shapes

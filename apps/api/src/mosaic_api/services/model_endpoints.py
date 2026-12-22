@@ -1963,7 +1963,7 @@ class ModelEndpointService:
         is recorded rather than raised, so a registration survives a vault that was briefly
         unreachable. AWS has no unbilled read a Bedrock API key can make, so a Bedrock key is read
         but never sent (ADR 0024). An Anthropic or OpenAI key is sent only when an administrator
-        chooses Check key (ADR 0039, ADR 0042).
+        chooses Check key (ADR 0039, and the OpenAI API decision record).
         """
 
         if endpoint.azure_cloud == "government":
