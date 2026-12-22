@@ -7,7 +7,8 @@ export function useRecordedRequestForm(request: AccessRequest) {
   const form = request.recordedForm ?? request.requestForm
   const hasForm = Boolean(form || request.requestFormSummary)
   const detail = useQuery({
-    queryKey: ['access-request-detail', request.id],
+    // A decision changes the evidence the detail carries, so each state of the request is its own entry.
+    queryKey: ['access-request-detail', request.id, request.state, request.updatedAt],
     queryFn: () => api.getAccessRequest(request.id),
     enabled: hasForm && !form,
     retry: false,

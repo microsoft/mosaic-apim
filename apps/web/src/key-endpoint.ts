@@ -35,6 +35,12 @@ export function usesDeclaredModels(endpoint: ModelEndpoint): boolean {
   return usesBackendKey(endpoint) || endpoint.provider === 'googleVertex'
 }
 
+/** Whether nothing from this endpoint can be applied yet, because no real gateway has shown it works. */
+export function awaitsGatewayProof(endpoint: ModelEndpoint): boolean {
+  return endpoint.provider === 'googleVertex'
+    || (endpoint.compatibleChat === true && (endpoint.access.unprovenChecks?.length ?? 0) > 0)
+}
+
 export function isExternalModelProvider(provider: string | undefined): boolean {
   return provider === 'googleVertex' || provider === 'openAiCompatible'
 }

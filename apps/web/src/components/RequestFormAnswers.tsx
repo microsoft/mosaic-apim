@@ -1,7 +1,5 @@
-import { Badge, Button, Text } from '@fluentui/react-components'
-import type { AccessRequest, RequestFormSnapshotView } from '../types'
-import { ErrorState, Loading } from './AsyncState'
-import { useRecordedRequestForm } from './useRecordedRequestForm'
+import { Badge, Text } from '@fluentui/react-components'
+import type { RequestFormSnapshotView } from '../types'
 
 export function RequestFormAnswers({ form }: { form: RequestFormSnapshotView }) {
   const answers = new Map(form.answers.map(answer => [answer.questionId, answer.value]))
@@ -23,13 +21,4 @@ export function RequestFormAnswers({ form }: { form: RequestFormSnapshotView }) 
     })}</dl>
     <Text>Acknowledgments are not proof of permission or data safety. Charge references are informational, not cost-center eligibility.</Text>
   </section>
-}
-
-export function RecordedRequestForm({ request }: { request: AccessRequest }) {
-  const { hasForm, form, detail } = useRecordedRequestForm(request)
-  if (!hasForm) return null
-  if (form) return <RequestFormAnswers form={form} />
-  if (detail.isError) return <><ErrorState error={detail.error} /><Button onClick={() => void detail.refetch()}>Retry recorded answers</Button></>
-  if (detail.isSuccess) return <Text role="alert">Recorded answers are unavailable. Do not substitute today's form.</Text>
-  return <Loading label="Loading recorded governance answers" />
 }

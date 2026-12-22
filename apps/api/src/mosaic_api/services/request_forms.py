@@ -69,7 +69,7 @@ class RequestFormsService:
             and (not payload.enable_confirmed)
         ):
             raise ValidationError(
-                "Confirm enabling required questions and human review for matching new requests.",
+                "Confirm that matching new requests must answer these questions.",
                 details={"reason": "requestFormEnableConfirmation"},
             )
         previous = {item.id: item for item in current.definition.questions}

@@ -2,8 +2,9 @@ import { MessageBar, MessageBarBody, Text, Title3 } from '@fluentui/react-compon
 import type { ReactNode } from 'react'
 import { classifyChanges } from '../change-review'
 import type { EditContext } from '../change-review'
-import type { PublishPlan, ReviewChange } from '../types'
+import type { PublishPlan, ReviewChange, ReviewField } from '../types'
 import { plural } from '../labels'
+import { API_SHAPE_SHORT_LABELS } from '../key-endpoint'
 import { GatewayAssociationReview } from './GatewayAssociationReview'
 import styles from './ChangeReview.module.css'
 
@@ -38,6 +39,19 @@ function ChangeList({ title, changes, replaced }: {
   </section>
 }
 
+/** Record IDs and format details, which matter only when something has to be traced. */
+const technicalField = (field: ReviewField) => /^(external\/(contractVersion|gateway|credential|configuration\/)|publication\/modelEndpointId)/.test(field.key)
+  || field.label.includes('fingerprint')
+
+function SavedFields({ fields }: { fields: ReviewField[] }) {
+  return <dl className={styles.offlineFields}>
+    {fields.map((field) => <div key={field.key}>
+      <dt>{field.label}</dt><dd>{field.key === 'publication/apiShape'
+        ? API_SHAPE_SHORT_LABELS[field.value as keyof typeof API_SHAPE_SHORT_LABELS] ?? field.value : field.value}</dd>
+    </div>)}
+  </dl>
+}
+
 export function ChangeReview({ plan, context, onEvidenceRecorded }: {
   plan: PublishPlan
   context?: EditContext
@@ -49,14 +63,12 @@ export function ChangeReview({ plan, context, onEvidenceRecorded }: {
     below. Request a fresh plan for a change summary; previous values may still be unavailable.
   </MessageBarBody></MessageBar>
   if (plan.executable === false) return <section className={styles.section} aria-label="Offline publication review">
-    <Title3 as="h3">Saved publication intent</Title3>
-    <Text block>These are the exact saved targets and authentication choices, not verified
-      provider availability, an executable gateway change or an applied grant snapshot.</Text>
-    <dl className={styles.offlineFields}>
-      {review.target.fields.map(field => <div key={field.key}>
-        <dt>{field.label}</dt><dd>{field.value}</dd>
-      </div>)}
-    </dl>
+    <Title3 as="h3">Saved settings</Title3>
+    <SavedFields fields={review.target.fields.filter((field) => !technicalField(field))} />
+    {review.target.fields.some(technicalField) && <details className={styles.technical}>
+      <summary>Technical details</summary>
+      <SavedFields fields={review.target.fields.filter(technicalField)} />
+    </details>}
     <Title3 as="h3">Access consequences</Title3>
     <ul className={styles.impactList}>
       {review.impact.map(impact => <li key={impact}>{impact}</li>)}

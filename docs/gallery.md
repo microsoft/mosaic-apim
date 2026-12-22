@@ -231,33 +231,39 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-register-vertex.png" alt="Native Vertex registration with fixed US multi-region, independent authentication choices and explicit execution-evidence limitations">
-      <p><b>Register native Vertex.</b> Declare the exact native Gemini route and authentication
-      intent without contacting Google; registration does not establish gateway readiness or access.</p>
+      <img src="images/screenshots/console-register-vertex.png" alt="The Google Vertex AI registration form, with a warning that data leaves Azure">
+      <p><b>Register Google Vertex AI.</b> Enter the Google project and sign-in
+      settings for Gemini. Registering saves them without contacting Google or giving anyone access.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-register-custom-chat.png" alt="Governed custom chat registration with an exact model ID, a Key Vault reference and public HTTPS limitations">
-      <p><b>Register governed custom chat.</b> Review the approved origin, exact declared model and
-      external-processing boundary before saving configuration, separate from publication and grants.</p>
+      <img src="images/screenshots/console-register-custom-chat.png" alt="The OpenAI-compatible registration form, with an address, a Key Vault secret and an exact model ID">
+      <p><b>Register an OpenAI-compatible endpoint.</b> Give a provider's address, the Key
+      Vault secret that holds its key, and the exact model IDs. The page warns that data leaves Azure.</p>
     </td>
   </tr>
   <tr>
     <td colspan="2" valign="top">
-      <img src="images/screenshots/console-register-vertex-mobile.png" alt="Native Vertex registration at 390 pixels in dark mode with wrapped Guided stages and stacked consequence guidance">
-      <p><b>Register on mobile.</b> The same four stages and unresolved execution warnings remain
-      visible in a stacked workspace; no Google call or publication is made.</p>
+      <img src="images/screenshots/console-register-vertex-mobile.png" alt="The Google Vertex AI registration form at 390 pixels in dark mode">
+      <p><b>Register on a phone.</b> The same four steps, warning and fields in one column.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-vertex-review.png" alt="A fictional native Vertex publication reviewed offline with explicit execution blockers and disabled Apply">
-      <p><b>Review Vertex without applying.</b> Inspect saved routing, authentication and access
-      consequences while unproved execution keeps Apply blocked; this is not a usable connection.</p>
+      <img src="images/screenshots/console-vertex-review.png" alt="A Vertex AI publish review listing three gateway checks that are not proven, with Apply turned off">
+      <p><b>See what Apply is waiting for.</b> The review lists each gateway check and
+      its state, where calls would go, and the saved settings. Apply stays off until every check is
+      proven.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-vertex-review-mobile.png" alt="The same blocked Vertex review at 390 pixels in dark mode">
-      <p><b>Keep blockers visible on mobile.</b> Review the same exact intent in a stacked workspace
-      without hiding the unavailable execution or creating gateway access.</p>
+      <img src="images/screenshots/console-vertex-review-mobile.png" alt="The same Vertex AI review at 390 pixels in dark mode">
+      <p><b>Review on a phone.</b> The same checks, warnings and settings in one column.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <img src="images/screenshots/console-compatible-release.png" alt="A publish review for an OpenAI-compatible model, starting with a warning that data leaves Azure">
+      <p><b>Review an OpenAI-compatible model.</b> The review starts with where the data goes and how
+      the key is protected, then lists what Apply would change.</p>
     </td>
   </tr>
   <tr>
@@ -606,10 +612,10 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-access-requests.png" alt="A compact request queue beside an unknown requester's captured name, username, object ID, resource, cost center, and decision actions">
-      <p><b>Access requests.</b> Review requester labels and their request-time sign-in identity
-      alongside the selected resource, cost center, and justification. Approval saves grant intent; administrators
-      still review and apply the gateway changes separately.</p>
+      <img src="images/screenshots/console-access-requests.png" alt="A request queue beside one request that says who asked for what and that it is waiting for a decision, with its environment, cost center, reason, answers, and Approve and Deny buttons">
+      <p><b>Access requests.</b> See who asked for what, why, and what they answered, then approve or
+      deny it. IDs and sign-in details are under Technical details, and approved access still has to
+      be applied to the gateway.</p>
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/console-model-access-settings.png" alt="A selected published model's authentication settings, desired and applied access state, and model-wide review controls">
@@ -665,16 +671,27 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-approval-policy.png" alt="A disabled development approval policy editor with environment scope, office-hour windows, minimum request age, bounded limits, and dry-run controls">
-      <p><b>Scheduled approval policy.</b> Define scope, waiting periods, local-time approval
-      windows and a bounded grant template with separate rate/calendar quota controls.
-      Preview requests without approving them and enable automation explicitly; gateway plans still require review and apply.</p>
+      <img src="images/screenshots/console-approval-policy.png" alt="An approval policy with an on/off switch, a warning that the request form changed, and one sentence each for which requests it covers, which answers are OK, what people get, when it runs, and the preview">
+      <p><b>Approval policy.</b> Read what a policy covers, which answers it accepts, what it gives
+      and when it runs. Edit one part at a time, and turn the policy on when the preview looks right.</p>
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/console-bulk-approval.png" alt="Full-workspace bulk review separating requester labels from captured sign-in identities beside current environment, cost-center, limit, and independent approval controls">
       <p><b>Bulk approval review.</b> Compare requester labels and captured sign-in identity
       with current environment, cost-center and limit facts, including a draft shared calendar call quota and independent inclusion/advisory AI controls.
       Approvals save grant intent; gateway plans still require separate review and apply.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-approval-policy-answers.png" alt="A pop-up listing the request form's questions, each with a switch and the answers marked OK, above a note that the policy can't check typed answers">
+      <p><b>Which answers are OK.</b> Switch on the form questions a policy checks and mark the
+      answers it accepts. Typed answers can't be checked.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-approval-policy-preview.png" alt="A preview table of waiting requests with who asked, what for, whether the policy would approve it or a person decides, and why">
+      <p><b>Policy preview.</b> See what a policy would do with each waiting request, and why,
+      before turning it on. The preview approves nothing.</p>
     </td>
   </tr>
   <tr>

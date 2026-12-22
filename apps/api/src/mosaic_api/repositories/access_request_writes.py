@@ -27,11 +27,3 @@ def require_unchanged_form(before: AccessRequest | None, after: AccessRequest) -
             "Submitted questions and answers cannot be edited.",
             details={"reason": "requestFormImmutable"},
         )
-
-
-def require_human_form_review(request: AccessRequest, *, policy: bool) -> None:
-    if policy and request.request_form is not None:
-        raise ConflictError(
-            "Recorded governance answers require human review; their values were not evaluated.",
-            details={"reason": "manualGovernanceReviewRequired"},
-        )

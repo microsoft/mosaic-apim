@@ -1,0 +1,36 @@
+.detail { display: grid; gap: 22px; min-width: 0; overflow-wrap: anywhere; }
+.detail h3, .detail h4 { margin: 0; }
+.detail h3 { font-size: 22px; font-weight: 500; line-height: 1.3; }
+.detail h4 { font-size: 16px; font-weight: 500; }
+.head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 20px; }
+.head > div:first-child { min-width: 0; flex: 1 1 260px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.muted { color: var(--mosaic-text-muted); }
+.section { display: grid; gap: 6px; }
+
+.outcome { display: grid; gap: 4px; padding: 14px 18px; border: 1px solid var(--mosaic-border); border-inline-start: 4px solid var(--mosaic-text-muted); border-radius: 14px; background: var(--mosaic-surface-subtle); }
+.outcome strong { font-weight: 600; }
+.outcome > :first-child { font-size: 18px; font-weight: 500; line-height: 1.4; }
+.outcome[data-state="approved"] { border-inline-start-color: var(--mosaic-success); }
+.outcome[data-state="pending"] { border-inline-start-color: var(--mosaic-warning); }
+.outcome[data-state="denied"] { border-inline-start-color: var(--mosaic-danger); }
+
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 16px 24px; margin: 0; }
+.facts dt { font-size: 13px; color: var(--mosaic-text-muted); }
+.facts dd { margin: 2px 0 0; font-weight: 600; }
+
+.answers { margin: 0; }
+.answers > div { display: grid; grid-template-columns: minmax(130px, 200px) minmax(0, 1fr); gap: 4px 16px; padding: 10px 0; border-top: 1px solid var(--mosaic-border-soft); }
+.answers dt { color: var(--mosaic-text-muted); }
+.answers dd { margin: 0; white-space: pre-wrap; }
+.answers small { display: block; margin-top: 2px; color: var(--mosaic-text-muted); font-size: 12px; }
+
+.fold { border-top: 1px solid var(--mosaic-border-soft); }
+.technical { display: grid; gap: 8px; margin: 16px 0 0; font-size: 13px; }
+.technical > div { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 4px 12px; }
+.technical dt { color: var(--mosaic-text-muted); }
+.technical dd { margin: 0; }
+
+@media (max-width: 600px) {
+  .answers > div, .technical > div { grid-template-columns: minmax(0, 1fr); }
+}
