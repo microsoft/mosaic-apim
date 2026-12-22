@@ -3,6 +3,7 @@
 [Documentation](README.md) | [MOSAIC](../README.md)
 
 - [Verifying a real gateway](#verifying-a-real-gateway)
+- [Models outside Azure](#models-outside-azure)
 - [Verifying a promotion](#verifying-a-promotion)
 - [Entra-backed center evidence](#entra-backed-center-evidence)
 - [End-to-end UI testing](#end-to-end-ui-testing)
@@ -194,6 +195,35 @@ DELETE too, and the run is incomplete.
 The script prints neither tokens nor any tool's output. Do not report live MCP
 interoperability as passed when the APIM preview contract, consent, credentials or a test server
 are unavailable.
+
+## Models outside Azure
+
+Apply opens for an OpenAI-compatible endpoint or Vertex AI only when each check below has evidence
+from a real gateway ([ADR 0036](adr/0036-forwarding-to-openai-compatible-endpoints.md)). Offline
+tests don't count. To confirm a check, add its dated result here with an anchor, and name that
+anchor in `RUNTIME_PROOFS`.
+
+`scripts\verify_compatible_chat.py` runs the OpenAI-compatible checks. It puts MOSAIC's own policy
+in front of a pretend model, `scripts\compatible_chat_stub.py`, so no model runs and nothing is
+billed for tokens. It writes one temporary publication, whose names start with `mosaic-proof-chat`,
+and removes it at the end. It needs:
+
+- a non-production gateway that MOSAIC already manages, with its token logs turned on;
+- the pretend model running somewhere the gateway can reach over public HTTPS;
+- a random key in a Key Vault secret that the gateway's identity can read;
+- a host you own that answers HTTPS with a certificate for another name.
+
+Without `--run` it only reads, and says whether the gateway is ready. Remove the pretend model and
+the secret afterward.
+
+| Format | Check | Result |
+| --- | --- | --- |
+| OpenAI-compatible | Calls reach only the approved host | Not run |
+| OpenAI-compatible | The key can't be sent anywhere else | Not run |
+| OpenAI-compatible | Token limits and usage | Not run |
+| Vertex AI | Calls reach only Google | Not run; the policy isn't built |
+| Vertex AI | Keyless sign-in to Google | Not run; the policy isn't built |
+| Vertex AI | Token limits and usage | Not run |
 
 ## Verifying a promotion
 

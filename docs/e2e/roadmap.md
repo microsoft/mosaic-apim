@@ -1115,6 +1115,9 @@ These gates summarize it rather than replace it.
   Registration and no-write review are bounded offline work, **not completion of usable runtime**.
   Gateway signer/federation/key acceptance, constrained egress, native streaming/token counters
   and complete accounting remain unproved; unresolved execution blocks Apply, not draft Save.
+  OpenAI-compatible forwarding, the bearer key header, base paths and the proof table are built and
+  tested offline ([ADR 0036](../adr/0036-forwarding-to-openai-compatible-endpoints.md)). Vertex
+  sign-in is not.
 - [ ] **GM3, separately approved live proof:** approve the exact non-production account/project,
   region, model, least-privilege auth/storage and dedicated MOSAIC grant, bounded call budget and
   rollback first. Then prove discovery/declaration, reviewed publication, portal guidance,
