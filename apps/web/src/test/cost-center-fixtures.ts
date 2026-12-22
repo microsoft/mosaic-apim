@@ -1,3 +1,4 @@
+import type { AdminCostCenterChangeDetail } from '../cost-center-changes'
 import type { AdminCostCenterRequest, AdminCostCenterMembershipRequest, CostCenter, CostCenterDirectoryMembers, CostCenterDirectoryOperationView, CostCenterGroupCapabilities } from '../types'
 
 export const directoryTenant = '11111111-1111-4111-8111-111111111111'
@@ -56,4 +57,16 @@ export const costCenterMembershipRequest: AdminCostCenterMembershipRequest = {
   state: 'pending', membershipState: null, membershipError: null, operationId: null,
   needsAdministratorAttention: false,
   createdAt: '2026-11-03T09:00:00Z', updatedAt: '2026-11-03T09:00:00Z',
+}
+
+export const costCenterChangeRequest: AdminCostCenterChangeDetail = {
+  id: 'request_fictional_change', requestKind: 'costCenterChange', requesterObjectId: memberObjectId,
+  requesterName: 'Fictional contact', requesterRoles: ['technical', 'billing'],
+  costCenter: { id: readyCostCenter.id, name: readyCostCenter.name, code: readyCostCenter.code },
+  change: { kind: 'sharedBudget', amount: 200 }, before: { amount: 140, action: 'block', roleName: null, limits: [] },
+  justification: 'The pilot runs through January.', state: 'pending', decidedAt: null, decidedByName: null, decidedByObjectId: null,
+  decisionNote: null, approvedAmount: null, applyState: 'notApplicable', appliedAt: null, applyError: null,
+  needsAdministratorAttention: false, createdAt: '2026-11-03T09:00:00Z', updatedAt: '2026-11-03T09:00:00Z',
+  current: { amount: 140, action: 'block', roleName: null, limits: [] }, changedSinceRequest: false,
+  standing: { monthToDate: 122.5, forecast: 174.7, used: 0.875 }, requesterIsContact: true, blockedReason: null, revision: 'review-1',
 }

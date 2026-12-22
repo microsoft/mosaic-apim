@@ -46,7 +46,9 @@ import { LimitFields, type LimitTargetContext } from '../components/GovernanceFi
 import { useFocusAwareAnnounce } from '../components/useFocusAwareAnnounce'
 import { CostCenterRequestReview, CostCenterRequestSummary } from '../components/CostCenterRequestReview'
 import { CostCenterMembershipReview, CostCenterMembershipSummary, RequesterName } from '../components/CostCenterMembershipReview'
-import { membershipNeedsAttention } from '../request-queue'
+import { CostCenterChangeReview, CostCenterChangeSummary } from '../components/CostCenterChangeReview'
+import { changeRequestsKey, requestCountsText } from '../cost-center-changes'
+import { isOpenRequest, membershipNeedsAttention, requestKindLabels, requestSubject } from '../request-queue'
 import { PublishModelDialog } from '../components/PublishModelDialog'
 import { ResourceWorkbench } from '../components/ResourceWorkbench'
 import { useWorkbenchLocation } from '../components/useWorkbenchLocation'
@@ -339,7 +341,7 @@ export function EntitlementsPage() {
   const editBase = useRef<Entitlement | undefined>(undefined)
   const { selectedId, mode } = workbench
   const kindParam = searchParams.get('requestKind')
-  const selectedRequestKind = kindParam === 'costCenter' || kindParam === 'costCenterMembership' ? kindParam : 'resource'
+  const selectedRequestKind = kindParam === 'costCenter' || kindParam === 'costCenterMembership' || kindParam === 'costCenterChange' ? kindParam : 'resource'
   const selectedPublicationId = activeSection === 'settings' ? selectedId ?? '' : ''
   const environmentFilter = searchParams.get('environment') ?? 'all'
   const directModelId = mode === 'new' ? searchParams.get('model') : null
@@ -441,6 +443,19 @@ export function EntitlementsPage() {
     queryKey: ['cost-center-membership-requests', 'selected', selectedId],
     queryFn: () => api.getCostCenterMembershipRequest(selectedId!),
     enabled: activeSection === 'requests' && Boolean(selectedId) && selectedRequestKind === 'costCenterMembership',
+    retry: false,
+  })
+  const changeRequests = useQuery({
+    queryKey: [...changeRequestsKey, 'list'],
+    queryFn: api.listCostCenterChangeRequests,
+    select: (items) => items.filter((item) => requestStatus === 'all' || item.state === requestStatus
+      || (requestStatus === 'pending' && isOpenRequest(item))),
+    enabled: activeSection === 'requests',
+  })
+  const selectedChangeRequest = useQuery({
+    queryKey: [...changeRequestsKey, 'selected', selectedId],
+    queryFn: () => api.getCostCenterChangeRequest(selectedId!),
+    enabled: activeSection === 'requests' && Boolean(selectedId) && selectedRequestKind === 'costCenterChange' && mode !== 'review',
     retry: false,
   })
   const overlaps = useQuery({
@@ -849,7 +864,10 @@ export function EntitlementsPage() {
     ? selectedCenterRequest.data ?? costCenterRequests.data?.find((item) => item.id === selectedId) : undefined
   const selectedMembership = selectedRequestKind === 'costCenterMembership'
     ? selectedMembershipRequest.data ?? membershipRequests.data?.find((item) => item.id === selectedId) : undefined
-  const selectedRequestQuery = selectedRequestKind === 'costCenterMembership' ? selectedMembershipRequest
+  const selectedChange = selectedRequestKind === 'costCenterChange'
+    ? selectedChangeRequest.data ?? changeRequests.data?.find((item) => item.id === selectedId) : undefined
+  const selectedRequestQuery = selectedRequestKind === 'costCenterChange' ? selectedChangeRequest
+    : selectedRequestKind === 'costCenterMembership' ? selectedMembershipRequest
     : selectedRequestKind === 'costCenter' ? selectedCenterRequest : requestHistory
   const queueItems = combineAdminRequests(
     selectedRequest && !accessRequests.data?.some((item) => item.id === selectedRequest.id)
@@ -858,6 +876,8 @@ export function EntitlementsPage() {
       ? [...(costCenterRequests.data ?? []), selectedCostCenterRequest] : costCenterRequests.data ?? [],
     selectedMembership && !membershipRequests.data?.some((item) => item.id === selectedMembership.id)
       ? [...(membershipRequests.data ?? []), selectedMembership] : membershipRequests.data ?? [],
+    selectedChange && !changeRequests.data?.some((item) => item.id === selectedChange.id)
+      ? [...(changeRequests.data ?? []), selectedChange] : changeRequests.data ?? [],
   )
   function selectQueueRecord(key: string | null) {
     const item = queueItems.find((entry) => adminRequestKey(entry.requestKind, entry.request.id) === key)
@@ -937,6 +957,9 @@ export function EntitlementsPage() {
       recordRefreshing={selectedMembershipRequest.isFetching} recordError={selectedMembershipRequest.isError ? selectedMembershipRequest.error : undefined}
       onBack={() => updateLocation({ mode: null })} />
   }
+  if (activeSection === 'requests' && selectedRequestKind === 'costCenterChange' && mode === 'review' && selectedId) {
+    return <CostCenterChangeReview key={selectedId} requestId={selectedId} onBack={() => updateLocation({ mode: null })} />
+  }
 
   return (
     <section className={styles.page}>
@@ -960,7 +983,7 @@ export function EntitlementsPage() {
           {requestCounts.isSuccess ? `${requestCounts.data.pendingCount} pending requests` : 'Open requests'}
         </Button>
         {requestCounts.isPending && <Text role="status">Checking pending requests…</Text>}
-        {requestCounts.isSuccess && <Text>{requestCounts.data.pendingResourceCount} resource · {requestCounts.data.pendingCostCenterCount} cost-center creation · {requestCounts.data.pendingMembershipCount ?? 0} membership</Text>}
+        {requestCounts.isSuccess && <Text>{requestCountsText(requestCounts.data)}</Text>}
         {requestCounts.isError && <Button onClick={() => void requestCounts.refetch()}>Pending count unavailable — retry</Button>}
       </div>
       {banner && (
@@ -997,6 +1020,7 @@ export function EntitlementsPage() {
       {activeSection === 'grants' && entitlements.isError && rows.length > 0 && <ErrorState error={entitlements.error} />}
       {activeSection === 'requests' && accessRequests.isError && Boolean(accessRequests.data?.length) && <ErrorState error={accessRequests.error} />}
       {activeSection === 'requests' && costCenterRequests.isError && <ErrorState title="Cost-center requests unavailable" error={costCenterRequests.error} />}
+      {activeSection === 'requests' && changeRequests.isError && <ErrorState title="Cost-center change requests unavailable" error={changeRequests.error} />}
       {activeSection === 'requests' && membershipRequests.isError && <ErrorState title="Membership requests unavailable" error={membershipRequests.error} />}
       {costCenters.isError && <ErrorState error={costCenters.error} />}
       {principals.isError && <ErrorState error={principals.error} />}
@@ -1456,9 +1480,9 @@ export function EntitlementsPage() {
           onSelect={selectQueueRecord}
           listLabel="Requests"
           detailLabel={selectedRequestKind !== 'resource' ? 'Selected cost-center request' : 'Selected access request'}
-          emptyList={accessRequests.isPending || costCenterRequests.isPending || membershipRequests.isPending ? <Loading label="Loading requests..." /> : accessRequests.isError || costCenterRequests.isError || membershipRequests.isError
-            ? <><ErrorState error={accessRequests.error ?? costCenterRequests.error ?? membershipRequests.error} /><Button onClick={() => { void accessRequests.refetch(); void costCenterRequests.refetch(); void membershipRequests.refetch() }}>Retry requests</Button></>
-            : <EmptyState title={requestStatus === 'pending' ? 'No pending requests' : 'No requests with this status'}>Requests appear when a portal user asks for individual resource access, a new cost center, or center membership. Approved membership requests needing attention remain in Pending.</EmptyState>}
+          emptyList={accessRequests.isPending || costCenterRequests.isPending || membershipRequests.isPending || changeRequests.isPending ? <Loading label="Loading requests..." /> : accessRequests.isError || costCenterRequests.isError || membershipRequests.isError || changeRequests.isError
+            ? <><ErrorState error={accessRequests.error ?? costCenterRequests.error ?? membershipRequests.error ?? changeRequests.error} /><Button onClick={() => { void accessRequests.refetch(); void costCenterRequests.refetch(); void membershipRequests.refetch(); void changeRequests.refetch() }}>Retry requests</Button></>
+            : <EmptyState title={requestStatus === 'pending' ? 'No pending requests' : 'No requests with this status'}>Requests appear when a portal user asks for individual resource access, a new cost center, or center membership, or a cost-center contact asks for a change. Approved requests that still need you remain in Pending.</EmptyState>}
           missingSelection={selectedRequestQuery.isPending ? <Loading label="Loading selected request..." />
             : selectedRequestQuery.isError
               ? <><ErrorState error={selectedRequestQuery.error} /><Button onClick={() => void selectedRequestQuery.refetch()}>Retry selected request</Button></>
@@ -1469,10 +1493,10 @@ export function EntitlementsPage() {
             <Text weight="semibold"><RequesterName objectId={item.request.requesterObjectId} name={requester.displayName} retryButton={false} /></Text>
             {item.requestKind === 'resource' && requester.username && requester.username !== requester.displayName &&
               <Text className={styles.secondaryCell}><bdi>{requester.username}</bdi></Text>}
-            <Text className={styles.secondaryCell}>{item.requestKind === 'costCenter' ? item.request.name : item.requestKind === 'costCenterMembership' ? item.request.costCenter.name : requestResourceLabel(item.request, resourceLabel(item.request.resource))}</Text>
-            <Badge appearance="outline">{item.requestKind === 'costCenter' ? 'Cost-center creation' : item.requestKind === 'costCenterMembership' ? 'Cost-center membership' : 'Resource access'}</Badge>
+            <Text className={styles.secondaryCell}>{requestSubject(item, (request) => requestResourceLabel(request, resourceLabel(request.resource)))}</Text>
+            <Badge appearance="outline">{requestKindLabels[item.requestKind]}</Badge>
             <Badge appearance="outline">{item.request.state}</Badge>
-            {(item.requestKind === 'costCenter' && item.request.needsAdministratorAttention || item.requestKind === 'costCenterMembership' && membershipNeedsAttention(item.request)) && <Badge appearance="tint" color="warning">Action needed</Badge>}
+            {((item.requestKind === 'costCenter' || item.requestKind === 'costCenterChange') && item.request.needsAdministratorAttention || item.requestKind === 'costCenterMembership' && membershipNeedsAttention(item.request)) && <Badge appearance="tint" color="warning">Action needed</Badge>}
           </div>}}
           toolbar={
             <>
@@ -1496,7 +1520,12 @@ export function EntitlementsPage() {
             </Field>
             </>
           }
-          renderDetail={(item) => item.requestKind === 'costCenterMembership' ? <div className={styles.grantDetail}>
+          renderDetail={(item) => item.requestKind === 'costCenterChange' ? <div className={styles.grantDetail}>
+            {selectedChangeRequest.isError && <><ErrorState title="Change request unavailable" error={selectedChangeRequest.error} />
+              <Button onClick={() => void selectedChangeRequest.refetch()}>Retry selected request</Button></>}
+            <CostCenterChangeSummary request={item.request}
+              onReview={() => updateLocation({ tab: 'requests', selected: item.request.id, requestKind: 'costCenterChange', mode: 'review' })} />
+          </div> : item.requestKind === 'costCenterMembership' ? <div className={styles.grantDetail}>
             {selectedMembershipRequest.isFetching && <Text role="status">Refreshing recorded membership request…</Text>}
             {selectedMembershipRequest.isError && <><ErrorState title="Recorded membership request unavailable" error={selectedMembershipRequest.error} />
               <Button onClick={() => void selectedMembershipRequest.refetch()}>Retry selected request</Button></>}

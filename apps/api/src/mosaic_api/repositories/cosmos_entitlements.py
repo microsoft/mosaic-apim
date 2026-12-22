@@ -4,6 +4,11 @@ from typing import Any, TypeVar
 from azure.cosmos import exceptions
 
 from mosaic_api.approvals import ApprovalDecisionProvenance, ApprovalPolicy
+from mosaic_api.cost_center_change_requests import (
+    ChangeRequestGuard,
+    CostCenterChangeRequest,
+    change_guard_id,
+)
 from mosaic_api.cost_center_delegation import (
     ReviewItem,
     ReviewKind,
@@ -34,6 +39,11 @@ from mosaic_api.repositories.access_request_writes import (
     require_human_form_review,
     require_unchanged_form,
 )
+from mosaic_api.repositories.change_request_writes import (
+    CHANGE_REQUEST_CHANGED,
+    CHANGE_REQUEST_OPEN,
+    validate_change_write,
+)
 from mosaic_api.repositories.cosmos import BatchOperation, CosmosRepositoryBase
 from mosaic_api.repositories.cost_center_request_writes import (
     REQUEST_CHANGED,
@@ -47,7 +57,9 @@ from mosaic_api.repositories.membership_request_writes import (
 from mosaic_api.services.approval_events import grant_event
 from mosaic_api.services.notification_events import access_request_event
 
-RequestT = TypeVar("RequestT", AccessRequest, CostCenterRequest, MembershipRequest)
+RequestT = TypeVar(
+    "RequestT", AccessRequest, CostCenterRequest, MembershipRequest, CostCenterChangeRequest
+)
 
 
 class CosmosEntitlementRepository(CosmosRepositoryBase):
@@ -242,9 +254,10 @@ class CosmosEntitlementRepository(CosmosRepositoryBase):
     async def create_access_request(
         self, access_request: AccessRequest, audit_event: AuditEvent,
         *, form_guard: RequestFormHead | None = None,
+        review_events: Sequence[NotificationEvent] = (),
     ) -> AccessRequest:
         return await self.create_access_request_with_events(
-            access_request, audit_event, [access_request_event(access_request)],
+            access_request, audit_event, [access_request_event(access_request), *review_events],
             form_guard=form_guard,
         )
 
@@ -282,15 +295,16 @@ class CosmosEntitlementRepository(CosmosRepositoryBase):
         self, access_request: AccessRequest, audit_event: AuditEvent, *,
         center_guard: CostCenter | None = None,
     ) -> AccessRequest:
+        event = access_request_event(access_request, by_contact=center_guard is not None)
         if center_guard is not None:
             if not access_request.etag:
                 raise ValueError("A request decision requires the etag it was read with")
             return await self._request_events(
-                access_request, audit_event, [access_request_event(access_request)],
+                access_request, audit_event, [event],
                 create=False, center_guard=center_guard,
             )
         return await self.save_access_request_with_events(
-            access_request, audit_event, [access_request_event(access_request)]
+            access_request, audit_event, [event]
         )
 
     async def _request_events(
@@ -366,8 +380,9 @@ class CosmosEntitlementRepository(CosmosRepositoryBase):
         *,
         center_guard: CostCenter | None = None,
     ) -> AccessRequest:
+        event = access_request_event(access_request, by_contact=center_guard is not None)
         return await self.approve_access_request_with_events(
-            access_request, entitlement, audit_events, [access_request_event(access_request)],
+            access_request, entitlement, audit_events, [event],
             center_guard=center_guard,
         )
 
@@ -486,6 +501,90 @@ class CosmosEntitlementRepository(CosmosRepositoryBase):
             raise ChangeNotRecordedError(
                 "Membership request write completed but its result is unavailable. Reload "
                 "the existing request; do not submit another."
+            )
+        return saved
+
+    async def list_change_requests(
+        self,
+        tenant_id: str,
+        *,
+        state: str | None = None,
+        cost_center_id: str | None = None,
+    ) -> list[CostCenterChangeRequest]:
+        extra = ""
+        parameters: list[dict[str, Any]] = []
+        if state is not None:
+            extra += " AND c.state = @state"
+            parameters.append({"name": "@state", "value": state})
+        if cost_center_id is not None:
+            extra += " AND c.costCenter.id = @center"
+            parameters.append({"name": "@center", "value": cost_center_id})
+        items = await self._query(
+            CostCenterChangeRequest, tenant_id, "costCenterChangeRequest", extra, parameters
+        )
+        return sorted(items, key=lambda item: (item.created_at, item.id), reverse=True)
+
+    async def get_change_request(
+        self, tenant_id: str, request_id: str
+    ) -> CostCenterChangeRequest | None:
+        return await self._read_request(CostCenterChangeRequest, tenant_id, request_id)
+
+    async def create_change_request(
+        self,
+        request: CostCenterChangeRequest,
+        audit: AuditEvent,
+        events: Sequence[NotificationEvent],
+        *,
+        center_guard: CostCenter,
+    ) -> CostCenterChangeRequest:
+        validated = validate_change_write(request, audit, events)
+        guard = ChangeRequestGuard(
+            id=change_guard_id(request), tenant_id=request.tenant_id, request_id=request.id
+        )
+        await self._execute_batch(
+            [
+                *self._center_guard(center_guard, request.tenant_id, request.cost_center.id),
+                ("create", (self._document(validated),)),
+                ("create", (self._document(guard),)),
+                ("create", (self._document(audit),)),
+                *(("create", (self._document(event),)) for event in events),
+            ],
+            audit,
+            conflict_message=CHANGE_REQUEST_OPEN,
+        )
+        return await self._change_result(request)
+
+    async def save_change_request(
+        self,
+        request: CostCenterChangeRequest,
+        audit: AuditEvent,
+        events: Sequence[NotificationEvent],
+    ) -> CostCenterChangeRequest:
+        previous = await self.get_change_request(request.tenant_id, request.id)
+        if not request.etag or previous is None or previous.etag != request.etag:
+            raise ConflictError(CHANGE_REQUEST_CHANGED)
+        validated = validate_change_write(request, audit, events, previous)
+        operations = [
+            self._replace_operation(validated),
+            ("create", (self._document(audit),)),
+            *(("create", (self._document(event),)) for event in events),
+        ]
+        if previous.pending and not request.pending:
+            guard = await self._read(
+                ChangeRequestGuard, request.tenant_id, change_guard_id(request)
+            )
+            if guard is None or guard.request_id != request.id:
+                raise ConflictError(CHANGE_REQUEST_CHANGED)
+            operations.append(self._delete_operation(guard.id, guard))
+        await self._execute_batch(operations, audit, conflict_message=CHANGE_REQUEST_CHANGED)
+        return await self._change_result(request)
+
+    async def _change_result(self, request: CostCenterChangeRequest) -> CostCenterChangeRequest:
+        saved = await self.get_change_request(request.tenant_id, request.id)
+        if saved is None:
+            raise ChangeNotRecordedError(
+                "The change request was saved but can't be read back. Reload it before "
+                "sending another."
             )
         return saved
 

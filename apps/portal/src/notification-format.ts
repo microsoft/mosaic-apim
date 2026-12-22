@@ -1,3 +1,5 @@
+import { approvalPath } from './approvals'
+import { centerPath } from './contact-centers'
 import type {
   CapabilityCheck, CategoryNotificationPreference, DigestPeriod, DigestSchedule,
   NotificationInboxItem, NotificationPreferences, NotificationPreferencesInput,
@@ -75,7 +77,12 @@ export function preferenceValidation(input: NotificationPreferencesInput): strin
   return null
 }
 
+/** Mirrors the API's `request_path`, which email and Teams use. */
 export function notificationLink(item: NotificationInboxItem): { to: string; label: string } | null {
+  const { requestId, requestKind, reviewKind, costCenterId } = item.subject
+  if (requestId && reviewKind) return { to: approvalPath(reviewKind, requestId), label: 'Review request' }
+  if (requestId && requestKind === 'costCenterChange') return costCenterId
+    ? { to: `${centerPath(costCenterId)}?tab=changes&request=${encodeURIComponent(requestId)}`, label: 'View change request' } : null
   if (item.subject.requestId) return {
     to: `/requests?request=${encodeURIComponent(item.subject.requestId)}${item.subject.requestKind === 'costCenter' || item.subject.requestKind === 'costCenterMembership' ? `&requestKind=${item.subject.requestKind}` : ''}`,
     label: item.subject.requestKind === 'costCenter' ? 'View cost-center request'
