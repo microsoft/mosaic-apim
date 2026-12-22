@@ -34,6 +34,7 @@ import { useFocusHandoff, useFocusHandoffSource, type FocusHandoff } from '../fo
 import { runtimeConfig } from '../runtime-config'
 import { isAutomaticAccess } from '../portal-access'
 import type { Entitlement, McpConnection, ModelConnection, ResolvedEntitlement } from '../types'
+import { CostCenterHeaderInfo } from './CostCenterHeaderInfo'
 import { KeyReveal } from './KeyReveal'
 import { CloudBadge } from './CloudBadge'
 
@@ -89,9 +90,13 @@ function CostCenterHeaderSection({
     model && buildSamples(model)?.credential === 'key'
       ? (buildSamples(model, { credential: 'token' })?.curl ?? null)
       : null
+  const resource = kind === 'mcpServer' ? 'MCP server' : 'model'
   return (
     <section className="connection-section" aria-labelledby={headingId}>
-      <h3 id={headingId}>Cost center header</h3>
+      <div className="header-info-heading">
+        <h3 id={headingId}>Cost center header</h3>
+        <CostCenterHeaderInfo attribution={connection.attribution} resource={resource} />
+      </div>
       <dl className="fact-list">
         <div>
           <dt>Header name</dt>
@@ -103,11 +108,17 @@ function CostCenterHeaderSection({
         </div>
       </dl>
       <Text as="p" size={200} className="connection-note">
-        This grant charges {connection.costCenter.name}. When you hold this{' '}
-        {kind === 'mcpServer' ? 'MCP server' : 'model'} under more than one cost center, send{' '}
-        <code className="nowrap">{connection.costCenterHeader}: {connection.costCenter.code}</code>{' '}
-        with your Microsoft Entra token to charge a call here. Without the header, the gateway uses
-        your grant under your default cost center first.
+        This grant charges {connection.costCenter.name}.{' '}
+        {connection.attribution?.header === 'ignored' ? (
+          'The gateway ignores the header for you and chooses the cost center itself.'
+        ) : (
+          <>
+            Send{' '}
+            <code className="nowrap">{connection.costCenterHeader}: {connection.costCenter.code}</code>{' '}
+            with your Microsoft Entra token to charge a call here. The header is{' '}
+            {connection.attribution?.header === 'required' ? 'required' : 'optional'}.
+          </>
+        )}
         {kind === 'modelApi' && ' A key always charges its own grant, so a key needs no header.'}
       </Text>
       {tokenCurl && (

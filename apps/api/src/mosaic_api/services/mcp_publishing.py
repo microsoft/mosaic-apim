@@ -10,6 +10,7 @@ from typing import Any
 
 import structlog
 
+from mosaic_api.attribution import group_overlap_warning
 from mosaic_api.clouds import known_azure_host_cloud
 from mosaic_api.domain import (
     MCP_METADATA_API_NAME,
@@ -56,7 +57,6 @@ from mosaic_api.domain import (
     SelfHostedRuntimeReview,
     apim_slug,
     gateway_tier,
-    grant_precedence_key,
     mcp_backend_url,
     mcp_metadata_api_path,
     mcp_metadata_path,
@@ -2041,21 +2041,8 @@ class McpPublishingService:
                 "Group claims aren't configured for this deployment, so the gateway can't match "
                 "grants to security groups."
             )
-        group_grants = [
-            grant
-            for grant in grants
-            if grant.enabled and grant.subject.kind == EntitlementSubjectKind.SECURITY_GROUP
-        ]
-        if len(group_grants) >= 2:
-            ordered = sorted(
-                group_grants,
-                key=lambda grant: grant_precedence_key(grant.enforcement, grant.entitlement_id),
-            )
-            warnings.append(
-                "Members of more than one of these groups get only the most generous grant: "
-                f"{', '.join(grant.display_name for grant in ordered)}. "
-                f"{ordered[0].display_name} wins."
-            )
+        if overlap := group_overlap_warning(grant for grant in grants if grant.enabled):
+            warnings.append(overlap)
         included = {grant.entitlement_id for grant in grants}
         if publication.applied_access:
             grants.extend(

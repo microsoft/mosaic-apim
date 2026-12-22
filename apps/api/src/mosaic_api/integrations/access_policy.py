@@ -16,13 +16,13 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Sequence
-from datetime import datetime
 from typing import Literal, Protocol
 
 from mosaic_api.attribution import (
     COST_CENTER_AMBIGUOUS,
     COST_CENTER_REFUSED,
     COST_CENTER_REQUIRED,
+    AttributionGrant,
     attribution_mode,
     depends_on_groups,
     ordered_grants,
@@ -42,10 +42,7 @@ from mosaic_api.domain import (
     SELF_HOSTED_CHAT_API_VERSION,
     ApiShape,
     AppliedCostCenterPool,
-    EntitlementEnforcement,
-    EntitlementSubject,
     EntitlementSubjectKind,
-    GrantAttribution,
     McpAccessGrant,
     McpAccessSnapshot,
     ModelAccessGrant,
@@ -230,21 +227,8 @@ class AccessPolicyPublication(Protocol):
     id: str
 
 
-class AccessPolicyGrant(Protocol):
-    entitlement_id: str
-    subject: EntitlementSubject
-    object_id: str
+class AccessPolicyGrant(AttributionGrant, Protocol):
     enabled: bool
-    enforcement: EntitlementEnforcement | None
-    cost_center_id: str
-    cost_center_code: str
-    required_cost_center_group_id: str | None
-    default_cost_center: bool
-    granted_at: datetime | None
-    attribution: GrantAttribution | None
-
-    @property
-    def is_group_grant(self) -> bool: ...
 
 
 def _literal(value: str) -> str:

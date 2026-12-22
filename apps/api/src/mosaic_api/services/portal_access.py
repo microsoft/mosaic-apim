@@ -1,16 +1,19 @@
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
 import structlog
 from pydantic import SecretStr
 
+from mosaic_api.attribution import AttributionCaller
+from mosaic_api.cost_centers import CostCenterBook
 from mosaic_api.domain import (
     MCP_APPLICATION_ROLE,
     MCP_DELEGATED_SCOPE,
     SELF_HOSTED_CHAT_API_VERSION,
     ApimResourceId,
     AuditEvent,
+    ConnectionAttribution,
     ConnectionOperation,
     Entitlement,
     Gateway,
@@ -44,12 +47,18 @@ from mosaic_api.domain import (
 from mosaic_api.errors import ConflictError, DomainError, NotFoundError, ValidationError
 from mosaic_api.integrations.access_policy import governed_operations
 from mosaic_api.integrations.apim.model_apis import operations_for
+from mosaic_api.integrations.graph import DirectoryLookup
 from mosaic_api.integrations.pool_policy import DEPLOYMENT_PARAMETER, governed_pool_operations
 from mosaic_api.model_pools import ModelPool, PoolModel
 from mosaic_api.repositories import (
     DirectoryRepository,
     EntitlementRepository,
     GatewayRepository,
+)
+from mosaic_api.services.attribution import (
+    AppliedGrant,
+    caller_from_directory,
+    connection_attribution,
 )
 from mosaic_api.services.automatic_keys import (
     KeyOwner,
@@ -324,7 +333,9 @@ class PortalAccessService:
         model_client_id: str | None = None,
         key_manager_factory: Callable[[ApimResourceId], KeyManager] | None = None,
         self_hosted_evidence: EvidenceReader | None = None,
+        directory_lookup: DirectoryLookup | None = None,
     ) -> None:
+        self._directory_lookup = directory_lookup
         self._entitlements = entitlements
         self._repository = repository
         self._directory = directory_repository
@@ -631,7 +642,47 @@ class PortalAccessService:
                 == "ready"
             ),
             keys_allowed_by_cost_center=intent.keys_allowed if intent else False,
+            attribution=(
+                await self._attribution(
+                    actor,
+                    context.entitlement,
+                    context.principal,
+                    snapshot.grants,
+                    book,
+                    administrator=administrator,
+                )
+                if snapshot is not None and snapshot.settings.entra_enabled
+                else None
+            ),
         )
+
+    async def _attribution(
+        self,
+        actor: Actor,
+        entitlement: Entitlement,
+        principal: Principal,
+        grants: Sequence[AppliedGrant],
+        book: CostCenterBook,
+        *,
+        administrator: bool,
+    ) -> ConnectionAttribution | None:
+        """Who pays when this grant's holder names no cost center.
+
+        The holder's own request is answered from their token's groups, as the gateway would. An
+        administrator's is answered from the directory; a group's grant is anyone's, so it says
+        only what the header does.
+        """
+
+        enabled = [grant for grant in grants if grant.enabled]
+        if not administrator:
+            caller = AttributionCaller(
+                actor.object_id, group_ids=actor.group_ids, groups_missing=actor.groups_overage
+            )
+            return connection_attribution(enabled, entitlement, caller, book)
+        if principal.kind == PrincipalKind.SECURITY_GROUP:
+            return connection_attribution(enabled, entitlement, None, book)
+        caller, known = await caller_from_directory(self._directory_lookup, principal, enabled)
+        return connection_attribution(enabled, entitlement, caller, book, groups_known=known)
 
     def _entra_details(
         self, entitlement: Entitlement, principal: Principal, audience: str | None
@@ -789,6 +840,18 @@ class PortalAccessService:
                 or pool.key_lifecycle.get(key_name) == "ready"
             ),
             keys_allowed_by_cost_center=intent.keys_allowed if intent else False,
+            attribution=(
+                await self._attribution(
+                    actor,
+                    context.entitlement,
+                    context.principal,
+                    snapshot.grants_for(model.id),
+                    book,
+                    administrator=administrator,
+                )
+                if snapshot is not None and snapshot.settings.entra_enabled
+                else None
+            ),
             pool_id=pool.id,
             # Administrators manage pools; the portal shows users only models.
             pool_name=pool.display_name if administrator else None,
@@ -943,10 +1006,24 @@ class PortalAccessService:
             )
         book = await self._entitlements.cost_center_book(actor.tenant_id)
         intent = cost_center_intent(context.entitlement, context.principal, book)
+        applied = context.publication.applied_access if context.publication else None
+        attribution = (
+            await self._attribution(
+                actor,
+                context.entitlement,
+                context.principal,
+                applied.grants,
+                book,
+                administrator=administrator,
+            )
+            if applied is not None and applied.settings.entra_enabled
+            else None
+        )
         return connection.model_copy(
             update={
                 "cost_center": book.ref(context.entitlement.cost_center_id),
                 "keys_allowed_by_cost_center": intent.keys_allowed if intent else False,
+                "attribution": attribution,
             }
         )
 

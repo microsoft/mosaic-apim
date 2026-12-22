@@ -276,7 +276,8 @@ describe('ConnectionDetails', () => {
     const header = section('Cost center header')
     expect(fact(header, 'Header name')).toHaveTextContent('x-mosaic-cost-center')
     expect(fact(header, 'Header value')).toHaveTextContent('RES')
-    expect(header).toHaveTextContent(/Without the header, the gateway uses your grant under your default cost center first/)
+    expect(header).toHaveTextContent('Send x-mosaic-cost-center: RES with your Microsoft Entra token to charge a call here. The header is optional.')
+    expect(within(header).getByRole('button', { name: 'About the cost center header' })).toBeVisible()
     expect(header).toHaveTextContent('A key always charges its own grant, so a key needs no header.')
     expect(within(header).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
       'x-mosaic-remaining-tokens Your tokens this minute',

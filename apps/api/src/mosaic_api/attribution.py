@@ -87,6 +87,9 @@ class AttributionException(MosaicModel):
     resource: EntitlementResource | None = None
     entitlement_id: str | None = Field(default=None, min_length=1, max_length=128)
     mode: AttributionMode
+    # Who set the mode, for the administrators who read it later.
+    set_by: str | None = Field(default=None, max_length=256)
+    set_at: datetime | None = None
 
     @model_validator(mode="after")
     def names_its_scope(self) -> Self:
@@ -132,21 +135,6 @@ class AttributionPolicy(MosaicModel):
     @property
     def is_default(self) -> bool:
         return self == AttributionPolicy()
-
-    def without_cost_center(self, cost_center_id: str) -> "AttributionPolicy":
-        """The policy once a cost center is deleted, so nothing names one that's gone."""
-
-        return AttributionPolicy(
-            mode=self.mode,
-            undecided=self.undecided,
-            order=[item for item in self.order if item != cost_center_id],
-            priorities=[
-                item.model_copy(update={"cost_center_ids": kept})
-                for item in self.priorities
-                if (kept := [center for center in item.cost_center_ids if center != cost_center_id])
-            ],
-            exceptions=[item for item in self.exceptions if item.cost_center_id != cost_center_id],
-        )
 
     def mode_for(
         self, *, entitlement_id: str, cost_center_id: str, resource: EntitlementResource
@@ -227,6 +215,7 @@ class AttributionGrant(Protocol):
     entitlement_id: str
     subject: EntitlementSubject
     object_id: str
+    display_name: str
     enforcement: EntitlementEnforcement | None
     cost_center_id: str
     cost_center_code: str
@@ -268,6 +257,28 @@ def _placed(grant: AttributionGrant) -> tuple[tuple[object, ...], AttributionRea
     if grant.is_group_grant:
         return (4, *generous), "generous"
     return ((2, *age), "default") if grant.default_cost_center else ((3, *age), "oldest")
+
+
+def describe_attribution(grant: AttributionGrant) -> str:
+    """One grant's attribution in words, for reviewing a gateway change."""
+
+    value = grant.attribution or GrantAttribution()
+    words = {
+        "header-optional": "Header optional",
+        "header-required": "Header required",
+        "infer-only": "Chosen automatically only; the header is ignored",
+    }
+    parts = [words[value.mode]]
+    if value.rank is not None:
+        parts.append(f"position {value.rank + 1} in the organization's order")
+    if value.own_default:
+        parts.append("the holder's own default goes first")
+    if value.preferences:
+        count = len(value.preferences)
+        parts.append(f"{count} person or group {'priority' if count == 1 else 'priorities'}")
+    if value.refuse_undecided:
+        parts.append("undecided calls are refused")
+    return "; ".join(parts)
 
 
 def ordered_grants[G: AttributionGrant](grants: Iterable[G]) -> list[tuple[G, AttributionReason]]:
@@ -415,6 +426,27 @@ def resolve[G: AttributionGrant](
     return AttributionOutcome(grant, source, reason, codes=codes)
 
 
+def group_overlap_warning(grants: Iterable[AttributionGrant], *, model: str = "") -> str | None:
+    """A plan's warning when members of several groups hold one resource more than once.
+
+    Within a cost center only the most generous applies. Across cost centers it's the first the
+    gateway tries, unless the call names another.
+    """
+
+    ordered = [grant for grant, _ in ordered_grants(grants) if grant.is_group_grant]
+    if len(ordered) < 2:
+        return None
+    names = ", ".join(grant.display_name for grant in ordered)
+    if len({grant.cost_center_id for grant in ordered}) == 1:
+        which = "get only the most generous grant"
+    else:
+        which = "are charged to the first of these when a call names no cost center"
+    return (
+        f"Members of more than one of these groups {which}{model}: {names}. "
+        f"{ordered[0].display_name} wins."
+    )
+
+
 def depends_on_groups(grants: Iterable[AttributionGrant]) -> bool:
     return any(
         grant.is_group_grant
@@ -458,18 +490,16 @@ class AttributionPolicyUpdate(MosaicModel):
     )
 
 
-class AttributionExceptionView(AttributionException):
-    # What the exception names, or None for a record that no longer exists.
-    label: str | None = None
-
-
 class AttributionPolicyView(MosaicModel):
     revision: str | None = None
     mode: AttributionMode
     undecided: Literal["pick", "refuse"]
     order: list[str]
     priorities: list[AttributionPriority]
-    exceptions: list[AttributionExceptionView]
+    exceptions: list[AttributionException]
+    # True when some grants are chosen only by header while others make the gateway ignore it, so
+    # a caller holding both can never be charged to the first.
+    header_conflict: bool = False
 
 
 class AttributionCheckRequest(MosaicModel):

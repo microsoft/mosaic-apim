@@ -222,7 +222,7 @@ def _center_mode(center: str, mode: Any) -> AttributionException:
     return AttributionException(scope="costCenter", cost_center_id=center, mode=mode)
 
 
-# -- the customer's symptoms, reproduced on today's order --------------------------------------------
+# -- the customer's symptoms, reproduced on today's order ----------------------------------------
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -280,7 +280,7 @@ def test_a_blocked_center_the_gateway_chose_says_how_to_charge_another(kind: Kin
     assert named.status == 403 and "header" not in named.body
 
 
-# -- each path, with and without the header -----------------------------------------------------------
+# -- each path, with and without the header ------------------------------------------------------
 
 
 @pytest.mark.parametrize("kind", ("model", "pool"))
@@ -434,7 +434,7 @@ def test_a_refusal_lists_only_centers_the_callers_token_matches(kind: Kind) -> N
     assert not stranger.allowed and "insights" not in stranger.body
 
 
-# -- the compiled policy and its explanation agree ------------------------------------------------------
+# -- the compiled policy and its explanation agree -----------------------------------------------
 
 POLICIES = {
     "none": None,

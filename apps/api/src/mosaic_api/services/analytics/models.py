@@ -320,6 +320,8 @@ class AnalyticsGrantRow(AnalyticsUsage):
     gateway_name: str | None
     callers: int
     key_requests: int
+    # Calls charged to this grant because the gateway chose its cost center.
+    inferred_requests: int = 0
     peak_minute_tokens: int
     peak_minute_requests: int
 

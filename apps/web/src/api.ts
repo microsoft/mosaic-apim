@@ -54,6 +54,9 @@ import type {
   CostCenterRequestApproval,
   RequestCounts,
   CostCenterLimit,
+  AttributionCheckResult,
+  AttributionPolicy,
+  AttributionPolicyUpdate,
   CostCenterSettings,
   CostCenterSettingsUpdate,
   AdminCostCenterMembershipRequest,
@@ -308,6 +311,9 @@ export interface MosaicApi extends AdminApi {
   recheckCostCenter(costCenterId: string): Promise<CostCenter>
   getCostCenterSettings(): Promise<CostCenterSettings>
   updateCostCenterSettings(payload: CostCenterSettingsUpdate): Promise<CostCenterSettings>
+  getAttributionPolicy(): Promise<AttributionPolicy>
+  updateAttributionPolicy(payload: AttributionPolicyUpdate): Promise<AttributionPolicy>
+  checkAttribution(payload: { principalId: string; resource: EntitlementResource }): Promise<AttributionCheckResult>
   listCostCenterMembershipRequests(state?: string): Promise<AdminCostCenterMembershipRequest[]>
   getCostCenterMembershipRequest(id: string): Promise<AdminCostCenterMembershipRequest>
   approveCostCenterMembershipRequest(id: string, payload: { note?: string; acknowledgeMembershipChanges: true }): Promise<AdminCostCenterMembershipRequest>
@@ -973,6 +979,11 @@ export function useMosaicApi(): MosaicApi {
           method: 'PUT',
           body: payload,
         }),
+      getAttributionPolicy: () => request<AttributionPolicy>('/api/v1/cost-center-attribution'),
+      updateAttributionPolicy: (payload) =>
+        request<AttributionPolicy>('/api/v1/cost-center-attribution', { method: 'PUT', body: payload }),
+      checkAttribution: (payload) =>
+        request<AttributionCheckResult>('/api/v1/cost-center-attribution/check', { method: 'POST', body: payload }),
       getBudgets: () => request<BudgetOverview>('/api/v1/budgets'),
       checkBudgets: () => request<BudgetOverview>('/api/v1/budgets/check', { method: 'POST' }),
       getCostCenterBudget: (id) =>

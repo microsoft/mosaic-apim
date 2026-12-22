@@ -149,6 +149,38 @@ class _Headers(dict[str, list[str]]):
         return super().__getitem__(name.lower())
 
 
+def _truth(value: Any) -> bool:
+    if not isinstance(value, bool):
+        raise TypeError(f"A condition must be a bool, not {value!r}")
+    return value
+
+
+def _added(left: Any, right: Any) -> Any:
+    return ("" if left is None else left) + ("" if right is None else right)
+
+
+def _joined(left: Node, right: Node, do: Callable[..., Any]) -> Node:
+    """An operator over two operands, which it evaluates itself so ``&&`` can skip the second."""
+
+    return lambda scope: do(lambda: left(scope), lambda: right(scope))
+
+
+def _read(target: Node, name: str) -> Node:
+    return lambda scope: _member(target(scope), name)
+
+
+def _called(target: Node, arguments: Sequence[Node]) -> Node:
+    return lambda scope: target(scope)(*(argument(scope) for argument in arguments))
+
+
+_COMPARISONS: tuple[tuple[tuple[str, ...], Callable[..., Any]], ...] = (
+    ((">", "="), lambda a, b: a() >= b()),
+    (("<", "="), lambda a, b: a() <= b()),
+    ((">",), lambda a, b: a() > b()),
+    (("<",), lambda a, b: a() < b()),
+)
+
+
 class _Parser:
     def __init__(self, code: str) -> None:
         self._tokens = _csharp_tokens(code)
@@ -202,7 +234,7 @@ class _Parser:
                 other = self._statement() if self._peek() == "if" else self.block()
 
             def branch(scope: Scope) -> None:
-                if self._truth(test(scope)):
+                if _truth(test(scope)):
                     then(scope)
                 elif other is not None:
                     other(scope)
@@ -272,12 +304,6 @@ class _Parser:
 
     # -- expressions, loosest first --
 
-    @staticmethod
-    def _truth(value: Any) -> bool:
-        if not isinstance(value, bool):
-            raise TypeError(f"A condition must be a bool, not {value!r}")
-        return value
-
     def expression(self) -> Node:
         test = self._either()
         if not self._take("?"):
@@ -285,33 +311,27 @@ class _Parser:
         then = self.expression()
         self._need(":")
         other = self.expression()
-        return lambda scope: then(scope) if self._truth(test(scope)) else other(scope)
+        return lambda scope: then(scope) if _truth(test(scope)) else other(scope)
 
     def _either(self) -> Node:
         left = self._both()
         while self._take("|", "|"):
-            left = (
-                lambda scope, a=left, b=self._both(): self._truth(a(scope)) or self._truth(b(scope))
-            )
+            left = _joined(left, self._both(), lambda a, b: _truth(a()) or _truth(b()))
         return left
 
     def _both(self) -> Node:
         left = self._equal()
         while self._take("&", "&"):
-            left = (
-                lambda scope, a=left, b=self._equal(): (
-                    self._truth(a(scope)) and self._truth(b(scope))
-                )
-            )
+            left = _joined(left, self._equal(), lambda a, b: _truth(a()) and _truth(b()))
         return left
 
     def _equal(self) -> Node:
         left = self._compare()
         while True:
             if self._take("=", "="):
-                left = lambda scope, a=left, b=self._compare(): a(scope) == b(scope)
+                left = _joined(left, self._compare(), lambda a, b: a() == b())
             elif self._take("!", "="):
-                left = lambda scope, a=left, b=self._compare(): a(scope) != b(scope)
+                left = _joined(left, self._compare(), lambda a, b: a() != b())
             else:
                 return left
 
@@ -320,32 +340,22 @@ class _Parser:
         if self._take("as"):
             self._next()
             return left
-        for symbol, compare in (
-            ((">", "="), lambda a, b: a >= b),
-            (("<", "="), lambda a, b: a <= b),
-            ((">",), lambda a, b: a > b),
-            (("<",), lambda a, b: a < b),
-        ):
+        for symbol, compare in _COMPARISONS:
             if self._take(*symbol):
-                right = self._sum()
-                return lambda scope, do=compare: do(left(scope), right(scope))
+                return _joined(left, self._sum(), compare)
         return left
 
     def _sum(self) -> Node:
         left = self._unary()
         while self._take("+"):
-            left = (
-                lambda scope, a=left, b=self._unary(): (
-                    ("" if (x := a(scope)) is None else x) + ("" if (y := b(scope)) is None else y)
-                )
-            )
+            left = _joined(left, self._unary(), lambda a, b: _added(a(), b()))
         return left
 
     def _unary(self) -> Node:
         if self._peek() == "!" and self._peek(1) != "=":
             self._next()
             operand = self._unary()
-            return lambda scope: not self._truth(operand(scope))
+            return lambda scope: not _truth(operand(scope))
         if self._peek() == "(" and self._peek(1) in _TYPES and self._peek(2) == ")":
             self._at += 3
             return self._unary()
@@ -361,15 +371,13 @@ class _Parser:
     def _postfix(self, value: Node) -> Node:
         while True:
             if self._take("."):
-                name = self._next()
-                value = lambda scope, a=value, name=name: _member(a(scope), name)
+                value = _read(value, self._next())
             elif self._take("("):
-                args = self._arguments(")")
-                value = lambda scope, a=value, args=args: a(scope)(*(arg(scope) for arg in args))
+                value = _called(value, self._arguments(")"))
             elif self._take("["):
                 index = self.expression()
                 self._need("]")
-                value = lambda scope, a=value, index=index: a(scope)[index(scope)]
+                value = _joined(value, index, lambda a, b: a()[b()])
             else:
                 return value
 

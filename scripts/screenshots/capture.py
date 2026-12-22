@@ -638,6 +638,24 @@ def open_automatic_access(model: str, cost_center: str, *, connection: bool = Fa
     return act
 
 
+def explain_cost_center_header(page: Page) -> None:
+    page.get_by_role("button", name="About the cost center header", exact=True).click()
+    info = page.get_by_role("dialog", name="About the cost center header", exact=True)
+    info.get_by_text(re.compile(r"^Why: ")).wait_for()
+    info.get_by_text("How the cost center is chosen", exact=True).click()
+
+
+def check_who_pays(caller: str, resource: str) -> Action:
+    def act(page: Page) -> None:
+        card = page.get_by_role("region", name="Who pays?", exact=True)
+        card.get_by_role("combobox", name="Caller", exact=True).select_option(label=caller)
+        card.get_by_role("combobox", name="Resource", exact=True).select_option(label=resource)
+        card.get_by_role("button", name="Check", exact=True).click()
+        card.get_by_text(re.compile(r"^Without the header: ")).wait_for()
+
+    return act
+
+
 def select_access_offering(cloud: str) -> Action:
     def act(page: Page) -> None:
         select = page.get_by_role("dialog").get_by_role(
@@ -1470,6 +1488,16 @@ SHOTS: list[Shot] = [
         height=1350,
     ),
     Shot(
+        "console-cost-center-attribution",
+        "console",
+        "/cost-centers?tab=attribution",
+        "light",
+        "When a call names no cost center",
+        # Checking reads the last applied policy. Nothing here is saved.
+        actions=(check_who_pays("Megan Bowen", "GPT-4o"),),
+        height=1900,
+    ),
+    Shot(
         "console-cost-center-detail",
         "console",
         "/cost-centers",
@@ -1929,6 +1957,21 @@ SHOTS: list[Shot] = [
             scroll_to_text("Cost center header", margin=96),
         ),
         height=1240,
+    ),
+    Shot(
+        "portal-cost-center-header",
+        "portal",
+        "/access",
+        "dark",
+        "My access",
+        # The same grant, with what the header does for Megan and who pays without it.
+        actions=(
+            open_grant_connection("gpt-4o", "General"),
+            wait_for_text("Cost center header"),
+            scroll_to_text("Cost center header", margin=96),
+            explain_cost_center_header,
+        ),
+        height=1000,
     ),
     Shot(
         "portal-pool-connection",

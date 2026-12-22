@@ -1,0 +1,96 @@
+.muted { color: var(--mosaic-text-muted); }
+.nowrap { white-space: nowrap; }
+
+.infoButton { min-width: 0; padding: 0 2px; vertical-align: middle; color: var(--mosaic-text-muted); }
+
+.popover { max-width: 380px; display: grid; gap: 8px; }
+.popover p { margin: 0; }
+.popoverRow { display: flex; align-items: center; gap: 8px; }
+
+.tab { display: grid; gap: 20px; }
+
+.card {
+  min-width: 0;
+  padding: 20px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 14px;
+  border: 1px solid var(--mosaic-border);
+  border-radius: 8px;
+  background: var(--mosaic-surface);
+}
+.card h2 { margin: 0; }
+.card h3 { margin: 0; font-size: 14px; }
+.card :global(.fui-Select) { min-width: 0; max-width: 100%; }
+.card :global(.fui-Select__select) { min-width: 0; }
+
+.twoUp { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: start; }
+
+.rank { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.rankRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--mosaic-border-soft);
+  border-radius: 6px;
+  background: var(--mosaic-surface);
+}
+.rankNumber {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--mosaic-border-soft);
+  font-size: 12px;
+  font-weight: 600;
+}
+.rankName { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.rankActions { display: flex; }
+
+.scroll { overflow-x: auto; }
+.table { width: 100%; border-collapse: collapse; }
+.table th {
+  text-align: left;
+  font-size: 12px;
+  color: var(--mosaic-text-muted);
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--mosaic-border);
+}
+.table td { padding: 8px; border-bottom: 1px solid var(--mosaic-border-soft); vertical-align: top; }
+.table td:last-child { width: 1%; white-space: nowrap; }
+
+.editor {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--mosaic-border-soft);
+  border-radius: 6px;
+}
+.row { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+.row > :global(.fui-Field) { flex: 1 1 200px; min-width: 0; }
+
+.result {
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+  border-left: 3px solid var(--mosaic-primary);
+  background: var(--mosaic-border-soft);
+  border-radius: 6px;
+}
+
+.saveBar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+@media (max-width: 1000px) {
+  .twoUp { grid-template-columns: minmax(0, 1fr); }
+}
