@@ -44,8 +44,11 @@ policy and accepts only ones a run saw refuse a call.
 **Evidence expires after 30 days.** Expiry stops new access and withholds connection details. It
 doesn't write to API Management or stop traffic.
 
-**Taking access away never needs evidence.** A plan that leaves the remaining callers exactly as
-applied, and adds nobody, can always be applied.
+**Closing never needs evidence. Removing some callers doesn't either, while the configuration is
+unchanged.** Disabling every grant is the emergency path, so no missing or stale proof can block it.
+A plan that only removes callers, and leaves the rest exactly as applied, is allowed on the evidence
+scope that was proven, even after it expires. Once the scope changes, that plan needs a new proof,
+because the remaining callers would keep access nobody has measured.
 
 **Unpublishing needs a fence.** A gateway that can't reach Azure can keep serving a cached
 configuration, so a policy written in Azure doesn't show that callers are refused. Cleanup needs a
@@ -57,7 +60,13 @@ it claims the run, so a refusal leaves nothing to recover.
 - The administrator is trusted to record what the verifier produced. The hash and the audit event say
   who recorded what, but MOSAIC can't tell whether a report is genuine. That matches the trust an
   administrator already has: they can grant and apply access.
-- Changing the image digest, address or inherited policy needs a new proof.
+- Changing the image digest, address or inherited policy needs a new proof, and proving again starts
+  by closing the publication, because a report must match what's applied.
+- A proof run covers kinds of limit, not kinds of caller. A run made with the administrator's user
+  grant also opens an MCP server to applications. Security-group grants stay outside this profile.
+- MOSAIC can't unpublish from a runtime that no longer exists, because nothing is left to show that
+  its former callers are refused. An administrator can close the publication, but its API Management
+  resources and MOSAIC's record stay. This is a known gap.
 - Usage and spending on self-hosted gateways stay unmeasured, because
   [ADR 0019](0019-usage-telemetry.md) reads resource logs that these gateways don't send. The console
   says so in each review.

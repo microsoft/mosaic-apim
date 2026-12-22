@@ -11,6 +11,7 @@ from mosaic_api.domain import (
     GatewayRuntimeChoice,
     McpAuthMode,
     McpPublication,
+    PrincipalKind,
     PublicationStatus,
     PublishAction,
     PublishedResourceKind,
@@ -95,6 +96,32 @@ async def test_unqualified_mcp_review_lists_both_links_and_never_admits_a_caller
     assert plan.runtime_review.operation_path.endswith("/mcp")
     assert plan.runtime_review.discovery_path.startswith("/.well-known/")
     assert any("OAuth discovery" in item for item in plan.runtime_review.blockers)
+    with pytest.raises(ConflictError, match="not verified"):
+        await harness.service.apply(ACTOR, publication_id, plan.id)
+    assert not harness.apim.writes
+
+
+async def test_an_mcp_application_grant_needs_every_check_not_only_the_qualifying_ones() -> None:
+    harness, choice = await prepare()
+    await local_endpoint(harness)
+
+    async def qualifying_only(_tenant_id: str, scope: str) -> RuntimeEvidence:
+        now = utc_now()
+        return RuntimeEvidence(
+            scope, MCP_RUNTIME_RULES, now - timedelta(minutes=1), now + timedelta(minutes=1),
+            frozenset({"ingress", "topology"}),
+        )
+
+    harness.service._self_hosted_evidence = qualifying_only
+    publication_id = await harness.create(runtime_target=choice)
+    server_id = (await harness.service.get_publication(ACTOR, publication_id)).mcp_server_id
+    application = await harness.principal(
+        "worker", "22222222-2222-2222-2222-222222222222", kind=PrincipalKind.SERVICE_PRINCIPAL
+    )
+    await harness.entitlement("grant", "application", application.id, server_id)
+    plan = await harness.service.plan(ACTOR, publication_id)
+    assert plan.runtime_review and plan.runtime_review.stage == "open"
+    assert len(plan.runtime_review.blockers) == len(MCP_CHECKS) - 2
     with pytest.raises(ConflictError, match="not verified"):
         await harness.service.apply(ACTOR, publication_id, plan.id)
     assert not harness.apim.writes

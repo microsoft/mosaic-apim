@@ -86,6 +86,11 @@ A self-hosted gateway skips a policy it doesn't support, without an error. So a 
 after a proof run has seen it refuse a call. If a plan uses a kind of limit nobody has seen working
 there, such as a token quota, the review names it and Apply stays blocked.
 
+A proof run covers kinds of limit, not kinds of caller. The administrator proves the runtime with
+their own user grant, and that also opens an MCP server to applications. If you want to see an
+application's token accepted there, check it yourself with
+[`verify_mcp_access.py`](verification.md#verifying-a-real-gateway).
+
 ## Run the verifier
 
 `scripts/verify_self_hosted_runtime.py` makes the measurements. Run it from a machine that can reach
@@ -154,11 +159,31 @@ under their name. MOSAIC refuses a report that:
 - **Renew.** Confirmations last 30 days. When they expire, traffic keeps flowing and nothing is
   written to API Management. New callers can't be added, and connection details are withheld, until
   you run the verifier again.
-- **Revoke.** Removing access never waits for evidence. A plan that only takes grants away can be
-  applied when every check has expired.
+- **Remove some callers.** While the runtime's configuration is the one that was proven, this needs
+  no evidence, even after every check has expired. If the configuration changed, for example the
+  service-level policy, removing one person needs a new proof, because everyone else would keep
+  access that nobody has measured.
+- **Remove every caller.** This is the emergency path, and it never needs evidence. Disable every
+  grant and apply, and the API is attached closed again. After a configuration change, it's also how
+  you start proving again.
 - **Unpublish.** A gateway that has lost contact with Azure can keep serving its last configuration.
   So disable the grants, apply, then run `--stage fence` with the token of someone who used to have
   access. Unpublish within an hour of recording that they're refused.
+
+An apply still needs MOSAIC's write access to API Management and a service-level policy this profile
+supports, even when it only closes the API. If you can't apply, stop the runtime in your cluster.
+
+### If the runtime is gone
+
+Unpublishing needs the runtime to answer, so **MOSAIC can't unpublish from a runtime that no longer
+exists**. Start one again at the registered address, with the same image, and run the fence stage
+against it. If you can't:
+
+- Disable every grant and apply, so that nobody has access if the runtime comes back.
+- The API, its binding and its link to the gateway stay in API Management. MOSAIC keeps the
+  publication, and you can't forget the runtime while a publication selects it.
+- If the gateway resource itself was deleted from API Management, MOSAIC can't plan the publication,
+  so it can't close it either.
 
 ## What MOSAIC doesn't measure
 

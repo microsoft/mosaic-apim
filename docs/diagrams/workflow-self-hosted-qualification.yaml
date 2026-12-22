@@ -27,7 +27,7 @@ labels:
   - {x: 30, y: 800, size: 21, color: muted,
      text: "RUN is the self-hosted verifier. It runs where the local ingress is reachable, and an administrator records its report in MOSAIC."}
   - {x: 30, y: 832, size: 21, color: muted,
-     text: "Removing access never needs evidence. Unpublishing needs a proof run showing that the gateway refuses its former callers."}
+     text: "Removing every caller never needs evidence. Unpublishing needs a proof run showing that the gateway refuses its former callers."}
 
 edges:
   - {from: register.e, to: attach.w}

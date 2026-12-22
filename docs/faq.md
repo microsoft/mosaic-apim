@@ -262,7 +262,8 @@ proven them yet. MOSAIC and API Management's management service stay in Azure. S
 
 Its evidence isn't complete. MOSAIC can't see inside your cluster, so it opens the API only after a
 proof run confirms every check and every kind of limit the policy uses. The review lists what's
-missing. You can still attach the API closed, and apply your own grant to run the proof. See
+missing. You can still attach the API closed, apply your own grant to run the proof, and remove every
+caller at any time. See
 [From closed to open](self-hosted-gateways.md#from-closed-to-open).
 
 ## Can I use a provider that isn't listed, or any OpenAI-compatible one?

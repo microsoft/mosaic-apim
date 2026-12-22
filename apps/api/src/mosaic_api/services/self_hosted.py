@@ -394,7 +394,7 @@ def only_narrows(
 ) -> bool:
     """Whether a plan leaves every remaining caller exactly as applied and adds nobody.
 
-    Taking access away must never wait for evidence: an administrator revoking a grant after the
+    Expiry must never keep access alive: an administrator revoking a grant after the
     evidence expired is making the runtime safer, not trusting it further.
     """
 

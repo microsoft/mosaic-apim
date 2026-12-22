@@ -5,7 +5,10 @@ from datetime import timedelta
 import pytest
 from mosaic_api.domain import (
     AuditEvent,
+    EntitlementSubject,
     EntitlementUpdate,
+    McpAccessGrant,
+    McpAccessSnapshot,
     Publication,
     PublishRunStatus,
     SelfHostedEvidenceCreate,
@@ -21,6 +24,7 @@ from mosaic_api.services.self_hosted import (
     combine_evidence,
     only_narrows,
     policy_limits,
+    publication_stage,
     recorded_evidence,
 )
 from test_governed_lifecycle import ACTOR, USER, Harness
@@ -74,6 +78,18 @@ class Runtime:
         assert plan.runtime_review is not None
         return plan.runtime_review
 
+    async def open_to_everyone(self):
+        """Prove the runtime, then apply grants for the administrator and one other person."""
+
+        await self.apply()
+        await self.record(CLOSED)
+        await self.harness.grant(ACTOR.object_id)
+        await self.apply()
+        await self.record(EVERYTHING)
+        other = await self.harness.grant(USER)
+        await self.apply()
+        return other
+
     async def disable(self, grant) -> None:
         await self.harness.grants.update_entitlement(
             ACTOR, grant.id, EntitlementUpdate(enabled=False)
@@ -120,14 +136,40 @@ async def test_a_publication_attaches_closed_then_qualifies_then_opens(runtime: 
     assert (await portal.connection(OTHER_ADMIN, theirs.id, administrator=True)).endpoint
 
 
+@pytest.mark.parametrize("kind", ["securityGroup", "application"])
+def test_only_a_user_grant_can_qualify_even_when_it_names_the_administrator(kind: str) -> None:
+    """A group of one is still a group: its membership changes without an apply."""
+
+    def snapshot(subject: str) -> McpAccessSnapshot:
+        return McpAccessSnapshot(version=1, audience="audience", grants=[McpAccessGrant(
+            entitlement_id="grant", subject=EntitlementSubject(kind=subject, id="subject"),
+            object_id=ACTOR.object_id, display_name="Subject", enabled=True, intent_digest="d",
+        )])
+
+    assert publication_stage(snapshot("user"), ACTOR.object_id) == "qualifying"
+    assert publication_stage(snapshot(kind), ACTOR.object_id) == "open"
+
+
+async def test_a_model_plan_refuses_a_grant_that_is_not_a_persons(runtime: Runtime) -> None:
+    await runtime.apply()
+    await runtime.record(CLOSED)
+    await runtime.harness.grant("22222222-2222-2222-2222-222222222222", application=True)
+    with pytest.raises(ValidationError, match="only direct user grants"):
+        await runtime.review()
+
+
 async def test_another_administrators_grant_does_not_qualify(runtime: Runtime) -> None:
     await runtime.apply()
     await runtime.record(CLOSED)
     await runtime.harness.grant(ACTOR.object_id)
     plan = await runtime.harness.service.plan(ACTOR, runtime.publication_id)
     assert plan.runtime_review and not plan.runtime_review.blockers
+    written = len(runtime.harness.apim.writes)
     with pytest.raises(ConflictError, match="not verified"):
         await runtime.harness.service.apply(OTHER_ADMIN, runtime.publication_id, plan.id)
+    assert len(runtime.harness.apim.writes) == written
+    applied = (await runtime.publication()).applied_runtime
+    assert applied and applied.stage == "closed"
 
 
 async def test_a_limit_no_run_observed_keeps_the_publication_from_opening(runtime: Runtime) -> None:
@@ -188,6 +230,64 @@ async def test_revoking_needs_no_evidence_but_adding_does(runtime: Runtime, monk
     await runtime.harness.grant("55555555-5555-5555-5555-555555555555")
     added = await runtime.review()
     assert not added.narrowing and added.blockers
+
+
+async def test_expired_evidence_withholds_connection_details_and_blocks_a_new_caller(
+    runtime: Runtime, monkeypatch
+) -> None:
+    portal = runtime.harness.keys()
+    portal._self_hosted_evidence = recorded_evidence(runtime.harness.gateways)
+    grant = await runtime.open_to_everyone()
+    assert (await portal.connection(ACTOR, grant.id, administrator=True)).endpoint
+    written = len(runtime.harness.apim.writes)
+
+    later = utc_now() + EVIDENCE_LIFETIME + timedelta(minutes=5)
+    monkeypatch.setattr("mosaic_api.services.self_hosted.utc_now", lambda: later)
+    with pytest.raises(ConflictError, match="not confirmed"):
+        await portal.connection(ACTOR, grant.id, administrator=True)
+    await runtime.harness.grant("55555555-5555-5555-5555-555555555555")
+    plan = await runtime.harness.service.plan(ACTOR, runtime.publication_id)
+    assert plan.runtime_review and plan.runtime_review.stage == "open"
+    with pytest.raises(ConflictError, match="not verified"):
+        await runtime.harness.service.apply(ACTOR, runtime.publication_id, plan.id)
+    assert len(runtime.harness.apim.writes) == written, "expiry changes nothing in APIM"
+
+
+@pytest.mark.parametrize("change", [
+    {"image_digest": f"sha256:{'b' * 64}"}, {"ingress_origin": "https://moved.edge.example.test"},
+])
+async def test_a_changed_runtime_makes_its_evidence_stale(
+    runtime: Runtime, change: dict[str, str]
+) -> None:
+    portal = runtime.harness.keys()
+    portal._self_hosted_evidence = recorded_evidence(runtime.harness.gateways)
+    grant = await runtime.open_to_everyone()
+    assert not (await runtime.review()).blockers
+
+    # MOSAIC has no way to edit a runtime today, so this stands in for one, or for a bad write.
+    registered = runtime.harness.gateways.self_hosted_gateways
+    registered[runtime.runtime.id] = runtime.runtime.model_copy(update=change)
+    review = await runtime.review()
+    assert {item.state for item in review.checks} == {"unproven"}
+    assert len(review.blockers) == len(CHECKS)
+    with pytest.raises(ConflictError, match="not confirmed"):
+        await portal.connection(ACTOR, grant.id, administrator=True)
+    with pytest.raises(ConflictError, match="Apply this publication"):
+        await runtime.record(EVERYTHING)
+
+    # Taking one person away isn't enough to get past it: the rest would keep unproven access.
+    await runtime.disable(grant)
+    partial = await runtime.review()
+    assert partial.blockers and not partial.narrowing
+    # Taking everyone away always is. This is the emergency path.
+    for item in await runtime.harness.grants.list_entitlements(ACTOR):
+        if item.enabled:
+            await runtime.disable(item)
+    closing = await runtime.review()
+    assert closing.stage == "closed" and not closing.blockers
+    await runtime.apply()
+    applied = (await runtime.publication()).applied_runtime
+    assert applied and applied.stage == "closed"
 
 
 async def test_unpublishing_waits_for_callers_to_be_refused_locally(runtime: Runtime) -> None:

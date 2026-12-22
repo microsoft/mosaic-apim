@@ -65,7 +65,7 @@ function Verdict({ runtime }: { runtime: SelfHostedRuntimeReview }) {
     </MessageBarBody>
   </MessageBar>
   const [title, body] = runtime.narrowing
-    ? ['This plan only removes access', 'Removing access never waits for evidence. Everyone who keeps access keeps it unchanged.']
+    ? ['This plan only removes access', 'It needs no new evidence. Everyone who keeps access keeps it unchanged.']
     : runtime.stage === 'closed'
       ? ['Apply attaches this API closed', 'No caller is enabled, so the runtime refuses every call. That is enough to confirm its ingress and topology.']
       : runtime.stage === 'qualifying'
