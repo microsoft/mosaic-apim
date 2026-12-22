@@ -58,6 +58,7 @@ from mosaic_api.pricing_catalog import (
     CatalogDraft,
     CatalogHead,
     CatalogManifest,
+    CatalogUpdateCheck,
 )
 from mosaic_api.role_budgets import RoleBudgets, RoleBudgetState
 from mosaic_api.usage_telemetry import (
@@ -872,6 +873,12 @@ class PricingRepository(Protocol):
         activation: CatalogActivation,
         audit_event: AuditEvent,
     ) -> CatalogActivation: ...
+
+    async def get_catalog_update_check(self, tenant_id: str) -> CatalogUpdateCheck | None: ...
+
+    async def save_catalog_update_check(
+        self, check: CatalogUpdateCheck, audit_event: AuditEvent
+    ) -> CatalogUpdateCheck: ...
 
     async def list_price_versions(self, tenant_id: str) -> list[PriceVersion]: ...
 

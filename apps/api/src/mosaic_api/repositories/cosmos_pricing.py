@@ -18,12 +18,15 @@ from mosaic_api.pricing_catalog import (
     CatalogDraft,
     CatalogHead,
     CatalogManifest,
+    CatalogUpdateCheck,
     catalog_head_id,
+    catalog_update_check_id,
     content_hash,
 )
 from mosaic_api.repositories.cosmos import CosmosRepositoryBase
 
 ENDPOINT_PRICING_CHANGED = "Pricing for this endpoint changed; reload it and try again"
+CATALOG_UPDATE_CHECK_CHANGED = "Another price check or change is in progress; try again"
 BILLING_CONNECTION_CHANGED = "The billing connection changed; reload it and try again"
 BILLING_RUN_CHANGED = "The billing acquisition run changed; reload it and try again"
 
@@ -145,6 +148,21 @@ class CosmosPricingRepository(CosmosRepositoryBase):
         if saved is None:
             raise ConflictError("The activation was committed but cannot yet be read; reconcile it")
         return saved
+
+    async def get_catalog_update_check(self, tenant_id: str) -> CatalogUpdateCheck | None:
+        return await self._read(CatalogUpdateCheck, tenant_id, catalog_update_check_id(tenant_id))
+
+    async def save_catalog_update_check(
+        self, check: CatalogUpdateCheck, audit_event: AuditEvent
+    ) -> CatalogUpdateCheck:
+        await self._mutate(
+            check,
+            None,
+            audit_event,
+            "replace" if check.etag else "create",
+            conflict_message=CATALOG_UPDATE_CHECK_CHANGED,
+        )
+        return await self.get_catalog_update_check(check.tenant_id) or check
 
     async def list_price_versions(self, tenant_id: str) -> list[PriceVersion]:
         items = await self._query(PriceVersion, tenant_id, "priceVersion")

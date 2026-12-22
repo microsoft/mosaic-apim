@@ -107,7 +107,8 @@ jobs:
           # Only the files this refresh owns may change.
           git add -- catalog/public-catalog.json catalog/azure-unread-meters.json \
             apps/api/src/mosaic_api/data/model_prices.json \
-            apps/api/src/mosaic_api/data/model_prices.schema.json
+            apps/api/src/mosaic_api/data/model_prices.schema.json \
+            apps/api/src/mosaic_api/data/price_release.json
           if [ -n "$(git diff --name-only)$(git ls-files --others --exclude-standard)" ]; then
             git status --short
             echo "::error::The refresh changed a file it doesn't own. Nothing was pushed."
