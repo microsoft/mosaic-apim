@@ -323,7 +323,7 @@ export function keyRevealProblem(error: unknown, azureCloud: ModelConnection['az
   }
 }
 
-export type SampleOperationKind = 'chat' | 'responses' | 'messages'
+export type SampleOperationKind = 'chat' | 'responses' | 'messages' | 'gemini'
 
 function sampleKind(operation: ConnectionOperation): SampleOperationKind | null {
   if (operation.method.toUpperCase() !== 'POST') return null
@@ -331,12 +331,13 @@ function sampleKind(operation: ConnectionOperation): SampleOperationKind | null 
   if (path.endsWith('/chat/completions')) return 'chat'
   if (path.endsWith('/responses')) return 'responses'
   if (path.endsWith('/anthropic/v1/messages')) return 'messages'
+  if (path.endsWith(':generatecontent')) return 'gemini'
   return null
 }
 
 export interface ConnectionSamples {
   credential: 'key' | 'token'
-  /** The Anthropic Messages API and OpenAI-compatible endpoints take no `api-version`. */
+  /** Only Azure's APIs take an `api-version`. */
   kind: SampleOperationKind
   operation: ConnectionOperation
   /** Whether the person has to supply an API version for the samples to run. */
@@ -372,6 +373,8 @@ function shellSingleQuoted(text: string) {
 /** The request body's fields in order, written once for both the curl and Python samples. */
 function sampleFields(kind: SampleOperationKind, model: string) {
   const messages = '"messages": [{"role": "user", "content": "Hello"}]'
+  // Gemini names its model in the path, so the body holds only the message.
+  if (kind === 'gemini') return ['"contents": [{"role": "user", "parts": [{"text": "Hello"}]}]']
   if (kind === 'responses') return [`"model": ${model}`, '"input": "Hello"']
   if (kind === 'messages') return [`"model": ${model}`, '"max_tokens": 256', messages]
   return [`"model": ${model}`, messages]
@@ -413,8 +416,9 @@ export function buildSamples(
 
   const url = operationUrl(connection.endpoint, chosen.operation.path)
   // Azure's APIs take an api-version. The Anthropic Messages API doesn't (the gateway adds
-  // anthropic-version), and neither does an OpenAI-compatible endpoint.
-  const needsApiVersion = chosen.kind !== 'messages' && connection.apiShape !== 'openAiChat'
+  // anthropic-version), and neither does an OpenAI-compatible endpoint or Gemini.
+  const needsApiVersion = chosen.kind !== 'messages' && chosen.kind !== 'gemini'
+    && connection.apiShape !== 'openAiChat'
   const apiVersion = connection.apiVersion
   const query = needsApiVersion
     ? `${url.includes('?') ? '&' : '?'}api-version=${apiVersion ? encodeURIComponent(apiVersion) : '$MOSAIC_API_VERSION'}`

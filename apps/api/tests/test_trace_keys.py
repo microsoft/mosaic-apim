@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 import pytest
 import test_mcp_access_policy as servers
 import test_pool_policy_governed as pools
+from mosaic_api.integrations.access_policy import render_governed_policy
 from mosaic_api.integrations.trace_keys import (
     PLACED_KEYS,
     TRACE_KEYS,
@@ -19,7 +20,9 @@ from mosaic_api.integrations.trace_keys import (
     _placed,
     trace_pairs,
 )
+from test_external_chat_publishing import _snapshot
 from test_runtime_usage_policy import _model, _server
+from test_vertex_publishing import _vertex_publication
 
 
 def _written(*documents: ET.Element) -> list[tuple[str, list[str]]]:
@@ -47,6 +50,7 @@ def _assert_listed_once(traces: list[tuple[str, list[str]]]) -> None:
 def test_the_managed_gateways_traces_use_listed_keys_once() -> None:
     model, server = _model(None), _server(None, model_caller=servers._model_caller())
     pool = pools._render(pools._snapshot(pools._grant(1)))
+    google = render_governed_policy(_vertex_publication(), _snapshot())
     traces = _written(
         model.fragment,
         model.api,
@@ -54,9 +58,11 @@ def test_the_managed_gateways_traces_use_listed_keys_once() -> None:
         server.api,
         ET.fromstring(pool.fragment_xml),
         ET.fromstring(pool.api_policy_xml),
+        ET.fromstring(google.fragment_xml),
+        ET.fromstring(google.api_policy_xml),
     )
     _assert_listed_once(traces)
-    assert {kind for kind, _ in traces} == {"attribution", "deny", "attempt"}
+    assert {kind for kind, _ in traces} == {"attribution", "deny", "attempt", "exchange"}
     # The longest attribution message, which an MCP server's model caller makes.
     assert any({"s", "w", "r", "i"} <= set(keys) for _, keys in traces)
 

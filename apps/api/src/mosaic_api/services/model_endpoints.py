@@ -595,7 +595,7 @@ class ModelEndpointService:
         if not endpoint.is_governed_external():
             return ()
         return publication_blockers(
-            endpoint.provider, endpoint.vertex.auth_mode if endpoint.vertex else None
+            endpoint.provider, endpoint.vertex.sign_in() if endpoint.vertex else None
         )
 
     @classmethod
@@ -618,6 +618,29 @@ class ModelEndpointService:
                 "MOSAIC saved these settings without reading a key or contacting the provider.",
                 *blockers,
             ]),
+        })
+
+    @staticmethod
+    def _federated_readiness(endpoint: ModelEndpoint) -> ModelEndpoint:
+        """What a check of a keyless Google endpoint can say: its settings are complete.
+
+        Only the gateway's identity can sign in, so MOSAIC has nothing to try on its behalf.
+        """
+
+        return endpoint.model_copy(update={
+            "status": ModelEndpointStatus.PENDING,
+            "access": EndpointAccess(
+                checked_at=utc_now(),
+                rules_revision=ENDPOINT_READINESS_RULES_REVISION,
+                message="The sign-in settings are complete. Only the gateway can sign in to "
+                "Google, so an authorized call is what tells whether Google accepts it.",
+            ),
+            "runtime_access": [],
+            "capabilities": ModelEndpointCapabilities(notes=[
+                "The gateway signs in to Google with its own Azure identity. No Google key is "
+                "stored, and MOSAIC never calls Google.",
+            ]),
+            "updated_at": utc_now(),
         })
 
     def _current(self, endpoint: ModelEndpoint) -> ModelEndpoint:
@@ -1610,7 +1633,7 @@ class ModelEndpointService:
             if recorded is None:
                 raise NotFoundError("Model endpoint was not found", details={"id": endpoint_id})
             return recorded
-        if not endpoint.uses_backend_key() and (
+        if endpoint.vertex is None and not endpoint.uses_backend_key() and (
             endpoint.auth_mode == EndpointAuthMode.API_KEY or not endpoint.azure_resource_id
         ):
             raise ConflictError(
@@ -1802,6 +1825,8 @@ class ModelEndpointService:
         if self._external_blockers(endpoint):
             return self._external_registered(endpoint)
 
+        if endpoint.vertex is not None:
+            return self._federated_readiness(endpoint)
         if endpoint.uses_backend_key():
             return await self._apply_key_preflight(
                 endpoint, check_provider_key=check_provider_key

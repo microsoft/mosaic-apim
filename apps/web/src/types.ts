@@ -1647,6 +1647,8 @@ export interface VertexConfiguration {
   authMode: 'workloadIdentityFederation' | 'serviceAccountKey' | 'apiKey'
   serviceAccount?: string | null
   workloadIdentityAudience?: string | null
+  /** What the gateway asks Microsoft Entra for a token for. Records saved before it existed lack it. */
+  entraAudience?: string | null
 }
 export type ModelEndpointStatus =
   | 'pending'
