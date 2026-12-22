@@ -145,6 +145,8 @@ REDACTION_PATTERNS = [
     r"\b\d{12}\b",
     r"\b[0-9A-F]{6}-[0-9A-F]{6}-[0-9A-F]{6}\b",
     r"\b[0-9a-f]{16}\b",
+    # Application Insights resources, by the prefix the demo names them with.
+    r"\bappi-[a-z0-9-]+\b",
     # Azure resource IDs.
     r"/subscriptions/[^\s\"'<>]+",
     # Bare hostnames of the services MOSAIC talks to.
@@ -474,6 +476,20 @@ def self_hosted_stage(stage: str) -> Action:
         api = page.evaluate("window.__MOSAIC_CONFIG__.apiBaseUrl")
         if not page.request.post(f"{api}/_demo/self-hosted-stage/{stage}").ok:
             raise CaptureError(f"The fictional runtime could not reach the {stage} stage.")
+        page.reload()
+        _settle(page)
+
+    return act
+
+
+def self_hosted_usage(step: str) -> Action:
+    """Have the fictional runtime report its invented calls, or have MOSAIC count them too."""
+
+    def act(page: Page) -> None:
+        _fictional_edge(page)
+        api = page.evaluate("window.__MOSAIC_CONFIG__.apiBaseUrl")
+        if not page.request.post(f"{api}/_demo/self-hosted-usage/{step}", timeout=180_000).ok:
+            raise CaptureError(f"The fictional runtime's calls could not be {step}.")
         page.reload()
         _settle(page)
 
@@ -2299,13 +2315,27 @@ SHOTS: list[Shot] = [
         "Published models",
         actions=(_review_self_hosted_stage("opening", "Every check is confirmed"),), height=1500,
     ),
+    # It reports its calls before MOSAIC counts them, so the setup shot comes first.
+    Shot(
+        "console-self-hosted-usage-setup", "console", "/gateways?tab=self-hosted", "light",
+        "Self-hosted gateways",
+        actions=(
+            self_hosted_usage("reported"),
+            select_option("Parent APIM service", "Field Lab APIM"),
+            click_button(re.compile(r"plant-edge")),
+            click_button("Set up usage reporting"),
+            wait_for_text("Application Insights keeps every call it gets"),
+        ),
+        height=1100,
+    ),
     Shot(
         "console-self-hosted-gateways", "console", "/gateways?tab=self-hosted", "light",
         "Self-hosted gateways",
         actions=(
-            self_hosted_stage("open"),
+            self_hosted_usage("counted"),
             select_option("Parent APIM service", "Field Lab APIM"),
             click_button(re.compile(r"plant-edge")),
+            wait_for_text("Last call reported"),
             wait_for_text("Publications on this runtime"),
         ),
         height=1100,

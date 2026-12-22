@@ -21,6 +21,7 @@ import csv
 import hashlib
 import json
 import math
+import random
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -230,6 +231,7 @@ from mosaic_api.services.pool_health import PoolHealthService
 from mosaic_api.services.portal_access import PortalAccessService
 from mosaic_api.services.pricing import PricingService
 from mosaic_api.services.role_budgets import RoleBudgetService
+from mosaic_api.services.runtime_usage import RuntimeUsageService, usage_sources
 from mosaic_api.services.self_hosted import RUNTIME_RULES, recorded_evidence
 from mosaic_api.services.teams import TeamsChannelDispatcher, TeamsPersonalDispatcher, TeamsService
 from mosaic_api.services.telemetry import TelemetryService, member_host
@@ -242,6 +244,7 @@ from scripts.screenshots.demo_fakes import (
     AI_RESOURCE_ID,
     DEV_GATEWAY_RESOURCE_ID,
     EDGE_GATEWAY_RESOURCE_ID,
+    EDGE_INSIGHTS_RESOURCE_ID,
     FOUNDRY_NORTH_CENTRAL_RESOURCE_ID,
     FOUNDRY_RESOURCE_ID,
     FOUNDRY_WEST_RESOURCE_ID,
@@ -258,6 +261,7 @@ from scripts.screenshots.demo_fakes import (
     DemoTeamsVault,
     FakeCredential,
     FakeKeyStore,
+    FakeRuntimeLogs,
     PoolMemberTraffic,
     TrafficStream,
     build_cognitive_accounts,
@@ -268,6 +272,7 @@ from scripts.screenshots.demo_fakes import (
     gateway_handler,
     log_every_call,
     mcp_handler,
+    report_to_insights,
     send_logs_to_workspace,
 )
 
@@ -775,6 +780,7 @@ class DemoServices:
     logs: DemoLogs
     telemetry: TelemetryService
     usage_rollups: UsageRollupService
+    runtime_usage: RuntimeUsageService
     pricing: PricingService
     cost_centers: CostCenterService
     portal_access: PortalAccessService
@@ -829,6 +835,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
     edge_apim = DemoApim(EDGE_GATEWAY_RESOURCE_ID, public_ip="203.0.113.27")
     edge_apim.sku_name = "Developer"
     edge_apim.seed_self_hosted("plant-edge", resource_id=EDGE_GATEWAY_RESOURCE_ID)
+    report_to_insights(edge_apim, EDGE_INSIGHTS_RESOURCE_ID)
     gov_apim = DemoApim(GOV_GATEWAY_RESOURCE_ID, public_ip="203.0.113.26", azure_cloud="government")
     # Both gateways already send their resource logs to Contoso's workspace, and log every call.
     send_logs_to_workspace(apim)
@@ -1064,9 +1071,19 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         backfill_max_days=settings.usage_rollup_backfill_max_days,
         cost_center_repository=state.cost_center_repository,
         endpoint_repository=state.model_endpoint_repository,
+        runtime_sources=usage_sources(state.gateway_repository),
     )
     state.telemetry_service = telemetry
     state.usage_rollup_service = usage_rollups
+    state.runtime_usage_service = RuntimeUsageService(
+        gateway_repository=state.gateway_repository,
+        rollup_repository=state.usage_rollup_repository,
+        telemetry=telemetry,
+        client_factory=lambda resource: ApimClient(gateway_client(resource), resource),
+        logs=logs,
+        rollups=usage_rollups,
+        history_days=settings.usage_rollup_backfill_max_days,
+    )
     # A pool's health reads the attempts its policy traced, from the same demo logs.
     state.pool_health_service = PoolHealthService(
         pools,
@@ -1082,6 +1099,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         source=RollupUsageSource(
             state.usage_rollup_repository,
             interval_seconds=settings.usage_rollup_interval_seconds,
+            gateway_repository=state.gateway_repository,
         ),
         gateway_repository=state.gateway_repository,
         endpoint_repository=state.model_endpoint_repository,
@@ -1166,6 +1184,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         endpoint_repository=state.model_endpoint_repository,
         telemetry=telemetry,
         usage_rollups=usage_rollups,
+        runtime_usage=state.runtime_usage_service,
         pricing=pricing,
         cost_centers=state.cost_center_service,
         portal_access=portal_access,
@@ -1586,6 +1605,58 @@ async def advance_self_hosted(
     if stage == "open" and (applied is None or applied.stage != "open"):
         await _publish(services, admin, publication_id, label)
     return publication_id
+
+
+async def report_self_hosted_usage(
+    services: DemoServices, publication_id: str, gateway_id: str, runtime_id: str, *, count: bool,
+) -> None:
+    """Invent the calls the fictional runtime reported, and count them if ``count``.
+
+    A run of the same day draws the same calls. Two in a hundred lose the trace that says how they
+    ended, because a self-hosted gateway doesn't promise that everything it reports arrives.
+    """
+
+    admin = Actor(ADMIN.object_id, TENANT_ID)
+    publication = await services.publishing.get_publication(admin, publication_id)
+    grants = [
+        item.binding.attribution_key
+        for item in services.entitlement_repository.entitlements.values()
+        if item.resource.id == publication.model_api_id
+        and item.binding is not None
+        and item.binding.attribution_key
+    ]
+    if not grants:
+        raise SeedError("Nobody can call the fictional runtime yet")
+    reported = FakeRuntimeLogs()
+    rng = random.Random("plant-edge")
+    # The newest calls are still on their way.
+    newest = utc_now() - timedelta(minutes=4)
+    for index in range(1_300):
+        elapsed = max(180, round(rng.gauss(900, 260)))
+        reported.serve(
+            newest - timedelta(minutes=index * 33 + rng.uniform(0, 20)),
+            f"{index:032x}",
+            grant=grants[index % len(grants)],
+            client_app=MODEL_CLIENT_ID,
+            api=publication.api_name,
+            gateway="plant-edge",
+            status=None if index % 50 == 7 else 200,
+            elapsed_ms=elapsed,
+            prompt=max(1, round(rng.gauss(640, 180))),
+            completion=max(1, round(rng.gauss(150, 50))),
+        )
+    services.logs.insights[EDGE_INSIGHTS_RESOURCE_ID.casefold()] = reported
+    if not count:
+        return
+    await services.runtime_usage.count(admin, gateway_id, runtime_id, EDGE_INSIGHTS_RESOURCE_ID)
+    for _ in range(MAX_ROLLUP_CYCLES):
+        states = await services.usage_rollups.run_cycle()
+        failed = next((state for state in states if state.last_error), None)
+        if failed is not None:
+            raise SeedError(f"Counting the fictional runtime failed: {failed.last_error}")
+        if not any(state.backfill_status == "running" for state in states):
+            return
+    raise SeedError(f"Counting the fictional runtime took over {MAX_ROLLUP_CYCLES} cycles")
 
 
 async def _publish_mcp(
@@ -4076,6 +4147,23 @@ def build_demo_app(console_port: int, portal_port: int) -> FastAPI:
         return {"publicationId": await advance_self_hosted(
             services, request.app.state.demo_estate, parent.id, runtime.id, stage,
         )}
+
+    @app.post("/_demo/self-hosted-usage/{step}")
+    async def report_runtime_usage(
+        request: Request, step: Literal["reported", "counted"]
+    ) -> dict[str, str]:
+        services: DemoServices = request.app.state.demo_services
+        admin = Actor(ADMIN.object_id, TENANT_ID)
+        parent = next(item for item in await services.gateways.list_gateways(admin)
+                      if item.azure_resource_id == EDGE_GATEWAY_RESOURCE_ID)
+        runtime = (await services.gateways.self_hosted_gateways(admin, parent.id))[0]
+        publication_id = await advance_self_hosted(
+            services, request.app.state.demo_estate, parent.id, runtime.id, "open",
+        )
+        await report_self_hosted_usage(
+            services, publication_id, parent.id, runtime.id, count=step == "counted",
+        )
+        return {"publicationId": publication_id}
 
     @asynccontextmanager
     async def demo_lifespan(demo_app: FastAPI) -> AsyncIterator[None]:
