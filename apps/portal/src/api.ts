@@ -2,6 +2,9 @@ import { useMsal } from '@azure/msal-react'
 import { useMemo } from 'react'
 import { runtimeConfig } from './runtime-config'
 import type {
+  ChangeRequestCreate, ContactBudgets, ContactChangeRequest, ContactSummary, ContactUsage, ContactUsageRange,
+} from './contact-centers'
+import type {
   CapabilityCheck, NotificationInboxFilter, NotificationInboxItem, NotificationInboxPage,
   NotificationPreferences, NotificationPreferencesInput, NotificationPreferencePreview,
   PersonalTeamsStatus, PersonalTeamsTestResult,
@@ -65,6 +68,9 @@ function entitlementPath(entitlementId: string) {
   return `/api/v1/me/entitlements/${encodeURIComponent(entitlementId)}`
 }
 
+const contactPath = (centerId: string, view: string) =>
+  `/api/v1/portal/contact-centers/${encodeURIComponent(centerId)}/${view}`
+
 function costCenterSearchPath(path: string, filter: { q?: string; cursor?: string }) {
   const params = new URLSearchParams({ limit: '20' })
   if (filter.q) params.set('q', filter.q)
@@ -79,6 +85,13 @@ export interface OrganizationAppearanceResponse {
 }
 
 export interface PortalApi {
+  getContactSummary(centerId: string): Promise<ContactSummary>
+  getContactUsage(centerId: string, range: ContactUsageRange): Promise<ContactUsage>
+  getContactBudgets(centerId: string): Promise<ContactBudgets>
+  listContactChangeRequests(centerId: string): Promise<ContactChangeRequest[]>
+  getContactChangeRequest(centerId: string, id: string): Promise<ContactChangeRequest>
+  createContactChangeRequest(centerId: string, payload: ChangeRequestCreate): Promise<ContactChangeRequest>
+  withdrawContactChangeRequest(centerId: string, id: string): Promise<ContactChangeRequest>
   listReviewCenters(): Promise<ReviewCenter[]>
   listApprovals(centerId: string, state: ReviewState, cursor?: string): Promise<ReviewPage>
   getApproval(kind: ReviewKind, id: string): Promise<ReviewDetail>
@@ -178,6 +191,16 @@ export function usePortalApi(): PortalApi {
     }
 
     return {
+      getContactSummary: (id) => request<ContactSummary>(contactPath(id, 'summary'), { cache: 'no-store' }),
+      getContactUsage: (id, range) => request<ContactUsage>(contactPath(id, `usage?range=${range}`), { cache: 'no-store' }),
+      getContactBudgets: (id) => request<ContactBudgets>(contactPath(id, 'budgets'), { cache: 'no-store' }),
+      listContactChangeRequests: (id) => request<ContactChangeRequest[]>(contactPath(id, 'change-requests'), { cache: 'no-store' }),
+      getContactChangeRequest: (id, requestId) => request<ContactChangeRequest>(
+        contactPath(id, `change-requests/${encodeURIComponent(requestId)}`), { cache: 'no-store' }),
+      createContactChangeRequest: (id, payload) => request<ContactChangeRequest>(
+        contactPath(id, 'change-requests'), { method: 'POST', body: payload }),
+      withdrawContactChangeRequest: (id, requestId) => request<ContactChangeRequest>(
+        contactPath(id, `change-requests/${encodeURIComponent(requestId)}/withdraw`), { method: 'POST' }),
       listReviewCenters: () => request<ReviewCenter[]>('/api/v1/portal/approvals/centers', { cache: 'no-store' }),
       listApprovals: (centerId, state, cursor) => {
         const params = new URLSearchParams({ centerId, state })

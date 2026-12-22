@@ -20,6 +20,7 @@ import {
   ChevronLeftRegular,
   ChevronRightRegular,
   AlertRegular,
+  MoneySettingsRegular,
 } from '@fluentui/react-icons'
 import { useMsal } from '@azure/msal-react'
 import { useQuery } from '@tanstack/react-query'
@@ -50,6 +51,8 @@ import { NotificationPreferencesPage } from './pages/NotificationPreferencesPage
 import { requestCountsKey } from './request-queries'
 import { scopesKey } from './approvals'
 import { ApprovalsPage } from './pages/ApprovalsPage'
+import { ChangeRequestPage } from './pages/ChangeRequestPage'
+import { ManagedCostCentersPage } from './pages/ManagedCostCentersPage'
 import './index.css'
 import './prism.css'
 
@@ -70,7 +73,7 @@ const navigation: NavigationItem[] = [
 
 function NavigationLinks({ onNavigate, canReview }: { onNavigate: () => void; canReview: boolean }) {
   const items = canReview ? [
-    ...navigation.slice(0, -1), { to: '/approvals', label: 'Approvals', icon: <BookInformationRegular /> },
+    ...navigation.slice(0, -1), { to: '/managed-cost-centers', label: 'Cost centers I manage', icon: <MoneySettingsRegular /> },
     ...navigation.slice(-1),
   ] : navigation
   return items.map((item) => (
@@ -228,6 +231,9 @@ export default function App() {
             <Route path="/requests" element={<MyRequestsPage />} />
             <Route path="/approvals" element={<ApprovalsPage />} />
             <Route path="/approvals/:kind/:requestId" element={<ApprovalsPage />} />
+            <Route path="/managed-cost-centers" element={<ManagedCostCentersPage />} />
+            <Route path="/managed-cost-centers/:centerId" element={<ManagedCostCentersPage />} />
+            <Route path="/managed-cost-centers/:centerId/change" element={<ChangeRequestPage />} />
             <Route path="/requests/new-cost-center" element={<RequestCostCenterPage />} />
             <Route path="/cost-centers" element={<MyCostCentersPage />} />
             <Route path="/cost-centers/new" element={<RequestCostCenterPage />} />

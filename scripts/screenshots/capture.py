@@ -440,6 +440,37 @@ def _fictional_edge(page: Page) -> None:
     _settle(page)
 
 
+def open_contact_center(path: str) -> Action:
+    """Add the fictional contact's second center, then open a page about it.
+
+    ``{center}`` and ``{change}`` in the path are its ID and its waiting change request's.
+    """
+
+    def act(page: Page) -> None:
+        api = page.evaluate("window.__MOSAIC_CONFIG__.apiBaseUrl")
+        if not isinstance(api, str) or not re.fullmatch(r"http://127\.0\.0\.1:\d+", api):
+            raise CaptureError("Contact captures require the local fictional API.")
+        added = page.request.post(f"{api}/_demo/contact-center")
+        if not added.ok:
+            raise CaptureError("The fictional contact's cost center was not available.")
+        ids = added.json()
+        target = path.format(center=ids["centerId"], change=ids["changeRequestId"])
+        page.goto(page.evaluate("window.location.origin") + target)
+        _settle(page)
+
+    return act
+
+
+def draft_change_request(page: Page) -> None:
+    """Fill the change form. Nothing is sent."""
+
+    page.get_by_role("spinbutton", name="New shared budget").fill("200")
+    page.get_by_role("textbox", name="Why").fill(
+        "The research pilot runs into next month, and the forecast passes the "
+        "budget before this month ends."
+    )
+
+
 def _review_fictional_edge(page: Page) -> None:
     _fictional_edge(page)
     click_button("Publish a model")(page)
@@ -2266,12 +2297,14 @@ SHOTS: list[Shot] = [
         height=1450,
     ),
     Shot(
-        "portal-approval-queue", "portal", "/approvals", "light", "Approval queue",
-        actions=(wait_for_text("Customer Support"), wait_for_text("GPT-4o mini")),
+        "portal-approval-queue", "portal", "/managed-cost-centers?tab=approvals", "light",
+        "Customer Support",
+        actions=(wait_for_text("GPT-4o mini"),),
         delegated_reviewer=True,
     ),
     Shot(
-        "portal-approval-review", "portal", "/approvals", "light", "Approval queue",
+        "portal-approval-review", "portal", "/managed-cost-centers?tab=approvals", "light",
+        "Customer Support",
         actions=(
             click_link("GPT-4o mini"),
             wait_for_text("Recorded form v3"),
@@ -2483,6 +2516,88 @@ SHOTS: list[Shot] = [
             wait_for_text("Publications on this runtime"),
         ),
         height=1100,
+    ),
+    # These add a contact, two roles and a waiting request to Customer Insights, so they follow
+    # every shot that shows that center or the pending count.
+    Shot(
+        "portal-managed-center",
+        "portal",
+        "/managed-cost-centers",
+        "light",
+        "Only this cost center is shown",
+        actions=(
+            open_contact_center("/managed-cost-centers/{center}"),
+            wait_for_text("An administrator reviews it."),
+            wait_for_text("Notification preferences"),
+            wait_for_text("Spend by day"),
+        ),
+        height=1050,
+        delegated_reviewer=True,
+    ),
+    Shot(
+        "portal-managed-center-usage",
+        "portal",
+        "/managed-cost-centers",
+        "light",
+        "Only this cost center is shown",
+        actions=(
+            open_contact_center("/managed-cost-centers/{center}?tab=usage"),
+            wait_for_text("What it is spent on"),
+        ),
+        height=1450,
+        delegated_reviewer=True,
+    ),
+    Shot(
+        "portal-managed-center-budgets",
+        "portal",
+        "/managed-cost-centers",
+        "dark",
+        "Only this cost center is shown",
+        actions=(
+            open_contact_center("/managed-cost-centers/{center}?tab=budgets"),
+            wait_for_text("Where each person stands"),
+        ),
+        height=1450,
+        delegated_reviewer=True,
+    ),
+    Shot(
+        "portal-change-request",
+        "portal",
+        "/managed-cost-centers",
+        "light",
+        "Only this cost center is shown",
+        actions=(
+            open_contact_center("/managed-cost-centers/{center}/change"),
+            draft_change_request,
+            wait_for_text("You are asking for"),
+        ),
+        delegated_reviewer=True,
+    ),
+    Shot(
+        "portal-change-requests",
+        "portal",
+        "/managed-cost-centers",
+        "light",
+        "Only this cost center is shown",
+        actions=(
+            open_contact_center("/managed-cost-centers/{center}?tab=changes"),
+            wait_for_text("Approved and applied"),
+        ),
+        delegated_reviewer=True,
+    ),
+    Shot(
+        "console-change-request-review",
+        "console",
+        "/entitlements?tab=requests",
+        "light",
+        "Requests",
+        actions=(
+            open_contact_center(
+                "/entitlements?tab=requests&selected={change}"
+                "&requestKind=costCenterChange&mode=review"
+            ),
+            wait_for_text("Approve a different amount"),
+        ),
     ),
     # Keep the unapplied key-setting change last, after provider reviews and connection shots.
     Shot(
