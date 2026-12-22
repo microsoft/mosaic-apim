@@ -82,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
         if urlsplit(self.path).path != f"{BASE_PATH}/chat/completions":
             self._json(404, {"error": {"message": "Unknown route", "type": "stub"}})
         elif body["messages"][-1]["content"] == "redirect":
-            self._json(302, {}, Location=f"https://{self.headers['Host']}/trap")
+            self._json(302, {}, Location="/trap")
         elif body.get("stream"):
             self._stream(body)
         else:
