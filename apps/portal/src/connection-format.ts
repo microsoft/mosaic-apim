@@ -339,6 +339,8 @@ export interface ConnectionSamples {
   /** The Anthropic Messages API and OpenAI-compatible endpoints take no `api-version`. */
   kind: SampleOperationKind
   operation: ConnectionOperation
+  /** Whether the person has to supply an API version for the samples to run. */
+  asksForApiVersion: boolean
   curl: string
   python: string
 }
@@ -470,7 +472,14 @@ export function buildSamples(
     'print(response.json())',
   ].join('\n')
 
-  return { credential, kind: chosen.kind, operation: chosen.operation, curl, python }
+  return {
+    credential,
+    kind: chosen.kind,
+    operation: chosen.operation,
+    asksForApiVersion: needsApiVersion && !apiVersion,
+    curl,
+    python,
+  }
 }
 
 /** Non-secret sign-in identifiers only; a token sample never sees a key either. */

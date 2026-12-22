@@ -40,6 +40,7 @@ describe('Government connections', () => {
     })
     expect(samples?.curl).toContain('https://gateway.example.test/mosaic/chat/v1/chat/completions')
     expect(samples?.python).toContain('"model": "fictional/Exact-Model"')
+    expect(samples?.asksForApiVersion).toBe(false)
     expect(JSON.stringify(samples)).not.toContain('api-version')
   })
 
