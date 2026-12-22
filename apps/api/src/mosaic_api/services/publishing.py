@@ -130,6 +130,7 @@ from mosaic_api.integrations.generative_protocols import (
     runtime_proofs,
     vertex_operation_url,
 )
+from mosaic_api.integrations.openai_api import publication_notices as openai_notices
 from mosaic_api.integrations.policy import PublicationPolicy, render_publication_policy
 from mosaic_api.integrations.rbac import permits as arm_permits
 from mosaic_api.observed import ObservedApi, ObservedModelDeployment
@@ -1373,7 +1374,7 @@ class PublishingService:
                 else "A stored Google credential"
             )
             configuration = endpoint.vertex.model_dump(mode="json")
-        elif endpoint.compatible_chat:
+        elif endpoint.compatible_chat or endpoint.is_openai_api():
             routes = [custom_operation_url(str(endpoint.endpoint))]
             authentication = "API key from Key Vault"
             configuration = {"compatibleChat": True}
@@ -1442,6 +1443,7 @@ class PublishingService:
             actor_object_id=actor.object_id,
             warnings=[
                 boundary_notice(endpoint.provider, str(endpoint.endpoint)),
+                *(openai_notices(endpoint) if endpoint.is_openai_api() else []),
                 "This review read MOSAIC's saved settings only. It didn't check the gateway, the "
                 "key, the provider or the model.",
                 *blockers,
@@ -2246,6 +2248,8 @@ class PublishingService:
             warnings.extend(publication_notices(endpoint))
         if is_external_chat(publication):
             warnings.append(boundary_notice(endpoint.provider, str(endpoint.endpoint)))
+            if endpoint.is_openai_api():
+                warnings.extend(openai_notices(endpoint))
             warnings.extend(chat_plan_notes(publication))
         runtime = next(
             (item for item in endpoint.runtime_access if item.gateway_id == gateway.id), None

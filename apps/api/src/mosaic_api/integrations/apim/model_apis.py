@@ -632,7 +632,9 @@ def assess_declared_deployment(
     deployment still needs a gateway whose tier MOSAIC knows, exactly as a discovered one does.
     """
 
-    if provider in {ModelProvider.GOOGLE_VERTEX, ModelProvider.OPENAI_COMPATIBLE}:
+    if provider in {
+        ModelProvider.GOOGLE_VERTEX, ModelProvider.OPENAI_COMPATIBLE, ModelProvider.OPENAI
+    }:
         return DeploymentFit(
             DeploymentCapability.CHAT,
             ApiShape(shape) if shape_fits_provider(shape, provider) else None,

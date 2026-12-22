@@ -207,7 +207,8 @@ def boundary_notice(provider: str, url: str) -> str:
     It informs and never blocks: where a customer's data may go is the customer's decision.
     """
 
-    destination = "Google Cloud" if provider == "googleVertex" else urlsplit(url).hostname
+    named = {"googleVertex": "Google Cloud", "openAi": "OpenAI"}
+    destination = named.get(provider) or urlsplit(url).hostname
     return (
         f"Prompts, images and function messages leave Azure for {destination}. Azure's regions and "
         "compliance commitments don't cover them there, so check that provider's own."

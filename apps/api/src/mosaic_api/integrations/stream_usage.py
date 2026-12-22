@@ -100,7 +100,7 @@ def stream_usage_facet() -> PolicyFacet:
         summary="Asks for token counts on every streamed call, so its usage is known.",
         details=[
             "Sets stream_options.include_usage to true when a call is streamed and doesn't "
-            "already set it. Nothing else in the request changes.",
+            "already set it. The caller's other stream options are kept.",
             "The stream ends with one more chunk, which has the counts and an empty choices list.",
         ],
         attributes={"stream_options.include_usage": "true"},
