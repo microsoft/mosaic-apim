@@ -24,7 +24,7 @@ from mosaic_api.integrations.stream_usage import (
     STREAM_USAGE_REFUSED,
 )
 from policy_double import Answer, Call, json_net_object, json_net_text, run_policy
-from test_external_chat_publishing import _publication, _snapshot
+from test_external_chat_publishing import API, _publication, _snapshot
 
 
 def _policy(provider: ModelProvider) -> PublicationPolicy:
@@ -61,7 +61,9 @@ def _transformations(policy: PublicationPolicy) -> list[PolicyFacet]:
     return [facet for facet in policy.facets if facet.element == "set-body"]
 
 
-def _forward(body: str, policy: PublicationPolicy | None = None) -> Answer:
+def _forward(
+    body: str, policy: PublicationPolicy | None = None, *, gateway: str = "managed"
+) -> Answer:
     """What the policy does with a body: the steps that read or change it, in their order.
 
     The request guard before them isn't run, because the double doesn't know the C# it uses. The
@@ -79,7 +81,7 @@ def _forward(body: str, policy: PublicationPolicy | None = None) -> Answer:
         elif step.tag == "choose" and STREAM_BODY_VARIABLE in ET.tostring(step, "unicode"):
             steps.append(step)
     ET.SubElement(ET.SubElement(steps, "trace"), "message").text = "mosaic-attribution"
-    return run_policy(steps, Call(body=body))
+    return run_policy(steps, Call(body=body, gateway=gateway))
 
 
 # Each is a whole message. JSON.NET reads the marked ones as dates and writes them back differently,
@@ -299,10 +301,13 @@ def test_a_private_servers_calls_are_asked_and_refused_as_openais_are(
     sent: str, forwarded: str | None
 ) -> None:
     body = sent.replace("~", REST)
-    answer = _forward(body, _private_policy())
+    answer = _forward(body, _private_policy(), gateway="plant-edge")
 
     if forwarded == STREAM_USAGE_REFUSED:
         assert (answer.status, answer.body) == (400, STREAM_USAGE_REFUSED)
+        # The refusal is counted under the gateway that made it.
+        names = {key: answer.trace[key] for key in ("r", "c", "n", "f")}
+        assert names == {"r": "request", "c": "call-1", "n": API, "f": "gateway/plant-edge"}
     else:
         assert answer.allowed
         assert answer.forwarded == (forwarded or sent).replace("~", REST)

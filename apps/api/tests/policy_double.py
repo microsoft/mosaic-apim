@@ -625,6 +625,8 @@ class Call:
     # Variables the test decides itself, such as the pool model a request body names.
     given: Mapping[str, str] = field(default_factory=dict)
     body: str = "{}"
+    # The gateway that serves it: the one Azure runs, or a self-hosted one's name.
+    gateway: str = "managed"
 
 
 @dataclass
@@ -673,6 +675,9 @@ def run_policy(
     context = _Named(
         {
             "Variables": variables,
+            # Only a self-hosted gateway's traces name the call and the gateway.
+            "RequestId": "call-1",
+            "Deployment": _Named({"Gateway": _Named({"Id": call.gateway})}),
             "Operation": _Named({"Id": call.operation}),
             "Subscription": (
                 None if call.subscription is None else _Named({"Id": call.subscription})
