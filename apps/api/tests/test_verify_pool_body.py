@@ -260,6 +260,18 @@ def test_the_policies_differ_where_the_change_was_made() -> None:
     assert "body.ToString()" in old and "body.ToString()" not in new
     assert "for (var i" in new and "for (var i" not in old
     assert "mosaic-body-rest" not in old + old_fragment
+    for name in ("member-a", "member-busy", "member-b"):
+        assert old.count(f'body["model"] = "{name}"') == 1
+
+
+def test_each_backend_section_has_the_one_policy_a_gateway_takes() -> None:
+    """A gateway refused the first run on 23 December 2026, because one of these had four."""
+
+    for written in (
+        proof_module.old_policies()[1], proof_module.policies()[1], proof_module.echo_policy()
+    ):
+        backend = ET.fromstring(written).find("backend")
+        assert backend is not None and len(backend) == 1
 
 
 class FakeKeys:

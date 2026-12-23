@@ -128,24 +128,30 @@ def policies() -> tuple[str, str]:
 
 
 def old_policies() -> tuple[str, str]:
-    """The policy MOSAIC wrote for the first of these models before pull request 274.
+    """The policy MOSAIC wrote for the first two of these models before pull request 274.
 
-    It had no check of the body, and each attempt read the body as JSON and wrote it back.
+    It had no check of the body, and each attempt read the body as JSON and wrote it back. The
+    second model is there because it can be retried. MOSAIC puts everything in the backend section
+    inside that retry, and API Management takes only one policy there.
     """
 
-    policy = pool_policy(RENAMED)
+    routes = (RENAMED, RETRIED)
+    policy = pool_policy(*routes)
     root = ET.fromstring(policy.api_policy_xml)
     inbound = root.find("inbound")
     assert inbound is not None
     for step in list(inbound):
         if step.tag not in {"base", "include-fragment"}:
             inbound.remove(step)
-    [body] = [step for step in root.iter("set-body") if BODY_VARIABLE in (step.text or "")]
-    name = json.dumps(RENAMED.targets[0].deployment_name)
-    body.text = (
-        "@{ var body = context.Request.Body.As<JObject>(preserveContent: true); "
-        f'body["model"] = {name}; return body.ToString(); }}'
-    )
+    bodies = [step for step in root.iter("set-body") if BODY_VARIABLE in (step.text or "")]
+    targets = [target for route in routes for target in route.targets]
+    for body, target in zip(bodies, targets, strict=True):
+        name = json.dumps(target.deployment_name)
+        assert f'{target.deployment_name}\\"' in (body.text or "")
+        body.text = (
+            "@{ var body = context.Request.Body.As<JObject>(preserveContent: true); "
+            f'body["model"] = {name}; return body.ToString(); }}'
+        )
     ET.indent(root)
     return policy.fragment_xml, ET.tostring(root, encoding="unicode")
 
