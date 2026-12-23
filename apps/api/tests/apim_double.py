@@ -474,6 +474,31 @@ class FakeApim:
     def write_paths(self, method: str | None = None) -> list[str]:
         return [suffix for verb, suffix in self.writes if method is None or verb == method]
 
+    def gateway_follows(self, gateway: str, api: str) -> bool:
+        """Whether the running self-hosted gateway has the API, going by what a live one did.
+
+        It dropped an API that was detached and then deleted. When the next change to any of its
+        attachments put that same API back, it called the change out of date and ignored it.
+        """
+
+        link = f"gateways/{gateway}/apis/{api}"
+        has = ignores_next = False
+        last: tuple[str, str] | None = None
+        attached: set[str] = set()
+        for verb, suffix in self.writes:
+            if (verb, suffix) == ("DELETE", f"apis/{api}"):
+                ignores_next = last == ("DELETE", link)
+            if not suffix.startswith(f"gateways/{gateway}/apis/"):
+                continue
+            if verb == "PUT" and suffix in attached:
+                continue
+            (attached.add if verb == "PUT" else attached.discard)(suffix)
+            if suffix == link:
+                has = verb == "PUT" and not ignores_next
+            ignores_next = False
+            last = (verb, suffix)
+        return has
+
     def _maybe_fail(self, suffix: str) -> httpx.Response | None:
         status_code = self.persistent_failures.get(suffix) or self.failures.pop(suffix, None)
         if status_code is None:

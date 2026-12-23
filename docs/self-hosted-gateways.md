@@ -17,14 +17,15 @@ publish to it when callers, or the servers they call, sit on a network that traf
 leave. MOSAIC still manages one API Management service. The self-hosted gateway is one of the
 places that service's APIs can run.
 
-> **Proof status.** This path is covered by offline tests against fictional services. It hasn't been
-> proven on a live runtime yet. [The proof record](e2e/self-hosted-proof.md) says what has been run.
+> **Proof status.** This path was proven on 23 December 2026, on a temporary AKS cluster with one
+> Azure OpenAI model and one MCP server. On-premises clusters and other clouds haven't been proven.
+> [The proof record](e2e/self-hosted-proof.md) has each result and what the run found.
 
 ## How it fits together
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/hybrid-self-hosted-gateways-dark.png">
-  <img src="images/diagrams/hybrid-self-hosted-gateways.png" width="100%" alt="Hybrid architecture. In Azure, MOSAIC applies reviewed plans to one APIM service, and that service's Azure-managed gateway serves cloud callers, reaching Azure models and Amazon Bedrock and refusing APIs published to a self-hosted gateway. Below it are three sites: a private Azure network on AKS, whose live proof is pending, and on-premises and another cloud, which follow the same pattern and aren't proven. At each site, local callers use a self-hosted gateway with a local HTTPS ingress, which reaches a local MCP server, pulls its configuration outbound from the APIM service, and calls Azure models with its own workload identity.">
+  <img src="images/diagrams/hybrid-self-hosted-gateways.png" width="100%" alt="Hybrid architecture. In Azure, MOSAIC applies reviewed plans to one APIM service, and that service's Azure-managed gateway serves cloud callers, reaching Azure models and Amazon Bedrock and refusing APIs published to a self-hosted gateway. Below it are three sites: a private Azure network on AKS, proven in December 2026, and on-premises and another cloud, which follow the same pattern and aren't proven. At each site, local callers use a self-hosted gateway with a local HTTPS ingress, which reaches a local MCP server, pulls its configuration outbound from the APIM service, and calls Azure models with its own workload identity.">
 </picture>
 
 - **Callers stay local.** They call the local HTTPS address. The gateway checks their Entra token,
@@ -42,7 +43,7 @@ places that service's APIs can run.
 | --- | --- |
 | Parent service | Azure Commercial, Developer tier, in **Manage** mode |
 | Runtime | One replica of image `2.13.2`, identified by its digest |
-| Where it runs | Private AKS. Other Kubernetes clusters with an OIDC issuer follow the same pattern, on-premises or in another cloud, but nobody has proven them |
+| Where it runs | AKS. Other Kubernetes clusters with an OIDC issuer follow the same pattern, on-premises or in another cloud, but nobody has proven them |
 | Models | Azure OpenAI chat completions, API version `2024-10-21`, JSON or streaming. [vLLM and NVIDIA NIM](self-hosted-models.md) on your own network can be registered and reviewed, but not applied yet |
 | MCP servers | Streamable HTTP, with a workload identity audience |
 | Callers | People, and for MCP also applications, with their own grant and an Entra token |
@@ -184,7 +185,8 @@ under their name. MOSAIC refuses a report that:
 - **Remove every caller.** This is the emergency path, and it never needs evidence. Disable every
   grant and apply, and the API is attached closed again. After a configuration change, it's also how
   you start proving again.
-- **Unpublish.** A gateway that has lost contact with Azure can keep serving its last configuration.
+- **Unpublish.** A gateway that has lost contact with Azure keeps serving its last configuration. In
+  the [proof run](e2e/self-hosted-proof.md) it served a revoked caller for as long as it was cut off.
   So disable the grants, apply, then run `--stage fence` with the token of someone whose grant you
   disabled. Only the grant lookup's own refusal counts: a spent quota or a blocked budget can lift by
   itself. Unpublish within an hour of recording it. Any apply in between voids it.
@@ -203,6 +205,14 @@ against it. If you can't:
   publication, and you can't forget the runtime while a publication selects it.
 - If the gateway resource itself was deleted from API Management, MOSAIC can't plan the publication,
   so it can't close it either.
+
+### If a published API answers 404
+
+A running gateway can ignore an API that's attached to it straight after the same API was removed. It
+then answers `404 Resource not found`, even after a restart. MOSAIC avoids this by attaching a new API
+twice, so API Management's activity log shows it attached, detached and attached again. If you still see it,
+for example after changing the gateway in Azure yourself, remove the API from the gateway in the Azure
+portal and add it back.
 
 ## Count its usage
 
