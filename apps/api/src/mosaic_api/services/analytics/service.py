@@ -178,6 +178,10 @@ CLAIM_TAG_NOTE = (
     "calls, client applications, reserved capacity nobody called, and figures by the hour carry no "
     "tag, so they're left out."
 )
+SELF_HOSTED_TAG_NOTE = (
+    "A self-hosted gateway reports tokens for a grant, not for each call. So its calls count here, "
+    "but its tokens and cost are left out."
+)
 TAG_FILTER_IGNORED_NOTE = (
     "A tag read from the token belongs to calls, not to grants, so this page isn't filtered by it."
 )
@@ -1079,6 +1083,8 @@ class AnalyticsService:
             notes.append(MONTHS_NOTE)
         best_effort = scope.best_effort()
         if best_effort:
+            if scope.claim_tag is not None:
+                notes.append(SELF_HOSTED_TAG_NOTE)
             notes.append(MAY_MISS_NOTE)
             sources = scope.best_effort_sources()
             if any(state is None for state in sources):

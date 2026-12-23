@@ -174,6 +174,7 @@ describe('AnalyticsPage', () => {
     expect(await screen.findByText(/Program: apollo/)).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Filters, 1 active' }))
     expect(screen.getByLabelText('Tag')).toHaveValue('program:apollo')
+    expect(screen.getByLabelText('Tag')).toHaveDisplayValue('Program: apollo')
     await user.selectOptions(screen.getByLabelText('Tag'), 'program:helios')
     await user.click(screen.getByRole('button', { name: 'Apply filters' }))
     await waitFor(() => expect(api.getAnalyticsOverview).toHaveBeenLastCalledWith(expect.objectContaining({ tag: 'program:helios' })))

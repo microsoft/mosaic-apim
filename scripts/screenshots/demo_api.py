@@ -1746,6 +1746,8 @@ async def report_self_hosted_usage(
             f"{index:032x}",
             grant=grants[index % len(grants)],
             client_app=MODEL_CLIENT_ID,
+            # Its calls record a tag, but its tokens are counted by grant and can't be split by one.
+            tags="app:other,department:" + ("engineering" if index % 3 else "unknown"),
             api=publication.api_name,
             gateway="plant-edge",
             status=None if index % 50 == 7 else 200,

@@ -59,6 +59,16 @@ describe('AnalyticsTagsReport', () => {
     expect(within(screen.getByRole('row', { name: /^finance/ })).getByText(/may be missing calls|can go unreported|at least/i)).toBeVisible()
   })
 
+  it("says a self-hosted gateway's tokens and cost are in what wasn't recorded", () => {
+    open(report({ bestEffort: true, rows: [row({}), row({ key: '', label: 'Not recorded', kind: 'notRecorded', bestEffort: true })] }))
+    expect(screen.getByText(/a self-hosted gateway's tokens and cost$/)).toBeVisible()
+  })
+
+  it('draws each bar as its share of the whole', () => {
+    open(report({ rows: [row({ costShare: 0.756 })] }))
+    expect(screen.getByRole('table').querySelector('[aria-hidden="true"] > span')).toHaveStyle({ width: '75.6%' })
+  })
+
   it('splits calls when nothing has a price', () => {
     open(report({ cost: null, rows: [row({ cost: null, costShare: null })] }))
     expect(screen.getByRole('heading', { name: 'Calls by Department' })).toBeVisible()

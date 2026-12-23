@@ -182,6 +182,8 @@ async def test_a_token_tag_filters_by_what_each_call_recorded(harness: Harness) 
     # Alice holds her own grant. Carol called through a group, and MOSAIC doesn't keep who she is.
     assert [row["label"] for row in consumers["people"]] == ["Alice"]
     assert consumers["unidentifiedRequests"] == 1
+    # Bob's grant recorded another department, so it isn't listed with no calls.
+    assert all(row["requests"] > 0 for row in consumers["grants"])
     cost = harness.get("/api/v1/analytics/cost", range="30d", tag="department:sales")
     assert cost["cost"]["total"] == pytest.approx(tagged["sales"]["cost"])
     both = harness.get("/api/v1/analytics/overview", range="30d", tag="department:finance",
@@ -273,6 +275,11 @@ async def test_a_self_hosted_gateways_tags_say_at_least(budgets: Budgets) -> Non
     assert _rows(by_hand)["apollo"]["totalTokens"] >= 1_100_000
     filtered = edge.harness.get("/api/v1/analytics/overview", range="30d", tag="department:sales")
     assert filtered["bestEffort"] is True and filtered["kpis"]["requests"] == 2
+    assert filtered["kpis"]["totalTokens"] == 0
+    assert any("its tokens and cost are left out" in note for note in filtered["notes"])
+    by_value = edge.harness.get("/api/v1/analytics/overview", range="30d", tag="program:apollo")
+    assert by_value["kpis"]["totalTokens"] >= 1_100_000
+    assert not any("its tokens and cost are left out" in note for note in by_value["notes"])
     assert {row["May be missing calls"] for row in _export(edge.harness, "tags")} == {"true"}
     states = await edge.harness.state.usage_rollup_repository.list_runtime_rollup_states(TENANT)
     assert [state.runtime_id for state in states] == [RUNTIME]

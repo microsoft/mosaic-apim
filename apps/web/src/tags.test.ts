@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cleanTag, newTag, placeKey, publicationLink, tagFilterGroups, tagFilterLabel, tagKey, tagProblem, tagStatus, tagsOn } from './tags'
+import { cleanTag, newTag, placeKey, publicationLink, tagFilterLabel, tagFilterValues, tagKey, tagProblem, tagStatus, tagsOn } from './tags'
 import type { TagDefinition, TagSettings } from './types'
 
 const tag = (value: Partial<TagDefinition>): TagDefinition => ({ ...newTag(), key: 'department', label: 'Department', claim: 'department', ...value })
@@ -77,7 +77,7 @@ describe('tagStatus and tagsOn', () => {
   })
 })
 
-describe('tagFilterGroups', () => {
+describe('tagFilterValues', () => {
   const tags = [
     tag({}),
     tag({ key: 'app', label: 'Application', claim: 'azp', values: [{ match: 'id', value: 'cli' }] }),
@@ -85,13 +85,10 @@ describe('tagFilterGroups', () => {
   ]
 
   it('offers known values, and keeps the chosen one', () => {
-    expect(tagFilterGroups(tags)).toEqual([
-      { label: 'Department', values: ['department:unknown'] },
-      { label: 'Application', values: ['app:cli', 'app:other', 'app:unknown'] },
-      { label: 'Program', values: ['program:apollo', 'program:helios'] },
-    ])
-    expect(tagFilterGroups(tags, 'department:finance')[0].values).toEqual(['department:finance', 'department:unknown'])
-    expect(tagFilterGroups(undefined, 'department:finance')).toEqual([])
+    const known = ['department:unknown', 'app:cli', 'app:other', 'app:unknown', 'program:apollo', 'program:helios']
+    expect(tagFilterValues(tags)).toEqual(known)
+    expect(tagFilterValues(tags, 'department:finance')).toEqual(['department:finance', ...known])
+    expect(tagFilterValues(undefined, 'department:finance')).toEqual([])
   })
 
   it('names the filter as people know the tag', () => {

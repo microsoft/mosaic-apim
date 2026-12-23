@@ -14,6 +14,13 @@ const MEANING: Partial<Record<AnalyticsTagRow['kind'], string>> = {
   notSet: 'No value set for these calls',
 }
 
+function meaning(row: AnalyticsTagRow, fromToken: boolean) {
+  if (row.kind === 'notRecorded' && fromToken && row.bestEffort) {
+    return "Before the tag was applied, where it isn't used, and a self-hosted gateway's tokens and cost"
+  }
+  return MEANING[row.kind]
+}
+
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 })
 
 /** Usage and cost by each value of one tag. See ADR 0048. */
@@ -30,7 +37,6 @@ export function AnalyticsTagsReport({ report, onSplit, onFilter }: {
   }
   const priced = report.cost?.total != null
   const share = (row: AnalyticsTagRow) => (priced ? row.costShare : row.requestShare) ?? 0
-  const most = Math.max(...rows.map(share), 0)
   const from = (source: 'static' | 'claim') => report.tags.filter((item) => item.source === source)
   return <div className={styles.stack}>
     <div className={styles.head}>
@@ -60,11 +66,11 @@ export function AnalyticsTagsReport({ report, onSplit, onFilter }: {
           <tbody>{rows.map((row) => <tr key={`${row.kind}:${row.key}`}>
             <td>
               <strong>{row.label}</strong>
-              {MEANING[row.kind] && <Text block size={200} className={styles.muted}>{MEANING[row.kind]}</Text>}
+              {meaning(row, tag.source === 'claim') && <Text block size={200} className={styles.muted}>{meaning(row, tag.source === 'claim')}</Text>}
               {row.bestEffort && <Text block size={200}>{CAN_LOSE_CALLS}</Text>}
             </td>
             <td><span className={styles.track} aria-hidden="true"><span className={row.key ? styles.fill : styles.quiet}
-              style={{ width: `${most > 0 ? (share(row) / most) * 100 : 0}%` }} /></span>
+              style={{ width: `${share(row) * 100}%` }} /></span>
               <Text size={200} className={styles.muted}>{(share(row) * 100).toFixed(1)}%</Text></td>
             {priced && <td className={styles.number}>{row.cost == null ? '—' : formatCost(row.cost)}</td>}
             <td className={styles.number}>{row.requests.toLocaleString('en-US')}</td>

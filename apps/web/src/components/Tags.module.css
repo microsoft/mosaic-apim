@@ -91,6 +91,7 @@
   font-size: 13px;
 }
 .pill span { color: var(--mosaic-text-muted); }
+.manage { white-space: nowrap; }
 
 /* Each tag becomes a short block, so its status is never off the side of a phone. */
 @media (max-width: 700px) {
@@ -98,5 +99,5 @@
   .table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 10px 0; border-bottom: 1px solid var(--mosaic-border-soft); }
   .table td { padding: 0; border: 0; }
   .table td:nth-child(3), .table td:nth-child(4) { grid-column: 1; }
-  .table td:last-child { grid-column: 2; grid-row: 2 / span 2; width: auto; }
+  .table td:last-child { grid-column: 2; grid-row: 2 / span 2; justify-self: end; width: auto; }
 }

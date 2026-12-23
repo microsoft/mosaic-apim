@@ -19,6 +19,6 @@ export function PlaceTags({ place, governed = true }: { place: TagPlace; governe
         <span>{tag.label}</span>{tag.value ?? 'from the sign-in token'}
       </span>)}
     </span>}
-    <Link to="/cost-centers?tab=tags">Manage tags</Link>
+    <Link to="/cost-centers?tab=tags" className={styles.manage}>Manage tags</Link>
   </>
 }

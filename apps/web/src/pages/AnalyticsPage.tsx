@@ -45,7 +45,7 @@ import { formatCost, formatCostCompact, formatRate, formatShare } from '../cost-
 import { environmentLabel, useEnvironmentCatalog } from '../environments'
 import { BACKFILL_STATUS_LABELS, ENTITLEMENT_SUBJECT_KIND_LABELS, FRESHNESS_STATUS_LABELS, PRINCIPAL_KIND_LABELS, plural } from '../labels'
 import { holdsApi } from '../publication-state'
-import { tagFilterGroups, tagFilterLabel } from '../tags'
+import { tagFilterLabel, tagFilterValues } from '../tags'
 import type {
   AnalyticsApiRow,
   AnalyticsConsumerRow,
@@ -1125,9 +1125,10 @@ export function AnalyticsPage() {
                     <span>Tag</span>
                     <Select value={draftFilters.tag ?? ''} onChange={(event) => updateDraftFilter('tag', event.target.value)}>
                       <option value="">All tags</option>
-                      {tagFilterGroups(tagSettings.data?.definitions, draftFilters.tag).map((group) => <optgroup key={group.label} label={group.label}>
-                        {group.values.map((value) => <option key={value} value={value}>{value.slice(value.indexOf(':') + 1)}</option>)}
-                      </optgroup>)}
+                      {/* Each names its tag, because a closed box shows only the option's own text. */}
+                      {tagFilterValues(tagSettings.data?.definitions, draftFilters.tag).map((value) => <option key={value} value={value}>
+                        {tagFilterLabel(tagSettings.data?.definitions, value)}
+                      </option>)}
                     </Select>
                   </label>
                   <label className={styles.filterControl}>

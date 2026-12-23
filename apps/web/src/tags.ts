@@ -110,14 +110,14 @@ export function tagsOn(settings: TagSettings, place: TagPlace, governed = true) 
  * The values Analytics can be filtered to: those set by hand, and those a tag from the token lists. A
  * value nobody listed is chosen from the Tags report, and stays here while it's the filter.
  */
-export function tagFilterGroups(tags: TagDefinition[] | undefined, chosen?: string) {
+export function tagFilterValues(tags: TagDefinition[] | undefined, chosen?: string) {
   return (tags ?? []).flatMap((tag) => {
     const known = tag.source === 'static'
       ? tag.uses.map((use) => use.value ?? '')
       : tag.values.length > 0 ? [...tag.values.map((item) => item.value), 'other', tag.fallback] : [tag.fallback]
     const values = new Set(known.filter(Boolean).map((value) => `${tag.key}:${value}`))
     if (chosen?.startsWith(`${tag.key}:`)) values.add(chosen)
-    return values.size > 0 ? [{ label: tag.label, values: [...values].sort() }] : []
+    return [...values].sort()
   })
 }
 
