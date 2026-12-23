@@ -179,7 +179,7 @@ describe('BedrockKeyCard', () => {
     await user.click(screen.getByRole('button', { name: 'Replace API key' }))
     const dialog = await screen.findByRole('dialog')
     await user.type(within(dialog).getByLabelText(/^New Bedrock API key/), 'a-fictional-key-0001')
-    await user.click(within(dialog).getByRole('button', { name: /^Replace/ }))
+    await user.click(within(dialog).getByRole('button', { name: 'Store new key' }))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/^Stored the new key for/))
     expect(screen.getByRole('status')).not.toHaveTextContent(/AWS accepted/)
   })
