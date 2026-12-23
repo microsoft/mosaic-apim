@@ -16,7 +16,15 @@ back only the access both the last applied and the reviewed snapshot allow.
 import asyncio
 import hashlib
 import json
-from collections.abc import Awaitable, Callable, Collection, Coroutine, Iterable, Mapping
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Coroutine,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, Literal
@@ -179,6 +187,7 @@ from mosaic_api.repositories import (
     PricingRepository,
 )
 from mosaic_api.services.apply_recovery import (
+    KEYS_NOT_LOOKED_UP,
     Keys,
     Standing,
     WayBack,
@@ -4223,12 +4232,14 @@ class ModelPoolService:
         policy_digests: tuple[str | None, str | None] | None = None,
         keyed_backends: frozenset[str] = frozenset(),
         put_back: bool = False,
+        new_keys: Collection[str] = (),
     ) -> None:
         """Re-read before writing, so a run never brings back a pool that was removed.
 
         The applied snapshot, access state, served models, and policy digests change only when
         given. ``put_back`` is for a failed apply that left what was live before it, so what was
-        recorded as applied then is recorded again.
+        recorded as applied then is recorded again. ``new_keys`` names the keys a failed apply
+        turned off again, so none of them may still read as ready.
         """
 
         current = await self._repository.get_model_pool(pool.tenant_id, pool.id)
@@ -4242,6 +4253,14 @@ class ModelPoolService:
             "last_error": error,
             "updated_at": now,
         }
+        if new_keys:
+            # One that was ready before the run, and wasn't on the gateway, was deleted there. It
+            # stays ready, because that's how the next apply finds out, and doesn't make it again.
+            made = {name for name in new_keys if pool.key_lifecycle.get(name) != "ready"}
+            update["key_lifecycle"] = {
+                name: "pending" if state == "ready" and name in made else state
+                for name, state in current.key_lifecycle.items()
+            }
         if put_back:
             update.update(
                 {
@@ -4328,7 +4347,9 @@ class ModelPoolService:
             error=None,
         )
 
-    async def _interrupted(self, pool: ModelPool, run: PublishRun, message: str) -> None:
+    async def _interrupted(
+        self, pool: ModelPool, run: PublishRun, message: str, notes: Sequence[str] = ()
+    ) -> None:
         # Best effort. The non-expiring lock stays even if storage is unavailable, so no other
         # instance applies or unpublishes until an administrator recovers the run.
         try:
@@ -4337,7 +4358,15 @@ class ModelPoolService:
                 current.model_copy(
                     update={
                         "status": PublishRunStatus.INTERRUPTED,
-                        "errors": [*current.errors, message],
+                        "errors": [
+                            *current.errors,
+                            *(
+                                note
+                                for note in notes
+                                if not any(note in error for error in current.errors)
+                            ),
+                            message,
+                        ],
                         "updated_at": utc_now(),
                     }
                 )
@@ -4348,7 +4377,7 @@ class ModelPoolService:
                     latest.model_copy(
                         update={
                             "status": PublicationStatus.FAILED,
-                            "last_error": message,
+                            "last_error": " ".join([*notes, message]),
                             "updated_at": utc_now(),
                             # Nobody knows what a governed run left in force, so nothing plans
                             # again until an administrator recovers it.
@@ -4512,6 +4541,8 @@ class ModelPoolService:
         key_states: dict[str, str] = {}
         # Whether anything of the pool's own may have changed in API Management.
         touched = False
+        # What the run must say about keys, however recovery ends.
+        notes: list[str] = []
         try:
             snapshot = plan.pool_access_snapshot
             if snapshot is None:
@@ -4693,8 +4724,8 @@ class ModelPoolService:
                     pool, run, results, owned, started, failure, live_pool, standing
                 )
             else:
-                notes: list[str] = []
                 if snapshot.azure_cloud == "government":
+                    notes = [KEYS_NOT_LOOKED_UP]
                     issued, notes = await issued_keys(
                         lambda: self._repository.get_model_pool(pool.tenant_id, pool.id),
                         owned,
@@ -4724,11 +4755,11 @@ class ModelPoolService:
                     ),
                 )
         except asyncio.CancelledError:
-            await self._interrupted(pool, run, STALE_RUN_MESSAGE)
+            await self._interrupted(pool, run, STALE_RUN_MESSAGE, notes)
             raise
         except Exception as error:
             await self._interrupted(
-                pool, run, f"Apply outcome could not be durably established: {error}"
+                pool, run, f"Apply outcome could not be durably established: {error}", notes
             )
             raise
         finally:
@@ -4858,8 +4889,12 @@ class ModelPoolService:
         client: ApimClient,
         writer: ApimWriter,
         journal: RecoveryJournal | None = None,
+        failed: set[str] | None = None,
     ) -> list[str]:
-        """Suspend every key the pool's record says MOSAIC created. Returns what failed."""
+        """Suspend every key the pool's record says MOSAIC created.
+
+        Returns what failed, and adds the names to ``failed``.
+        """
 
         errors: list[str] = []
         applied = pool.applied_access.key_grants() if pool.applied_access else {}
@@ -4892,6 +4927,8 @@ class ModelPoolService:
                 raise
             except Exception as error:
                 errors.append(f"Suspending subscription {item.name} failed: {error}")
+                if failed is not None:
+                    failed.add(item.name)
         return errors
 
     def _recovery_journal(
@@ -5173,7 +5210,10 @@ class ModelPoolService:
 
         await require_api_deny(client, writer, pool.api_name, DENY_ALL_POLICY)
         actual = pool.model_copy(update={"resources": list(resources)})
-        keys = Keys(await self._suspend_owned_subscriptions(actual, client, writer, journal))
+        failed: set[str] = set()
+        keys = Keys(
+            await self._suspend_owned_subscriptions(actual, client, writer, journal, failed)
+        )
         await ensure_blocked_list(self._blocked_list, client, writer, pool.tenant_id)
         await writer.put_policy_fragment(
             pool.fragment_name,
@@ -5192,17 +5232,19 @@ class ModelPoolService:
             use_default_subscription_key_names=True,
         )
         await journal(PublishedResourceKind.API, pool.api_name, False, "activate")
-        if not candidate.settings.keys_enabled:
-            return keys
-        for name, grants in sorted(candidate.key_grants().items()):
+        served = candidate.key_grants() if candidate.settings.keys_enabled else {}
+        for name, grants in sorted(served.items()):
             # Only a key that worked before this run comes back. Recovery never creates one.
             if (state := key_states.get(name)) and any(
                 grant.enabled and grant.keys_allowed for grant in grants
             ):
+                failed.discard(name)
                 await self._settle_key(
                     pool, client, writer, name, "active" if state == "active" else "suspended",
                     keys, journal, new=state == "new",
                 )
+        # The rest of the new keys, whose grants this policy refuses.
+        keys.new_on.extend(name for name in sorted(failed) if key_states.get(name) == "new")
         return keys
 
     @staticmethod
@@ -5240,6 +5282,17 @@ class ModelPoolService:
             and (key_states[grant.key_name] == "active") != (grant.key_name in unsettled)
         }
         keys_work = applied is not None and applied.settings.keys_enabled
+        # Kept, but served by a key that had to stay off for a grant the plan ends.
+        kept = [
+            grant
+            for grant in grants
+            if keys_work
+            and grant.enabled
+            and grant.keys_allowed
+            and grant.entitlement_id not in ended
+            and grant.key_name in ending
+            and key_states.get(grant.key_name or "") == "active"
+        ]
         return earlier_access(
             "pool",
             names(removed),
@@ -5247,17 +5300,8 @@ class ModelPoolService:
             tokens=applied is not None and applied.settings.entra_enabled,
             keys=keys,
             shared=names(grant for grant in removed if keys_work and grant.key_name in shared),
-            # Kept, but served by a key that had to stay off for a grant the plan ends.
-            stopped=names(
-                grant
-                for grant in grants
-                if keys_work
-                and grant.enabled
-                and grant.keys_allowed
-                and grant.entitlement_id not in ended
-                and grant.key_name in ending - unsettled
-                and key_states.get(grant.key_name or "") == "active"
-            ),
+            stopped=names(grant for grant in kept if grant.key_name not in unsettled),
+            unsure=names(grant for grant in kept if grant.key_name in unsettled),
         )
 
     async def _untouched_failure(
@@ -5333,7 +5377,7 @@ class ModelPoolService:
         if target is None:
             raise ConflictError("A governed apply's run must keep the snapshot it applied")
         await self._assert_lock(pool, run)
-        errors = [failure, *notes]
+        errors = [failure]
         journal = self._recovery_journal(pool, writer, run, results, resources)
 
         def actual() -> ModelPool:
@@ -5420,16 +5464,19 @@ class ModelPoolService:
             summary, names = restricted_access(keys)
         else:
             summary = refused_access("pool")
+        # The notification has only this line, so it says what couldn't be looked up too.
+        summary = " ".join([summary, *notes])
         await self._record_state(
             pool,
             status=PublicationStatus.ROLLED_BACK if put_back else PublicationStatus.FAILED,
             resources=resources,
             run_id=run.id,
             # The pool shows this until an apply succeeds, so nobody takes a removal as done.
-            error=f"{failure} {summary}" if denied else failure,
+            error=f"{failure} {summary}" if denied else " ".join([failure, *notes]),
             access_snapshot=safe if denied and not put_back else None,
             access_state=None if put_back else "failed" if denied else "unknown",
             put_back=put_back,
+            new_keys=[name for name, state in key_states.items() if state == "new"],
         )
         if put_back:
             try:
