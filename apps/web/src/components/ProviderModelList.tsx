@@ -4,7 +4,7 @@ import {
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
 import { useMosaicApi } from '../api'
-import { LISTED_IS_NOT_PROOF, listedStatus, whatIsKept } from '../provider-model-list'
+import { LISTED_IS_NOT_PROOF, listedDay, listedStatus, whatIsKept } from '../provider-model-list'
 import type { ModelEndpoint, ModelProposalDetail, ModelProposalSummary } from '../types'
 import { ErrorState } from './AsyncState'
 import { Fact } from './DiscoveryFact'
@@ -104,9 +104,15 @@ export function DeclaredSinceFacts() {
 
 export function ListEvidence({ proposal, company }: { proposal: ModelProposalDetail; company: string }) {
   const { evidence } = proposal
+  const dates = [
+    proposal.releasedOn && `Released ${listedDay(proposal.releasedOn)}`,
+    proposal.deprecatedOn && `Deprecated ${listedDay(proposal.deprecatedOn)}`,
+    proposal.retiresOn && `Retires ${listedDay(proposal.retiresOn)}`,
+  ].filter(Boolean)
   return <div className={bench.evidence}>
     <h4>Source and freshness</h4>
     <p>{company}&apos;s model list · {evidence.source.accountScope}</p>
+    {dates.length > 0 && <p>{dates.join('. ')}.</p>}
     <p>Read {formatTimestamp(evidence.catalogObservedAt)}, when an administrator chose Discover changes.</p>
     <p>{LISTED_IS_NOT_PROOF} {whatIsKept(evidence.source.provider)}</p>
   </div>

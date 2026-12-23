@@ -1,0 +1,94 @@
+# ADR: Reading a provider's model list with the endpoint's API key
+
+**Status:** Accepted. Tested offline against test doubles written from the providers' documentation. No
+list has been read from Anthropic or OpenAI.
+
+**Changes:** [ADR 0039](0039-anthropic-api.md) and [ADR 0045](0045-openai-api.md), which said MOSAIC
+never keeps the list. **Builds on:** [ADR 0049](0049-discovery-sources.md), which separates reading a
+catalog from acting on it.
+
+## Context
+
+An administrator declares the models an Anthropic API or OpenAI API endpoint serves, by their exact ID.
+Nothing told them that a new model was out, that one they serve is being retired, or that an ID was
+mistyped. Both providers list their models to an API key, at `GET /v1/models`. **Check key** already sends
+that request, and reads only whether the key was accepted.
+
+Keeping part of the answer is a different thing to agree to. The key leaves Azure for a second reason,
+and MOSAIC stores something a provider said about a customer's account.
+
+## Decision
+
+**It's off for each endpoint until an administrator turns it on.** Turning it on says what is sent and
+kept, and is confirmed. Turning it off isn't. Both are audited with who and when. An endpoint from before
+this change reads as off.
+
+**The key is sent only when a person asks.** **Discover changes** sends it. Nothing else does. Two locks
+keep automation out:
+
+- The source isn't in `WATCHED_PATHS`, so no schedule, new-model event, notification or policy uses it.
+- The source refuses MOSAIC's own workers, so adding it to that list wouldn't be enough.
+
+**Everything is checked again immediately before each request.** That's the switch, who is asking, and that
+the endpoint still has the same address and key reference. A long list takes several requests, and a change
+between two of them stops the read.
+
+**The key goes only where Check key sends it.** The hosts, headers and checks on the key are the same
+objects. An endpoint whose stored address isn't one of the provider's is refused before the key is read
+from Key Vault. Redirects aren't followed. No message, log entry or audit entry contains the key, or
+anything the provider sent with a refusal.
+
+**Only these fields are kept.**
+
+| Provider | Kept |
+| --- | --- |
+| Anthropic | `id`, `display_name`, `lifecycle`, `created_at`, `deprecated_at`, `retires_at` |
+| OpenAI | `id`, `created`, `shutdown_date` |
+
+Capabilities, token limits, `owned_by` and every response header are dropped. OpenAI's `owned_by` and one of
+Anthropic's headers can name the customer's organization. A fine-tuned OpenAI model's ID can too, and the
+console says so, because the ID is the one thing that can't be dropped.
+
+**A listed model isn't a usable one.** Anthropic says its list shows which models are available in the API,
+and OpenAI says available to your organization. Neither says it's limited to one key. So MOSAIC says
+**Listed**, never available, and repeats that it isn't proof.
+
+**Listed and declared models stay apart.** Each has its own label, and they match only by exact ID. A
+declared ID that isn't listed is **Not on the list as written**, not an error, because it may be an alias. A
+read never adds, removes or publishes a declaration, whatever leaves the list.
+
+**A list that can't be read in full is partial.** That covers a page over 4 MB, more than 20 pages, a model
+without an ID, a date that can't be read, or a page that doesn't say where the next one starts. The last
+complete list stays. A model whose ID MOSAIC couldn't declare is counted and left out.
+
+**Turning it off keeps the last list, with its time. Removing the endpoint deletes it.** The delete covers
+reads, versions and drafts, including a read that was still running. Removing an Azure endpoint still only
+hides its records.
+
+## Alternatives considered
+
+- **Show the list on the endpoint's own page.** Fewer clicks, but no record of what changed and no drafts.
+- **Offer the list only while declaring a model.** The smallest change, and it prevents typing mistakes.
+  Nobody would learn that a model is new or being retired.
+- **Always on.** The request is one MOSAIC already sends. But an administrator who agreed to **Check key**
+  hadn't agreed to MOSAIC keeping the answer.
+- **Read it on a schedule.** It would find a retirement sooner. It would also send a credential out of Azure
+  when nobody asked, which ADR 0039 decided against.
+
+## Consequences
+
+- An administrator has to ask to learn that a model is being retired.
+- Replacing the key keeps the switch as it was. If the new key belongs to another workspace or project, the
+  next read shows the difference as changes.
+- MOSAIC sends the API version **Check key** sends. If Anthropic leaves out a field in answers to that
+  version, the page shows it as unknown.
+
+## Not included
+
+Azure endpoints reached with an API key, AWS Bedrock and Google Vertex AI
+([#188](https://github.com/microsoft/mosaic-apim/issues/188)).
+
+## Sources
+
+Read on 23 December 2026: Anthropic's [list models](https://platform.claude.com/docs/en/api/models/list) and
+OpenAI's [list models](https://developers.openai.com/api/reference/resources/models/methods/list).

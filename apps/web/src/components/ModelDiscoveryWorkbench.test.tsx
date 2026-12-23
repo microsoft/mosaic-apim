@@ -341,10 +341,11 @@ describe('a provider reached with its own API key', () => {
   it('says where a model came from, and what a draft leaves to do', async () => {
     const user = userEvent.setup()
     show(model('claude-one'))
-    api.getModelProposal.mockResolvedValue(model('claude-one'))
+    api.getModelProposal.mockResolvedValue(model('claude-one', { releasedOn: '2026-10-06', retiresOn: '2027-02-14' }))
     openWorkbench(claude(true))
     await user.click(await screen.findByRole('button', { name: /claude-one/ }))
     expect(await screen.findByText("Anthropic's model list · api.anthropic.com")).toBeVisible()
+    expect(screen.getByText(/^Released .*2026\. Retires .*2027\.$/)).toBeVisible()
     expect(screen.getByText(/Someone still has to declare it, publish it, and grant access/)).toBeVisible()
     expect(screen.queryByText(/Azure account catalog/)).not.toBeInTheDocument()
   })
