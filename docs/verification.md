@@ -363,6 +363,10 @@ before, and none had changed.
 field comes from its code and documentation. The run sent four of the shapes the new check refuses, and
 offline tests cover the rest. Other tiers weren't tried.
 
+**Changed since.** After this run, MOSAIC also began to refuse a message whose `content` is a number or
+`true`/`false`. No gateway has run that part yet. The script now sends one such call, so its next run
+covers it.
+
 ## Pools and US-only models that set a field
 
 A pool can set `model` in a request, and US-only processing sets `inference_geo`
