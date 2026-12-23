@@ -10,7 +10,7 @@ import json
 import xml.etree.ElementTree as ET
 
 import pytest
-from mosaic_api.domain import ModelProvider, PolicyFacet
+from mosaic_api.domain import GatewayRuntimeChoice, ModelProvider, PolicyFacet
 from mosaic_api.integrations.access_policy import render_governed_policy
 from mosaic_api.integrations.generative_protocols import (
     STREAM_USAGE_PROVIDERS,
@@ -31,6 +31,21 @@ def _policy(provider: ModelProvider) -> PublicationPolicy:
     return render_governed_policy(_publication(provider=provider), _snapshot())
 
 
+def _private_policy() -> PublicationPolicy:
+    """The policy for a vLLM server that one self-hosted gateway is approved to call."""
+
+    return render_governed_policy(
+        _publication(
+            private_backend={
+                "server": "vllm", "address": "vllm.plant.internal:8443", "protection": "apiKey",
+            },
+            runtime_target=GatewayRuntimeChoice(kind="selfHosted", runtime_id="runtime-plant"),
+        ),
+        _snapshot(),
+        self_hosted_gateway="plant-edge",
+    )
+
+
 def _body_changes(policy: PublicationPolicy) -> list[ET.Element]:
     """The steps that change what's forwarded, not the fixed bodies of refusals."""
 
@@ -46,14 +61,14 @@ def _transformations(policy: PublicationPolicy) -> list[PolicyFacet]:
     return [facet for facet in policy.facets if facet.element == "set-body"]
 
 
-def _forward(body: str) -> Answer:
+def _forward(body: str, policy: PublicationPolicy | None = None) -> Answer:
     """What the policy does with a body: the steps that read or change it, in their order.
 
     The request guard before them isn't run, because the double doesn't know the C# it uses. The
     caller's variables are, because a refusal's trace names them.
     """
 
-    fragment = ET.fromstring(_policy(ModelProvider.OPENAI).fragment_xml)
+    fragment = ET.fromstring((policy or _policy(ModelProvider.OPENAI)).fragment_xml)
     steps = ET.Element("fragment")
     for step in fragment:
         name = step.get("name", "")
@@ -262,6 +277,39 @@ def test_a_body_a_server_could_read_differently_is_refused(
     answer = _forward(body)
 
     assert (answer.status, answer.body) == (400, STREAM_USAGE_REFUSED)
+
+
+@pytest.mark.parametrize(
+    ("sent", "forwarded"),
+    [
+        ('{"stream":true,~}', '{"stream_options":{' + FIELD + '},"stream":true,~}'),
+        (
+            '{"stream":true,"stream_options":' + UNCOUNTED + ",~}",
+            '{"stream":true,"stream_options":' + COUNTED + ",~}",
+        ),
+        ('{"stream":true,"stream_options":' + COUNTED + ",~}", None),
+        ('{"stream":false,~}', None),
+        ("{~}", None),
+        ('{"stream":true,"stream_options":[1],~}', STREAM_USAGE_REFUSED),
+        ('{"stream":true,"stream":false,~}', STREAM_USAGE_REFUSED),
+        ('{"str\\u0065am":false,~}', STREAM_USAGE_REFUSED),
+    ],
+)
+def test_a_private_servers_calls_are_asked_and_refused_as_openais_are(
+    sent: str, forwarded: str | None
+) -> None:
+    body = sent.replace("~", REST)
+    answer = _forward(body, _private_policy())
+
+    if forwarded == STREAM_USAGE_REFUSED:
+        assert (answer.status, answer.body) == (400, STREAM_USAGE_REFUSED)
+    else:
+        assert answer.allowed
+        assert answer.forwarded == (forwarded or sent).replace("~", REST)
+    public = _forward(body)
+    assert (answer.status, answer.body, answer.forwarded) == (
+        public.status, public.body, public.forwarded,
+    )
 
 
 def test_the_policy_never_writes_the_body_back_from_json() -> None:
