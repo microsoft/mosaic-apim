@@ -3728,8 +3728,9 @@ class PublishingService:
         """Serve what was applied, less what the plan ends, with a policy rendered again.
 
         Returns the keys it couldn't settle. None of them undoes this: the policy itself refuses
-        the grants the plan ends, whatever their keys' state. It routes to the backend the plan
-        wrote, not to the earlier one (ADR 0011).
+        the grants the plan ends, whatever their keys' state. It routes to whatever backend is
+        there: the one the plan wrote, unless putting back was tried first and got that far
+        (ADR 0011).
         """
 
         await require_api_deny(client, writer, publication.api_name, DENY_ALL_POLICY)
