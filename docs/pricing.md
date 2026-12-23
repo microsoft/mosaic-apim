@@ -532,7 +532,11 @@ belongs to a grant, so their cost center is empty, and no cost center's spend in
 are split by calendar month, and the first and last month are cut to the chosen range. Filtering
 the Cost tab by cost center exports only that cost center's rows.
 
-**On behalf of** and **On behalf of object ID**, after **Cost center name**, split out the model
+Each [tag set by hand](tags.md) has a column after **Cost center name**, such as **Tag: Program**, with
+the value of the grant's cost center or of what it grants. For cost by a tag read from the caller's
+token, export **Tag values by cost center** from **Analytics > Tags**.
+
+**On behalf of** and **On behalf of object ID**, after those columns, split out the model
 calls an MCP server's application made for the people who called that MCP server
 ([MCP servers that call models](mcp-servers-that-call-models.md)):
 - Each person gets a row of their own, with their calls, tokens and cost. The row is still charged

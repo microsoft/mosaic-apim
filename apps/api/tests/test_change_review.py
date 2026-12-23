@@ -2,6 +2,8 @@ from datetime import UTC, datetime
 
 import pytest
 from mosaic_api.domain import (
+    AppliedTag,
+    AppliedTagValue,
     EntitlementEnforcement,
     EntitlementSubject,
     McpAccessSnapshot,
@@ -107,6 +109,48 @@ def test_one_changed_grant_omits_every_unchanged_grant_and_snapshot_version() ->
         ("grants/Alex/tokensPerMinute", "1000", "2000"),
     ]
     assert review.applied_at == NOW
+
+
+def _with_values(*values: tuple[str, str]) -> ModelAccessSnapshot:
+    tag = AppliedTag(
+        key="department",
+        claim="dept",
+        fallback="unknown",
+        max_length=40,
+        values=[AppliedTagValue(match=match, value=value) for match, value in values],
+    )
+    return access().model_copy(update={"tags": [tag]})
+
+
+def test_sending_a_claim_value_to_another_tag_value_is_a_change() -> None:
+    """The gateway would record something else, though the values it can record are the same."""
+
+    target = publication()
+    target.applied_review = review_snapshot(
+        target, _with_values(("Finance", "finance"), ("FIN", "finance"), ("Sales", "sales"))
+    )
+    target.last_applied_at = NOW
+    swapped = _with_values(("Finance", "sales"), ("FIN", "finance"), ("Sales", "finance"))
+    assert [
+        (change.key, change.label, change.before, change.after)
+        for change in build_review(target, plan(), swapped).changes
+    ] == [
+        (
+            "tags/department/values",
+            "Tag department - recorded as",
+            'finance for "FIN" or "Finance"; sales for "Sales"',
+            'finance for "FIN" or "Sales"; sales for "Finance"',
+        )
+    ]
+    # Listing the same values in another order records nothing different.
+    reordered = _with_values(("Sales", "sales"), ("FIN", "finance"), ("Finance", "finance"))
+    assert build_review(target, plan(), reordered).changes == []
+
+
+def test_no_claim_text_can_read_as_another_mapping() -> None:
+    forged = review_snapshot(publication(), _with_values(('a" or "b', "x")))
+    honest = review_snapshot(publication(), _with_values(("a", "x"), ("b", "x")))
+    assert forged != honest
 
 
 def test_disabling_access_does_not_invent_limit_removals() -> None:

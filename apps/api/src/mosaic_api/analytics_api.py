@@ -6,7 +6,12 @@ from typing import Annotated, Literal, cast
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 
 from mosaic_api.api import Admin, _actor
-from mosaic_api.domain import EntitlementSubjectKind, SelfHostedUsageSourceUpdate
+from mosaic_api.domain import (
+    TAG_KEY_PATTERN,
+    TAG_VALUE_PATTERN,
+    EntitlementSubjectKind,
+    SelfHostedUsageSourceUpdate,
+)
 from mosaic_api.errors import ConflictError
 from mosaic_api.services.analytics import (
     AnalyticsConsumers,
@@ -21,6 +26,7 @@ from mosaic_api.services.analytics import (
     AnalyticsReliability,
     AnalyticsService,
     AnalyticsStatus,
+    AnalyticsTags,
     AnalyticsUnattributed,
     ExportView,
     TelemetryBackfillRequest,
@@ -70,6 +76,10 @@ def analytics_filters(
     resource_id: Annotated[str | None, Query(alias="resourceId", max_length=_ID)] = None,
     subject_kind: Annotated[EntitlementSubjectKind | None, Query(alias="subjectKind")] = None,
     cost_center_id: Annotated[str | None, Query(alias="costCenterId", max_length=_ID)] = None,
+    tag: Annotated[
+        str | None, Query(max_length=100, pattern=f"{TAG_KEY_PATTERN[:-1]}:{TAG_VALUE_PATTERN[1:]}")
+    ] = None,
+    split_by: Annotated[str | None, Query(alias="splitBy", pattern=TAG_KEY_PATTERN)] = None,
     azure_cloud: Annotated[
         Literal["commercial", "government"] | None, Query(alias="azureCloud")
     ] = None,
@@ -83,6 +93,8 @@ def analytics_filters(
         resource_id=resource_id or None,
         subject_kind=subject_kind,
         cost_center_id=cost_center_id or None,
+        tag=tag,
+        split_by=split_by,
         azure_cloud=azure_cloud,
     )
 
@@ -112,6 +124,13 @@ async def analytics_consumers(
     request: Request, auth: Admin, filters: Filters
 ) -> AnalyticsConsumers:
     return await _analytics(request).consumers(_actor(auth), filters)
+
+
+@analytics_router.get("/analytics/tags", response_model=AnalyticsTags)
+async def analytics_tags(request: Request, auth: Admin, filters: Filters) -> AnalyticsTags:
+    """Usage and cost by each value of the tag ``splitBy`` names, or of the first tag."""
+
+    return await _analytics(request).tags(_actor(auth), filters)
 
 
 @analytics_router.get("/analytics/models", response_model=AnalyticsModels)

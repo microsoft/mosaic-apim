@@ -210,6 +210,7 @@ from mosaic_api.services.role_budgets import RoleBudgetService
 from mosaic_api.services.runtime_usage import RuntimeUsageService, usage_sources
 from mosaic_api.services.scheduled_features import ScheduledFeatureWorker
 from mosaic_api.services.self_hosted import recorded_evidence
+from mosaic_api.services.tags import TagService
 from mosaic_api.services.teams import TeamsChannelDispatcher, TeamsPersonalDispatcher, TeamsService
 from mosaic_api.services.telemetry import TelemetryService
 from mosaic_api.services.usage import RollupUsageSource, SimulatedUsageSource, UsageSource
@@ -219,6 +220,7 @@ from mosaic_api.services.usage_notifications import (
     UsageNotificationProducer,
 )
 from mosaic_api.services.usage_rollup import UsageRollupService
+from mosaic_api.tags_api import tags_router
 from mosaic_api.teams_api import teams_router
 
 logger = structlog.get_logger()
@@ -760,6 +762,9 @@ def create_app(
             entitlement_repository=entitlement_repository,
             gateway_repository=gateway_repository,
             directory_lookup=directory_lookup,
+        )
+        app.state.tag_service = TagService(
+            cost_center_repository, gateway_repository=gateway_repository
         )
         app.state.cost_center_request_service = CostCenterRequestService(
             entitlement_repository,
@@ -1655,6 +1660,7 @@ def create_app(
     app.include_router(analytics_router)
     app.include_router(pricing_router)
     app.include_router(cost_centers_router)
+    app.include_router(tags_router)
     app.include_router(portal_cost_centers_router)
     app.include_router(cost_center_requests_router)
     app.include_router(membership_requests_router)

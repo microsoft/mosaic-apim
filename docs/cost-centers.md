@@ -518,6 +518,8 @@ success. Inspect the returned operation state, propagation warnings, and pending
 | GET, PUT | `/cost-center-settings` | Read/update the default selection preference and independent self-service switches |
 | GET, PUT | `/cost-center-attribution` | Read or replace the attribution settings, over the `revision` that was read |
 | POST | `/cost-center-attribution/check` | Say who pays when one caller names no cost center, from the last applied policy |
+| GET, PUT | `/tags` | Read or replace every [tag](tags.md), over the `revision` that was read, with the publications that still use the old ones |
+| POST | `/tags/preview` | Say what a claim's text would be recorded as. Nothing is stored |
 | GET | `/entitlements?costCenter={id}` | List grants charged to a center |
 | GET | `/portal/cost-centers` | Caller-scoped eligible centers |
 | POST | `/portal/access-requests` | Request an available Request-only resource under an eligible center |

@@ -502,6 +502,31 @@ a policy was ever saved. An older image refuses those records too, and clearing 
 them. So after the first rollup, go back only to an image that includes ADR 0038, or follow the
 [recovery procedure](#restore-state-only-through-a-separate-recovery-procedure).
 
+An image from before [ADR 0048](adr/0048-tags-from-token-claims.md) refuses to load any record that holds a
+tag from the sign-in token. One such model, pool or MCP server fails the whole list it's in. Before going
+back to an older image:
+
+1. Turn off **Record tags on calls** in **Cost centers > Tags**.
+2. Apply, or unpublish, every model, pool and MCP server that page lists. Either one clears the tags from
+   its record.
+3. Wait for every Apply and unpublish to finish, and
+   [recover any that was interrupted](access.md#recovering-an-interrupted-operation). An older image reads
+   every unfinished run when it starts, and one that holds a tag stops it closing the others.
+
+Your tag definitions can stay: an older image never reads them, and they work again after the next upgrade.
+Usage already rolled up is unaffected.
+
+**Those steps don't clear the history.** Each review saved and each run made while tags were on keeps the
+tags it had, even a review nobody applied. MOSAIC has no step that removes them. On the older image:
+
+- The run history of a model, pool or MCP server with such a run doesn't load at all, not even its other
+  runs. Neither does that run or review on its own.
+- A review saved while tags were on can't be applied. Review the item again on the older image first.
+
+Calls, publications and usage don't depend on that history, and it loads again after the next upgrade. If
+you need it in the meantime, go back only to an image that includes ADR 0048, or follow the
+[recovery procedure](#restore-state-only-through-a-separate-recovery-procedure).
+
 Earlier internal-managed-group cost centers have an explicit
 [old-MVP reconfiguration boundary](development.md#cost-center-development-and-old-mvp-data), not a
 production migration or silent member copy. An old image cannot undo real Entra membership edits

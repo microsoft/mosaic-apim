@@ -40,6 +40,7 @@ from mosaic_api.services.analytics.views import (
     window_cost,
 )
 from mosaic_api.services.analytics.window import add_months, bucket_known
+from mosaic_api.tags import TagDefinition
 from mosaic_api.usage_telemetry import UsageMetrics, UsageSummary
 
 TOP_CONSUMERS = 10
@@ -381,6 +382,20 @@ CHARGEBACK_COLUMNS = [
     ("Note", "note"),
     ("May be missing calls", "best_effort"),
 ]
+
+
+def _set_by_hand(tags: Iterable[TagDefinition]) -> list[TagDefinition]:
+    return [tag for tag in tags if tag.source == "static"]
+
+
+def chargeback_columns(tags: Iterable[TagDefinition]) -> list[tuple[str, str]]:
+    """The export's columns, with one after the cost center for each tag set by hand."""
+
+    after = CHARGEBACK_COLUMNS.index(("Cost center name", "cost_center_name")) + 1
+    named = [(f"Tag: {tag.label}", f"tag:{tag.key}") for tag in _set_by_hand(tags)]
+    return [*CHARGEBACK_COLUMNS[:after], *named, *CHARGEBACK_COLUMNS[after:]]
+
+
 # Costs are exported to the ten-thousandth of a dollar, as round_cost rounds them.
 _COST_UNITS = 10_000
 
@@ -417,6 +432,8 @@ class _Charge:
     deployment: str | None
     endpoint: str | None
     azure_cloud: str | None = None
+    # Each tag set by hand, by its column, with its value on the grant.
+    tags: dict[str, str | None] = field(default_factory=dict)
     whole: _Amount = field(default_factory=_Amount)
     # The same calls split by the person an MCP server's application made them for, keyed by
     # object ID, with "" for the rest: the application's own use. Holds no one until some of
@@ -545,6 +562,7 @@ def chargeback_rows(
     scope, window = context.scope, context.window
     charges: dict[tuple[Any, ...], _Charge] = {}
     shares = _shares(scope, on_behalf)
+    set_by_hand = _set_by_hand(scope.tags)
 
     def charge(
         month: date,
@@ -554,6 +572,7 @@ def chargeback_rows(
         priced: Priced,
         cost_center: CostCenterRef | None = None,
         gateway_cloud: str | None = None,
+        tags: dict[str, str | None] | None = None,
     ) -> _Charge:
         facts = costs.pricer.facts_for(key)
         model = (facts.model if facts else None) or UNKNOWN_MODEL
@@ -580,6 +599,8 @@ def chargeback_rows(
             model,
             deployment,
             endpoint,
+            # Two grants of one caller can carry different values, which one row can't show.
+            tuple((tags or {}).values()),
         )
         item = charges.get(identity)
         if item is None:
@@ -594,6 +615,7 @@ def chargeback_rows(
                 deployment=deployment,
                 endpoint=endpoint,
                 azure_cloud=cloud,
+                tags=tags or {},
             )
         item.add(metrics, priced)
         return item
@@ -606,6 +628,7 @@ def chargeback_rows(
         if grant is not None and str(grant.resource_kind) == "mcpServer":
             continue
         shared = shares.get((summary.period, summary.period_start, summary.gateway_id, entry.key))
+        tags = {f"tag:{tag.key}": scope.static_value(tag, grant) for tag in set_by_hand}
         for key, metrics, priced in costs.priced_parts(api, summary.period, start, entry.metrics):
             item = charge(
                 month_first(start),
@@ -615,6 +638,7 @@ def chargeback_rows(
                 priced,
                 scope.cost_center(grant),
                 summary.azure_cloud,
+                tags,
             )
             if not shared:
                 item.parts.setdefault("", _Amount()).add(metrics, priced)
@@ -682,6 +706,7 @@ def chargeback_rows(
             "party_object_id": item.party_object_id,
             "cost_center": item.cost_center,
             "cost_center_name": item.cost_center_name,
+            **item.tags,
             "model": item.model,
             "deployment": item.deployment,
             "endpoint": item.endpoint,

@@ -52,6 +52,12 @@ class _Named:
     members: dict[str, Any]
 
 
+def _ordinal(text: str) -> str:
+    """Text as ``OrdinalIgnoreCase`` compares it: one character at a time, so "ß" isn't "ss"."""
+
+    return "".join(upper if len(upper := letter.upper()) == 1 else letter for letter in text)
+
+
 _TIMESTAMP = re.compile(
     r"(\d{4}-\d\d-\d\dT)(\d\d)(:\d\d:\d\d)(?:\.(\d{1,7}))?(Z|[+-]\d\d(?::?\d\d)?)?"
 )
@@ -150,7 +156,7 @@ class _Body:
 def _same(left: str | None, right: str | None, how: str = "Ordinal") -> bool:
     if left is None or right is None:
         return left is right
-    return left.casefold() == right.casefold() if how == _IGNORE_CASE else left == right
+    return _ordinal(left) == _ordinal(right) if how == _IGNORE_CASE else left == right
 
 
 def _index_of(text: str, wanted: str, how: str = "Ordinal") -> int:
@@ -214,7 +220,14 @@ _STATICS: Scope = {
             "Text": _Named(
                 {
                     "RegularExpressions": _Named(
-                        {"Regex": _Named({"IsMatch": lambda s, p: re.search(p, s) is not None})}
+                        {
+                            "Regex": _Named(
+                                {
+                                    "IsMatch": lambda s, p: re.search(p, s) is not None,
+                                    "Replace": lambda s, p, by: re.sub(p, lambda _: by, s),
+                                }
+                            )
+                        }
                     ),
                     "Encoding": _Named({"UTF8": _Named({"GetBytes": lambda s: s.encode()})}),
                 }
@@ -576,6 +589,8 @@ class _Parser:
                 ),
                 token[1:-1],
             )
+            # A character outside the basic plane is written as two escapes.
+            text = text.encode("utf-16", "surrogatepass").decode("utf-16", "surrogatepass")
             return lambda _scope: text
         if token.isdigit():
             return lambda _scope: int(token)
@@ -637,6 +652,8 @@ class Answer:
     # The denial or attribution trace's key=value pairs.
     trace: dict[str, str] = field(default_factory=dict)
     variables: dict[str, Any] = field(default_factory=dict)
+    # The attribution trace exactly as it was written.
+    message: str = ""
     # The request body as the steps that ran left it.
     forwarded: str = ""
 
@@ -736,6 +753,7 @@ def run_policy(
                             200,
                             trace=dict(trace),
                             variables=variables,
+                            message=message,
                             forwarded=request_body.text,
                         )
                     )

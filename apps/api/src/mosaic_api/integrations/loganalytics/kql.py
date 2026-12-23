@@ -188,7 +188,8 @@ _ATTRIBUTION_KEYS = """| extend v = extract(@"(?:^| )v=([^ ]*)", 1, attribution)
     a = tolower(extract(@"(?:^| )a=([^ ]*)", 1, attribution)),
     r = tolower(extract(@"(?:^| )r=([^ ]*)", 1, attribution)),
     i = tolower(extract(@"(?:^| )i=([^ ]*)", 1, attribution)),
-    s = tolower(extract(@"(?:^| )s=([^ ]*)", 1, attribution))
+    s = tolower(extract(@"(?:^| )s=([^ ]*)", 1, attribution)),
+    t = tolower(extract(@"(?:^| )t=([^ ]*)", 1, attribution))
 """
 
 
@@ -240,7 +241,7 @@ def _pool_backends(pool_apis: Iterable[str]) -> tuple[str, str]:
 
 
 def calls_query(window: QueryWindow, apis: Iterable[str], pool_apis: Iterable[str] = ()) -> str:
-    """Admitted calls by hour, trace keys, subscription, API and model deployment.
+    """Admitted calls by hour, trace keys, tags, subscription, API and model deployment.
 
     Refused calls are left to :func:`denials_query`. 429 is a rate limit, and a 403 raised by a
     token-limit or quota policy is a spent quota. Tokens count only for calls the model deployment
@@ -283,7 +284,7 @@ def calls_query(window: QueryWindow, apis: Iterable[str], pool_apis: Iterable[st
     backendTime = sum(BackendTime),
     {_latency_counts()},
     lastSeen = max(TimeGenerated)
-    by hour = hourofday(TimeGenerated), v, g, m, a, api, subscription,
+    by hour = hourofday(TimeGenerated), v, g, m, a, t, api, subscription,
         deployment = llmDeployment, model = llmModel, onBehalf, og, om, oi, oapi{by_backend}
 """
     )

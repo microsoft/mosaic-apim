@@ -63,6 +63,7 @@ from mosaic_api.pricing_catalog import (
     CatalogUpdateCheck,
 )
 from mosaic_api.role_budgets import RoleBudgets, RoleBudgetState
+from mosaic_api.tags import TagSettings
 from mosaic_api.usage_telemetry import (
     AttributionRecord,
     SummaryDimension,
@@ -1123,6 +1124,14 @@ class CostCenterRepository(Protocol):
         self, settings: CostCenterSettings, audit_event: AuditEvent
     ) -> CostCenterSettings:
         """Create the settings, or replace the version that was read."""
+        ...
+
+    async def get_tag_settings(self, tenant_id: str) -> TagSettings | None: ...
+
+    async def save_tag_settings(
+        self, settings: TagSettings, audit_event: AuditEvent
+    ) -> TagSettings:
+        """Create the tenant's tags, or replace the version that was read."""
         ...
 
 
