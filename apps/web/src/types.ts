@@ -1944,6 +1944,8 @@ export interface ModelEndpoint {
   anthropic?: AnthropicSettings | null
   /** Present only on a model server on the customer's own network. */
   selfHosted?: SelfHostedModelSettings | null
+  /** Whether MOSAIC may read this provider's model list. Absent until an administrator decides, which is off. */
+  modelList?: { enabled: boolean; changedBy: string; changedAt: string } | null
   /**
    * True when MOSAIC keeps this endpoint's API key in its own Key Vault, because an administrator
    * gave MOSAIC the key. MOSAIC replaces it on request and deletes it with the endpoint.
@@ -2014,6 +2016,12 @@ export interface ModelProposalSummary {
   }[]
   contextRevision: number
   contextStatus: 'notSaved' | 'incomplete' | 'recorded' | 'outOfDate'
+  /** What a keyed provider's own list says about the model. */
+  displayName?: string | null
+  releasedOn?: string | null
+  deprecatedOn?: string | null
+  retiresOn?: string | null
+  retirementAdded?: boolean
 }
 
 export interface ModelProposalList {

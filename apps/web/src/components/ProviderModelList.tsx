@@ -1,0 +1,119 @@
+import {
+  Badge, Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Switch,
+} from '@fluentui/react-components'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useRef, useState } from 'react'
+import { useMosaicApi } from '../api'
+import { LISTED_IS_NOT_PROOF, listedDay, listedStatus, whatIsKept } from '../provider-model-list'
+import type { ModelEndpoint, ModelProposalDetail, ModelProposalSummary } from '../types'
+import { ErrorState } from './AsyncState'
+import { Fact } from './DiscoveryFact'
+import { formatTimestamp } from '../publication-state'
+import { useDialogFocusReturn } from './useDialogFocusReturn'
+import bench from './ModelDiscoveryWorkbench.module.css'
+import styles from './ProviderModelList.module.css'
+
+export function DeclaredByYou() {
+  return <Badge appearance="tint" color="informative">Declared by you</Badge>
+}
+
+/**
+ * Whether MOSAIC may read a provider's model list with this endpoint's key. Turning it on says what
+ * is sent and kept, and is confirmed. Turning it off isn't, because it only stops something.
+ */
+export function ModelListSwitch({ endpoint, company }: { endpoint: ModelEndpoint; company: string }) {
+  const api = useMosaicApi()
+  const cache = useQueryClient()
+  const surfaceRef = useRef<HTMLDivElement>(null)
+  const [confirming, setConfirming] = useState(false)
+  const motion = useDialogFocusReturn({ open: confirming, surfaceRef })
+  const on = endpoint.modelList?.enabled === true
+  const save = useMutation({
+    mutationFn: (readModelList: boolean) => api.updateModelEndpoint(endpoint.id, { readModelList }),
+    onSuccess: async saved => {
+      cache.setQueryData<ModelEndpoint[]>(['model-endpoints'], current =>
+        current?.map(item => (item.id === saved.id ? saved : item)))
+      setConfirming(false)
+      await cache.invalidateQueries({ queryKey: ['model-endpoints'] })
+    },
+  })
+  const label = `Let MOSAIC read ${company}'s model list`
+  return <section className={styles.setting} aria-label={`Reading ${company}'s model list`}>
+    <Field hint={on
+      ? `On since ${formatTimestamp(endpoint.modelList?.changedAt)}. MOSAIC sends the key to ${company} for this only when you choose Discover changes. ${LISTED_IS_NOT_PROOF}`
+      : `Off. MOSAIC sends the key to ${company} only for Check key, and reads only whether it was accepted.`}>
+      <Switch checked={on} label={label} disabled={save.isPending} onChange={(_, data) => {
+        save.reset()
+        if (data.checked) setConfirming(true)
+        else save.mutate(false)
+      }} />
+    </Field>
+    {save.isError && !confirming && <ErrorState title="MOSAIC didn't save this setting" error={save.error} />}
+    <Dialog open={confirming} surfaceMotion={motion} onOpenChange={(_, data) => {
+      if (!data.open && !save.isPending) setConfirming(false)
+    }}>
+      <DialogSurface ref={surfaceRef}><DialogBody>
+        <DialogTitle>Let MOSAIC read {company}&apos;s model list for {endpoint.name}?</DialogTitle>
+        <DialogContent>
+          {save.isError && <ErrorState title="MOSAIC didn't save this setting" error={save.error} />}
+          <ul className={styles.terms}>
+            <li>When you choose <strong>Discover changes</strong>, MOSAIC sends this endpoint&apos;s API key
+              to {new URL(endpoint.endpoint).host} in a request that lists models. It&apos;s the request Check
+              key sends, and it runs no model. A long list takes more than one.</li>
+            <li>{whatIsKept(endpoint.provider)}</li>
+            <li>{LISTED_IS_NOT_PROOF}</li>
+            <li>MOSAIC never sends it on a schedule. What it finds doesn&apos;t appear under New models, and no
+              onboarding policy acts on it.</li>
+          </ul>
+        </DialogContent>
+        <DialogActions>
+          <Button appearance="secondary" disabledFocusable={save.isPending} onClick={() => setConfirming(false)}>Cancel</Button>
+          <Button appearance="primary" disabledFocusable={save.isPending}
+            onClick={() => { if (!save.isPending) save.mutate(true) }}>{save.isPending ? 'Turning on…' : 'Turn on'}</Button>
+        </DialogActions>
+      </DialogBody></DialogSurface>
+    </Dialog>
+  </section>
+}
+
+/** A listed or declared model's source, its place on the list, and whether it's published. */
+export function ListedModelFacts({ item, company }: { item: ModelProposalSummary; company: string }) {
+  const applied = item.publications.filter(publication => publication.appliedApiRecorded).length
+  const { state, label, detail } = listedStatus(item)
+  return <>
+    <td><span className={styles.sources}>
+      {item.listed && <Badge appearance="tint" color="brand">Listed by {company}</Badge>}
+      {item.deployments.length > 0 && <DeclaredByYou />}
+    </span></td>
+    <td><Fact state={state} detail={detail}>{label}</Fact></td>
+    <td><Fact state={applied ? 'yes' : 'no'}
+      detail={item.pools.length > 0 && `In ${item.pools.length === 1 ? 'pool' : 'pools'} ${item.pools.map(pool => pool.displayName).join(', ')}`}>
+      {applied ? `Applied on ${applied} gateway${applied === 1 ? '' : 's'}`
+        : item.publications.length ? 'Saved, not applied' : 'Not published'}</Fact></td>
+  </>
+}
+
+/** A model declared since the last read. Only a new read can say the rest. */
+export function DeclaredSinceFacts() {
+  return <>
+    <td><DeclaredByYou /></td>
+    <td><Fact state="unknown" detail="Declared since the list was read">Not on the last list</Fact></td>
+    <td><Fact state="unknown" detail="Discover changes again to see">Not known yet</Fact></td>
+  </>
+}
+
+export function ListEvidence({ proposal, company }: { proposal: ModelProposalDetail; company: string }) {
+  const { evidence } = proposal
+  const dates = [
+    proposal.releasedOn && `Released ${listedDay(proposal.releasedOn)}`,
+    proposal.deprecatedOn && `Deprecated ${listedDay(proposal.deprecatedOn)}`,
+    proposal.retiresOn && `Retires ${listedDay(proposal.retiresOn)}`,
+  ].filter(Boolean)
+  return <div className={bench.evidence}>
+    <h4>Source and freshness</h4>
+    <p>{company}&apos;s model list · {evidence.source.accountScope}</p>
+    {dates.length > 0 && <p>{dates.join('. ')}.</p>}
+    <p>Read {formatTimestamp(evidence.catalogObservedAt)}, when an administrator chose Discover changes.</p>
+    <p>{LISTED_IS_NOT_PROOF} {whatIsKept(evidence.source.provider)}</p>
+  </div>
+}
