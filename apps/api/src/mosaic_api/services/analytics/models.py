@@ -147,6 +147,8 @@ class AnalyticsRankRow(MosaicModel):
     request_share: float | None
     token_share: float | None
     cost: float | None = None
+    # Whether the row covers a self-hosted gateway, so its figures are at least this much.
+    best_effort: bool = False
 
 
 class AnalyticsGatewayHealth(MosaicModel):
@@ -178,6 +180,9 @@ class AnalyticsReport(MosaicModel):
     window: AnalyticsWindow
     freshness: UsageFreshness
     notes: list[str]
+    # Whether the figures cover a self-hosted gateway, whose calls can go unreported. They're then
+    # at least this much. See ``Scope.best_effort``.
+    best_effort: bool = False
 
 
 class AnalyticsUnpricedUse(MosaicModel):
@@ -232,6 +237,8 @@ class AnalyticsSpend(MosaicModel):
     unpriced_tokens: int = 0
     unpriced_items: int = 0
     incomplete_usage: bool = False
+    # Whether the spend covers a self-hosted gateway, whose calls can go unreported.
+    best_effort: bool = False
 
 
 @dataclass
@@ -273,6 +280,8 @@ class AnalyticsUsage(MosaicModel):
     token_share: float | None = None
     # US dollars at list prices. None when the row's usage can't be priced, or carries no tokens.
     cost: float | None = None
+    # Whether the row covers a self-hosted gateway, so its figures are at least this much.
+    best_effort: bool = False
 
 
 class AnalyticsConsumerRow(AnalyticsUsage):
@@ -553,6 +562,8 @@ class AnalyticsLimitRow(MosaicModel):
     status: LimitStatus
     throttled: int
     quota_refused: int
+    # Whether a self-hosted gateway serves the grant, so its use is at least this much.
+    best_effort: bool = False
 
 
 class AnalyticsLimits(AnalyticsReport):
@@ -592,7 +603,8 @@ class AnalyticsUntrackedGrant(AnalyticsGrantRef):
 
 
 class AnalyticsHygiene(AnalyticsReport):
-    # Grants whose gateway MOSAIC has rolled up for the whole window, so no use means none.
+    # Grants whose gateway MOSAIC has rolled up for the whole window, so no use means none. Never
+    # one a self-hosted gateway serves, whose calls can go unreported.
     judged_grants: int
     unused_grants: list[AnalyticsUnusedGrant]
     unused_keys: list[AnalyticsUnusedKey]
@@ -644,6 +656,7 @@ class AnalyticsCostRow(MosaicModel):
     total_tokens: int
     cost: float | None
     cost_share: float | None = None
+    best_effort: bool = False
 
 
 class AnalyticsCostDeploymentRow(MosaicModel):
@@ -688,6 +701,7 @@ class AnalyticsCostDeploymentRow(MosaicModel):
     cost: float | None
     cost_share: float | None = None
     gateways: int = 0
+    best_effort: bool = False
 
 
 class AnalyticsCost(AnalyticsReport):

@@ -62,7 +62,7 @@ export function GatewayAssociationReview({ plan, onEvidenceRecorded }: {
         <Text block>{mcp
           ? 'Tools inherit the server’s runtime. Grant, cost-center and call limits still apply; counters do not synchronize across gateways.'
           : 'Grant and cost-center checks still apply. Streaming tokens are estimated; counters do not synchronize across gateways.'}</Text>
-        <Text block>MOSAIC’s usage reports and budgets do not count calls this runtime serves.</Text>
+        <Text block>MOSAIC counts calls here once usage reporting is set up on this gateway’s page under Gateways. Some can still go unreported.</Text>
       </div>
       <div>
         <h3>Caller connection <Badge appearance="tint">Preview only</Badge></h3>

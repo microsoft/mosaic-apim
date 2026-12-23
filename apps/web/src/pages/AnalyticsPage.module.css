@@ -183,6 +183,12 @@
   letter-spacing: -0.03em;
 }
 
+.kpiMinimum {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: normal;
+}
+
 .kpiDetail {
   color: var(--mosaic-text-muted);
 }

@@ -132,9 +132,11 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-self-hosted-gateways.png" alt="A self-hosted gateway under its parent APIM service, with a published model open to callers and all five checks confirmed">
-      <p><b>Self-hosted gateways.</b> See each runtime's local address and image, and how far every
-      publication on it has been proven.</p>
+      <img src="images/screenshots/console-self-hosted-gateways.png" alt="A self-hosted gateway under its parent APIM service, with the calls and tokens it reported in the last 30 days, and a published model open to callers with all five checks confirmed">
+      <p><b>Self-hosted gateways.</b> See what each runtime reported, its local address and image, and
+      how far every publication on it has been proven. The
+      <a href="images/screenshots/console-self-hosted-usage-setup.png">guided setup</a> picks where to
+      count its calls from, and checks that they arrive.</p>
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/console-self-hosted-publication-review.png" alt="The first review of a model published to a self-hosted gateway: stage one, attached closed, with five checks not proven">

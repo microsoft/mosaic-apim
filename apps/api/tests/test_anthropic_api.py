@@ -371,12 +371,15 @@ def reached(fragment: ET.Element, backend_url: str) -> dict[str, str]:
     }
 
 
+US_FIELD = r'\"inference_geo\":\"us\"'
+
+
 def _us_bodies(parent: ET.Element) -> list[str]:
     return [
         when.findtext("set-body") or ""
         for when in parent.iter("when")
         if when.get("condition") == _condition("messages")
-        and 'body["inference_geo"] = "us"' in (when.findtext("set-body") or "")
+        and US_FIELD in (when.findtext("set-body") or "")
     ]
 
 

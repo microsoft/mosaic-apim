@@ -903,7 +903,7 @@ async def test_a_pool_of_one_bedrock_model_tries_it_once_with_its_key(estate: Es
     ]
     # Callers send the public name, and Bedrock gets the model ID it serves the model under.
     [body] = route.findall("set-body")
-    assert f'body["model"] = "{BEDROCK_ID}"' in (body.text or "")
+    assert rf'\"model\":\"{BEDROCK_ID}\"' in (body.text or "")
 
 
 async def test_a_bedrock_model_is_tried_after_the_azure_deployments_of_its_model(
@@ -962,8 +962,8 @@ async def test_a_bedrock_model_is_tried_after_the_azure_deployments_of_its_model
         ),
     ]
     bodies = [when.findtext("set-body") or "" for when in route.findall("choose/when")]
-    assert '"claude-opus-4-5"' in bodies[0]
-    assert f'"{BEDROCK_ID}"' in bodies[1]
+    assert r'\"model\":\"claude-opus-4-5\"' in bodies[0]
+    assert rf'\"model\":\"{BEDROCK_ID}\"' in bodies[1]
 
     detail = await estate.service.detail(POOL_ACTOR, pool.id)
     assert detail.problems == []
