@@ -681,7 +681,7 @@ class BedrockKeyService:
                         actor,
                         "bedrockKey.renewalTurnedOn" if turn_on else "bedrockKey.renewed",
                         endpoint,
-                        {"expiresAt": facts.expires_at.isoformat() if facts.expires_at else None},
+                        _ends(facts),
                     ),
                 )
                 if recorded.key is None or recorded.key.renewal_id != made.facts.renewal_id or (
@@ -693,7 +693,18 @@ class BedrockKeyService:
                     )
             except _Overtaken:
                 with suppress(ConflictError):
-                    await self._observe_key(endpoint)
+                    seen = await self._observe_key(endpoint)
+                    if failed is None and (
+                        seen.key is None or seen.key.renewal_id != made.facts.renewal_id
+                    ):
+                        # Someone's newer key is on top of it, and MOSAIC's version is still there.
+                        await self._change(
+                            endpoint, lambda record: record,
+                            self._audit(
+                                self._system, "bedrockKey.storedAndReplaced", endpoint,
+                                _ends(made.facts),
+                            ),
+                        )
                 raise
         # Reads back Key Vault's own version and time, which gateways' reads are compared with. The
         # key is stored and recorded either way, and the next look fills them in.
@@ -815,6 +826,13 @@ class BedrockKeyService:
                 )
             else:
                 seen, audit = self._settle(endpoint, self._merged(record, facts), facts)
+                known = record.key.renewal_id if record.key else None
+                if audit is None and facts.renewal_id not in {None, known}:
+                    # MOSAIC wrote this key and couldn't record it: it stopped, lost the answer or
+                    # was overtaken.
+                    audit = self._audit(
+                        self._system, "bedrockKey.found", endpoint, _ends(facts)
+                    )
             if stored is None and not await self._endpoints.get_endpoint(
                 endpoint.tenant_id, endpoint.id
             ):
@@ -842,8 +860,7 @@ class BedrockKeyService:
         return _turned_on(record, pending.role_arn, now), self._audit(
             Actor(object_id=pending.actor_object_id, tenant_id=endpoint.tenant_id),
             "bedrockKey.renewalTurnedOn", endpoint,
-            {"expiresAt": facts.expires_at.isoformat() if facts.expires_at else None,
-             "finishedAfterRestart": True},
+            {**_ends(facts), "finishedAfterRestart": True},
         )
 
     def _merged(self, record: BedrockKeyRecord, facts: BedrockKeyFacts) -> BedrockKeyRecord:
@@ -882,7 +899,13 @@ class BedrockKeyService:
         if secret is None:
             raise _Unreadable("MOSAIC doesn't know which Key Vault secret holds this key.")
         if endpoint.azure_cloud == "government":
-            return await self._government_facts(endpoint, secret)
+            try:
+                async with asyncio.timeout(READ_LIMIT_SECONDS):
+                    return await self._government_facts(endpoint, secret)
+            except TimeoutError:
+                raise _Unreadable(
+                    f"MOSAIC couldn't see when the key in Key Vault {secret.vault_name} was stored."
+                ) from None
         try:
             async with asyncio.timeout(READ_LIMIT_SECONDS):
                 found = await self._read_secret(secret.versionless)
@@ -1331,6 +1354,10 @@ class BedrockKeyService:
             failure=record.failure,
             observe_error=record.observe_error,
         )
+
+
+def _ends(facts: BedrockKeyFacts) -> dict[str, object]:
+    return {"expiresAt": facts.expires_at.isoformat() if facts.expires_at else None}
 
 
 def _facts_view(facts: BedrockKeyFacts | None) -> BedrockKeyFactsView | None:

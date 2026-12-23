@@ -772,6 +772,8 @@ class TestTwoAtOnceAndRestarts:
         assert view.status == BedrockKeyStatus.CURRENT
         assert view.key.origin == KeyOrigin.MOSAIC
         assert view.key.expires_at == world.vault.versions[-1].expires_at
+        actions = [event.action for event in world.endpoints.audit_events.values()]
+        assert actions.count("bedrockKey.found") == 1
 
     async def test_a_renewal_that_meets_another_change_says_so_and_tries_again(
         self, world: World

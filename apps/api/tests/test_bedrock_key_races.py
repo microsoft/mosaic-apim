@@ -320,6 +320,10 @@ class TestAnAnswerThatGetsLost:
         assert world.vault.made_by_mosaic == 1
 
 
+def audited(world: World) -> list[str]:  # noqa: F811
+    return [event.action for event in world.endpoints.audit_events.values()]
+
+
 def let_the_lease_run_out(world: World) -> None:  # noqa: F811
     """What a slow Key Vault does: whoever holds the endpoint still works, and no longer owns it."""
 
@@ -406,6 +410,9 @@ class TestALeaseThatRunsOut:
         assert "Nothing was changed" not in str(result)
         view = await world.view()
         assert (view.renewal, view.key.origin) == (RenewalSwitch.OFF, KeyOrigin.MOSAIC)
+        # Key Vault holds a key MOSAIC wrote, so the audit log says so.
+        assert audited(world).count("bedrockKey.found") == 1
+        assert "bedrockKey.renewalTurnedOn" not in audited(world)
 
     async def test_a_key_pasted_during_a_slow_write_is_the_one_recorded(
         self, world: World, monkeypatch: pytest.MonkeyPatch  # noqa: F811
@@ -430,6 +437,8 @@ class TestALeaseThatRunsOut:
         await during(held, world.service.run_once(), paste)
         view = await world.view()
         assert (view.key.origin, view.check, view.failure) == (KeyOrigin.PASTED, None, None)
+        # MOSAIC's own version is under the pasted one, and the audit log knows about it.
+        assert audited(world).count("bedrockKey.storedAndReplaced") == 1
 
 
 class TestAGatewayThatNeverReads:
@@ -648,6 +657,20 @@ class TestASlowLookAtKeyVault:
         assert (view.renewal, view.role_arn) == (RenewalSwitch.OFF, None)
         # What Key Vault holds is still told as it is.
         assert view.key.origin == KeyOrigin.MOSAIC
+
+    async def test_a_look_at_a_government_vault_is_given_up_too(
+        self, world: World, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        monkeypatch.setattr(bedrock_keys, "READ_LIMIT_SECONDS", 0.02)
+        await world.add(azure_cloud="government", key_stored_by_mosaic=False)
+
+        async def never(*_: Any) -> Any:
+            await asyncio.sleep(60)
+            raise AssertionError("unreachable")
+
+        monkeypatch.setattr(world.service, "_government_facts", never)
+        view = await asyncio.wait_for(world.service.refresh(ACTOR, EAST), timeout=5)
+        assert view.observe_error is not None
 
     async def test_a_look_that_never_ends_is_given_up(
         self, world: World, monkeypatch: pytest.MonkeyPatch  # noqa: F811
