@@ -63,7 +63,7 @@ export function signInProblems(draft: AnthropicSignInDraft): Partial<Record<Sign
     problems.ruleId = 'Enter the rule ID. It starts with fdrl_.'
   }
   if (draft.workspaceId.trim() && !/^wrkspc_[A-Za-z0-9]{1,64}$/.test(draft.workspaceId.trim())) {
-    problems.workspaceId = 'A workspace ID starts with wrkspc_. Leave this empty if the rule covers one workspace.'
+    problems.workspaceId = 'A workspace ID starts with wrkspc_. Leave this empty if the rule names one workspace.'
   }
   if (!/^api:\/\/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(draft.entraAudience.trim())) {
     problems.entraAudience = 'Enter the application ID URI. It starts with api://.'

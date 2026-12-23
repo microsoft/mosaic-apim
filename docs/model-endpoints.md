@@ -852,7 +852,7 @@ has the commands.
 | --- | --- |
 | Anthropic organization ID | From the **Organization** page of the Claude Console |
 | Sign-in rule ID | The rule you made. It starts with `fdrl_` |
-| Workspace ID | Only if the rule covers more than one workspace. It starts with `wrkspc_` |
+| Workspace ID | Needed if the rule covers more than one workspace, or all of them, even if you have only one. It starts with `wrkspc_` |
 | Microsoft Entra application ID URI | What the gateway asks Entra for a token for. Entra's own token-exchange audience is refused |
 | Gateways this rule covers | Tick each gateway whose object ID is in the rule |
 
@@ -862,7 +862,8 @@ It goes by what you tick:
 - The review refuses a gateway that isn't ticked, and one whose identity changed after you ticked it. It
   names the object ID to add to the rule. Choose **Check access** on the gateway if its identity changed, then
   tick it on the endpoint's page.
-- The review and Apply read the gateway's identity from Azure again, so they notice a new one by themselves.
+- While Apply is off, the review goes by the identity MOSAIC read last, so choose **Check access** on the
+  gateway after you change its identity. Once Apply is on, the review and Apply read it from Azure again.
 - A gateway whose identity MOSAIC hasn't read can't be ticked. Choose **Check access** on the gateway first.
   You need to do that once for gateways last checked before MOSAIC v0.4.0.
 - A gateway with only user-assigned identities can't be ticked, because the sign-in doesn't use those.

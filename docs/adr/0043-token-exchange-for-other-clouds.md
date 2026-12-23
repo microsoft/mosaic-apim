@@ -85,7 +85,8 @@ Added on 23 December 2026 for [#245](https://github.com/microsoft/mosaic-apim/is
 endpoint has either a key, as in [ADR 0039](0039-anthropic-api.md), or these settings, never both.
 
 - It's one call, to `https://api.anthropic.com/v1/oauth/token`, with the customer's organization ID, the ID
-  of a rule in their Claude Console, and a workspace ID if the rule covers several. None is secret.
+  of a rule in their Claude Console, and a workspace ID if the rule covers all workspaces or several. None is
+  secret.
 - **MOSAIC doesn't read the rule.** That takes a token that manages the whole Anthropic organization. So
   the administrator ticks the gateways the rule covers, and MOSAIC stores the object ID each one had. A
   review, and Apply, refuse a gateway that isn't ticked or whose object ID has changed, and name the one to

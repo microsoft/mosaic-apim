@@ -1759,7 +1759,7 @@ export interface CoveredGateway {
 export interface AnthropicFederation {
   organizationId: string
   ruleId: string
-  /** Needed only when the rule covers more than one workspace. */
+  /** Needed when the rule covers all workspaces, or more than one. */
   workspaceId?: string | null
   entraAudience: string
   gateways: CoveredGateway[]

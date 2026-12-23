@@ -4688,6 +4688,20 @@ describe('ModelsPage model endpoints', () => {
         expect(screen.queryByText(/^Key check completed/)).not.toBeInTheDocument()
       })
 
+      it('still says that the settings are complete once the sign-in is proven', async () => {
+        const user = userEvent.setup()
+        const proven = keylessEndpoint([ticked], { access: access({ unprovenChecks: [] }) })
+        api.listGateways.mockResolvedValue([east])
+        api.listModelEndpoints.mockResolvedValue([proven])
+        api.preflightModelEndpoint.mockResolvedValue(proven)
+
+        renderPage()
+
+        await user.click(await screen.findByRole('button', { name: 'Check configuration' }))
+        expect(await screen.findByText(/^The saved settings are complete/)).toBeVisible()
+        expect(screen.queryByText(/^Access check completed/)).not.toBeInTheDocument()
+      })
+
       it('asks for a new tick when a gateway’s identity changed, and saves it at once', async () => {
         const user = userEvent.setup()
         const replaced = { ...east, capabilities: { ...east.capabilities, principalId: NEW_IDENTITY } }

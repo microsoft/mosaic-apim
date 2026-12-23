@@ -1502,7 +1502,7 @@ class AnthropicSignIn(MosaicModel):
 
     organization_id: str = Field(pattern=GUID_PATTERN)
     rule_id: str = Field(pattern=r"^fdrl_[A-Za-z0-9]{1,64}$")
-    # Only for a rule that covers more than one workspace.
+    # Anthropic needs it for a rule that covers all workspaces, or more than one.
     workspace_id: str | None = Field(
         default=None, pattern=r"^wrkspc_[A-Za-z0-9]{1,64}$", exclude_if=_unset
     )
