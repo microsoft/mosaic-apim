@@ -29,7 +29,13 @@ from mosaic_api.domain import (
 )
 from mosaic_api.endpoint_readiness import runtime_access_view
 from mosaic_api.environments import EnvironmentCatalog, compatibility_fingerprint, permits
-from mosaic_api.errors import ConflictError, DomainError, NotFoundError, ValidationError
+from mosaic_api.errors import (
+    ConflictError,
+    DomainError,
+    NotFoundError,
+    UpstreamError,
+    ValidationError,
+)
 from mosaic_api.model_deployments import DeploymentModelRef
 from mosaic_api.model_lifecycle import (
     DISCOVERY_RULES_REVISION,
@@ -63,7 +69,13 @@ from mosaic_api.repositories import (
 )
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.environments import load_environment_catalog
-from mosaic_api.services.model_access import model_list_scope, scope_lease
+from mosaic_api.services.model_access import (
+    LEASED_CHECK_SECONDS,
+    LEASED_WRITE_SECONDS,
+    keep_lease,
+    model_list_scope,
+    scope_lease,
+)
 
 logger = structlog.get_logger()
 
@@ -624,26 +636,45 @@ class ModelLifecycleService:
         Removing such an endpoint holds the same lease while it deletes them. So a save comes before
         that and is deleted, or finds the endpoint gone and saves nothing. Turning its list reading
         on or off holds the lease too, so ``confirm`` can't be overtaken by that before the save.
+        Each step has a limit, and the lease is renewed just before the write.
         """
 
         if not endpoint.uses_backend_key():
             await self._repository.save_lifecycle(records, audit)
             return
+        tenant_id, scope = endpoint.tenant_id, model_list_scope(endpoint.id)
         async with scope_lease(
             self._gateways,
-            endpoint.tenant_id,
-            model_list_scope(endpoint.id),
+            tenant_id,
+            scope,
             busy_message="Someone is removing this endpoint or saving its model list. Try again.",
-        ):
-            current = await self._repository.get_endpoint(endpoint.tenant_id, endpoint.id)
-            if current is None or current.created_at != endpoint.created_at:
+        ) as owner:
+            try:
+                async with asyncio.timeout(LEASED_CHECK_SECONDS):
+                    current = await self._repository.get_endpoint(tenant_id, endpoint.id)
+                    gone = current is None or current.created_at != endpoint.created_at
+                    if confirm is not None and not gone:
+                        await confirm()
+                if not gone:
+                    await keep_lease(self._gateways, tenant_id, scope, owner)
+            except (DomainError, TimeoutError) as error:
+                message = (
+                    error.message
+                    if isinstance(error, DomainError)
+                    else "MOSAIC couldn't check the endpoint in time, so it saved nothing."
+                )
+                raise (
+                    _ReadOutdated(message) if confirm is not None else ConflictError(message)
+                ) from None
+            if gone:
                 raise NotFoundError("The endpoint was removed, so MOSAIC saved nothing more for it")
-            if confirm is not None:
-                try:
-                    await confirm()
-                except DomainError as error:
-                    raise _ReadOutdated(error.message) from None
-            await self._repository.save_lifecycle(records, audit)
+            try:
+                async with asyncio.timeout(LEASED_WRITE_SECONDS):
+                    await self._repository.save_lifecycle(records, audit)
+            except TimeoutError:
+                raise UpstreamError(
+                    "MOSAIC couldn't tell whether this was saved in time. Reload the page."
+                ) from None
 
     async def _snapshot(
         self, endpoint: ModelEndpoint

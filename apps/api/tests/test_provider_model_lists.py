@@ -4,10 +4,12 @@ The provider is always a fake transport, and its models are invented. No test se
 real one.
 """
 
+import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from datetime import timedelta
 from typing import Any, cast, get_args
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -25,6 +27,7 @@ from mosaic_api.domain import (
     ModelEndpoint,
     ModelEndpointUpdate,
     ModelProvider,
+    utc_now,
 )
 from mosaic_api.errors import (
     ConflictError,
@@ -64,6 +67,7 @@ from mosaic_api.repositories import (
     InMemoryMcpEndpointRepository,
 )
 from mosaic_api.repositories.cosmos_endpoints import CosmosModelEndpointRepository
+from mosaic_api.services import model_access, model_endpoints, model_lifecycle
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.model_endpoints import PROVIDER_KEY_CHECKS
 from mosaic_api.services.model_lifecycle import ModelLifecycleService
@@ -846,6 +850,139 @@ async def test_a_change_during_the_last_key_lookup_leaves_the_last_list(
     if change == "address":
         world.repository.endpoints[endpoint.id] = endpoint
     assert await the_list_in_place(world, endpoint) == before
+
+
+@pytest.mark.parametrize("change", ["off", "address"])
+async def test_a_change_during_a_key_lookup_stops_the_request_after_it(
+    world: ListWorld, change: str
+) -> None:
+    """The key isn't sent once reading is off, even if it was on when the lookup began."""
+
+    endpoint = await world.anthropic()
+    source = world.lifecycle._sources[0]
+    read_key = source._read_key  # type: ignore[attr-defined]
+    lookups = 0
+
+    async def change_before_the_request(current: ModelEndpoint) -> ProviderKey:
+        nonlocal lookups
+        lookups += 1
+        key: ProviderKey = await read_key(current)
+        if lookups == 2:
+            await make(world, endpoint, change)
+        return key
+
+    source._read_key = change_before_the_request  # type: ignore[attr-defined]
+    try:
+        assert (await world.read(endpoint)).status == "failed"
+    except DomainError:
+        assert change == "address"
+    assert lookups == 2 and world.provider.requests == []
+
+
+def lapse(world: ListWorld) -> None:
+    """Let the lease that is held now run out, as it would under something that stalled."""
+
+    leases = world.keys.gateway_repository.scope_leases
+    [key] = [item for item in leases if item[1].startswith("modelList:")]
+    leases[key] = (leases[key][0], utc_now() - timedelta(seconds=1))
+
+
+async def during_the_check_while_saving(
+    world: ListWorld, act: Callable[[], Awaitable[None]]
+) -> None:
+    """Act in the key lookup made while the models are being saved, which is the fourth."""
+
+    source = world.lifecycle._sources[0]
+    read_key = source._read_key  # type: ignore[attr-defined]
+    lookups = 0
+
+    async def then_act(current: ModelEndpoint) -> ProviderKey:
+        nonlocal lookups
+        lookups += 1
+        if lookups == 4:
+            await act()
+        key: ProviderKey = await read_key(current)
+        return key
+
+    source._read_key = then_act  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("stall", ["leaseLapses", "limitReached"])
+async def test_a_check_that_stalls_while_saving_writes_nothing(
+    world: ListWorld, stall: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    endpoint = await world.anthropic()
+    await world.read(endpoint)
+    before = await the_list_in_place(world, endpoint)
+    rows = len(model_rows(world))
+    world.provider.entries = [claude("claude-three")]
+
+    if stall == "limitReached":
+        monkeypatch.setattr(model_lifecycle, "LEASED_CHECK_SECONDS", 0.5)
+
+    async def act() -> None:
+        if stall == "leaseLapses":
+            lapse(world)
+        else:
+            await asyncio.sleep(60)
+
+    await during_the_check_while_saving(world, act)
+    run = await world.read(endpoint)
+    assert run.status == "failed"
+    assert ("took too long" if stall == "leaseLapses" else "in time") in run.findings[0]
+    assert len(model_rows(world)) == rows
+    assert await the_list_in_place(world, endpoint) == before
+
+
+async def test_a_write_that_stalls_is_given_up_before_its_lease_ends(
+    world: ListWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    endpoint = await world.anthropic()
+    monkeypatch.setattr(model_lifecycle, "LEASED_WRITE_SECONDS", 0.5)
+
+    async def stalled(*_: Any) -> None:
+        await asyncio.sleep(60)
+
+    world.repository.save_lifecycle = stalled  # type: ignore[method-assign]
+    with pytest.raises(UpstreamError, match="in time"):
+        await world.read(endpoint)
+    assert world.provider.requests == []
+
+
+def test_a_check_and_a_write_end_before_the_lease_can() -> None:
+    limits = model_access.LEASED_CHECK_SECONDS + model_access.LEASED_WRITE_SECONDS
+    assert limits < model_access.SCOPE_LEASE_SECONDS
+
+
+@pytest.mark.parametrize("stall", ["leaseLapses", "limitReached"])
+async def test_a_removal_that_stalls_keeps_the_endpoint_and_can_be_tried_again(
+    world: ListWorld, stall: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without the lease, a read could save again before the endpoint went."""
+
+    endpoint = await world.anthropic()
+    await world.read(endpoint)
+    delete = world.repository.delete_lifecycle
+    calls = 0
+
+    async def stall_under_the_lease(tenant_id: str, endpoint_id: str) -> DeletedLists:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            if stall == "leaseLapses":
+                lapse(world)
+            else:
+                await asyncio.sleep(60)
+        return await delete(tenant_id, endpoint_id)
+
+    if stall == "limitReached":
+        monkeypatch.setattr(model_endpoints, "LEASED_WRITE_SECONDS", 0.5)
+    world.repository.delete_lifecycle = stall_under_the_lease  # type: ignore[method-assign]
+    with pytest.raises(DomainError):
+        await world.keys.service.delete(ACTOR, endpoint.id)
+    assert endpoint.id in world.repository.endpoints
+    await world.keys.service.delete(ACTOR, endpoint.id)
+    assert endpoint.id not in world.repository.endpoints and world.repository._lifecycle == {}
 
 
 @pytest.mark.parametrize("change", ["off", "anotherSecret", "newKey"])

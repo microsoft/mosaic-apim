@@ -120,16 +120,23 @@ class ProviderListSource:
             changed = ConflictError(
                 "The endpoint changed during the read, so MOSAIC didn't use what it read."
             )
-            current = await self._current(endpoint.tenant_id, endpoint.id)
-            if (
-                current is None
-                or current.created_at != endpoint.created_at
-                or current.endpoint != endpoint.endpoint
-            ):
+
+            async def unchanged() -> ModelEndpoint:
+                current = await self._current(endpoint.tenant_id, endpoint.id)
+                if (
+                    current is None
+                    or current.created_at != endpoint.created_at
+                    or current.endpoint != endpoint.endpoint
+                ):
+                    raise changed
+                self.admit(actor, current)
+                return current
+
+            if await self._read_key(await unchanged()) != key:
                 raise changed
-            self.admit(actor, current)
-            if await self._read_key(current) != key:
-                raise changed
+            # Reading the key takes a moment, in which someone can turn this off. So the endpoint is
+            # the last thing looked at.
+            await unchanged()
 
         catalog: list[CatalogListing] | None = None
         error: str | None = None

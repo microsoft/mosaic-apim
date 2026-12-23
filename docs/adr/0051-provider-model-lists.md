@@ -38,6 +38,12 @@ between two of them stops the read.
 takes, so nobody can turn reading off between the check and the save. If anything changed, the read is
 recorded as failed and the last complete list stays in place.
 
+**A stalled step gives up before its lease can end.** The lease lasts 60 seconds. Under it, a check has 20 and
+a write has 30, and the lease is renewed just before each write and before the endpoint is deleted. If it ran
+out, nothing is written: a read is recorded as failed, and a removal keeps the endpoint and can be tried again.
+One case is left. If MOSAIC gives up on a write and the database still applies it more than 30 seconds later,
+that write could land after someone else took the lease.
+
 **The key goes only where Check key sends it.** The hosts, headers and checks on the key are the same
 objects. An endpoint whose stored address isn't one of the provider's is refused before the key is read
 from Key Vault. Redirects aren't followed. No message, log entry or audit entry contains the key, or

@@ -85,6 +85,7 @@ from mosaic_api.errors import (
     DomainError,
     NotFoundError,
     UpstreamAuthorizationError,
+    UpstreamError,
     ValidationError,
 )
 from mosaic_api.integrations import openai_api
@@ -162,8 +163,10 @@ from mosaic_api.services.directory import Actor
 from mosaic_api.services.environments import load_environment_catalog
 from mosaic_api.services.model_access import (
     ENVIRONMENTS_SCOPE,
+    LEASED_WRITE_SECONDS,
     endpoint_mutation_scope,
     environment_guard,
+    keep_lease,
     model_list_scope,
     publication_lock,
     scope_lease,
@@ -1789,24 +1792,42 @@ class ModelEndpointService:
                         details={"reason": "modelEndpoint.removed", "modelEndpointId": endpoint.id},
                     ),
                 )
-            details: dict[str, Any] | None = None
-            if endpoint.uses_backend_key():
+            if not endpoint.uses_backend_key():
+                await self._repository.delete_endpoint(
+                    endpoint, self._audit(actor, "modelEndpoint.removed", endpoint.id)
+                )
+            else:
                 # Before the endpoint, so once it's gone nothing read with its key is left. If this
                 # fails, the endpoint stays and removing it can be tried again. Most of it goes
                 # first, however long that takes. The rest goes while nothing can be saved, from
                 # here until the endpoint is gone.
                 first = await self._repository.delete_lifecycle(actor.tenant_id, endpoint.id)
-                await stack.enter_async_context(
-                    scope_lease(self._gateways, actor.tenant_id, model_list_scope(endpoint.id))
+                scope = model_list_scope(endpoint.id)
+                owner = await stack.enter_async_context(
+                    scope_lease(self._gateways, actor.tenant_id, scope)
                 )
-                rest = await self._repository.delete_lifecycle(actor.tenant_id, endpoint.id)
-                details = {
-                    "modelListReadsDeleted": first.reads + rest.reads,
-                    "onboardingDraftsDeleted": first.drafts + rest.drafts,
-                }
-            await self._repository.delete_endpoint(
-                endpoint, self._audit(actor, "modelEndpoint.removed", endpoint.id, details)
-            )
+                try:
+                    async with asyncio.timeout(LEASED_WRITE_SECONDS):
+                        rest = await self._repository.delete_lifecycle(actor.tenant_id, endpoint.id)
+                    await keep_lease(self._gateways, actor.tenant_id, scope, owner)
+                    async with asyncio.timeout(LEASED_WRITE_SECONDS):
+                        await self._repository.delete_endpoint(
+                            endpoint,
+                            self._audit(
+                                actor,
+                                "modelEndpoint.removed",
+                                endpoint.id,
+                                {
+                                    "modelListReadsDeleted": first.reads + rest.reads,
+                                    "onboardingDraftsDeleted": first.drafts + rest.drafts,
+                                },
+                            ),
+                        )
+                except TimeoutError:
+                    raise UpstreamError(
+                        f"MOSAIC couldn't finish removing {endpoint.name} in time. Reload the "
+                        "page, and remove it again if it's still there."
+                    ) from None
 
     @staticmethod
     def _refuse_while_published(endpoint: ModelEndpoint, blocking: list[Publication]) -> None:
