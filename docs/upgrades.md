@@ -391,13 +391,17 @@ Since December 2026, MOSAIC signs in to an MCP server only with
 another audience stays registered, but its next check or tool sync fails with the reason. Its recorded
 tools stay.
 
+If that server is published, the policy on the gateway keeps the old audience, and MOSAIC won't plan or
+apply another change until you correct it. That includes removing someone's access. Correct the audience
+and apply again, or unpublish the server.
+
 Open each MCP server that uses managed identity and compare its **Token audience** with the server's
 own app registration. To correct one, change its audience with
 `PATCH /api/v1/mcp-endpoints/<id>` and `resourceAudience`, then check the connection again. If you
 don't recognize an audience or a server's address, find out who registered it.
 
-MOSAIC also doesn't register Azure's management APIs as MCP servers, and no longer connects to one that
-was registered earlier. Remove any you find.
+MOSAIC also doesn't register Azure's own service endpoints as MCP servers, and no longer connects to one
+that was registered earlier. Unpublish and remove any you find.
 
 ### After the checks
 
