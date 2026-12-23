@@ -41,6 +41,7 @@ TRACE_KEYS: Mapping[TraceKind, Mapping[str, str]] = {
         "w": "why the gateway chose it",
         "r": "MCP call",
         "i": "MCP server's model caller",
+        "t": "tags read from the caller's token",
     }),
     "deny": _placed({"v": "version", "r": "reason", "o": "caller", "a": "client application"}),
     "attempt": {

@@ -104,6 +104,8 @@ class GatewayCall:
     traced: bool = True
     # How the trace says the cost center was chosen; empty for a trace from before it said so.
     source: str = ""
+    # The tags the trace recorded, as ``key:value`` pairs joined by commas.
+    tags: str = ""
     # The trace's MCP call reference: on a model call, the MCP call an application named; on an
     # MCP call to a server with a model caller, its own request ID, beside that model caller.
     reference: str = ""
@@ -374,6 +376,7 @@ class FakeLogs:
                 grant,
                 member,
                 client_app,
+                call.tags if call.traced else "",
                 call.api.casefold(),
                 call.subscription.casefold(),
                 call.deployment if call.total_tokens is not None else None,
@@ -390,6 +393,7 @@ class FakeLogs:
                 grant,
                 member,
                 client_app,
+                tags,
                 api,
                 subscription,
                 deployment,
@@ -415,6 +419,7 @@ class FakeLogs:
                     "g": grant,
                     "m": member,
                     "a": client_app,
+                    "t": tags,
                     "api": api,
                     "subscription": subscription,
                     "deployment": deployment or "",

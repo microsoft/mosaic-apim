@@ -1595,6 +1595,9 @@ class TrafficStream:
     grant: str = ""
     member: str = ""
     client_app: str = ""
+    # The tags the trace records, from the day the tags were applied.
+    tags: str = ""
+    tagged_from: date | None = None
     # The API Management subscription whose key the calls carry.
     subscription: str = ""
     deployment: str | None = None
@@ -1771,6 +1774,11 @@ def stream_calls(stream: TrafficStream, day: date, today: date) -> list[GatewayC
             grant=stream.grant,
             member=stream.member,
             client_app=stream.client_app,
+            tags=(
+                stream.tags
+                if stream.tagged_from is None or time.date() >= stream.tagged_from
+                else ""
+            ),
             traced=bool(stream.grant),
             last_error_source=source,
             prompt_tokens=prompt if metered and admitted else None,

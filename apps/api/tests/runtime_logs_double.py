@@ -133,6 +133,7 @@ class FakeRuntimeLogs:
         grant: str = "k-edge",
         client_app: str = "app-1",
         cost_center: str = "header",
+        tags: str = "",
         api: str = "edge-chat",
         gateway: str = "plant-edge",
         service: str | None = None,
@@ -150,6 +151,7 @@ class FakeRuntimeLogs:
         served_by = f"{service or self.service}/{gateway}"
         place = f"{CALL_KEY}={call_id} {API_KEY}={api} {SERVED_BY_KEY}={served_by}"
         named = f"s={cost_center} w={'' if cost_center == 'header' else 'priority'}"
+        named += f" t={tags}" if tags else ""
         traces, metrics = (table or "AppTraces"), ("customMetrics" if table else "AppMetrics")
         self.traces.append(
             TraceRow(
@@ -340,11 +342,12 @@ class FakeRuntimeLogs:
                     keys.get("g", ""),
                     keys.get("m", ""),
                     keys.get("a", ""),
+                    keys.get("t", ""),
                     call.api,
                 )
             ].append(call)
         rows: list[Row] = []
-        for (hour, version, grant, member, client_app, api), members in groups.items():
+        for (hour, version, grant, member, client_app, tags, api), members in groups.items():
             statuses = [call.status for call in members]
             timed = [call.elapsed for call in members if call.elapsed is not None]
             buckets = [0] * (len(LATENCY_BUCKETS_MS) + 1)
@@ -357,6 +360,7 @@ class FakeRuntimeLogs:
                     "g": grant,
                     "m": member,
                     "a": client_app,
+                    "t": tags,
                     "api": api,
                     "requests": len(members),
                     "unknown": statuses.count("unknown"),

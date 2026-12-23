@@ -16,6 +16,7 @@ from mosaic_api.services.analytics.models import (
     AnalyticsModels,
     AnalyticsOverview,
     AnalyticsReliability,
+    AnalyticsTags,
     AnalyticsUnattributed,
     ExportView,
 )
@@ -51,6 +52,12 @@ _GRANT_REF = [
 ]
 # Last in every view of use, so the figures keep their warning outside MOSAIC.
 _MAY_MISS = ("May be missing calls", "best_effort")
+_TAG = [
+    ("Tag", "tag_label"),
+    ("Tag key", "tag_key"),
+    ("Value", "label"),
+    ("Kind of value", "kind"),
+]
 _CONSUMER = [
     ("Name", "label"),
     ("Detail", "detail"),
@@ -198,7 +205,8 @@ COLUMNS: dict[ExportView, list[tuple[str, str]]] = {
         ("Endpoint", "endpoint_name"),
         ("Model", "model_name"),
         ("Model version", "model_version"),
-        ("Cloud", "cloud_label"),
+        # The export adds "Cloud", the cloud's code, to every view.
+        ("Cloud name", "cloud_label"),
         ("Deployment type", "deployment_type"),
         ("Region", "region"),
         ("Charged by", "pricing"),
@@ -243,7 +251,16 @@ COLUMNS: dict[ExportView, list[tuple[str, str]]] = {
         *_USAGE,
         _MAY_MISS,
     ],
-    # Built by the chargeback export itself; see cost_report.CHARGEBACK_COLUMNS.
+    "tags": [*_TAG, *_USAGE, ("Cost share", "cost_share"), ("Grants", "grants"), _MAY_MISS],
+    # The same rows, each split by the cost center its calls were charged to.
+    "tagCostCenters": [
+        *_TAG,
+        ("Cost center", "cost_center_code"),
+        ("Cost center name", "cost_center_name"),
+        *_USAGE,
+        _MAY_MISS,
+    ],
+    # Built by the chargeback export itself; see cost_report.chargeback_columns.
     "chargeback": [],
 }
 
@@ -267,6 +284,8 @@ REPORT_FOR: dict[ExportView, str] = {
     "costCenters": "consumers",
     "chargeback": "chargeback",
     "onBehalf": "consumers",
+    "tags": "tags",
+    "tagCostCenters": "tags",
 }
 
 
@@ -316,6 +335,22 @@ def table(view: ExportView, report: BaseModel) -> list[dict[str, Any]]:
             "onBehalf": report.on_behalf,
         }
         return _dump(chosen.get(view, []))
+    if isinstance(report, AnalyticsTags) and report.tag is not None:
+        named = {"tag_label": report.tag.label, "tag_key": report.tag.key}
+        if view == "tags":
+            return [{**row, **named} for row in _dump(report.rows)]
+        return [
+            {
+                **center.model_dump(by_alias=False),
+                **named,
+                "label": row.label,
+                "kind": row.kind,
+                "cost_center_code": center.code,
+                "cost_center_name": center.label,
+            }
+            for row in report.rows
+            for center in row.cost_centers
+        ]
     if isinstance(report, AnalyticsModels):
         models: dict[str, Sequence[BaseModel]] = {
             "apis": report.apis,
