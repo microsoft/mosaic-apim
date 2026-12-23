@@ -479,7 +479,8 @@ A gateway is much slower. At first the check read every character. On 23 Decembe
 Developer-tier gateway, a 10 MB image then cost 6.8 seconds of the gateway's own work, against 0.4
 without the check. Another 10 MB request was refused after 10.6 seconds, as if its JSON were ambiguous
 ([results](../verification.md#how-large-a-request-the-check-can-read)). The check now searches for the
-next character that matters. A version that did so only inside strings took 1.0 seconds.
+next character that matters, and the same image costs 1.1 to 1.7 seconds. Why that one request was refused
+isn't known.
 
 **A check that stops.** Any exception used to count as an ambiguous body. Now only a body that can't be
 read as JSON does. If the check stops after that, the caller gets a `500` that says it isn't their JSON,
@@ -1020,8 +1021,8 @@ Phase 1:
 - How an exhausted backend pool's 503 can be told apart from a member's 503.
 - Whether `retry` sees connection failures and timeouts, or only responses.
 - `set-body` and `set-header` for each attempt, inside `retry` in the backend section.
-- Setting a field in the caller's own text: what a large body costs now that the check searches between
-  strings too, and why one 10 MB request was refused. The rest was
+- Setting a field in the caller's own text: what the caller and the log get when a check stops partway, and
+  why one 10 MB request was refused. The rest was
   [confirmed on 23 December 2026](../verification.md#pools-and-us-only-models-that-set-a-field).
 - `rewrite-uri` with deployment-path backend URLs for the Azure OpenAI shape, including the query
   string.

@@ -375,7 +375,7 @@ MOSAIC's own check gives. So the check refused a body it should have let through
 neither is the size at which it starts. The check went through the body a character at a time, which took a
 quarter of a second on a workstation. Streamed calls to the OpenAI API go through the body the same way and
 haven't been tried with a large one. The gateway's capacity metric read 0% throughout, so it says nothing
-about the cost. The next section measures it.
+about the cost. The next section measures it. The check has been made faster since.
 
 **The two refused bodies.** The script only counts refusals, and the large body was refused too, so its own
 check couldn't show this. Each call's record was read from the log after the run. Three calls got a `400`, and
@@ -400,28 +400,36 @@ processing on a published model outside a pool uses the same code, but wasn't ru
 `scripts\measure_body_size.py` sends bodies of several sizes through the policy from before the check and
 today's, and keeps every answer. It uses the same temporary items, and removes them.
 
-An earlier version ran from 15:51 to 15:53 UTC on 23 December 2026, against the same Developer-tier gateway.
-It also tried a variant that jumped over strings, which isn't what MOSAIC publishes. These are the seconds
-of the gateway's own work, without sending or receiving, for one call each:
+Two runs on 23 December 2026 used the same Developer-tier gateway. The first, from 15:51 to 15:53 UTC, timed
+the check as it was then, which read every character. The second, from 16:58 to 17:01 UTC, ran at commit
+`e703eecb` and timed today's check, which searches for the next character that matters. These are the seconds
+of the gateway's own work, without sending or receiving. The times without a check are from the second run.
+In the first, the 10 MB image took 0.42:
 
-| Body | Before the check | With the check, a character at a time | A measurement variant that jumps over strings |
-| --- | --- | --- | --- |
-| Image, 256 KB | 0.01 | 0.04 | 0.01 |
-| Image, 1 MB | 0.02 | 0.28 | 0.17 |
-| Image, 2 MB | 0.03 | 1.28 | 0.12 |
-| Image, 4 MB | 0.05 | 2.45 | 0.58 |
-| Image, 10 MB | 0.42 | 6.83 | 1.03 |
-| Source code, 4 MB | 0.08 | 1.86 | 1.69 |
+| Body | No check, one call | Every character, one call | Today's check, middle of five calls | Today's check, lowest to highest |
+| --- | --- | --- | --- | --- |
+| Image, 256 KB | under 0.01 | 0.04 | 0.01 | 0.01 every time |
+| Image, 1 MB | 0.03 | 0.28 | 0.03 | 0.02 to 0.61 |
+| Image, 2 MB | 0.03 | 1.28 | 0.18 | 0.14 to 0.60 |
+| Image, 4 MB | 0.06 | 2.45 | 0.44 | 0.35 to 0.47 |
+| Image, 10 MB | 0.12 | 6.83 | 1.54 | 1.09 to 1.69 |
+| Source code, 4 MB | 0.09 | 1.86 | 1.08 | 0.78 to 1.65 |
 
-**Every request arrived, so the refusal didn't happen again, and no check gave a reason.** The 10 MB image
-that was refused after 10.6 seconds earlier in the day took 9.4 seconds from end to end this time. Why the
-first one was refused is still not known. A limit near 10 seconds would fit both, but that's a guess from
-two calls. One call for each body also says nothing about how steady the times are: the variant's 2 MB call
-took longer from end to end than its 4 MB one.
+**Every request in both runs arrived.** In the second, a 10 MB image took 3.8 to 4.8 seconds from end to end
+through today's check, and 2.8 without one. The first run also timed a variant that searched only inside
+strings, which isn't what MOSAIC publishes. It took 1.03 seconds for the 10 MB image and 1.69 for the source
+code, once each.
 
-The check now searches for the next character that matters, inside strings and between them. The variant did
-that only inside strings, so what the check costs today hasn't been measured on a gateway. If it stops
-partway, it now says so with a `500` and logs where, which is what a repeat of that refusal needs.
+After both runs, everything the script added was gone, and the gateway's other 32 items hadn't changed.
+
+**What this doesn't show.**
+
+- **Why one 10 MB request was refused earlier that day.** It took 10.6 seconds, and it hasn't happened again. In
+  the first run the same check read the same size in 9.4 seconds from end to end. A limit near 10 seconds would
+  fit both, but that's a guess from two calls.
+- **What a caller gets when a check stops partway.** It should be a `500`, with a trace that says where it
+  stopped. No check stopped, so only offline tests show that.
+- **Other tiers, or a gateway under load.** The columns are also from runs an hour apart.
 
 ## Verifying a promotion
 
