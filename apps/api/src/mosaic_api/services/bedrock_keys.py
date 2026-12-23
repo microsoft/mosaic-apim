@@ -1447,9 +1447,9 @@ class BedrockKeyService:
             request_error=item.request_error,
             last_read_at=item.last_read_at,
             read_since_stored=item.read_since(stored_at),
-            read_error=item.read_error,
             observe_error=item.observe_error,
             # What was true then may not be now.
+            read_error=None if unseen else item.read_error,
             other_secret=item.other_secret and not unseen,
             fixed_version=item.fixed_version and not unseen,
             needs_look=unseen,
