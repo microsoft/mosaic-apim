@@ -155,7 +155,7 @@ everything MOSAIC's new version writes. The run's last line says which of these 
 | --- | --- |
 | Something before MOSAIC changed the model | What they had. Nothing was written |
 | Any later step, when the plan removes nobody | What they had. MOSAIC puts back the policy that was live, and nothing the plan adds or changes is in force. A model that wasn't governed yet goes back to being open |
-| Any later step, when the plan removes someone | Everyone else has what they had. MOSAIC first tries a policy without the people being removed. If API Management refuses that too, the old policy goes back |
+| Any later step, when the plan removes someone | Everyone else has what they had. MOSAIC first tries a policy without the people being removed. If API Management refuses that too, or the plan also changes how people sign in, the old policy goes back |
 | The same, when nobody else has access | Every call is refused if API Management takes no new policy |
 | The old policy can't go back either | Every call is refused and keys are suspended, until an apply succeeds |
 

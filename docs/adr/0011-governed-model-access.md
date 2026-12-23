@@ -282,7 +282,8 @@ above, for the one case where the gateway accepts no policy that leaves the pers
 - **A plan that removes nobody** puts that back. A grant the plan only changes, such as its limits, counts as kept.
 - **A plan that removes someone** first serves everyone else with a policy rendered without them. Only if that fails
   does the old policy go back. The person's key stays suspended either way, because keys don't depend on the policy.
-  Their Entra token works until an apply succeeds.
+  Their Entra token works until an apply succeeds. If the plan also changes how people sign in, the old policy goes
+  back first, because a policy that allows only what both plans allow could refuse everyone.
 - **Nobody can take that removal as done.** The run names the people, and the model says how many there are until
   an apply succeeds. The failed-apply notification says the same, and the audit log keeps who they were.
 - **If the plan leaves nobody with access,** the old policy never goes back. Refusing every call then costs nobody
