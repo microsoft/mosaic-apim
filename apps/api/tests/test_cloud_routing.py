@@ -506,10 +506,10 @@ async def test_mcp_discovery_uses_selected_connection_not_host_token() -> None:
         azure_cloud="government",
         azure_connection_id="connection-one",
         auth_mode=McpAuthMode.MANAGED_IDENTITY,
-        resource_audience="https://fictional-government-resource.invalid",
+        resource_audience="api://fictional-government-resource",
     )
     assert await service._authorization_for(endpoint) == "Bearer fictional-government-token"
-    assert resolved == [("connection-one", "https://fictional-government-resource.invalid")]
+    assert resolved == [("connection-one", "api://fictional-government-resource")]
 
 
 def test_endpoint_helpers_preserve_legacy_defaults() -> None:

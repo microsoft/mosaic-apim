@@ -142,10 +142,29 @@ by retrying. A server that does not advertise a `tools` capability records zero 
 Because this is MOSAIC's first outbound call to a host it did not derive from an Azure resource ID,
 the boundary is deliberate. HTTPS is required outside local development; loopback, link-local, and
 private addresses are refused, including the instance metadata address; redirects are never
-followed; a managed-identity token is attached only to an audience the operator explicitly named;
+followed; MOSAIC signs in to a server only with [that server's own audience](#a-servers-own-audience);
 and responses and page counts are bounded. Only a Key Vault secret *URI* is stored, resolved at
 call time. `401` is reported as "needs authorization", with the scope and resource metadata URL the
 server asked for, never as "unreachable".
+
+### A server's own audience
+
+With managed identity, the administrator names the audience that MOSAIC's token is for. It has to be
+the MCP server's own, so that the token is of no use anywhere else. MOSAIC accepts:
+
+- an application ID URI that starts with `api://`, such as `api://<application ID>`;
+- an `https://` address on the server's own domain. For a server at `mcp.contoso.com`, that's
+  `https://mcp.contoso.com` or `https://contoso.com`. On a domain that Microsoft's services share,
+  such as `azurewebsites.net`, only the server's exact address counts.
+
+It refuses everything else and says why, including an application ID on its own, which doesn't say
+whose application it is, and the audience of an Azure or Microsoft service. MOSAIC checks this when the
+server is registered, when its audience changes, and each time it's about to sign in. It can't tell
+whether an `api://` audience belongs to this server or to another application, so check that yourself.
+
+If the MCP server is itself an Azure service that accepts only its own Microsoft audience, MOSAIC
+can't sign in to it with managed identity. Put an API with its own app registration in front, such as
+one in API Management. It accepts the `api://` audience and signs in to the service itself.
 
 Tool annotations are recorded as the **server's claims**, never as MOSAIC's findings. The
 specification defaults `destructiveHint` and `openWorldHint` to *true* and requires clients to

@@ -60,6 +60,7 @@ from mosaic_api.integrations.mcp import (
     McpUnsupportedTransportError,
     admit_mcp_url,
 )
+from mosaic_api.integrations.mcp.audience import require_mcp_audience
 from mosaic_api.observed import ObservedMcpTool
 from mosaic_api.repositories import (
     EntitlementRepository,
@@ -232,6 +233,7 @@ class McpEndpointService:
             request.azure_connection_id, request.azure_cloud,
         )
         _validate_cloud_audience(request.azure_cloud, request.resource_audience)
+        require_mcp_audience(str(request.endpoint), request.resource_audience)
         detected_cloud = known_azure_host_cloud(str(request.endpoint))
         if detected_cloud is not None and detected_cloud != request.azure_cloud:
             raise ValidationError("The MCP endpoint hostname belongs to a different Azure cloud.")
@@ -339,6 +341,7 @@ class McpEndpointService:
         secret_uri = changes.pop("credential_secret_uri", None)
         audience = changes.get("resource_audience")
         _validate_cloud_audience(endpoint.azure_cloud, audience)
+        require_mcp_audience(str(endpoint.endpoint), audience)
         if secret_uri is not None and endpoint.azure_cloud == "government":
             raise ValidationError("Government backend-secret resolution is not configured.")
         if audience is not None and endpoint.auth_mode != McpAuthMode.MANAGED_IDENTITY:
@@ -507,6 +510,8 @@ class McpEndpointService:
         """
 
         _validate_cloud_audience(endpoint.azure_cloud, endpoint.resource_audience)
+        # A server saved before this rule is held to it too.
+        require_mcp_audience(str(endpoint.endpoint), endpoint.resource_audience)
         if endpoint.auth_mode == McpAuthMode.API_KEY:
             if endpoint.azure_cloud == "government":
                 raise ValidationError("Government backend-secret resolution is not configured.")

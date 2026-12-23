@@ -367,6 +367,18 @@ Azure OpenAI pools take the model from the address, so they never changed the re
 After you apply one, it refuses a request that names a field twice, or whose JSON has comments or single
 quotes. [What changes in a request](model-pools.md#runtime-request-handling) has the details.
 
+### Review MCP servers that sign in with managed identity
+
+Since December 2026, MOSAIC signs in to an MCP server only with
+[that server's own audience](gateways.md#a-servers-own-audience). A server registered earlier with
+another audience stays registered, but its next check or tool sync fails with the reason. Its recorded
+tools stay.
+
+Open each MCP server that uses managed identity and compare its **Token audience** with the server's
+own app registration. To correct one, change its audience with
+`PATCH /api/v1/mcp-endpoints/<id>` and `resourceAudience`, then check the connection again. If you
+don't recognize an audience or a server's address, find out who registered it.
+
 ### After the checks
 
 Resume only the intended controls once the corresponding checks pass. Verify renewed successful

@@ -166,3 +166,16 @@ model and MCP repositories.
 agent identities, agent users and Entra security groups. [ADR 0017](0017-mcp-gateway-enforcement.md)
 adds API Management enforcement for MCP servers MOSAIC publishes. Imported servers remain recorded
 governance intent because MOSAIC does not own their gateway policy.
+
+## Amendment 2026-12-22: Sign in only with the server's own audience
+
+This decision attached a managed-identity token whenever the operator stated the audience. The
+audience must now be the server's own: an `api://` application ID URI, or an `https://` address on the
+server's domain. A token is then of no use to anyone but the application it was meant for.
+
+It's an allow rule. A list of audiences to refuse would always miss one, so MOSAIC refuses what it
+can't place, including an application ID on its own. The rule holds at registration, when the audience
+changes, and each time MOSAIC is about to sign in, so it covers servers registered before it.
+
+An MCP server that accepts only an Azure service's audience can't be reached with managed identity.
+[Registering MCP servers](../gateways.md#a-servers-own-audience) says what to do instead.
