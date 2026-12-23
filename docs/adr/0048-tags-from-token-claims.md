@@ -65,7 +65,10 @@ yet instead.
 | A listed value, whatever its case | The value the administrator wrote for it | |
 | Anything else | `other` | Cleaned: each run of characters outside `A-Z a-z 0-9 . _` becomes one dash, then it's cut to the tag's length and lowercased. `other` if no letter or digit is left |
 
-A missing claim never fails a call.
+**Reading a tag never fails a call.** API Management ends a call with a 500, before it reaches the
+model, when an expression throws. So the expression checks each access first, and catches anything that
+still throws. The call then goes on and records no tag, which reports count as not recorded. It doesn't
+record the fallback, because that would say something about the caller's token.
 
 **The trace gains one field.** `t=` holds `key:value` pairs joined by commas, such as
 `t=department:finance,app:billing`. Keys are `[a-z][a-z0-9_-]{0,23}` and values `[a-z0-9._-]{1,64}`, so a
@@ -116,6 +119,8 @@ for each tag, which the workspace bills as ingestion.
 | A value fills the logs, or slows the gateway | Values are cut to at most 64 characters. Both patterns are linear in the claim's length |
 | A caller sends a new value on every call | Reports keep a bounded number of values per tag and day. An allowed-values list stops it at the gateway |
 | A claim name or allowed value breaks the policy | Both are written only as escaped literals. Tests compile names with quotes, backslashes and line breaks, which the API also refuses |
+| Reading a claim throws while a call runs | The expression catches it, and the call goes on without a tag. Tests make it throw, in the policy double and as C# run by .NET |
+| A gateway refuses a policy that reads tags | See the consequence below. Turning tags off and applying gives back the policy the gateway already accepted |
 | A tag records who someone is | The two claim lists, the audited switch, and the review. A custom claim can still hold personal data, so the guide tells administrators to check |
 | Someone chooses their own custom claim's value | A tag is only as trustworthy as its claim. Don't tag from a claim people can edit if the figures decide who pays |
 
@@ -124,6 +129,10 @@ for each tag, which the workspace bills as ingestion.
 - A static tag is current, not historical: changing one moves past figures with it.
 - A claim tag starts when its publication is applied. Calls before that are reported as not recorded,
   apart from `unknown`.
+- No gateway has run the expression yet. If one refuses it, Apply fails. As with any governed Apply,
+  calls are refused while it runs. A model or pool on a gateway Azure runs then goes back to the policy
+  it had, without the tag. An MCP server, or anything on a self-hosted gateway, refuses calls until the
+  next Apply that succeeds, whatever made the last one fail.
 - Cleaning can merge values: "R&D" and "R D" are both `r-d`. A value written only in letters outside
   A-Z is `other`. An allowed-values list avoids both.
 - An older release never reads the tenant's tags or the new summaries, which are documents of their own. It can't read a

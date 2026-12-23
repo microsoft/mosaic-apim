@@ -5,6 +5,10 @@ pairs joined by commas. It runs after the call's grant is settled, just before t
 trace, and only that trace and its Application Insights property read it. No lookup, counter, limit
 or refusal does, so a claim can describe a call and never decide one.
 
+An expression that throws ends the call with a 500, so this one catches everything. The call then
+goes on and records no tag, which reports count as not recorded. It doesn't record the fallback,
+because that says something about the caller's token.
+
 :func:`mosaic_api.tags.recorded_tags` is the same decision in Python.
 """
 
@@ -68,6 +72,7 @@ def _tag_lines(tag: AppliedTag, index: int) -> list[str]:
 
 def _tags_expression(tags: Sequence[AppliedTag]) -> str:
     lines = [
+        "try {",
         'var jwt = context.Variables.ContainsKey("mosaic-validated-token")'
         ' ? context.Variables["mosaic-validated-token"] as Jwt : null;',
         "var claims = jwt == null ? null : jwt.Claims;",
@@ -82,7 +87,9 @@ def _tags_expression(tags: Sequence[AppliedTag]) -> str:
         )
     for index, tag in enumerate(tags):
         lines += _tag_lines(tag, index)
-    return _expression([*lines, 'return tags == "" ? "" : tags.Substring(1);'])
+    return _expression(
+        [*lines, 'return tags == "" ? "" : tags.Substring(1);', '} catch { return ""; }']
+    )
 
 
 def tag_policy_bytes(tags: Sequence[AppliedTag]) -> int:

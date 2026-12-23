@@ -14,6 +14,7 @@ from typing import Any
 import mosaic_api
 import pytest
 from apim_double import policy_expression_error
+from json_net import Steps, run_expressions
 from mosaic_api.domain import TAG_VALUE_PATTERN, AppliedTag, AppliedTagValue
 from mosaic_api.errors import ValidationError
 from mosaic_api.integrations.access_policy import (
@@ -358,6 +359,76 @@ def test_tags_only_add_to_a_policy_and_no_tags_add_nothing(kind: Kind) -> None:
     assert ET.canonicalize(
         ET.tostring(fragment, encoding="unicode"), strip_text=True
     ) == ET.canonicalize(plain.fragment_xml, strip_text=True)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_tag_that_throws_never_costs_the_call(kind: Kind) -> None:
+    """An expression that throws ends a call with a 500, so the tags' own must never do so."""
+
+    # A claim that holds something other than text, which throws as soon as it's read as text.
+    claims = _token(kind, azp=["portal"], department=[object()])
+    tagged = Tagged(_one_center(kind), tag("app", "azp"), tag("department")).call(claims)
+    plain = Tagged(_one_center(kind)).call(claims)
+    assert tagged.allowed and tagged.status == plain.status
+    # No tag is recorded, not a fallback, which would say the token had no department.
+    assert _queried(tagged.message, "t") == ""
+    for key in ("g", "m", "a", "s", "w", "r", "i"):
+        assert _queried(tagged.message, key) == plain.trace.get(key, "")
+    assert tagged.cost_center == plain.cost_center
+
+
+def test_real_csharp_records_what_python_says(tmp_path: Path) -> None:
+    """The same expression, compiled and run by .NET instead of the double."""
+
+    listing = listed(
+        ("Sales & Marketing", "sales"), ("\u55b6\u696d\u90e8", "sales"),
+        ("Stra\u00dfe", "street"),
+    )
+    tags = [
+        tag("department"),
+        tag("division", "department", values=listing),
+        tag("project", max_length=8, cost_center_codes=["insights"]),
+        tag("tier", "department", pool_model_ids=[GPT]),
+    ]
+    parent = ET.Element("fragment")
+    append_tags(parent, tags)
+    expression = parent[0].attrib["value"]
+    texts = [
+        *HOSTILE, "Sales & Marketing", "SALES & marketing", "STRA\u00dfE", "STRASSE", "a.b_c-9",
+    ]
+    tokens: list[dict[str, list[str]] | None] = [
+        None, {}, {"department": []}, {"department": ["a", "b"]}, {"department": [" "]},
+        *({"department": [text], "project": [text]} for text in texts),
+    ]
+    places = [("insights", GPT), ("general", ""), ("insights", MINI)]
+    calls = [(claims, center, model) for claims in tokens for center, model in places]
+    ran = run_expressions(
+        tmp_path,
+        [
+            Steps(
+                "{}", [(TAGS_VARIABLE, expression)], claims,
+                {"mosaic-cost-center": center, "mosaic-pool-model-id": model},
+            )
+            for claims, center, model in calls
+        ],
+    )
+    assert [recorded for [recorded] in ran] == [recorded_tags(tags, *call) for call in calls]
+
+
+def test_real_csharp_that_throws_records_no_tag(tmp_path: Path) -> None:
+    parent = ET.Element("fragment")
+    append_tags(parent, [tag("app", "azp"), tag("department", cost_center_codes=["insights"])])
+    steps = [(TAGS_VARIABLE, parent[0].attrib["value"])]
+    claims = {"azp": ["portal"], "department": ["Finance"]}
+    # Without the cost center's variable, reading it throws before any tag is recorded.
+    ran = run_expressions(
+        tmp_path,
+        [
+            Steps("{}", steps, claims, {"mosaic-cost-center": "insights"}),
+            Steps("{}", steps, claims),
+        ],
+    )
+    assert ran == [["app:portal,department:finance"], [""]]
 
 
 @pytest.mark.parametrize("kind", KINDS)

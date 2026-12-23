@@ -50,6 +50,11 @@ Saving or applying a tag never changes anyone's access, and no grant shows as pe
 Turn off **Record tags on calls** to stop every tag from the token, then apply the policies the page
 lists. Your tags are kept, and those you set by hand stay in reports.
 
+**Try a tag from the token on a non-production gateway first.** As with any Apply, calls are refused while
+it runs. If the gateway refuses the new policy, a model or pool goes back to the one it had. An MCP server,
+or anything on a self-hosted gateway, keeps refusing calls until an Apply succeeds. To get there, turn
+**Record tags on calls** off and apply again.
+
 ## See usage by tag
 
 **Analytics > Tags** shows calls, tokens and cost for each value of one tag, with the cost centers each
@@ -61,7 +66,7 @@ tab has a column for each tag you set by hand.
 | --- | --- |
 | The fallback, such as `unknown` | Calls with a key, or whose token didn't have one value for the claim |
 | `other` | Values the tag doesn't list, or beyond the 200 most used in a day |
-| **Not recorded** | Calls from before the tag was applied, or somewhere it isn't used, and the tokens and cost of a self-hosted gateway's calls |
+| **Not recorded** | Calls from before the tag was applied, somewhere it isn't used, or whose claim the gateway couldn't read, and the tokens and cost of a self-hosted gateway's calls |
 | **Not set** | For a tag you set, calls where neither the cost center nor what was called has a value |
 
 If a cost center and what was called both have a value for the same tag, the cost center's counts,
