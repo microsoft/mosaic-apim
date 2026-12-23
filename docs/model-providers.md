@@ -19,6 +19,7 @@ providers are built. [ADR 0034](adr/0034-next-model-providers.md) records which 
 | Microsoft Foundry | Yes | Yes | Yes | Yes |
 | AWS Bedrock, Claude only | Yes | [Two exact routes](model-publishing.md#standalone-bedrock) | Yes | No |
 | Anthropic API, Claude only | Yes | [Yes](model-publishing.md#claude-from-the-anthropic-api) | Yes | No |
+| Anthropic API, [without a key](model-endpoints.md#sign-in-to-anthropic-without-a-key) | Yes | Built, waiting for proof | No | No |
 | OpenAI API | Yes | [Yes](model-publishing.md#models-from-the-openai-api) | No | No |
 | Google Vertex AI, Gemini 3.8 Flash | Yes | Built, waiting for proof | No | No |
 | OpenAI-compatible endpoint | Yes | Yes | No | No |
@@ -109,7 +110,7 @@ themselves to the gateway, and a caller's credential must never reach the provid
 
 - **Where:** `integrations/policy.py` for managed identity, `integrations/backend_keys.py` for keys,
   and `integrations/token_exchange.py` for exchanged tokens.
-- **Today:** the gateway uses its managed identity for Azure, a token it exchanges for Google
+- **Today:** the gateway uses its managed identity for Azure, a token it exchanges for Google or Anthropic
   ([ADR 0043](adr/0043-token-exchange-for-other-clouds.md)), or an API key it reads from Key Vault
   ([ADR 0018](adr/0018-key-authenticated-backends.md)). `BACKEND_KEY_HEADERS` names the header for
   each shape, and `BACKEND_KEY_PREFIXES` what comes before the key, such as `Bearer`. A gateway in
@@ -122,7 +123,7 @@ themselves to the gateway, and a caller's credential must never reach the provid
 - **A new provider needs:** one of those, or a new mode. Google, OpenAI and Anthropic each document
   swapping an Entra token for a short-lived token of their own, so no key has to be stored. To add one,
   describe its calls as a `TokenExchange` in `integrations/token_exchange.py`. Google's is in
-  `integrations/vertex_policy.py`.
+  `integrations/vertex_policy.py`, and Anthropic's in `integrations/anthropic_federation.py`.
 
 A credential check also belongs here. MOSAIC tests an Azure key with a request that runs no model.
 It tests an Anthropic or OpenAI key the same way, but only when an administrator chooses **Check key**,

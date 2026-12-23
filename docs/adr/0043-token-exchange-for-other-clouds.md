@@ -26,7 +26,9 @@ audience, one or two fixed HTTPS calls, and which field of each answer holds the
 1. looks for a cached token;
 2. if there is none, asks Entra for a token of the gateway's own identity, for the agreed audience;
 3. makes each call in turn. The second uses the first one's token;
-4. caches the result until five minutes before it expires;
+4. caches the result until five minutes before it expires. Where the provider's administrator sets how
+   long a token lasts, that is read from the answer. A token that lasts under ten minutes is kept for
+   half its life;
 5. sets `Authorization: Bearer`.
 
 It runs after MOSAIC's authorization and limits, so a refused call never reaches the provider. The
@@ -77,15 +79,39 @@ cached token, as they could read a key today.
   inline images, and functions the caller's application runs. The system instruction is held to it
   too. A function's result can be data but can't carry images or files of its own.
 
+### Anthropic
+
+Added on 23 December 2026 for [#245](https://github.com/microsoft/mosaic-apim/issues/245). An Anthropic API
+endpoint has either a key, as in [ADR 0039](0039-anthropic-api.md), or these settings, never both.
+
+- It's one call, to `https://api.anthropic.com/v1/oauth/token`, with the customer's organization ID, the ID
+  of a rule in their Claude Console, and a workspace ID if the rule covers several. None is secret.
+- **MOSAIC doesn't read the rule.** That takes a token that manages the whole Anthropic organization. So
+  the administrator ticks the gateways the rule covers, and MOSAIC stores the object ID each one had. A
+  review, and Apply, refuse a gateway that isn't ticked or whose object ID has changed, and name the one to
+  add. A tick is a statement and not proof: if the rule is wrong, the first call gets the 502. The form and
+  the review say so.
+- The gateways can be changed on a registered endpoint. The IDs can't, because another rule is another
+  endpoint.
+- **Azure Government gateways are allowed, with a warning.** No key is kept there, and where the data may go
+  is the customer's decision. The warning also says that it hasn't been tested from there.
+- A record with neither a key nor these settings is refused, and never gets the gateway's Azure token
+  ([ADR 0018](0018-key-authenticated-backends.md#amendment-2026-12-22-who-gets-the-gateways-azure-identity)).
+- Pools and self-hosted gateways refuse these endpoints for now. A pool has to go on when one member fails,
+  and a failed sign-in ends the call.
+- Apply stays off until a check of its own is recorded. Vertex AI's checks don't count for it.
+
 ## Consequences
 
-- The Anthropic and OpenAI integrations can add a description instead of a second mechanism.
-  OpenAI's exchange call isn't documented outside its SDK, so that one has to be settled first.
+- The OpenAI integration can add a description instead of a second mechanism. Its exchange call isn't
+  documented outside its SDK, so that has to be settled first.
+- A rule that's changed or turned off at the provider has no effect until the gateway's cached token
+  expires. For Anthropic that can be up to a day, so the guide recommends a one-hour lifetime.
 - The first call after a token expires is slower by the exchange, usually well under a second.
 - Consumption gateways can't use this, because they have no built-in cache. They already can't
   publish these models, because they have no token limits.
 - Everything here is tested offline only. Apply stays off for Vertex AI until its three proofs are
-  recorded.
+  recorded, and for Anthropic without a key until its one is.
 
 ## Alternatives considered
 
@@ -93,5 +119,14 @@ cached token, as they could read a key today.
   it for production.
 - **Exchange the token in MOSAIC and give it to the gateway.** MOSAIC would hold provider tokens and
   sit in the path of every call.
-- **Exchange on every call, with no cache.** Each call would wait for two more. Anthropic also
-  documents that one Entra token can be exchanged only once.
+- **Exchange on every call, with no cache.** Each call would wait for up to two more.
+
+## Correction, 23 December 2026
+
+This record used to say that Anthropic lets one Entra token be exchanged only once. That holds only for a
+token with a `jti` claim. [Anthropic's reference](https://platform.claude.com/docs/en/manage-claude/wif-reference#jwt-verification)
+says: "Assertions without a `jti` claim are not subject to it." Its
+[guide for Microsoft Entra](https://platform.claude.com/docs/en/manage-claude/wif-providers/azure) shows a
+managed identity's token without that claim. It matters because Azure reuses an identity's token for up to
+24 hours, so a gateway has to exchange the same one again. Nobody has tested this live, and it's part of
+[the check](../verification.md#models-outside-azure).

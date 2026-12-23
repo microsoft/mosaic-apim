@@ -193,7 +193,9 @@ verified in Azure Government. Its grants can limit calls, not tokens.
 
 A Claude pool can also take models on
 [Anthropic API endpoints](model-endpoints.md#anthropic-api-endpoints), beside Foundry and AWS Bedrock.
-Each is reached with its endpoint's key, as a target of its own. It's *not confirmed* until
+Each is reached with its endpoint's key, as a target of its own. Pools can't use an endpoint that
+[signs in without a key](model-endpoints.md#sign-in-to-anthropic-without-a-key) yet. A member is
+*not confirmed* until
 [**Check key**](model-endpoints.md#check-key) shows that Anthropic accepts the key. The plan says that
 Anthropic processes its requests outside Azure, and whether they stay in the United States.
 
