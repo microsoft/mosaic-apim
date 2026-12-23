@@ -31,16 +31,28 @@ export function usesBackendKey(endpoint: ModelEndpoint): boolean {
     && (endpoint.provider !== 'openAiCompatible' || endpoint.compatibleChat === true)
 }
 
+/** Whether the gateway signs in to the Anthropic API with its Azure identity instead of a key. */
+export function isKeylessAnthropic(endpoint: ModelEndpoint): boolean {
+  return endpoint.provider === 'anthropic' && !usesBackendKey(endpoint)
+}
+
+/** Whether the gateway swaps its Azure identity for a token of the provider's, so no key exists. */
+export function signsInWithoutKey(endpoint: ModelEndpoint): boolean {
+  return endpoint.provider === 'googleVertex' || isKeylessAnthropic(endpoint)
+}
+
 export function usesDeclaredModels(endpoint: ModelEndpoint): boolean {
-  return usesBackendKey(endpoint) || endpoint.provider === 'googleVertex' || Boolean(endpoint.selfHosted)
+  return usesBackendKey(endpoint) || signsInWithoutKey(endpoint) || Boolean(endpoint.selfHosted)
 }
 
 /** Whether nothing from this endpoint can be applied yet, because no real gateway has shown it works. */
 export function awaitsGatewayProof(endpoint: ModelEndpoint): boolean {
-  if (endpoint.provider !== 'googleVertex' && endpoint.compatibleChat !== true) return false
+  if (!signsInWithoutKey(endpoint) && endpoint.compatibleChat !== true) return false
   // MOSAIC can only use federation, and federation can't run without its Entra audience.
-  const cannotSignIn = endpoint.provider === 'googleVertex'
-    && (endpoint.vertex?.authMode !== 'workloadIdentityFederation' || !endpoint.vertex.entraAudience)
+  const cannotSignIn = isKeylessAnthropic(endpoint)
+    ? !endpoint.anthropic?.federation
+    : endpoint.provider === 'googleVertex'
+      && (endpoint.vertex?.authMode !== 'workloadIdentityFederation' || !endpoint.vertex.entraAudience)
   return cannotSignIn || (endpoint.access.unprovenChecks?.length ?? 0) > 0
 }
 

@@ -5,7 +5,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { useMosaicApi } from '../api'
-import { endpointKeyCheckCompany } from '../provider-key-check'
+import { endpointKeyCompany } from '../provider-key-check'
 import { declaredSince, hasRecord, LISTED_IS_NOT_PROOF, listChange } from '../provider-model-list'
 import { formatTimestamp } from '../publication-state'
 import type { ModelEndpoint, ModelProposalDetail, ModelProposalSummary } from '../types'
@@ -123,7 +123,7 @@ export function ModelDiscoveryWorkbench({ endpoint, onClose }: { endpoint: Model
   const historical = Boolean(list.data?.lastComplete && !list.data.evidenceCurrent)
   const busy = discover.isPending
   // A provider reached with its own API key has a list to read, not an account.
-  const company = endpointKeyCheckCompany(endpoint)
+  const company = endpointKeyCompany(endpoint)
   const reads = !company || endpoint.modelList?.enabled === true
   const recorded = list.data?.items ?? []
   const items = company && list.data?.lastComplete ? [...recorded, ...declaredSince(endpoint, recorded)] : recorded

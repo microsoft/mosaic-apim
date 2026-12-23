@@ -239,6 +239,13 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
     </td>
   </tr>
   <tr>
+    <td colspan="2" valign="top">
+      <img src="images/screenshots/console-register-anthropic-keyless.png" alt="The Anthropic API tab with signing in without a key chosen, the IDs of a sign-in rule, and a list of gateways with one ticked">
+      <p><b>Sign in to Anthropic without a key.</b> The gateway uses its own Azure identity. An
+      administrator gives the ID of their sign-in rule at Anthropic, and ticks the gateways it covers.</p>
+    </td>
+  </tr>
+  <tr>
     <td width="50%" valign="top">
       <img src="images/screenshots/console-register-anthropic-government.png" alt="Anthropic API registration for Azure Government gateways, with a notice that requests leave Azure Government, a connection, and a Key Vault secret instead of a pasted key">
       <p><b>Register the Anthropic API for Azure Government.</b> The form warns that requests leave Azure

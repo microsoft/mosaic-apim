@@ -167,10 +167,13 @@ def government_key_refused(gateway: Gateway, endpoint: ModelEndpoint) -> bool:
 
     True for every endpoint reached with a key except a recognized provider outside Azure, and for
     a record of one of those providers that has no key. False for an endpoint reached with the
-    gateway's identity, and for every Commercial gateway.
+    gateway's identity, the Anthropic API signed in to without a key included, and for every
+    Commercial gateway.
     """
 
     if gateway.azure_cloud != "government":
+        return False
+    if endpoint.is_keyless_anthropic() and endpoint.sign_in() != "incompleteFederation":
         return False
     if not (endpoint.uses_backend_key() or endpoint.provider in _KEYED_OUTSIDE_AZURE):
         return False

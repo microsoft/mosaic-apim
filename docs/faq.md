@@ -306,7 +306,9 @@ it does not automatically publish it, grant access, or add it to a pool. See
 
 Yes. Register the [Anthropic API](model-endpoints.md#anthropic-api-endpoints) with a key kept in Key
 Vault, then publish its models or add them to a Claude pool. Callers use the same address as for
-Claude on Foundry.
+Claude on Foundry. A gateway can also
+[sign in without a key](model-endpoints.md#sign-in-to-anthropic-without-a-key), but those models can't be
+applied yet.
 
 Anthropic processes those requests outside Azure. By default it may process them outside the United
 States. Turn on **Require US processing** on the endpoint to prevent that, for 10% more. See

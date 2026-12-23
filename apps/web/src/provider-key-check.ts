@@ -1,3 +1,4 @@
+import { isKeylessAnthropic } from './key-endpoint'
 import type { ModelEndpoint, ModelProvider } from './types'
 
 /**
@@ -16,11 +17,13 @@ export function keyCheckCompany(provider: ModelProvider): string | null {
 }
 
 /**
- * The company **Check key** asks about this endpoint's key, or null where it can't run. MOSAIC never
- * reads a key kept in Azure Government, so it has none to send.
+ * The company **Check key** asks about this endpoint, or null when MOSAIC has no key to send it:
+ * the gateway signs in without one, or the key is in Azure Government, where MOSAIC never reads it.
  */
-export function endpointKeyCheckCompany(endpoint: ModelEndpoint): string | null {
-  return endpoint.azureCloud === 'government' ? null : keyCheckCompany(endpoint.provider)
+export function endpointKeyCompany(endpoint: ModelEndpoint): string | null {
+  return isKeylessAnthropic(endpoint) || endpoint.azureCloud === 'government'
+    ? null
+    : keyCheckCompany(endpoint.provider)
 }
 
 /** Whether the key was stored and read, and nobody has asked the provider about it yet. */

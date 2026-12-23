@@ -30,7 +30,7 @@ from mosaic_api.domain import (
 from mosaic_api.integrations.apim import ApimClient, ApimWriter
 from mosaic_api.repositories import InMemoryBudgetRepository, InMemoryGatewayRepository
 from mosaic_api.services.budget_gate import BlockedListGate
-from mosaic_api.services.publishing import DENY_ALL_POLICY, PublishingService
+from mosaic_api.services.publishing import PublishingService
 from test_governed_lifecycle import ACTOR, AUDIENCE, TENANT, Harness, harness
 
 __all__ = ["harness"]
@@ -180,10 +180,15 @@ async def test_an_apply_that_cant_create_the_list_writes_no_policy_that_reads_it
     harness.apim.fail_write(NAMED, 400)
     await harness.grant()
     await harness.govern()
+    before = {
+        suffix: body
+        for suffix, body in harness.apim.written.items()
+        if suffix.endswith("policies/policy")
+    }
 
     run = await harness.apply()
 
-    assert run.status == PublishRunStatus.FAILED
+    assert run.status == PublishRunStatus.ROLLED_BACK
     assert harness.apim.dangling_references == []
     fragments = [
         body
@@ -193,11 +198,8 @@ async def test_an_apply_that_cant_create_the_list_writes_no_policy_that_reads_it
     assert all(
         BLOCKED_COST_CENTERS_NAMED_VALUE not in body["properties"]["value"] for body in fragments
     )
-    # Every call is refused until a reviewed retry succeeds: the failure fails closed.
-    policy = next(
-        body for suffix, body in harness.apim.written.items() if suffix.endswith("policies/policy")
-    )
-    assert policy["properties"]["value"] == DENY_ALL_POLICY
+    # It failed before it changed the model, so the model is left as it was.
+    assert before and all(harness.apim.written[suffix] == body for suffix, body in before.items())
 
 
 # -- what the list holds ---------------------------------------------------------------------

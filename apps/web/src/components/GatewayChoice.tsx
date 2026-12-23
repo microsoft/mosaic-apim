@@ -29,6 +29,10 @@ const ANSWERS = {
     commercial: 'Paste the key or point to a Key Vault.',
     government: `${GOVERNMENT_KEY} Call limits, not token limits.`,
   },
+  anthropicKeyless: {
+    commercial: 'Each gateway signs in with its own Azure identity.',
+    government: 'Each gateway signs in with its own Azure identity. Call limits, not token limits.',
+  },
   openAi: { commercial: 'Paste the key or point to a Key Vault.', government: GOVERNMENT_KEY },
   openAiCompatible: {
     commercial: 'The key is in a Key Vault in Azure Commercial.',
@@ -38,7 +42,8 @@ const ANSWERS = {
 
 /**
  * Which gateways will call an endpoint outside Azure. The answer decides which Azure cloud its key
- * is kept in, because a gateway reads the key from a vault in its own cloud.
+ * is kept in, because a gateway reads the key from a vault in its own cloud. Without a key there's
+ * no vault for MOSAIC to check, so no connection is asked for.
  */
 export function GatewayChoice({ provider, value, onChange, checked }: {
   provider: keyof typeof ANSWERS
@@ -48,7 +53,7 @@ export function GatewayChoice({ provider, value, onChange, checked }: {
   checked: boolean
 }) {
   const api = useMosaicApi()
-  const government = value.azureCloud === 'government'
+  const needsConnection = value.azureCloud === 'government' && provider !== 'anthropicKeyless'
   const connections = useQuery({
     queryKey: ['azure-connections'],
     queryFn: () => api.listAzureConnections(),
@@ -71,7 +76,7 @@ export function GatewayChoice({ provider, value, onChange, checked }: {
         </>} />
       </RadioGroup>
     </Field>
-    {government && <Field label="Azure Government connection" required
+    {needsConnection && <Field label="Azure Government connection" required
       hint="MOSAIC uses it to check that the vault and secret exist and that each gateway may read the key. It never reads the key."
       validationMessage={connections.isSuccess && choices.length === 0
         ? 'No Azure Government connection is configured. Add one in Settings first.'
@@ -86,7 +91,7 @@ export function GatewayChoice({ provider, value, onChange, checked }: {
         </option>)}
       </Select>
     </Field>}
-    {government && connections.isError && <ErrorState error={connections.error} />}
+    {needsConnection && connections.isError && <ErrorState error={connections.error} />}
   </>
 }
 
@@ -97,9 +102,11 @@ const COMPANIES: Partial<Record<ModelProvider, string>> = { anthropic: 'Anthropi
  * server can be anywhere, Azure Government included, so MOSAIC says it can't tell. The review says
  * the same, from `provider_leaves_government_notice` in the API.
  */
-export function ProviderLeavesGovernmentNotice({ provider, url = '' }: {
+export function ProviderLeavesGovernmentNotice({ provider, url = '', keyless = false }: {
   provider: ModelProvider
   url?: string
+  /** Whether the gateway signs in to Anthropic without a key, which has its own caveat. */
+  keyless?: boolean
 }) {
   const company = COMPANIES[provider]
   return <MessageBar intent="warning" layout="multiline">
@@ -115,6 +122,7 @@ export function ProviderLeavesGovernmentNotice({ provider, url = '' }: {
         : `Requests go to ${hostOf(url) || 'the address you enter'}. Assume prompts and responses ` +
           'leave Azure Government unless you know otherwise. '}
       Check that this is allowed for your data.
+      {keyless && ' Signing in without a key hasn’t been tested from an Azure Government gateway.'}
     </MessageBarBody>
   </MessageBar>
 }

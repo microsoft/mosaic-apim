@@ -296,11 +296,6 @@ class Scope:
 
         return self.tag if self.tag is not None and self.tag.source == "claim" else None
 
-    def peak(self, value: int) -> int | None:
-        """A busiest minute. The rollup keeps none for a value of a tag from the token."""
-
-        return value if self.claim_tag is None else None
-
     def static_value(self, tag: TagDefinition, grant: GrantInfo | None) -> str | None:
         if grant is None:
             return None

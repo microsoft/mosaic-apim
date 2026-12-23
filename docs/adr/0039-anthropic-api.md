@@ -108,8 +108,9 @@ no prices for it.
 
 ## Not included
 
-- **Token exchange** instead of a key. It should be built once for Google, OpenAI and Anthropic.
-- **Gateways in Azure Government.** Added on 23 December 2026
+- **Token exchange** instead of a key. It was added later, and
+  [ADR 0043](0043-token-exchange-for-other-clouds.md#anthropic) records it.
+- **Gateways in Azure Government, with a key.** Added on 23 December 2026
   ([ADR 0041](0041-bedrock-from-azure-government.md#amendment-2026-12-23-anthropic-and-openai-endpoints)).
 - **Anthropic's usage and cost reports.** They need the administrator key, which has to stay away from
   the gateway.

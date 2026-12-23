@@ -309,7 +309,7 @@ async def test_every_kind_of_resource_records_the_tags_that_reach_it(estate: Est
 
 
 async def test_a_failed_apply_keeps_every_grant_when_only_a_tag_changed(estate: Estate) -> None:
-    """Recovery turns off grants whose intent changed. A tag must never cost anyone access."""
+    """Recovery turns off only the grants a plan ends. A tag must never cost anyone access."""
 
     await save(estate, claim_tag(everywhere=True))
     publication = await estate.service.get_publication(ACTOR, estate.publication_id)
