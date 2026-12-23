@@ -7,6 +7,7 @@ refused here, whatever paths :data:`mosaic_api.model_onboarding.WATCHED_PATHS` n
 
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from mosaic_api.domain import ModelEndpoint, ModelProvider, utc_now
 from mosaic_api.errors import ConflictError, ValidationError
@@ -25,7 +26,10 @@ from mosaic_api.model_lifecycle import (
     ObservedDeployment,
     SourceReading,
 )
-from mosaic_api.services.directory import Actor
+
+if TYPE_CHECKING:
+    # The services load this module, so loading one of them here would go round in a circle.
+    from mosaic_api.services.directory import Actor
 
 MODEL_LISTS: Mapping[ModelProvider, ProviderModelList] = {
     listing.provider: listing for listing in (ANTHROPIC_MODEL_LIST, OPENAI_MODEL_LIST)
@@ -92,7 +96,7 @@ class ProviderListSource:
             api_version=MODEL_LISTS[endpoint.provider].api_version,
         )
 
-    def admit(self, actor: Actor, endpoint: ModelEndpoint) -> None:
+    def admit(self, actor: "Actor", endpoint: ModelEndpoint) -> None:
         check = MODEL_LISTS[endpoint.provider].check
         if actor.is_system:
             raise ValidationError(
@@ -110,7 +114,7 @@ class ProviderListSource:
                 "so nothing was sent."
             )
 
-    async def read(self, actor: Actor, endpoint: ModelEndpoint) -> SourceReading:
+    async def read(self, actor: "Actor", endpoint: ModelEndpoint) -> SourceReading:
         listing = MODEL_LISTS[endpoint.provider]
         self.admit(actor, endpoint)
         key = await self._read_key(endpoint)
