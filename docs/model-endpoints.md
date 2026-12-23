@@ -95,10 +95,24 @@ inventory. For the job step by step, see
   <img src="images/diagrams/workflow-model-discovery.png" width="100%" alt="Discover a new model version. Discover and draft, with nothing changed in Azure, on a gateway or in access: 1 read the account's model catalog and deployments, 2 compare with the last complete read, 3 review a version's catalog, deployment, publication and access, 4 save a draft with an environment, gateway and cost centers. Act on it later, each with its own review: 5 deploy in Azure, 6 plan and explicitly apply the publication on a gateway, 7 grant access for each cost center that should call it.">
 </picture>
 
-Discovery supports commercial Azure OpenAI and Azure AI Foundry accounts registered by resource ID,
-using their stored management connection. A Foundry project uses its parent account. Azure
-Government, API-key and other provider registrations don't show the button yet;
-[#188](https://github.com/microsoft/mosaic-apim/issues/188) tracks them.
+### What discovery can read
+
+| Endpoint | Discovery | What MOSAIC reads, and what it needs |
+| --- | --- | --- |
+| Azure OpenAI or Foundry in commercial Azure, registered by resource ID | On request, and [on a schedule](model-onboarding.md) if you turn that on | The account, its models and its deployments, from Azure Resource Manager. **Reader** on the account for MOSAIC's identity or the chosen connection |
+| The same in Azure Government | On request only | The same three reads, from Azure Government's own Resource Manager. **Reader** on the account for the [Government connection](azure-government.md#configure-a-management-connection)'s service principal |
+| Azure OpenAI or Foundry reached with an API key | No | You declare its deployments. The key can't list them |
+| Anthropic API, OpenAI API, AWS Bedrock, Google Vertex AI | No | You declare the model IDs |
+| OpenAI-compatible | No | You declare the model IDs. MOSAIC never contacts the endpoint |
+
+**Reader** is the role syncing the endpoint already needs, so discovery asks for nothing more. A
+Foundry project uses its parent account. An endpoint MOSAIC can't read doesn't show **Model
+discovery**, and the API says why. [#188](https://github.com/microsoft/mosaic-apim/issues/188) tracks
+the others, and [this ADR](adr/0049-discovery-sources.md) has the reasons.
+
+Azure Government discovery has been tested with test doubles, not against a live account. What an
+account lists there can differ from commercial Azure. MOSAIC shows what the account returns and never
+fills in a version from another cloud.
 
 ### What each version shows
 

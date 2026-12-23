@@ -189,6 +189,24 @@ it('labels historical evidence after a partial scan and blocks saving', async ()
   expect(api.discoverModelChanges).not.toHaveBeenCalled()
 })
 
+it.each([['commercial', 'Commercial'], ['government', 'Azure Government']] as const)('names the cloud a %s version was read in', async (cloud, label) => {
+  const user = userEvent.setup()
+  api.getModelProposal.mockResolvedValue({ ...proposal, evidence: { ...evidence, source: { ...evidence.source, cloud } } })
+  openWorkbench()
+  await user.click(await screen.findByRole('button', versionRow))
+  expect(await screen.findByText(`Azure account catalog · eastus2 · ${label}`)).toBeVisible()
+})
+
+it('says why an endpoint cannot be read, and offers no read', async () => {
+  const unsupportedReason = 'This endpoint was registered with an API key.'
+  api.listModelProposals.mockResolvedValue({
+    supported: false, unsupportedReason, latestAttempt: null, lastComplete: null, evidenceCurrent: false, items: [],
+  })
+  openWorkbench()
+  expect(await screen.findByText(unsupportedReason)).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Discover changes' })).not.toBeInTheDocument()
+})
+
 it('retries an unconfirmed request but starts a fresh scan after its terminal status is observed', async () => {
   const user = userEvent.setup()
   api.discoverModelChanges.mockRejectedValueOnce(new Error('Connection lost'))

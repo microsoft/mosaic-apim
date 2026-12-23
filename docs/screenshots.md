@@ -21,6 +21,8 @@ and stale evidence, not a real account, production build history, or model avail
 The model-discovery shot compares two complete reads of the fictional Azure OpenAI account.
 Between them the fixture adds two versions, deprecates one and withdraws one, then saves a draft for
 one new version with three cost centers. It does not deploy, apply, grant, or call a model.
+The Government shot reads the fictional Azure Government account the same way, with one version
+arriving. Its catalog is invented, and doesn't say which models Azure Government offers.
 
 The new-models shots use the real onboarding service over the same fictional accounts. It finds the
 models, applies two policies and prepares two plans. One finished plan is recorded, not run: deploying
@@ -489,6 +491,7 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-key-endpoint` | Console | `/models?tab=endpoints`, Fabrikam partner Foundry selected, scrolled to its **Access** card with **Replace API key** | Dark | Endpoint reached with an API key |
 | `console-endpoint-evidence` | Console | `/models?tab=endpoints`, fictional Contoso AI Lab selected, with unconfirmed URL/provider facts and a dated check saved under an older readiness-rule revision | Light | Endpoint facts and saved access evidence |
 | `console-model-discovery` | Console | Model endpoints → **Model discovery**, every version with its change, catalog, deployment, publication, access and draft | Light | Discover model changes |
+| `console-model-discovery-government` | Console | Model endpoints → the Azure Government account → **Model discovery**, one new version open with its source, region and cloud | Light | Discover changes in Azure Government |
 | `console-model-discovery-draft` | Console | The same page filtered to **New or changed**, one version open with a saved draft for three cost centers | Dark | Draft a rollout |
 | `console-new-models` | Console | `/models?tab=newModels`, the plan for fictional gpt-4.1 waiting for approval, with its checks, AI summary and history | Light | New models |
 | `console-new-model-stopped` | Console | The same section with Phi-4-mini-instruct selected: an automatic policy stopped because the price list has no price | Dark | Automation that stops when unsure |

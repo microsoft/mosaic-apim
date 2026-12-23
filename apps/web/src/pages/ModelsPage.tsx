@@ -159,10 +159,6 @@ function supportsModelDeployment(endpoint: ModelEndpoint): boolean {
     && ['azureOpenAi', 'azureAiFoundry'].includes(endpoint.provider))
 }
 
-function supportsModelDiscovery(endpoint: ModelEndpoint): boolean {
-  return supportsModelDeployment(endpoint) && (endpoint.azureCloud ?? 'commercial') === 'commercial'
-}
-
 // A scan with nothing to read is explained. One that was never configured has nothing to say.
 const scanVisibilityTitles: Partial<Record<SubscriptionScanStatus, string>> = {
   noVisibleSubscriptions: "MOSAIC can't see any subscriptions",
@@ -1707,7 +1703,7 @@ function ModelEndpoints({ onMessage, onReview }: {
             <RowActions label={`More actions for ${endpoint.name}`} wrap
               primary={<>
                 {supportsModelDeployment(endpoint) && <Button appearance="primary" onClick={() => setDeploying(endpoint)}>Deploy model</Button>}
-                {supportsModelDiscovery(endpoint) && <Button id="open-model-discovery"
+                {supportsModelDeployment(endpoint) && <Button id="open-model-discovery"
                   onClick={() => showDiscovery(endpoint.id)}>Model discovery</Button>}
                 {(endpoint.vertex || endpoint.compatibleChat || endpoint.provider === 'openAi') && <Button appearance="primary"
                   onClick={onReview}>Review publication eligibility</Button>}

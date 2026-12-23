@@ -1368,6 +1368,20 @@ SHOTS: list[Shot] = [
         height=1240,
     ),
     Shot(
+        "console-model-discovery-government",
+        "console",
+        "/models?tab=endpoints",
+        "light",
+        "Model endpoints",
+        actions=(
+            click_button("Contoso Government Azure OpenAI"),
+            click_button("Model discovery"),
+            click_button(re.compile(r"gpt-4\.1")),
+            wait_for_text("Azure account catalog · usgovvirginia · Azure Government"),
+        ),
+        height=1240,
+    ),
+    Shot(
         "console-model-discovery-draft",
         "console",
         "/models?tab=endpoints",
