@@ -73,10 +73,12 @@ class ProviderListSource:
         self,
         read_list: ReadModelList,
         read_key: Callable[[ModelEndpoint], Awaitable[ProviderKey]],
+        find_secret: Callable[[ModelEndpoint], Awaitable[str | None]],
         current: Callable[[str, str], Awaitable[ModelEndpoint | None]],
     ) -> None:
         self._read_list = read_list
         self._read_key = read_key
+        self._find_secret = find_secret
         self._current = current
 
     def supports(self, endpoint: ModelEndpoint) -> bool:
@@ -132,10 +134,13 @@ class ProviderListSource:
                 self.admit(actor, current)
                 return current
 
-            if await self._read_key(await unchanged()) != key:
+            now = await unchanged()
+            if await self._read_key(now) != key:
                 raise changed
-            # Reading the key takes a moment, in which someone can turn this off. So the endpoint is
-            # the last thing looked at.
+            # Reading the key takes a moment, in which someone can choose another secret or turn
+            # this off. So those are looked at last.
+            if await self._find_secret(now) != key.secret_uri:
+                raise changed
             await unchanged()
 
         catalog: list[CatalogListing] | None = None

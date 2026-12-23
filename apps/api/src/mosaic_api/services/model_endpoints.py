@@ -1512,14 +1512,17 @@ class ModelEndpointService:
                 "credential", actor.tenant_id, str(endpoint.endpoint).rstrip("/")
             )
             host = urlparse(str(endpoint.endpoint)).hostname or str(endpoint.endpoint)
-            await self._repository.save_credential(
-                CredentialReference(
-                    id=credential_id,
-                    tenant_id=actor.tenant_id,
-                    name=f"{host} API key",
-                    secret_uri=secret_uri,
+            credential = CredentialReference(
+                id=credential_id,
+                tenant_id=actor.tenant_id,
+                name=f"{host} API key",
+                secret_uri=secret_uri,
+            )
+            await self._apart_from_list_saves(
+                endpoint,
+                lambda: self._repository.save_credential(
+                    credential, self._audit(actor, "credentialReference.recorded", credential_id)
                 ),
-                self._audit(actor, "credentialReference.recorded", credential_id),
             )
             changes["credential_reference_id"] = credential_id
         updated = ModelEndpoint.model_validate(
@@ -1558,30 +1561,52 @@ class ModelEndpointService:
                 "with its key.",
                 details={"id": endpoint.id, "provider": str(endpoint.provider)},
             )
-        # A read holds this lease while it checks the switch and saves, so once this returns, a read
-        # that was allowed before can't put a new list in place.
+        if endpoint.reads_model_list() == enabled:
+            return endpoint
+        now = utc_now()
+        settings = ModelListSettings(enabled=enabled, changed_by=actor.object_id, changed_at=now)
+        action = f"modelEndpoint.modelListReadingTurned{'On' if enabled else 'Off'}"
+        return await self._apart_from_list_saves(
+            endpoint,
+            lambda: self._repository.save_endpoint(
+                endpoint.model_copy(update={"model_list": settings, "updated_at": now}),
+                self._audit(actor, action, endpoint.id),
+            ),
+        )
+
+    async def _apart_from_list_saves[T](
+        self, endpoint: ModelEndpoint, write: Callable[[], Awaitable[T]]
+    ) -> T:
+        """Change the switch, the secret or the key of an endpoint whose model list can be read.
+
+        A read holds the same lease while it checks all three and saves. So once this returns, a
+        list read before the change can't be put in place.
+        """
+
+        if endpoint.provider not in PROVIDER_KEY_CHECKS:
+            return await write()
+        scope = model_list_scope(endpoint.id)
         async with scope_lease(
             self._gateways,
-            actor.tenant_id,
-            model_list_scope(endpoint.id),
+            endpoint.tenant_id,
+            scope,
             busy_message="A model list is being saved for this endpoint. Try again.",
-        ):
-            endpoint = await self.get_endpoint(actor, endpoint.id)
-            if endpoint.reads_model_list() == enabled:
-                return endpoint
-            now = utc_now()
-            action = f"modelEndpoint.modelListReadingTurned{'On' if enabled else 'Off'}"
-            return await self._repository.save_endpoint(
-                endpoint.model_copy(
-                    update={
-                        "model_list": ModelListSettings(
-                            enabled=enabled, changed_by=actor.object_id, changed_at=now
-                        ),
-                        "updated_at": now,
-                    }
-                ),
-                self._audit(actor, action, endpoint.id),
-            )
+        ) as owner:
+            await keep_lease(self._gateways, endpoint.tenant_id, scope, owner)
+            try:
+                async with asyncio.timeout(LEASED_WRITE_SECONDS):
+                    return await write()
+            except TimeoutError:
+                raise UpstreamError(
+                    "MOSAIC couldn't tell whether this change was saved in time. Reload the page, "
+                    "and make it again if it wasn't."
+                ) from None
+
+    async def provider_secret(self, endpoint: ModelEndpoint) -> str | None:
+        """Which Key Vault secret holds an endpoint's key now, without reading it."""
+
+        secret = await self._key_secret(endpoint)
+        return secret.versionless if secret is not None else None
 
     async def provider_key(self, endpoint: ModelEndpoint) -> ProviderKey:
         """A named provider's stored key, for a request to that provider. No error quotes it."""
@@ -1698,7 +1723,8 @@ class ModelEndpointService:
                 "didn't replace the key.",
                 details={"id": endpoint.id, "reason": "keyStoreUnavailable"},
             )
-        await self._key_store.put(secret, key, tags=self._stored_key_tags(endpoint.id))
+        store, tags = self._key_store, self._stored_key_tags(endpoint.id)
+        await self._apart_from_list_saves(endpoint, lambda: store.put(secret, key, tags=tags))
 
     async def _delete_stored_key(self, endpoint: ModelEndpoint) -> None:
         """Delete the secret MOSAIC keeps an endpoint's key in, as the endpoint is removed.

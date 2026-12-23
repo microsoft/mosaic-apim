@@ -168,6 +168,7 @@ class ListWorld:
                 ProviderListSource(
                     self.provider.reader.read,
                     self.keys.service.provider_key,
+                    self.keys.service.provider_secret,
                     self.repository.get_endpoint,
                 )
             ],
@@ -852,7 +853,7 @@ async def test_a_change_during_the_last_key_lookup_leaves_the_last_list(
     assert await the_list_in_place(world, endpoint) == before
 
 
-@pytest.mark.parametrize("change", ["off", "address"])
+@pytest.mark.parametrize("change", ["off", "address", "anotherSecret"])
 async def test_a_change_during_a_key_lookup_stops_the_request_after_it(
     world: ListWorld, change: str
 ) -> None:
@@ -1014,17 +1015,33 @@ async def test_a_change_while_saving_leaves_the_last_list(
     assert latest is not None and (latest.id, latest.status) == (run.id, "failed")
 
 
-async def test_turning_it_off_cant_overtake_a_save(world: ListWorld) -> None:
-    """Between checking the switch and saving, the switch waits."""
+@pytest.mark.parametrize("change", ["off", "anotherSecret", "storedKey"])
+async def test_a_change_cant_overtake_a_save(world: ListWorld, change: str) -> None:
+    """Between checking the switch, secret and key and saving, changing them waits."""
 
-    endpoint = await world.anthropic()
+    endpoint = (
+        await world.anthropic()
+        if change != "storedKey"
+        else await world.turn(
+            await world.keys.register(
+                **_overrides(credential_secret_uri=None, api_key=KEY)
+            ),
+            on=True,
+        )
+    )
     save = world.repository.save_lifecycle
+    wanted: dict[str, dict[str, Any]] = {
+        "off": {"read_model_list": False},
+        "anotherSecret": {"credential_secret_uri": f"{SECRET_URI}-other"},
+        "storedKey": {"api_key": "another-key-that-is-not-real"},
+    }
+    update = ModelEndpointUpdate.model_validate(wanted[change])
     refused = 0
 
     async def try_to_turn_off(records: Any, audit: Any = None) -> None:
         nonlocal refused
         with pytest.raises(ConflictError, match="being saved"):
-            await world.turn(endpoint, on=False)
+            await world.keys.service.update(ACTOR, endpoint.id, update)
         refused += 1
         await save(records, audit)
 
@@ -1032,8 +1049,36 @@ async def test_turning_it_off_cant_overtake_a_save(world: ListWorld) -> None:
     assert (await world.read(endpoint)).status == "complete"
     assert refused == 3
     # It works as soon as the read is saved, and that list stays.
-    assert not (await world.turn(endpoint, on=False)).reads_model_list()
+    await world.keys.service.update(ACTOR, endpoint.id, update)
     assert (await the_list_in_place(world, endpoint))[1] == ["claude-one", "claude-two"]
+
+
+@pytest.mark.parametrize("stall", ["leaseLapses", "limitReached"])
+async def test_turning_it_off_that_stalls_says_so_and_changes_nothing(
+    world: ListWorld, stall: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If it went on after losing the lease, a list could land after it returned."""
+
+    endpoint = await world.anthropic()
+    if stall == "leaseLapses":
+        gateways = world.keys.gateway_repository
+        acquire = gateways.acquire_scope_lease
+
+        async def slowly(tenant_id: str, scope: str, owner: str, **kwargs: Any) -> None:
+            await acquire(tenant_id, scope, owner, **kwargs)
+            lapse(world)
+
+        monkeypatch.setattr(gateways, "acquire_scope_lease", slowly)
+    else:
+
+        async def stalled(*_: Any) -> None:
+            await asyncio.sleep(60)
+
+        monkeypatch.setattr(model_endpoints, "LEASED_WRITE_SECONDS", 0.5)
+        monkeypatch.setattr(world.repository, "save_endpoint", stalled)
+    with pytest.raises(DomainError, match=r"too long|in time"):
+        await world.turn(endpoint, on=False)
+    assert world.repository.endpoints[endpoint.id].reads_model_list()
 
 
 @pytest.mark.parametrize("save_number", [1, 2, 3])

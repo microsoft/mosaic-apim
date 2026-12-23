@@ -1054,6 +1054,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
             ProviderListSource(
                 DemoModelLists().read,
                 endpoints.provider_key,
+                endpoints.provider_secret,
                 state.model_endpoint_repository.get_endpoint,
             ),
         ],

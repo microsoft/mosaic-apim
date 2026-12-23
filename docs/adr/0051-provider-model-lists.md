@@ -34,12 +34,16 @@ the endpoint still has the same address, secret and key. The key is read from Ke
 because replacing it leaves no other mark on the endpoint. A long list takes several requests, and a change
 between two of them stops the read.
 
-**The same checks run while the list is saved.** They hold the lease that turning the switch on or off also
-takes, so nobody can turn reading off between the check and the save. If anything changed, the read is
-recorded as failed and the last complete list stays in place.
+**The same checks run while the list is saved.** They hold a lease that turning the switch on or off, choosing
+another secret and replacing a key MOSAIC stores also take. So none of those can land between the check and
+the save, and each waits a moment, or says to try again, while a list is being saved. If anything changed, the
+read is recorded as failed and the last complete list stays in place. MOSAIC can't hold back a key replaced
+directly in a customer's own Key Vault. If that happens in the instant after the check, the list the old key
+returned is saved, and the next read replaces it.
 
 **A stalled step gives up before its lease can end.** The lease lasts 60 seconds. Under it, a check has 20 and
-a write has 30, and the lease is renewed just before each write and before the endpoint is deleted. If it ran
+a write has 30, and the lease is renewed just before each write and before the endpoint is deleted. That goes
+for a read, a removal, and a change to the switch, secret or key. If it ran
 out, nothing is written: a read is recorded as failed, and a removal keeps the endpoint and can be tried again.
 One case is left. If MOSAIC gives up on a write and the database still applies it more than 30 seconds later,
 that write could land after someone else took the lease.

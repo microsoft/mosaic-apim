@@ -722,6 +722,7 @@ def create_app(
                 ProviderListSource(
                     model_list_reader.read,
                     model_endpoint_service.provider_key,
+                    model_endpoint_service.provider_secret,
                     endpoint_repository.get_endpoint,
                 ),
             ],
