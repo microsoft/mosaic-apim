@@ -593,8 +593,8 @@ async def test_automation_is_refused_twice(world: ListWorld) -> None:
         (b'{"data": [], "has_more": true, "last_id": "a"}', "next page"),
     ],
     ids=[
-        "notJson", "notAnObject", "tooDeep", "noList", "noId", "noCursor", "oddFlag", "badDate", "tooLarge",
-        "loop",
+        "notJson", "notAnObject", "tooDeep", "noList", "noId", "noCursor", "oddFlag", "badDate",
+        "tooLarge", "loop",
     ],
 )
 async def test_a_partial_read_leaves_the_last_complete_one(
