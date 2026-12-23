@@ -356,9 +356,10 @@ the failed check is reported separately. An inventory count without a completed 
 synced**, not evidence that the resource has no models.
 
 Access evidence is dated and names the readiness-rule revision that produced it. **Not checked**
-means no attempted check was recorded. **Check out of date** means a previous check has no
-revision or used rules different from this API's current rules, even if its old result said it
-could invoke or recommended a particular role. Previous verdicts and role commands are available
+means no attempted check was recorded. An endpoint outside Azure can say why its models can't be
+published yet without having been checked, so it stays **Not checked**. **Check out of date**
+means a previous check has no revision or used rules different from this API's current rules, even
+if its old result said it could invoke or recommended a particular role. Previous verdicts and role commands are available
 under a disclosure explicitly marked historical, not as current recommendations. **Check access**
 records a new result and shows its outcome and time, including an unchanged verdict or a failed
 check. Matching rules mean checked under those rules, not continuously verified access or a
