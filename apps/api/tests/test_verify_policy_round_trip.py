@@ -24,6 +24,11 @@ proof = importlib.import_module("scripts.verify_policy_round_trip")
 
 TENANT = "11111111-1111-4111-8111-111111111111"
 CONFIRMED = dict.fromkeys(proof.CHECKS, "confirmed")
+# A 400 for the request itself, whose text happens to name the code a refused policy gets.
+UNRELATED = {
+    "code": "InvalidApiVersionParameter",
+    "message": "The api-version isn't valid. This is not a ValidationError.",
+}
 
 
 @pytest.fixture(autouse=True)
@@ -49,6 +54,8 @@ class Gateway(FakeApim):
             if self.broken == "refusesItsOwnText" and "\t" in text:
                 error = {"code": "ValidationError", "message": "Refused."}
                 return httpx.Response(400, json={"error": error})
+            if self.broken == "rejectsTheRequest" and "\t" in text:
+                return httpx.Response(400, json={"error": UNRELATED})
             if self.broken == "savesAnything" and text == proof.UNCOMPILABLE:
                 self.written[suffix] = json.loads(request.content)
                 return httpx.Response(200, json={})
@@ -177,6 +184,36 @@ async def test_an_error_that_is_not_a_refusal_is_not_a_result(tmp_path: Path) ->
     assert await run(gateway, "--run", "--report", str(report)) == 1
 
     assert saved(report)["checks"] == {**CONFIRMED, "refusal": "notRun"}
+
+
+async def test_a_rejected_request_is_not_a_refused_policy(tmp_path: Path) -> None:
+    gateway, report = Gateway(), tmp_path / "report.json"
+    gateway.fail_write(f"policyFragments/{proof.REFUSED}", 400, error=UNRELATED)
+    assert await run(gateway, "--run", "--report", str(report)) == 1
+
+    assert saved(report)["checks"] == {**CONFIRMED, "refusal": "notRun"}
+
+
+async def test_a_put_back_whose_request_is_rejected_shows_nothing(tmp_path: Path) -> None:
+    gateway, report = Gateway("rejectsTheRequest"), tmp_path / "report.json"
+    assert await run(gateway, "--run", "--report", str(report)) == 1
+
+    assert set(saved(report)["checks"].values()) == {"notRun"}
+
+
+async def test_refusal_is_not_confirmed_without_a_live_fragment_to_update(tmp_path: Path) -> None:
+    gateway, report = Gateway(), tmp_path / "report.json"
+    gateway.fail_write(f"apis/{proof.MODEL}/policies/policy", 400)
+    assert await run(gateway, "--run", "--report", str(report)) == 1
+
+    content = saved(report)
+    assert content["checks"] == {
+        "modelRoundTrip": "notRun",
+        "poolRoundTrip": "confirmed",
+        "refusal": "notRun",
+    }
+    refusal = [step["result"] for step in content["steps"] if step["check"] == "refusal"]
+    assert refusal == ["confirmed", "notRun"]
 
 
 async def test_a_policy_that_never_saves_leaves_its_check_not_run(tmp_path: Path) -> None:

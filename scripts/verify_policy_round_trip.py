@@ -104,9 +104,12 @@ class Report:
             # Azure's reason can name resources, so it's for the person running this only.
             print(f"Azure said: {error.message}", file=sys.stderr)
             detail, result = type(error).__name__, "notRun"
+        self.add(check, label, result, detail)
+        return result == "confirmed"
+
+    def add(self, check: str, label: str, result: str, detail: str) -> None:
         self.steps.append({"check": check, "step": label, "result": result, "detail": detail})
         print(f"{result:>9}  {check}: {label}. {detail}", flush=True)
-        return result == "confirmed"
 
     def result(self, check: str) -> str:
         results = {step["result"] for step in self.steps if step["check"] == check}
@@ -440,9 +443,12 @@ class Proof:
 
 
 def refused(error: DomainError) -> bool:
-    """Whether API Management read the policy and refused it, rather than failing to answer."""
+    """Whether API Management read the policy and refused it, by the code Azure gives for that.
 
-    return "ValidationError" in error.message or "(HTTP 400)" in error.message
+    A 400 alone doesn't say so: a request with a bad API version gets one with no policy read.
+    """
+
+    return error.details.get("code") == "ValidationError"
 
 
 def tenant_of(service: dict[str, Any]) -> str:
@@ -464,10 +470,11 @@ async def measure(
     await report.step(
         CHECKS[2], "A bad fragment under another name", proof.refused_under_another_name
     )
-    if kept is not None:
-        await report.step(
-            CHECKS[2], "A bad update to a live fragment", lambda: proof.refused_update(MODEL)
-        )
+    update = "A bad update to a live fragment"
+    if kept is None:
+        report.add(CHECKS[2], update, "notRun", "Skipped: the model's round trip didn't pass.")
+        return
+    await report.step(CHECKS[2], update, lambda: proof.refused_update(MODEL))
 
 
 def write_report(path: Path, content: dict[str, Any]) -> None:
