@@ -527,7 +527,8 @@ Every other tab takes a **Tag** filter, which works as the cost center filter do
 limit, for one department.
 
 A self-hosted gateway reports tokens for a grant, not for each call. So a tag from the token splits its
-calls, while its tokens and cost are under **Not recorded**, and its rows say **At least**.
+calls, while its tokens and cost are under **Not recorded**, and its rows say **At least**. A **Tag**
+filter for such a tag counts those calls, but leaves their tokens and cost out, and says so.
 
 ### Cost
 
