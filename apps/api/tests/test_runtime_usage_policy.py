@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import test_access_policy as models
 import test_mcp_access_policy as servers
-from mosaic_api.domain import GatewayRuntimeChoice, McpAuthMode
+from mosaic_api.domain import ApiShape, GatewayRuntimeChoice, McpAuthMode, ModelProvider
 from mosaic_api.integrations import runtime_usage_policy as written
 from mosaic_api.integrations.access_policy import render_governed_policy
 from mosaic_api.integrations.loganalytics import QueryWindow, Row, served_by
@@ -49,6 +49,26 @@ class Policies:
 
 def _model(runtime: str | None = RUNTIME, **snapshot: object) -> Policies:
     publication = models._publication(runtime_target=CHOICE if runtime else None)
+    result = render_governed_policy(
+        publication, models._snapshot(**snapshot), self_hosted_gateway=runtime
+    )
+    return _policies(result, publication.api_name)
+
+
+def _private(runtime: str = RUNTIME, **snapshot: object) -> Policies:
+    """A model on a server in the gateway's own network, which can answer with a redirect."""
+
+    publication = models._publication(
+        provider=ModelProvider.OPENAI_COMPATIBLE,
+        api_shape=ApiShape.OPENAI_CHAT,
+        deployment_name="fictional/Model-1",
+        api_name="mosaic-private-chat",
+        backend_key_name="mosaic-private-chat-key",
+        private_backend={
+            "server": "vllm", "address": "vllm.plant.internal:8443", "protection": "apiKey",
+        },
+        runtime_target=CHOICE,
+    )
     result = render_governed_policy(
         publication, models._snapshot(**snapshot), self_hosted_gateway=runtime
     )
@@ -135,6 +155,17 @@ def _section(policies: Policies, name: str) -> ET.Element:
     return found
 
 
+def _ending(policies: Policies, section: str) -> str:
+    """The outcome a section ends with. A replaced response has one of its own."""
+
+    [message] = [
+        text
+        for item in _section(policies, section).iterfind("trace/message")
+        if "mosaic-outcome v=1" in (text := item.text or "")
+    ]
+    return message
+
+
 async def _read(policies: Policies, traces: list[str], *, denied: bool = False) -> list[Row]:
     logs = FakeRuntimeLogs(traces=[TraceRow(WHEN, text) for text in traces])
     query = runtime_denials_query if denied else runtime_calls_query
@@ -146,11 +177,11 @@ async def _read(policies: Policies, traces: list[str], *, denied: bool = False) 
     )
 
 
-@pytest.mark.parametrize("render", [_model, _server])
+@pytest.mark.parametrize("render", [_model, _private, _server])
 async def test_a_served_call_reads_as_one_call(render: type) -> None:
     policies, call = render(), Call()
     [attribution] = _messages(policies.fragment, "attribution")
-    [outcome] = _messages(_section(policies, "outbound"), "outcome")
+    outcome = _ending(policies, "outbound")
     [row] = await _read(policies, [call.says(attribution), call.says(outcome)])
     assert (row["requests"], row["ok"], row["unknown"]) == (1, 1, 0)
     assert (row["g"], row["a"], row["api"]) == ("k-edge", "app-1", policies.api_name)
@@ -165,7 +196,7 @@ async def test_a_served_call_reads_as_one_call(render: type) -> None:
     assert (row["throttled"], row["backendThrottled"]) == (1, 1)
 
 
-@pytest.mark.parametrize("render", [_model, _server])
+@pytest.mark.parametrize("render", [_model, _private, _server])
 @pytest.mark.parametrize(
     ("status", "error", "counted"),
     [
@@ -183,13 +214,13 @@ async def test_a_call_an_error_ended_says_which(
     # A limit ends the call before it is forwarded, so there is no backend time to report.
     call = Call(status=status, error=error, forwarded_at=None)
     [attribution] = _messages(policies.fragment, "attribution")
-    [outcome] = _messages(_section(policies, "on-error"), "outcome")
+    outcome = _ending(policies, "on-error")
     [row] = await _read(policies, [call.says(attribution), call.says(outcome)])
     assert (row["requests"], row[counted]) == (1, 1)
     assert (row["backendTime"], row["backendThrottled"]) == (0, 0)
 
 
-@pytest.mark.parametrize("render", [_model, _server])
+@pytest.mark.parametrize("render", [_model, _private, _server])
 async def test_every_refusal_reads_as_one_refusal(render: type) -> None:
     policies = render()
     messages = [*_messages(policies.fragment, "deny"), *_messages(policies.api, "deny")]
@@ -201,7 +232,7 @@ async def test_every_refusal_reads_as_one_refusal(render: type) -> None:
         assert reason is not None and (row["reason"], row["requests"]) == (reason.group(1), 1)
 
 
-@pytest.mark.parametrize("render", [_model, _server])
+@pytest.mark.parametrize("render", [_model, _private, _server])
 async def test_setting_up_reporting_recognises_every_trace_the_policy_writes(render: type) -> None:
     policies, call = render(), Call()
     messages = [
@@ -221,7 +252,7 @@ async def test_setting_up_reporting_recognises_every_trace_the_policy_writes(ren
     assert await logs.query("component", other, start=start, end=end) == []
 
 
-@pytest.mark.parametrize("render", [_model, _server])
+@pytest.mark.parametrize("render", [_model, _private, _server])
 @pytest.mark.parametrize("gateway", [None, "managed", "other-edge"])
 async def test_a_call_on_another_gateway_is_never_counted(
     render: type, gateway: str | None
@@ -241,27 +272,48 @@ async def test_a_token_no_policy_accepted_is_a_refusal() -> None:
     assert (row["reason"], row["requests"]) == ("token-invalid", 1)
 
 
+async def test_a_redirect_the_policy_stops_counts_as_the_502_the_caller_got() -> None:
+    policies = _private()
+    [stopped] = [
+        when for when in _section(policies, "outbound").iterfind("choose/when")
+        if when.find("return-response") is not None
+    ]
+    # The call ends at the replaced response, so its outcome has to come first.
+    assert [step.tag for step in stopped] == ["trace", "return-response"]
+    [outcome] = _messages(stopped, "outcome")
+    [attribution] = _messages(policies.fragment, "attribution")
+    call = Call(status=307)
+    said = call.says(outcome)
+    assert " s=502 b=307 " in said
+    [row] = await _read(policies, [call.says(attribution), said])
+    assert (row["requests"], row["serverErrors"], row["ok"], row["unknown"]) == (1, 1, 0, 0)
+    assert row["backendTime"] == 860
+
+
+@pytest.mark.parametrize(
+    ("render", "api"), [(_model, "mosaic-model"), (_private, "mosaic-private-chat")]
+)
 @pytest.mark.parametrize("enforced", [True, False])
-def test_tokens_name_their_grant_api_and_gateway(enforced: bool) -> None:
+def test_tokens_name_their_grant_api_and_gateway(render: type, api: str, enforced: bool) -> None:
     limits = {} if enforced else {"publication_enforcement": None}
-    [metric] = _model(**limits).fragment.iter("llm-emit-token-metric")
+    [metric] = render(**limits).fragment.iter("llm-emit-token-metric")
     dimensions = {item.attrib["name"]: item.attrib["value"] for item in metric}
     # API Management accepts at most five.
     assert list(dimensions) == ["Publication", "Deployment", "Grant", "Api", "Runtime"]
     assert dimensions["Grant"] == '@((string)context.Variables["mosaic-grant"])'
-    assert dimensions["Api"] == '@("mosaic-model")'
+    assert dimensions["Api"] == f'@("{api}")'
     assert dimensions["Runtime"] == f'@("{SERVICE}/" + {written._SERVED_BY})'
     assert not list(_server().fragment.iter("llm-emit-token-metric"))
 
 
-@pytest.mark.parametrize("render", [_model, _server])
+@pytest.mark.parametrize("render", [_model, _private, _server])
 def test_the_policy_never_reads_a_body_and_ends_with_its_outcome(render: type) -> None:
     policies = render()
     for name in ("outbound", "on-error"):
         *_, last = _section(policies, name)
         assert last.tag == "trace" and last.attrib["severity"] == "information"
-        [message] = _messages(_section(policies, name), "outcome")
-        assert ".Body" not in message
+        assert last.findtext("message") == _ending(policies, name)
+        assert all(".Body" not in text for text in _messages(_section(policies, name), "outcome"))
     *_, last = _section(policies, "inbound")
     assert (last.tag, last.attrib["name"]) == ("set-variable", "mosaic-forwarded-at")
     kinds = [attributes.get("trace") for _, attributes in policies.facets]

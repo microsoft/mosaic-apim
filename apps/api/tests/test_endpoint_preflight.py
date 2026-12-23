@@ -13,11 +13,13 @@ from conftest import build_aoai_arm_client
 from mosaic_api.domain import (
     CognitiveServicesResourceId,
     EndpointAccess,
+    GatewayRuntimeAccess,
     ModelEndpointCapabilities,
 )
 from mosaic_api.endpoint_readiness import (
     ENDPOINT_READINESS_RULES_REVISION,
     endpoint_access_view,
+    runtime_access_view,
 )
 from mosaic_api.integrations.aoai import CognitiveServicesClient, run_endpoint_preflight
 from mosaic_api.integrations.aoai.preflight import _capabilities
@@ -133,3 +135,12 @@ def test_readiness_projection_never_upgrades_legacy_evidence(
     assert "freshness" not in before
     if "rulesRevision" not in fields:
         assert "rulesRevision" not in before
+
+
+def test_a_gateway_result_saved_without_a_time_is_still_out_of_date() -> None:
+    # What a publication's review warns about, as "Runtime access check out of date".
+    access = GatewayRuntimeAccess(
+        gateway_id="gateway", gateway_name="Gateway", message="A prior attempt could not finish"
+    )
+
+    assert runtime_access_view(access).freshness == "stale"

@@ -1543,6 +1543,17 @@ describe('ModelsPage model endpoints', () => {
     expect(api.registerModelEndpoint).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['a Commercial account', {}, true],
+    ['an Azure Government account', { azureCloud: 'government', azureConnectionId: 'connection-gov' }, true],
+    ['an account reached with an API key', { azureResourceId: null, authMode: 'apiKey' }, false],
+  ] as const)('offers model discovery only where MOSAIC can read the catalog: %s', async (_, overrides, offered) => {
+    api.listModelEndpoints.mockResolvedValue([modelEndpoint(overrides)])
+    renderPage('/models?tab=endpoints&selected=endpoint_1')
+    const details = await screen.findByRole('region', { name: 'Model endpoint details' })
+    expect(within(details).queryAllByRole('button', { name: 'Model discovery' })).toHaveLength(offered ? 1 : 0)
+  })
+
   it('registers a discovered resource before deployment and keeps it when deployment is cancelled', async () => {
     const user = userEvent.setup()
     const registered = modelEndpoint({ managementMode: 'observe' })
@@ -3182,6 +3193,17 @@ describe('ModelsPage model endpoints', () => {
       expect(screen.getByRole('button', { name: 'Check configuration' })).toBeVisible()
       expect(screen.queryByRole('heading', { name: 'Access' })).not.toBeInTheDocument()
     })
+
+    it.each([['neverChecked', 0], ['stale', 1]] as const)(
+      'follows the API when it calls a blocked endpoint %s', async (freshness, outOfDate) => {
+        const endpoint = chatEndpoint(['Calls reach only the approved host'])
+        api.listModelEndpoints.mockResolvedValue([{ ...endpoint, access: { ...endpoint.access, freshness } }])
+        renderPage('/models?tab=endpoints')
+        // Its recorded status is always "Not checked"; the badge by its name says it too, or not.
+        expect(await screen.findAllByText('Not checked')).toHaveLength(2 - outOfDate)
+        expect(screen.queryAllByText('Check out of date')).toHaveLength(outOfDate)
+      },
+    )
 
     it('shows ordinary key and gateway access once every check is proven', async () => {
       const user = userEvent.setup()

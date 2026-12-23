@@ -66,6 +66,10 @@ RECOGNIZED_PROVIDERS: dict[str, str] = {
     ANTHROPIC_CLOUD: ANTHROPIC_LABEL,
     OPENAI_CLOUD: OPENAI_LABEL,
 }
+# A model server in the customer's own network is in no cloud MOSAIC can price, and has no public
+# price. It costs what its GPUs cost, which an administrator enters as a monthly amount.
+SELF_HOSTED_CLOUD = "self-hosted"
+SELF_HOSTED_TYPE = "SelfHosted"
 CLOUD_KEY = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 _CLOUD_KEY_PATTERN = r"^[a-z0-9][a-z0-9-]{0,39}$"
 _REGION_PATTERN = r"^[a-z0-9]{1,40}$"
@@ -86,8 +90,14 @@ DEPLOYMENT_TYPES: tuple[str, ...] = (
     "ProvisionedManaged",
     "DeveloperTier",
 )
+# The types that cost their capacity, whatever they serve.
 PROVISIONED_TYPES = frozenset(
-    {"globalprovisionedmanaged", "datazoneprovisionedmanaged", "provisionedmanaged"}
+    {
+        "globalprovisionedmanaged",
+        "datazoneprovisionedmanaged",
+        "provisionedmanaged",
+        SELF_HOSTED_TYPE.lower(),
+    }
 )
 
 UnpricedReason = Literal[
@@ -105,6 +115,9 @@ UnpricedReason = Literal[
 PriceOrigin = Literal["seed", "admin", "billing"]
 PricingBasis = Literal["publicSeed", "customManual", "billingDerived", "mixed"]
 CloudSource = Literal["detected", "override"]
+SELF_HOSTED_HAS_NO_PTUS = (
+    "A model on your own servers has no PTUs. Enter a monthly amount for its GPU capacity"
+)
 BEDROCK_COST_NOTE = (
     "Standalone Bedrock cost is unknown: gateway logs do not distinguish cache reads, cache "
     "writes and uncached input. Reported spend excludes these calls and is incomplete."
@@ -127,6 +140,8 @@ def pricing_basis_for_origins(origins: Iterable[PriceOrigin]) -> PricingBasis:
 def cloud_label(cloud: str | None) -> str:
     if cloud is None:
         return "an unknown cloud"
+    if cloud == SELF_HOSTED_CLOUD:
+        return "Self-hosted"
     return BUILT_IN_CLOUDS.get(cloud) or RECOGNIZED_PROVIDERS.get(cloud, cloud)
 
 
@@ -169,7 +184,7 @@ def canonical_deployment_type(value: str | None) -> str | None:
     if value is None or not value.strip():
         return None
     folded = _compact(value)
-    for known in DEPLOYMENT_TYPES:
+    for known in (*DEPLOYMENT_TYPES, SELF_HOSTED_TYPE):
         if _compact(known) == folded:
             return known
     return value.strip()
@@ -196,6 +211,16 @@ def detect_cloud(endpoint_url: str | None) -> str | None:
     if is_openai_host(host):
         return OPENAI_CLOUD
     return None
+
+
+def endpoint_cloud(endpoint: ModelEndpoint) -> str | None:
+    """The cloud MOSAIC works out for an endpoint, before anything an administrator sets."""
+
+    if endpoint.self_hosted is not None:
+        return SELF_HOSTED_CLOUD
+    if endpoint.azure_resource_id:
+        return endpoint.azure_cloud
+    return detect_cloud(str(endpoint.endpoint))
 
 
 # -- the seed file ---------------------------------------------------------------------------
@@ -485,6 +510,8 @@ class PriceCreate(MosaicModel):
             raise ValueError("A monthly amount is for one deployment, so choose the deployment")
         if self.monthly_amount is not None and self.ptu_hourly is not None:
             raise ValueError("Enter a PTU hourly rate or a monthly amount, not both")
+        if self.ptu_hourly is not None and self.deployment_type == SELF_HOSTED_TYPE:
+            raise ValueError(SELF_HOSTED_HAS_NO_PTUS)
         if reserved and self.deployment is None and not is_provisioned(self.deployment_type):
             raise ValueError("A PTU rate needs a provisioned deployment type")
         if self.model == WILDCARD_MODEL and self.deployment is None and self.publisher is None:
@@ -777,9 +804,7 @@ def deployment_facts(
     """One deployment's facts: what Azure reports, then what an administrator filled in."""
 
     name = observed.deployment_name if observed else declared.deployment_name if declared else ""
-    detected = (
-        endpoint.azure_cloud if endpoint.azure_resource_id else detect_cloud(str(endpoint.endpoint))
-    )
+    detected = endpoint_cloud(endpoint)
     override = settings.cloud if settings else None
     region = (settings.region if settings else None) or normalize_region(
         endpoint.capabilities.location
@@ -795,7 +820,9 @@ def deployment_facts(
     deployment_type = canonical_deployment_type(observed.sku_name) if observed else None
     type_source: Literal["observed", "admin"] | None = "observed" if deployment_type else None
     capacity = observed.sku_capacity if observed else None
-    if deployment_type is None and authored is not None and authored.deployment_type:
+    if endpoint.self_hosted is not None:
+        deployment_type, type_source, capacity = SELF_HOSTED_TYPE, "observed", None
+    elif deployment_type is None and authored is not None and authored.deployment_type:
         deployment_type = canonical_deployment_type(authored.deployment_type)
         type_source = "admin"
         capacity = authored.capacity
@@ -1012,6 +1039,12 @@ class PriceBook:
                     "capacity, or a monthly amount for it.",
                 )
             return PriceMatch(entry)
+        if facts.deployment_type == SELF_HOSTED_TYPE and not applicable:
+            return Unpriced(
+                "noPrice",
+                f"No public price covers a model on your own servers. Enter a monthly amount for "
+                f"{facts.deployment_name}'s GPU capacity.",
+            )
         if facts.cloud is None:
             return Unpriced(
                 "noCloud",

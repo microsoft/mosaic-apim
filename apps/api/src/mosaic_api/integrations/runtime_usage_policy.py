@@ -83,38 +83,58 @@ def place_traces(document: ET.Element, api_name: str, gateway_id: str) -> None:
         message.text = f"@({said} + {_place(api_name, gateway_id)})"
 
 
+def _outcome(place: str, status: str, backend_status: str, error: str) -> ET.Element:
+    trace = ET.Element("trace", {"source": "mosaic", "severity": "information"})
+    ET.SubElement(trace, "message").text = "@(" + " + ".join([
+        f'"{OUTCOME_TRACE_PREFIX}"',
+        place,
+        *trace_pairs("outcome", [
+            ("s", status),
+            ("b", backend_status),
+            ("t", f"{_ELAPSED}.ToString()"),
+            ("d", _BACKEND_TIME),
+            ("e", error),
+        ]),
+    ]) + ")"
+    return trace
+
+
 def add_outcome_traces(api_policy: ET.Element, api_name: str, gateway_id: str) -> None:
     """Record how each call was answered: as its response leaves, or when an error ends it.
 
     A call MOSAIC refuses never gets here, because ``return-response`` ends it. Its denial trace
-    already says how it was answered. Only the status and the clock are read. Touching the body
-    would make the gateway buffer a streamed response.
+    already says how it was answered. A response the policy replaces on its way out ends the call
+    the same way, so its outcome is recorded just before, with the status the caller will get.
+    Only the status and the clock are read. Touching the body would make the gateway buffer a
+    streamed response.
     """
 
     inbound = api_policy.find("inbound")
     if inbound is None:
         raise ValueError("The API policy has no inbound section")
     ET.SubElement(inbound, "set-variable", {"name": _FORWARDED_AT, "value": f"@({_ELAPSED})"})
+    place = _place(api_name, gateway_id)
     for section, backend_status, error in (
         # What the backend answered is only known where its response is being passed on.
-        ("outbound", _STATUS, None),
-        ("on-error", None, _ERROR_SOURCE),
+        ("outbound", _STATUS, _literal("")),
+        ("on-error", _literal(""), _ERROR_SOURCE),
     ):
         parent = api_policy.find(section)
         if parent is None:
             raise ValueError(f"The API policy has no {section} section")
-        trace = ET.SubElement(parent, "trace", {"source": "mosaic", "severity": "information"})
-        ET.SubElement(trace, "message").text = "@(" + " + ".join([
-            f'"{OUTCOME_TRACE_PREFIX}"',
-            _place(api_name, gateway_id),
-            *trace_pairs("outcome", [
-                ("s", _STATUS),
-                ("b", backend_status or _literal("")),
-                ("t", f"{_ELAPSED}.ToString()"),
-                ("d", _BACKEND_TIME),
-                ("e", error or _literal("")),
-            ]),
-        ]) + ")"
+        for step in list(parent.iter()):
+            for index, child in enumerate(list(step)):
+                if child.tag != "return-response":
+                    continue
+                status = child.find("set-status")
+                if status is None:
+                    raise ValueError(f"A response replaced in {section} names no status")
+                step.insert(
+                    index, _outcome(place, _literal(status.attrib["code"]), backend_status, error)
+                )
+                # Nothing after it runs.
+                break
+        parent.append(_outcome(place, _STATUS, backend_status, error))
 
 
 def add_token_dimensions(metric: ET.Element, api_name: str, gateway_id: str) -> None:

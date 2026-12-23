@@ -51,7 +51,6 @@ from mosaic_api.integrations.pool_policy import (
     ATTEMPT_TRACE_SUMMARY,
     NOT_FOUND_BODY,
     PoolRoute,
-    PoolTarget,
     render_pool_policy,
 )
 from mosaic_api.model_pools import (
@@ -86,6 +85,7 @@ from mosaic_api.repositories.cosmos import CosmosRepositoryBase
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.model_endpoints import ModelEndpointService
 from mosaic_api.services.model_pools import _gateway_readiness, intent_digest
+from pool_targets import azure_target
 from pydantic import ValidationError as SchemaError
 
 # A tenant ID like Entra's: a governed pool's Entra policy names the tenant whose tokens it takes.
@@ -1493,8 +1493,12 @@ async def test_a_replan_warns_that_applying_replaces_policy_edits_made_outside_m
 
     await estate.publish(pool.id)
     published = await estate.pool(pool.id)
-    assert published.applied_policy_sha256 == content_digest(_policy(estate.apim, api_policy))
-    assert published.applied_fragment_sha256 == content_digest(_policy(estate.apim, fragment))
+    # API Management re-indents what it stores, so the digests are of what it returns. Digests of
+    # the text MOSAIC wrote would report an edit on every replan.
+    returned = estate.apim.returned_policy
+    assert returned(api_policy) != _policy(estate.apim, api_policy)
+    assert published.applied_policy_sha256 == content_digest(returned(api_policy))
+    assert published.applied_fragment_sha256 == content_digest(returned(fragment))
     assert _drift(await estate.service.plan(ACTOR, pool.id)) == []
 
     _edit(estate.apim, api_policy)
@@ -2254,7 +2258,7 @@ async def test_the_reaper_closes_a_pool_run_that_lost_its_lock(estate: Estate) -
 def _route(
     model_id: str, public_name: str, *targets: tuple[str, str], attempts: int | None = None
 ) -> PoolRoute:
-    resolved = tuple(PoolTarget(backend, deployment) for backend, deployment in targets)
+    resolved = tuple(azure_target(backend, deployment) for backend, deployment in targets)
     return PoolRoute(model_id, public_name, resolved, attempts or len(resolved))
 
 

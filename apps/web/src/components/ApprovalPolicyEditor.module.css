@@ -31,7 +31,7 @@
 .typed { display: grid; gap: 6px; padding: 12px 18px; border: 1px dashed var(--mosaic-border); border-radius: 14px; color: var(--mosaic-text-muted); line-height: 1.5; }
 
 .big { font-size: 18px; font-weight: 500; line-height: 1.4; }
-.scroll { overflow-x: auto; }
+.scroll { position: relative; overflow-x: auto; }
 .table { width: 100%; border-collapse: collapse; text-align: left; }
 .table th { font-weight: 600; }
 .table thead th { font-size: 13px; color: var(--mosaic-text-muted); }
@@ -47,7 +47,8 @@
   .fieldLabel { padding-top: 0; }
   /* Each request becomes a short stack, so the reason isn't off to the side. */
   .table, .table tbody, .table tr, .table th, .table td { display: block; }
-  .table thead { display: none; }
+  /* Out of sight, but still there for a screen reader to name each value by. */
+  .table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .table tr { display: grid; gap: 6px; padding: 12px 0; border-bottom: 1px solid var(--mosaic-border-soft); }
   .table th, .table td { padding: 0; border: 0; background: none; }
 }

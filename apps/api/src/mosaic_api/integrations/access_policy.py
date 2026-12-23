@@ -84,9 +84,11 @@ from mosaic_api.integrations.chat_policy import (
     CHAT_REMOVED_RESPONSE_HEADERS,
     CHAT_REQUEST_REFUSED,
     append_chat_route,
+    append_client_certificate,
     append_owned_forward,
     chat_forward_notes,
     chat_request_guard,
+    describe_private_sign_in,
     is_external_chat,
 )
 from mosaic_api.integrations.loganalytics.runtime_kql import OUTCOME_TRACE_PREFIX
@@ -96,7 +98,8 @@ from mosaic_api.integrations.policy import (
     _serialize,
     _token_limit_attributes,
     add_shape_headers,
-    managed_identity_resource,
+    append_azure_identity,
+    publication_backend,
     shape_removed_headers,
 )
 from mosaic_api.integrations.runtime_usage_policy import (
@@ -2533,20 +2536,31 @@ def render_governed_policy(
     delegated_scope: str = "Models.Invoke",
     application_role: str = "Models.Invoke.Application",
     self_hosted_gateway: str | None = None,
+    endpoint_name: str | None = None,
+    backend_url: str | None = None,
 ) -> PublicationPolicy:
     """Return in-process XML and redacted facets; reject unsafe intent with ValidationError.
 
     The supplied snapshot, rather than mutable publication access settings or grants, is the
     authority for this rendering. Only the publication's identity and routing metadata are used.
+    ``endpoint_name`` and ``backend_url`` are its endpoint's, where the caller has them.
     """
     vertex = is_vertex(publication)
     if vertex and publication.backend_key_name is not None:
         raise ValidationError("MOSAIC signs in to Google without a key and never sends one.")
     external_chat = is_external_chat(publication)
-    if external_chat and publication.backend_key_name is None:
+    private = publication.private_backend
+    if private is not None and (not external_chat or self_hosted_gateway is None):
         raise ValidationError(
-            "An OpenAI-compatible endpoint is published with a key from Key Vault. MOSAIC never "
-            "sends it the gateway's Azure identity."
+            "A self-hosted model server is called only through the self-hosted gateway it was "
+            "approved for."
+        )
+    if (private is not None and private.protection == "apiKey") != (
+        private is not None and publication.backend_key_name is not None
+    ):
+        raise ValidationError(
+            "This model server's sign-in changed after the model was published. Remove the "
+            "publication and publish the model again."
         )
     _validate(publication, snapshot)
     if publication.is_self_hosted() != (self_hosted_gateway is not None):
@@ -2621,7 +2635,7 @@ def render_governed_policy(
             },
         )
         key_name = publication.backend_key_name
-        if key_name is not None or vertex:
+        if key_name is not None or private is not None or vertex:
             # A key-authenticated backend could honour a credential the managed identity path
             # never had to remove, so every one goes before the gateway's key is set (ADR 0018).
             strip_caller_credentials(
@@ -2655,18 +2669,16 @@ def render_governed_policy(
             append_vertex_route(fragment, publication)
         if key_name is not None:
             set_backend_key(fragment, shape=publication.api_shape, named_value=key_name)
+        elif private is not None:
+            # Never the gateway's Azure identity: the server isn't Azure's.
+            append_client_certificate(fragment, private)
         elif publication.vertex is None:
-            auth_attributes = {
-                "resource": managed_identity_resource(
-                    publication.api_shape, azure_cloud=snapshot.azure_cloud
-                )
-            }
-            if self_hosted_gateway is not None:
-                auth_attributes["authentication-provider"] = "WorkloadIdentity"
-            ET.SubElement(
+            append_azure_identity(
                 fragment,
-                "authentication-managed-identity",
-                auth_attributes,
+                [publication_backend(publication, endpoint_name, backend_url)],
+                shape=publication.api_shape,
+                azure_cloud=snapshot.azure_cloud,
+                self_hosted=self_hosted_gateway is not None,
             )
         ET.SubElement(fragment, "set-backend-service", {"backend-id": publication.backend_name})
         # A self-hosted gateway's tokens are only ever in this metric. The managed gateway's are in
@@ -2700,6 +2712,9 @@ def render_governed_policy(
             reason="wrong-runtime",
             message="This API is not available on this gateway.",
         )
+    # An Azure OpenAI client always sends api-version. OpenAI clients, which private model servers
+    # are called with, never do.
+    if self_hosted_gateway is not None and not external_chat:
         _reject(
             inbound,
             _expression([
@@ -2793,6 +2808,8 @@ def render_governed_policy(
                         "inherited-backend": "intentionally replaced"},
             managed_by_mosaic=True,
         ))
+    if private is not None and (sign_in := describe_private_sign_in(private)) is not None:
+        facets.append(sign_in)
     return PublicationPolicy(
         fragment_xml=fragment_xml,
         api_policy_xml=api_policy_xml,

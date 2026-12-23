@@ -51,11 +51,23 @@ def runtime_access_view(access: GatewayRuntimeAccess) -> GatewayRuntimeAccessVie
     )
 
 
+def _awaits_first_check(endpoint: ModelEndpoint) -> bool:
+    """Whether an external endpoint's message is why publishing is blocked, not a check's result.
+
+    MOSAIC saves those reasons without checking anything, and dates every check of such an endpoint.
+    """
+
+    return endpoint.is_governed_external() and endpoint.access.checked_at is None
+
+
 def model_endpoint_view(endpoint: ModelEndpoint) -> ModelEndpointView:
+    access = endpoint_access_view(endpoint.access)
+    if _awaits_first_check(endpoint):
+        access = access.model_copy(update={"freshness": ReadinessFreshness.NEVER_CHECKED})
     return ModelEndpointView.model_validate(
         {
             **endpoint.model_dump(by_alias=False),
-            "access": endpoint_access_view(endpoint.access),
+            "access": access,
             "runtime_access": [runtime_access_view(row) for row in endpoint.runtime_access],
         }
     )

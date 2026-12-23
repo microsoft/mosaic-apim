@@ -1,10 +1,13 @@
 import hashlib
 import xml.etree.ElementTree as ET
+from collections.abc import Sequence
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from mosaic_api.clouds import AzureCloud, azure_ai_cloud, cloud_profile
 from mosaic_api.domain import (
     ApiShape,
+    ModelProvider,
     PolicyFacet,
     PolicyPreview,
     PolicyPreviewRequest,
@@ -85,6 +88,9 @@ ANTHROPIC_MANAGED_IDENTITY_RESOURCE = "https://ai.azure.com"
 # supplies this only when a request doesn't.
 ANTHROPIC_VERSION = "2023-06-01"
 METRIC_NAMESPACE = "mosaic"
+# The only providers whose endpoints take the gateway's own Azure identity. The token opens every
+# Azure AI resource the gateway can call, so no one else may receive it.
+AZURE_IDENTITY_PROVIDERS = frozenset({ModelProvider.AZURE_OPENAI, ModelProvider.AZURE_AI_FOUNDRY})
 
 
 def managed_identity_resource(
@@ -95,8 +101,17 @@ def managed_identity_resource(
 
     if backend_url is not None:
         detected = azure_ai_cloud(backend_url)
-        if detected is None:
-            raise ValueError("Backend managed identity requires a verified Azure AI host")
+        parts = urlsplit(backend_url)
+        # The host alone isn't enough: the token must be encrypted on the way, reach the port the
+        # service listens on, and not share an address with someone else's credentials.
+        if (
+            detected is None
+            or parts.scheme != "https"
+            or parts.port not in {None, 443}
+            or parts.username is not None
+            or parts.password is not None
+        ):
+            raise ValueError("Backend managed identity requires a verified https Azure AI address")
         if azure_cloud is not None and azure_cloud != detected:
             raise ValueError("Backend URL and Azure cloud do not match")
         azure_cloud = detected
@@ -107,6 +122,67 @@ def managed_identity_resource(
             raise ValueError("Anthropic managed identity is not verified in Azure Government")
         return ANTHROPIC_MANAGED_IDENTITY_RESOURCE
     return profile.cognitive_audience
+
+
+@dataclass(frozen=True)
+class IdentityBackend:
+    """A model backend the gateway is about to sign in to with its own Azure identity.
+
+    ``name`` is what an administrator knows its endpoint by, for a refusal to say. ``provider`` is
+    None when MOSAIC doesn't know it, which is refused. ``url`` is where requests are sent, when
+    the caller knows it.
+    """
+
+    name: str
+    provider: str | None
+    url: str | None = None
+
+
+def append_azure_identity(
+    parent: ET.Element,
+    backends: Sequence[IdentityBackend],
+    *,
+    shape: str | None,
+    azure_cloud: AzureCloud,
+    token_variable: str | None = None,
+    self_hosted: bool = False,
+) -> None:
+    """Sign in to model backends with the gateway's Azure identity, or refuse.
+
+    This is the only code that does so for a model, and it writes nothing unless every backend is
+    known to be Azure OpenAI or Foundry. So a record that lacks its provider's own sign-in, or
+    a provider added later, gets a refusal and never the token (ADR 0018). ``token_variable`` keeps
+    the token in a variable for a pool whose attempts each set their own credential.
+    """
+
+    if not backends:
+        raise ValidationError(
+            "MOSAIC never sends the gateway's Azure identity to an endpoint it can't name."
+        )
+    for backend in backends:
+        if backend.provider not in AZURE_IDENTITY_PROVIDERS:
+            raise ValidationError(
+                f"MOSAIC never sends the gateway's Azure identity to {backend.name}: its record "
+                "doesn't say it's an Azure OpenAI or Foundry endpoint, or name another way to "
+                "sign in. Remove the endpoint and register it again.",
+                details={"endpoint": backend.name},
+            )
+        if backend.url is None:
+            continue
+        try:
+            managed_identity_resource(shape, azure_cloud=azure_cloud, backend_url=backend.url)
+        except ValueError as error:
+            raise ValidationError(
+                f"MOSAIC never sends the gateway's Azure identity to {backend.name}: its address "
+                "isn't an https Azure AI address in the gateway's cloud.",
+                details={"endpoint": backend.name},
+            ) from error
+    attributes = {"resource": managed_identity_resource(shape, azure_cloud=azure_cloud)}
+    if token_variable is not None:
+        attributes["output-token-variable-name"] = token_variable
+    if self_hosted:
+        attributes["authentication-provider"] = "WorkloadIdentity"
+    ET.SubElement(parent, "authentication-managed-identity", attributes)
 
 
 def add_shape_headers(parent: ET.Element, shape: str | None) -> None:
@@ -132,6 +208,18 @@ def shape_removed_headers(shape: str | None) -> tuple[str, ...]:
     return ("x-api-key",) if shape == ApiShape.ANTHROPIC_MESSAGES else ()
 
 
+def publication_backend(
+    publication: Publication, endpoint_name: str | None, backend_url: str | None
+) -> IdentityBackend:
+    """Where a publication without a key would send the gateway's Azure identity.
+
+    The provider is always the one the publication was created with, never the caller's claim.
+    """
+
+    name = endpoint_name or f"the endpoint behind {publication.display_name}"
+    return IdentityBackend(name, publication.provider, backend_url)
+
+
 @dataclass(frozen=True)
 class PublicationPolicy:
     """The two documents a publication writes, reduced to facets before they leave this module.
@@ -148,7 +236,12 @@ class PublicationPolicy:
     unrecognized_elements: list[str]
 
 
-def render_publication_policy(publication: Publication) -> PublicationPolicy:
+def render_publication_policy(
+    publication: Publication,
+    *,
+    endpoint_name: str | None = None,
+    backend_url: str | None = None,
+) -> PublicationPolicy:
     """Author the enforcement fragment and the thin API policy that includes it.
 
     Enforcement lives in the fragment rather than the API policy document so that the ownership
@@ -157,7 +250,9 @@ def render_publication_policy(publication: Publication) -> PublicationPolicy:
 
     A publication whose endpoint is reached with an API key authenticates with that key rather than
     the gateway's managed identity: every caller credential is removed and the key header is set
-    from the publication's Key Vault-backed named value (ADR 0018).
+    from the publication's Key Vault-backed named value (ADR 0018). Without a key, only an Azure
+    OpenAI or Foundry endpoint is published. ``endpoint_name`` and ``backend_url`` are the
+    endpoint's, where the caller has them.
     """
 
     if publication.api_shape in {ApiShape.VERTEX_GEMINI, ApiShape.OPENAI_CHAT}:
@@ -177,12 +272,11 @@ def render_publication_policy(publication: Publication) -> PublicationPolicy:
     if key_name is not None:
         set_backend_key(fragment, shape=publication.api_shape, named_value=key_name)
     else:
-        ET.SubElement(
+        append_azure_identity(
             fragment,
-            "authentication-managed-identity",
-            {"resource": managed_identity_resource(
-                publication.api_shape, azure_cloud=publication.azure_cloud
-            )},
+            [publication_backend(publication, endpoint_name, backend_url)],
+            shape=publication.api_shape,
+            azure_cloud=publication.azure_cloud,
         )
     append_publication_route(fragment, publication)
     ET.SubElement(fragment, "set-backend-service", {"backend-id": publication.backend_name})

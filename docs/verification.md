@@ -220,8 +220,8 @@ hold access through a group. No live result is recorded for this yet.
 
 ## Models outside Azure
 
-Apply opens for an OpenAI-compatible endpoint or Vertex AI only when each check below has evidence
-from a real gateway ([ADR 0037](adr/0037-forwarding-to-openai-compatible-endpoints.md)). Offline
+Apply opens for the OpenAI API, an OpenAI-compatible endpoint or Vertex AI only when each check below has
+evidence from a real gateway ([ADR 0037](adr/0037-forwarding-to-openai-compatible-endpoints.md)). Offline
 tests don't count. To confirm a check, add its dated result here with an anchor, and name that
 anchor in `RUNTIME_PROOFS`.
 
@@ -235,7 +235,8 @@ and removes it at the end. It needs:
 - a random key for the pretend model. The gateway holds it for the length of the run, or reads it
   from Key Vault if you give a secret URI;
 - a host you own that answers HTTPS with a certificate for another name. The script reads its reply
-  first, so it can tell that server's answer from the gateway's.
+  first, so it can tell that server's answer from the gateway's. If you leave it out, the script skips
+  that step, calls no other server, and reports the check that contains it as not run.
 
 Without `--run` it only reads, and says whether the gateway is ready. Remove the pretend model
 afterward.
@@ -244,18 +245,20 @@ Add `--provider openAi` to run them for the OpenAI API, along with the check onl
 calls report their tokens**. It still calls the pretend model, and nothing reaches OpenAI. It confirms
 that the gateway asks for token counts on a streamed call and changes nothing else in it, keeps the
 caller's other stream options, leaves other calls as they were sent, and refuses a call it can't add the
-field to.
+field to or that names a field twice.
 
 | Format | Check | Result |
 | --- | --- | --- |
 | OpenAI-compatible | Calls reach only the approved host | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
 | OpenAI-compatible | The key can't be sent anywhere else | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
 | OpenAI-compatible | Token limits and usage | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
-| OpenAI API | The three checks above, which it shares | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
-| OpenAI API | Streamed calls report their tokens | Not run |
+| OpenAI API | The three checks above, which it shares | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22), with the OpenAI-compatible policy |
+| OpenAI API | Streamed calls report their tokens | [Confirmed, 23 December 2026](#openai-stream-usage-proof-2026-12-23) |
 | Vertex AI | Calls reach only Google | Not run |
 | Vertex AI | Keyless sign-in to Google | Not run |
 | Vertex AI | Token limits and usage | Not run |
+
+[Self-hosted vLLM and NVIDIA NIM servers](#self-hosted-model-servers) have checks of their own.
 
 <a id="compatible-chat-proof-2026-12-22"></a>
 
@@ -282,13 +285,59 @@ tried; Microsoft documents the token policies for them. The key was held by the 
 and not read from Key Vault, which is how other key-based publications already work. The gateway
 didn't have MOSAIC's budget lists, so the policy ran with empty ones.
 
+<a id="openai-stream-usage-proof-2026-12-23"></a>
+
+### Streamed calls to the OpenAI API, 23 December 2026
+
+`scripts\verify_compatible_chat.py --provider openAi`, at commit `1ca3c81`, ran against the same
+Developer-tier gateway from 02:36 to 02:43 UTC. It used the policy MOSAIC writes for the OpenAI API at
+`74edc20`, with the pretend model behind it. **Streamed calls report their tokens** passed every step:
+
+| What was sent | What the gateway did |
+| --- | --- |
+| A streamed call that didn't ask for token counts | It added `stream_options.include_usage`. The rest arrived unchanged as text, including a message that is only a timestamp, an escaped letter, `1.0` and unusual spacing. The stream ended with the counts and an empty `choices` list |
+| Streamed calls with other stream options, with counts turned off, or with `null` options | The other options arrived, and the counts were turned on. Nothing else changed |
+| An ordinary call, one with streaming off, and one that already asked | Each arrived character for character |
+| Streamed calls whose `stream_options` isn't an object, and calls that named `stream` twice, in either order | Each got a `400`, and none reached the model |
+
+This run confirms that one check. Apply for the OpenAI API depends on four, and the other three keep
+their record from 22 December, when the gateway had the policy for OpenAI-compatible endpoints:
+
+| Check | Recorded by | What this run adds, with the policy for the OpenAI API |
+| --- | --- | --- |
+| Calls reach only the approved host | [22 December](#compatible-chat-proof-2026-12-22) | Its steps passed again |
+| The key can't be sent anywhere else | [22 December](#compatible-chat-proof-2026-12-22) | **Not run as a whole.** The redirect step passed, and the certificate step was skipped |
+| Token limits and usage | [22 December](#compatible-chat-proof-2026-12-22) | Its steps passed again, and streamed calls were logged with their exact token counts |
+| Streamed calls report their tokens | This run | Every step passed |
+
+So the certificate step has never been measured separately for the OpenAI API. MOSAIC writes the same
+certificate settings on every backend, which is why the check is shared.
+
+Afterward, everything it added was gone. The gateway and its resource group held the same 60 items as
+before, and none had changed.
+
+**What this doesn't show.** Nothing was sent to OpenAI, so how it answers the added field comes from its
+documentation. Other tiers weren't tried, and the gateway held the key for the run instead of reading it
+from Key Vault.
+
 ## Pools and US-only models that set a field
 
 **Not run.** A pool can set `model` in a request, and US-only processing sets `inference_geo`
 ([ADR 0024](adr/0024-model-pools.md#setting-a-field-in-a-request-body)). Offline tests run the same
 expressions as C# with the real JSON library, but no gateway has run them yet. Use a non-production
 gateway and a backend that returns the body it received. No model has to run, so nothing is billed for
-tokens. Record each result here with its date:
+tokens. Record each result here with its date.
+
+**A related expression has run.** Streamed calls to the OpenAI API find their field with the same code,
+`walk_fields`, and a gateway [ran that on 23 December 2026](#openai-stream-usage-proof-2026-12-23). It
+bears on two of the checks below, for that expression only:
+
+- **The policy is accepted:** API Management saved the policy, and its `for` and `while` loops ran.
+- **A refused body:** a call that named `stream` twice, in either order, got a `400` and never reached the
+  backend.
+
+Pools and US-only processing also cut the field out and put the body back together, in `rest_of_body`.
+That run didn't use it, so every check below still has to be run for them:
 
 | Check | What to look for |
 | --- | --- |
@@ -336,6 +385,24 @@ writes the report that MOSAIC records as evidence. It has three stages:
 [Self-hosted gateways](self-hosted-gateways.md#run-the-verifier) covers its flags and tokens, and the
 [runbook](e2e/runbook.md#prove-a-self-hosted-gateway) covers a disposable fixture. Record live results
 in the [proof record](e2e/self-hosted-proof.md), which currently says that nothing has been run.
+
+### Self-hosted model servers
+
+Apply stays off for [vLLM and NVIDIA NIM servers](self-hosted-models.md) until a real self-hosted gateway
+has shown each of these. The checks above don't count, because they ran on a gateway Azure runs, calling a
+public address. **None has been run.**
+
+| Check | What has to be shown | Needed for |
+| --- | --- | --- |
+| Calls reach only the approved private address | The gateway calls the approved host and port, refuses a wrong certificate or a redirect, and removes the caller's credentials | Every server |
+| Token limits and usage on a self-hosted gateway | It counts this format's tokens, streamed and not | Every server |
+| Streamed calls report their tokens | It asks for token counts on a stream, changes nothing else, and the server accepts it | Every server |
+| The key reaches only the model server | It reads the key from Key Vault and sends it to that server alone | Servers with a key |
+| The gateway presents its client certificate | The server accepts the gateway, and refuses a call without the certificate | NIM with mutual TLS |
+
+The live run needs a non-production API Management service on the Developer tier, a cluster with one
+self-hosted gateway, and a small model on each server. To confirm a check, add its dated result here with
+an anchor, and name that anchor in `SELF_HOSTED_PROOFS`.
 
 ## Entra-backed center evidence
 

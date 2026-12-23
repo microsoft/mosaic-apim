@@ -77,7 +77,7 @@ function WherePart({ policy, onChange, choices, names }: PartProps & { choices?:
     <div className={styles.tight} role="group" aria-label="Endpoints">{endpoints.map(item => <Checkbox key={item.id} checked={policy.endpointIds.includes(item.id)}
       label={<>{item.name} <span className={styles.muted}>· {regionLabel(item.location)} · {environmentLabel(names.environments, item.environment)}{!item.managed && ' · Read-only'}</span></>}
       onChange={(_, data) => onChange({ ...policy, endpointIds: toggled(policy.endpointIds, item.id, data.checked === true) })} />)}
-      {!endpoints.length && <Text>No endpoint has a model catalog MOSAIC can read. Register an Azure OpenAI or Foundry resource first.</Text>}</div>
+      {!endpoints.length && <Text>No endpoint has a model catalog MOSAIC can check on a schedule. Register a Commercial Azure OpenAI or Foundry resource first.</Text>}</div>
     <Text className={styles.muted}>A policy covers only the endpoints you name, so one registered later isn't included.</Text>
     {readOnly.length > 0 && <MessageBar intent="warning" layout="multiline"><MessageBarBody>{readOnly.map(item => item.name).join(', ')} {readOnly.length === 1 ? 'is' : 'are'} Read-only in MOSAIC, so plans there can't run. Turn on Manage deployments on the endpoint.</MessageBarBody></MessageBar>}
   </div>

@@ -64,6 +64,7 @@ from mosaic_api.model_pools import (
     pool_key_name,
     pool_model_id,
 )
+from pool_targets import azure_target
 
 TENANT = "11111111-1111-1111-1111-111111111111"
 AUDIENCE = "22222222-2222-2222-2222-222222222222"
@@ -117,11 +118,11 @@ def _pool(**overrides: object) -> ModelPool:
 
 def _routes() -> list[PoolRoute]:
     return [
-        PoolRoute(GPT, "gpt-4o", (PoolTarget(GPT_BACKEND_POOL, "gpt-4o"),), 3),
+        PoolRoute(GPT, "gpt-4o", (azure_target(GPT_BACKEND_POOL, "gpt-4o"),), 3),
         PoolRoute(
             MINI,
             "gpt-4o-mini",
-            tuple(PoolTarget(member, "gpt-4o-mini") for member in MINI_MEMBERS),
+            tuple(azure_target(member, "gpt-4o-mini") for member in MINI_MEMBERS),
             2,
         ),
     ]
@@ -1132,7 +1133,7 @@ def _metering_off(*grants: PoolAccessGrant, **overrides: object) -> PoolAccessSn
 
 
 def _route_to(backend: str, model_id: str = GPT) -> list[PoolRoute]:
-    return [PoolRoute(model_id, "gpt-4o", (PoolTarget(backend, "gpt-4o"),), 3)]
+    return [PoolRoute(model_id, "gpt-4o", (azure_target(backend, "gpt-4o"),), 3)]
 
 
 def _custom_counter() -> EntitlementEnforcement:
