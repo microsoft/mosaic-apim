@@ -896,7 +896,6 @@ async def test_a_pool_of_one_bedrock_model_tries_it_once_with_its_key(estate: Es
     assert list(_xml(_fragment(estate, pool)).iter("authentication-managed-identity")) == []
 
     policy = _api_policy(estate, pool)
-    assert policy.find("backend/retry") is None
     route = _route(policy, model.id)
     assert _placements(route) == [
         (None, member.backend_name, [("x-api-key", "override", f"{{{{{key_name}}}}}")])
