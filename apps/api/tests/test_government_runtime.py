@@ -359,6 +359,27 @@ async def test_government_key_that_could_not_be_issued_before_is_new_when_it_is(
     assert publication.key_lifecycle[name] == "ready"
 
 
+async def test_government_key_deleted_by_hand_stays_deleted_after_a_failed_apply(
+    government: Harness,
+) -> None:
+    """Someone deletes the key in API Management, and the next apply fails before it's noticed."""
+
+    name = government.subscription(await government.grant())
+    assert (await government.apply()).status == PublishRunStatus.SUCCEEDED
+    government.apim.written.pop(f"subscriptions/{name}")
+    publication = await government.gateways.get_publication(TENANT, government.publication_id)
+    await government.grant(NEW_USER)
+    government.apim.fail_write(f"policyFragments/{publication.fragment_name}", 400)
+    assert (await government.apply()).status != PublishRunStatus.SUCCEEDED
+    government.apim.write_failures.clear()
+
+    assert (await government.apply()).status == PublishRunStatus.SUCCEEDED
+
+    publication = await government.gateways.get_publication(TENANT, government.publication_id)
+    assert publication.key_lifecycle[name] == "deleted"
+    assert f"subscriptions/{name}" not in government.apim.written
+
+
 async def test_government_new_key_that_will_not_go_off_is_called_new(
     government: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1089,6 +1110,28 @@ async def test_government_pool_key_issued_just_before_a_failure_stays_owned_and_
         await estate.publish(pool.id)
         assert estate.apim.written[key]["properties"]["state"] == "active"
         assert (await estate.pool(pool.id)).key_lifecycle[name] == "ready"
+    finally:
+        await estate.service.aclose()
+        await estate.arm.close()
+
+
+async def test_government_pool_key_deleted_by_hand_stays_deleted_after_a_failed_apply() -> None:
+    estate = await _government_portal()
+    try:
+        pool = await estate.create("Government OpenAI", _gpt4o("aoai-east"))
+        name = entitlement_key_name(pool, await estate.grant(pool, await estate.principal("Ada")))
+        await estate.publish(pool.id)
+        estate.apim.written.pop(f"subscriptions/{name}")
+        await estate.grant(pool, await estate.principal("Grace"))
+        estate.apim.fail_write(f"policyFragments/{pool.fragment_name}", 400)
+        run = await estate.apply(pool.id, await estate.service.plan(POOL_ACTOR, pool.id))
+        assert run.status != PublishRunStatus.SUCCEEDED
+        estate.apim.write_failures.clear()
+
+        await estate.publish(pool.id)
+
+        assert (await estate.pool(pool.id)).key_lifecycle[name] == "deleted"
+        assert f"subscriptions/{name}" not in estate.apim.written
     finally:
         await estate.service.aclose()
         await estate.arm.close()

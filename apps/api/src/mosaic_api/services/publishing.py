@@ -4679,8 +4679,11 @@ class PublishingService:
         if run_id is not None:
             updates["last_run_id"] = run_id
         if new_keys:
+            # One that was ready before the run, and wasn't on the gateway, was deleted there. It
+            # stays ready, because that's how the next apply finds out, and doesn't make it again.
+            made = {name for name in new_keys if publication.key_lifecycle.get(name) != "ready"}
             updates["key_lifecycle"] = {
-                name: "pending" if state == "ready" and name in new_keys else state
+                name: "pending" if state == "ready" and name in made else state
                 for name, state in current.key_lifecycle.items()
             }
         if status in {PublicationStatus.FAILED, PublicationStatus.ROLLED_BACK}:
