@@ -274,6 +274,9 @@ still apply. APIM's streamed/image token accounting can be estimated; thinking c
 tokens. Those safeguards are not a per-request generation cap, exact token counter or hard
 spending ceiling. Administrator and caller cost projections mark this standalone lineage
 incomplete because aggregate logs lack cache read/write counts; unknown cost is not zero.
+The gateway now records which calls [could have used the
+cache](analytics-reference.md#whether-a-bedrock-call-could-have-cached), as a first step toward pricing the
+rest. No cost or budget uses that yet.
 An eligible pool using the same deployment retains its own price. A budget's known priced
 subtotal is a lower bound: it can cross a threshold or block at/above the cap, but cannot lift a
 block, re-arm thresholds on a raised amount or produce a comprehensive forecast.
@@ -298,6 +301,8 @@ least-privilege key custody and rotation, an APIM v2 gateway and Key Vault permi
 dedicated bounded MOSAIC grant, permitted inference spend, rollback and cleanup. BR3 must prove
 real ordinary/streamed calls, first-event timing, credential isolation/no redirects, denial and
 limits, and measured caller/grant/cost-center attribution. No live proof is implied by Apply.
+The check of each request has [a proof of its own](verification.md#the-standalone-bedrock-request-check),
+which calls no model and hasn't been run yet.
 
 For a connection whose grant is applied, this caller-side streaming example uses only MOSAIC
 connection details. Use the complete gateway Messages URL in `MOSAIC_MESSAGES_URL`; remove
@@ -322,6 +327,7 @@ The Government route has the same steps, policy and request rules as the Commerc
 - **Sonnet 5.5 takes `adaptive` or `between_tools` thinking.** AWS documents that it doesn't accept
   `disabled`, so the gateway refuses that before calling AWS.
 - **The gateway reads the key from an Azure Government Key Vault.** MOSAIC never does.
+- **The trace doesn't say whether a call could have cached.** The rules for a request are the same.
 
 This route is tested offline only. Before you rely on it, get approval for a bounded test on a
 non-production gateway and AWS account.

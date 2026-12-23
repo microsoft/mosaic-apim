@@ -6,6 +6,7 @@
 - [One proof run at a time](#one-proof-run-at-a-time)
 - [Models outside Azure](#models-outside-azure)
 - [Pools and US-only models that set a field](#pools-and-us-only-models-that-set-a-field)
+- [The standalone Bedrock request check](#the-standalone-bedrock-request-check)
 - [Putting a policy back](#putting-a-policy-back)
 - [Verifying a promotion](#verifying-a-promotion)
 - [Verifying a self-hosted runtime](#verifying-a-self-hosted-runtime)
@@ -238,11 +239,11 @@ Repeat for a pool and an MCP server if you use them. No live result is recorded 
 
 ## One proof run at a time
 
-Four scripts write temporary items to a real gateway: `verify_compatible_chat.py`, `verify_pool_body.py`,
-`measure_body_size.py` and `verify_policy_round_trip.py`. Each one first takes the same marker, a named value
-called `mosaic-proof-running` that holds the run's ID. API Management refuses to create it twice, so a second run
-of any of them stops before it writes anything, and says which run is using the gateway. A run without `--run`
-only checks for the marker.
+Five scripts write temporary items to a real gateway: `verify_compatible_chat.py`, `verify_pool_body.py`,
+`measure_body_size.py`, `verify_policy_round_trip.py` and `verify_bedrock_request.py`. Each one first takes the
+same marker, a named value called `mosaic-proof-running` that holds the run's ID. API Management refuses to
+create it twice, so a second run of any of them stops before it writes anything, and says which run is using the
+gateway. A run without `--run` only checks for the marker.
 
 - **While a run holds the marker,** no other can start, from before its first look at what's on the gateway until it
   has compared that again at the end. `verify_pool_body.py` holds it a few minutes longer, until it has read the
@@ -264,6 +265,8 @@ only checks for the marker.
 - **Names.** `verify_pool_body.py` and `measure_body_size.py` put the ID in the name of everything they write, so
   they remove their own items even if the marker is lost. The other two use the same names every time, so they
   remove nothing unless the marker holds their ID. They check that before they remove anything, not between items.
+- **`verify_bedrock_request.py`** also puts the ID in every name, and is cleaned up with `--cleanup <ID>`. If it
+  loses the marker, it doesn't count the gateway's times.
 
 Don't delete the marker by hand while a run is going. If a script says that the marker doesn't say which run it is
 from, look at its value in API Management, and delete it there once you're sure that none of these scripts is running.
@@ -528,6 +531,51 @@ After both runs, everything the script added was gone, and the gateway's other 3
 - **What a caller gets when a check stops partway.** It should be a `500`, with a trace that says where it
   stopped. No check stopped, so only offline tests show that.
 - **Other tiers, or a gateway under load.** The columns are also from runs an hour apart.
+
+## The standalone Bedrock request check
+
+For a Claude model on Bedrock [published on its own](model-publishing.md#standalone-bedrock), the gateway
+refuses a request outside the reviewed contract. It now also records
+[whether the call could have used prompt caching](analytics-reference.md#whether-a-bedrock-call-could-have-cached).
+To do both from one read of the body, the check was written another way, so a gateway has to show that it
+still refuses and accepts the same requests. **It hasn't been run yet.**
+
+`scripts\verify_bedrock_request.py` runs it. It puts the check from before and today's side by side, in front
+of an API on the same gateway that returns the body it received. No model runs, AWS is never called, and
+nothing is billed for tokens. It needs a non-production gateway in Azure Commercial, of any tier but
+Consumption, whose logs go to a Log Analytics workspace. Without `--run` it only reads:
+
+```powershell
+python scripts\verify_bedrock_request.py --gateway <api-management-resource-id>
+python scripts\verify_bedrock_request.py --gateway <api-management-resource-id> --run --report result.json
+python scripts\verify_bedrock_request.py --gateway <api-management-resource-id> --cleanup <eight-characters>
+```
+
+A run writes three APIs with their policies, two policy fragments, one backend, one named value and two
+subscriptions, all named `mosaic-proof-bedrock-` and eight characters of its own. It turns on logging for its
+own two APIs, removes everything, and compares the gateway's other items before and after. Only one
+[proof run](#one-proof-run-at-a-time) can hold the gateway at a time.
+
+| Check | What to look for | Result |
+| --- | --- | --- |
+| The same answers | Every request the offline tests send gets the same answer from both checks, and no refused one reaches the backend | Not run |
+| Odd bodies | 12 bodies get the answer they got before: among them an empty one, one with text after the request, and one with a byte-order mark. How API Management reads those isn't documented. The offline tests assume that it refuses all three, and the script says where the gateway does something else | Not run |
+| What is recorded | The gateway's log has `p=0` or `p=1` for each accepted call, as expected, and nothing for a refused one | Not run |
+| Nothing else changes | Every accepted body arrives character for character | Not run |
+| A large body | Bodies of 256 KB, 1 MB and 10 MB arrive and are recorded correctly, with the gateway's own time for both checks | Not run |
+| The usage query | The workspace runs MOSAIC's query over these calls, and its rule gives the right answer on made-up ones | Not run |
+| Claude's token counts | **Not in this script.** Whether the gateway's log has them for this route, and what its prompt count means when some input was cached. It needs a v2 gateway | No script yet |
+
+**The cost isn't measured.** Going by the pool check, which also reads a body as text and as JSON, a 10 MB
+request should take [1 to 2 seconds](#how-large-a-request-the-check-can-read) of the gateway's work on a
+Developer tier. That is an estimate, not a result.
+
+**What it can't show.** The API it calls reports no tokens, and only a v2 gateway can count Claude's, which is
+why the last row isn't covered. That a call without `cache_control` never uses the cache comes from the
+documentation of
+[Anthropic](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) and
+[AWS](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5.html). Only a
+billed call to AWS could show it.
 
 ## Putting a policy back
 

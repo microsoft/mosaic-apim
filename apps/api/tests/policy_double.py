@@ -23,7 +23,7 @@ from apim_double import _csharp_tokens, expression_error
 
 Scope = dict[str, Any]
 Node = Callable[[Scope], Any]
-_TYPES = {"string", "bool", "int", "Jwt"}
+_TYPES = {"string", "bool", "int", "decimal", "Jwt"}
 _JSON_TYPES: dict[str, type] = {"JObject": dict, "JArray": list}
 _IGNORE_CASE = "OrdinalIgnoreCase"
 
@@ -138,8 +138,11 @@ class _Json:
     def kind(self) -> str:
         if isinstance(self.value, str) and _moment(self.value):
             return "Date"
-        kinds = {type(None): "Null", bool: "Boolean", dict: "Object", list: "Array", str: "String"}
-        return kinds.get(type(self.value), "Number")
+        kinds = {
+            type(None): "Null", bool: "Boolean", dict: "Object", list: "Array", str: "String",
+            int: "Integer", float: "Float",
+        }
+        return kinds[type(self.value)]
 
     def __getitem__(self, name: str) -> "_Json | None":
         if not isinstance(self.value, dict):
@@ -242,7 +245,10 @@ _STATICS: Scope = {
     "Char": _Named({"IsWhiteSpace": str.isspace}),
     "JObject": _Named({"Parse": _Json.parse_object}),
     "JTokenType": _Named(
-        {kind: kind for kind in ("Null", "Boolean", "Object", "Array", "String", "Date")}
+        {
+            kind: kind
+            for kind in ("Null", "Boolean", "Object", "Array", "String", "Date", "Integer")
+        }
     ),
     "BitConverter": _Named({"ToString": lambda data: data.hex("-").upper()}),
     "System": _Named(
@@ -274,6 +280,9 @@ def _member(target: Any, name: str) -> Any:
     if isinstance(target, Jwt):
         return getattr(target, name)
     if isinstance(target, _Body):
+        # Assumed, and not documented: that API Management reads a body as an object just as
+        # ``JObject.Parse`` reads its text. So it refuses an empty body, a byte-order mark, and
+        # anything but white space after the object.
         return {
             "AsJObject": lambda: _Json.parse_object(target.text),
             "AsText": lambda: target.text,

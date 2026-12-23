@@ -196,7 +196,8 @@ real deployment, confirm:
 - that Azure Government's endpoints use hosts under `.azure.us`;
 - that a deployment's `systemData.createdAt` is the day its PTUs started billing;
 - whether `ApiManagementGatewayLlmLog` can report cached prompt tokens, so they could be priced at
-  their own rate.
+  their own rate. Its documented columns, read on 23 December 2026, have none. See
+  [ADR 0019](0019-usage-telemetry.md#amendment-2026-12-23-which-standalone-bedrock-calls-could-have-cached).
 
 ## Amendment 2026-10-02: Only calls the model served cost anything
 

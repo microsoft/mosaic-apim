@@ -42,6 +42,7 @@ TRACE_KEYS: Mapping[TraceKind, Mapping[str, str]] = {
         "r": "MCP call",
         "i": "MCP server's model caller",
         "t": "tags read from the caller's token",
+        "p": "whether the call could have used prompt caching",
     }),
     "deny": _placed({"v": "version", "r": "reason", "o": "caller", "a": "client application"}),
     "attempt": {

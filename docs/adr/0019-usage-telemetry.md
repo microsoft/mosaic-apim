@@ -3,7 +3,8 @@
 **Status:** Accepted. Amended by [ADR 0025](0025-mcp-model-calls-on-a-persons-behalf.md): the
 attribution trace gains `r=`, the MCP call a model call was made for, and `i=` on an MCP server
 that calls models as an application, and the rollup attributes such model calls to the MCP call's
-caller.
+caller. [Amended 2026-12-23](#amendment-2026-12-23-which-standalone-bedrock-calls-could-have-cached): the
+trace of a standalone Bedrock call gains `p=`.
 
 ## Context
 
@@ -283,3 +284,42 @@ model for, so cost by model added up to less than cost by API.
 - **Confirm it live.** What the LLM log holds for a call the deployment throttled or failed, and
   for a prompt a content filter blocked with 400, is to be checked on a real gateway. Neither
   counts tokens either way.
+
+## Amendment 2026-12-23: Which standalone Bedrock calls could have cached
+
+Claude on Bedrock, published on its own, keeps Anthropic's prompt caching. A cache write costs more than
+ordinary input and a read costs less, so MOSAIC gives that route's calls no price: it can't tell how many
+tokens were either. Issue #192 asks whether it could.
+
+**What can't be done.** The counts are in the answer's `usage`. A policy can read an answer only whole, which
+holds back a stream, and there's no way to read one event of it. `ApiManagementGatewayLlmLog` has no column
+for cached tokens. API Management's token metric has cached categories in preview, and doesn't say that
+they cover Claude. AWS logs no call made through the `bedrock-mantle` host this route uses, and its metrics
+for that host don't count cached tokens. These come from Microsoft's and AWS's documentation, read on 23
+December 2026.
+
+**What can.** Caching is opt-in: Anthropic documents that a call has to send `cache_control`, and AWS that
+Claude Sonnet 5 has no implicit caching. So a call without it used no cache, and that shows in the request.
+
+- **The attribution trace gains `p=`**, on the standalone Bedrock route of an Azure Commercial gateway only.
+  `0` is a call that can't have cached, and `1` is one that may have. Readers ignore keys they don't know, so
+  the trace stays `v=1`.
+- **The text is searched, not the JSON**, for `cache_control` in any case and for an escape that could spell a
+  letter of it. Of two fields with one name JSON.NET keeps the last, and AWS may not. Any doubt is a `1`, and
+  so is a search that fails. No call is refused for it.
+- **The search and the request check share one read of the body.** The check used to read the body as
+  `JObject`. It now reads the text once and parses that, because a body can be 10 MB. Its rules are the same.
+  API Management doesn't document whether it reads the two alike when a body is empty, starts with a
+  byte-order mark or has text after the object, so the gateway proof compares them.
+- **The review says so**, in the list of what each call's trace records.
+- **An Azure Government gateway keeps the check it had, byte for byte.** It can't count Claude's tokens, so
+  `p=` would tell it nothing, and there's no Government gateway to prove a change on. Both forms are written
+  from one list of rules in `integrations/bedrock_request.py`, and a test sends both the same requests.
+- **The rollups count the `0` calls**, with their prompt and completion tokens, in three figures beside the
+  ordinary ones. A call counts only if its log has both token counts, above zero. A call from before this
+  trace has no `p=` and isn't counted, because nobody knows. The figures are left out of a stored document
+  when they're zero, so earlier ones load and hash as they did.
+- **Nothing is priced from this yet.** No report, budget or price changes. That is a separate change.
+
+The policy still never reads an answer, forwards once and unbuffered, and records nothing a caller wrote.
+[The gateway proof](../verification.md#the-standalone-bedrock-request-check) hasn't been run yet.

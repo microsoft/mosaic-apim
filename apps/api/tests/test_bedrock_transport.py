@@ -52,8 +52,8 @@ def test_native_route_owns_one_forward_without_changing_other_anthropic_routes()
 
 def test_native_provider_bounds_do_not_become_generation_defaults_or_strip_features() -> None:
     fragment, _ = _compiled()
-    guard = next(node.attrib["condition"] for node in fragment.iter("when")
-                 if 'var maximum = body["max_tokens"]' in node.attrib.get("condition", ""))
+    guard = next(node.attrib["value"] for node in fragment.iter("set-variable")
+                 if 'var maximum = body["max_tokens"]' in node.attrib.get("value", ""))
     assert "(decimal)maximum > 128000" in guard
     assert 'thinking["budget_tokens"] != null' in guard
     assert '"adaptive"' in guard and '"disabled"' in guard
