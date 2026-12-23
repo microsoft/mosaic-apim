@@ -9,12 +9,14 @@ import httpx
 import pytest
 from aoai_double import AI_RESOURCE_ID, FakeCognitiveServices
 from azure.core.credentials_async import AsyncTokenCredential
+from mosaic_api.azure_connections import AzureConnectionService
 from mosaic_api.clouds import AzureCloud, cloud_profile
-from mosaic_api.domain import ModelEndpointCreate
+from mosaic_api.domain import CognitiveServicesResourceId, ModelEndpointCreate
 from mosaic_api.errors import NotFoundError, ValidationError
 from mosaic_api.integrations.aoai.client import CognitiveServicesClient
 from mosaic_api.integrations.aoai.lifecycle_source import AzureAccountLifecycleSource
 from mosaic_api.integrations.apim.client import ArmClient
+from mosaic_api.integrations.azure_connections import AzureClientRegistry
 from mosaic_api.model_lifecycle import DiscoveryRun
 from mosaic_api.repositories import (
     InMemoryCostCenterRepository,
@@ -171,6 +173,31 @@ async def test_a_refused_connection_reads_nothing(estate: Estate) -> None:
     assert run.status == "failed"
     assert run.findings == ["The Azure connection belongs to a different Azure cloud"]
     assert estate.sent == []
+
+
+@pytest.mark.parametrize("connection", [None, "host"])
+async def test_mosaics_own_identity_never_reads_government(connection: str | None) -> None:
+    """The app's real client registry refuses, so nothing falls back to the host's identity."""
+
+    host = ScopedCredential("host-principal")
+
+    def unexpected(request: httpx.Request) -> httpx.Response:
+        pytest.fail(f"Nothing may be sent: {request.url}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(unexpected)) as http:
+        credential = cast(AsyncTokenCredential, host)
+        registry = AzureClientRegistry(
+            cast(AzureConnectionService, None),
+            host_arm=ArmClient(credential, client=http),
+            host_credential=credential,
+            host_logs=None,
+        )
+        resource = CognitiveServicesResourceId.parse(
+            AI_RESOURCE_ID, azure_cloud="government", azure_connection_id=connection
+        )
+        with pytest.raises(ValidationError, match="require a Government Azure connection"):
+            registry.arm_for(resource)
+    assert host.scopes == []
 
 
 @pytest.mark.parametrize(
