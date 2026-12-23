@@ -26,7 +26,7 @@ from mosaic_api.domain import (
 from mosaic_api.integrations import pool_policy
 from mosaic_api.model_pools import ModelPool
 from mosaic_api.services import model_pools
-from mosaic_api.services.apply_recovery import EARLIER_ACCESS_IN_FORCE
+from mosaic_api.services.apply_recovery import EARLIER_ACCESS_IN_FORCE, Keys
 from mosaic_api.services.budget_gate import GATE_NAMED_VALUES
 from mosaic_api.services.cost_centers import CostCenterService
 from mosaic_api.services.entitlements import EntitlementService
@@ -34,6 +34,7 @@ from mosaic_api.services.operational_notification_events import publish_run_even
 from mosaic_api.services.pool_access import entitlement_key_name
 from mosaic_api.services.publishing import DENY_ALL_FRAGMENT, DENY_ALL_POLICY
 from test_model_pools import ACTOR, TENANT, _gpt4o, _member, _model
+from test_pool_cost_centers import Charged
 from test_pool_governed import GENERAL, KEYS_ONLY, GovernedEstate, _audit
 from test_pool_keys import Portal
 
@@ -127,6 +128,7 @@ class Pool:
         for field in (
             "applied_access", "access_state", "applied_model_ids", "last_applied_at",
             "applied_intent_digest", "applied_policy_sha256", "applied_fragment_sha256",
+            "applied_review",
         ):
             assert getattr(now.record, field) == getattr(before.record, field), field
         assert run.errors[-1].startswith(EARLIER_ACCESS_IN_FORCE)
@@ -617,14 +619,12 @@ async def test_removing_the_only_person_never_gives_them_access_back(
     assert (await pool.estate.entitlement(removed.id)).binding is None
 
 
-@pytest.mark.parametrize("settings", [ModelAccessSettings(), KEYS_ONLY], ids=["both", "keys"])
-async def test_a_key_that_serves_a_model_its_holder_keeps_comes_back(
-    pool: Pool, upgrade: Callable[[], None], settings: ModelAccessSettings
-) -> None:
-    """One key serves every model its holder has in the pool, so suspending it for the model they
-    lose would take the others too."""
+async def _two_models_one_key(
+    pool: Pool, settings: ModelAccessSettings | None = None
+) -> tuple[Entitlement, str, ModelPool]:
+    """Ada holds both of the pool's models with one key. Returns her grant to the second."""
 
-    await pool.create("aoai-east", settings=settings)
+    await pool.create("aoai-east", settings=settings or ModelAccessSettings())
     second = _model(_member("aoai-east", "gpt-4o-mini"))
     await pool.estate.update(pool.id, models=[_gpt4o("aoai-east"), second])
     record = await pool.record()
@@ -640,6 +640,17 @@ async def test_a_key_that_serves_a_model_its_holder_keeps_comes_back(
     key = entitlement_key_name(record, kept)
     assert key is not None and key == entitlement_key_name(record, removed)
     await pool.publish(key)
+    return removed, key, record
+
+
+@pytest.mark.parametrize("settings", [ModelAccessSettings(), KEYS_ONLY], ids=["both", "keys"])
+async def test_a_key_that_serves_a_model_its_holder_keeps_comes_back(
+    pool: Pool, upgrade: Callable[[], None], settings: ModelAccessSettings
+) -> None:
+    """One key serves every model its holder has in the pool, so suspending it for the model they
+    lose would take the others too."""
+
+    removed, key, record = await _two_models_one_key(pool, settings)
     before = await pool.before()
     await pool.remove(removed)
     upgrade()
@@ -692,6 +703,98 @@ async def test_a_key_can_be_deleted_while_the_old_policy_is_back(
     await estate.access.delete_key(ACTOR, removed.id, administrator=True)
 
     assert f"subscriptions/{key}" not in pool.apim.written
+
+
+async def test_a_product_link_the_run_made_goes_before_an_open_policy_returns(
+    pool: Pool, upgrade: Callable[[], None]
+) -> None:
+    created = await pool.estate.create("OpenAI", _gpt4o("aoai-east"))
+    pool.id = created.id
+    await pool.estate.publish(created.id)
+    before = await pool.before()
+    link = f"products/{before.record.product_name}/apis/{before.record.api_name}"
+    # An administrator cut the product's subscribers off by removing it.
+    del pool.apim.written[link]
+    await pool.estate.update(created.id, governed_access=ModelAccessSettings())
+    await pool.grant("Ada")
+    upgrade()
+    pool.refuse(before.record, UPGRADED, api_policy=True)
+
+    run = await pool.apply()
+
+    await pool.put_back(before, run)
+    assert ("PUT", link) in pool.apim.writes and link not in pool.apim.written
+
+
+async def test_a_policy_nobody_kept_could_use_is_never_the_way_back() -> None:
+    """The plan ends one grant, turns keys off for the others, and adds someone who has a key."""
+
+    estate = Charged()
+    await estate.setup()
+    pool = Pool(estate)
+    await pool.create("aoai-east", settings=KEYS_ONLY)
+    removed, _, removed_key = await pool.grant("Ada")
+    _, _, kept_key = await pool.grant("Grace")
+    await pool.publish(removed_key, kept_key)
+    before = await pool.before()
+    await pool.remove(removed)
+    lin = await estate.principal("Lin")
+    center = await estate.research(lin)
+    await estate.charged_grant(await pool.record(), lin, center.id)
+    await _keys_off(estate)
+    pool.refuse(before.record, lin.object_id)
+
+    run = await pool.apply()
+
+    # Without the removed person nobody could call, so the old policy goes back for Grace.
+    await pool.put_back(before, run)
+    assert (pool.key(removed_key), pool.key(kept_key)) == ("suspended", "active")
+
+
+@pytest.mark.parametrize("was", ["active", "suspended"])
+@pytest.mark.parametrize("settled", [True, False])
+async def test_a_shared_key_is_described_by_what_it_does_now(
+    pool: Pool, was: str, settled: bool
+) -> None:
+    removed, key, _ = await _two_models_one_key(pool, KEYS_ONLY)
+    live = model_pools._LivePool("", "", {}, {}, {}, None, {})
+    keys = Keys() if settled else Keys(unsettled={key})
+
+    summary, _ = pool.estate.service._kept_access(
+        await pool.record(), live, {key: was}, frozenset({removed.id}), keys
+    )
+
+    # It works if it did before and came back, or if it couldn't be suspended again.
+    works = (was == "active") is settled
+    assert ("with a key that also serves a model its holder keeps" in summary) is works
+
+
+async def test_a_storage_failure_after_success_puts_the_old_policy_back(
+    pool: Pool, upgrade: Callable[[], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, _, kept_key, before = await _two(pool)
+    upgrade()
+
+    async def unavailable(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("entitlement storage unavailable")
+
+    # This fails after the run has already recorded its own access as applied. It works again by
+    # the time recovery needs it.
+    project = pool.estate.service._project_bindings
+    calls: list[int] = []
+
+    async def failing_once(*args: Any, **kwargs: Any) -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            await unavailable()
+        await project(*args, **kwargs)
+
+    monkeypatch.setattr(pool.estate.service, "_project_bindings", failing_once)
+
+    run = await pool.apply()
+
+    await pool.put_back(before, run)
+    assert pool.key(kept_key) == "active"
 
 
 async def test_unpublishing_ends_access_when_no_apply_works(

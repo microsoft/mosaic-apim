@@ -9,7 +9,8 @@ Azure or AWS. ``test_government_key_refusals.py`` holds everything that stays re
 import json
 import re
 import xml.etree.ElementTree as ET
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import Mock
 
 import pytest
@@ -64,6 +65,7 @@ from mosaic_api.integrations.bedrock_govcloud import (
     leaves_government_notice,
     pool_keys_refused,
 )
+from mosaic_api.services.bedrock_keys import BedrockKeyService
 from mosaic_api.services.directory import DirectoryService
 from mosaic_api.services.entitlements import EntitlementService
 from pydantic import SecretStr
@@ -766,6 +768,29 @@ class TestPools:
                 ("x-api-key", "override", f"{{{{{backend_key_name(member.backend_name)}}}}}")
             ])
         ]
+
+    async def test_a_member_that_went_back_still_gets_its_renewed_key(
+        self, estate: GovernedEstate
+    ) -> None:
+        both = _model(
+            _member("bedrock-gov", BEDROCK_ID), _member("bedrock-east", BEDROCK_ID),
+            public_name="claude-opus-4-5",
+        )
+        pool = await estate.create("Claude", both)
+        await estate.grant(pool, await estate.principal("Ada"))
+        await estate.publish(pool.id)
+        removed = pool.models[0].members[1]
+        # The saved pool no longer has it, and the apply that would have removed it fails.
+        only = _model(_member("bedrock-gov", BEDROCK_ID), public_name="claude-opus-4-5")
+        await estate.update(pool.id, models=[only])
+        estate.apim.fail_write(f"products/{pool.product_name}")
+        await _apply_failing(estate, pool, PublishRunStatus.ROLLED_BACK)
+
+        keys = cast(Any, SimpleNamespace(_gateways=estate.gateway_repository))
+        bindings = await BedrockKeyService._bindings(keys, pool.tenant_id)
+
+        name = backend_key_name(removed.backend_name)
+        assert (pool.gateway_id, name) in bindings.by_endpoint[removed.model_endpoint_id]
 
     async def test_claude_reached_with_managed_identity_is_refused_with_the_reason(
         self, estate: GovernedEstate

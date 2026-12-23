@@ -4233,13 +4233,16 @@ class ModelPoolService:
                         "applied_access", "access_state", "applied_model_ids", "last_applied_at",
                         "applied_policy_sha256", "applied_fragment_sha256",
                         "applied_intent_digest",
+                        # Renewing a Bedrock key finds the live members here that the saved pool
+                        # no longer has.
+                        "applied_review",
                     )
                 }
             )
+        elif status in {PublicationStatus.FAILED, PublicationStatus.ROLLED_BACK}:
+            update["applied_review"] = None
         if access_snapshot is not None:
             update["applied_access"] = access_snapshot
-        if status in {PublicationStatus.FAILED, PublicationStatus.ROLLED_BACK}:
-            update["applied_review"] = None
         if access_state is not None:
             update["access_state"] = access_state
             if access_state in {"failed", "unknown"}:
@@ -4647,18 +4650,26 @@ class ModelPoolService:
                         # passed in the same way, so it doesn't go back.
                         live_pool = None
             if failure is None:
-                await self._finish_success(
-                    pool,
-                    client,
-                    run,
-                    results,
-                    owned,
-                    desired,
-                    started,
-                    cleanup,
-                    leftovers,
-                    access_snapshot=snapshot,
-                )
+                try:
+                    await self._finish_success(
+                        pool,
+                        client,
+                        run,
+                        results,
+                        owned,
+                        desired,
+                        started,
+                        cleanup,
+                        leftovers,
+                        access_snapshot=snapshot,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    # What this run may have recorded as applied is recorded back with the rest.
+                    logger.exception("pool_apply_not_recorded", pool_id=pool.id)
+                    failure = str(error)
+            if failure is None:
                 await self._release_run(pool, run)
             elif not touched:
                 await self._untouched_failure(
@@ -4981,10 +4992,12 @@ class ModelPoolService:
         """
 
         await require_api_deny(client, writer, pool.api_name, DENY_ALL_POLICY)
-        # The old policy may not guard an operation this run added.
+        # The old policy may not guard an operation this run added. If it's an open one, a product
+        # this run linked would let in keys that couldn't call before.
         for result in results:
             if (
-                result.kind == PublishedResourceKind.API_OPERATION
+                result.kind
+                in {PublishedResourceKind.API_OPERATION, PublishedResourceKind.PRODUCT_API}
                 and result.created_by_mosaic
                 and result.status != PublishStepStatus.ROLLED_BACK
             ):
@@ -5101,6 +5114,7 @@ class ModelPoolService:
             raise
         except Exception as error:
             keys.problems.append(f"Subscription {name} couldn't be made {wanted}: {error}")
+            keys.unsettled.add(name)
             whose = grants[0].display_name if grants else "the pool's own key"
             if wanted == "active":
                 keys.not_back.append(whose)
@@ -5188,13 +5202,16 @@ class ModelPoolService:
             ]
 
         removed = [grant for grant in grants if grant.entitlement_id in ended]
-        # Keys that also serve a model their holder keeps, so they came back.
+        # Keys that also serve a model their holder keeps, and that work now: they did before and
+        # came back, or they didn't and couldn't be suspended again.
+        unsettled = keys.unsettled if keys is not None else set()
         shared = {
             grant.key_name
             for grant in grants
             if grant.enabled
             and grant.entitlement_id not in ended
-            and key_states.get(grant.key_name or "") == "active"
+            and grant.key_name in key_states
+            and (key_states[grant.key_name] == "active") != (grant.key_name in unsettled)
         }
         keys_work = applied is not None and applied.settings.keys_enabled
         return earlier_access(
@@ -5299,9 +5316,8 @@ class ModelPoolService:
                 callers_left=pool_leaves_callers(target),
                 # The policy includes the pool's fragment. Without one MOSAIC made, nothing was
                 # ever applied that the deny took away.
-                can_restrict=self._owns(
-                    actual(), PublishedResourceKind.POLICY_FRAGMENT, pool.fragment_name
-                ),
+                can_restrict=pool_leaves_callers(candidate)
+                and self._owns(actual(), PublishedResourceKind.POLICY_FRAGMENT, pool.fragment_name),
             )
         for way in ways:
             try:

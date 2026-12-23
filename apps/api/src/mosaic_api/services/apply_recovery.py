@@ -35,6 +35,8 @@ class Keys:
     not_back: list[str] = field(default_factory=list)
     # Keys that were suspended before the apply, and couldn't be suspended again after it.
     not_off: list[str] = field(default_factory=list)
+    # All of them by subscription name, because one key can be several grants'.
+    unsettled: set[str] = field(default_factory=set)
 
 
 def ways_back(
@@ -44,7 +46,7 @@ def ways_back(
     others: bool,
     same_sign_in: bool,
     callers_left: bool,
-    can_restrict: bool = True,
+    can_restrict: bool,
 ) -> list[WayBack]:
     """How to get back to serving callers after a failed apply, in the order to try.
 
@@ -53,8 +55,9 @@ def ways_back(
     gateway that refused the new policy may refuse it too. So a plan that removes someone tries
     ``restrict`` first, and any other plan tries ``putBack`` first.
 
-    If the plan also changes how people sign in, what was live goes back first, because what both
-    plans allow could be nothing.
+    If the plan also turns off a way to sign in, what was live goes back first, because fewer
+    people could call with only what both plans allow. If nobody could, ``can_restrict`` is False
+    and ``restrict`` isn't tried: it would stop at a policy that refuses everyone.
 
     Neither is tried, and every call stays refused, if nothing was serving callers before the
     apply: MOSAIC's record alone never reopens anything. The same goes for a plan that leaves

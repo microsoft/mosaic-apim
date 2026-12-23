@@ -838,6 +838,27 @@ async def test_an_operation_the_run_added_goes_before_the_old_policy_returns(
     assert "added" not in {item.name for item in now.resources}
 
 
+async def test_a_product_link_the_run_made_goes_before_an_open_policy_returns(
+    model: Model, upgrade: Callable[[], None]
+) -> None:
+    before = await model.before()
+    link = f"products/{before.record.product_name}/apis/{before.record.api_name}"
+    # An administrator cut the product's subscribers off by removing it.
+    del model.apim.written[link]
+    await model.harness.grant(USER)
+    await model.harness.govern()
+    upgrade()
+    model.refuse(before.record, UPGRADED, api_policy=True)
+
+    run = await model.harness.apply()
+
+    await model.put_back(before, run)
+    policy = ("PUT", f"apis/{before.record.api_name}/policies/policy")
+    writes = model.apim.writes
+    assert ("PUT", link) in writes and link not in model.apim.written
+    assert writes.index(("DELETE", link)) < len(writes) - 1 - writes[::-1].index(policy)
+
+
 async def test_a_moved_backend_goes_back_with_the_policy(model: Model) -> None:
     [_] = await _governed(model, USER)
     record = await model.record()

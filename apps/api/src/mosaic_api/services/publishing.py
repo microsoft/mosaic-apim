@@ -3581,10 +3581,12 @@ class PublishingService:
         """
 
         await require_api_deny(client, writer, publication.api_name, DENY_ALL_POLICY)
-        # The old policy may not guard an operation this run added.
+        # The old policy may not guard an operation this run added. If it's an open one, a product
+        # this run linked would let in keys that couldn't call before.
         for result in results:
             if (
-                result.kind == PublishedResourceKind.API_OPERATION
+                result.kind
+                in {PublishedResourceKind.API_OPERATION, PublishedResourceKind.PRODUCT_API}
                 and result.created_by_mosaic
                 and result.status != PublishStepStatus.ROLLED_BACK
             ):
@@ -3699,6 +3701,7 @@ class PublishingService:
                 )
         except Exception as error:
             keys.problems.append(f"Subscription {name} couldn't be made {wanted}: {error}")
+            keys.unsettled.add(name)
             whose = grant.display_name if grant else "the model's own key"
             if wanted == "active":
                 keys.not_back.append(whose)
@@ -3859,6 +3862,7 @@ class PublishingService:
                 others=any(grant.enabled for grant in candidate.grants),
                 same_sign_in=previous is not None and candidate.settings == previous.settings,
                 callers_left=leaves_callers(target),
+                can_restrict=leaves_callers(candidate),
             )
         if denied:
             # If persisting progress fails here, the API stays denied and the lock is retained.
@@ -4516,6 +4520,8 @@ class PublishingService:
             updates["applied_access"] = publication.applied_access
             updates["access_state"] = publication.access_state
             updates["last_applied_at"] = publication.last_applied_at
+            # It describes what is live again.
+            updates["applied_review"] = publication.applied_review
         if access_snapshot is not None:
             updates["applied_access"] = access_snapshot
         if access_state is not None:
