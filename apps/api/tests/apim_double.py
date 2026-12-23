@@ -8,6 +8,7 @@ import json
 import re
 import time
 from typing import Any
+from xml.etree import ElementTree as ET
 from xml.parsers import expat
 
 import httpx
@@ -531,8 +532,14 @@ class FakeApim:
                     }
                 },
             )
+        gateway_apis = self._gateway_apis(suffix)
+        if gateway_apis is not None:
+            return gateway_apis
         if suffix in self.written:
-            return httpx.Response(200, json=self._written_resource(suffix))
+            stored = self._written_resource(suffix)
+            if request.url.params.get("format") == "rawxml":
+                stored = self._reindented(stored)
+            return httpx.Response(200, json=stored)
         product_apis = self._written_product_apis(suffix)
         if product_apis is not None:
             return product_apis
@@ -541,6 +548,38 @@ class FakeApim:
             return operations
         page = request.url.params.get("page")
         return self._route(suffix, page, request.url.params.get("$filter"))
+
+    @staticmethod
+    def _reindented(resource: dict[str, Any]) -> dict[str, Any]:
+        """A policy as Azure returns it: the same content, but never the text that was sent."""
+
+        properties = resource.get("properties")
+        value = properties.get("value") if isinstance(properties, dict) else None
+        if not isinstance(value, str):
+            return resource
+        try:
+            root = ET.fromstring(value)
+        except ET.ParseError:
+            return resource
+        ET.indent(root, "\t")
+        text = ET.tostring(root, encoding="unicode").replace("\n", "\r\n")
+        return {**resource, "properties": {**properties, "value": text}}
+
+    def _gateway_apis(self, suffix: str) -> httpx.Response | None:
+        """The APIs a self-hosted gateway serves. Azure lists them, but won't return just one."""
+
+        parts = suffix.split("/")
+        if parts[0] != "gateways" or parts[2:3] != ["apis"]:
+            return None
+        if len(parts) > 3:
+            return httpx.Response(
+                405,
+                json={"Message": "The requested resource does not support http method 'GET'."},
+            )
+        prefix = f"{suffix}/"
+        return self._collection(
+            [self._written_resource(key) for key in self.written if key.startswith(prefix)]
+        )
 
     def _written_operations(self, suffix: str) -> httpx.Response | None:
         """Serve the operations writes created on a written API, as a later listing would."""

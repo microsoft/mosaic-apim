@@ -414,6 +414,23 @@ def simple_service_policy(xml: str | None) -> bool:
     )
 
 
+def same_policy(live: str | None, reviewed: str) -> bool:
+    """Whether API Management holds the policy that was reviewed.
+
+    It stores a policy re-indented, with its own line endings, so the text it returns never equals
+    the text MOSAIC sent. Everything but layout and comments must still match.
+    """
+
+    if live is None:
+        return False
+    try:
+        return ET.canonicalize(xml_data=live, strip_text=True) == ET.canonicalize(
+            xml_data=reviewed, strip_text=True
+        )
+    except ET.ParseError:
+        return False
+
+
 def fingerprint(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":")).encode()

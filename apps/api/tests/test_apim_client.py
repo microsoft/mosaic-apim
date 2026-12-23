@@ -56,6 +56,52 @@ async def test_a_missing_required_collection_is_not_successfully_empty() -> None
         await arm.list("/resources", allow_not_found=True, require_complete=True)
 
 
+async def test_a_gateways_api_link_is_found_in_its_list_because_azure_wont_return_one() -> None:
+    """Azure answers 405 to a GET of one link, so asking for it that way fails every plan."""
+
+    fake = FakeApim()
+    fake.seed("gateways/plant-edge/apis/Local-Chat")
+    fake.seed("gateways/other-edge/apis/elsewhere")
+    client = _client(fake)
+
+    link = await client.get_gateway_api("plant-edge", "local-chat")
+
+    assert link is not None and link["name"] == "Local-Chat"
+    assert await client.get_gateway_api("plant-edge", "local") is None
+    assert await client.get_gateway_api("plant-edge", "elsewhere") is None
+
+
+async def test_a_gateway_api_link_on_a_later_page_is_found() -> None:
+    pages = {
+        "/gateways/plant-edge/apis": {"value": [{"name": "a"}], "nextLink": "/next"},
+        "/next": {"value": [{"name": "local-chat"}]},
+    }
+    arm, requests = _recording_arm(lambda request: httpx.Response(200, json=next(
+        body for path, body in pages.items() if request.url.path.endswith(path)
+    )))
+    client = ApimClient(arm, ApimResourceId.parse(RESOURCE_ID))
+
+    assert await client.get_gateway_api("plant-edge", "local-chat") == {"name": "local-chat"}
+    assert len(requests) == 2
+
+
+async def test_only_a_gateway_that_is_gone_reads_as_serving_nothing() -> None:
+    """A list MOSAIC can't read in full never passes for one without the link."""
+
+    answers = iter([
+        httpx.Response(404, json={}),
+        httpx.Response(200, json={"value": None}),
+        httpx.Response(200, json={"value": [], "nextLink": 7}),
+    ])
+    arm, _ = _recording_arm(lambda request: next(answers))
+    client = ApimClient(arm, ApimResourceId.parse(RESOURCE_ID))
+
+    assert await client.get_gateway_api("plant-edge", "local-chat") is None
+    for _ in range(2):
+        with pytest.raises(UpstreamError, match="invalid collection"):
+            await client.get_gateway_api("plant-edge", "local-chat")
+
+
 async def test_service_read_returns_sku_and_gateway_url(fake_apim: FakeApim) -> None:
     service = await _client(fake_apim).get_service()
 
