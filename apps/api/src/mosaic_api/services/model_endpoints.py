@@ -142,6 +142,7 @@ from mosaic_api.integrations.key_vault import (
 from mosaic_api.integrations.openai_key_check import OPENAI_KEY_CHECK
 from mosaic_api.integrations.private_hosts import PrivateAddress, admit_private_chat_url
 from mosaic_api.integrations.provider_key_check import ProviderKeyCheck, key_check_verdict
+from mosaic_api.integrations.provider_list_source import ProviderKey
 from mosaic_api.integrations.rbac import permits
 from mosaic_api.model_deployments import deployment_lock_scope
 from mosaic_api.model_pools import ModelPool
@@ -163,6 +164,7 @@ from mosaic_api.services.model_access import (
     ENVIRONMENTS_SCOPE,
     endpoint_mutation_scope,
     environment_guard,
+    model_list_scope,
     publication_lock,
     scope_lease,
 )
@@ -1569,7 +1571,7 @@ class ModelEndpointService:
             self._audit(actor, action, endpoint.id),
         )
 
-    async def provider_key(self, endpoint: ModelEndpoint) -> str:
+    async def provider_key(self, endpoint: ModelEndpoint) -> ProviderKey:
         """A named provider's stored key, for a request to that provider. No error quotes it."""
 
         secret = await self._key_secret(endpoint)
@@ -1588,7 +1590,7 @@ class ModelEndpointService:
             ) from None
         if (refused := _admin_key_message(endpoint, key)) is not None:
             raise ValidationError(refused)
-        return key
+        return ProviderKey(secret.versionless, key)
 
     @staticmethod
     def _protection_change(
@@ -1781,11 +1783,17 @@ class ModelEndpointService:
             details: dict[str, Any] | None = None
             if endpoint.uses_backend_key():
                 # Before the endpoint, so once it's gone nothing read with its key is left. If this
-                # fails, the endpoint stays and removing it can be tried again.
-                deleted = await self._repository.delete_lifecycle(actor.tenant_id, endpoint.id)
+                # fails, the endpoint stays and removing it can be tried again. Most of it goes
+                # first, however long that takes. The rest goes while nothing can be saved, from
+                # here until the endpoint is gone.
+                first = await self._repository.delete_lifecycle(actor.tenant_id, endpoint.id)
+                await stack.enter_async_context(
+                    scope_lease(self._gateways, actor.tenant_id, model_list_scope(endpoint.id))
+                )
+                rest = await self._repository.delete_lifecycle(actor.tenant_id, endpoint.id)
                 details = {
-                    "modelListReadsDeleted": deleted.reads,
-                    "onboardingDraftsDeleted": deleted.drafts,
+                    "modelListReadsDeleted": first.reads + rest.reads,
+                    "onboardingDraftsDeleted": first.drafts + rest.drafts,
                 }
             await self._repository.delete_endpoint(
                 endpoint, self._audit(actor, "modelEndpoint.removed", endpoint.id, details)

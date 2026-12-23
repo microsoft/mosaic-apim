@@ -5,7 +5,8 @@ real one.
 """
 
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import Any, cast, get_args
 from unittest.mock import MagicMock
@@ -16,14 +17,13 @@ import pytest
 from azure.cosmos import exceptions
 from azure.cosmos.aio import CosmosClient
 from fastapi.testclient import TestClient
-from key_vault_double import FakeKeyStore
+from key_vault_double import SECRET_URI, FakeKeyStore
 from mosaic_api.domain import (
     AuditEvent,
     DeclaredDeployment,
     ModelEndpoint,
     ModelEndpointUpdate,
     ModelProvider,
-    utc_now,
 )
 from mosaic_api.errors import (
     ConflictError,
@@ -35,7 +35,11 @@ from mosaic_api.errors import (
 )
 from mosaic_api.integrations.anthropic_key_check import ANTHROPIC_MODEL_LIST
 from mosaic_api.integrations.openai_key_check import OPENAI_MODEL_LIST
-from mosaic_api.integrations.provider_list_source import MODEL_LISTS, ProviderListSource
+from mosaic_api.integrations.provider_list_source import (
+    MODEL_LISTS,
+    ProviderKey,
+    ProviderListSource,
+)
 from mosaic_api.integrations.provider_model_list import (
     MAX_PAGE_BYTES,
     MAX_PAGES,
@@ -109,7 +113,6 @@ class FakeLists:
         self.status = 200
         self.error: Exception | None = None
         self.raw: bytes | None = None
-        self.before_answer: Callable[[], None] | None = None
         self.requests: list[httpx.Request] = []
         self.reader = ModelListReader(
             httpx.AsyncClient(transport=httpx.MockTransport(self.handle))
@@ -117,8 +120,6 @@ class FakeLists:
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
-        if self.before_answer is not None:
-            self.before_answer()
         if self.error is not None:
             raise self.error
         headers = {"anthropic-organization-id": NEVER_KEPT, "x-echo": KEY}
@@ -483,34 +484,73 @@ async def test_other_endpoints_have_no_switch(world: ListWorld) -> None:
         await world.turn(keyed, on=True)
 
 
-@pytest.mark.parametrize("change", ["off", "address", "secret", "removed"])
-async def test_a_change_during_the_read_stops_the_next_request(
-    world: ListWorld, change: str
-) -> None:
-    world.provider.entries = [claude(f"claude-{index}") for index in range(4)]
-    world.provider.page_size = 1
-    endpoint = await world.anthropic()
+CHANGES = ["off", "address", "anotherSecret", "newKey", "registeredAgain", "removed"]
 
-    def happen() -> None:
+
+async def make(world: ListWorld, endpoint: ModelEndpoint, change: str) -> None:
+    """What an administrator can do to an endpoint, the way they do it."""
+
+    if change == "off":
+        await world.turn(endpoint, on=False)
+    elif change == "removed":
+        await world.keys.service.delete(ACTOR, endpoint.id)
+    elif change == "registeredAgain":
+        await world.keys.service.delete(ACTOR, endpoint.id)
+        await world.anthropic()
+    elif change == "anotherSecret":
+        # The endpoint keeps the same credential reference, and this secret has the same value.
+        before = world.repository.endpoints[endpoint.id].credential_reference_id
+        await world.keys.service.update(
+            ACTOR,
+            endpoint.id,
+            ModelEndpointUpdate.model_validate({"credential_secret_uri": f"{SECRET_URI}-other"}),
+        )
+        assert world.repository.endpoints[endpoint.id].credential_reference_id == before
+    elif change == "newKey":
+        world.keys.secret_value = "another-key-that-is-not-real"
+    else:
         stored = world.repository.endpoints[endpoint.id]
-        updates: dict[str, Any] = {
-            "off": {"model_list": None},
-            "address": {"endpoint": httpx.URL("https://evil.example")},
-            "secret": {"credential_reference_id": "another"},
-        }
-        if change == "removed":
-            del world.repository.endpoints[endpoint.id]
-        else:
-            world.repository.endpoints[endpoint.id] = stored.model_copy(update=updates[change])
-        world.provider.before_answer = None
+        world.repository.endpoints[endpoint.id] = ModelEndpoint.model_validate(
+            {**stored.model_dump(), "endpoint": "https://evil.example"}
+        )
 
-    world.provider.before_answer = happen
+
+def model_rows(world: ListWorld) -> list[object]:
+    return [
+        item for item in world.repository._lifecycle.values()
+        if item.entity_type == "modelDiscoveryRow"
+    ]
+
+
+@pytest.mark.parametrize("change", CHANGES)
+@pytest.mark.parametrize("when", ["betweenPages", "afterTheLast"])
+async def test_a_change_during_the_read_stops_it_and_saves_nothing(
+    world: ListWorld, change: str, when: str
+) -> None:
+    world.provider.entries = [claude(f"claude-{index}") for index in range(2)]
+    world.provider.page_size = 1 if when == "betweenPages" else 100
+    endpoint = await world.anthropic()
+    send = world.provider.reader._client.stream
+    changed = False
+
+    @asynccontextmanager
+    async def then_change(*args: Any, **kwargs: Any) -> AsyncIterator[httpx.Response]:
+        nonlocal changed
+        async with send(*args, **kwargs) as response:
+            yield response
+        if not changed:
+            changed = True
+            await make(world, endpoint, change)
+
+    world.provider.reader._client.stream = then_change  # type: ignore[method-assign]
     try:
-        run = await world.read(endpoint)
-        assert run.status == "failed"
+        assert (await world.read(endpoint)).status == "failed"
     except DomainError:
-        assert change in {"address", "removed"}
-    assert len(world.provider.requests) == 1
+        assert change in {"address", "registeredAgain", "removed"}
+    assert changed and len(world.provider.requests) == 1
+    assert model_rows(world) == []
+    if change == "removed":
+        assert world.repository._lifecycle == {}
 
 
 # -- automation ------------------------------------------------------------------------------------
@@ -727,66 +767,88 @@ async def test_registering_it_again_starts_off_and_empty(world: ListWorld) -> No
     assert listed.latest_attempt is None and listed.items == []
 
 
-@pytest.mark.parametrize("change", ["off", "secret", "registeredAgain", "removed"])
-async def test_a_change_after_the_last_answer_saves_nothing_from_it(
-    world: ListWorld, change: str
+@pytest.mark.parametrize("save_number", [1, 2, 3])
+async def test_a_removal_at_any_save_leaves_nothing_behind(
+    world: ListWorld, save_number: int
 ) -> None:
+    """The three saves are the read's own record, the models, and the finished read."""
+
     endpoint = await world.anthropic()
-    read_list = world.provider.reader.read
+    save = world.lifecycle._save
+    saves = 0
 
-    async def then_change(*args: Any) -> Any:
-        found = await read_list(*args)
-        stored = world.repository.endpoints[endpoint.id]
-        if change == "removed":
+    async def remove_before(*args: Any) -> None:
+        nonlocal saves
+        saves += 1
+        if saves == save_number:
             await world.keys.service.delete(ACTOR, endpoint.id)
-        else:
-            updates: dict[str, Any] = {
-                "off": {"model_list": None},
-                "secret": {"credential_reference_id": "another"},
-                "registeredAgain": {"created_at": utc_now()},
-            }[change]
-            world.repository.endpoints[endpoint.id] = stored.model_copy(update=updates)
-        return found
+        await save(*args)
 
-    world.lifecycle._sources[0]._read_list = then_change  # type: ignore[attr-defined]
-    saved: list[str] = []
-    save = world.repository.save_lifecycle
-
-    async def watch(records: Any, audit: Any = None) -> None:
-        saved.extend(record.entity_type for record in records)
-        await save(records, audit)
-
-    world.repository.save_lifecycle = watch  # type: ignore[method-assign]
-    if change in {"removed", "registeredAgain"}:
-        with pytest.raises(DomainError):
-            await world.read(endpoint)
-    else:
-        run = await world.read(endpoint)
-        assert run.status == "failed" and "saved nothing" in run.findings[0]
-    # Not saved and then cleaned up: never saved.
-    assert "modelDiscoveryRow" not in saved
-    if change == "removed":
-        assert world.repository._lifecycle == {}
+    world.lifecycle._save = remove_before  # type: ignore[method-assign]
+    with pytest.raises(DomainError):
+        await world.read(endpoint)
+    assert world.repository._lifecycle == {}
 
 
-async def test_removing_it_while_results_are_saved_leaves_nothing_behind(
+async def test_a_read_that_starts_during_a_removal_leaves_nothing_behind(
     world: ListWorld,
 ) -> None:
+    """The lists are deleted while the endpoint can still be read, so a new read can start then."""
+
     endpoint = await world.anthropic()
-    save = world.repository.save_lifecycle
-    removed = False
+    await world.read(endpoint)
+    delete = world.repository.delete_lifecycle
+    outcomes: list[str] = []
 
-    async def remove_first(records: Any, audit: Any = None) -> None:
-        nonlocal removed
-        if not removed and records[0].entity_type == "modelDiscoveryRow":
-            removed = True
-            await world.keys.service.delete(ACTOR, endpoint.id)
-        await save(records, audit)
+    async def then_read(tenant_id: str, endpoint_id: str) -> DeletedLists:
+        deleted = await delete(tenant_id, endpoint_id)
+        try:
+            outcomes.append((await world.read(endpoint)).status)
+        except DomainError as error:
+            outcomes.append(type(error).__name__)
+        return deleted
 
-    world.repository.save_lifecycle = remove_first  # type: ignore[method-assign]
+    world.repository.delete_lifecycle = then_read  # type: ignore[method-assign]
+    await world.keys.service.delete(ACTOR, endpoint.id)
+    # The first finished and was deleted. The second couldn't save while the endpoint was going.
+    assert outcomes == ["complete", "ConflictError"]
+    assert endpoint.id not in world.repository.endpoints
+    assert world.repository._lifecycle == {}
+    [event] = [
+        item for item in world.repository.audit_events.values()
+        if item.action == "modelEndpoint.removed"
+    ]
+    assert event.details["modelListReadsDeleted"] == 2
+
+
+async def test_a_draft_saved_during_a_removal_isnt_left_behind(world: ListWorld) -> None:
+    endpoint = await world.anthropic()
+    await world.read(endpoint)
+    [row, *_] = (await world.listed(endpoint)).items
+    detail = await world.lifecycle.get_proposal(ACTOR, endpoint.id, row.id)
+    save = world.lifecycle._save
+
+    async def remove_before(*args: Any) -> None:
+        await world.keys.service.delete(ACTOR, endpoint.id)
+        await save(*args)
+
+    world.lifecycle._save = remove_before  # type: ignore[method-assign]
     with pytest.raises(NotFoundError):
-        await world.read(endpoint)
-    assert removed and world.repository._lifecycle == {}
+        await world.lifecycle.save_context(
+            ACTOR,
+            endpoint.id,
+            row.id,
+            ProposalContextUpdate(
+                evidence_run_id=detail.evidence.id,
+                evidence_digest=detail.evidence_digest,
+                expected_revision=0,
+            ),
+        )
+    assert world.repository._lifecycle == {}
+
+
+def test_a_key_isnt_shown_when_its_holder_is_printed() -> None:
+    assert KEY not in repr(ProviderKey(SECRET_URI, KEY))
 
 
 def test_each_provider_is_described_once() -> None:

@@ -268,12 +268,3 @@ LIFECYCLE_ENTITY_TYPES = (
     "modelProposalContext",
 )
 
-
-def same_keyed_endpoint(before: ModelEndpoint, now: ModelEndpoint) -> bool:
-    """Whether an endpoint is still the registration, address and key a read started with."""
-
-    return (
-        before.created_at == now.created_at
-        and before.endpoint == now.endpoint
-        and before.credential_reference_id == now.credential_reference_id
-    )

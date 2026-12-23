@@ -6,6 +6,7 @@ refused here, whatever paths :data:`mosaic_api.model_onboarding.WATCHED_PATHS` n
 """
 
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
 
 from mosaic_api.domain import ModelEndpoint, ModelProvider, utc_now
 from mosaic_api.errors import ConflictError, ValidationError
@@ -23,7 +24,6 @@ from mosaic_api.model_lifecycle import (
     DiscoverySource,
     ObservedDeployment,
     SourceReading,
-    same_keyed_endpoint,
 )
 from mosaic_api.services.directory import Actor
 
@@ -35,6 +35,14 @@ MODEL_LISTS: Mapping[ModelProvider, ProviderModelList] = {
 ReadModelList = Callable[
     [ProviderModelList, str, str, Callable[[], Awaitable[None]]], Awaitable[ModelList]
 ]
+
+
+@dataclass(frozen=True)
+class ProviderKey:
+    """An endpoint's key and the secret it came from. Printing it doesn't show the key."""
+
+    secret_uri: str
+    value: str = field(repr=False)
 
 
 def _reference(listing: ProviderModelList, model_id: str) -> DeploymentModelRef:
@@ -65,7 +73,7 @@ class ProviderListSource:
     def __init__(
         self,
         read_list: ReadModelList,
-        read_key: Callable[[ModelEndpoint], Awaitable[str]],
+        read_key: Callable[[ModelEndpoint], Awaitable[ProviderKey]],
         current: Callable[[str, str], Awaitable[ModelEndpoint | None]],
     ) -> None:
         self._read_list = read_list
@@ -107,16 +115,30 @@ class ProviderListSource:
         key = await self._read_key(endpoint)
 
         async def allow() -> None:
+            """Refuse unless the endpoint is as it was. Its key is read again, because pointing the
+            endpoint at another secret, or replacing the key, leaves no other mark on it."""
+
+            changed = ConflictError(
+                "The endpoint changed during the read, so MOSAIC stopped it and saved nothing."
+            )
             current = await self._current(endpoint.tenant_id, endpoint.id)
-            if current is None or not same_keyed_endpoint(endpoint, current):
-                raise ConflictError("The endpoint changed during the read, so MOSAIC stopped it.")
+            if (
+                current is None
+                or current.created_at != endpoint.created_at
+                or current.endpoint != endpoint.endpoint
+            ):
+                raise changed
             self.admit(actor, current)
+            if await self._read_key(current) != key:
+                raise changed
 
         catalog: list[CatalogListing] | None = None
         error: str | None = None
         notes: list[str] = []
         try:
-            found = await self._read_list(listing, str(endpoint.endpoint), key, allow)
+            found = await self._read_list(listing, str(endpoint.endpoint), key.value, allow)
+            # Once more after the last answer, so a list read with an old key isn't saved.
+            await allow()
         except IncompleteModelList as incomplete:
             error = str(incomplete)
         else:
@@ -128,8 +150,6 @@ class ProviderListSource:
                     f"{'has an ID' if one else 'have IDs'} MOSAIC can't use, so "
                     f"{'it isn' if one else 'they aren'}'t shown."
                 )
-        finally:
-            del key
         return SourceReading(
             source=self.describe(endpoint),
             observed_at=utc_now(),

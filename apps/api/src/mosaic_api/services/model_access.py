@@ -70,6 +70,12 @@ def endpoint_mutation_scope(endpoint_id: str) -> str:
     return f"endpoint:{endpoint_id}"
 
 
+def model_list_scope(endpoint_id: str) -> str:
+    """Held to save what a provider listed for an endpoint, and to remove the endpoint."""
+
+    return f"modelList:{endpoint_id}"
+
+
 @dataclass(frozen=True)
 class CostCenterIntent:
     """What a grant's cost center compiles into its publication's policy. See ADR 0022.

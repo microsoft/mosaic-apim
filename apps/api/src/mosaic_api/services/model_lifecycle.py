@@ -44,6 +44,7 @@ from mosaic_api.model_lifecycle import (
     LifecycleDeployment,
     LifecyclePool,
     LifecyclePublication,
+    LifecycleRecord,
     LifecycleSource,
     ObservedDeployment,
     ProposalContext,
@@ -52,7 +53,6 @@ from mosaic_api.model_lifecycle import (
     ProposalList,
     ProposalSummary,
     SavedProposalContext,
-    same_keyed_endpoint,
 )
 from mosaic_api.model_pools import ModelPool
 from mosaic_api.repositories import (
@@ -63,6 +63,7 @@ from mosaic_api.repositories import (
 )
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.environments import load_environment_catalog
+from mosaic_api.services.model_access import model_list_scope, scope_lease
 
 logger = structlog.get_logger()
 
@@ -439,22 +440,6 @@ class ModelLifecycleService:
         if reader is None:
             raise ValidationError(unsupported_reason(endpoint))
         reader.admit(actor, endpoint)
-        try:
-            return await self._discover(actor, endpoint, reader, request_id)
-        except Exception:
-            if (
-                endpoint.uses_backend_key()
-                and await self._repository.get_endpoint(actor.tenant_id, endpoint_id) is None
-            ):
-                # Removing the endpoint deleted what MOSAIC had read. This read may have saved more
-                # just afterwards.
-                await self._repository.delete_lifecycle(actor.tenant_id, endpoint_id)
-            raise
-
-    async def _discover(
-        self, actor: Actor, endpoint: ModelEndpoint, reader: LifecycleSource, request_id: UUID
-    ) -> DiscoveryRun:
-        endpoint_id = endpoint.id
         source = reader.describe(endpoint)
         head_id = _head_id(endpoint, source)
         run_id = deterministic_id(
@@ -489,7 +474,7 @@ class ModelLifecycleService:
             complete_run_id=head.complete_run_id if head else None,
         )
         try:
-            await self._repository.save_lifecycle([run, next_head])
+            await self._save(endpoint, [run, next_head])
         except ConflictError:
             if await self._repository.get_lifecycle(DiscoveryRun, actor.tenant_id, run_id):
                 return await self._retry(endpoint, run_id)
@@ -508,9 +493,8 @@ class ModelLifecycleService:
                 run, rows = await self._collect(
                     actor, reader, endpoint, run, claimed_head.complete_run_id
                 )
-                run, rows = await self._still_wanted(actor, reader, endpoint, run, rows)
                 for chunk in batched(rows, 40):
-                    await self._repository.save_lifecycle(list(chunk))
+                    await self._save(endpoint, list(chunk))
         except TimeoutError:
             run = run.model_copy(
                 update={
@@ -537,7 +521,8 @@ class ModelLifecycleService:
         if run.status == "complete":
             claimed_head.complete_run_id = run.id
         claimed_head.updated_at = utc_now()
-        await self._repository.save_lifecycle(
+        await self._save(
+            endpoint,
             [run, claimed_head],
             self._audit(actor, f"modelDiscovery.{run.status}", endpoint_id, run.id),
         )
@@ -605,31 +590,31 @@ class ModelLifecycleService:
         run.findings = [*reading.notes, *findings]
         return run, rows
 
-    async def _still_wanted(
+    async def _save(
         self,
-        actor: Actor,
-        reader: LifecycleSource,
         endpoint: ModelEndpoint,
-        run: DiscoveryRun,
-        rows: list[DiscoveryRow],
-    ) -> tuple[DiscoveryRun, list[DiscoveryRow]]:
-        """Drop what was read with a key if the endpoint changed before it could be saved.
+        records: list[LifecycleRecord],
+        audit: AuditEvent | None = None,
+    ) -> None:
+        """Save discovery records, unless they'd outlive an endpoint reached with a key.
 
-        Raises if the endpoint is gone.
+        Removing such an endpoint holds the same lease while it deletes them. So a save comes before
+        that and is deleted, or finds the endpoint gone and saves nothing.
         """
 
-        current = await self._endpoint(actor, endpoint.id)
-        if not endpoint.uses_backend_key() or run.status == "failed":
-            return run, rows
-        try:
-            reader.admit(actor, current)
-            changed = not same_keyed_endpoint(endpoint, current)
-        except DomainError:
-            changed = True
-        if not changed:
-            return run, rows
-        finding = "The endpoint changed during the read, so MOSAIC saved nothing from it."
-        return run.model_copy(update={"status": "failed", "findings": [finding]}), []
+        if not endpoint.uses_backend_key():
+            await self._repository.save_lifecycle(records, audit)
+            return
+        async with scope_lease(
+            self._gateways,
+            endpoint.tenant_id,
+            model_list_scope(endpoint.id),
+            busy_message="Someone is removing this endpoint or saving its model list. Try again.",
+        ):
+            current = await self._repository.get_endpoint(endpoint.tenant_id, endpoint.id)
+            if current is None or current.created_at != endpoint.created_at:
+                raise NotFoundError("The endpoint was removed, so MOSAIC saved nothing more for it")
+            await self._repository.save_lifecycle(records, audit)
 
     async def _snapshot(
         self, endpoint: ModelEndpoint
@@ -953,7 +938,8 @@ class ModelLifecycleService:
             evidence_run_id=evidence.id,
             evidence_digest=digest,
         )
-        await self._repository.save_lifecycle(
+        await self._save(
+            endpoint,
             [saved, head],
             self._audit(
                 actor, "modelProposal.contextSaved", saved.id, f"{saved.id}:{saved.revision}"

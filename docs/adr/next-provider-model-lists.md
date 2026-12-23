@@ -30,8 +30,9 @@ keep automation out:
 - The source refuses MOSAIC's own workers, so adding it to that list wouldn't be enough.
 
 **Everything is checked again immediately before each request.** That's the switch, who is asking, and that
-the endpoint still has the same address and key reference. A long list takes several requests, and a change
-between two of them stops the read.
+the endpoint still has the same address, secret and key. The key is read from Key Vault again each time,
+because replacing it leaves no other mark on the endpoint. A long list takes several requests, and a change
+between two of them stops the read. So does one after the last answer: then nothing is saved.
 
 **The key goes only where Check key sends it.** The hosts, headers and checks on the key are the same
 objects. An endpoint whose stored address isn't one of the provider's is refused before the key is read
@@ -64,9 +65,10 @@ complete list stays. A model whose ID MOSAIC couldn't declare is counted and lef
 **Turning it off keeps the last list, with its time. Removing the endpoint deletes it.**
 
 - Reads, versions and drafts are deleted first, and the endpoint last. If that fails, the endpoint stays and
-  an administrator can remove it again. A list never outlives its endpoint.
-- A read checks the endpoint once more before saving. If it was removed, turned off, or given another key,
-  nothing the provider listed is saved.
+  an administrator can remove it again.
+- Saving a read or a draft and removing the endpoint take the same short lease, and each save first checks
+  that the endpoint is still there. So a save comes before the delete, which removes it, or finds the
+  endpoint gone and saves nothing. A list never outlives its endpoint.
 - The removal's audit entry says how many reads and drafts were deleted, and never what was in them.
 - **Azure endpoints differ.** Removing one still only hides its discovery records, which stay in the
   database. That is unchanged here, and changing it is a separate decision.
