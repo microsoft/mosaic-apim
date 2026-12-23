@@ -87,6 +87,8 @@ from mosaic_api.integrations.apim.policy_capabilities import (
     required_limit_policies,
 )
 from mosaic_api.integrations.apim.writer import ApimWriter
+from mosaic_api.integrations.mcp.audience import require_mcp_audience
+from mosaic_api.integrations.mcp.guard import refuse_azure_service
 from mosaic_api.integrations.mcp_access_policy import (
     McpPolicyDocuments,
     mcp_counter_key_expression,
@@ -1633,6 +1635,7 @@ class McpPublishingService:
 
     @staticmethod
     def _validate_endpoint(endpoint: McpEndpoint) -> None:
+        refuse_azure_service(str(endpoint.endpoint))
         if endpoint.auth_mode == McpAuthMode.API_KEY:
             raise ValidationError(
                 "MOSAIC can't forward an API key to an MCP server yet; register it with managed "
@@ -1640,6 +1643,8 @@ class McpPublishingService:
             )
         if endpoint.auth_mode == McpAuthMode.MANAGED_IDENTITY and not endpoint.resource_audience:
             raise ValidationError("Managed identity MCP endpoints need a resource audience.")
+        if endpoint.auth_mode == McpAuthMode.MANAGED_IDENTITY:
+            require_mcp_audience(str(endpoint.endpoint), endpoint.resource_audience)
         if endpoint.capabilities.transport_type == McpTransportType.SSE:
             raise ValidationError("MOSAIC can publish only streamable MCP servers.")
         if endpoint.status == McpEndpointStatus.UNSUPPORTED_TRANSPORT:
