@@ -8,6 +8,8 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
+import structlog
+
 from mosaic_api.attribution import grant_attribution
 from mosaic_api.cost_centers import CostCenterBook, CostCenterResourceAccessMode, PooledQuota
 from mosaic_api.domain import (
@@ -50,6 +52,8 @@ _LOCAL_MUTATIONS: set[str] = set()
 
 ENVIRONMENTS_SCOPE = "environments"
 ENVIRONMENT_BUSY_MESSAGE = "Another environment change is in progress. Try again in a moment."
+logger = structlog.get_logger()
+
 # Leases guard short critical sections made only of Cosmos reads and conditional writes, so a
 # minute is generous; a holder that stalls past it can't overwrite newer state, because its
 # writes carry etags and apply re-checks the environment verdict under its own publication lock.
@@ -336,7 +340,13 @@ async def scope_lease(
     try:
         yield owner
     finally:
-        await repository.release_scope_lease(tenant_id, scope, owner)
+        try:
+            await repository.release_scope_lease(tenant_id, scope, owner)
+        except Exception as error:
+            # It expires by itself. What was done under it, or why it wasn't, is what counts.
+            logger.warning(
+                "scope_lease_not_released", scope=scope, error_type=type(error).__name__
+            )
 
 
 async def keep_lease(
