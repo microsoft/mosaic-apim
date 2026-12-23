@@ -1666,8 +1666,8 @@ class ModelEndpointService:
 
         if endpoint.provider not in PROVIDER_KEY_CHECKS or not endpoint.uses_backend_key():
             raise ValidationError(
-                "Only an Anthropic API or OpenAI API endpoint has a model list MOSAIC can read "
-                "with its key.",
+                "Only an Anthropic API or OpenAI API endpoint with a key has a model list MOSAIC "
+                "can read.",
                 details={"id": endpoint.id, "provider": str(endpoint.provider)},
             )
         if endpoint.reads_model_list() == enabled:

@@ -102,7 +102,7 @@ inventory. For the job step by step, see
 | Azure OpenAI or Foundry in commercial Azure, registered by resource ID | On request, and [on a schedule](model-onboarding.md) if you turn that on | The account, its models and its deployments, from Azure Resource Manager. **Reader** on the account for MOSAIC's identity or the chosen connection |
 | The same in Azure Government | On request only | The same three reads, from Azure Government's own Resource Manager. **Reader** on the account for the [Government connection](azure-government.md#configure-a-management-connection)'s service principal |
 | Azure OpenAI or Foundry reached with an API key | No | You declare its deployments. The key can't list them |
-| Anthropic API, OpenAI API | On request only, once you [turn it on](#read-a-providers-model-list) for the endpoint | The provider's model list, with the endpoint's own API key. No other permission |
+| Anthropic API, OpenAI API | On request only, once you [turn it on](#read-a-providers-model-list) for the endpoint | The provider's model list, with the endpoint's own API key. No other permission. An endpoint that [signs in without a key](#sign-in-to-anthropic-without-a-key) has none to read it with |
 | AWS Bedrock, Google Vertex AI | No | You declare the model IDs |
 | OpenAI-compatible | No | You declare the model IDs. MOSAIC never contacts the endpoint |
 
@@ -874,8 +874,8 @@ guide covers only the commercial address.
 
 **What isn't supported yet:** [model pools](model-pools.md#claude-on-the-anthropic-api) and self-hosted
 gateways. The sign-in settings can't be changed later, and an endpoint can't switch between a key and no
-key. Register another one. There's no key, so **Check key** isn't offered, and MOSAIC never calls Anthropic
-for these endpoints.
+key. Register another one. There's no key, so **Check key** and **Model discovery** aren't offered, and
+MOSAIC never calls Anthropic for these endpoints.
 [ADR 0043](adr/0043-token-exchange-for-other-clouds.md#anthropic) has the design.
 
 ## OpenAI API endpoints

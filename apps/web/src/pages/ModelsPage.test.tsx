@@ -4647,9 +4647,11 @@ describe('ModelsPage model endpoints', () => {
         expect(within(details).getByText('fdrl_01Fictional')).not.toBeVisible()
         await user.click(within(details).getByText('Sign-in settings'))
         expect(within(details).getByText('fdrl_01Fictional')).toBeVisible()
-        for (const name of ['Check key', 'Check access', 'Replace API key']) {
+        // Reading Anthropic's model list takes a key too.
+        for (const name of ['Check key', 'Check access', 'Replace API key', 'Model discovery']) {
           expect(within(details).queryByRole('button', { name })).not.toBeInTheDocument()
         }
+        expect(screen.queryByText(/Model discovery shows what/)).not.toBeInTheDocument()
 
         await user.click(within(details).getByRole('button', { name: 'Check configuration' }))
         expect(await screen.findByText(/^The saved settings are complete/)).toBeVisible()

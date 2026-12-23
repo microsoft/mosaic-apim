@@ -23,6 +23,7 @@ from mosaic_api.domain import (
     ModelEndpointCreate,
     ModelEndpointStatus,
     ModelEndpointUpdate,
+    ModelListSettings,
     ModelProvider,
     PublishRunStatus,
 )
@@ -50,6 +51,7 @@ from test_key_endpoints import ACTOR, KEY, KeyWorld
 from test_key_publishing import KeyHarness
 from test_model_pools import ACTOR as POOL_ACTOR
 from test_model_pools import TENANT, Estate, _candidate, _endpoint_id, _group
+from test_provider_model_lists import ListWorld
 
 ORGANIZATION = "00000000-1111-2222-3333-444444444444"
 AUDIENCE = "api://00000000-1111-2222-3333-555555555555"
@@ -214,6 +216,26 @@ async def test_a_check_says_only_that_the_settings_are_complete(
         assert endpoint.access.can_read is False
         assert endpoint.capabilities.notes == list(KEYLESS_ENDPOINT_NOTES)
     assert world.secret_reads == [] and world.probes == []
+
+
+async def test_without_a_key_theres_no_model_list_to_read() -> None:
+    """Even on a record that says reading is on, which only a hand edit can leave behind."""
+
+    lists = ListWorld()
+    saved = await lists.keys.service.register(ACTOR, _create())
+    with pytest.raises(ValidationError, match="with a key has a model list"):
+        await lists.turn(saved, on=True)
+    edited = await _overwrite(
+        lists.keys,
+        saved.id,
+        model_list=ModelListSettings(
+            enabled=True, changed_by=ACTOR.object_id, changed_at=saved.created_at
+        ),
+    )
+    assert edited.reads_model_list() and lists.lifecycle.path(edited) is None
+    with pytest.raises(ValidationError, match="can't read this endpoint's model catalog"):
+        await lists.read(edited)
+    assert lists.provider.requests == [] and lists.keys.secret_reads == []
 
 
 async def test_a_gateway_is_ticked_only_with_the_identity_mosaic_has_read(

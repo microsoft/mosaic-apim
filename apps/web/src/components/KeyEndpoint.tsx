@@ -43,7 +43,7 @@ import {
   type DeclarationDraft,
 } from '../key-endpoint'
 import { anthropicModelName } from '../anthropic'
-import { keyCheckCompany, keyReplacedMessage } from '../provider-key-check'
+import { endpointKeyCompany, keyCheckCompany, keyReplacedMessage } from '../provider-key-check'
 import type { ApiShape, ModelEndpoint, ModelProvider } from '../types'
 import styles from './KeyEndpoint.module.css'
 
@@ -650,7 +650,7 @@ export function DeclaredDeploymentsCard({
             <Text size={200} className={styles.muted}>
               You declared these by model ID. Each can be published on its own
               {poolable ? ' or in a model pool.' : ". Model pools can't use them yet."}
-              {` Model discovery shows what ${company} lists.`}
+              {endpointKeyCompany(endpoint) && ` Model discovery shows what ${company} lists.`}
             </Text>
           ) : external ? (
             <Text size={200} className={styles.muted}>
