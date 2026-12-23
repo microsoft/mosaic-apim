@@ -325,10 +325,12 @@ async def test_a_body_routed_chain_rewrites_the_model_for_each_tier(estate: Esta
     assert pool.api_shape == ApiShape.ANTHROPIC_MESSAGES
     await estate.publish(pool.id)
     policy = ET.fromstring(_policy(estate.apim, f"apis/{pool.api_name}/policies/policy"))
-    bodies = [item.text or "" for item in policy.iter("set-body") if "body[" in (item.text or "")]
+    backend = policy.find("backend")
+    assert backend is not None
+    bodies = [item.text or "" for item in backend.iter("set-body")]
     assert len(bodies) == 2
-    assert '"claude-opus-4-5"' in bodies[0]
-    assert '"claude-sonnet-4-5"' in bodies[1]
+    assert r'\"model\":\"claude-opus-4-5\"' in bodies[0]
+    assert r'\"model\":\"claude-sonnet-4-5\"' in bodies[1]
 
 
 async def test_tiers_are_part_of_what_a_fallback_pool_asks_the_gateway_to_run(

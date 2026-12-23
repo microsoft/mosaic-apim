@@ -2,6 +2,11 @@
 
 **Status:** Accepted
 
+**Request-body amendment, 22 December 2026:** the gateway forwards a request body as the caller wrote it,
+except for three fields: `model` and `inference_geo` ([ADR 0024](0024-model-pools.md#setting-a-field-in-a-request-body))
+and `stream_options.include_usage` ([ADR 0045](0045-openai-api.md)). It changes only the field, and
+refuses a body it can't change safely.
+
 ## Context
 
 ADR 0010 published every deployment of a provider with that provider's curated operation set. An

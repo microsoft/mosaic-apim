@@ -8,15 +8,11 @@ MOSAIC's rule that a request body isn't edited (ADR 0012), so it's kept as narro
 
 - A call that isn't streamed, or that already asks for usage, is forwarded exactly as it was sent.
 - Otherwise the field is set inside the caller's own text, and every other character is forwarded as
-  it was sent. The body is read as JSON to decide and to check, and never written back from it:
-  JSON.NET reads a message that is only a timestamp as a date, and can write it in another form, so
-  the provider would get a prompt the caller didn't send.
+  it was sent, as ``body_fields`` describes.
 - A streamed call the gateway can't set the field on is refused, never forwarded uncounted.
-- So is any call that another server could read differently, streamed or not. JSON.NET accepts more
-  than strict JSON does, and keeps the last of two members with one name. A server that keeps the
-  first could stream a call that the gateway took for an ordinary one. So the names that matter have
-  to be written once and without escapes, and the body can't use single quotes, bare names or
-  comments.
+- So is any call that another server could read differently, streamed or not, for the reasons
+  ``walk_fields`` lists. A server that keeps the first of two fields with one name could stream a
+  call that the gateway took for an ordinary one, and so could one that ignores a name's case.
 
 The new text is worked out once, before the limits, and set after them. So nothing in between may
 change the body.
@@ -29,11 +25,12 @@ shown on a self-hosted gateway, which is the ``privateStreamUsage`` proof.
 import xml.etree.ElementTree as ET
 
 from mosaic_api.domain import PolicyFacet, PolicyFacetKind, PolicySection, Publication
+from mosaic_api.integrations.body_fields import REFUSE, walk_fields
 from mosaic_api.integrations.generative_protocols import STREAM_USAGE_PROVIDERS
 
 STREAM_USAGE_REFUSED = (
     "The gateway couldn't be sure to count this call's tokens. Send strict JSON, without comments, "
-    "single quotes or escapes in names, and name stream and stream_options no more than once each. "
+    "single quotes or escapes in names, and name each field no more than once, in its usual case. "
     "If you send stream_options, make it an object, with include_usage left out or set to true or "
     "false."
 )
@@ -46,8 +43,6 @@ STREAM_USAGE_NOTE = (
 STREAM_BODY_VARIABLE = "mosaic-stream-body"
 
 _VALUE = f'(string)context.Variables["{STREAM_BODY_VARIABLE}"]'
-# No body is only this word, so it can't be mistaken for one.
-_REFUSE = "refuse"
 _FIELD = r"\"include_usage\":true"
 # Braces in text are escaped so API Management can't take them for a named value's.
 _OPEN, _CLOSE = r"\u007b", r"\u007d"
@@ -74,67 +69,54 @@ def stream_usage_body() -> list[str]:
         "var listed = options != null && options.Type == JTokenType.Object;",
         'var asked = listed ? options["include_usage"] : null;',
         "var text = context.Request.Body.As<string>(preserveContent: true);",
-        # Walk the text once. Only the body's own members count, and stream_options' own.
-        "var depth = 0; var inside = false; var streamSeen = 0;",
-        "var optionsAt = 0; var optionsSeen = 0; var askedAt = 0; var askedSeen = 0;",
-        "for (var i = 0; i < text.Length; i++) {",
-        "var c = text[i];",
-        f"if (c == '{_OPEN}' || c == '[') {{ depth++; }}",
-        f"else if (c == '{_CLOSE}' || c == ']') {{ depth--; }}",
-        "else if (c == '\"') {",
-        "var from = i + 1; var plain = true;",
-        "i++;",
-        "while (text[i] != '\"') {",
-        "if (text[i] == '\\\\') { plain = false; i++; }",
-        "i++;",
+        # Walk the body for its own two fields, then stream_options for the one inside it.
+        "var part = text; var count = body.Count;",
+        "var optionsAt = 0; var optionsTo = 0; var askedAt = 0; var askedTo = 0;",
+        'foreach (var wanted in new string[] { "stream", "stream_options", "include_usage" }) {',
+        'if (wanted == "include_usage") {',
+        "if (!listed) { break; }",
+        "part = text.Substring(optionsAt, optionsTo - optionsAt);",
+        "count = (options as JObject).Count;",
         "}",
-        "var to = i; var at = i + 1;",
-        "while (Char.IsWhiteSpace(text[at])) { at++; }",
-        # A colon makes it a name. Only these names are copied, so a long message never is.
-        "if (text[at] == ':') {",
-        "i = at; at++;",
-        "if (depth == 1 || (depth == 2 && inside)) {",
-        f'if (!plain) {{ return "{_REFUSE}"; }}',
-        "while (Char.IsWhiteSpace(text[at])) { at++; }",
-        "var name = text.Substring(from, to - from);",
-        "if (depth == 1) {",
-        'inside = name == "stream_options";',
-        'if (name == "stream") { streamSeen++; }',
-        "if (inside) { optionsAt = at; optionsSeen++; }",
-        '} else if (String.Equals(name, "include_usage", StringComparison.OrdinalIgnoreCase)) {',
-        "askedAt = at; askedSeen++;",
-        "} } } }",
-        # Outside strings, strict JSON has no single quote or slash, and a colon only after a name.
-        f"else if (c == '\\'' || c == '/' || c == ':') {{ return \"{_REFUSE}\"; }}",
+        "var at = 0; var to = 0;",
+        *walk_fields(
+            "part",
+            "count",
+            [
+                # The value alone, so the caller's spacing around it stays.
+                "at = colon + 1; to = i;",
+                "while (Char.IsWhiteSpace(part[at])) { at++; }",
+                "while (Char.IsWhiteSpace(part[to - 1])) { to--; }",
+            ],
+        ),
+        'if (wanted == "stream_options") { optionsAt = at; optionsTo = to; }',
+        'if (wanted == "include_usage") { askedAt = optionsAt + at; askedTo = optionsAt + to; }',
         "}",
-        "if (streamSeen != (stream == null ? 0 : 1) || optionsSeen != (options == null ? 0 : 1)"
-        f' || askedSeen != (asked == null ? 0 : 1)) {{ return "{_REFUSE}"; }}',
         'if (stream == null || !(bool)stream) { return ""; }',
         'if (asked != null && asked.Type == JTokenType.Boolean && (bool)asked) { return ""; }',
-        'var start = 0; var size = 0; var put = "";',
+        'var start = 0; var stop = 0; var put = "";',
         "if (options == null) {",
-        f'start = text.IndexOf("{_OPEN}", StringComparison.Ordinal) + 1;',
+        f'start = text.IndexOf("{_OPEN}", StringComparison.Ordinal) + 1; stop = start;',
         f'put = "\\"stream_options\\":{_OPEN}{_FIELD}{_CLOSE},";',
         "} else if (options.Type == JTokenType.Null) {",
-        f'start = optionsAt; size = 4; put = "{_OPEN}{_FIELD}{_CLOSE}";',
+        f'start = optionsAt; stop = optionsTo; put = "{_OPEN}{_FIELD}{_CLOSE}";',
         "} else if (listed && asked == null) {",
-        f'start = optionsAt + 1; put = "{_FIELD}" + (options.HasValues ? "," : "");',
-        "} else if (listed && asked.Type == JTokenType.Boolean) {",
-        'start = askedAt; size = 5; put = "true";',
-        "} else if (listed && asked.Type == JTokenType.Null) {",
-        'start = askedAt; size = 4; put = "true";',
-        f'}} else {{ return "{_REFUSE}"; }}',
-        "var counted = text.Substring(0, start) + put + text.Substring(start + size);",
+        f'start = optionsAt + 1; stop = start; put = "{_FIELD}" + (options.HasValues ? "," : "");',
+        "} else if (listed"
+        " && (asked.Type == JTokenType.Boolean || asked.Type == JTokenType.Null)) {",
+        'start = askedAt; stop = askedTo; put = "true";',
+        f'}} else {{ return "{REFUSE}"; }}',
+        "var counted = text.Substring(0, start) + put + text.Substring(stop);",
         'var check = JObject.Parse(counted)["stream_options"]["include_usage"];',
-        f'return check.Type == JTokenType.Boolean && (bool)check ? counted : "{_REFUSE}";',
-        f'}} catch {{ return "{_REFUSE}"; }}',
+        f'return check.Type == JTokenType.Boolean && (bool)check ? counted : "{REFUSE}";',
+        f'}} catch {{ return "{REFUSE}"; }}',
     ]
 
 
 def stream_usage_refused() -> str:
     """A condition that is true for a call whose tokens the gateway couldn't be sure to count."""
 
-    return f'@({_VALUE} == "{_REFUSE}")'
+    return f'@({_VALUE} == "{REFUSE}")'
 
 
 def append_stream_usage(fragment: ET.Element) -> None:
@@ -155,9 +137,8 @@ def stream_usage_facet() -> PolicyFacet:
         details=[
             "Sets stream_options.include_usage to true when a call is streamed and doesn't "
             "already set it. Everything else is forwarded exactly as the caller sent it.",
-            "Refuses a call that names stream or stream_options twice, or whose JSON has comments, "
-            "single quotes or bare names. The provider could read it differently, and stream "
-            "without counts.",
+            "Refuses a call that names a field twice, or whose JSON has comments, single quotes or "
+            "bare names. The provider could read it differently, and stream without counts.",
             "The stream ends with one more chunk, which has the counts and an empty choices list.",
         ],
         attributes={"stream_options.include_usage": "true"},

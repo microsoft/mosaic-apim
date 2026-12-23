@@ -10,6 +10,7 @@ renderers. Nothing here sends a request: ``provider_key_check`` sends the one MO
 administrator asks for it, as ``anthropic_key_check`` describes.
 """
 
+import json
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -27,6 +28,13 @@ from mosaic_api.domain import (
     PolicyFacetKind,
     PolicySection,
     Publication,
+)
+from mosaic_api.integrations.body_fields import (
+    AMBIGUOUS_BODY,
+    BODY_DETAILS,
+    append_body,
+    append_refusal,
+    append_rest_of_body,
 )
 
 ANTHROPIC_HOST = "api.anthropic.com"
@@ -51,8 +59,10 @@ _MESSAGES_OPERATION = "messages"
 US_PROCESSING_MULTIPLIER = 1.1
 US_PROCESSING_REASON = "US-only processing costs 10% more"
 
-# The value a caller asked for, kept so a retry on another member can put it back.
-CALLER_GEO_VARIABLE = "mosaic-caller-inference-geo"
+# What a request for US-only processing sets in the body, whatever the caller asked for.
+US_PROCESSING_FIELDS = {"inference_geo": "us"}
+# The caller's text without that field.
+US_BODY_VARIABLE = "mosaic-body-rest-us"
 
 ANTHROPIC_ENDPOINT_NOTES: tuple[str, ...] = (
     "MOSAIC reaches the Anthropic API with a key from Key Vault. It stores only the secret's "
@@ -93,6 +103,10 @@ READDRESSED_WARNING = (
 INVALID_REQUEST_BODY = (
     '{"type":"error","error":{"type":"invalid_request_error","message":"Send a JSON body whose '
     'model is the one this API publishes."}}'
+)
+_AMBIGUOUS_REQUEST_BODY = json.dumps(
+    {"type": "error", "error": {"type": "invalid_request_error", "message": AMBIGUOUS_BODY}},
+    separators=(",", ":"),
 )
 
 # The header that picks the workspace a request is billed to and governed by. Which workspace a
@@ -218,20 +232,13 @@ def _literal(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def _on_messages(parent: ET.Element) -> ET.Element:
+def on_messages(choose: ET.Element) -> ET.Element:
     """Where a rule for Messages requests goes. Counting tokens takes no processing location."""
 
     return ET.SubElement(
-        ET.SubElement(parent, "choose"),
+        choose,
         "when",
         {"condition": f"@(context.Operation.Id == {_literal(_MESSAGES_OPERATION)})"},
-    )
-
-
-def _set_body(parent: ET.Element, change: str) -> None:
-    ET.SubElement(parent, "set-body").text = (
-        "@{ var body = context.Request.Body.As<JObject>(preserveContent: true); "
-        f"{change} return body.ToString(); }}"
     )
 
 
@@ -259,10 +266,13 @@ def _remove_workspace_choice(fragment: ET.Element) -> None:
     ET.SubElement(fragment, "set-header", {"name": WORKSPACE_HEADER, "exists-action": "delete"})
 
 
-def append_us_processing(parent: ET.Element) -> None:
+def _append_us_processing(fragment: ET.Element) -> None:
     """Ask for US-only processing, whatever the caller asked for."""
 
-    _set_body(_on_messages(parent), 'body["inference_geo"] = "us";')
+    messages = on_messages(ET.SubElement(fragment, "choose"))
+    append_rest_of_body(messages, US_BODY_VARIABLE, US_PROCESSING_FIELDS)
+    append_refusal(messages, [US_BODY_VARIABLE], _AMBIGUOUS_REQUEST_BODY)
+    append_body(messages, US_BODY_VARIABLE, US_PROCESSING_FIELDS)
 
 
 # -- standalone publications ------------------------------------------------------------------
@@ -321,7 +331,7 @@ def append_publication_route(fragment: ET.Element, publication: Publication) -> 
     append_prefix_rewrites(fragment)
     _remove_workspace_choice(fragment)
     if publication.us_processing_only:
-        append_us_processing(fragment)
+        _append_us_processing(fragment)
 
 
 def us_processing_facet(section: PolicySection) -> PolicyFacet:
@@ -336,6 +346,7 @@ def us_processing_facet(section: PolicySection) -> PolicyFacet:
         details=[
             "Sets inference_geo to us in the request body. Anthropic charges 10% more for it, and "
             "models before Claude 4.6 refuse it.",
+            *BODY_DETAILS,
         ],
         attributes={"inference_geo": "us"},
         managed_by_mosaic=True,
@@ -369,7 +380,7 @@ class AnthropicTarget:
 Mark = AnthropicTarget | None
 
 
-def _requires_us(marks: Iterable[Mark]) -> bool:
+def requires_us(marks: Iterable[Mark]) -> bool:
     return any(mark is not None and mark.us_processing for mark in marks)
 
 
@@ -385,40 +396,6 @@ def append_pool_route(fragment: ET.Element, marks: Sequence[Mark]) -> None:
         return
     append_prefix_rewrites(fragment)
     _remove_workspace_choice(fragment)
-    if _requires_us(marks):
-        ET.SubElement(
-            fragment,
-            "set-variable",
-            {
-                "name": CALLER_GEO_VARIABLE,
-                "value": (
-                    "@{ try { var body = context.Request.Body.As<JObject>(preserveContent: true); "
-                    'return (string)body["inference_geo"] ?? ""; } catch { return ""; } }'
-                ),
-            },
-        )
-
-
-def append_attempt_processing(parent: ET.Element, mark: Mark, earlier: Sequence[Mark]) -> None:
-    """Set where one attempt is processed.
-
-    A member that requires US processing asks for it. Any later attempt on another member puts
-    back what the caller sent, so a requirement never follows a retry to a provider that doesn't
-    take the field, and what a caller asked for is never dropped.
-    """
-
-    if mark is not None and mark.us_processing:
-        append_us_processing(parent)
-    elif _requires_us(earlier):
-        asked = (
-            f"context.Variables.GetValueOrDefault<string>({_literal(CALLER_GEO_VARIABLE)}, "
-            f"{_literal('')})"
-        )
-        _set_body(
-            _on_messages(parent),
-            f'var asked = {asked}; if (asked == "") {{ body.Remove("inference_geo"); }} '
-            'else { body["inference_geo"] = asked; }',
-        )
 
 
 def pool_response_headers(marks: Iterable[Mark]) -> tuple[str, ...]:
@@ -426,4 +403,4 @@ def pool_response_headers(marks: Iterable[Mark]) -> tuple[str, ...]:
 
 
 def pool_facets(marks: Iterable[Mark]) -> list[PolicyFacet]:
-    return [us_processing_facet(PolicySection.BACKEND)] if _requires_us(marks) else []
+    return [us_processing_facet(PolicySection.BACKEND)] if requires_us(marks) else []

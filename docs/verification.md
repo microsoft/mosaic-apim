@@ -4,6 +4,7 @@
 
 - [Verifying a real gateway](#verifying-a-real-gateway)
 - [Models outside Azure](#models-outside-azure)
+- [Pools and US-only models that set a field](#pools-and-us-only-models-that-set-a-field)
 - [Verifying a promotion](#verifying-a-promotion)
 - [Verifying a self-hosted runtime](#verifying-a-self-hosted-runtime)
 - [Entra-backed center evidence](#entra-backed-center-evidence)
@@ -282,6 +283,23 @@ Afterward, everything it added was gone, and nothing else on the gateway had cha
 tried; Microsoft documents the token policies for them. The key was held by the gateway for the run
 and not read from Key Vault, which is how other key-based publications already work. The gateway
 didn't have MOSAIC's budget lists, so the policy ran with empty ones.
+
+## Pools and US-only models that set a field
+
+**Not run.** A pool can set `model` in a request, and US-only processing sets `inference_geo`
+([ADR 0024](adr/0024-model-pools.md#setting-a-field-in-a-request-body)). Offline tests run the same
+expressions as C# with the real JSON library, but no gateway has run them yet. Use a non-production
+gateway and a backend that returns the body it received. No model has to run, so nothing is billed for
+tokens. Record each result here with its date:
+
+| Check | What to look for |
+| --- | --- |
+| The old behavior | With a policy from before the change, a message that is only `2026-12-22T10:00:00.000Z` arrives as `2026-12-22T10:00:00Z` |
+| The fix | With the new policy, the same message, a number such as `1.10` and unusual spacing arrive exactly as sent |
+| The policy is accepted | API Management saves the policy, and its `for` and `while` loops run |
+| A retry | When the first member answers `429`, the second gets its own model and the same text. After a member that requires US processing, the next one gets the caller's own `inference_geo`, or none |
+| A refused body | A request that names `model` twice gets a `400` and never reaches the backend |
+| A large body | The time and gateway memory for a request of about 10 MB, such as one with an image in it |
 
 ## Verifying a promotion
 

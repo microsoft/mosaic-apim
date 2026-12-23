@@ -2098,8 +2098,8 @@ async def test_a_breaker_pool_needs_one_deployment_name_when_the_body_names_the_
         west.backend_name,
     ]
     bodies = [item.find("set-body").text or "" for item in attempts]
-    assert '"claude-opus-4-5"' in bodies[0]
-    assert '"opus-west"' in bodies[1]
+    assert r'\"model\":\"claude-opus-4-5\"' in bodies[0]
+    assert r'\"model\":\"opus-west\"' in bodies[1]
 
 
 async def test_a_linear_pool_tries_each_member_in_order_without_breakers(estate: Estate) -> None:
@@ -2381,8 +2381,8 @@ def test_once_one_target_rewrites_the_model_every_target_does() -> None:
         '@(context.Variables.GetValueOrDefault<int>("mosaic-pool-attempt", 1) == 2)',
     ]
     bodies = [item.find("set-body").text or "" for item in attempts]
-    assert 'body["model"] = "claude-opus-4-5"' in bodies[0]
-    assert 'body["model"] = "opus-west"' in bodies[1]
+    assert r'\"model\":\"claude-opus-4-5\"' in bodies[0]
+    assert r'\"model\":\"opus-west\"' in bodies[1]
 
 
 def test_the_outbound_section_hides_which_member_answered() -> None:
