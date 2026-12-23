@@ -28,7 +28,8 @@ if ($PSVersionTable.PSVersion.Major -lt 7 -or $json.GetName().Version.Major -ne 
 }
 $needed = @(
     'System.Runtime', 'System.Collections', 'System.Linq', 'System.Linq.Expressions',
-    'System.ObjectModel', 'System.ComponentModel', 'System.Text.RegularExpressions', 'netstandard'
+    'System.ObjectModel', 'System.ComponentModel', 'System.ComponentModel.TypeConverter',
+    'System.Text.RegularExpressions', 'netstandard'
 )
 Add-Type -Path (Join-Path $PSScriptRoot 'Policy.cs') `
     -ReferencedAssemblies ($needed + $json.Location) `
@@ -97,9 +98,10 @@ public static class MosaicPolicy {
             }
             var values = new JArray();
             foreach (var step in call["steps"]) {
-                var value = Evaluate((int)step["expression"], context);
-                context.Variables[(string)step["name"]] = value;
-                values.Add(Convert.ToBase64String(Encoding.UTF8.GetBytes(value.ToString())));
+                var given = Evaluate((int)step["expression"], context);
+                context.Variables[(string)step["name"]] = given;
+                var value = given is bool ? ((bool)given ? "true" : "false") : given.ToString();
+                values.Add(Convert.ToBase64String(Encoding.UTF8.GetBytes(value)));
             }
             sent.Add(values);
         }

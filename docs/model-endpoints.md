@@ -357,8 +357,10 @@ a query or a credential. The same address can be registered once in each environ
 
 **What callers can send.** Standard Chat Completions requests, with text, inline PNG or JPEG
 images, and function tools that the caller's own application runs. Remote images, audio, files,
-tools the provider runs, and fields outside the standard are refused with a 400. The Responses API
-and embeddings aren't included.
+tools the provider runs, and fields outside the standard are refused with a 400. A text part, an image
+or a tool can hold only its usual fields. A message can have others, but it can't write one the gateway
+checks in another case, such as `Content`, because some servers would read that one instead. The
+Responses API and embeddings aren't included.
 
 **What the gateway does.** It removes every credential the caller sent, adds the provider's key,
 and sends the call only to the registered address. It checks that server's certificate before

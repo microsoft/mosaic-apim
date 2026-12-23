@@ -1,7 +1,7 @@
 """The API Management double refuses the policy expressions API Management refuses to parse."""
 
 import pytest
-from apim_double import expression_error, policy_expression_error
+from apim_double import backend_section_error, expression_error, policy_expression_error
 
 
 def _block(code: str) -> str:
@@ -127,3 +127,22 @@ def test_an_expression_in_element_text_is_parsed_like_one_in_an_attribute() -> N
 )
 def test_a_policy_without_a_refused_expression_is_accepted(policy: str) -> None:
     assert policy_expression_error(policy) is None
+
+
+def test_a_backend_section_takes_one_policy() -> None:
+    def policy(steps: str) -> str:
+        return (
+            "<policies>\n  <inbound>\n    <base />\n    <set-status />\n  </inbound>\n"
+            f"  <backend>{steps}</backend>\n  <outbound>\n    <base />\n    <base />\n"
+            "  </outbound>\n</policies>"
+        )
+
+    refusal = backend_section_error(policy("<set-variable /><forward-request />"))
+
+    # What a gateway answered: the section's own place, and these words.
+    assert refusal == (
+        "backend", 6, 4, "backend section allows only one policy to be specified."
+    )
+    for steps in ("", "<base />", "<retry><set-variable /><forward-request /></retry>"):
+        assert backend_section_error(policy(steps)) is None
+    assert backend_section_error("<fragment><backend><a /><b /></backend></fragment>") is None
