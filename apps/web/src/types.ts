@@ -3764,7 +3764,7 @@ export interface AnalyticsDeploymentRow extends AnalyticsUsage {
   skuName: string | null
   capacityTokensPerMinute: number | null
   backendThrottled: number
-  /** Null when a tag from the token narrows the figures. */
+  /** Null when a tag from the token narrows the figures, or a filter leaves calls from a model pool. */
   peakMinuteTokens: number | null
   peakMinuteRequests: number | null
   utilization: number | null

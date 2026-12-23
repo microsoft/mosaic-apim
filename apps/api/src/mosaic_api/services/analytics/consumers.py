@@ -321,6 +321,7 @@ def consumers_report(
         subject = scope.subject(grant)
         entitlement_id = grant.entitlement_id if grant else None
         charged = scope.cost_center(grant)
+        peak_tokens, peak_requests = grant_tally.metrics.known_peaks
         grant_rows.append(
             AnalyticsGrantRow(
                 azure_cloud=scope.gateway_cloud(grant.gateway_id) if grant else None,
@@ -346,8 +347,8 @@ def consumers_report(
                 callers=len(grant_tally.members),
                 key_requests=grant_tally.metrics.key_requests,
                 inferred_requests=grant_tally.metrics.inferred_requests,
-                peak_minute_tokens=scope.peak(grant_tally.metrics.peak_minute_tokens),
-                peak_minute_requests=scope.peak(grant_tally.metrics.peak_minute_requests),
+                peak_minute_tokens=peak_tokens,
+                peak_minute_requests=peak_requests,
             )
         )
 
