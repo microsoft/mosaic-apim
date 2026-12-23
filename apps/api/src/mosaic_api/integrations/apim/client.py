@@ -1017,6 +1017,14 @@ class ApimClient:
 
         return await self._sub_resource(f"namedValues/{name}")
 
+    async def get_client_certificate(self, certificate_id: str) -> JsonObject | None:
+        """A client certificate's metadata: its subject, expiry and Key Vault status.
+
+        API Management never returns the private key from this read.
+        """
+
+        return await self._sub_resource(f"certificates/{certificate_id}")
+
     async def get_product(self, name: str) -> JsonObject | None:
         return await self._sub_resource(f"products/{name}")
 

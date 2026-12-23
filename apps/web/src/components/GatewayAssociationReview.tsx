@@ -2,6 +2,7 @@ import { Badge, Text } from '@fluentui/react-components'
 import { ArrowRightRegular } from '@fluentui/react-icons'
 import type { PublishPlan } from '../types'
 import { RuntimeEvidence } from './RuntimeEvidence'
+import { PrivateServerReview } from './SelfHostedModels'
 import styles from './GatewayAssociationReview.module.css'
 
 export function GatewayAssociationReview({ plan, onEvidenceRecorded }: {
@@ -18,6 +19,10 @@ export function GatewayAssociationReview({ plan, onEvidenceRecorded }: {
   const discovery = plan.steps.find((step) => step.resourceId === runtime.discoveryAssociationId)
   return <section className={styles.review} aria-label="Self-hosted publication review">
     <RuntimeEvidence gatewayId={plan.gatewayId} runtime={runtime} onRecorded={onEvidenceRecorded} />
+    {runtime.privateBackend && <div className={styles.panel}>
+      <h3>Your model server</h3>
+      <PrivateServerReview runtime={runtime} />
+    </div>}
     <div className={styles.panel}>
       <h3>Gateway–API association</h3>
       <Text block>These links describe APIM configuration, not the caller’s network route.</Text>

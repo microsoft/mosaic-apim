@@ -22,6 +22,7 @@ providers are built. [ADR 0034](adr/0034-next-model-providers.md) records which 
 | OpenAI API | Yes | [Yes](model-publishing.md#models-from-the-openai-api) | No | No |
 | Google Vertex AI, Gemini 3.8 Flash | Yes | Built, waiting for proof | No | No |
 | OpenAI-compatible endpoint | Yes | Yes | No | No |
+| [Self-hosted vLLM or NVIDIA NIM](self-hosted-models.md) | Yes | [Reviewed; Apply waits for a live proof](self-hosted-models.md#publish-and-prove-it) | No | No |
 
 From an Azure Government gateway, Azure OpenAI and [Claude on AWS
 Bedrock](model-endpoints.md#for-azure-government-gateways) work. Bedrock is the only backend such a
@@ -49,7 +50,7 @@ Two facts about the Anthropic API, read on 22 December 2026, matter to some cust
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/provider-extension-points-dark.png">
-  <img src="images/diagrams/provider-extension-points.png" width="100%" alt="The five places a model provider connects to MOSAIC, with what works today and what isn't built. 1 Registration: Azure resource ID, host with an API key, and declared endpoint work. 2 API shape: Azure OpenAI, Foundry Models and Anthropic Messages work; OpenAI Chat works; Vertex Gemini is built and waits for proof on a gateway. 3 Gateway authentication: managed identity and an API key in Key Vault work; token exchange is built for Google and waits for proof; backends without a key aren't built. 4 Usage and price: gateway token logs, the price list, and Azure, AWS and GCP billing import work; provider cost APIs aren't built. 5 Discovery and deployment: Azure inventory, Azure deployments and models declared by name work; listing models from other providers isn't built.">
+  <img src="images/diagrams/provider-extension-points.png" width="100%" alt="The five places a model provider connects to MOSAIC, with what works today and what isn't built. 1 Registration: Azure resource ID, host with an API key, and declared endpoint work. 2 API shape: Azure OpenAI, Foundry Models and Anthropic Messages work; OpenAI Chat works; Vertex Gemini is built and waits for proof on a gateway. 3 Gateway authentication: managed identity and an API key in Key Vault work; token exchange is built for Google and waits for proof; no key, for NVIDIA NIM behind a client certificate or a measured network, is built and waits for proof. 4 Usage and price: gateway token logs, the price list, and Azure, AWS and GCP billing import work; provider cost APIs aren't built. 5 Discovery and deployment: Azure inventory, Azure deployments and models declared by name work; listing models from other providers isn't built.">
 </picture>
 
 File paths below are relative to `apps/api/src/mosaic_api/`.
@@ -62,7 +63,9 @@ Registration says what the endpoint is and which provider serves it.
   `services/model_endpoints.py`.
 - **Today:** there are three routes. An Azure resource is registered by resource ID. An Azure or
   Bedrock host, the Anthropic API, or the OpenAI API is registered with an API key. Vertex and OpenAI-compatible
-  endpoints are declared, without MOSAIC contacting them.
+  endpoints are declared, without MOSAIC contacting them. A model server on the customer's own network is
+  declared too, and registering it approves one exact address for one self-hosted gateway. Its address
+  rules are in `integrations/private_hosts.py`, apart from the ones for public hosts.
 - **A new provider needs:** a provider value, the shapes it serves, and strict rules for which
   hosts belong to it. A host MOSAIC doesn't recognize must be refused, never guessed at, because
   the gateway will send it a credential.
@@ -82,7 +85,8 @@ more than any other choice, so reuse one if you can.
   The gateway then asks for them, as `integrations/stream_usage.py` does for the OpenAI API. The
   [recorded gateway run](verification.md#openai-stream-usage-proof-2026-12-23) covers what the gateway
   does, so check first that the provider accepts the field and ends its streams the same way
-  ([ADR 0045](adr/0045-openai-api.md)).
+  ([ADR 0045](adr/0045-openai-api.md)). It asks every self-hosted server as well, and that needs a proof
+  of its own.
 - **A new shape needs:** a fixed list of operations
   ([ADR 0010](adr/0010-publishing-models-into-apim.md)), the backend address, the headers it takes,
   and where a response reports tokens. MOSAIC doesn't translate between shapes
@@ -111,13 +115,14 @@ themselves to the gateway, and a caller's credential must never reach the provid
   each shape, and `BACKEND_KEY_PREFIXES` what comes before the key, such as `Bearer`. A gateway in
   Azure Government takes a key only for Bedrock, from a vault in Azure Government. That rule is in
   `integrations/bedrock_govcloud.py` ([ADR 0041](adr/0041-bedrock-from-azure-government.md)).
-- **A new provider needs:** one of those three, or a new mode.
-  - **Token exchange.** Google, OpenAI and Anthropic each document swapping an Entra token for a
-    short-lived token of their own, so no key has to be stored. To add one, describe its calls as a
-    `TokenExchange` in `integrations/token_exchange.py`. Google's is in
-    `integrations/vertex_policy.py`.
-  - **No key.** This mode is missing. NVIDIA NIM doesn't check a key, so the network or mutual TLS has
-    to protect it.
+- **No key:** NVIDIA NIM doesn't check one. MOSAIC accepts that only for a self-hosted server, and only
+  with something else that keeps callers out: a client certificate the gateway presents, or a network
+  boundary that a proof run measures
+  ([decision record](adr/0047-self-hosted-model-servers.md)).
+- **A new provider needs:** one of those, or a new mode. Google, OpenAI and Anthropic each document
+  swapping an Entra token for a short-lived token of their own, so no key has to be stored. To add one,
+  describe its calls as a `TokenExchange` in `integrations/token_exchange.py`. Google's is in
+  `integrations/vertex_policy.py`.
 
 A credential check also belongs here. MOSAIC tests an Azure key with a request that runs no model.
 It tests an Anthropic or OpenAI key the same way, but only when an administrator chooses **Check key**,
@@ -142,8 +147,8 @@ connector only if the provider reports cost by model through an API, as OpenAI a
 Those APIs take an organization-wide administrator key. Keep it apart from the key the gateway
 uses, and never give it to the gateway.
 
-A self-hosted model costs GPU time, not tokens. Price it with a
-[monthly amount](pricing.md#provisioned-throughput) for the deployment.
+A self-hosted model costs GPU time, not tokens, so MOSAIC takes only a
+[monthly amount](self-hosted-models.md#price-it) for it.
 
 ### 5. Discovery and deployment
 
@@ -156,11 +161,16 @@ A self-hosted model costs GPU time, not tokens. Price it with a
   Creating deployments costs money, so it needs its own review step
   ([ADR 0028](adr/0028-reviewed-azure-model-deployment.md)) and is worth it only where the provider
   has deployments to create.
-- **To report new models,** add a `LifecycleSource` beside `integrations/aoai/lifecycle_source.py`,
-  and list it where `main.py` builds `ModelLifecycleService`. It reads one account and returns exact
-  versions, what each can do, its deployment types, and what is deployed. It must never write. If the
-  provider doesn't say which deployment types a version has, leave `sku_names` unset rather than
-  empty. Comparing reads, drafts, [new-model events and notifications](model-onboarding.md) are shared.
+- **To let an administrator discover its models,** add a `LifecycleSource` beside
+  `integrations/aoai/lifecycle_source.py`, give it its own `kind`, and list it where `main.py` builds
+  `ModelLifecycleService`. It reads one account and returns exact versions, what each can do, its
+  deployment types, and what is deployed. It must never write. If the provider doesn't say which
+  deployment types a version has, leave `sku_names` unset rather than empty. Comparing reads and
+  drafts are shared. Until it has a source, give it a reason in `services/model_lifecycle.py`.
+- **To read it on a schedule and report new models,** also add its `kind` and cloud to `WATCHED_PATHS`
+  in `model_onboarding.py`. That turns on [new-model events, notifications and
+  policies](model-onboarding.md) for it, so it's a decision of its own
+  ([ADR](adr/0049-discovery-sources.md)).
 - **To let onboarding policies deploy them,** also implement `DeploymentExecutor` in
   `model_onboarding.py`, and pass it to `build_model_onboarding`. `ModelDeploymentService` is Azure's.
   `plan` writes nothing. `apply` does the work once per plan, checks live facts immediately before it
@@ -186,10 +196,10 @@ the exact model names, and MOSAIC writes the policy that forwards calls to it
 | Calls and key stay on the approved host | [Proven on a gateway](verification.md#compatible-chat-proof-2026-12-22) | Everyone |
 | Token counting | Proven on the Developer tier. Consumption has no token limits | Everyone |
 | Address | Any plain base path, such as `/openai/v1` | Groq, Fireworks, Cohere, Databricks, Snowflake |
-| Private hosts | Refused; only public DNS names are accepted | Self-hosted vLLM and NIM |
-| No key | No mode for a backend that takes none | NIM |
 
-[#246](https://github.com/microsoft/mosaic-apim/issues/246) covers the last two.
+A server on your own network speaks the same format, but it isn't registered here. **OpenAI compatible**
+accepts only public DNS names. Use **Self-hosted**, which approves one private address for one
+self-hosted gateway. See [Self-hosted vLLM and NVIDIA NIM](self-hosted-models.md).
 
 "OpenAI-compatible" covers Chat Completions only. It doesn't include the Responses API, embeddings
 or tools the provider runs itself, and providers differ in which optional fields they accept.
@@ -203,7 +213,8 @@ or tools the provider runs itself, and providers differ in which optional fields
 4. **Choose one authentication mode.** Don't fall back from one to another.
 5. **Say where prices come from**, even if an administrator enters them.
 6. **Keep Apply blocked** until there's evidence for every part of the path. Add a row for each part
-   to `RUNTIME_PROOFS` in `integrations/generative_protocols.py`, and record the evidence in
+   to `RUNTIME_PROOFS` in `integrations/generative_protocols.py`, or to `SELF_HOSTED_PROOFS` for a
+   self-hosted gateway, and record the evidence in
    [verification](verification.md#models-outside-azure).
 7. **Test offline:** routes, headers, credential stripping, refused hosts, streaming, and responses
    with no usage.

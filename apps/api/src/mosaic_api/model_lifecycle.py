@@ -6,11 +6,12 @@ every provider.
 """
 
 from datetime import datetime
-from typing import Literal, Protocol, Self
+from typing import Literal, NamedTuple, Protocol, Self
 from uuid import UUID
 
 from pydantic import Field, model_validator
 
+from mosaic_api.clouds import AzureCloud
 from mosaic_api.domain import Entity, ModelEndpoint, ModelProvider, MosaicModel, _unset
 from mosaic_api.model_deployments import DeploymentModelRef
 
@@ -23,7 +24,7 @@ class DiscoverySource(MosaicModel):
     registration_at: datetime
     account_scope: str
     provider: ModelProvider
-    cloud: Literal["commercial"] = "commercial"
+    cloud: AzureCloud = "commercial"
     connection_id: str | None = None
     location: str | None = None
     api_version: str
@@ -60,8 +61,22 @@ class SourceReading(MosaicModel):
     deployment_error: str | None = None
 
 
+class DiscoveryPath(NamedTuple):
+    """Which source reads an endpoint, and in which cloud."""
+
+    source: str
+    cloud: AzureCloud
+
+
 class LifecycleSource(Protocol):
-    """Reads one kind of provider account for discovery. It must never write to it."""
+    """Reads one kind of provider account for discovery. It must never write to it.
+
+    Supporting an endpoint lets an administrator read it. Scheduled reads and onboarding policies
+    use only the paths named in ``WATCHED_PATHS`` in :mod:`mosaic_api.model_onboarding`.
+    """
+
+    # Names this kind of source in a :class:`DiscoveryPath`. No two sources share one.
+    kind: str
 
     def supports(self, endpoint: ModelEndpoint) -> bool: ...
 
@@ -194,6 +209,8 @@ class ProposalSummary(MosaicModel):
 
 class ProposalList(MosaicModel):
     supported: bool
+    # Why MOSAIC can't read this endpoint's catalog, when it can't.
+    unsupported_reason: str | None = None
     latest_attempt: DiscoveryRun | None = None
     last_complete: DiscoveryRun | None = None
     evidence_current: bool = False

@@ -21,6 +21,8 @@ and stale evidence, not a real account, production build history, or model avail
 The model-discovery shot compares two complete reads of the fictional Azure OpenAI account.
 Between them the fixture adds two versions, deprecates one and withdraws one, then saves a draft for
 one new version with three cost centers. It does not deploy, apply, grant, or call a model.
+The Government shot reads the fictional Azure Government account the same way, with one version
+arriving. Its catalog is invented, and doesn't say which models Azure Government offers.
 
 The new-models shots use the real onboarding service over the same fictional accounts. It finds the
 models, applies two policies and prepares two plans. One finished plan is recorded, not run: deploying
@@ -218,7 +220,8 @@ the end of `SHOTS`. The Vertex, OpenAI-compatible and Bedrock reviews save ficti
 publications through the loopback demo API, and review without applying or granting access. The
 self-hosted shots run after them so their fictional parent and publication drafts do not appear in the
 provider views. Their later stages apply grants, record invented proof runs and count invented calls
-through MOSAIC's own services, on the fictional runtime only. `console-model-change-review` stays last: it saves unapplied GPT-4o access intent that would
+through MOSAIC's own services, on the fictional runtime only. The self-hosted model review registers a
+fictional vLLM server for that runtime, and saves a draft. `console-model-change-review` stays last: it saves unapplied GPT-4o access intent that would
 otherwise make connection shots show pending changes. No connection or estate-overview shots
 follow this terminal mutation block.
 Registration form shots never submit. The redactor covers visible sensitive input placeholders as
@@ -456,13 +459,15 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-appearance` | Console | `/settings?tab=appearance`, a fictional coral palette typed into **Your custom colors** and saved in the browser only, so the page shows Custom applied; organization colors untouched | Dark base, custom palette | Custom colors, console |
 | `portal-custom-colors` | Portal | `/catalog`, account menu **Custom colors** dialog with a draft teal palette, preview, and contrast results; never saved | Light | Custom colors, portal |
 | `console-gateways` | Console | `/gateways`, compact list with selected gateway overview | Light | Gateways |
-| `console-self-hosted-gateways` | Console | `/gateways?tab=self-hosted`, fictional runtime whose invented calls MOSAIC counts, with one published model open to callers and its checks confirmed | Light | Self-hosted gateways |
+| `console-self-hosted-gateways` | Console | `/gateways?tab=self-hosted`, fictional runtime whose invented calls MOSAIC counts, with one published model open to callers and its checks confirmed, and one approved model server | Light | Self-hosted gateways |
 | `console-self-hosted-usage-setup` | Console | `/gateways?tab=self-hosted`, **Set up usage reporting** on the same runtime, with a fictional Application Insights resource that passes every check; never saved | Light | Self-hosted gateways |
 | `console-self-hosted-publication-review` | Console | `/models?tab=published`, first review of a self-hosted publication: attached closed, with nothing proven | Light | Self-hosted publication review |
 | `console-self-hosted-publication-review-narrow` | Console | Same publication review at 430 px, with the stages, parent, API, and local runtime stacked | Light | Self-hosted publication review |
 | `console-self-hosted-mcp-review` | Console | `/mcps?tab=published`, first review of a self-hosted MCP server, with OAuth discovery among its checks | Light | Self-hosted MCP review |
 | `console-self-hosted-qualifying` | Console | `/models?tab=published`, review with ingress and topology confirmed, allowing only the administrator's own grant | Light | Proving a runtime |
 | `console-self-hosted-verified` | Console | `/models?tab=published`, review with every check confirmed, opening the model to a colleague | Dark | Opening a proven runtime |
+| `console-register-self-hosted` | Console | `/models?register=1`, **Self-hosted** tab for a fictional vLLM server, with its gateway chosen and its exact address approved; never submitted | Light | Register a self-hosted model |
+| `console-self-hosted-model-review` | Console | `/models?tab=published`, review of a model on that server: the approved address, how the gateway signs in, and the checks not proven yet | Light | Self-hosted model review |
 | `console-government-gateway` | Console | `/gateways`, fictional Government gateway selected with AzGov and Production context | Light | Government gateway |
 | `console-gateway-overview` | Console | Contoso AI Gateway, **Overview** section | Dark | Gateway overview |
 | `console-gateway-apis` | Console | Contoso AI Gateway, **APIs and endpoints** section | Light | APIs and endpoints |
@@ -486,6 +491,7 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-key-endpoint` | Console | `/models?tab=endpoints`, Fabrikam partner Foundry selected, scrolled to its **Access** card with **Replace API key** | Dark | Endpoint reached with an API key |
 | `console-endpoint-evidence` | Console | `/models?tab=endpoints`, fictional Contoso AI Lab selected, with unconfirmed URL/provider facts and a dated check saved under an older readiness-rule revision | Light | Endpoint facts and saved access evidence |
 | `console-model-discovery` | Console | Model endpoints → **Model discovery**, every version with its change, catalog, deployment, publication, access and draft | Light | Discover model changes |
+| `console-model-discovery-government` | Console | Model endpoints → the Azure Government account → **Model discovery**, one new version open with its source, region and cloud | Light | Discover changes in Azure Government |
 | `console-model-discovery-draft` | Console | The same page filtered to **New or changed**, one version open with a saved draft for three cost centers | Dark | Draft a rollout |
 | `console-new-models` | Console | `/models?tab=newModels`, the plan for fictional gpt-4.1 waiting for approval, with its checks, AI summary and history | Light | New models |
 | `console-new-model-stopped` | Console | The same section with Phi-4-mini-instruct selected: an automatic policy stopped because the price list has no price | Dark | Automation that stops when unsure |

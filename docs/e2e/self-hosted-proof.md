@@ -32,8 +32,10 @@ fixture has been used, and leave anything that wasn't run as "Not run".
 | S13 | The MCP server refuses callers without access | Not run |
 | S14 | Former callers are refused, and unpublishing removes only what MOSAIC created | Not run |
 | S15 | With Azure unreachable, how long the runtime keeps its last configuration. Measured by hand | Not run |
+| S16 | A [self-hosted model server](../self-hosted-models.md) refuses a direct call without its key or certificate, or can't be reached at all if only its network protects it | Not run |
 
 ## Not covered by this proof
 
 On-premises clusters, other clouds, several replicas, Premium tier, and any provider other than Azure
-OpenAI. Record those separately when someone runs them.
+OpenAI. Record those separately when someone runs them. A run against vLLM or NVIDIA NIM also needs the
+[checks for self-hosted model servers](../verification.md#self-hosted-model-servers).
