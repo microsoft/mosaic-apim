@@ -381,10 +381,11 @@ describe('AWS Bedrock, read with the role that renews its key', () => {
     endpoint: 'https://bedrock-runtime.us-west-2.amazonaws.com/', modelList,
     declaredDeployments: ids.map(id => ({ deploymentName: id, modelName: 'claude-example-5', apiShape: 'anthropicMessages' as const, declaredAt: time })),
   })
-  const on = { enabled: true, changedBy: 'admin', changedAt: time, roleArn: ROLE }
-  const renews = (roleArn: string | null) => api.listBedrockKeys.mockResolvedValue([
-    { endpointId: 'endpoint_demo', renewal: roleArn ? 'on' : 'off', roleArn, checkedAt: time, recordedSince: null, revision: 0 },
-  ])
+  const on = { enabled: true, changedBy: 'admin', changedAt: time, roleArn: ROLE, renewalId: 'renewal-1' }
+  const renews = (roleArn: string | null, renewalId = 'renewal-1') => api.listBedrockKeys.mockResolvedValue([{
+    endpointId: 'endpoint_demo', renewal: roleArn ? 'on' : 'off', roleArn, renewalId: roleArn ? renewalId : null,
+    checkedAt: time, recordedSince: null, revision: 0,
+  }])
   const run: ModelDiscoveryRun = {
     ...evidence,
     source: { ...evidence.source, provider: 'awsBedrock', location: 'us-west-2', accountScope: 'bedrock.us-west-2.amazonaws.com', connectionId: ROLE },
@@ -411,7 +412,8 @@ describe('AWS Bedrock, read with the role that renews its key', () => {
     expect(screen.queryByRole('button', { name: 'Discover changes' })).not.toBeInTheDocument()
     await user.click(await theSwitch())
     const dialog = within(await screen.findByRole('dialog'))
-    expect(dialog.getByText('fictional-keys')).toBeVisible()
+    // The whole ARN, because roles in two AWS accounts can share a name.
+    expect(dialog.getByText(ROLE)).toBeVisible()
     for (const text of [/sends no API key, and it runs no model/, /the day it stops working/,
       /isn't proof that this account can call it/, /never reads it on a schedule/,
       /keys made from this role could read the list too/, /hasn't been proven with a live AWS account/]) {
@@ -424,7 +426,22 @@ describe('AWS Bedrock, read with the role that renews its key', () => {
     expect(dialog.queryByText(/first permissions on AWS's main Bedrock service/)).not.toBeInTheDocument()
     expect(api.updateModelEndpoint).not.toHaveBeenCalled()
     await user.click(dialog.getByRole('button', { name: 'Turn on' }))
-    expect(api.updateModelEndpoint).toHaveBeenCalledWith('endpoint_demo', { readModelList: true })
+    expect(api.updateModelEndpoint).toHaveBeenCalledWith('endpoint_demo', { readModelList: true, modelListRole: ROLE })
+    // What the page has may be another role's, so it's asked for again.
+    await waitFor(() => expect(api.listModelProposals).toHaveBeenCalledTimes(2))
+  })
+
+  it('keeps the confirmation open and says why when another role renews the key by then', async () => {
+    const user = userEvent.setup()
+    never()
+    renews(ROLE)
+    api.updateModelEndpoint.mockRejectedValue(new Error('Another AWS role renews this key now.'))
+    openWorkbench(bedrock(null))
+    await user.click(await theSwitch())
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Turn on' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(await dialog.findByText("MOSAIC didn't save this setting")).toBeVisible()
+    expect(dialog.getByText(ROLE)).toBeVisible()
   })
 
   it("says so where they're the role's first permissions on Bedrock itself", async () => {
@@ -458,7 +475,15 @@ describe('AWS Bedrock, read with the role that renews its key', () => {
     renews('arn:aws:iam::111122223333:role/newer-role')
     openWorkbench(bedrock(on))
     expect(await theSwitch()).not.toBeChecked()
-    expect(screen.getByText(/turned on for AWS role fictional-keys, and newer-role renews the key now/)).toBeVisible()
+    expect(screen.getByText(/turned on for AWS role arn:aws:iam::111122223333:role\/fictional-keys, and arn:aws:iam::111122223333:role\/newer-role renews/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Discover changes' })).not.toBeInTheDocument()
+    cleanup()
+
+    // The same role, after renewal was turned off and on.
+    renews(ROLE, 'renewal-2')
+    openWorkbench(bedrock(on))
+    expect(await theSwitch()).not.toBeChecked()
+    expect(screen.getByText(/Key renewal was changed after this was turned on/)).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Discover changes' })).not.toBeInTheDocument()
   })
 
@@ -491,6 +516,21 @@ describe('AWS Bedrock, read with the role that renews its key', () => {
     expect(profiles.queryByText(/You declared the model's own ID/)).not.toBeInTheDocument()
     expect(screen.getByText(/us-west-2 · read with AWS role fictional-keys/)).toBeVisible()
     expect(screen.getByText(/AWS says requests to this model fail after .*2027/)).toBeVisible()
+  })
+
+  it("doesn't call a model that left the list current", async () => {
+    const user = userEvent.setup()
+    const gone = model(SONNET, { listed: false, change: 'unlisted', lifecycleStatus: null })
+    show(gone)
+    api.getModelProposal.mockResolvedValue(gone)
+    renews(ROLE)
+    openWorkbench(bedrock(on))
+    await user.click(await screen.findByRole('button', { name: new RegExp(SONNET) }))
+    const profiles = within((await screen.findByRole('heading', { name: 'Inference profiles for this model' })).closest('section')!)
+    expect(profiles.getByText(/doesn't list this model any more/)).toBeVisible()
+    expect(profiles.getByText('No longer listed')).toBeVisible()
+    expect(profiles.queryByText('Listed by AWS')).not.toBeInTheDocument()
+    expect(profiles.queryByText(/route to this model\./)).not.toBeInTheDocument()
   })
 
   it("doesn't call the model's own ID a profile", async () => {

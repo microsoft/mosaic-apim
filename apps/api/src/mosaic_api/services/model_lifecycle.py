@@ -701,6 +701,7 @@ class ModelLifecycleService:
             baseline_run
             and baseline_run.source.provider == run.source.provider
             and baseline_run.source.location == run.source.location
+            and baseline_run.source.read_as == run.source.read_as
             and baseline_run.rules_revision == run.rules_revision
         )
         baseline = (

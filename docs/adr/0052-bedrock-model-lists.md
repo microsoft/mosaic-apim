@@ -35,11 +35,16 @@ The maintainer agreed to let it read this list too, knowing that:
 - every key made from the role could then read the list, because a short-term key gets its role's permissions.
 
 A role is still refused for a second endpoint or for billing. The permissions policy MOSAIC writes has the two
-actions only while reading is on.
+actions only for the role reading is turned on for, not for one that would replace it.
 
-**It's off until an administrator turns it on, for the role they were shown.** The endpoint records who, when and
-which role. If another role renews the key later, or renewal is turned off, reading stops until someone turns it
-on again. The last list stays. Another role's first list is a new baseline, because the role may belong to
+**It's off until an administrator turns it on, for the role they were shown.** The page shows the role's whole
+ARN, because roles in two accounts can share a name, and sends it. MOSAIC refuses if another role renews the key by
+then. The endpoint records who, when, which role, and which turning-on of renewal used it. Any later change to
+renewal stops reading until someone turns it on again, even if the same role comes back. Turning reading off and
+on again is a new decision too, so a read that began before it is never saved.
+
+**The last list stays until another replaces it.** If another role is agreed to, the earlier role's list is shown
+until the new one's has been read in full. That first list is a new baseline, because the role may belong to
 another AWS account.
 
 **Everything is checked again immediately before the sign-in and before each request:** the switch, the role that
@@ -48,7 +53,8 @@ checks run while the list is saved, under the lease from ADR 0051.
 
 **The requests can only go to AWS.** MOSAIC builds the address from the region in the endpoint's own Bedrock
 host, and refuses an endpoint whose stored address isn't one. Redirects aren't followed. The AWS session is held in
-memory for one read. No message, log or audit entry has it, or anything AWS said with a refusal. A refusal names
+memory for one read. No message, log or audit entry has it, or anything AWS said with a refusal. The HTTP client's
+own log line for each request is turned off, because its address can hold AWS's token for the next page. A refusal names
 the permission by the request MOSAIC made.
 
 **Only these are kept,** and only for Anthropic's models, because MOSAIC serves only Claude from Bedrock: `modelId`,

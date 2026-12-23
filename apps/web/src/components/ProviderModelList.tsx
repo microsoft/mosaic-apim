@@ -40,10 +40,12 @@ export function ModelListSwitch({ endpoint, company }: { endpoint: ModelEndpoint
  * Whether MOSAIC may read a provider's model list. Turning it on says what is sent and kept, and is
  * confirmed. Turning it off isn't, because it only stops something.
  */
-export function ListReadingSwitch({ endpoint, company, on, hint, terms, children }: {
+export function ListReadingSwitch({ endpoint, company, on, role, hint, terms, children }: {
   endpoint: ModelEndpoint
   company: string
   on: boolean
+  /** The AWS role the page names. The API refuses it if another renews the key by then. */
+  role?: string
   hint: string
   terms: ReactNode
   children?: ReactNode
@@ -54,12 +56,14 @@ export function ListReadingSwitch({ endpoint, company, on, hint, terms, children
   const [confirming, setConfirming] = useState(false)
   const motion = useDialogFocusReturn({ open: confirming, surfaceRef })
   const save = useMutation({
-    mutationFn: (readModelList: boolean) => api.updateModelEndpoint(endpoint.id, { readModelList }),
+    mutationFn: (readModelList: boolean) => api.updateModelEndpoint(
+      endpoint.id, readModelList && role ? { readModelList, modelListRole: role } : { readModelList }),
     onSuccess: async saved => {
       cache.setQueryData<ModelEndpoint[]>(['model-endpoints'], current =>
         current?.map(item => (item.id === saved.id ? saved : item)))
       setConfirming(false)
       await cache.invalidateQueries({ queryKey: ['model-endpoints'] })
+      await cache.invalidateQueries({ queryKey: ['model-discovery', endpoint.id] })
     },
   })
   const label = `Let MOSAIC read ${company}'s model list`

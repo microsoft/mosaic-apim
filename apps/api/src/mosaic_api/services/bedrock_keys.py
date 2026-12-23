@@ -373,8 +373,9 @@ class BedrockKeyService:
         self._require_renewable(endpoint)
         region = BedrockEndpointUrl.parse(str(endpoint.endpoint)).region
         account = "<AWS account ID>"
-        if role_arn:
-            account = self._role(role_arn, region).account
+        role = self._role(role_arn, region) if role_arn else None
+        if role is not None:
+            account = role.account
         try:
             identity = await self._sign_in.identity()
         except KeyStepError as error:
@@ -385,7 +386,8 @@ class BedrockKeyService:
             subject=identity.subject,
             trust_policy=json.dumps(trust_policy(identity, account, region), indent=2),
             permissions_policy=json.dumps(
-                permissions_policy(endpoint, account, region), indent=2
+                permissions_policy(endpoint, account, region, role.arn if role else None),
+                indent=2,
             ),
         )
 
@@ -1421,6 +1423,7 @@ class BedrockKeyService:
             checked_at=now,
             renewal=switch,
             role_arn=record.role_arn,
+            renewal_id=record.setting_id if record.renews else None,
             key=_facts_view(record.key),
             renew_at=renew_at(record.key),
             safe_until=safe_until(record.key),
@@ -1572,12 +1575,12 @@ def trust_policy(identity: MosaicIdentity, account: str, region: str) -> dict[st
 
 
 def permissions_policy(
-    endpoint: ModelEndpoint, account: str, region: str
+    endpoint: ModelEndpoint, account: str, region: str, role_arn: str | None = None
 ) -> dict[str, object]:
     """The least the role needs: short-term keys, for the declared models, in one region.
 
-    With reading AWS's model list turned on, also the two read-only actions for that. A key gets its
-    role's permissions, so a key made from the role could read the list too.
+    If this is the role reading AWS's model list is turned on for, also the two read-only actions
+    for that. A key gets its role's permissions, so a key made from the role could read it too.
 
     From AWS's service authorization reference, read 22 December 2026. AWS publishes no worked
     example for ``bedrock-mantle``, so this hasn't been proven against a live account.
@@ -1585,7 +1588,9 @@ def permissions_policy(
 
     partition = _partition(region)
     models = _messages_models(endpoint)
-    reads_list = [LIST_STATEMENT] if endpoint.reads_model_list() else []
+    reading = endpoint.model_list if endpoint.reads_model_list() else None
+    agreed = reading is not None and role_arn is not None and reading.role_arn == role_arn
+    reads_list = [LIST_STATEMENT] if agreed else []
     if can_check_host(str(endpoint.endpoint)):
         return {
             "Version": "2012-10-17",

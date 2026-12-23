@@ -1,14 +1,16 @@
 """Read AWS's model list for a Bedrock endpoint, with the AWS role that renews its key (#188).
 
 Three things must hold for the sign-in and for every request, and all are checked again immediately
-before each: the endpoint's own switch is on, it was turned on for the role that renews the key now,
-and a person asked for this read. MOSAIC's background workers are refused here, whatever paths
+before each: the endpoint's own switch is on and hasn't been touched since the read began, it was
+turned on for the role that renews the key now, and a person asked for this read. MOSAIC's
+background workers are refused here, whatever paths
 :data:`mosaic_api.model_onboarding.WATCHED_PATHS` names.
 """
 
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
+from mosaic_api.bedrock_key_lifecycle import RenewalInUse
 from mosaic_api.domain import ModelEndpoint, bedrock_region, utc_now
 from mosaic_api.errors import ConflictError, UpstreamError, ValidationError
 from mosaic_api.integrations.aws_federation import AwsRole, AwsRoleSession, KeyStepError
@@ -69,12 +71,12 @@ class BedrockListSource:
         self,
         sign_in: SignIn,
         read_catalog: ReadCatalog,
-        renewal_role: Callable[[ModelEndpoint], Awaitable[str | None]],
+        renewal_in_use: Callable[[ModelEndpoint], Awaitable[RenewalInUse | None]],
         current: Callable[[str, str], Awaitable[ModelEndpoint | None]],
     ) -> None:
         self._sign_in = sign_in
         self._read_catalog = read_catalog
-        self._renewal_role = renewal_role
+        self._renewal_in_use = renewal_in_use
         self._current = current
 
     def supports(self, endpoint: ModelEndpoint) -> bool:
@@ -86,10 +88,9 @@ class BedrockListSource:
             registration_at=endpoint.created_at,
             account_scope=catalog_host(region) if region else "",
             provider=endpoint.provider,
-            # Another role can belong to another AWS account, so its list starts afresh.
-            connection_id=endpoint.model_list.role_arn if endpoint.model_list else None,
             location=region,
             api_version=BEDROCK_API_VERSION,
+            read_as=endpoint.model_list.role_arn if endpoint.model_list else None,
         )
 
     def admit(self, actor: "Actor", endpoint: ModelEndpoint) -> None:
@@ -109,16 +110,16 @@ class BedrockListSource:
     async def read(self, actor: "Actor", endpoint: ModelEndpoint) -> SourceReading:
         self.admit(actor, endpoint)
         region = _region(endpoint)
-        chosen = endpoint.model_list.role_arn if endpoint.model_list else None
-        assert region is not None
+        agreed = endpoint.model_list
+        assert region is not None and agreed is not None
 
         async def allow() -> None:
             """Refuse unless the endpoint is as it was. Its switch is the last thing looked at."""
 
-            if chosen is None or await self._renewal_role(endpoint) != chosen:
+            if await self._renewal_in_use(endpoint) != (agreed.role_arn, agreed.renewal_id):
                 raise ConflictError(
-                    "The AWS role that renews this endpoint's key isn't the one reading was turned "
-                    "on for. Turn on reading AWS's model list again.",
+                    "Key renewal was changed since reading was turned on for its AWS role. Turn on "
+                    "reading AWS's model list again.",
                     details={"reason": "awsRoleChanged"},
                 )
             current = await self._current(endpoint.tenant_id, endpoint.id)
@@ -126,8 +127,8 @@ class BedrockListSource:
                 current is None
                 or current.created_at != endpoint.created_at
                 or current.endpoint != endpoint.endpoint
-                or current.model_list is None
-                or current.model_list.role_arn != chosen
+                # Turned off and on again is another decision, even for the same role.
+                or current.model_list != agreed
             ):
                 raise ConflictError(
                     "The endpoint changed during the read, so MOSAIC didn't use what it read."
@@ -135,9 +136,9 @@ class BedrockListSource:
             self.admit(actor, current)
 
         await allow()
-        assert chosen is not None
+        assert agreed.role_arn is not None
         try:
-            role = AwsRole.parse(chosen, region=region)
+            role = AwsRole.parse(agreed.role_arn, region=region)
             session = await self._sign_in(
                 role, region=region, name=f"mosaic-models-{endpoint.id[-12:]}"
             )

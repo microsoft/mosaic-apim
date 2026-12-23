@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 import structlog
 from pydantic import AnyHttpUrl, SecretStr
 
+from mosaic_api.bedrock_key_lifecycle import RenewalInUse
 from mosaic_api.clouds import (
     AzureCloud,
     AzureResourceContext,
@@ -1532,7 +1533,9 @@ class ModelEndpointService:
         ):
             raise ValidationError("compatibleChat is an explicit opt-in, not a downgrade")
         if request.read_model_list is not None:
-            return await self._set_model_list_reading(actor, endpoint, request.read_model_list)
+            return await self._set_model_list_reading(
+                actor, endpoint, request.read_model_list, request.model_list_role
+            )
         changes = request.model_dump(exclude_unset=True, by_alias=False)
         details: dict[str, Any] | None = None
         if "self_hosted" in request.model_fields_set:
@@ -1670,9 +1673,12 @@ class ModelEndpointService:
         return saved
 
     async def _set_model_list_reading(
-        self, actor: Actor, endpoint: ModelEndpoint, enabled: bool
+        self, actor: Actor, endpoint: ModelEndpoint, enabled: bool, shown_role: str | None
     ) -> ModelEndpoint:
-        """Let administrators have a provider's model list read, or stop it. Reads nothing."""
+        """Let administrators have a provider's model list read, or stop it. Reads nothing.
+
+        ``shown_role`` is the AWS role the administrator agreed to for a Bedrock endpoint.
+        """
 
         keyed = endpoint.provider in PROVIDER_KEY_CHECKS and endpoint.uses_backend_key()
         if not keyed and not endpoint.can_have_aws_role():
@@ -1683,22 +1689,36 @@ class ModelEndpointService:
             )
         if enabled and keyed and endpoint.azure_cloud == "government":
             raise ValidationError(GOVERNMENT_KEY_MESSAGE, details={"id": endpoint.id})
-        # Kept when it's turned off, because it's also which role the last list was read with.
-        role = endpoint.model_list.role_arn if endpoint.model_list else None
+        if keyed and shown_role is not None:
+            raise ValidationError("This provider's list is read with the API key, not an AWS role.")
+        before = endpoint.model_list
+        # Kept when it's turned off, to say what it had been on for.
+        role, renewal_id = (before.role_arn, before.renewal_id) if before else (None, None)
         if enabled and not keyed:
-            role = await self.renewal_role(endpoint)
-            if role is None:
+            renewal = await self.renewal_in_use(endpoint)
+            if renewal is None:
                 raise ConflictError(
                     "MOSAIC reads AWS's model list with the AWS role that renews this endpoint's "
                     "key, and it has none. Turn on Renew automatically first.",
                     details={"id": endpoint.id, "reason": "awsRoleMissing"},
                 )
-        before = endpoint.model_list
-        if endpoint.reads_model_list() == enabled and (before is None or before.role_arn == role):
+            if shown_role != renewal.role_arn:
+                raise ConflictError(
+                    "Another AWS role renews this endpoint's key now. Reload the page, and turn "
+                    "this on for the role it shows."
+                    if shown_role
+                    else "Name the AWS role to read the list with, in modelListRole.",
+                    details={"id": endpoint.id, "reason": "awsRoleChanged"},
+                )
+            role, renewal_id = renewal
+        if endpoint.reads_model_list() == enabled and (
+            before is None or (before.role_arn, before.renewal_id) == (role, renewal_id)
+        ):
             return endpoint
         now = utc_now()
         settings = ModelListSettings(
-            enabled=enabled, changed_by=actor.object_id, changed_at=now, role_arn=role
+            enabled=enabled, changed_by=actor.object_id, changed_at=now,
+            role_arn=role, renewal_id=renewal_id,
         )
         action = f"modelEndpoint.modelListReadingTurned{'On' if enabled else 'Off'}"
         details = {"roleArn": role} if role is not None else None
@@ -1710,11 +1730,13 @@ class ModelEndpointService:
             ),
         )
 
-    async def renewal_role(self, endpoint: ModelEndpoint) -> str | None:
+    async def renewal_in_use(self, endpoint: ModelEndpoint) -> RenewalInUse | None:
         """The AWS role that renews a Bedrock endpoint's key now, or None if none does."""
 
         record = await self._repository.get_bedrock_key(endpoint.tenant_id, endpoint.id)
-        return record.role_arn if record is not None and record.renews else None
+        if record is None or not record.renews or record.role_arn is None:
+            return None
+        return RenewalInUse(record.role_arn, record.setting_id)
 
     async def _apart_from_list_saves[T](
         self, endpoint: ModelEndpoint, write: Callable[[], Awaitable[T]]

@@ -764,7 +764,7 @@ def create_app(
                 BedrockListSource(
                     aws_role_sign_in.session,
                     bedrock_catalog_reader.read,
-                    model_endpoint_service.renewal_role,
+                    model_endpoint_service.renewal_in_use,
                     endpoint_repository.get_endpoint,
                 ),
             ],

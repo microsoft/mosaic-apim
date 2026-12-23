@@ -1086,7 +1086,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
             BedrockListSource(
                 demo_aws.session,
                 demo_aws.read_catalog,
-                endpoints.renewal_role,
+                endpoints.renewal_in_use,
                 state.model_endpoint_repository.get_endpoint,
             ),
         ],

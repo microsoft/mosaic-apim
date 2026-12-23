@@ -148,7 +148,8 @@ administrator turns it on for the endpoint.
   its lists and drafts, and the audit entry says how many.
 
 Turning it on or off is in the audit trail with who did it, and so is every read. Through the API, send
-`PATCH /api/v1/model-endpoints/{id}` with `readModelList` set to `true` or `false`, on its own.
+`PATCH /api/v1/model-endpoints/{id}` with `readModelList` set to `true` or `false`, on its own. To turn it on for
+an AWS Bedrock endpoint, also send `modelListRole`, the ARN of the role that renews its key.
 
 This has been tested with test doubles. No list has been read from Anthropic or OpenAI.
 
@@ -183,8 +184,9 @@ stops working, and which model an inference profile you declared reaches. It sig
 
 - **Keys made from the role could read the list too,** because a short-term key gets its role's permissions. On a
   `bedrock-mantle` endpoint, these two are the role's first permissions on AWS's main Bedrock service.
-- **It's turned on for one role.** If another role starts renewing the key, reading is off until someone turns it
-  on again. The new role's first list is a new baseline, because it may belong to another AWS account.
+- **It's turned on for one role.** If another role starts renewing the key, or renewal is turned off and on, reading
+  is off until someone turns it on again. The last list stays until a new one is read. Another role's first list is
+  a new baseline, because the role may belong to another AWS account.
 - **A model has one row,** with its inference profiles inside. A profile you declared is shown on the model AWS says
   it reaches, not matched by name.
 - **Not on the list as written** can also mean that a `bedrock-mantle` host names a model differently from AWS's list.

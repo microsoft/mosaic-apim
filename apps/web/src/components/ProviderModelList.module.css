@@ -15,6 +15,10 @@
   line-height: 1.5;
 }
 
+.arn {
+  overflow-wrap: anywhere;
+}
+
 .extra {
   margin-top: 16px;
 }

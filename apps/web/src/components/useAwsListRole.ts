@@ -11,7 +11,7 @@ export interface AwsListRole {
 
 /**
  * The AWS role that renews a Bedrock endpoint's key, and whether reading AWS's list is on for it.
- * It's turned on for one role, so it doesn't count once another renews the key.
+ * It's turned on for one role and one turning-on of renewal, so it doesn't count once either changes.
  */
 export function useAwsListRole(endpoint: ModelEndpoint): AwsListRole {
   const bedrock = endpoint.provider === 'awsBedrock'
@@ -22,6 +22,7 @@ export function useAwsListRole(endpoint: ModelEndpoint): AwsListRole {
     pending: bedrock && keys.isPending,
     error: bedrock && keys.isError ? keys.error : null,
     role,
-    reads: role !== null && endpoint.modelList?.enabled === true && endpoint.modelList.roleArn === role,
+    reads: role !== null && endpoint.modelList?.enabled === true && endpoint.modelList.roleArn === role
+      && (endpoint.modelList.renewalId ?? null) === (key?.renewalId ?? null),
   }
 }

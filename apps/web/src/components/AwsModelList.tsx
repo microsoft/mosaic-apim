@@ -28,13 +28,15 @@ export function AwsListSetting({ endpoint, aws }: { endpoint: ModelEndpoint; aws
   const role = roleName(aws.role)
   const before = endpoint.modelList?.enabled ? endpoint.modelList.roleArn : null
   const mantle = new URL(endpoint.endpoint).host.startsWith('bedrock-mantle.')
-  return <ListReadingSwitch endpoint={endpoint} company="AWS" on={aws.reads}
+  // Another role closes the confirmation, so nobody agrees to one after reading about another.
+  return <ListReadingSwitch key={aws.role} endpoint={endpoint} company="AWS" on={aws.reads} role={aws.role}
     hint={aws.reads
       ? `On since ${formatTimestamp(endpoint.modelList?.changedAt)}. MOSAIC signs in to AWS role ${role} for this only when you choose Discover changes. It sends no API key. ${notProof('awsBedrock')}`
-      : before ? `Off. It was turned on for AWS role ${roleName(before)}, and ${role} renews the key now. Turn it on again to use ${role}.`
+      : before === aws.role ? 'Off. Key renewal was changed after this was turned on. Turn it on again to use the same AWS role.'
+      : before ? `Off. It was turned on for AWS role ${before}, and ${aws.role} renews the key now. Turn it on again to use that one.`
         : 'Off. MOSAIC uses the AWS role only to renew the key. If you added the two list permissions to the role, you can remove them in AWS.'}
     terms={<>
-      <li>When you choose <strong>Discover changes</strong>, MOSAIC signs in to the AWS role <strong>{role}</strong> and reads
+      <li>When you choose <strong>Discover changes</strong>, MOSAIC signs in to the AWS role <strong className={styles.arn}>{aws.role}</strong> and reads
         AWS&apos;s list of Anthropic models and inference profiles for this region. It sends no API key, and it runs no model.</li>
       <li>{whatIsKept('awsBedrock')}</li>
       <li>{notProof('awsBedrock')}</li>
@@ -57,11 +59,13 @@ export function InferenceProfiles({ endpoint, proposal }: { endpoint: ModelEndpo
   const declared = new Set(endpoint.declaredDeployments?.map(item => item.deploymentName))
   return <section>
     <h3>Inference profiles for this model</h3>
-    <p>{proposal.profiles?.length ? 'AWS says these route to this model.' : 'AWS lists none for this model in this region.'}
-      {' '}You declare a profile&apos;s ID, or the model&apos;s own.</p>
+    <p>{!proposal.listed
+      ? "AWS doesn't list this model any more. These profiles routed to it when it last did, and no longer show on another model."
+      : `${proposal.profiles?.length ? 'AWS says these route to this model.' : 'AWS lists none for this model in this region.'} You declare a profile's ID, or the model's own.`}</p>
     {proposal.profiles?.length ? <ul className={styles.profiles}>
       {proposal.profiles.map(id => <li key={id}><strong>{id}</strong> {declared.has(id) ? <DeclaredByYou />
-        : <Badge appearance="tint" color="brand">Listed by AWS</Badge>}</li>)}
+        : proposal.listed && <Badge appearance="tint" color="brand">Listed by AWS</Badge>}
+        {!proposal.listed && <> <Badge appearance="tint" color="danger">No longer listed</Badge></>}</li>)}
     </ul> : null}
     {declared.has(proposal.model.modelName) && <p>You declared the model&apos;s own ID, {proposal.model.modelName}.</p>}
   </section>

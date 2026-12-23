@@ -32,6 +32,9 @@ class DiscoverySource(MosaicModel):
     connection_id: str | None = None
     location: str | None = None
     api_version: str
+    # The AWS role a list was read with. Another can belong to another account, so its first list is
+    # a baseline. It doesn't tell sources apart, so the earlier role's list stays until then.
+    read_as: str | None = Field(default=None, exclude_if=_unset)
 
 
 class CatalogListing(MosaicModel):

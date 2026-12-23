@@ -1971,8 +1971,9 @@ export interface ModelEndpoint {
   /** Whether MOSAIC may read this provider's model list. Absent until an administrator decides, which is off. */
   modelList?: {
     enabled: boolean; changedBy: string; changedAt: string
-    /** On AWS Bedrock, the role it was turned on for. */
+    /** On AWS Bedrock, the role it was turned on for, and which turning-on of key renewal used it. */
     roleArn?: string | null
+    renewalId?: string | null
   } | null
   /**
    * True when MOSAIC keeps this endpoint's API key in its own Key Vault, because an administrator
