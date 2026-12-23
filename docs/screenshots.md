@@ -523,6 +523,8 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-overlapping-grants` | Console | `/entitlements?tab=effective`, **Overlapping grants** | Dark | Overlapping grants |
 | `console-cost-centers` | Console | `/cost-centers`, selected detail beside the compact list | Light | Cost centers |
 | `console-cost-center-attribution` | Console | `/cost-centers?tab=attribution`, saved fictional order, priorities and exceptions, with **Who pays?** checked for Megan Bowen on GPT-4o; nothing saved | Light | Who pays without the header |
+| `console-analytics-tags` | Console | `/analytics?tab=tags&splitBy=department`, fictional cost by department, with calls from before the tag was applied | Light | Usage by tag |
+| `console-tags` | Console | `/cost-centers?tab=tags`, saved fictional tags from the token and set by hand, one not applied yet, with the new-tag form filled in for a **Region** tag; never saved | Light | Tags |
 | `console-new-cost-center` | Console | `/cost-centers?mode=new`, **Create with MOSAIC** preview and optional directory permissions, never saved | Dark | New cost center |
 | `console-cost-center-detail` | Console | Customer Insights detail, **Members** section with actual paginated Entra members and durable directory operations | Dark | Cost center members |
 | `console-cost-center-access` | Console | Customer Insights detail, **Resource access**, exact Automatic GPT-4o mini chat offering selected | Light | Cost-center resource access |

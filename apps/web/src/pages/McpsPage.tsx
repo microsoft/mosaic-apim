@@ -28,6 +28,7 @@ import { EnvironmentBadge } from '../components/EnvironmentBadge'
 import { CloudBadge } from '../components/CloudBadge'
 import { ImportFromGatewayDialog } from '../components/ImportFromGatewayDialog'
 import { PageHeader } from '../components/PageHeader'
+import { PlaceTags } from '../components/PlaceTags'
 import { SectionLayout, usePageSection } from '../components/SectionLayout'
 import { PublishMcpServerDialog } from '../components/PublishMcpServerDialog'
 import { McpRegistrationForm } from '../components/McpRegistrationForm'
@@ -791,6 +792,7 @@ function PublishedMcpServers({ onBanner }: { onBanner: (message: string) => void
             <div><dt>API name</dt><dd>{publication.apiName}</dd></div>
             <div><dt>Last applied</dt><dd>{lastAppliedLabel(publication)}</dd></div>
             <div><dt>Tools</dt><dd>{servers.data?.find((server) => server.id === publication.mcpServerId)?.toolCount ?? 'Tool count unavailable'}</dd></div>
+            <div><dt>Tags</dt><dd><PlaceTags place={{ resource: { kind: 'mcpServer', id: publication.mcpServerId } }} /></dd></div>
           </dl>
           {servers.isError && <ErrorState error={servers.error} />}
           {publication.lastError && <MessageBar intent="error"><MessageBarBody>{publication.lastError}</MessageBarBody></MessageBar>}
@@ -973,6 +975,7 @@ function ImportedMcpServers({ onBanner }: { onBanner: (message: string) => void 
               return gateway ? `${environmentLabel(catalog.data, gateway.environment)} (from gateway ${gateway.name})` : 'Gateway environment unavailable'
             })()}</dd></div>
             <div><dt>Imported</dt><dd>{formatTimestamp(server.importedAt)}</dd></div>
+            <div><dt>Tags</dt><dd><PlaceTags place={{ resource: { kind: 'mcpServer', id: server.id } }} governed={Boolean(server.publicationId)} /></dd></div>
           </dl>
           <Field label="Catalog visibility" hint="Controls discovery in the portal, not gateway authorization.">
                       <Select

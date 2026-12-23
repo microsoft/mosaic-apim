@@ -23,6 +23,7 @@ import { CatalogSummaryDetails, CatalogSummaryEditor } from '../components/Catal
 import { EnvironmentBadge } from '../components/EnvironmentBadge'
 import { ModelAccessRecovery } from '../components/ModelAccessRecovery'
 import { PageHeader } from '../components/PageHeader'
+import { PlaceTags } from '../components/PlaceTags'
 import { SectionLayout, usePageSection } from '../components/SectionLayout'
 import { PolicyFacetItem } from '../components/PolicyFacets'
 import { PoolAccessCard } from '../components/PoolAccessCard'
@@ -202,6 +203,7 @@ function MemberRow({
 }
 
 function PoolModelCard({
+  poolId,
   poolType,
   model,
   catalog,
@@ -210,6 +212,7 @@ function PoolModelCard({
   onEditSummary,
   summaryEditRef,
 }: {
+  poolId: string
   poolType: ModelPoolType
   model: PoolModelView
   catalog?: EnvironmentCatalogView
@@ -254,6 +257,9 @@ function PoolModelCard({
           <Text size={200} className={styles.muted}>
             {active} of {plural(model.members.length, 'deployment')} active
             {model.listed ? '' : ' · Hidden from the portal catalog'}
+          </Text>
+          <Text size={200}>
+            Tags: <PlaceTags place={{ resource: { kind: 'poolModel', id: model.id, scopeId: poolId } }} />
           </Text>
         </div>
         <div className={styles.modelBadges}>
@@ -868,6 +874,7 @@ function PoolDetail({ poolId, embedded = false, onSummarySaved }: {
         ) : (
           detail.data.models.map((model) => (
             <PoolModelCard
+              poolId={pool.id}
               key={model.id}
               poolType={pool.poolType}
               model={model}

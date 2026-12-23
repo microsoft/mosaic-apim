@@ -1852,6 +1852,30 @@ SHOTS: list[Shot] = [
         height=1900,
     ),
     Shot(
+        "console-analytics-tags",
+        "console",
+        "/analytics?tab=tags&splitBy=department",
+        "light",
+        "Cost by Department",
+        height=1100,
+    ),
+    Shot(
+        "console-tags",
+        "console",
+        "/cost-centers?tab=tags",
+        "light",
+        "Your tags",
+        # A page of its own, with the new-tag form open. Nothing here is saved.
+        actions=(
+            click_button("Add a tag"),
+            fill_textbox("Name", "Region"),
+            fill_textbox("Token claim", "ctry"),
+            fill_textbox("Try a value", "United Kingdom"),
+            wait_for_text("united-kingdom"),
+        ),
+        height=1250,
+    ),
+    Shot(
         "console-cost-center-detail",
         "console",
         "/cost-centers",

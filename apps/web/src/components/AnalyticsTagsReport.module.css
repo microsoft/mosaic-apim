@@ -1,0 +1,11 @@
+.stack { display: grid; gap: 16px; min-width: 0; }
+.head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; }
+.head h2 { margin: 0; }
+.card { min-width: 0; padding: 20px !important; }
+.muted { color: var(--mosaic-text-muted); }
+.table td { vertical-align: top; }
+.table th:nth-child(2) { min-width: 130px; }
+.table .number { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.track { display: block; height: 8px; margin: 6px 0 2px; border-radius: 4px; overflow: hidden; background: var(--mosaic-border-soft); }
+.fill, .quiet { display: block; height: 100%; border-radius: 4px; background: var(--mosaic-primary); }
+.quiet { background: var(--mosaic-text-muted); opacity: .55; }

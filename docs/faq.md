@@ -199,6 +199,15 @@ You can require the header, or ignore it, for everyone or for one model, cost ce
 all on **Cost centers > Attribution**, and use **Who pays?** there to check one caller. See
 [Decide who pays without the header](cost-centers.md#decide-who-pays-without-the-header).
 
+## Can I split spend by department or project without a cost center for each?
+
+Yes, with a tag. Give a cost center, model or MCP server a value yourself, or have the gateway read one
+claim of the caller's Microsoft Entra token, such as their department. Analytics then splits calls, tokens and
+cost by it. A tag only describes a call: it never decides access, who pays or a limit.
+
+The claim has to be in the access token. Department and project aren't there unless you add them, and
+claims that identify a person are off until you allow them. See [Tags](tags.md).
+
 ## Are the dashboard and portal querying KQL on every page view?
 
 No. The background rollup job reads APIM gateway and LLM logs from Log Analytics, by default every
