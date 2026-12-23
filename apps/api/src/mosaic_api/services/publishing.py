@@ -319,6 +319,8 @@ class _Keys:
     still_work: list[str] = field(default_factory=list)
     # Keys that worked before the apply and couldn't be turned back on.
     not_back: list[str] = field(default_factory=list)
+    # Keys that were suspended before the apply, and couldn't be suspended again after it.
+    not_off: list[str] = field(default_factory=list)
 
 
 # What callers had when an apply started, as far as MOSAIC could read it.
@@ -328,13 +330,25 @@ _API_SETTINGS = (
 )
 
 
-def _keys_not_back(keys: _Keys) -> str:
-    count = len(keys.not_back)
-    if not count:
-        return ""
-    return (
-        f" {count} key{'' if count == 1 else 's'} that worked before couldn't be turned back on."
-    )
+def _unsettled(keys: _Keys) -> tuple[str, list[str]]:
+    """The keys of grants the plan keeps that aren't as they were: a count, and whose they are."""
+
+    text, names = "", []
+    if keys.not_back:
+        one = len(keys.not_back) == 1
+        text += (
+            f" {len(keys.not_back)} key{'' if one else 's'} that worked before couldn't be turned "
+            "back on."
+        )
+        names.append(f"Keys that couldn't be turned back on: {', '.join(keys.not_back)}.")
+    if keys.not_off:
+        one = len(keys.not_off) == 1
+        text += (
+            f" {len(keys.not_off)} key{' that was' if one else 's that were'} suspended before "
+            "couldn't be suspended again and may work."
+        )
+        names.append(f"Keys that couldn't be suspended again: {', '.join(keys.not_off)}.")
+    return text, names
 
 
 def _kept_access(
@@ -385,9 +399,10 @@ def _kept_access(
             names.append(f"Keys kept suspended: {', '.join(removed)}.")
         if tokens and working:
             names.append(f"Keys that couldn't be suspended: {', '.join(keys.still_work)}.")
-    if keys is not None and keys.not_back:
-        text += _keys_not_back(keys)
-        names.append(f"Keys that couldn't be turned back on: {', '.join(keys.not_back)}.")
+    if keys is not None:
+        unsettled, whose = _unsettled(keys)
+        text += unsettled
+        names.extend(whose)
     return text, names
 
 
@@ -3662,9 +3677,10 @@ class PublishingService:
         refuses every call. The text is what API Management returned, which it accepts again
         unchanged (docs/verification.md).
 
-        The keys of grants the plan ends are suspended before the policy lets calls in, and the
-        others are turned on after it. Keys don't depend on the policy, so that affects nobody
-        else. One that can't be suspended doesn't keep everyone else out, but it's reported.
+        The keys of grants the plan ends are suspended before the policy lets calls in, with any
+        that were suspended before the apply. The others are turned on after it. Keys don't depend
+        on the policy, so that affects nobody else. One that can't be suspended doesn't keep
+        everyone else out, but it's reported.
         """
 
         await self._require_api_deny(publication, client, writer)
@@ -3747,10 +3763,10 @@ class PublishingService:
             if grant.entitlement_id in ended and grant.subscription_name is not None
         }
         keys = _Keys()
-        for name in key_states:
-            if name in ending:
+        for name, state in key_states.items():
+            if name in ending or state != "active":
                 await self._settle_key(
-                    publication, client, writer, name, "suspended", keys, journal
+                    publication, client, writer, name, "suspended", keys, journal, ended
                 )
         # Last but for the keys, because it's what lets calls in again.
         await writer.put_api_policy(publication.api_name, live.api_policy)
@@ -3769,6 +3785,7 @@ class PublishingService:
         wanted: Literal["active", "suspended"],
         keys: _Keys,
         journal: RecoveryJournal,
+        ended: frozenset[str] = frozenset(),
     ) -> None:
         """Give one key its state. One that fails is reported, and never stops the others."""
 
@@ -3809,7 +3826,12 @@ class PublishingService:
         except Exception as error:
             keys.problems.append(f"Subscription {name} couldn't be made {wanted}: {error}")
             whose = grant.display_name if grant else "the model's own key"
-            (keys.not_back if wanted == "active" else keys.still_work).append(whose)
+            if wanted == "active":
+                keys.not_back.append(whose)
+            elif grant is not None and grant.entitlement_id in ended:
+                keys.still_work.append(whose)
+            else:
+                keys.not_off.append(whose)
             return
         await journal(
             PublishedResourceKind.SUBSCRIPTION, name, False,
@@ -3873,9 +3895,10 @@ class PublishingService:
             ):
                 continue
             # Only a key that worked before this run comes back. Recovery never creates one.
-            if key_states.get(grant.subscription_name) == "active":
+            if state := key_states.get(grant.subscription_name):
                 await self._settle_key(
-                    publication, client, writer, grant.subscription_name, "active", keys, journal
+                    publication, client, writer, grant.subscription_name,
+                    "active" if state == "active" else "suspended", keys, journal,
                 )
         return keys
 
@@ -3947,7 +3970,9 @@ class PublishingService:
         which honors a removal but which a gateway that refused the new policy may refuse too. A
         plan that removes someone tries the second first; any other tries the first. A removal
         never leaves everyone else without the model, so putting back is always the last resort.
-        It isn't one if the plan leaves nobody able to call, however it does that, or keeps none
+
+        Neither way is tried, and every call stays refused, if nothing was serving callers before
+        the apply, or if the plan leaves nobody able to call, however it does that, or keeps none
         of the grants that were applied (ADR 0011).
         """
 
@@ -3970,7 +3995,7 @@ class PublishingService:
             others = any(grant.enabled for grant in candidate.grants)
             same_sign_in = previous is not None and candidate.settings == previous.settings
             if live is None or not leaves_callers(target) or (ended and not others):
-                ways = ["restrict"]
+                ways = []
             elif ended and same_sign_in:
                 ways = ["restrict", "putBack"]
             else:
@@ -4022,9 +4047,9 @@ class PublishingService:
         else:
             summary = self._recovery_summary(publication, outcome, denied=denied)
             names = []
-            if outcome == "restricted" and keys.not_back:
-                summary += _keys_not_back(keys)
-                names = [f"Keys that couldn't be turned back on: {', '.join(keys.not_back)}."]
+            if outcome == "restricted":
+                unsettled, names = _unsettled(keys)
+                summary += unsettled
         await self._record_state(
             publication,
             status=PublicationStatus.ROLLED_BACK if put_back else PublicationStatus.FAILED,

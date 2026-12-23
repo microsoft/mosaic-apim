@@ -294,8 +294,11 @@ above, for the one case where the gateway accepts no policy that leaves the pers
   an apply succeeds. The failed-apply notification says the same, and the audit log keeps who they were.
 - **If the plan leaves nobody able to call,** the old policy never goes back, whether the plan ends every grant or
   turns off every way to sign in. Nor does it if the plan keeps none of the grants that were applied. Refusing every
-  call then costs nobody access they were meant to keep.
-- **Only keys that worked before the apply are turned on again.** One that won't come back is counted wherever the
+  call then costs nobody access they were meant to keep. A person who can still create a key counts as able to call,
+  because that needs no other apply.
+- **If nothing was serving callers before the apply,** recovery writes no policy. MOSAIC's record alone never reopens
+  a model whose gateway refused every call, or whose policy MOSAIC couldn't read.
+- **Every key goes back to the state it had,** except those of removed people. One that won't is counted wherever the
   outcome is shown, and named in the run.
 - **If MOSAIC's Azure Government check fails,** the old policy doesn't go back. That check looks for an operation
   policy that lets calls past the access policy, and it would let them past the old one too.
@@ -310,7 +313,9 @@ above, for the one case where the gateway accepts no policy that leaves the pers
 **What is not put back:**
 
 - **When the policy without the removed people is used,** it routes to the backend address and key reference the plan
-  wrote. If those were part of the problem, the people who were kept can lose service until an apply succeeds.
+  wrote. If those were part of the problem, the people who were kept can lose service until an apply succeeds. If the
+  old policy was tried first and failed part-way, some of the earlier backend, key reference and operations may be
+  back already, under a policy written for the new ones.
 - **A backend or key reference that was missing before the apply,** and that the failed apply created, stays. A model
   whose backend had been deleted can start working again.
 - **Usage links after a late storage failure.** An apply that has already recorded its success, and then can't save
@@ -324,4 +329,6 @@ change what every publication owns.
 
 This covers models on a gateway that Azure runs. A model on a self-hosted gateway stays refused, because its old
 policy would need its proof again. Pools and MCP servers keep their own recovery for now. If MOSAIC stops part-way,
-the copy in memory is lost, and explicit recovery still refuses every call.
+the copy in memory is lost. The gateway keeps whatever it had at that moment, which can be the refusal, the new
+policy or the old one. The model's access reads as unknown, and stays locked until an administrator runs recovery,
+which refuses every call.
