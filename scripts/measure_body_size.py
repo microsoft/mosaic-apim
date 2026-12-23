@@ -46,6 +46,7 @@ CODE_SIZE = 4096 * KB
 LOG_WAIT_SECONDS, LOG_PAUSE_SECONDS = 20 * 60, 30
 POLICY_HEADER = "x-mosaic-proof-policy"
 BEFORE, TODAY = "before 274", "today"
+OTHER_POLICY = "Another policy answered this call."
 # How often each body is sent. One call says nothing about how steady the times are.
 TIMES = {BEFORE: 1, TODAY: 5}
 
@@ -112,13 +113,23 @@ def told(text: str) -> str:
     return text[:400]
 
 
+def same(policy: str, arrived: bytes, expected: str) -> bool:
+    if policy != BEFORE:
+        return arrived == expected.encode()
+    # It wrote the body back its own way, so only what the JSON says can be compared.
+    try:
+        return bool(json.loads(arrived) == json.loads(expected))
+    except ValueError:
+        return False
+
+
 class Measurement:
     def __init__(self, calls: proof.Proof) -> None:
         self.calls = calls
         # Every call to the pool in order, because that's how the gateway's log is matched to them.
         self.made: list[Measured] = []
 
-    async def send(self, policy: str, label: str, rest: str) -> tuple[Measured, str | None]:
+    async def send(self, policy: str, label: str, rest: str) -> Measured:
         started = time.monotonic()
         sent = '{"model":"proof-renamed",' + rest
         expected = '{"model":"member-a",' + rest
@@ -129,27 +140,27 @@ class Measurement:
         except httpx.HTTPError as error:
             result.seconds = round(time.monotonic() - started, 1)
             result.answer = f"No answer: {type(error).__name__}"
-            return result, None
+            return result
         result.seconds = round(time.monotonic() - started, 1)
         result.status = reply.status_code
         if reply.status_code != 200:
+            # A refusal has no label, but only today's policy refuses a body.
             result.answer = told(reply.text)
-        elif policy == BEFORE:
-            # It wrote the body back its own way, so only what the JSON says can be compared.
-            result.arrived = reply.json() == json.loads(expected)
+        elif reply.headers.get(POLICY_HEADER) != policy:
+            # Part of the gateway can still run the last policy after another part has changed.
+            result.answer = OTHER_POLICY
         else:
-            result.arrived = reply.content == expected.encode()
-        if reply.status_code == 200 and not result.arrived:
-            result.answer = f"Something else arrived, of {len(reply.content)} bytes."
-        return result, reply.headers.get(POLICY_HEADER)
+            result.arrived = same(policy, reply.content, expected)
+            if not result.arrived:
+                result.answer = f"Something else arrived, of {len(reply.content)} bytes."
+        return result
 
     async def settle(self, policy: str) -> bool:
         """Wait until the gateway answers with this policy."""
 
         deadline = time.monotonic() + proof.SETTLE_SECONDS
         while time.monotonic() < deadline:
-            result, running = await self.send(policy, "settling", image_rest(10))
-            if result.arrived and running == policy:
+            if (await self.send(policy, "settling", image_rest(10))).arrived:
                 return True
             await asyncio.sleep(10)
         return False
@@ -167,7 +178,7 @@ class Measurement:
 
         arrived = True
         for _ in range(TIMES[policy]):
-            result, _running = await self.send(policy, label, rest)
+            result = await self.send(policy, label, rest)
             show(result)
             arrived = arrived and result.arrived
         return arrived
@@ -184,18 +195,20 @@ def show(result: Measured) -> None:
 LOG_QUERY = f"""ApiManagementGatewayLogs
 | where TimeGenerated >= datetime({{started}}) and ApiId == "{{api}}"
 | order by TimeGenerated asc
-| project TimeGenerated, code = toint(ResponseCode), total = tolong(TotalTime),
+| project TimeGenerated, CorrelationId, code = toint(ResponseCode), total = tolong(TotalTime),
     own = tolong(TotalTime - BackendTime - ClientTime),
     stopped = extract(@"{UNFINISHED_TRACE_PREFIX} ([^""\\\\]*)", 1, tostring(TraceRecords))"""
 
 
 def add_gateway_times(made: list[Measured], rows: list[list[Any]]) -> bool:
-    """Put the gateway's own times beside the calls, if the log holds exactly those calls."""
+    """Put the gateway's own times beside the calls, if the log holds exactly those calls.
 
-    answered = [result for result in made if result.status]
-    if not proof.in_order(rows) or [row[1] for row in rows] != [call.status for call in answered]:
+    A call without an answer never matches. It may have a record or not, so none could be told.
+    """
+
+    if not proof.told_apart(rows) or [row[2] for row in rows] != [call.status for call in made]:
         return False
-    for result, (_, _, total, own, stopped) in zip(answered, rows, strict=True):
+    for result, (_, _, _, total, own, stopped) in zip(made, rows, strict=True):
         result.gateway_ms, result.own_ms, result.stopped = total, own, told(stopped)
     return True
 
@@ -216,7 +229,7 @@ async def run(args: argparse.Namespace) -> int:
         await fixture.require_untouched_gateway()
         if not args.run:
             rows = await proof.log_rows(http, credential, resource.canonical, query)
-            readable = rows is not None
+            readable = rows is not None and await fixture.can_log()
             print("The gateway's log can be read." if readable else "Its log can't be read.")
             print("Ready. The gateway has none of the temporary items. Nothing was changed.")
             return 0
@@ -225,6 +238,7 @@ async def run(args: argparse.Namespace) -> int:
         print(f"This run's items are named {names.pool}.", flush=True)
         try:
             await fixture.create(origin, key)
+            await fixture.require_untouched_gateway()
             reader = ApimCredentialClient(arm, resource)
             subscription = await reader.read_key(names.pool, names.pool, "primary")
             calls = proof.Proof(http, origin, subscription.get_secret_value(), key, names)
@@ -258,14 +272,20 @@ async def run(args: argparse.Namespace) -> int:
         except DomainError as error:
             unchanged = False
             others = f"items that couldn't be compared: {type(error).__name__}"
+            notes.append(f"The gateway's other items couldn't be compared: {type(error).__name__}")
         print(f"The gateway's other items, as Azure lists them: {others}.", flush=True)
         made = measurement.made if measurement else []
+        if any(call.answer == OTHER_POLICY for call in made if call.body != "settling"):
+            notes.append("Some calls ran another policy than the one being measured.")
+        can_match = fixture.logged and all(call.status for call in made)
         matched, deadline = False, time.monotonic() + LOG_WAIT_SECONDS
-        while made and not matched and time.monotonic() < deadline:
+        while made and can_match and not matched and time.monotonic() < deadline:
             await asyncio.sleep(LOG_PAUSE_SECONDS)
             rows = await proof.log_rows(http, credential, resource.canonical, query)
             matched = add_gateway_times(made, rows or [])
-    print("The gateway's own times:" if matched else "The log never held exactly these calls.")
+        if made and not matched:
+            notes.append("The gateway's own times are missing: its log doesn't match the calls.")
+    print("The gateway's own times:" if matched else "There are no times from the gateway's log.")
     for result in made:
         if matched and result.body != "settling":
             print(

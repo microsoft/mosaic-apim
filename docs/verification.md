@@ -380,7 +380,8 @@ after. The comparison covers the APIs, backends, policy fragments, named values,
 Azure lists them. It doesn't look inside an API or a product, at its operations or policy for example.
 
 Each run names its items `mosaic-proof-body-` and eight characters of its own, so two runs can't write over or
-remove each other's. A run doesn't start while another's items are there. If one was cut off, give its eight
+remove each other's. A run doesn't start while another's items are there, and if two start together, both
+stop before their first call. If one was cut off, give its eight
 characters to `--cleanup`, which removes only that run's items. Earlier versions wrote items without those
 characters. If any of those are left, the script names them, and you delete them in the Azure portal:
 
@@ -391,6 +392,8 @@ python scripts\verify_pool_body.py --gateway <api-management-resource-id> --clea
 ```
 
 The script succeeds only if every check passed, all its items are gone, and the comparison found no change.
+Two of its steps read the gateway's log. It turns logging on for its own temporary API, which needs the
+gateway's `azuremonitor` logger and a Log Analytics workspace. Without them, those steps are "not run".
 
 **Changed since the results below.** They're from an earlier version, which used the same names for every run.
 It counted the refused calls in the log. The script now finds each call's own record, by the order of the

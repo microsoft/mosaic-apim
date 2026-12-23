@@ -35,6 +35,7 @@ from typing import Any
 
 import httpx
 from azure.core.credentials import AccessToken
+from azure.core.exceptions import AzureError
 from azure.identity.aio import AzureCliCredential
 from mosaic_api.domain import ApimResourceId, ApiShape
 from mosaic_api.errors import DomainError
@@ -42,6 +43,7 @@ from mosaic_api.integrations.anthropic import AnthropicTarget
 from mosaic_api.integrations.apim import ApimClient, ApimWriter
 from mosaic_api.integrations.apim.client import APIM_API_VERSION, ArmClient
 from mosaic_api.integrations.apim.credentials import ApimCredentialClient
+from mosaic_api.integrations.apim.diagnostics import AZURE_MONITOR, api_diagnostic_payload
 from mosaic_api.integrations.policy import PublicationPolicy
 from mosaic_api.integrations.pool_policy import (
     AMBIGUOUS_REQUEST_BODY,
@@ -264,6 +266,8 @@ class Fixture:
     def __init__(self, arm: ArmClient, resource: ApimResourceId, names: Names) -> None:
         self.arm, self.resource, self.names = arm, resource, names
         self.client, self.writer = ApimClient(arm, resource), ApimWriter(arm, resource)
+        # Whether the gateway's log gets this run's calls.
+        self.logged = False
 
     async def inventory(self) -> dict[str, str]:
         """The gateway's top-level items, each with a digest of how Azure lists it.
@@ -308,11 +312,24 @@ class Fixture:
                 found.add(f"{kind} {name}")
         return sorted(found)
 
+    async def can_log(self) -> bool:
+        """Whether the gateway has the logger that a diagnostic on this run's API needs."""
+
+        return await self.client.get_logger(AZURE_MONITOR) is not None
+
     async def require_untouched_gateway(self) -> None:
-        """Only one run at a time, because two would share the gateway they measure."""
+        """Only one run at a time, because two would share the gateway they measure.
+
+        A run asks before it writes anything, and again before its first call. Two that start
+        together both write, but each then finds the other's items, so neither goes on.
+        """
 
         items = await self.inventory()
-        found = sorted(item for item in items if item.split(" ")[-1].startswith(PREFIX))
+        found = sorted(
+            item
+            for item in items
+            if (name := item.split(" ")[-1]).startswith(PREFIX) and not self.names.owns(name)
+        )
         # Before 23 December 2026 every run used the same names, with no characters of its own.
         unnamed = [item for item in found if not _RUN_ITEM.match(item.split(" ")[-1])]
         named = [item for item in found if item not in unnamed]
@@ -373,6 +390,11 @@ class Fixture:
             description="Temporary. Removed when the proof ends.",
             use_default_subscription_key_names=True,
         )
+        self.logged = await self.can_log()
+        if self.logged:
+            # Its own setting, because a gateway may log only the APIs that have one.
+            logger = writer.resource_id(f"loggers/{AZURE_MONITOR}")
+            await writer.put_api_diagnostic(names.pool, api_diagnostic_payload(logger, llm=False))
         await self.use(old_policies(names))
         for operation in pool_operations(SHAPE):
             await writer.put_api_operation(
@@ -611,8 +633,9 @@ class Proof:
 CALLS_QUERY = """ApiManagementGatewayLogs
 | where TimeGenerated >= datetime({started}) and ApiId == "{api}"
 | order by TimeGenerated asc
-| project TimeGenerated, code = toint(ResponseCode), reached = isnotnull(BackendResponseCode),
-    total = tolong(TotalTime), own = tolong(TotalTime - BackendTime - ClientTime)"""
+| project TimeGenerated, CorrelationId, code = toint(ResponseCode),
+    reached = isnotnull(BackendResponseCode), total = tolong(TotalTime),
+    own = tolong(TotalTime - BackendTime - ClientTime)"""
 LOG_WAIT_SECONDS, LOG_PAUSE_SECONDS = 20 * 60, 30
 
 
@@ -633,28 +656,33 @@ async def log_rows(
 ) -> list[list[Any]] | None:
     """A query's rows from the gateway's log, or None if it can't be read or isn't complete."""
 
-    token = await credential.get_token("https://api.loganalytics.io/.default")
-    response = await http.post(
-        f"https://api.loganalytics.io/v1{resource}/query",
-        json={"query": query},
-        headers={"Authorization": f"Bearer {token.token}"},
-    )
-    if response.status_code != 200:
+    try:
+        token = await credential.get_token("https://api.loganalytics.io/.default")
+        response = await http.post(
+            f"https://api.loganalytics.io/v1{resource}/query",
+            json={"query": query},
+            headers={"Authorization": f"Bearer {token.token}"},
+        )
+        answer = response.json() if response.status_code == 200 else None
+    except (httpx.HTTPError, AzureError, ValueError):
         return None
-    answer = response.json()
     # Azure answers 200 with part of the rows and an error when it couldn't finish the query.
-    if answer.get("error"):
+    if not isinstance(answer, dict) or answer.get("error"):
         return None
     return (answer.get("tables") or [{}])[0].get("rows") or []
 
 
-def in_order(rows: list[list[Any]]) -> bool:
-    """Whether the times that rows start with tell every two of them apart.
+def told_apart(rows: list[list[Any]]) -> bool:
+    """Whether every row is another call's, by the time and the ID that rows start with.
 
-    Calls are matched to their records by order, and records with the same time have none.
+    Calls are matched to their records by order, and records with the same time have none. Azure
+    can also store a record twice or lose one, and the ID is what shows that two are one call's.
     """
 
-    return len({row[0] for row in rows}) == len(rows)
+    return all(
+        all(values) and len(set(values)) == len(rows)
+        for values in ([row[column] for row in rows] for column in (0, 1))
+    )
 
 
 class CallLog:
@@ -671,6 +699,8 @@ class CallLog:
         self.http, self.credential, self.resource = http, credential, resource
         self.query = CALLS_QUERY.format(started=started.isoformat(), api=api)
         self.held: list[Logged] | None = None
+        # Set once waiting is over or pointless, so no later step waits again.
+        self.given_up = False
 
     async def read(self) -> list[Logged] | None:
         """The records so far, or None if the log can't be read."""
@@ -678,9 +708,9 @@ class CallLog:
         rows = await log_rows(self.http, self.credential, self.resource, self.query)
         if rows is None:
             return None
-        if not in_order(rows):
-            raise NotMeasured("Two calls have the same time in the log, so neither can be told.")
-        return [Logged(code, bool(reached), total, own) for _, code, reached, total, own in rows]
+        if not told_apart(rows):
+            raise NotMeasured("Two of the log's records can't be told apart.")
+        return [Logged(code, bool(reached), total, own) for *_, code, reached, total, own in rows]
 
     async def of(self, answers: list[int]) -> list[Logged]:
         """Each call's record, once the log holds exactly these calls in this order.
@@ -688,7 +718,8 @@ class CallLog:
         A call that got no answer may or may not have a record, so then none can be told apart.
         """
 
-        if self.held is None and 0 not in answers:
+        if self.held is None and not self.given_up and 0 not in answers:
+            self.given_up = True
             deadline = time.monotonic() + LOG_WAIT_SECONDS
             while time.monotonic() < deadline:
                 found = await self.read()
@@ -786,7 +817,7 @@ async def run(args: argparse.Namespace) -> int:
         await fixture.require_untouched_gateway()
         if not args.run:
             log = CallLog(http, credential, resource.canonical, names.pool, started)
-            readable = await log.read() is not None
+            readable = await fixture.can_log() and await log.read() is not None
             print("The gateway's log can be read." if readable else "Its log can't be read.")
             print(
                 f"Ready. Tier {sku}, virtual network {properties.get('virtualNetworkType')}. The "
@@ -799,6 +830,7 @@ async def run(args: argparse.Namespace) -> int:
         step = report.step
         try:
             await fixture.create(origin, key)
+            await fixture.require_untouched_gateway()
             reader = ApimCredentialClient(arm, resource)
             subscription = (
                 await reader.read_key(names.pool, names.pool, "primary")
@@ -834,6 +866,7 @@ async def run(args: argparse.Namespace) -> int:
         # The log and the metrics outlive what they describe, so they're read after the removal.
         if proof is not None and proof.large_at is not None:
             log = CallLog(http, credential, resource.canonical, names.pool, started)
+            log.given_up = not fixture.logged
             made, large_at = proof, proof.large_at
             await step(REFUSED, "Never forwarded", lambda: refused_calls_stopped(log, made))
             if report.result(LARGE) == "confirmed":

@@ -244,7 +244,7 @@ async def test_one_run_never_touches_the_items_of_another() -> None:
 
 async def test_items_from_before_runs_had_names_are_never_blamed_on_cleanup() -> None:
     apim = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)
-    fixture = _fixture(apim)
+    fixture = _fixture(apim, proof_module.Names.new())
     old = [proof_module.PREFIX, *(f"{proof_module.PREFIX}-{end}" for end in ("a", "echo", "key"))]
 
     async def inventory() -> dict[str, str]:
@@ -277,7 +277,7 @@ async def test_it_writes_only_its_own_items_and_removes_all_of_them() -> None:
         url = apim.written[f"backends/{NAMES.pool}-{name}"]["properties"]["url"]
         assert url == f"{ORIGIN}/{NAMES.echo}/{name}"
     with pytest.raises(proof_module.ProofFailed, match="Another run's items are on this"):
-        await fixture.require_untouched_gateway()
+        await _fixture(apim, proof_module.Names.new()).require_untouched_gateway()
     assert await fixture.remove() == []
     assert all(NAMES.pool in path for path in apim.write_paths("DELETE"))
 
@@ -411,11 +411,16 @@ def _log(
     rows: list[list[Any]] | None,
     reads: list[str] | None = None,
     times: list[str] | None = None,
+    ids: list[str] | None = None,
     **more: Any,
 ) -> Any:
     """The log of one run's calls. None stands for a log that can't be read."""
 
-    dated = [[(times or "0123456789")[index], *row] for index, row in enumerate(rows or [])]
+    marks = [
+        ((times or "0123456789")[index], (ids or "abcdefghij")[index])
+        for index in range(len(rows or []))
+    ]
+    dated = [[*mark, *row] for mark, row in zip(marks, rows or [], strict=True)]
 
     def answer(request: httpx.Request) -> httpx.Response:
         if reads is not None:
@@ -468,13 +473,73 @@ async def test_a_log_without_exactly_these_calls_shows_nothing(
         await proof_module.refused_calls_stopped(_log(rows), _called(answers, [0, 1]))
 
 
-async def test_calls_with_one_time_in_the_log_are_never_told_apart() -> None:
-    """Two calls can both answer 400, so swapping their records would go unnoticed."""
+async def test_records_that_could_be_one_calls_are_never_used() -> None:
+    """Two calls can both answer 400, so a swapped, lost or doubled record would go unnoticed."""
 
     rows = [[400, False, 0, 0], [400, True, 9, 1]]
-    with pytest.raises(proof_module.NotMeasured, match="the same time"):
-        await _log(rows, times=["T1", "T1"]).of([400, 400])
-    assert len(await _log(rows, times=["T1", "T2"]).of([400, 400])) == 2
+    for same in ({"times": ["T1", "T1"]}, {"ids": ["x", "x"]}, {"ids": ["x", ""]}):
+        with pytest.raises(proof_module.NotMeasured, match="can't be told apart"):
+            await _log(rows, **same).of([400, 400])
+    assert len(await _log(rows).of([400, 400])) == 2
+
+
+async def test_a_log_that_never_has_the_calls_is_waited_for_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        waits.append(seconds)
+
+    clock = SimpleNamespace(monotonic=lambda: sum(waits), time=time.time)
+    monkeypatch.setattr(proof_module, "time", clock)
+    monkeypatch.setattr(proof_module, "asyncio", SimpleNamespace(sleep=wait))
+    log = _log([])
+    for _ in range(2):
+        with pytest.raises(proof_module.NotMeasured, match="never held"):
+            await log.of([200])
+    assert waits == [proof_module.LOG_PAUSE_SECONDS]
+
+
+async def test_a_log_that_cant_be_reached_is_not_an_error() -> None:
+    def lost(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("lost")
+
+    for answer in (lost, lambda _request: httpx.Response(200, content=b"<html>")):
+        http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        assert await proof_module.log_rows(http, FakeCredential(), RESOURCE_ID, "query") is None
+
+
+async def test_the_runs_own_api_is_logged_when_the_gateway_can() -> None:
+    """A gateway can log only the APIs that have a setting of their own."""
+
+    setting = f"apis/{NAMES.pool}/diagnostics/azuremonitor"
+    apim = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)
+    fixture = _fixture(apim)
+    await fixture.create(ORIGIN, KEY)
+    assert not fixture.logged and setting not in apim.written
+    assert await fixture.remove() == []
+
+    await fixture.writer.put_azure_monitor_logger()
+    await fixture.create(ORIGIN, KEY)
+    assert fixture.logged and apim.written[setting]["properties"]["verbosity"] == "information"
+    assert await fixture.remove() == []
+
+
+async def test_of_two_runs_that_start_together_neither_goes_on() -> None:
+    apim = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)
+    first, second = (_fixture(apim, proof_module.Names.new()) for _ in range(2))
+    for run in (first, second):
+        await run.require_untouched_gateway()
+    for run in (first, second):
+        await run.create(ORIGIN, KEY)
+    for run, other in ((first, second), (second, first)):
+        with pytest.raises(proof_module.ProofFailed, match=other.names.pool) as refused:
+            await run.require_untouched_gateway()
+        assert run.names.pool not in str(refused.value)
+    assert await first.remove() == []
+    await second.require_untouched_gateway()
+    assert await second.remove() == []
 
 
 async def test_part_of_a_log_is_not_read_as_all_of_it() -> None:

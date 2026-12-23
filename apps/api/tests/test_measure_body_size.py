@@ -19,6 +19,7 @@ import httpx
 import pytest
 from apim_double import CONTRIBUTOR_PERMISSIONS, RESOURCE_ID, FakeApim, FakeCredential
 from conftest import build_arm_client
+from mosaic_api.domain import ApimResourceId
 from test_verify_pool_body import NAMES, ORIGIN, FakeGateway, FakeKeys
 
 sys.path.append(str(Path(__file__).parents[3]))
@@ -69,7 +70,7 @@ class SizedGateway(FakeGateway):
         )
 
 
-@pytest.mark.parametrize("broken", ["", "respaces", "unsaved"])
+@pytest.mark.parametrize("broken", ["", "respaces", "unsaved", "unlogged", "uncompared"])
 async def test_a_run_keeps_every_answer_and_leaves_nothing(
     broken: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -87,8 +88,9 @@ async def test_a_run_keeps_every_answer_and_leaves_nothing(
         held = gateway.answered if len(reads) > 1 else gateway.answered[:2]
         said = "step=walk ms=9 reason=00000000-1111-2222-3333-444444444444"
         return [
-            [f"T{index:03}", status, 100 + index, 50 + index, said if status == 500 else ""]
+            [f"T{index:03}", f"id-{index}", status, 100 + index, 50 + index, stopped]
             for index, status in enumerate(held)
+            for stopped in [said if status == 500 else ""]
         ]
 
     async def no_wait(_seconds: float) -> None:
@@ -118,6 +120,19 @@ async def test_a_run_keeps_every_answer_and_leaves_nothing(
     if broken == "unsaved":
         # The first policy goes on with the pool, and then again as the one before 274.
         apim.fail_write_after(f"apis/{NAMES.pool}/policies/policy", 2, 400)
+    if broken != "unlogged":
+        await measure.proof.ApimWriter(
+            build_arm_client(apim), ApimResourceId.parse(RESOURCE_ID)
+        ).put_azure_monitor_logger()
+    if broken == "uncompared":
+        remove = measure.proof.Fixture.remove
+
+        async def then_lost(self: Any) -> list[str]:
+            left: list[str] = await remove(self)
+            apim.fail_always("products", 500)
+            return left
+
+        monkeypatch.setattr(measure.proof.Fixture, "remove", then_lost)
     path = tmp_path / "report.json"
 
     code = await measure.run(
@@ -125,13 +140,15 @@ async def test_a_run_keeps_every_answer_and_leaves_nothing(
     )
 
     report = json.loads(path.read_text(encoding="utf-8"))
-    assert (report["removed"], report["otherListedItemsUnchanged"]) == (True, True)
+    assert (report["removed"], report["otherListedItemsUnchanged"]) == (
+        True, broken != "uncompared"
+    )
     assert "Everything it wrote is gone." in capsys.readouterr().out
     sent = [call for call in report["calls"] if call["body"] != "settling"]
     found = [(call["policy"], call["body"], call["status"], call["arrived"]) for call in sent]
     images = ("image, 1 KB", "image, 2 KB", "image, 4 KB")
     expected = [(measure.BEFORE, body, 200, True) for body in (*images, "code, 1 KB")]
-    if broken:
+    if broken in {"respaces", "unsaved"}:
         # Neither a policy that never settles nor one that isn't saved is measured as another.
         assert (code, found) == (1, expected)
         assert [note.split(":")[0] for note in report["notes"]] == [measure.TODAY]
@@ -145,6 +162,13 @@ async def test_a_run_keeps_every_answer_and_leaves_nothing(
         (measure.TODAY, "code, 1 KB", 200, True),
         (measure.TODAY, "code, 1 KB", 200, True),
     ]
+    if broken:
+        # What couldn't be read afterward is named, and what was measured is still there.
+        assert (code, found) == (1, expected)
+        missing = {"unlogged": "own times are missing", "uncompared": "couldn't be compared"}
+        assert [missing[broken] in note for note in report["notes"]] == [True]
+        assert len(reads) == (0 if broken == "unlogged" else 2)
+        return
     assert (code, found, report["notes"]) == (0, expected, [])
     assert sent[-3]["answer"] == "See <address>"
     assert sent[-3]["stopped"] == "step=walk ms=9 reason=<id>"
@@ -154,16 +178,43 @@ async def test_a_run_keeps_every_answer_and_leaves_nothing(
 
 
 def test_the_log_is_only_used_when_it_holds_exactly_these_calls() -> None:
-    made = [measure.Measured("p", "b", status, True, 1.0) for status in (200, 0, 400)]
+    def called(*statuses: int) -> list[Any]:
+        return [measure.Measured("p", "b", status, True, 1.0) for status in statuses]
 
-    first, last = ["T1", 200, 1, 1, ""], ["T2", 400, 9, 8, ""]
+    made = called(200, 400)
+    first, last = ["T1", "x", 200, 1, 1, ""], ["T2", "y", 400, 9, 8, ""]
     assert not measure.add_gateway_times(made, [first])
-    assert not measure.add_gateway_times(made, [first, ["T2", 200, 2, 2, ""]])
-    # With one time for both, their order says nothing.
+    assert not measure.add_gateway_times(made, [first, ["T2", "y", 200, 2, 2, ""]])
+    # With one time for both, their order says nothing. With one ID, a record is missing.
     assert not measure.add_gateway_times(made, [first, ["T1", *last[1:]]])
+    assert not measure.add_gateway_times(made, [first, ["T2", "x", *last[2:]]])
+    # A call without an answer may have a record, so the others' can't be told from it.
+    assert not measure.add_gateway_times(called(200, 0, 400), [first, last])
+    assert not measure.add_gateway_times(called(200, 0), [first, last])
     assert measure.add_gateway_times(made, [first, last])
-    # A call without an answer has no row to go with it.
-    assert [call.own_ms for call in made] == [1, None, 8]
+    assert [call.own_ms for call in made] == [1, 8]
+
+
+@pytest.mark.parametrize(
+    ("reply", "arrived", "answer"),
+    [
+        (httpx.Response(200, content=b"<html>"), False, "Something else arrived, of 6 bytes."),
+        (httpx.Response(200, content=b"{}"), False, measure.OTHER_POLICY),
+        (httpx.Response(200, content=b'{"model":"member-a", "a":1}'), True, ""),
+    ],
+)
+async def test_an_answer_counts_only_from_the_policy_being_measured(
+    reply: httpx.Response, arrived: bool, answer: str
+) -> None:
+    async def pool(_body: str) -> httpx.Response:
+        return reply
+
+    other = answer == measure.OTHER_POLICY
+    reply.headers[measure.POLICY_HEADER] = measure.TODAY if other else measure.BEFORE
+    result = await measure.Measurement(SimpleNamespace(pool=pool)).send(
+        measure.BEFORE, "body", '"a":1}'
+    )
+    assert (result.status, result.arrived, result.answer) == (200, arrived, answer)
 
 
 def test_the_log_query_finds_where_a_check_stopped() -> None:
