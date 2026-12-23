@@ -1575,6 +1575,14 @@ class SelfHostedProtectionUpdate(MosaicModel):
         return self
 
 
+class ModelListSettings(MosaicModel):
+    """Whether MOSAIC may read a keyed provider's model list, and who last decided it."""
+
+    enabled: bool = False
+    changed_by: str
+    changed_at: datetime
+
+
 class ModelEndpoint(Entity):
     """A registered provider endpoint MOSAIC reads models from.
 
@@ -1599,6 +1607,8 @@ class ModelEndpoint(Entity):
     compatible_chat: bool = Field(default=False, exclude_if=_unset)
     anthropic: AnthropicSettings | None = Field(default=None, exclude_if=_unset)
     self_hosted: SelfHostedModelSettings | None = Field(default=None, exclude_if=_unset)
+    # Unset until an administrator decides, which is off.
+    model_list: ModelListSettings | None = Field(default=None, exclude_if=_unset)
     detail_evidence: EndpointDetailEvidence | None = Field(default=None, exclude_if=_unset)
     azure_resource_id: str | None = None
     azure_cloud: Literal["commercial", "government"] = "commercial"
@@ -1639,6 +1649,9 @@ class ModelEndpoint(Entity):
             self.azure_resource_id, azure_cloud=self.azure_cloud,
             azure_connection_id=self.azure_connection_id,
         )
+
+    def reads_model_list(self) -> bool:
+        return self.model_list is not None and self.model_list.enabled
 
     def uses_backend_key(self) -> bool:
         """Whether this endpoint uses a backend secret reference.
@@ -4808,6 +4821,14 @@ class ModelEndpointUpdate(MosaicModel):
     compatible_chat: bool | None = Field(default=None, exclude_if=_unset)
     anthropic: AnthropicSettings | None = Field(default=None, exclude_if=_unset)
     self_hosted: SelfHostedProtectionUpdate | None = Field(default=None, exclude_if=_unset)
+    read_model_list: bool | None = Field(
+        default=None,
+        exclude_if=_unset,
+        description=(
+            "Whether an administrator may have MOSAIC read this provider's model list with the "
+            "endpoint's API key. Send it on its own. Anthropic API and OpenAI API endpoints only."
+        ),
+    )
     name: str | None = Field(default=None, min_length=1, max_length=120)
     management_mode: ManagementMode | None = None
     environment_label: str | None = Field(
@@ -4853,6 +4874,11 @@ class ModelEndpointUpdate(MosaicModel):
             raise ValueError("Give a new API key or a new Key Vault secret URI, not both")
         if self.api_key is not None and self.model_fields_set - {"api_key"}:
             raise ValueError("Send a new API key on its own, without other changes")
+        if "read_model_list" in self.model_fields_set:
+            if self.read_model_list is None:
+                raise ValueError("readModelList is true or false")
+            if self.model_fields_set != {"read_model_list"}:
+                raise ValueError("Change readModelList on its own, without other changes")
         return self
 
 

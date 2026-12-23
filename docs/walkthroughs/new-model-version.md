@@ -16,7 +16,8 @@ until step 4.
 
 - You're a MOSAIC administrator.
 - The account is registered by its Azure resource ID, in commercial Azure or Azure Government.
-  Endpoints reached with an API key, and other providers,
+  For the Anthropic API and the OpenAI API, see
+  [Read a provider's model list](../model-endpoints.md#read-a-providers-model-list). Others
   [aren't covered yet](../model-endpoints.md#what-discovery-can-read).
 - MOSAIC can read the account. The endpoint's page says so under **MOSAIC access**.
 
