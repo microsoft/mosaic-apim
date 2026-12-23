@@ -154,11 +154,16 @@ A self-hosted model costs GPU time, not tokens. Price it with a
   Creating deployments costs money, so it needs its own review step
   ([ADR 0028](adr/0028-reviewed-azure-model-deployment.md)) and is worth it only where the provider
   has deployments to create.
-- **To report new models,** add a `LifecycleSource` beside `integrations/aoai/lifecycle_source.py`,
-  and list it where `main.py` builds `ModelLifecycleService`. It reads one account and returns exact
-  versions, what each can do, its deployment types, and what is deployed. It must never write. If the
-  provider doesn't say which deployment types a version has, leave `sku_names` unset rather than
-  empty. Comparing reads, drafts, [new-model events and notifications](model-onboarding.md) are shared.
+- **To let an administrator discover its models,** add a `LifecycleSource` beside
+  `integrations/aoai/lifecycle_source.py`, give it its own `kind`, and list it where `main.py` builds
+  `ModelLifecycleService`. It reads one account and returns exact versions, what each can do, its
+  deployment types, and what is deployed. It must never write. If the provider doesn't say which
+  deployment types a version has, leave `sku_names` unset rather than empty. Comparing reads and
+  drafts are shared. Until it has a source, give it a reason in `services/model_lifecycle.py`.
+- **To read it on a schedule and report new models,** also add its `kind` and cloud to `WATCHED_PATHS`
+  in `model_onboarding.py`. That turns on [new-model events, notifications and
+  policies](model-onboarding.md) for it, so it's a decision of its own
+  ([ADR](adr/0049-discovery-sources.md)).
 - **To let onboarding policies deploy them,** also implement `DeploymentExecutor` in
   `model_onboarding.py`, and pass it to `build_model_onboarding`. `ModelDeploymentService` is Azure's.
   `plan` writes nothing. `apply` does the work once per plan, checks live facts immediately before it

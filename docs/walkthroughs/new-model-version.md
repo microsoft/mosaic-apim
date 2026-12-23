@@ -15,8 +15,9 @@ until step 4.
 ## Before you start
 
 - You're a MOSAIC administrator.
-- The account is registered by its Azure resource ID, in commercial Azure. Azure Government
-  accounts, endpoints reached with an API key, and other providers aren't covered yet.
+- The account is registered by its Azure resource ID, in commercial Azure or Azure Government.
+  Endpoints reached with an API key, and other providers,
+  [aren't covered yet](../model-endpoints.md#what-discovery-can-read).
 - MOSAIC can read the account. The endpoint's page says so under **MOSAIC access**.
 
 ## 1. Read the account
