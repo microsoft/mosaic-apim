@@ -1,3 +1,5 @@
+from contextlib import suppress
+
 import structlog
 from azure.core import MatchConditions
 from azure.cosmos import exceptions
@@ -9,6 +11,7 @@ from mosaic_api.domain import (
     ModelEndpoint,
     ModelEndpointSyncRun,
     bedrock_key_id,
+    deterministic_id,
 )
 from mosaic_api.errors import ConflictError
 from mosaic_api.model_deployments import ModelDeploymentPlan, ModelDeploymentRun
@@ -287,6 +290,17 @@ class CosmosModelEndpointRepository(CosmosEndpointStateBase):
         )
 
     async def delete_lifecycle(self, tenant_id: str, endpoint_id: str) -> DeletedLists:
+        # Another API worker may have saved records this client can't see yet. A write to the same
+        # partition brings it up to date, so the query after it misses nothing saved before.
+        marker = deterministic_id("discoveryRemoval", tenant_id, endpoint_id)
+        await self._sync.upsert_item(
+            {
+                "id": marker,
+                "tenantId": tenant_id,
+                "endpointId": endpoint_id,
+                "entityType": "modelDiscoveryRemoval",
+            }
+        )
         items = self._sync.query_items(
             query=(
                 "SELECT c.id, c.entityType FROM c WHERE c.tenantId = @tenantId "
@@ -306,6 +320,8 @@ class CosmosModelEndpointRepository(CosmosEndpointStateBase):
             except exceptions.CosmosResourceNotFoundError:
                 continue
             kinds.append(record["entityType"])
+        with suppress(exceptions.CosmosResourceNotFoundError):
+            await self._sync.delete_item(item=marker, partition_key=tenant_id)
         return DeletedLists(kinds.count("modelDiscoveryRun"), kinds.count("modelProposalContext"))
 
     async def save_lifecycle(

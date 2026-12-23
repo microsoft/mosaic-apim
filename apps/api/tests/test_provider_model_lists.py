@@ -1261,9 +1261,14 @@ def test_the_app_reads_lists_only_through_this_source(endpoint_client: TestClien
 
 async def test_cosmos_deletes_every_discovery_record_of_one_endpoint() -> None:
     class Records:
-        """The sync container, holding discovery records for two endpoints."""
+        """The sync container, holding discovery records another API worker has just saved.
+
+        With session consistency, a client sees another's latest records only once it has written to
+        the same partition itself.
+        """
 
         def __init__(self) -> None:
+            self.caught_up = False
             self.items = {
                 f"{kind}-{endpoint}": {"entityType": kind, "endpointId": endpoint}
                 for kind in (*LIFECYCLE_ENTITY_TYPES, "modelEndpointSyncRun")
@@ -1273,12 +1278,19 @@ async def test_cosmos_deletes_every_discovery_record_of_one_endpoint() -> None:
         async def query_items(
             self, *, query: str, parameters: list[dict[str, Any]], partition_key: str
         ) -> AsyncIterator[dict[str, str]]:
+            if not self.caught_up:
+                return
             values = {item["name"]: item["value"] for item in parameters}
             assert partition_key == values["@tenantId"] == "tenant"
             assert "c.endpointId = @id" in query and "@types" in query
             for record_id, item in list(self.items.items()):
                 if item["endpointId"] == values["@id"] and item["entityType"] in values["@types"]:
                     yield {"id": record_id, "entityType": item["entityType"]}
+
+        async def upsert_item(self, body: dict[str, Any]) -> None:
+            assert body["tenantId"] == "tenant" and body["entityType"] not in LIFECYCLE_ENTITY_TYPES
+            self.items[body["id"]] = body
+            self.caught_up = True
 
         async def delete_item(self, *, item: str, partition_key: str) -> None:
             assert partition_key == "tenant"

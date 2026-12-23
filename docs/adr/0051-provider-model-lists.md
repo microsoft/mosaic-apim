@@ -89,6 +89,8 @@ applies, is counted and left out.
 - Saving a read or a draft and removing the endpoint take the same short lease, and each save first checks
   that the endpoint is still there. So a save comes before the delete, which removes it, or finds the
   endpoint gone and saves nothing. A list never outlives its endpoint.
+- Another API instance may have saved records that this one's queries can't see yet. So before it looks for
+  them, a removal writes a marker beside them, which brings its view up to date.
 - An endpoint registered again gets the same ID. So a removal checks that it still has the registration it
   started with before it deletes lists, and again once it holds the lease. If not, it stops.
 - The removal's audit entry says how many reads and drafts were deleted, and never what was in them.
