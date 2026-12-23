@@ -37,8 +37,10 @@ from mosaic_api.integrations.body_fields import UNFINISHED_TRACE_PREFIX
 
 try:
     from scripts import verify_pool_body as proof
+    from scripts.proof_guard import GatewayBusy, RunGuard
 except ModuleNotFoundError:  # Run as a file, the scripts folder itself is on the path.
     import verify_pool_body as proof  # type: ignore[no-redef]
+    from proof_guard import GatewayBusy, RunGuard  # type: ignore[no-redef]
 
 KB = 1024
 IMAGE_SIZES = (256 * KB, 1024 * KB, 2048 * KB, 4096 * KB, 10_240 * KB)
@@ -237,9 +239,11 @@ async def run(args: argparse.Namespace) -> int:
         names = proof.Names.new()
         fixture = proof.Fixture(arm, resource, names)
         query = LOG_QUERY.format(started=started.isoformat(), api=names.pool)
+        guard = RunGuard(arm, resource, names.run, "measure_body_size")
         service = await fixture.client.get_service() or {}
         origin = str((service.get("properties") or {}).get("gatewayUrl") or "").rstrip("/")
         proof.require(origin.startswith("https://"), "The gateway's address couldn't be read.")
+        await guard.require_free()
         await fixture.require_untouched_gateway()
         if not args.run:
             rows = await proof.log_rows(http, credential, resource.canonical, query)
@@ -248,8 +252,9 @@ async def run(args: argparse.Namespace) -> int:
             print("Ready. The gateway has none of the temporary items. Nothing was changed.")
             return 0
         key, measurement = secrets.token_urlsafe(32), None
-        before, notes = await fixture.inventory(), []
+        notes: list[str] = []
         print(f"This run's items are named {names.pool}.", flush=True)
+        await guard.start(fixture.begin)
         try:
             await fixture.create(origin, key)
             await fixture.require_untouched_gateway(written=True)
@@ -274,20 +279,18 @@ async def run(args: argparse.Namespace) -> int:
             notes.append(f"Stopped: {told(str(error))}")
             print(notes[-1], file=sys.stderr)
         finally:
-            left = await fixture.remove()
+            left = await guard.finish(fixture.end, own_names=True)
             print(
                 f"Still on the gateway: {', '.join(left)}"
                 if left
                 else "Everything it wrote is gone.",
                 flush=True,
             )
-        try:
-            unchanged, others = proof.compared(before, await fixture.inventory())
-        except DomainError as error:
-            unchanged = False
-            others = f"items that couldn't be compared: {type(error).__name__}"
-            notes.append(f"The gateway's other items couldn't be compared: {type(error).__name__}")
-        print(f"The gateway's other items, as Azure lists them: {others}.", flush=True)
+        if guard.lost:
+            notes.append(proof.LOST)
+            print(notes[-1], file=sys.stderr)
+        if "couldn't be compared" in fixture.others:
+            notes.append(f"The gateway's other items: {fixture.others}")
         made = measurement.made if measurement else []
         if any(call.answered_by != call.policy for call in made if call.body != "settling"):
             notes.append("The policy being measured didn't answer some of its calls.")
@@ -316,10 +319,11 @@ async def run(args: argparse.Namespace) -> int:
                 "calls": [asdict(result) for result in made],
                 "notes": notes,
                 "removed": not left,
-                "otherListedItemsUnchanged": unchanged,
+                "heldTheGateway": not guard.lost,
+                "otherListedItemsUnchanged": fixture.unchanged,
             },
         )
-    return 0 if unchanged and not left and not notes else 1
+    return 0 if fixture.unchanged and not left and not notes else 1
 
 
 def parse(argv: list[str] | None = None) -> argparse.Namespace:
@@ -335,5 +339,5 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
 if __name__ == "__main__":
     try:
         sys.exit(asyncio.run(run(parse())))
-    except proof.ProofFailed as error:
+    except (proof.ProofFailed, GatewayBusy) as error:
         sys.exit(f"Stopped: {error}")

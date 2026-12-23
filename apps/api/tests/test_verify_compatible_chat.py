@@ -10,12 +10,13 @@ import json
 import sys
 import threading
 from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
-from apim_double import CONTRIBUTOR_PERMISSIONS, RESOURCE_ID, FakeApim
+from apim_double import CONTRIBUTOR_PERMISSIONS, RESOURCE_ID, FakeApim, FakeCredential
 from conftest import build_arm_client
 from mosaic_api.domain import ApimResourceId, KeyVaultSecretId
 from mosaic_api.integrations.chat_policy import CHAT_REMOVED_HEADERS
@@ -370,3 +371,38 @@ async def test_a_lost_connection_is_not_a_pass_or_a_failure() -> None:
     assert report.result("egress") == "notRun"
     assert report.result("forwarding") == "confirmed"
     assert report.result("tokenPolicies") == "notRun"
+
+
+async def test_a_cut_off_run_is_removed_with_only_its_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    apim = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)
+    guard_module = importlib.import_module("scripts.proof_guard")
+    arm, resource = build_arm_client(apim), ApimResourceId.parse(RESOURCE_ID)
+    cut_off = guard_module.RunGuard(arm, resource, "0a1b2c3d", "verify_compatible_chat")
+    fixture = proof_module.Fixture(arm, resource, "https://stub.example.com/openai/v1")
+    await cut_off.start(fixture.require_untouched_gateway)
+    await fixture.create(PROVIDER_KEY, None)
+
+    @asynccontextmanager
+    async def credential() -> AsyncIterator[FakeCredential]:
+        yield FakeCredential()
+
+    monkeypatch.setattr(proof_module, "AzureCliCredential", credential)
+    monkeypatch.setattr(proof_module, "ArmClient", lambda _credential: build_arm_client(apim))
+    # Neither the pretend model's address nor its secrets are needed.
+    for name in ("MOSAIC_PROOF_PROVIDER_KEY", "MOSAIC_PROOF_READER_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+
+    def remove(run: str) -> Any:
+        return proof_module.run(proof_module.parse(["--gateway", RESOURCE_ID, "--remove", run]))
+
+    with pytest.raises(guard_module.GatewayBusy, match="0a1b2c3d"):
+        await remove("ffffffff")
+    assert await fixture.existing() != []
+    assert await remove("0a1b2c3d") == 0
+    assert await fixture.existing() == []
+    assert f"namedValues/{guard_module.MARKER}" not in apim.written
+
+
+def test_only_a_removal_can_leave_out_the_pretend_model() -> None:
+    with pytest.raises(SystemExit):
+        proof_module.parse(["--gateway", RESOURCE_ID, "--run"])

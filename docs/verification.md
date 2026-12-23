@@ -3,6 +3,7 @@
 [Documentation](README.md) | [MOSAIC](../README.md)
 
 - [Verifying a real gateway](#verifying-a-real-gateway)
+- [One proof run at a time](#one-proof-run-at-a-time)
 - [Models outside Azure](#models-outside-azure)
 - [Pools and US-only models that set a field](#pools-and-us-only-models-that-set-a-field)
 - [Putting a policy back](#putting-a-policy-back)
@@ -235,6 +236,33 @@ Use a caller whose access token holds the claim. These are model calls and cost 
 
 Repeat for a pool and an MCP server if you use them. No live result is recorded for this yet.
 
+## One proof run at a time
+
+Four scripts write temporary items to a real gateway: `verify_compatible_chat.py`, `verify_pool_body.py`,
+`measure_body_size.py` and `verify_policy_round_trip.py`. Each one first takes the same marker, a named value
+called `mosaic-proof-running` that holds the run's ID. API Management refuses to create it twice, so a second run
+of any of them stops before it writes anything, and says which run is using the gateway. A run without `--run`
+only checks for the marker.
+
+- **While a run holds the marker,** no other can start, from before its first look at what's on the gateway until it
+  has compared that again at the end. `verify_pool_body.py` holds it a few minutes longer, until it has read the
+  gateway's load, so that no other run's load is in the result.
+- **Earlier versions of these scripts don't take the marker,** so don't run one next to a current one.
+- **When a run ends,** it removes its items and then the marker. If something it wrote is still there, the marker
+  stays, so nothing else starts until that's cleaned up.
+- **If a run is cut off,** run the same script with the ID it printed, which the marker also holds:
+  `--remove <ID>` for `verify_compatible_chat.py` and `verify_policy_round_trip.py`, and `--cleanup <ID>` for
+  `verify_pool_body.py`, which also cleans up after `measure_body_size.py`. That works too if only the marker or
+  only the items are left. It refuses while another run holds the gateway, or if another script wrote the marker.
+  Run one cleanup at a time: two for the same ID aren't kept apart.
+- **If a run loses the marker,** for example because someone deleted it, another run may have used the gateway at the
+  same time. The run then doesn't pass, and `verify_pool_body.py` doesn't count the gateway's load.
+- **Names.** `verify_pool_body.py` and `measure_body_size.py` put the ID in the name of everything they write, so
+  they remove their own items even if the marker is lost. The other two use the same names every time, so they
+  remove nothing unless the marker holds their ID.
+
+Don't delete the marker by hand while a run is going.
+
 ## Models outside Azure
 
 Apply opens for the OpenAI API, an OpenAI-compatible endpoint, Vertex AI or an Anthropic API endpoint
@@ -256,7 +284,7 @@ and removes it at the end. It needs:
   that step, calls no other server, and reports the check that contains it as not run.
 
 Without `--run` it only reads, and says whether the gateway is ready. Remove the pretend model
-afterward.
+afterward. Only [one proof run](#one-proof-run-at-a-time) can use a gateway at a time.
 
 Add `--provider openAi` to run them for the OpenAI API, along with the check only it needs: **Streamed
 calls report their tokens**. It still calls the pretend model, and nothing reaches OpenAI. It confirms
@@ -393,8 +421,8 @@ after. The comparison covers the APIs, backends, policy fragments, named values,
 Azure lists them. It doesn't look inside an API or a product, at its operations or policy for example.
 
 Each run names its items `mosaic-proof-body-` and eight characters of its own, so two runs can't write over or
-remove each other's. A run doesn't start while another's items are there, and if two start together, both
-stop before their first call. If one was cut off, give its eight
+remove each other's. Only one [proof run](#one-proof-run-at-a-time) can hold the gateway at a time. A run also
+stops if it finds another run's items, which one that was cut off can leave. If one was cut off, give its eight
 characters to `--cleanup`, which removes only that run's items. Earlier versions wrote items without those
 characters. If any of those are left, the script names them, and you delete them in the Azure portal:
 
@@ -506,11 +534,12 @@ only if API Management accepts the text it returned and then returns the same te
 | Check | What has to happen |
 | --- | --- |
 | `modelRoundTrip`, `poolRoundTrip` | A governed model's policy, and a governed pool's, are saved and read. A policy that refuses every call replaces each one, then the text that was read goes back. API Management accepts it, and a second read equals the first, character for character |
+| `memberRoundTrip` | A pool member with a circuit breaker, and the backend pool that shares calls with it, are saved and read. Both are changed, then what was read goes back. API Management accepts it, and a second read equals the first. **Not run** |
 | `refusal` | API Management refuses a fragment that can't compile. Under a new name it keeps nothing, and as an update it leaves the previous fragment as it was |
 
-It calls no model and no API. It writes two APIs, three backends and two policy fragments, tries a third
+It calls no model and no API. It writes two APIs, five backends and two policy fragments, tries a third
 fragment that should be refused, and deletes them all. Every name starts with `mosaic-proof-recovery`, and
-it refuses to start if one exists. The APIs have no operations and no subscription, so nobody can call
+it refuses to start if one exists, or while [another proof run](#one-proof-run-at-a-time) holds the gateway. The APIs have no operations and no subscription, so nobody can call
 them, and the backends' address can't exist. If the gateway has MOSAIC's budget lists, the temporary
 policies refer to them, and the script never changes them.
 
@@ -522,7 +551,9 @@ python scripts\verify_policy_round_trip.py --gateway <api-management-resource-id
 python scripts\verify_policy_round_trip.py --gateway <api-management-resource-id> --run --report result.json
 ```
 
-If it's killed before it finishes, run it with `--remove` in place of `--run`. The report has no policy
+Add `--members` to run only `memberRoundTrip`, which writes two backends and nothing else.
+
+If it's killed before it finishes, run it with `--remove` and the ID it printed in place of `--run`. The report has no policy
 text and no identifiers, but what it prints can contain them. Record each result here with its date.
 
 <a id="policy-round-trip-proof-2026-12-23"></a>
@@ -530,7 +561,7 @@ text and no identifiers, but what it prints can contain them. Record each result
 ### Putting a policy back, 23 December 2026
 
 `scripts\verify_policy_round_trip.py`, at commit `097c0d3`, ran against one non-production API Management
-gateway on the Developer tier, from 15:28 to 15:33 UTC. All three checks passed:
+gateway on the Developer tier, from 15:28 to 15:33 UTC. The three checks it had then all passed:
 
 | Check | What the gateway did |
 | --- | --- |

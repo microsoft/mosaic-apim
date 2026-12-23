@@ -5,6 +5,7 @@ script measures what it says, notices a gateway that behaves otherwise, and clea
 evidence about a real gateway.
 """
 
+import copy
 import importlib
 import json
 import sys
@@ -21,6 +22,10 @@ from mosaic_api.services.budget_gate import GATE_NAMED_VALUES, is_blocked_list
 # The pytest console entry point doesn't put the repository root on sys.path.
 sys.path.append(str(Path(__file__).parents[3]))
 proof = importlib.import_module("scripts.verify_policy_round_trip")
+guard_module = importlib.import_module("scripts.proof_guard")
+
+RUN = "0a1b2c3d"
+MARKER = f"namedValues/{guard_module.MARKER}"
 
 TENANT = "11111111-1111-4111-8111-111111111111"
 CONFIRMED = dict.fromkeys(proof.CHECKS, "confirmed")
@@ -34,6 +39,8 @@ UNRELATED = {
 @pytest.fixture(autouse=True)
 def quick(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(proof, "REMOVAL_WAIT_SECONDS", 0)
+    monkeypatch.setattr(guard_module, "WAIT_SECONDS", 0)
+    monkeypatch.setattr(proof, "new_run", lambda: RUN)
 
 
 class Gateway(FakeApim):
@@ -44,6 +51,8 @@ class Gateway(FakeApim):
         self.identity = {**(self.identity or {}), "tenantId": TENANT}
         self.broken = broken
         self.reads: dict[str, int] = {}
+        # Writes of the pool member that carried a circuit breaker.
+        self.breakers = 0
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         suffix = request.url.path.removeprefix(RESOURCE_ID).strip("/")
@@ -58,6 +67,16 @@ class Gateway(FakeApim):
                 return httpx.Response(400, json={"error": UNRELATED})
             if self.broken == "savesAnything" and text == proof.UNCOMPILABLE:
                 self.written[suffix] = json.loads(request.content)
+                return httpx.Response(200, json={})
+        if suffix == f"backends/{proof.MEMBER}" and request.method == "PUT":
+            sent = json.loads(request.content)["properties"]
+            self.breakers += "circuitBreaker" in sent
+            if self.broken == "refusesItsBreaker" and self.breakers == 2:
+                error = {"code": "ValidationError", "message": "Refused."}
+                return httpx.Response(400, json={"error": error})
+            if self.broken == "changesItsBreaker" and self.breakers == 2:
+                sent["circuitBreaker"]["rules"][0]["tripDuration"] = "PT1H"
+                self.written[suffix] = {"properties": sent}
                 return httpx.Response(200, json={})
         response = super().handler(request)
         if request.method == "DELETE" and suffix not in self.written:
@@ -94,7 +113,8 @@ async def test_a_gateway_that_behaves_passes_and_is_left_as_it_was(tmp_path: Pat
     assert content["removed"] is True
     assert gateway.written == {}
     touched = {path for _, path in gateway.writes}
-    assert all(path.split("/")[1].startswith(proof.NAME) for path in touched), touched
+    assert MARKER in touched
+    assert all(path.split("/")[1].startswith(proof.NAME) for path in touched - {MARKER}), touched
 
 
 async def test_what_it_creates_cannot_be_called(tmp_path: Path) -> None:
@@ -103,7 +123,7 @@ async def test_what_it_creates_cannot_be_called(tmp_path: Path) -> None:
 
     puts = {path for method, path in gateway.writes if method == "PUT"}
     assert not any("/operations" in path or path.startswith("subscriptions/") for path in puts)
-    assert not any(path.startswith(("products/", "namedValues/")) for path in puts)
+    assert not any(path.startswith(("products/", "namedValues/")) for path in puts - {MARKER})
     # Every request went to Azure's management API, and none to a gateway or a model.
     assert proof.NOWHERE.endswith(".invalid")
 
@@ -198,7 +218,9 @@ async def test_a_put_back_whose_request_is_rejected_shows_nothing(tmp_path: Path
     gateway, report = Gateway("rejectsTheRequest"), tmp_path / "report.json"
     assert await run(gateway, "--run", "--report", str(report)) == 1
 
-    assert set(saved(report)["checks"].values()) == {"notRun"}
+    assert saved(report)["checks"] == {
+        **dict.fromkeys(proof.CHECKS, "notRun"), "memberRoundTrip": "confirmed"
+    }
 
 
 async def test_refusal_is_not_confirmed_without_a_live_fragment_to_update(tmp_path: Path) -> None:
@@ -211,6 +233,7 @@ async def test_refusal_is_not_confirmed_without_a_live_fragment_to_update(tmp_pa
         "modelRoundTrip": "notRun",
         "poolRoundTrip": "confirmed",
         "refusal": "notRun",
+        "memberRoundTrip": "confirmed",
     }
     refusal = [step["result"] for step in content["steps"] if step["check"] == "refusal"]
     assert refusal == ["confirmed", "notRun"]
@@ -225,6 +248,92 @@ async def test_a_policy_that_never_saves_leaves_its_check_not_run(tmp_path: Path
     assert gateway.written == {}
 
 
+async def test_the_member_check_alone_writes_two_backends(tmp_path: Path) -> None:
+    gateway, report = Gateway(), tmp_path / "report.json"
+
+    assert await run(gateway, "--run", "--members", "--report", str(report)) == 0
+
+    assert saved(report)["checks"] == {"memberRoundTrip": "confirmed"}
+    member, shared = f"backends/{proof.MEMBER}", f"backends/{proof.SHARED}"
+    puts = [path for method, path in gateway.writes if method == "PUT"]
+    assert puts == [MARKER, *[member, shared] * 3]
+    assert gateway.written == {}
+
+
+@pytest.mark.parametrize(
+    ("broken", "said"),
+    [
+        ("refusesItsBreaker", "refused the settings it returned"),
+        ("changesItsBreaker", "The second read differs from the first"),
+    ],
+)
+async def test_a_gateway_that_does_not_take_a_breaker_back_fails(
+    broken: str, said: str, tmp_path: Path
+) -> None:
+    gateway, report = Gateway(broken), tmp_path / "report.json"
+
+    assert await run(gateway, "--run", "--members", "--report", str(report)) == 1
+
+    content = saved(report)
+    assert content["checks"] == {"memberRoundTrip": "failed"}
+    assert said in str(content["steps"])
+    assert gateway.written == {}
+
+
+async def test_the_member_check_needs_no_tenant() -> None:
+    gateway = Gateway()
+    gateway.identity = None
+
+    assert await run(gateway, "--run", "--members") == 0
+
+
+@pytest.mark.parametrize("returned", ["no rules", "no numbers"])
+async def test_what_azure_leaves_out_of_a_member_is_never_a_crash(
+    returned: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway, report = Gateway(), tmp_path / "report.json"
+    read = proof.ApimClient.get_backend
+
+    async def reading(self: Any, name: str) -> Any:
+        held = copy.deepcopy(await read(self, name))
+        properties = (held or {}).get("properties") or {}
+        if returned == "no rules" and "circuitBreaker" in properties:
+            properties["circuitBreaker"] = {"rules": []}
+        for item in (properties.get("pool") or {}).get("services") or []:
+            if returned == "no numbers":
+                del item["priority"], item["weight"]
+        return held
+
+    monkeypatch.setattr(proof.ApimClient, "get_backend", reading)
+
+    assert await run(gateway, "--run", "--members", "--report", str(report)) == 1
+
+    content = saved(report)
+    # A breaker without a rule isn't evidence, and a share it can't see isn't what was written.
+    assert content["checks"]["memberRoundTrip"] != "confirmed"
+    said = "no circuit breaker" if returned == "no rules" else "other shares"
+    assert said in str(content["steps"])
+    assert gateway.written == {}
+
+
+async def test_it_removes_nothing_once_the_gateway_is_another_runs(tmp_path: Path) -> None:
+    """Both would use the same names, so what's there may be the other run's."""
+
+    gateway, report = Gateway(), tmp_path / "report.json"
+    finish = proof.Proof.refused_under_another_name
+
+    async def taken(self: Any) -> str:
+        gateway.written[MARKER]["properties"]["value"] = "ffffffff other now"
+        return str(await finish(self))
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(proof.Proof, "refused_under_another_name", taken)
+        assert await run(gateway, "--run", "--report", str(report)) == 1
+
+    assert saved(report)["removed"] is False
+    assert not [path for method, path in gateway.writes if method == "DELETE"]
+
+
 async def test_what_cannot_be_removed_is_named_and_is_not_a_pass(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -236,7 +345,12 @@ async def test_what_cannot_be_removed_is_named_and_is_not_a_pass(
     assert f"backend {proof.MODEL_BACKEND}" in capsys.readouterr().out
     # Once whatever stopped it is gone, this alone finishes the job.
     gateway.delete_failures.clear()
-    assert await run(gateway, "--remove") == 0
+    # Until then its marker stays, so no other run starts, and only its own ID clears it.
+    with pytest.raises(guard_module.GatewayBusy, match=RUN):
+        await run(gateway, "--run")
+    with pytest.raises(guard_module.GatewayBusy, match=RUN):
+        await run(gateway, "--remove", "ffffffff")
+    assert await run(gateway, "--remove", RUN) == 0
     assert gateway.written == {}
 
 
@@ -267,4 +381,4 @@ async def test_the_budget_lists_are_read_if_there_and_never_written(
 
     assert saved(report)["budgetLists"] == {0: "absent", 1: "some"}.get(lists, "referenced")
     assert set(gateway.written) == {f"namedValues/{name}" for name in present}
-    assert not any(path.startswith("namedValues/") for _, path in gateway.writes)
+    assert {path for _, path in gateway.writes if path.startswith("namedValues/")} == {MARKER}
