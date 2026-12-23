@@ -18,6 +18,7 @@ import structlog
 from azure.core.credentials_async import AsyncTokenCredential
 from azure.core.exceptions import ClientAuthenticationError
 
+from mosaic_api.clouds import COMMERCIAL_LOG_ANALYTICS_HOSTS
 from mosaic_api.errors import (
     UpstreamAuthorizationError,
     UpstreamError,
@@ -91,7 +92,7 @@ def query_scope(endpoint: str) -> str:
     """
 
     host = (urlsplit(endpoint).hostname or "").casefold()
-    if host in {"api.loganalytics.azure.com", "api.loganalytics.io"}:
+    if host in COMMERCIAL_LOG_ANALYTICS_HOSTS:
         return "https://api.loganalytics.io/.default"
     return f"https://{host}/.default"
 
