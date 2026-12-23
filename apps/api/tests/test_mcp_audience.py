@@ -5,8 +5,9 @@ from unittest.mock import AsyncMock
 import pytest
 from conftest import build_mcp_service
 from mcp_double import FakeMcpServer, build_http_client
-from mosaic_api.domain import McpEndpointCreate, McpEndpointUpdate
+from mosaic_api.domain import McpAuthMode, McpEndpointCreate, McpEndpointUpdate
 from mosaic_api.errors import ValidationError
+from mosaic_api.integrations.mcp import admit_mcp_url
 from mosaic_api.integrations.mcp.audience import mcp_audience_reason
 from mosaic_api.repositories import (
     InMemoryEntitlementRepository,
@@ -31,10 +32,12 @@ REFUSED = [
     "api://azureadtokenexchangeusgov/.default",
     # Another server's.
     "https://other.example.com",
+    # A wider domain than the server's address, whoever owns it.
+    "https://example.com",
+    "https://com",
     "https://example.com.contoso.com",
     "https://mcp.example.com@contoso.com",
     # Not one well-formed audience.
-    "https://com",
     "http://mcp.example.com",
     "https://mcp.example.com:8443",
     "https://mcp.example.com?x=1",
@@ -46,7 +49,7 @@ ACCEPTED = [
     "api://contoso-mcp",
     "api://5f1c2c5e-6b0a-4c39-9d3e-0f6f0c2f7a11/.default",
     "https://mcp.example.com",
-    "https://example.com/mcp",
+    "https://MCP.example.com/mcp",
 ]
 
 
@@ -56,10 +59,15 @@ ACCEPTED = [
         ("https://contoso.azurewebsites.net/mcp", "https://contoso.azurewebsites.net", True),
         ("https://contoso.azurewebsites.net/mcp", "https://azurewebsites.net", False),
         ("https://contoso.services.ai.azure.com/mcp", "https://ai.azure.com", False),
+        ("https://contoso.co.uk/mcp", "https://contoso.co.uk", True),
+        ("https://contoso.co.uk/mcp", "https://co.uk", False),
+        ("https://contoso.westeurope.azurecontainer.io/mcp", "https://azurecontainer.io", False),
+        ("https://contoso.github.io/mcp", "https://github.io", False),
+        ("https://mcp.example.com:8443/mcp", "https://mcp.example.com", True),
         ("https://contoso.azure-api.net/mcp", "api://contoso-mcp", True),
     ],
 )
-def test_only_the_exact_address_counts_on_a_domain_servers_share(
+def test_only_the_servers_exact_address_counts(
     server: str, audience: str, accepted: bool
 ) -> None:
     assert (mcp_audience_reason(server, audience) is None) is accepted
@@ -144,5 +152,128 @@ async def test_a_server_saved_before_the_rule_gets_no_token(
     assert run.status == "failed"
     assert checked.access.can_discover is False
     assert "own audience" in (checked.access.message or "")
+    resolver.assert_not_awaited()
+    assert fake_mcp.requests == []
+
+
+def _with_key(audience: str) -> McpEndpointCreate:
+    return McpEndpointCreate.model_validate(
+        {
+            "endpoint": URL,
+            "resourceAudience": audience,
+            "credentialSecretUri": "https://kv.vault.azure.net/secrets/mcp-token",
+        }
+    )
+
+
+async def test_a_server_that_uses_a_key_isnt_held_to_an_audience(
+    fake_mcp: FakeMcpServer, mcp_repository: InMemoryMcpEndpointRepository
+) -> None:
+    service = build_mcp_service(fake_mcp, repository=mcp_repository)
+    issue_token = AsyncMock(return_value="entra-token")
+    service._token_resolver = issue_token
+
+    endpoint = await service.register(ACTOR, _with_key("https://graph.microsoft.com"))
+
+    assert endpoint.status == "connected"
+    assert endpoint.resource_audience is None
+
+    # One saved with the audience it never used keeps working too.
+    mcp_repository.endpoints[endpoint.id] = endpoint.model_copy(
+        update={"resource_audience": "https://graph.microsoft.com"}
+    )
+    assert (await service.sync_now(ACTOR, endpoint.id)).status == "succeeded"
+    assert (await service.preflight(ACTOR, endpoint.id)).status == "connected"
+    issue_token.assert_not_awaited()
+
+
+async def test_no_path_from_a_key_to_managed_identity_skips_the_rule(
+    fake_mcp: FakeMcpServer, mcp_repository: InMemoryMcpEndpointRepository
+) -> None:
+    resolver = AsyncMock(return_value="entra-token")
+    service = build_mcp_service(fake_mcp, repository=mcp_repository)
+    service._token_resolver = resolver
+    keyed = await service.register(ACTOR, _with_key("https://graph.microsoft.com"))
+
+    # The same address in the other mode, while it's registered and after it's removed.
+    for _ in range(2):
+        with pytest.raises(ValidationError, match="own audience"):
+            await service.register(ACTOR, _create("https://graph.microsoft.com"))
+        if keyed.id in mcp_repository.endpoints:
+            await service.delete(ACTOR, keyed.id)
+
+    # A record whose mode changed some other way.
+    mcp_repository.endpoints[keyed.id] = keyed.model_copy(
+        update={
+            "auth_mode": McpAuthMode.MANAGED_IDENTITY,
+            "resource_audience": "https://graph.microsoft.com",
+        }
+    )
+    assert (await service.sync_now(ACTOR, keyed.id)).status == "failed"
+    resolver.assert_not_awaited()
+
+
+MANAGEMENT = [
+    "https://management.azure.com",
+    "https://westeurope.management.azure.com",
+    "https://Management.Azure.com.",
+    "https://management.usgovcloudapi.net",
+    "https://management.core.windows.net",
+    "https://api.loganalytics.io",
+    "https://api.loganalytics.us",
+    "https://graph.microsoft.com",
+    "https://graph.microsoft.us",
+    "https://dod-graph.microsoft.us",
+]
+
+
+@pytest.mark.parametrize("address", MANAGEMENT)
+def test_azures_management_apis_are_never_mcp_servers(address: str) -> None:
+    for allow_private in (False, True):
+        with pytest.raises(ValidationError, match="management APIs"):
+            admit_mcp_url(f"{address}/mcp", allow_private=allow_private)
+
+
+@pytest.mark.parametrize(
+    "address", ["https://management.example.com/mcp", "https://notmanagement.azure.com/mcp"]
+)
+def test_a_similar_name_isnt_a_management_api(address: str) -> None:
+    assert admit_mcp_url(address) == address
+
+
+@pytest.mark.parametrize("mode", list(McpAuthMode))
+async def test_a_management_api_is_refused_and_sent_nothing(
+    fake_mcp: FakeMcpServer, mcp_repository: InMemoryMcpEndpointRepository, mode: McpAuthMode
+) -> None:
+    address = "https://management.azure.com"
+    resolver = AsyncMock(return_value="entra-token")
+    service = build_mcp_service(fake_mcp, repository=mcp_repository)
+    service._token_resolver = resolver
+    request: dict[str, object] = {"endpoint": f"{address}/mcp", "authMode": mode}
+    if mode == McpAuthMode.MANAGED_IDENTITY:
+        request["resourceAudience"] = address
+    if mode == McpAuthMode.API_KEY:
+        request["credentialSecretUri"] = "https://kv.vault.azure.net/secrets/mcp-token"
+
+    with pytest.raises(ValidationError, match="management APIs"):
+        await service.register(ACTOR, McpEndpointCreate.model_validate(request))
+    assert mcp_repository.endpoints == {}
+
+    # One saved before MOSAIC refused them.
+    saved = await service.register(ACTOR, _create("api://contoso-mcp"))
+    mcp_repository.endpoints[saved.id] = saved.model_copy(
+        update={
+            "endpoint": f"{address}/mcp",
+            "auth_mode": mode,
+            "resource_audience": address if mode == McpAuthMode.MANAGED_IDENTITY else None,
+        }
+    )
+    fake_mcp.requests.clear()
+    resolver.reset_mock()
+
+    assert (await service.sync_now(ACTOR, saved.id)).status == "failed"
+    checked = await service.preflight(ACTOR, saved.id)
+
+    assert "management APIs" in (checked.access.message or "")
     resolver.assert_not_awaited()
     assert fake_mcp.requests == []

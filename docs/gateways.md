@@ -143,11 +143,17 @@ by retrying. A server that does not advertise a `tools` capability records zero 
 
 Because this is MOSAIC's first outbound call to a host it did not derive from an Azure resource ID,
 the boundary is deliberate. HTTPS is required outside local development; loopback, link-local, and
-private addresses are refused, including the instance metadata address; redirects are never
-followed; MOSAIC signs in to a server only with [that server's own audience](#a-servers-own-audience);
-and responses and page counts are bounded. Only a Key Vault secret *URI* is stored, resolved at
+private addresses are refused, including the instance metadata address; MOSAIC doesn't register
+Azure's management APIs, Microsoft Graph among them, as MCP servers; redirects are never followed;
+MOSAIC signs in to a server only with [that server's own audience](#a-servers-own-audience); and
+responses and page counts are bounded. Only a Key Vault secret *URI* is stored, resolved at
 call time. `401` is reported as "needs authorization", with the scope and resource metadata URL the
 server asked for, never as "unreachable".
+
+Tool annotations are recorded as the **server's claims**, never as MOSAIC's findings. The
+specification defaults `destructiveHint` and `openWorldHint` to *true* and requires clients to
+treat annotations as untrusted, so an absent hint is stored and displayed as "not stated" rather
+than as its default — a tool that said nothing is never rendered as if it promised to be safe.
 
 ### A server's own audience
 
@@ -155,23 +161,19 @@ With managed identity, the administrator names the audience that MOSAIC's token 
 the MCP server's own, so that the token is of no use anywhere else. MOSAIC accepts:
 
 - an application ID URI that starts with `api://`, such as `api://<application ID>`;
-- an `https://` address on the server's own domain. For a server at `mcp.contoso.com`, that's
-  `https://mcp.contoso.com` or `https://contoso.com`. On a domain that Microsoft's services share,
-  such as `azurewebsites.net`, only the server's exact address counts.
+- the server's own `https://` address. For a server at `mcp.contoso.com`, that's
+  `https://mcp.contoso.com`. A wider domain, such as `https://contoso.com`, isn't accepted, because
+  its name doesn't say who owns it. Use the `api://` audience instead.
 
 It refuses everything else and says why, including an application ID on its own, which doesn't say
 whose application it is, and the audience of an Azure or Microsoft service. MOSAIC checks this when the
 server is registered, when its audience changes, and each time it's about to sign in. It can't tell
 whether an `api://` audience belongs to this server or to another application, so check that yourself.
+A server that signs in with a key, or not at all, has no audience to check.
 
 If the MCP server is itself an Azure service that accepts only its own Microsoft audience, MOSAIC
 can't sign in to it with managed identity. Put an API with its own app registration in front, such as
 one in API Management. It accepts the `api://` audience and signs in to the service itself.
-
-Tool annotations are recorded as the **server's claims**, never as MOSAIC's findings. The
-specification defaults `destructiveHint` and `openWorldHint` to *true* and requires clients to
-treat annotations as untrusted, so an absent hint is stored and displayed as "not stated" rather
-than as its default — a tool that said nothing is never rendered as if it promised to be safe.
 
 ## Policies without markup
 

@@ -379,6 +379,9 @@ own app registration. To correct one, change its audience with
 `PATCH /api/v1/mcp-endpoints/<id>` and `resourceAudience`, then check the connection again. If you
 don't recognize an audience or a server's address, find out who registered it.
 
+MOSAIC also doesn't register Azure's management APIs as MCP servers, and no longer connects to one that
+was registered earlier. Remove any you find.
+
 ### After the checks
 
 Resume only the intended controls once the corresponding checks pass. Verify renewed successful

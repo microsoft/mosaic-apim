@@ -233,7 +233,13 @@ class McpEndpointService:
             request.azure_connection_id, request.azure_cloud,
         )
         _validate_cloud_audience(request.azure_cloud, request.resource_audience)
-        require_mcp_audience(str(request.endpoint), request.resource_audience)
+        # Only managed identity uses an audience, so no other server is held to one or keeps it.
+        audience = (
+            request.resource_audience
+            if request.auth_mode == McpAuthMode.MANAGED_IDENTITY
+            else None
+        )
+        require_mcp_audience(str(request.endpoint), audience)
         detected_cloud = known_azure_host_cloud(str(request.endpoint))
         if detected_cloud is not None and detected_cloud != request.azure_cloud:
             raise ValidationError("The MCP endpoint hostname belongs to a different Azure cloud.")
@@ -287,7 +293,7 @@ class McpEndpointService:
             environment_label=request.environment_label,
             auth_mode=request.auth_mode,
             credential_reference_id=credential.id if credential else None,
-            resource_audience=request.resource_audience,
+            resource_audience=audience,
             capabilities=McpEndpointCapabilities(notes=notes),
         )
         # The credential isn't saved yet, so the handshake is given the one this request named.
@@ -510,8 +516,6 @@ class McpEndpointService:
         """
 
         _validate_cloud_audience(endpoint.azure_cloud, endpoint.resource_audience)
-        # A server saved before this rule is held to it too.
-        require_mcp_audience(str(endpoint.endpoint), endpoint.resource_audience)
         if endpoint.auth_mode == McpAuthMode.API_KEY:
             if endpoint.azure_cloud == "government":
                 raise ValidationError("Government backend-secret resolution is not configured.")
@@ -530,6 +534,8 @@ class McpEndpointService:
                 )
             return f"Bearer {await self._secret_resolver(str(credential.secret_uri))}"
         if endpoint.auth_mode == McpAuthMode.MANAGED_IDENTITY:
+            # A server saved before this rule is held to it too.
+            require_mcp_audience(str(endpoint.endpoint), endpoint.resource_audience)
             if endpoint.azure_connection_id is not None or endpoint.azure_cloud != "commercial":
                 if self._connection_token_resolver is None or not endpoint.resource_audience:
                     raise ValidationError(

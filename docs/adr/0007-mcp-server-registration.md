@@ -170,12 +170,17 @@ governance intent because MOSAIC does not own their gateway policy.
 ## Amendment 2026-12-22: Sign in only with the server's own audience
 
 This decision attached a managed-identity token whenever the operator stated the audience. The
-audience must now be the server's own: an `api://` application ID URI, or an `https://` address on the
-server's domain. A token is then of no use to anyone but the application it was meant for.
+audience must now be the server's own: an `api://` application ID URI, or the server's own
+`https://` address. A token is then of no use to anyone but the application it was meant for.
 
 It's an allow rule. A list of audiences to refuse would always miss one, so MOSAIC refuses what it
-can't place, including an application ID on its own. The rule holds at registration, when the audience
-changes, and each time MOSAIC is about to sign in, so it covers servers registered before it.
+can't place. That includes an application ID on its own, and a domain wider than the server's address,
+whose name doesn't say who owns it. The rule holds at registration, when the audience changes, and each
+time MOSAIC is about to sign in, so it covers servers registered before it.
+
+MOSAIC doesn't register Azure's management APIs as MCP servers. It manages Azure through them with the
+same identity, so an MCP request must never reach one. The address check refuses them for every
+sign-in mode, at registration and before each connection.
 
 An MCP server that accepts only an Azure service's audience can't be reached with managed identity.
 [Registering MCP servers](../gateways.md#a-servers-own-audience) says what to do instead.

@@ -95,6 +95,29 @@ def known_azure_host_cloud(url: str | None) -> AzureCloud | None:
     return None
 
 
+# Azure's management and directory APIs that no profile names: Microsoft Graph, its predecessor, and
+# the management API that came before Azure Resource Manager.
+_OTHER_MANAGEMENT_HOSTS = (
+    "graph.microsoft.com", "graph.microsoft.us", "dod-graph.microsoft.us", "graph.windows.net",
+    "management.core.windows.net", "management.core.usgovcloudapi.net",
+)
+
+
+def is_azure_management_host(url: str | None) -> bool:
+    """Whether a URL is on one of Azure's own management APIs, in any cloud or region."""
+
+    try:
+        host = (urlsplit(url or "").hostname or "").casefold().rstrip(".")
+    except ValueError:
+        return False
+    managed = {*_OTHER_MANAGEMENT_HOSTS}
+    for cloud in ("commercial", "government"):
+        profile = cloud_profile(cloud)
+        for endpoint in (profile.arm_endpoint, profile.log_analytics_endpoint):
+            managed.add(urlsplit(endpoint).hostname or "")
+    return any(host == item or host.endswith(f".{item}") for item in managed)
+
+
 def cloud_qualified_key(value: str, cloud: AzureCloud) -> str:
     """Preserve existing commercial IDs while isolating otherwise identical sovereign targets."""
 
