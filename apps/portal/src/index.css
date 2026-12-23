@@ -705,9 +705,9 @@ textarea { font: inherit; }
 .request-load-error { display: grid; justify-items: start; gap: 8px; margin-bottom: 16px; }
 .workspace-back { margin-bottom: 16px; }
 .workspace-primary-link {
-  display: inline-flex; align-items: center; justify-content: center; min-height: 36px;
-  padding: 6px 12px; border: 1px solid transparent; border-radius: 8px;
-  background: var(--mosaic-primary); color: var(--mosaic-primary-text);
+  display: inline-flex; align-items: center; justify-content: center; min-height: 32px;
+  padding: 5px 12px; border: 1px solid transparent; border-radius: 16px;
+  background: var(--colorBrandBackground); color: var(--colorNeutralForegroundOnBrand);
   font-weight: 600; text-decoration: none; white-space: nowrap;
 }
 .workspace-primary-link:hover { text-decoration: underline; }
@@ -891,6 +891,7 @@ textarea { font: inherit; }
 
 /* Inset to line up with the plot: the chart's 1px border plus the 12px inset of its SVG. */
 .chart-axis {
+  container-type: inline-size;
   position: relative;
   height: 18px;
   margin: 8px 13px 0;
@@ -907,6 +908,11 @@ textarea { font: inherit; }
 
 .chart-axis .axis-start { transform: none; }
 .chart-axis .axis-end { transform: translateX(-100%); }
+
+/* A phone has no room for seven dates. Dropping every other one from the end keeps the latest. */
+@container (max-width: 440px) {
+  .chart-axis span:nth-last-child(even) { display: none; }
+}
 
 .chart-legend {
   margin: 12px 0 0;
