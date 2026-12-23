@@ -158,6 +158,8 @@ REDACTION_PATTERNS = [
     r"\b(?:graph\.microsoft\.(?:com|us)|dod-graph\.microsoft\.us|"
     r"microsoftgraph\.chinacloudapi\.cn)\b",
     r"\bapi\.anthropic\.com\b",
+    # Rule and workspace IDs from the Claude Console.
+    r"\b(?:fdrl|wrkspc)_[a-z0-9]+\b",
     r"\b(?:[a-z]{2}\.)?api\.openai\.com\b",
     r"\bbedrock-(?:mantle\.[a-z0-9-]+\.api\.aws|runtime\.[a-z0-9-]+\.amazonaws\.com)\b",
     r"//iam\.googleapis\.com/[^\s\"'<>]+",
@@ -726,6 +728,15 @@ def fill_textbox(name: str, text: str) -> Action:
 
     def act(page: Page) -> None:
         page.get_by_role("textbox", name=name, exact=True).filter(visible=True).first.fill(text)
+
+    return act
+
+
+def check_option(role: str, name: str) -> Action:
+    """Choose the radio button, or tick the checkbox, with this accessible name."""
+
+    def act(page: Page) -> None:
+        page.get_by_role(role, name=name, exact=True).filter(visible=True).first.check()
 
     return act
 
@@ -2578,7 +2589,23 @@ SHOTS: list[Shot] = [
             fill_text("Model 2 ID", "claude-sonnet-5-6"),
             fill_textbox("Display name", "Claude research"),
         ),
-        height=1240,
+        height=1340,
+    ),
+    Shot(
+        "console-register-anthropic-keyless", "console", "/models?register=1", "light",
+        "Register model endpoint",
+        # Fictional settings, filled in and never submitted.
+        actions=(
+            click_tab("Anthropic API"),
+            check_option("radio", "Without a key, using the gateway\u2019s Azure identity"),
+            fill_labelled(r"^Anthropic organization ID", "00000000-1111-2222-3333-444444444444"),
+            fill_labelled(r"^Sign-in rule ID", "fdrl_01Fictional"),
+            fill_labelled(r"^Microsoft Entra application ID URI", "api://fictional-anthropic"),
+            check_option("checkbox", "Contoso AI Gateway"),
+            fill_text("Model 1 ID", "claude-opus-5-6"),
+            fill_textbox("Display name", "Claude research"),
+        ),
+        height=1600,
     ),
     Shot(
         "console-register-openai", "console", "/models?register=1", "light",

@@ -239,6 +239,13 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
     </td>
   </tr>
   <tr>
+    <td colspan="2" valign="top">
+      <img src="images/screenshots/console-register-anthropic-keyless.png" alt="The Anthropic API tab with signing in without a key chosen, the IDs of a sign-in rule, and a list of gateways with one ticked">
+      <p><b>Sign in to Anthropic without a key.</b> The gateway uses its own Azure identity. An
+      administrator gives the ID of their sign-in rule at Anthropic, and ticks the gateways it covers.</p>
+    </td>
+  </tr>
+  <tr>
     <td width="50%" valign="top">
       <img src="images/screenshots/console-register-vertex.png" alt="The Google Vertex AI registration form, with a warning that data leaves Azure">
       <p><b>Register Google Vertex AI.</b> Enter the Google project and sign-in

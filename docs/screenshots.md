@@ -84,7 +84,8 @@ configurations have no credentials, remain **Untested**, and make no provider ca
 worker and all source schedules stay disabled. This demonstrates review and evidence, not live
 provider connectivity, automatic activation, or a markup feature.
 
-The Anthropic API and OpenAI API registration shots are filled in and never submitted. The endpoint shot saves one
+The Anthropic API and OpenAI API registration shots are filled in and never submitted. One Anthropic shot
+shows signing in without a key, with fictional IDs. The endpoint shot saves one
 fictional endpoint through the normal loopback demo API and never chooses **Check key**. The demo has
 no client that could send a key to Anthropic, so the key stays **Not checked yet**.
 
@@ -477,6 +478,7 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-register-bedrock` | Console | `/models?register=1`, **AWS Bedrock** declaration-only registration with Guided release stages, never submitted | Light | Register Bedrock |
 | `console-register-bedrock-government` | Console | The same tab for **Azure Government gateways**, with a connection, a GovCloud host and an Azure Government Key Vault secret, filled in and never submitted | Light | Register Bedrock for Azure Government |
 | `console-register-anthropic` | Console | `/models?register=1`, **Anthropic API** tab with a pasted, masked key and two model IDs, filled in and never submitted | Light | Register the Anthropic API |
+| `console-register-anthropic-keyless` | Console | The same tab with **Without a key** chosen, fictional sign-in settings and one gateway ticked, filled in and never submitted | Light | Sign in to Anthropic without a key |
 | `console-anthropic-endpoint` | Console | `/models?tab=endpoints`, fictional Claude research endpoint saved through the loopback demo API, with **Check key** never chosen and US processing required | Dark | Anthropic API endpoint |
 | `console-register-openai` | Console | `/models?register=1`, **OpenAI API** tab with the Europe region, a pasted, masked key and two model IDs, filled in and never submitted | Light | Register the OpenAI API |
 | `console-register-openai-mobile` | Console | The same OpenAI registration at 390px | Dark | Register the OpenAI API on a phone |
