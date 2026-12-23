@@ -30,6 +30,11 @@ const catalog: EnvironmentCatalogView = {
   updatedAt: null,
 }
 
+const programTag = {
+  key: 'program', label: 'Program', source: 'static', values: [], fallback: 'unknown',
+  uses: [{ costCenterId: 'cc-support', value: 'apollo' }, { costCenterId: 'cc-other', value: 'helios' }],
+}
+
 const api = {
   getEnvironmentCatalog: vi.fn(),
   listGateways: vi.fn(),
@@ -39,6 +44,8 @@ const api = {
   listCostCenters: vi.fn(),
   getAnalyticsOverview: vi.fn(),
   getAnalyticsConsumers: vi.fn(),
+  getAnalyticsTags: vi.fn(),
+  getTags: vi.fn(),
   getAnalyticsModels: vi.fn(),
   getAnalyticsReliability: vi.fn(),
   getAnalyticsLimits: vi.fn(),
@@ -100,6 +107,7 @@ describe('AnalyticsPage', () => {
     api.listCostCenters.mockResolvedValue([{ id: 'cc-support', name: 'Support', code: 'support' }])
     api.getAnalyticsOverview.mockResolvedValue(overviewFixture)
     api.getAnalyticsConsumers.mockResolvedValue(consumersFixture)
+    api.getTags.mockResolvedValue({ definitions: [programTag] })
     api.getAnalyticsModels.mockResolvedValue(modelsFixture)
     api.getAnalyticsReliability.mockResolvedValue(reliabilityFixture)
     api.getAnalyticsLimits.mockResolvedValue(limitsFixture)
@@ -149,6 +157,26 @@ describe('AnalyticsPage', () => {
     await waitFor(() => expect(api.getAnalyticsOverview).toHaveBeenLastCalledWith(expect.objectContaining({ costCenterId: 'cc-support' })))
     await user.click(screen.getByRole('button', { name: 'Export CSV' }))
     await waitFor(() => expect(api.exportAnalytics).toHaveBeenCalledWith('trend', expect.objectContaining({ costCenterId: 'cc-support' })))
+  })
+
+  it('splits by the tag in the link, then filters every report to one of its values', async () => {
+    const choice = { key: 'program', label: 'Program', source: 'static' }
+    api.getAnalyticsTags.mockResolvedValue({
+      ...overviewFixture, tags: [choice], tag: choice, linkedRequests: 4, linkedTokens: 10, recordedShare: 1, truncated: false, cost: null,
+      rows: [{ key: 'apollo', label: 'apollo', kind: 'value', requests: 4, totalTokens: 10, requestShare: 1, costShare: null, cost: null, grants: 1, costCenters: [] }],
+    })
+    const user = userEvent.setup()
+    renderPage('/analytics?tab=tags&splitBy=program')
+
+    await user.click(await screen.findByRole('button', { name: 'Show only apollo' }))
+    expect(api.getAnalyticsTags).toHaveBeenCalledWith(expect.objectContaining({ splitBy: 'program' }))
+    await waitFor(() => expect(api.getAnalyticsOverview).toHaveBeenLastCalledWith(expect.objectContaining({ tag: 'program:apollo', splitBy: undefined })))
+    expect(await screen.findByText(/Program: apollo/)).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Filters, 1 active' }))
+    expect(screen.getByLabelText('Tag')).toHaveValue('program:apollo')
+    await user.selectOptions(screen.getByLabelText('Tag'), 'program:helios')
+    await user.click(screen.getByRole('button', { name: 'Apply filters' }))
+    await waitFor(() => expect(api.getAnalyticsOverview).toHaveBeenLastCalledWith(expect.objectContaining({ tag: 'program:helios' })))
   })
 
   it('defaults to all clouds and carries the applied cloud to reports and CSV exports', async () => {

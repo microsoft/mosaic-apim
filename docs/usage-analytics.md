@@ -33,8 +33,8 @@ MOSAIC never sits in the traffic path. It reads what API Management logs about e
 3. The gateway's diagnostic setting sends both to a Log Analytics workspace, into the
    `ApiManagementGatewayLogs` and `ApiManagementGatewayLlmLog` tables.
 4. Every 15 minutes, a job in MOSAIC's API queries each gateway's logs. It totals the calls by hour,
-   grant, caller, client application, API, model, and deployment, and writes the totals to the
-   `usage-rollups` container.
+   grant, caller, client application, API, model, deployment, and [tag](tags.md), and writes the
+   totals to the `usage-rollups` container.
 5. The portal, the Dashboard, and Analytics read only those totals. They never query Log Analytics,
    so they load quickly and keep history after the workspace deletes its logs.
 
@@ -513,6 +513,21 @@ governed call on a gateway whose list of blocked cost centers MOSAIC didn't writ
 [their own budget](budgets-and-alerts.md#budgets-by-role) there is refused with `person-budget`, and
 every governed call on a gateway whose lists of blocked people MOSAIC didn't write with
 `person-budget-list`.
+
+### Tags
+
+The **Tags** tab splits the calls MOSAIC linked to a grant by one [tag](tags.md). A tag set by hand
+belongs to the grant's cost center or to what it grants, so it covers past calls. A tag from the
+caller's token is counted as the gateway recorded it, and the rest is **Not recorded**. The rollup
+keeps those figures for each grant and never for a caller, so it doesn't tie a value to a person. It
+keeps the 200 most used values of a tag for each gateway and day, and counts the rest as `other`.
+
+Every other tab takes a **Tag** filter, which works as the cost center filter does. **Limits** and
+**Access hygiene** ignore a tag from the token and say so, because a grant isn't unused, or near its
+limit, for one department.
+
+A self-hosted gateway reports tokens for a grant, not for each call. So a tag from the token splits its
+calls, while its tokens and cost are under **Not recorded**, and its rows say **At least**.
 
 ### Cost
 

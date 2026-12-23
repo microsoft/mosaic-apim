@@ -93,6 +93,9 @@ ApiManagementGatewayLogs
 | summarize calls = count() by ApiId, reason, client = extract(@"(?:^| )a=([^ ]*)", 1, trace)
 ```
 
+`t=` holds the call's [tags](tags.md) read from the caller's token, as `key:value` pairs joined by
+commas, such as `t=department:finance,app:cli`. A gateway with none leaves it out.
+
 A governed [model pool](model-pools.md) traces its calls the same way. MOSAIC places each call on the
 member deployment that served it, from the backend the gateway logged, and prices it at that
 deployment. Calls it can't place stay with the pool, unpriced. Every pool, governed or not, also
@@ -107,13 +110,15 @@ The **Dashboard** shows the last 7 days: requests, tokens, active callers, error
 latency, spend this month and its month-end forecast, the daily trend, how current each gateway's
 telemetry is, and the top five models, callers, and APIs. **Analytics** covers the last 24 hours, 7,
 30, or 90 days, 12 months, or chosen dates, and filters by gateway, environment, resource (a model
-API, [model pool](model-pools.md), or MCP server), kind of subject, and [cost center](cost-centers.md):
+API, [model pool](model-pools.md), or MCP server), kind of subject, [cost center](cost-centers.md), and
+[tag](tags.md):
 
 | Tab | What it shows |
 | --- | --- |
 | Overview | Requests, tokens, active callers, errors, p95 latency, and cost against the previous period, the trend, and the top models, callers, and APIs |
 | Cost | Estimated cost at applicable approved/manual/public rates: total and trend, spend this month and month-end forecast, and cost by model, deployment, caller, and API, with provisioned monthly cost and utilization |
 | Consumers | Each person, agent, application, and Entra security group, with requests, tokens, cost, grants, resources, and when they were last seen; the model calls MCP servers' applications made for each person, which those applications already count; then each grant, and each client application |
+| Tags | Calls, tokens and cost by each value of one [tag](tags.md#see-usage-by-tag), and the cost centers each was charged to |
 | Models | Each model, each deployment's busiest minute against its capacity, and each API and MCP server, with their cost |
 | Reliability | Successful, gateway-throttled, backend 429, and denied calls, an estimated latency histogram, denials by reason, and each API's reliability |
 | Limits | How close each grant is to each quota and rate limit, and the calls the gateway throttled or refused for quota |
@@ -121,7 +126,8 @@ API, [model pool](model-pools.md), or MCP server), kind of subject, and [cost ce
 | Unattributed | Calls MOSAIC couldn't link to a grant, such as those made with a publication's or model pool's shared key, and what they cost |
 
 Every tab exports CSV, and tables that show cost export it too. The Cost tab exports a chargeback by
-month, person, application, or group, cost center, and model. It splits an MCP server's
+month, person, application, or group, cost center, and model, with a column for each
+[tag set by hand](tags.md). It splits an MCP server's
 application's rows by the person each model call was made for, still charged to the application's
 cost center. These routes need `Admin`:
 
@@ -129,7 +135,7 @@ cost center. These routes need `Admin`:
 | --- | --- | --- |
 | GET | `/analytics/status` | Where the figures come from, and how current each gateway's rollup is |
 | POST | `/analytics/refresh` | Roll up every gateway now; 202, or 429 within a minute of the last |
-| GET | `/analytics/{view}` | `overview`, `cost`, `consumers`, `models`, `reliability`, `limits`, `hygiene`, or `unattributed`, filtered by `range` (`24h`, `7d`, `30d`, `90d`, `12m`, or `custom` with `start` and `end`), `gatewayId`, `environment`, `resourceId`, `subjectKind`, and `costCenterId` |
+| GET | `/analytics/{view}` | `overview`, `cost`, `consumers`, `tags`, `models`, `reliability`, `limits`, `hygiene`, or `unattributed`, filtered by `range` (`24h`, `7d`, `30d`, `90d`, `12m`, or `custom` with `start` and `end`), `gatewayId`, `environment`, `resourceId`, `subjectKind`, `costCenterId`, and `tag` (as `key:value`). `tags` also takes `splitBy`, a tag's key |
 | GET | `/analytics/export?view=` | One table as CSV, with the same filters; `chargeback` is the chargeback by month, `costDeployments` the cost of each deployment, and `onBehalf` the model use through MCP servers |
 | GET | `/gateways/{id}/telemetry` | The gateway's telemetry checks and each governed API's diagnostic |
 | POST | `/gateways/{id}/telemetry/enable` | Create the logger and set API diagnostics on what MOSAIC published; audited |

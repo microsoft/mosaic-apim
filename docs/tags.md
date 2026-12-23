@@ -42,8 +42,26 @@ You need the administrator role.
    choose **Review changes**, check the tag under **Telemetry**, and apply.
 
 Saving or applying a tag never changes anyone's access, and no grant shows as pending because of one.
-Turn off **Record tags on calls** to stop all of them, then apply the policies the page lists. Your tags
-are kept.
+Turn off **Record tags on calls** to stop every tag from the token, then apply the policies the page
+lists. Your tags are kept, and those you set by hand stay in reports.
+
+## See usage by tag
+
+**Analytics > Tags** shows calls, tokens and cost for each value of one tag, with the cost centers each
+was charged to. **Show only this** filters the other tabs to one value, and so does **Tag** under
+**Filters**. Export the table, or the same split by cost center, as CSV. The chargeback export on the Cost
+tab has a column for each tag you set by hand.
+
+| Row | What it holds |
+| --- | --- |
+| The fallback, such as `unknown` | Calls with a key, or whose token didn't have one value for the claim |
+| `other` | Values the tag doesn't list, or beyond the 200 most used in a day |
+| **Not recorded** | Calls from before the tag was applied, or somewhere it isn't used |
+| **Not set** | For a tag you set, calls where neither the cost center nor what was called has a value |
+
+If a cost center and what was called both have a value for the same tag, the cost center's counts,
+because it pays. Calls MOSAIC couldn't link to a grant carry no tag. Members of a security group aren't
+named when you filter by a tag from the token, because MOSAIC never keeps a value beside a person.
 
 ## Choose a claim
 

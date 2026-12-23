@@ -77,6 +77,17 @@ so a second would be lost silently.
 **A publication no tag reaches keeps its exact policy.** So does one that accepts only keys, because it
 has no claims to read.
 
+**Reports split and filter by tag.** The rollup keeps a new summary dimension, a grant's calls by tag
+value. It names no caller, so MOSAIC's store never ties a value to a person. It keeps the 200 most used
+values of a tag for each gateway and day, or month, and counts the rest as `other`. Everything a grant
+carried beyond its recorded values is shown as **not recorded**, so the rows always add up to the linked
+total. A static tag is worked out when a report is read. If a cost center and a resource both give a tag a
+value, the cost center's counts, because it pays.
+
+A self-hosted gateway reports tokens for a grant, not for each call
+([ADR 0044](0044-self-hosted-usage.md)). A claim tag splits its calls, while its
+tokens and cost are not recorded. Its rows keep the **At least** mark.
+
 **No tag is a metric dimension.** API Management allows 1,000 active time series in a metric namespace
 and discards the rest without saying so. MOSAIC's token metric shares that namespace, so a tag's values
 could make it lose tokens. Tags stay in the trace.
@@ -115,7 +126,7 @@ for each tag, which the workspace bills as ingestion.
   apart from `unknown`.
 - Cleaning can merge values: "R&D" and "R D" are both `r-d`. A value written only in letters outside
   A-Z is `other`. An allowed-values list avoids both.
-- An older release never reads the tenant's tags, which are a document of their own. It can't read a
+- An older release never reads the tenant's tags or the new summaries, which are documents of their own. It can't read a
   publication applied with a claim tag. Turn tags off and apply those publications before going back.
   See [upgrades](../upgrades.md#preserve-ownership-and-handle-non-downgradable-state).
 
