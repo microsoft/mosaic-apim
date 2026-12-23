@@ -41,6 +41,10 @@ read is recorded as failed and the last complete list stays in place. MOSAIC can
 directly in a customer's own Key Vault. If that happens in the instant after the check, the list the old key
 returned is saved, and the next read replaces it.
 
+**A read that has started waits for the lease as long as anyone can hold it.** A change to the switch, secret or
+key, or a draft, gives up after about a second and says to try again. A read can't do that: its run would stay
+unfinished and block the next one.
+
 **A stalled step gives up before its lease can end.** The lease lasts 60 seconds. Under it, a check has 20 and
 a write has 30, and the lease is renewed just before each write and before the endpoint is deleted. That goes
 for a read, a removal, and a change to the switch, secret or key. If it ran
@@ -85,6 +89,8 @@ applies, is counted and left out.
 - Saving a read or a draft and removing the endpoint take the same short lease, and each save first checks
   that the endpoint is still there. So a save comes before the delete, which removes it, or finds the
   endpoint gone and saves nothing. A list never outlives its endpoint.
+- An endpoint registered again gets the same ID. So a removal checks that it still has the registration it
+  started with before it deletes lists, and again once it holds the lease. If not, it stops.
 - The removal's audit entry says how many reads and drafts were deleted, and never what was in them.
 - **Azure endpoints differ.** Removing one still only hides its discovery records, which stay in the
   database. That is unchanged here, and changing it is a separate decision.

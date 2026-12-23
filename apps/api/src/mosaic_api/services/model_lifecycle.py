@@ -72,6 +72,8 @@ from mosaic_api.services.environments import load_environment_catalog
 from mosaic_api.services.model_access import (
     LEASED_CHECK_SECONDS,
     LEASED_WRITE_SECONDS,
+    OUTLAST_LEASE_ATTEMPTS,
+    SCOPE_LEASE_ATTEMPTS,
     keep_lease,
     model_list_scope,
     scope_lease,
@@ -519,7 +521,7 @@ class ModelLifecycleService:
                     actor, reader, endpoint, run, claimed_head.complete_run_id
                 )
                 for chunk in batched(rows, 40):
-                    await self._save(endpoint, list(chunk), confirm=confirm)
+                    await self._save(endpoint, list(chunk), confirm=confirm, started=True)
         except _ReadOutdated as outdated:
             run = _not_used(run, outdated)
         except TimeoutError:
@@ -552,7 +554,7 @@ class ModelLifecycleService:
             if run.status == "complete":
                 head = claimed_head.model_copy(update={"complete_run_id": run.id})
             audit = self._audit(actor, f"modelDiscovery.{run.status}", endpoint_id, run.id)
-            await self._save(endpoint, [run, head], audit, confirm=confirm)
+            await self._save(endpoint, [run, head], audit, confirm=confirm, started=True)
 
         try:
             await finish(run, confirm if run.status == "complete" else None)
@@ -631,6 +633,7 @@ class ModelLifecycleService:
         audit: AuditEvent | None = None,
         *,
         confirm: Confirm | None = None,
+        started: bool = False,
     ) -> None:
         """Save discovery records, unless they'd outlive an endpoint reached with a key.
 
@@ -638,6 +641,9 @@ class ModelLifecycleService:
         that and is deleted, or finds the endpoint gone and saves nothing. Turning its list reading
         on or off holds the lease too, so ``confirm`` can't be overtaken by that before the save.
         Each step has a limit, and the lease is renewed just before the write.
+
+        A read that has ``started`` waits for the lease as long as anyone can hold it. If it gave
+        up, its run would stay unfinished and block the next one.
         """
 
         if not endpoint.uses_backend_key():
@@ -649,6 +655,7 @@ class ModelLifecycleService:
             tenant_id,
             scope,
             busy_message="Someone is removing this endpoint or saving its model list. Try again.",
+            attempts=OUTLAST_LEASE_ATTEMPTS if started else SCOPE_LEASE_ATTEMPTS,
         ) as owner:
             try:
                 async with asyncio.timeout(LEASED_CHECK_SECONDS):

@@ -950,6 +950,12 @@ async def test_a_write_that_stalls_is_given_up_before_its_lease_ends(
     assert world.provider.requests == []
 
 
+def test_a_started_read_waits_longer_than_a_lease_can_last() -> None:
+    waits = range(1, model_access.OUTLAST_LEASE_ATTEMPTS)
+    longest = sum(model_access.SCOPE_LEASE_BACKOFF_SECONDS * attempt for attempt in waits)
+    assert longest > model_access.SCOPE_LEASE_SECONDS
+
+
 def test_a_check_and_a_write_end_before_the_lease_can() -> None:
     limits = model_access.LEASED_CHECK_SECONDS + model_access.LEASED_WRITE_SECONDS
     assert limits < model_access.SCOPE_LEASE_SECONDS
@@ -1133,6 +1139,78 @@ async def test_a_read_that_starts_during_a_removal_leaves_nothing_behind(
         if item.action == "modelEndpoint.removed"
     ]
     assert event.details["modelListReadsDeleted"] == 2
+
+
+@pytest.mark.parametrize("stalls", ["beforeTheLists", "deletingTheLists"])
+async def test_a_removal_that_outlives_its_lease_spares_a_new_registration(
+    world: ListWorld, stalls: str
+) -> None:
+    """Registering the endpoint again gives it the same ID, so only the registration tells."""
+
+    endpoint = await world.anthropic()
+    await world.read(endpoint)
+    # The last step before the lists, or the first delete of them.
+    owner, name = (
+        (world.keys.service, "_forget_pool_members")
+        if stalls == "beforeTheLists"
+        else (world.repository, "delete_lifecycle")
+    )
+    step = getattr(owner, name)
+    stalled = False
+
+    async def stall_once(*args: Any, **kwargs: Any) -> Any:
+        nonlocal stalled
+        done = await step(*args, **kwargs)
+        if not stalled:
+            stalled = True
+            # This one takes so long that its lease ends, and someone else finishes the job.
+            world.keys.gateway_repository.scope_leases.clear()
+            await world.keys.service.delete(ACTOR, endpoint.id)
+            again = await world.anthropic()
+            assert again.id == endpoint.id
+            assert (await world.read(again)).status == "complete"
+        return done
+
+    setattr(owner, name, stall_once)
+    with pytest.raises(DomainError, match="registered again"):
+        await world.keys.service.delete(ACTOR, endpoint.id)
+    left = world.repository.endpoints[endpoint.id]
+    assert left.reads_model_list()
+    assert (await the_list_in_place(world, left))[1] == ["claude-one", "claude-two"]
+
+
+@pytest.mark.parametrize("save_number", [2, 3])
+async def test_a_read_waits_for_someone_elses_change_to_finish(
+    world: ListWorld, save_number: int
+) -> None:
+    """Once a read has started, giving up would leave it running and block the next one."""
+
+    endpoint = await world.anthropic()
+    gateways = world.keys.gateway_repository
+    save = world.lifecycle._save
+    saves = 0
+    others: list[asyncio.Task[None]] = []
+
+    async def hold(scope: str) -> None:
+        # Longer than an administrator's own change waits.
+        await asyncio.sleep(1.5)
+        await gateways.release_scope_lease(ACTOR.tenant_id, scope, "someone-else")
+
+    async def held_by_another(*args: Any, **kwargs: Any) -> None:
+        nonlocal saves
+        saves += 1
+        if saves == save_number:
+            scope = model_access.model_list_scope(endpoint.id)
+            await gateways.acquire_scope_lease(
+                ACTOR.tenant_id, scope, "someone-else", lease_seconds=60
+            )
+            others.append(asyncio.create_task(hold(scope)))
+        await save(*args, **kwargs)
+
+    world.lifecycle._save = held_by_another  # type: ignore[method-assign]
+    assert (await world.read(endpoint)).status == "complete"
+    await asyncio.gather(*others)
+    assert (await the_list_in_place(world, endpoint))[1] == ["claude-one", "claude-two"]
 
 
 async def test_a_draft_saved_during_a_removal_isnt_left_behind(world: ListWorld) -> None:

@@ -1831,6 +1831,7 @@ class ModelEndpointService:
                 # fails, the endpoint stays and removing it can be tried again. Most of it goes
                 # first, however long that takes. The rest goes while nothing can be saved, from
                 # here until the endpoint is gone.
+                await self._require_same_registration(endpoint)
                 first = await self._repository.delete_lifecycle(actor.tenant_id, endpoint.id)
                 scope = model_list_scope(endpoint.id)
                 owner = await stack.enter_async_context(
@@ -1838,6 +1839,9 @@ class ModelEndpointService:
                 )
                 try:
                     async with asyncio.timeout(LEASED_WRITE_SECONDS):
+                        # The first delete can outlast the endpoint's own lease. This one is needed
+                        # to remove an endpoint, so what is found now holds until it's gone.
+                        await self._require_same_registration(endpoint)
                         rest = await self._repository.delete_lifecycle(actor.tenant_id, endpoint.id)
                     await keep_lease(self._gateways, actor.tenant_id, scope, owner)
                     async with asyncio.timeout(LEASED_WRITE_SECONDS):
@@ -1858,6 +1862,20 @@ class ModelEndpointService:
                         f"MOSAIC couldn't finish removing {endpoint.name} in time. Reload the "
                         "page, and remove it again if it's still there."
                     ) from None
+
+    async def _require_same_registration(self, endpoint: ModelEndpoint) -> None:
+        """Refuse to delete by ID once another registration may have it.
+
+        An endpoint registered again gets the same ID, so its lists and drafts look like the old
+        ones.
+        """
+
+        current = await self._repository.get_endpoint(endpoint.tenant_id, endpoint.id)
+        if current is None or current.created_at != endpoint.created_at:
+            raise ConflictError(
+                f"{endpoint.name} was already removed, and may have been registered again. Reload "
+                "the page to see it as it is now."
+            )
 
     @staticmethod
     def _refuse_while_published(endpoint: ModelEndpoint, blocking: list[Publication]) -> None:
