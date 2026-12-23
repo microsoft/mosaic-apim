@@ -5,7 +5,8 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { useMosaicApi } from '../api'
-import { declaredSince, hasRecord, listChange, listCompany, notProof } from '../provider-model-list'
+import { endpointKeyCompany } from '../provider-key-check'
+import { declaredSince, hasRecord, listChange, notProof } from '../provider-model-list'
 import { formatTimestamp } from '../publication-state'
 import type { ModelEndpoint, ModelProposalDetail, ModelProposalSummary } from '../types'
 import { EmptyState, ErrorState, Loading } from './AsyncState'
@@ -128,8 +129,8 @@ export function ModelDiscoveryWorkbench({ endpoint, onClose }: { endpoint: Model
   const historical = Boolean(list.data?.lastComplete && !list.data.evidenceCurrent)
   const busy = discover.isPending
   // These providers have a list to read, not an account.
-  const company = listCompany(endpoint.provider)
   const bedrock = endpoint.provider === 'awsBedrock'
+  const company = bedrock ? 'AWS' : endpointKeyCompany(endpoint)
   const aws = useAwsListRole(endpoint)
   const reads = !company || (bedrock ? aws.reads : endpoint.modelList?.enabled === true)
   // Whether there's a switch to turn on. Without a role, the page says what to do first.

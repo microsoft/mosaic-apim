@@ -18,6 +18,7 @@ import {
 import type { ModelEndpoint } from '../types'
 import { SignInChoice, SignInFields } from './AnthropicSignIn'
 import { ErrorState } from './AsyncState'
+import { ProviderLeavesGovernmentNotice } from './GatewayChoice'
 import { ModelIdFields, ProviderKeyFields, type ProviderKeyDraft } from './ProviderFields'
 import styles from './ProviderFields.module.css'
 
@@ -35,16 +36,19 @@ export function AnthropicEndpointFields({
 } & ProviderKeyDraft) {
   return (
     <>
-      <MessageBar intent="warning" layout="multiline">
-        <MessageBarBody>
-          <MessageBarTitle>Requests leave Azure</MessageBarTitle>
-          Prompts and responses for these models go to Anthropic, which processes them.
-        </MessageBarBody>
-      </MessageBar>
+      {key.government ? <ProviderLeavesGovernmentNotice provider="anthropic" keyless={draft.keyless} /> : (
+        <MessageBar intent="warning" layout="multiline">
+          <MessageBarBody>
+            <MessageBarTitle>Requests leave Azure</MessageBarTitle>
+            Prompts and responses for these models go to Anthropic, which processes them.
+          </MessageBarBody>
+        </MessageBar>
+      )}
       <SignInChoice keyless={draft.keyless} onChange={(keyless) => onChange({ ...draft, keyless })} />
       {draft.keyless ? (
         <SignInFields
           draft={draft.signIn}
+          azureCloud={key.government ? 'government' : 'commercial'}
           checked={signInChecked}
           onChange={(signIn) => onChange({ ...draft, signIn })}
         />
@@ -98,7 +102,11 @@ export function AnthropicEndpointFields({
             </>
           )}
           <dt>Token limits</dt>
-          <dd>Need a v2 API Management gateway. Other tiers limit calls only.</dd>
+          <dd>
+            {key.government
+              ? 'Azure Government gateways can’t limit tokens for Claude. Limit calls instead.'
+              : 'Need a v2 API Management gateway. Other tiers limit calls only.'}
+          </dd>
         </dl>
       </details>
     </>

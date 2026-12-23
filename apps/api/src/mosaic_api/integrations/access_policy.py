@@ -843,7 +843,7 @@ def _validate(publication: Publication, snapshot: ModelAccessSnapshot) -> None:
     if (
         snapshot.azure_cloud == "government"
         and publication.backend_key_name is not None
-        and not key_allowed_on_government(publication.provider, publication.api_shape)
+        and not key_allowed_on_government(publication)
     ):
         raise ValidationError("Government model backends require Government managed identity.")
     validate_cloud_access(

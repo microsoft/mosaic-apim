@@ -260,6 +260,17 @@ describe('a provider reached with its own API key', () => {
   })
   const theSwitch = () => screen.findByRole('switch', { name: "Let MOSAIC read Anthropic's model list" })
 
+  it('offers nothing to turn on where the key is kept in Azure Government', async () => {
+    const reason = "Reading a provider's model list takes the endpoint's API key, and MOSAIC never reads a key kept in Azure Government."
+    api.listModelProposals.mockResolvedValue({
+      supported: false, unsupportedReason: reason, latestAttempt: null, lastComplete: null, evidenceCurrent: false, items: [],
+    })
+    openWorkbench({ ...claude(null, 'claude-sonnet-5-6'), azureCloud: 'government' })
+    expect(await screen.findByText(reason)).toBeVisible()
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Discover changes' })).not.toBeInTheDocument()
+  })
+
   it('is off until an administrator confirms what is sent and kept', async () => {
     const user = userEvent.setup()
     never()

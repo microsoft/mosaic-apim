@@ -36,6 +36,11 @@ MODEL_LISTS: Mapping[ModelProvider, ProviderModelList] = {
     listing.provider: listing for listing in (ANTHROPIC_MODEL_LIST, OPENAI_MODEL_LIST)
 }
 
+GOVERNMENT_KEY_MESSAGE = (
+    "Reading a provider's model list takes the endpoint's API key, and MOSAIC never reads a key "
+    "kept in Azure Government. Declare the model IDs to serve instead."
+)
+
 ReadModelList = Callable[
     [ProviderModelList, str, str, Callable[[], Awaitable[None]]], Awaitable[ModelList]
 ]
@@ -87,7 +92,11 @@ class ProviderListSource:
         self._current = current
 
     def supports(self, endpoint: ModelEndpoint) -> bool:
-        return endpoint.provider in MODEL_LISTS and endpoint.uses_backend_key()
+        return (
+            endpoint.provider in MODEL_LISTS
+            and endpoint.uses_backend_key()
+            and endpoint.azure_cloud != "government"
+        )
 
     def describe(self, endpoint: ModelEndpoint) -> DiscoverySource:
         return DiscoverySource(
