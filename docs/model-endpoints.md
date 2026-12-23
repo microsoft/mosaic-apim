@@ -108,7 +108,7 @@ inventory. For the job step by step, see
 **Reader** is the role syncing the endpoint already needs, so discovery asks for nothing more. A
 Foundry project uses its parent account. An endpoint MOSAIC can't read doesn't show **Model
 discovery**, and the API says why. [#188](https://github.com/microsoft/mosaic-apim/issues/188) tracks
-the others, and [this ADR](adr/next-discovery-sources.md) has the reasons.
+the others, and [this ADR](adr/0049-discovery-sources.md) has the reasons.
 
 Azure Government discovery has been tested with test doubles, not against a live account. What an
 account lists there can differ from commercial Azure. MOSAIC shows what the account returns and never

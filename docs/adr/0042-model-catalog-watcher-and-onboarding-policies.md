@@ -2,7 +2,7 @@
 
 **Status:** Accepted
 
-**Extended by:** [Which catalogs MOSAIC reads](next-discovery-sources.md), which names the paths
+**Extended by:** [Which catalogs MOSAIC reads](0049-discovery-sources.md), which names the paths
 this may watch.
 
 **Builds on:** [ADR 0028](0028-reviewed-azure-model-deployment.md), whose reviewed deployments this
@@ -147,5 +147,5 @@ provider with only a source gets events and no plans.
 Endpoints reached with an API key, and other providers, have no source yet
 ([#188](https://github.com/microsoft/mosaic-apim/issues/188)). Azure Government accounts can be read by
 an administrator, but aren't watched and can't be in a policy. [The ADR on discovery
-sources](next-discovery-sources.md) says why, and how a path joins. Automatic deployment has been
+sources](0049-discovery-sources.md) says why, and how a path joins. Automatic deployment has been
 tested only against test doubles, not against Azure.

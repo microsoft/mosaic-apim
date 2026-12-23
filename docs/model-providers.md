@@ -163,7 +163,7 @@ A self-hosted model costs GPU time, not tokens. Price it with a
 - **To read it on a schedule and report new models,** also add its `kind` and cloud to `WATCHED_PATHS`
   in `model_onboarding.py`. That turns on [new-model events, notifications and
   policies](model-onboarding.md) for it, so it's a decision of its own
-  ([ADR](adr/next-discovery-sources.md)).
+  ([ADR](adr/0049-discovery-sources.md)).
 - **To let onboarding policies deploy them,** also implement `DeploymentExecutor` in
   `model_onboarding.py`, and pass it to `build_model_onboarding`. `ModelDeploymentService` is Azure's.
   `plan` writes nothing. `apply` does the work once per plan, checks live facts immediately before it
