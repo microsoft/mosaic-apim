@@ -12,6 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
+from mosaic_api import __version__
 from mosaic_api.analytics_api import analytics_router
 from mosaic_api.api import portal_router, router
 from mosaic_api.api_docs import RUNTIME_ASSET_POLICY, install_api_docs
@@ -66,6 +67,7 @@ from mosaic_api.integrations.graph.notifications import GraphNotificationDirecto
 from mosaic_api.integrations.key_vault import KeyVaultSecretWriter
 from mosaic_api.integrations.loganalytics import LogAnalyticsClient
 from mosaic_api.integrations.mcp import EntraTokenProvider, KeyVaultSecretReader
+from mosaic_api.integrations.price_updates import PriceUpdateFeed
 from mosaic_api.integrations.provider_key_check import ProviderKeyProbe
 from mosaic_api.integrations.retail_prices import RetailPricesAdapter
 from mosaic_api.integrations.teams import (
@@ -881,6 +883,7 @@ def create_app(
             secret_reader=management_vault_reader,
             scheduled_workers_always_on=app_settings.scheduled_workers_always_on,
             retail_prices=RetailPricesAdapter(feature_http_client),
+            price_updates=PriceUpdateFeed(feature_http_client),
         )
         # A fallback pool's plan warns when a later tier costs more per token.
         model_pool_service.use_pricer(pricing_service.pricer)
@@ -1482,7 +1485,7 @@ def create_app(
 
     app = FastAPI(
         title="MOSAIC API",
-        version="0.1.0",
+        version=__version__,
         description="Desired-state control plane for Azure API Management AI gateway governance.",
         lifespan=lifespan,
         docs_url=None,
