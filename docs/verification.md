@@ -380,8 +380,10 @@ nothing about the cost.
 
 **A pool with one deployment for each model.** An earlier run, at 14:38 UTC, stopped before any call.
 API Management refused to save a pool policy in which no model could be retried: `backend section allows
-only one policy to be specified`. MOSAIC writes that policy for a pool whose models have one active
-deployment each, so such a pool can't be published yet.
+only one policy to be specified`. MOSAIC wrote that policy for a pool whose models have one active
+deployment each, so such a pool couldn't be published. MOSAIC now always puts those steps inside one
+`retry`. The gateway accepted that form for a pool that can retry. A pool that can't hasn't been tried on
+a real gateway since the fix.
 
 After both runs, everything the script added was gone. The gateway held the same 32 items as before, and
 none had changed.

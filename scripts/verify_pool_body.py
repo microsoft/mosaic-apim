@@ -373,7 +373,6 @@ class Proof:
     ) -> None:
         self.http, self.origin, self.key = http, origin, key
         self.subscription_key = subscription_key
-        # In each call's query, so the gateway's log says which calls reached the echo API.
         self.large_at: datetime | None = None
 
     async def pool(self, body: str) -> httpx.Response:

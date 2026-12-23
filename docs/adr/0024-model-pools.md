@@ -404,7 +404,8 @@ A pool owns these resources:
 - **The API, its curated operations, and the API policy.** The API policy includes the fragment,
   and holds the backend section, the retry and forward, and the outbound section, response
   hygiene. API Management might not accept `forward-request` in a fragment, so the backend section
-  stays in the API policy. MOSAIC owns a pool's API outright, so the policy ownership boundary in
+  stays in the API policy. That section takes only one policy, so the steps of an attempt are always
+  inside a `retry`, even in a pool where no model has a second attempt. Its condition is then never met. MOSAIC owns a pool's API outright, so the policy ownership boundary in
   [ADR 0004](0004-gateway-onboarding-and-policy-abstraction.md) still holds.
 - **A product, the product/API link, and the bootstrap subscription.**
 - **The keys people asked for.** Each is an API-scoped subscription on the pool's API. A plan never
