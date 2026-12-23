@@ -35,6 +35,7 @@ from mosaic_api.model_deployments import (
     ModelDeploymentPlan,
     ModelDeploymentRun,
 )
+from mosaic_api.model_lifecycle import DiscoveryPath
 from mosaic_api.scheduling import UtcInstant, WeeklySchedule
 
 if TYPE_CHECKING:
@@ -42,6 +43,10 @@ if TYPE_CHECKING:
 
 ONBOARDING_SYSTEM_ACTOR = "system:model-onboarding"
 ONBOARDING_RULES_REVISION = "model-onboarding/1"
+# The only discovery paths that scheduled reads, catalog events and policies use. An administrator
+# can read an endpoint on any other path, and nothing follows from it. A new source or cloud stays
+# out until someone adds it here, because what follows can end in a billed deployment.
+WATCHED_PATHS = frozenset({DiscoveryPath("azureAccount", "commercial")})
 # The per-subscription limit the console's publish dialog starts from.
 DEFAULT_TOKENS_PER_MINUTE = 12_000
 COUNTER_KEY = "@(context.Subscription.Id)"

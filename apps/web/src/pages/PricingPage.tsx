@@ -100,6 +100,9 @@ const DEPLOYMENT_TYPES = [
   'DeveloperTier',
 ]
 
+// A model on the customer's own servers. It has no public price and no PTUs, only what the servers cost.
+const isSelfHosted = (value: string | null | undefined) => value === 'SelfHosted'
+
 const STATUS_LABELS: Record<PriceView['status'], string> = {
   current: 'In effect',
   upcoming: 'Scheduled',
@@ -506,7 +509,9 @@ function unpricedDraft(row: UnpricedDeploymentRow, cloud: string): PriceDraft {
     version: row.version ?? '',
     deploymentType: row.deploymentType ?? '',
     regions: row.region ?? '',
-    kind: isProvisioned(row.deploymentType) ? 'ptu' : 'tokens',
+    ...(isSelfHosted(row.deploymentType)
+      ? { deployment: row.key, kind: 'monthly' as const }
+      : { kind: isProvisioned(row.deploymentType) ? 'ptu' as const : 'tokens' as const }),
   }
 }
 
@@ -563,7 +568,8 @@ function PriceDialog({
   })
   const set = (key: keyof PriceDraft) => (_: unknown, data: { value: string }) =>
     setDraft((current) => ({ ...current, [key]: data.value }))
-  const knownCloud = clouds.some((cloud) => cloud.key === draft.cloud)
+  const selfHosted = isSelfHosted(draft.deploymentType)
+  const knownCloud = selfHosted || clouds.some((cloud) => cloud.key === draft.cloud)
   useLayoutEffect(() => { if (save.isError) outcomeRef.current?.focus() }, [save.isError, save.submittedAt])
 
   function submit(event: FormEvent) {
@@ -601,9 +607,10 @@ function PriceDialog({
                   <Input value={draft.version} onChange={set('version')} disabled={draft.locked} placeholder="2024-11-20" />
                 </Field>
                 <Field label="Deployment type">
-                  <Select value={draft.deploymentType} onChange={set('deploymentType')} disabled={draft.locked}>
+                  <Select value={draft.deploymentType} onChange={set('deploymentType')} disabled={draft.locked || selfHosted}>
                     <option value="">Any type</option>
                     {DEPLOYMENT_TYPES.map((type) => <option key={type} value={type}>{typeLabel(type)}</option>)}
+                    {selfHosted && <option value={draft.deploymentType}>{typeLabel(draft.deploymentType)}</option>}
                   </Select>
                 </Field>
                 <Field label="Regions" hint="Comma-separated, such as eastus2. Leave empty for every region">
@@ -617,8 +624,8 @@ function PriceDialog({
               )}
               <Field label="Charged by">
                 <RadioGroup layout="horizontal" value={draft.kind} onChange={(_, data) => setDraft((current) => ({ ...current, kind: data.value as PriceKind }))}>
-                  <Radio value="tokens" label="Tokens" disabled={draft.locked} />
-                  <Radio value="ptu" label="PTU hours" disabled={draft.locked} />
+                  <Radio value="tokens" label="Tokens" disabled={draft.locked || selfHosted} />
+                  <Radio value="ptu" label="PTU hours" disabled={draft.locked || selfHosted} />
                   <Radio value="monthly" label="Monthly amount" disabled={draft.locked || !draft.deployment} />
                 </RadioGroup>
               </Field>
@@ -641,7 +648,9 @@ function PriceDialog({
                 </Field>
               )}
               {draft.kind === 'monthly' && (
-                <Field label="Each month" required hint="Such as a reservation's monthly cost">
+                <Field label="Each month" required hint={selfHosted
+                  ? 'What the servers behind this model cost each month, such as GPU hosting, power and support'
+                  : "Such as a reservation's monthly cost"}>
                   <Input type="number" min={0} step="any" value={draft.monthly} onChange={set('monthly')} contentBefore="$" />
                 </Field>
               )}

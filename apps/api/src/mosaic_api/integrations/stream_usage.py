@@ -2,9 +2,9 @@
 
 A provider that speaks Chat Completions leaves token counts out of a stream unless the request sets
 ``stream_options.include_usage``. Without them, MOSAIC can't say what a streamed call used. For the
-providers in :data:`STREAM_USAGE_PROVIDERS`, the gateway sets that one field when a caller streams
-and hasn't already. It's a named exception to MOSAIC's rule that a request body isn't edited
-(ADR 0012), so it's kept as narrow as it can be:
+providers in :data:`STREAM_USAGE_PROVIDERS`, and for a model server on the customer's own network,
+the gateway sets that one field when a caller streams and hasn't already. It's a named exception to
+MOSAIC's rule that a request body isn't edited (ADR 0012), so it's kept as narrow as it can be:
 
 - A call that isn't streamed, or that already asks for usage, is forwarded exactly as it was sent.
 - Otherwise the field is set inside the caller's own text, and every other character is forwarded as
@@ -18,7 +18,8 @@ The new text is worked out once, before the limits, and set after them. So nothi
 change the body.
 
 To use it for another provider, add the provider to ``STREAM_USAGE_PROVIDERS``. That also makes the
-provider need the ``streamUsage`` proof before Apply opens.
+provider need the ``streamUsage`` proof before Apply opens. A self-hosted server needs the same
+shown on a self-hosted gateway, which is the ``privateStreamUsage`` proof.
 """
 
 import xml.etree.ElementTree as ET
@@ -48,7 +49,9 @@ _OPEN, _CLOSE = r"\u007b", r"\u007d"
 
 
 def asks_for_stream_usage(publication: Publication) -> bool:
-    return publication.provider in STREAM_USAGE_PROVIDERS
+    return (
+        publication.private_backend is not None or publication.provider in STREAM_USAGE_PROVIDERS
+    )
 
 
 def stream_usage_body() -> list[str]:

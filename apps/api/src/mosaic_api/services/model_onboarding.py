@@ -29,6 +29,7 @@ from mosaic_api.model_onboarding import (
     ONBOARDING_SYSTEM_ACTOR,
     OPEN_EVENT_DAYS,
     OPEN_PLAN_STATUSES,
+    WATCHED_PATHS,
     CatalogEvent,
     CatalogEventView,
     DeploymentExecutor,
@@ -190,7 +191,7 @@ class ModelOnboardingService:
     async def status(self, actor: Actor) -> OnboardingStatus:
         settings, endpoints, policies = await asyncio.gather(
             self.settings(actor.tenant_id),
-            self._supported(actor.tenant_id),
+            self._watched(actor.tenant_id),
             self._repository.list_policies(actor.tenant_id),
         )
         reads = await asyncio.gather(*(self._lifecycle.latest_reads(item) for item in endpoints))
@@ -213,11 +214,15 @@ class ModelOnboardingService:
             ),
         )
 
-    async def _supported(self, tenant_id: str) -> list[ModelEndpoint]:
+    def _watches(self, endpoint: ModelEndpoint) -> bool:
+        """Whether reads of this endpoint may be scheduled, raise events, or serve a policy."""
+        return self._lifecycle.path(endpoint) in WATCHED_PATHS
+
+    async def _watched(self, tenant_id: str) -> list[ModelEndpoint]:
         return [
             item
             for item in await self._endpoints.list_endpoints(tenant_id)
-            if self._lifecycle.supports(item)
+            if self._watches(item)
         ]
 
     # -- policies -------------------------------------------------------------------------------
@@ -241,9 +246,9 @@ class ModelOnboardingService:
             raise ValidationError("Confirm what this policy may do before turning it on")
         for endpoint_id in payload.endpoint_ids:
             endpoint = await self._endpoints.get_endpoint(actor.tenant_id, endpoint_id)
-            if endpoint is None or not self._lifecycle.supports(endpoint):
+            if endpoint is None or not self._watches(endpoint):
                 raise ValidationError(
-                    "Choose endpoints whose model catalog MOSAIC can read",
+                    "A policy covers only endpoints whose catalog MOSAIC can check on a schedule",
                     details={"endpointId": endpoint_id},
                 )
         now = self._clock()
@@ -293,7 +298,7 @@ class ModelOnboardingService:
 
     async def choices(self, actor: Actor) -> OnboardingChoices:
         endpoints, catalog = await asyncio.gather(
-            self._supported(actor.tenant_id),
+            self._watched(actor.tenant_id),
             load_environment_catalog(self._environments, actor.tenant_id),
         )
         publishers: dict[str, str] = {}
@@ -423,6 +428,8 @@ class ModelOnboardingService:
     ) -> None:
         """Save an event for everything new in a complete read that doesn't have one yet."""
 
+        if not self._watches(endpoint):
+            return
         found = [
             event for row in rows if row.listed for event in self._events(endpoint, run, row)
         ]
@@ -753,7 +760,7 @@ class ModelOnboardingService:
         """One bounded pass: read catalogs that are due, then move plans along."""
 
         settings = await self.settings(self._tenant)
-        endpoints = await self._supported(self._tenant)
+        endpoints = await self._watched(self._tenant)
         if settings.watch_enabled:
             await self._read_due(endpoints, settings)
         await self._catch_up(endpoints)
@@ -870,7 +877,7 @@ class ModelOnboardingService:
             if (plan := plans.get(event.id)) is None or plan.status in OPEN_PLAN_STATUSES
         }
         found: dict[str, str] = {}
-        for endpoint in await self._supported(self._tenant):
+        for endpoint in await self._watched(self._tenant):
             if endpoint.id not in waiting:
                 continue
             for row in (await self._latest_rows(endpoint))[1]:

@@ -22,7 +22,7 @@ from mosaic_api.integrations.trace_keys import (
     trace_pairs,
 )
 from test_external_chat_publishing import _publication, _snapshot
-from test_runtime_usage_policy import _model, _server
+from test_runtime_usage_policy import _model, _private, _server
 from test_vertex_publishing import _vertex_publication
 
 
@@ -72,7 +72,7 @@ def test_the_managed_gateways_traces_use_listed_keys_once() -> None:
     assert any({"s", "w", "r", "i"} <= set(keys) for _, keys in traces)
 
 
-@pytest.mark.parametrize("render", [_model, _server])
+@pytest.mark.parametrize("render", [_model, _private, _server])
 def test_a_self_hosted_gateways_traces_use_listed_keys_once(render: type) -> None:
     policies = render()
     traces = _written(policies.fragment, policies.api)

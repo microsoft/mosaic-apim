@@ -625,6 +625,34 @@ describe('PricingPage', { timeout: 15000 }, () => {
     expect(screen.getByRole('dialog')).toBeVisible()
   })
 
+  it('prices a self-hosted model by its monthly amount alone', async () => {
+    const user = userEvent.setup()
+    api.getUnpricedDeployments.mockResolvedValue({ ...unpriced, rows: [{
+      ...unpriced.rows[0], key: 'endpoint-nim/fictional/Chat', label: 'fictional/Chat', model: 'fictional/Chat', version: null,
+      deploymentType: 'SelfHosted', cloud: 'self-hosted', region: null, declared: true,
+      message: "No public price covers a model on your own servers. Enter a monthly amount for fictional/Chat's GPU capacity.",
+    }] })
+    api.addPrice.mockResolvedValue(price())
+    renderPage('/pricing?tab=unpriced')
+    // The page has an Add price button of its own, for a price that isn't for one deployment.
+    const table = await screen.findByRole('table', { name: 'Unpriced deployments' })
+    await user.click(within(table).getByRole('button', { name: 'Add price' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Price fictional/Chat' }))
+    expect(dialog.getByRole('radio', { name: 'Monthly amount' })).toBeChecked()
+    expect(dialog.getByRole('radio', { name: 'Tokens' })).toBeDisabled()
+    expect(dialog.getByRole('radio', { name: 'PTU hours' })).toBeDisabled()
+    expect(dialog.getByRole('combobox', { name: 'Deployment type' })).toHaveValue('SelfHosted')
+    await user.type(dialog.getByRole('spinbutton', { name: 'Each month' }), '4200')
+    await user.type(dialog.getByRole('textbox', { name: 'Source URL' }), 'https://contoso.example/gpu')
+    await user.type(dialog.getByRole('textbox', { name: 'Note' }), 'GPU lease')
+    await user.click(dialog.getByRole('button', { name: 'Save price' }))
+    await waitFor(() => expect(api.addPrice).toHaveBeenCalledOnce())
+    expect(api.addPrice.mock.calls[0][0]).toMatchObject({
+      cloud: 'self-hosted', deployment: 'endpoint-nim/fictional/Chat', deploymentType: 'SelfHosted',
+      monthlyAmount: 4200, inputPerMillion: null, ptuHourly: null,
+    })
+  })
+
   it('lists unpriced deployments and how to fix each', async () => {
     const user = userEvent.setup()
     renderPage('/pricing?tab=unpriced')

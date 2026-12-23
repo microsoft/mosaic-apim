@@ -11,6 +11,8 @@ from mosaic_api.domain import (
     ModelEndpoint,
     ModelEndpointCapabilities,
     ModelProvider,
+    PrivateHostApproval,
+    SelfHostedModelSettings,
     utc_now,
 )
 from mosaic_api.observed import ObservedModelDeployment
@@ -758,6 +760,72 @@ def test_a_declared_deployment_takes_its_type_from_an_administrator() -> None:
     )
     entry = _matched(build_book(), typed, date(2026, 9, 1))
     assert (entry.model, entry.input_per_million) == ("gpt-4.1-mini", 0.4)
+
+
+def _private_endpoint() -> ModelEndpoint:
+    approved = PrivateHostApproval(
+        runtime_id="runtime-1",
+        address="vllm.plant.internal:8443",
+        approved_by="admin",
+        approved_at=datetime(2026, 9, 1, tzinfo=UTC),
+    )
+    return _endpoint(
+        name="Plant models",
+        provider=ModelProvider.OPENAI_COMPATIBLE,
+        endpoint="https://vllm.plant.internal:8443/v1",
+        capabilities=ModelEndpointCapabilities(),
+        self_hosted=SelfHostedModelSettings(
+            gateway_id="gateway-1",
+            runtime_id="runtime-1",
+            runtime_name="plant-edge",
+            server="vllm",
+            protection="apiKey",
+            approval=approved,
+        ),
+    )
+
+
+def test_a_self_hosted_model_costs_the_monthly_amount_of_its_gpus() -> None:
+    declared = DeclaredDeployment(
+        deployment_name="gpt-4o", model_name="gpt-4o", api_shape="openAiChat"
+    )
+    # Its name matches a listed model's, whose public price must never be charged for it.
+    facts = deployment_facts(_private_endpoint(), declared=declared)
+    assert (facts.cloud, facts.deployment_type, facts.capacity) == (
+        "self-hosted",
+        "SelfHosted",
+        None,
+    )
+    day = date(2026, 9, 10)
+    unpriced = build_book().match(facts, day)
+    assert isinstance(unpriced, Unpriced) and unpriced.reason == "noPrice"
+    assert "Enter a monthly amount for gpt-4o's GPU capacity" in unpriced.message
+    assert "PTU" not in unpriced.message
+
+    amount = _entry(
+        "gpus",
+        cloud="self-hosted",
+        deployment=facts.key,
+        monthly_amount=3000.0,
+        input_per_million=None,
+        output_per_million=None,
+        effective_from=date(2026, 9, 1),
+    )
+    pricer = Pricer(PriceBook([amount]), {facts.key: facts})
+    # Charged for every day, busy or not, and never per token.
+    assert pricer.rate(facts.key, day).daily == 100.0
+    assert pricer.provisioned_keys() == [facts.key.casefold()]
+    assert pricer.reserved_cost(facts.key, date(2026, 9, 1), day) == pytest.approx(1000.0)
+
+
+def test_a_self_hosted_model_has_no_ptu_rate() -> None:
+    with pytest.raises(ValueError, match="has no PTUs"):
+        _create(
+            deploymentType="selfHosted",
+            ptuHourly=2.0,
+            inputPerMillion=None,
+            outputPerMillion=None,
+        )
 
 
 # -- administrators' prices --------------------------------------------------------------------

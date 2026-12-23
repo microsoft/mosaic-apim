@@ -29,7 +29,7 @@ from mosaic_api.model_lifecycle import (
 )
 from mosaic_api.model_pools import ModelPool, PoolMember, PoolModel
 from mosaic_api.services import model_lifecycle
-from mosaic_api.services.model_lifecycle import ModelLifecycleService
+from mosaic_api.services.model_lifecycle import _UNSUPPORTED_REASONS, ModelLifecycleService
 
 OLD = {"format": "OpenAI", "name": "gpt-4o", "version": "2024-08-06"}
 NEW = {"format": "OpenAI", "name": "gpt-4o", "version": "2024-11-20"}
@@ -236,15 +236,24 @@ def test_unsupported_registration_does_not_read_azure(
     repo = client.app.state.model_endpoint_repository
     get_endpoint = repo.get_endpoint
 
-    async def government(tenant_id: str, endpoint_id: str) -> Any:
+    async def with_a_key(tenant_id: str, endpoint_id: str) -> Any:
         endpoint = await get_endpoint(tenant_id, endpoint_id)
-        return endpoint.model_copy(update={"azure_cloud": "government"}) if endpoint else None
+        return endpoint.model_copy(update={"auth_mode": "apiKey"}) if endpoint else None
 
-    monkeypatch.setattr(repo, "get_endpoint", government)
+    monkeypatch.setattr(repo, "get_endpoint", with_a_key)
     fake.requests.clear()
-    assert client.get(f"{base}/proposals").json()["supported"] is False
-    assert client.post(f"{base}/discoveries", json={"requestId": str(uuid4())}).status_code == 422
+    listed = client.get(f"{base}/proposals").json()
+    assert listed["supported"] is False
+    assert "registered with an API key" in listed["unsupportedReason"]
+    refused = client.post(f"{base}/discoveries", json={"requestId": str(uuid4())})
+    assert refused.status_code == 422
+    assert "registered with an API key" in refused.text
     assert not fake.requests
+
+
+def test_every_provider_says_why_it_cannot_be_read() -> None:
+    """A new provider names its reason here, or gets a source."""
+    assert set(_UNSUPPORTED_REASONS) == set(ModelProvider)
 
 
 def scan(client: TestClient, base: str) -> dict[str, Any]:
@@ -385,6 +394,8 @@ def test_another_provider_plugs_in_as_a_source(
     fake.requests.clear()
 
     class OtherSource:
+        kind = "other"
+
         def supports(self, endpoint: ModelEndpoint) -> bool:
             return True
 

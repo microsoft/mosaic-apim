@@ -14,12 +14,14 @@ import pytest
 from mosaic_api.domain import (
     ApiShape,
     EndpointAuthMode,
+    GatewayRuntimeChoice,
     ModelAccessSettings,
     ModelEndpoint,
     ModelProvider,
     Publication,
 )
 from mosaic_api.errors import ValidationError
+from mosaic_api.integrations import access_policy
 from mosaic_api.integrations.access_policy import render_governed_policy
 from mosaic_api.integrations.anthropic import ANTHROPIC_ORIGIN
 from mosaic_api.integrations.policy import (
@@ -34,6 +36,8 @@ from pydantic import AnyHttpUrl
 from test_access_policy import _publication, _snapshot
 from test_anthropic_api import SONNET, _harness
 from test_bedrock_endpoints import _standalone
+from test_external_chat_publishing import _publication as _chat_publication
+from test_external_chat_publishing import _snapshot as _chat_snapshot
 from test_government_key_refusals import GOVERNMENT
 from test_key_endpoints import ACTOR, _audit
 from test_key_publishing import KeyHarness
@@ -46,6 +50,7 @@ NEVER = "never sends the gateway's Azure identity to"
 OUTSIDE_AZURE = [item for item in ModelProvider if item not in AZURE_IDENTITY_PROVIDERS]
 ELEMENT = "authentication-managed-identity"
 ELSEWHERE = AnyHttpUrl("https://models.contoso.example")
+PLANT = GatewayRuntimeChoice(kind="selfHosted", runtime_id="runtime-plant")
 
 
 def _signs_in(fragment_xml: str) -> list[dict[str, str]]:
@@ -161,6 +166,55 @@ def test_an_openai_shaped_publication_without_a_key_is_refused(provider: ModelPr
     publication = _publication(provider=provider, api_shape=ApiShape.OPENAI_CHAT)
     with pytest.raises(ValidationError, match=f"{NEVER} Models"):
         render_governed_policy(publication, _snapshot(), endpoint_name="Models")
+
+
+PRIVATE_SIGN_INS: dict[str, dict[str, Any]] = {
+    "apiKey": {"backend_key_name": "mosaic-private-chat-key"},
+    "mutualTls": {"backend_key_name": None},
+    "networkBoundary": {"backend_key_name": None},
+}
+
+
+@pytest.mark.parametrize("protection", PRIVATE_SIGN_INS)
+def test_a_private_model_server_never_reaches_the_azure_identity(
+    monkeypatch: pytest.MonkeyPatch, protection: str
+) -> None:
+    def reached(*_args: object, **_options: object) -> None:
+        raise AssertionError("A private server's own sign-in comes before the Azure identity.")
+
+    monkeypatch.setattr(access_policy, "append_azure_identity", reached)
+    certificate = {"client_certificate_id": "edge-client"} if protection == "mutualTls" else {}
+    policy = render_governed_policy(
+        _chat_publication(
+            private_backend={
+                "server": "nim",
+                "address": "nim.plant.internal:8443",
+                "protection": protection,
+                **certificate,
+            },
+            runtime_target=PLANT,
+            **PRIVATE_SIGN_INS[protection],
+        ),
+        _chat_snapshot(),
+        self_hosted_gateway="plant-edge",
+    )
+
+    assert _signs_in(policy.fragment_xml) == []
+    presented = ET.fromstring(policy.fragment_xml).findall(".//authentication-certificate")
+    assert [item.get("certificate-id") for item in presented] == list(certificate.values())
+
+
+def test_a_private_model_server_that_lost_its_settings_is_refused() -> None:
+    publication = _chat_publication(
+        backend_key_name=None, private_backend=None, runtime_target=PLANT
+    )
+    with pytest.raises(ValidationError, match=f"{NEVER} Plant server"):
+        render_governed_policy(
+            publication,
+            _chat_snapshot(),
+            self_hosted_gateway="plant-edge",
+            endpoint_name="Plant server",
+        )
 
 
 def _pool_xml(*targets: PoolTarget) -> str:

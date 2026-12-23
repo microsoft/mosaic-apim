@@ -8,10 +8,11 @@ import {
 } from '../environments'
 import { usesBackendKey } from '../key-endpoint'
 import { environmentAssignmentResourceNoun } from '../labels'
-import type { EnvironmentAssignment, ModelEndpoint } from '../types'
+import type { BackendProtection, EnvironmentAssignment, ModelEndpoint } from '../types'
 import { ErrorState } from './AsyncState'
 import { EnvironmentPicker } from './EnvironmentPicker'
 import { GrantsAcknowledgmentRefusal, PublicationsBlockedRefusal } from './EnvironmentRefusal'
+import { ProtectionFields } from './SelfHostedModels'
 import { WorkspaceDialog } from './WorkspaceDialog'
 import styles from '../pages/ModelsPage.module.css'
 
@@ -24,6 +25,13 @@ export function ModelEndpointEditor({ endpoint, mutationKey, onClose, onSaved }:
   const api = useMosaicApi()
   const [name, setName] = useState(endpoint.name)
   const [secretUri, setSecretUri] = useState('')
+  // Only a server that takes no key has another way of being protected to choose.
+  const keyless = endpoint.selfHosted && endpoint.selfHosted.protection !== 'apiKey' ? endpoint.selfHosted : null
+  const [protection, setProtection] = useState<BackendProtection>(keyless?.protection ?? 'apiKey')
+  const [certificateId, setCertificateId] = useState(keyless?.clientCertificateId ?? '')
+  const protectionChanged = Boolean(keyless) && (protection !== keyless?.protection
+    || (protection === 'mutualTls' && certificateId.trim() !== (keyless?.clientCertificateId ?? '')))
+  const certificateMissing = protection === 'mutualTls' && !certificateId.trim()
   const externalKey = (usesBackendKey(endpoint) && !endpoint.keyStoredByMosaic)
     || Boolean(endpoint.vertex && endpoint.vertex.authMode !== 'workloadIdentityFederation')
   const mutation = useMutation({
@@ -31,25 +39,41 @@ export function ModelEndpointEditor({ endpoint, mutationKey, onClose, onSaved }:
     mutationFn: () => api.updateModelEndpoint(endpoint.id, {
       name: name.trim(),
       ...(externalKey && secretUri.trim() ? { credentialSecretUri: secretUri.trim() } : {}),
+      ...(protectionChanged && protection !== 'apiKey' ? {
+        selfHosted: {
+          protection,
+          ...(protection === 'mutualTls' ? { clientCertificateId: certificateId.trim() } : {}),
+        },
+      } : {}),
     }),
     onSuccess: onSaved,
   })
   return <WorkspaceDialog open title={`Edit ${endpoint.name}`} pending={mutation.isPending}
-    dirty={name !== endpoint.name || Boolean(secretUri)}
+    dirty={name !== endpoint.name || Boolean(secretUri) || protectionChanged}
     description="Update MOSAIC configuration only. Provider resources and API Management are unchanged."
     onOpenChange={(_, data) => !data.open && onClose()}>
     <form className={styles.dialogForm} onSubmit={(event) => {
       event.preventDefault()
-      if (!mutation.isPending && name.trim()) mutation.mutate()
+      if (!mutation.isPending && name.trim() && !certificateMissing) mutation.mutate()
     }}>
       <Field label="Display name" required><Input value={name} required onChange={(_, data) => setName(data.value)} /></Field>
       {externalKey && <Field label="Replacement Key Vault secret URI"
         hint="Leave empty to keep the current reference. MOSAIC stores only the URI; this does not change the key or grant Key Vault access.">
         <Input value={secretUri} type="url" onChange={(_, data) => setSecretUri(data.value)} />
       </Field>}
+      {keyless && <>
+        <ProtectionFields server={keyless.server} protection={protection} certificateId={certificateId}
+          checked keyAllowed={false} onChange={(value) => {
+            if (value.protection) setProtection(value.protection)
+            if (value.certificateId !== undefined) setCertificateId(value.certificateId)
+          }} />
+        {protectionChanged && <Text block size={200}>
+          A published model needs a new review and Apply, and a new proof run, before this takes effect.
+        </Text>}
+      </>}
       {mutation.isError && <ErrorState error={mutation.error} />}
       <div className={styles.formActions}><Button appearance="primary" type="submit"
-        disabled={!name.trim()} disabledFocusable={mutation.isPending}>
+        disabled={!name.trim() || certificateMissing} disabledFocusable={mutation.isPending}>
         {mutation.isPending ? 'Saving…' : 'Save endpoint'}
       </Button></div>
     </form>
