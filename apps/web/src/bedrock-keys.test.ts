@@ -138,6 +138,17 @@ describe('describeKey', () => {
     expect(labels(view)[0]).toBe('Look again')
   })
 
+  it('says to apply again when a gateway is fixed to an older version, and promises no refresh', () => {
+    const view = bedrockKey({
+      status: 'gatewayElsewhere',
+      gateways: [{ ...bedrockKey().gateways[0], readSinceStored: false, lastReadAt: null, fixedVersion: true }],
+    })
+    const said = describeKey(view)
+    expect(said.headline).toBe('Contoso AI Gateway reads only an older version of this key.')
+    expect(said.alert?.steps[0]).toMatch(/review it and apply it/)
+    expect(text(view)).not.toMatch(/refresh comes|unknown time|Ask the gateway again/)
+  })
+
   it('says a pasted key may end sooner than its own date', () => {
     const pasted = { ...bedrockKey().key!, origin: 'pasted' as const, expirySource: 'keyDates' as const }
     const view = bedrockKey({ status: 'renewNow', renewal: 'off', key: pasted, check: null })

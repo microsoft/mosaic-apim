@@ -515,12 +515,78 @@ async def test_a_gateway_on_another_version_is_asked_and_not_believed(
     world.vault.paste(short_term(world.clock))
     world.apim.prompt = False
     world.apim.secret = SECRET_URI + "/" + "b" * 32
+    # After the key was stored, and before MOSAIC asks.
     world.apim.last_read = START + timedelta(seconds=5)
+    world.clock.forward(minutes=1)
     await world.service.run_once()
     view = await world.view()
     assert view.gateways[0].read_since_stored is False
     assert view.status == BedrockKeyStatus.WAITING_FOR_GATEWAY
     assert len(world.apim.asked) == 1
+    # Without a sign that the refresh happened, it isn't waited for longer than one more try.
+    world.clock.forward(minutes=15)
+    await world.service.run_once()
+    assert await world.status() == BedrockKeyStatus.GATEWAY_ELSEWHERE
+
+
+async def test_a_gateway_fixed_to_an_old_version_is_told_to_apply_again(
+    world: World  # noqa: F811
+) -> None:
+    await world.add()
+    world.vault.paste(short_term(world.clock))
+    # Someone pinned the version by hand. Refreshing reads that same version again.
+    world.apim.secret = SECRET_URI + "/" + "b" * 32
+    await world.service.run_once()
+    view = await world.view()
+    assert len(world.apim.asked) == 1
+    assert world.apim.last_read is not None
+    assert view.status == BedrockKeyStatus.GATEWAY_ELSEWHERE
+    assert view.gateways[0].fixed_version is True
+    assert view.gateways[0].other_secret is False
+    # No refresh is promised, and none is asked for again.
+    assert view.gateways[0].refresh_by is None
+    for _ in range(3):
+        world.clock.forward(minutes=20)
+        await world.service.run_once()
+    assert len(world.apim.asked) == 1
+
+    # Applying again writes the name without a version, and the gateway reads the key.
+    world.apim.secret = SECRET_URI
+    world.apim.last_read = world.clock()
+    await world.service.run_once()
+    view = await world.view()
+    assert (view.status, view.gateways[0].fixed_version) == (BedrockKeyStatus.CURRENT, False)
+
+
+async def test_a_version_that_was_current_counts_only_until_the_next_key(
+    world: World  # noqa: F811
+) -> None:
+    await world.renewing()
+    newest = world.vault.versions[-1]
+    world.vault.versions[-1] = SecretVersion(
+        newest.value, "a" * 32, newest.created_at, newest.expires_at, newest.tags
+    )
+    world.apim.secret = SECRET_URI + "/" + "a" * 32
+    await world.service.refresh(ACTOR, EAST)
+    assert await world.status() == BedrockKeyStatus.CURRENT
+    world.clock.forward(hours=5, minutes=55)
+    await world.service.run_once()
+    assert world.vault.made_by_mosaic == 2
+    view = await world.view()
+    assert view.status == BedrockKeyStatus.GATEWAY_ELSEWHERE
+    assert view.gateways[0].read_since_stored is False
+
+
+async def test_a_fixed_version_on_a_gateway_mosaic_cant_ask_isnt_waited_for(
+    world: World  # noqa: F811
+) -> None:
+    await world.add()
+    world.vault.paste(short_term(world.clock))
+    world.apim.secret = SECRET_URI + "/" + "b" * 32
+    world.apim.refresh_error = UpstreamError("no")
+    await world.service.run_once()
+    await world.service.run_once()
+    assert await world.status() == BedrockKeyStatus.GATEWAY_ELSEWHERE
 
 
 async def test_a_renewal_someone_overtook_isnt_reported_as_done(world: World) -> None:  # noqa: F811

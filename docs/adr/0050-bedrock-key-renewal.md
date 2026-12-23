@@ -73,7 +73,8 @@ whose session is 6 h 05 min or shorter.
 The fourth is never worded as "the gateway is using the new key", because API Management doesn't say
 so. A read counts only if the gateway's named value names this endpoint's secret, without a version.
 After an endpoint moves to another secret, what's published still names the old one, and the page asks for
-it to be applied again. A gateway that never read an earlier key is late from that key on: making
+it to be applied again. It asks the same when a named value was fixed to one version by hand: MOSAIC asks
+the gateway to read it once, and if it still names an older version, no refresh can help. A gateway that never read an earlier key is late from that key on: making
 another doesn't start its four hours over. The fifth shows that AWS takes the key, not that the gateway is sending it.
 
 ### Asking AWS about a key

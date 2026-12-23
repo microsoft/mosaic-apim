@@ -108,10 +108,19 @@ class GatewayKeyEvidence(MosaicModel):
     observe_error: str | None = None
     # What's published there names another Key Vault secret, so its reads say nothing of this key.
     other_secret: bool = False
+    # What's published there names one version of this secret that isn't the current key's, and
+    # reading it again didn't change that. No refresh can bring it the key.
+    fixed_version: bool = False
     # When the oldest key it hasn't been seen to read was stored. A later key doesn't reset it.
     waiting_since: datetime | None = None
     # When the last key it's known to have read stops working.
     old_key_ends: datetime | None = None
+
+    @property
+    def needs_apply(self) -> bool:
+        """Whether only applying what's published there again can bring it the key."""
+
+        return self.other_secret or self.fixed_version
 
     def read_since(self, stored_at: datetime | None) -> bool:
         """Whether its last read is known to be after the key was stored.
@@ -123,7 +132,7 @@ class GatewayKeyEvidence(MosaicModel):
         return (
             self.last_read_at is not None
             and self.read_error is None
-            and not self.other_secret
+            and not self.needs_apply
             and stored_at is not None
             and self.last_read_at >= stored_at.replace(microsecond=0) + VAULT_CLOCK_STEP
         )
@@ -187,7 +196,7 @@ class BedrockKeyStatus(StrEnum):
     CURRENT = "current"
     EXPIRY_UNKNOWN = "expiryUnknown"
     WAITING_FOR_GATEWAY = "waitingForGateway"
-    # A gateway reads a different secret until what's published there is applied again.
+    # A gateway reads another secret, or a fixed version, until what's published is applied again.
     GATEWAY_ELSEWHERE = "gatewayElsewhere"
     GATEWAY_LATE = "gatewayLate"
     RENEW_NOW = "renewNow"
@@ -234,7 +243,7 @@ def passed_on(
     else:
         waiting_since, ends = item.waiting_since or before.stored_at, item.old_key_ends
     return item.model_copy(update={
-        "requested_at": None, "request_error": None,
+        "requested_at": None, "request_error": None, "fixed_version": False,
         "waiting_since": waiting_since, "old_key_ends": ends,
     })
 
@@ -253,7 +262,7 @@ def key_status(record: BedrockKeyRecord, now: datetime) -> BedrockKeyStatus:
     if safe is not None and now >= safe:
         return BedrockKeyStatus.AT_RISK
     if pending := pending_gateways(record):
-        if any(item.other_secret for item in pending):
+        if any(item.needs_apply for item in pending):
             return BedrockKeyStatus.GATEWAY_ELSEWHERE
         for item in pending:
             limits = (refresh_deadline(item, key.stored_at), item.old_key_ends)
@@ -305,6 +314,7 @@ class GatewayKeyView(MosaicModel):
     read_error: str | None = None
     observe_error: str | None = None
     other_secret: bool = False
+    fixed_version: bool = False
     # Set while a read is owed: when its own refresh should have come, and when its old key ends.
     refresh_by: datetime | None = None
     old_key_ends: datetime | None = None

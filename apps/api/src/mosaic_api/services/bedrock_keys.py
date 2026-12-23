@@ -970,8 +970,8 @@ class BedrockKeyService:
             item = item.model_copy(update={"waiting_since": None})
         if item.read_since(key.stored_at):
             return item.model_copy(update={"waiting_since": None, "old_key_ends": None})
-        if item.other_secret:
-            # Reading that secret again wouldn't bring this key.
+        if item.needs_apply:
+            # Reading what it names again wouldn't bring this key.
             return item
         # A read in the very second the key was stored could be from before it. Asking again
         # settles that at once, where a gateway that hasn't read at all gets time to.
@@ -1031,19 +1031,31 @@ class BedrockKeyService:
             })
         # Key Vault doesn't tell upper case from lower in a secret's name.
         other_secret = named.versionless.casefold() != secret.versionless.casefold()
-        if other_secret or named.version not in {None, version}:
-            # Its reads are of another secret, or of another version of this one, which asking it
-            # to read again may still change.
-            return item.model_copy(update={
-                "observed_at": now, "observe_error": None, "other_secret": other_secret,
-                "last_read_at": None, "read_error": None,
-            })
         last = vault.get("lastStatus") if isinstance(vault, dict) else None
         last = last if isinstance(last, dict) else {}
         code = last.get("code")
         when = _azure_time(last.get("timeStampUtc"))
+        if other_secret or named.version not in {None, version}:
+            # Its reads are of another secret, or of another version of this one. A version may be
+            # only what it read last, so it's asked once. If it still names that version once it
+            # has read again, or can't be asked, the version is fixed.
+            asked = item.requested_at
+            fixed = not other_secret and (
+                item.fixed_version
+                or item.request_error is not None
+                or (asked is not None and (
+                    (when is not None and when >= asked.replace(microsecond=0))
+                    or now - asked >= RETRY_INTERVAL
+                ))
+            )
+            return item.model_copy(update={
+                "observed_at": now, "observe_error": None,
+                "other_secret": other_secret, "fixed_version": fixed,
+                "last_read_at": None, "read_error": None,
+            })
         update: dict[str, object] = {
-            "observed_at": now, "observe_error": None, "other_secret": False,
+            "observed_at": now, "observe_error": None,
+            "other_secret": False, "fixed_version": False,
         }
         if isinstance(code, str) and code.strip().casefold() == "success":
             update["read_error"] = None
@@ -1252,8 +1264,10 @@ class BedrockKeyService:
                     read_error=item.read_error,
                     observe_error=item.observe_error,
                     other_secret=item.other_secret,
+                    fixed_version=item.fixed_version,
                     refresh_by=(
-                        None if item.read_since(stored_at) else refresh_deadline(item, stored_at)
+                        None if item.needs_apply or item.read_since(stored_at)
+                        else refresh_deadline(item, stored_at)
                     ),
                     old_key_ends=item.old_key_ends,
                 )

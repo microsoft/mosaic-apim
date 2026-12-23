@@ -30,6 +30,7 @@ export function bedrockKey(changes: Partial<BedrockKey> = {}): BedrockKey {
       readError: null,
       observeError: null,
       otherSecret: false,
+      fixedVersion: false,
       refreshBy: null,
       oldKeyEnds: null,
     }],

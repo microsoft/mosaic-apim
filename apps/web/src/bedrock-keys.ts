@@ -26,6 +26,8 @@ export interface BedrockKeyGateway {
   observeError: string | null
   /** What's published there names another Key Vault secret. */
   otherSecret: boolean
+  /** What's published there names one older version of this secret, so no refresh brings a new key. */
+  fixedVersion: boolean
   /** While it owes a read: when its own refresh should have come, and when its old key ends. */
   refreshBy: string | null
   oldKeyEnds: string | null
@@ -191,6 +193,8 @@ function proofs(view: BedrockKey): Proof[] {
     rows.push(combined(asked, gateways.map((gateway) =>
       gateway.otherSecret
         ? { status: 'notYet', detail: `${gateway.gatewayName} wasn't asked, because it reads a different secret.` }
+      : gateway.fixedVersion
+        ? { status: 'notYet', detail: `Asking ${gateway.gatewayName} doesn't help, because it always reads one older version.` }
       : gateway.requestError ? { status: 'failed', detail: `${gateway.gatewayName}: ${gateway.requestError}` }
         : gateway.requestedAt ? { status: 'done', detail: `${gateway.gatewayName}, ${at(gateway.requestedAt)}.` }
           : gateway.readSinceStored ? { status: 'done', detail: `${gateway.gatewayName} read it without being asked.` }
@@ -198,6 +202,8 @@ function proofs(view: BedrockKey): Proof[] {
     rows.push(combined(read, gateways.map((gateway) =>
       gateway.otherSecret
         ? { status: 'failed', detail: `${gateway.gatewayName} reads a different Key Vault secret. Apply what's published there again.` }
+      : gateway.fixedVersion
+        ? { status: 'failed', detail: `${gateway.gatewayName} always reads one older version of the secret. Apply what's published there again.` }
       : gateway.readError
         ? { status: 'failed', detail: `${gateway.gatewayName} couldn't read Key Vault (${gateway.readError}).` }
         : gateway.readSinceStored
@@ -285,11 +291,17 @@ export function describeKey(view: BedrockKey): KeyDescription {
       break
     case 'gatewayElsewhere': {
       const elsewhere = view.gateways.filter((gateway) => gateway.otherSecret)
-      headline = `${names(elsewhere)} ${elsewhere.length > 1 ? 'read' : 'reads'} a different Key Vault secret.`
-      detail = "What's published there still names the secret this endpoint used before."
+      const fixed = view.gateways.filter((gateway) => gateway.fixedVersion)
+      const read = (gateways: BedrockKeyGateway[]) => `${names(gateways)} ${gateways.length > 1 ? 'read' : 'reads'}`
+      headline = elsewhere.length ? `${read(elsewhere)} a different Key Vault secret.`
+        : `${read(fixed)} only an older version of this key.`
+      detail = [
+        elsewhere.length ? "What's published there still names the secret this endpoint used before." : '',
+        fixed.length ? `For ${names(fixed)}, what's published names one fixed version, so a new key never reaches it.` : '',
+      ].filter(Boolean).join(' ')
       alert = {
         title: 'This key is not used until you apply again',
-        body: 'Calls go on with the key in the other secret.',
+        body: 'Calls go on with the key that gateway reads now.',
         steps: ['Open each published model or pool that uses this endpoint, review it and apply it.', 'Then choose Look again.'],
       }
       break
