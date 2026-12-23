@@ -914,9 +914,9 @@ textarea { font: inherit; }
 .chart-axis .axis-start { transform: none; }
 .chart-axis .axis-end { transform: translateX(-100%); }
 
-/* A phone has no room for seven dates. Dropping every other one from the end keeps the latest. */
+/* A phone has no room for seven dates, so the chart marks the ones it can do without. */
 @container (max-width: 440px) {
-  .chart-axis span:nth-last-child(even) { display: none; }
+  .chart-axis .axis-spare { display: none; }
 }
 
 .chart-legend {
