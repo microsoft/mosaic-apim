@@ -67,6 +67,16 @@ _SEVERITY: dict[BudgetLevel, int] = {"blocked": 0, "exceeded": 1, "warning": 2, 
 Usage = dict[str, dict[str, PersonUse]]
 
 
+def _people(usage: Usage, cost_center_id: str) -> list[PersonUse]:
+    """The people who used a cost center, leaving out applications and agents."""
+
+    return [
+        use
+        for use in usage.get(cost_center_id, {}).values()
+        if use.reported and use.person is not False
+    ]
+
+
 @dataclass
 class RoleCheck:
     """What judging the roles changed."""
@@ -204,14 +214,7 @@ class RoleBudgetService:
             people = (
                 None
                 if usage is None
-                else await self._assign(
-                    plan.roles,
-                    [
-                        use
-                        for use in usage.get(plan.cost_center_id, {}).values()
-                        if use.person is not False
-                    ],
-                )
+                else await self._assign(plan.roles, _people(usage, plan.cost_center_id))
             )
             changed, hot = await self._judge_plan(plan, people, error)
             result.changed |= changed
@@ -376,9 +379,7 @@ class RoleBudgetService:
         usage, error = await self._usage([cost_center_id])
         if error is not None and error not in view.notes:
             view.notes.append(error)
-        found = [
-            use for use in (usage or {}).get(cost_center_id, {}).values() if use.person is not False
-        ]
+        found = _people(usage or {}, cost_center_id)
         rows: list[tuple[float, RolePersonView]] = []
         for person in await self._assign(plan.roles, found):
             if not person.resolved or person.use.person is None:

@@ -21,7 +21,6 @@ import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -145,6 +144,8 @@ REDACTION_PATTERNS = [
     r"\b\d{12}\b",
     r"\b[0-9A-F]{6}-[0-9A-F]{6}-[0-9A-F]{6}\b",
     r"\b[0-9a-f]{16}\b",
+    # Application Insights resources, by the prefix the demo names them with.
+    r"\bappi-[a-z0-9-]+\b",
     # Azure resource IDs.
     r"/subscriptions/[^\s\"'<>]+",
     # Bare hostnames of the services MOSAIC talks to.
@@ -157,6 +158,7 @@ REDACTION_PATTERNS = [
     r"\b(?:graph\.microsoft\.(?:com|us)|dod-graph\.microsoft\.us|"
     r"microsoftgraph\.chinacloudapi\.cn)\b",
     r"\bapi\.anthropic\.com\b",
+    r"\b(?:[a-z]{2}\.)?api\.openai\.com\b",
     r"\bbedrock-(?:mantle\.[a-z0-9-]+\.api\.aws|runtime\.[a-z0-9-]+\.amazonaws\.com)\b",
     r"//iam\.googleapis\.com/[^\s\"'<>]+",
     r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.googleapis\.com\b",
@@ -508,6 +510,20 @@ def self_hosted_stage(stage: str) -> Action:
         api = page.evaluate("window.__MOSAIC_CONFIG__.apiBaseUrl")
         if not page.request.post(f"{api}/_demo/self-hosted-stage/{stage}").ok:
             raise CaptureError(f"The fictional runtime could not reach the {stage} stage.")
+        page.reload()
+        _settle(page)
+
+    return act
+
+
+def self_hosted_usage(step: str) -> Action:
+    """Have the fictional runtime report its invented calls, or have MOSAIC count them too."""
+
+    def act(page: Page) -> None:
+        _fictional_edge(page)
+        api = page.evaluate("window.__MOSAIC_CONFIG__.apiBaseUrl")
+        if not page.request.post(f"{api}/_demo/self-hosted-usage/{step}", timeout=180_000).ok:
+            raise CaptureError(f"The fictional runtime's calls could not be {step}.")
         page.reload()
         _settle(page)
 
@@ -1070,6 +1086,18 @@ def _review_declared_release(
 
 # Fictional. The console masks it, and the demo has nothing that could send it to Anthropic.
 ANTHROPIC_DEMO_KEY = "demo-anthropic-key-not-a-real-key-0000"
+OPENAI_DEMO_KEY = "demo-openai-key-not-a-real-key-0000"
+
+# Filled in and never submitted.
+REGISTER_OPENAI: tuple[Action, ...] = (
+    click_tab("OpenAI API"),
+    select_option("OpenAI region", "Europe"),
+    fill_labelled(r"^OpenAI project key", OPENAI_DEMO_KEY),
+    fill_text("Model 1 ID", "gpt-4.1"),
+    click_button("Add a model"),
+    fill_text("Model 2 ID", "gpt-4.1-mini"),
+    fill_textbox("Display name", "Support assistant"),
+)
 
 
 def open_anthropic_endpoint(page: Page) -> None:
@@ -1963,44 +1991,24 @@ SHOTS: list[Shot] = [
         "console",
         "/pricing?tab=catalog",
         "light",
-        "Dated activation history",
-        width=1800,
-        height=2200,
+        "is ready to review",
+        actions=(wait_for_text("Signed by MOSAIC"), wait_for_text("changed. Published")),
+        width=1400,
+        height=900,
     ),
     Shot(
         "console-pricing-catalog-review",
         "console",
         "/pricing?tab=catalog",
         "dark",
-        "Dated activation history",
+        "is ready to review",
         actions=(
-            lambda page: (
-                page.get_by_role("table", name="Public catalog acquisitions", exact=True)
-                .get_by_role("row")
-                .filter(has_text="Ready for review")
-                .get_by_role("button", name="Validate & review", exact=True)
-                .click()
-            ),
-            wait_for_text("Validate public catalog"),
-            lambda page: page.get_by_role("button", name="Review changes", exact=True).click(),
-            wait_for_text("Review public catalog"),
-            lambda page: page.get_by_label("Effective from (UTC)", exact=False).fill(
-                (datetime.now(UTC).date() + timedelta(days=1)).isoformat()
-            ),
-            lambda page: page.get_by_label("Activation note", exact=False).fill(
-                "Fictional public price evidence reviewed; future draft, never activated."
-            ),
-            lambda page: page.get_by_role(
-                "checkbox",
-                name=(
-                    "I reviewed the source evidence, protected rates, "
-                    "and remaining coverage gaps."
-                ),
-                exact=True,
-            ).check(),
+            lambda page: page.get_by_role("button", name="Review", exact=True).click(),
+            wait_for_text("MOSAIC prices, version"),
+            lambda page: page.get_by_role("table", name="Price changes", exact=True).wait_for(),
         ),
-        width=1800,
-        height=2100,
+        width=1400,
+        height=1050,
     ),
     Shot(
         "console-billing-review",
@@ -2492,6 +2500,14 @@ SHOTS: list[Shot] = [
         height=1240,
     ),
     Shot(
+        "console-register-openai", "console", "/models?register=1", "light",
+        "Register model endpoint", actions=REGISTER_OPENAI, height=1240,
+    ),
+    Shot(
+        "console-register-openai-mobile", "console", "/models?register=1", "dark",
+        "Register model endpoint", actions=REGISTER_OPENAI, width=390, height=1900,
+    ),
+    Shot(
         "console-register-vertex", "console", "/models?register=1", "light",
         "Register model endpoint",
         actions=(
@@ -2578,13 +2594,27 @@ SHOTS: list[Shot] = [
         "Published models",
         actions=(_review_self_hosted_stage("opening", "Every check is confirmed"),), height=1500,
     ),
+    # It reports its calls before MOSAIC counts them, so the setup shot comes first.
+    Shot(
+        "console-self-hosted-usage-setup", "console", "/gateways?tab=self-hosted", "light",
+        "Self-hosted gateways",
+        actions=(
+            self_hosted_usage("reported"),
+            select_option("Parent APIM service", "Field Lab APIM"),
+            click_button(re.compile(r"plant-edge")),
+            click_button("Set up usage reporting"),
+            wait_for_text("Application Insights keeps every call it gets"),
+        ),
+        height=1100,
+    ),
     Shot(
         "console-self-hosted-gateways", "console", "/gateways?tab=self-hosted", "light",
         "Self-hosted gateways",
         actions=(
-            self_hosted_stage("open"),
+            self_hosted_usage("counted"),
             select_option("Parent APIM service", "Field Lab APIM"),
             click_button(re.compile(r"plant-edge")),
+            wait_for_text("Last call reported"),
             wait_for_text("Publications on this runtime"),
         ),
         height=1100,

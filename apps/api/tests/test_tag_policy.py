@@ -54,7 +54,7 @@ from test_mcp_access_policy import _snapshot as _mcp_snapshot
 from test_pool_policy_governed import GPT, MINI
 from test_pool_policy_governed import _render as _render_pool
 from test_pool_policy_governed import _snapshot as _pool_snapshot
-from test_trace_keys import check_trace_keys, trace_messages
+from test_trace_keys import _assert_listed_once, _written
 
 
 def tag(key: str, claim: str | None = None, **values: Any) -> AppliedTag:
@@ -398,9 +398,11 @@ def test_no_other_module_names_the_tags_variable() -> None:
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_tagged_trace_has_each_key_once_and_only_listed_ones(kind: Kind) -> None:
     documents = Tagged(_everything(kind, POLICIES["refuse"]), tag("department")).documents
-    messages = trace_messages(documents.fragment_xml, documents.api_policy_xml)
-    assert any('" t=" + ' in message for message in messages)
-    assert "attribution" in check_trace_keys(messages)
+    traces = _written(
+        ET.fromstring(documents.fragment_xml), ET.fromstring(documents.api_policy_xml)
+    )
+    _assert_listed_once(traces)
+    assert all("t" in keys for found, keys in traces if found == "attribution")
 
 
 # -- what it costs ---------------------------------------------------------------------------------

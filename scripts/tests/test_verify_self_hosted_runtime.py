@@ -104,7 +104,7 @@ class Estate:
         if path.endswith("/evidence"):
             return httpx.Response(200, json={"publications": [{
                 "publicationId": "publication_1", "target": "model", "apiName": "mosaic-chat",
-                "operationPath": PATH, "stage": self.stage, "rulesRevision": "self-hosted-chat/1",
+                "operationPath": PATH, "stage": self.stage, "rulesRevision": "self-hosted-chat/2",
                 "evidenceScope": SCOPE if self.stage else None, "limits": ["callLimit"],
             }]})
         if path.endswith("/self-hosted"):
@@ -371,7 +371,7 @@ class McpEstate(Estate):
         response = super().mosaic(request)
         if request.method == "GET" and request.url.path.endswith("/evidence"):
             row = json.loads(response.content)["publications"][0]
-            row.update(target="mcp", rulesRevision="self-hosted-mcp/1", operationPath=MCP_PATH)
+            row.update(target="mcp", rulesRevision="self-hosted-mcp/2", operationPath=MCP_PATH)
             return httpx.Response(200, json={"publications": [row]})
         return response
 

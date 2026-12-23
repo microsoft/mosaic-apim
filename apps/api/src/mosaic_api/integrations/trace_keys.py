@@ -9,10 +9,30 @@ one that isn't, or that a message already has.
 from collections.abc import Mapping, Sequence
 from typing import Literal
 
-TraceKind = Literal["attribution", "deny", "attempt", "exchange"]
+TraceKind = Literal["attribution", "deny", "attempt", "outcome", "exchange"]
+
+# What a self-hosted gateway's policy adds to its traces, so MOSAIC can tell whose call each is
+# without resource logs. ``runtime_kql.served_by`` says how the gateway is named.
+CALL_KEY = "c"
+API_KEY = "n"
+SERVED_BY_KEY = "f"
+PLACED_KEYS: Mapping[str, str] = {
+    CALL_KEY: "the call's own ID",
+    API_KEY: "API",
+    SERVED_BY_KEY: "gateway the call came from",
+}
+
+
+def _placed(keys: Mapping[str, str]) -> Mapping[str, str]:
+    """A kind a self-hosted gateway writes: its own keys, and the ones its policy adds."""
+
+    if shared := set(keys) & set(PLACED_KEYS):
+        raise ValueError(f"A self-hosted gateway's policy already adds {sorted(shared)}")
+    return {**keys, **PLACED_KEYS}
+
 
 TRACE_KEYS: Mapping[TraceKind, Mapping[str, str]] = {
-    "attribution": {
+    "attribution": _placed({
         "v": "version",
         "g": "grant",
         "m": "security-group member",
@@ -22,8 +42,8 @@ TRACE_KEYS: Mapping[TraceKind, Mapping[str, str]] = {
         "r": "MCP call",
         "i": "MCP server's model caller",
         "t": "tags read from the caller's token",
-    },
-    "deny": {"v": "version", "r": "reason", "o": "caller", "a": "client application"},
+    }),
+    "deny": _placed({"v": "version", "r": "reason", "o": "caller", "a": "client application"}),
     "attempt": {
         "v": "version",
         "m": "pool model",
@@ -34,7 +54,17 @@ TRACE_KEYS: Mapping[TraceKind, Mapping[str, str]] = {
         "h": "host",
         "p": "path",
     },
-    "exchange": {"v": "version", "p": "provider", "step": "the sign-in step that failed"},
+    # Only a self-hosted gateway writes this one, as the call ends.
+    "outcome": _placed({
+        "v": "version",
+        "s": "status the caller got",
+        "b": "backend's status",
+        "t": "milliseconds the call took",
+        "d": "milliseconds the backend took",
+        "e": "what raised the error",
+    }),
+    # Written only when the gateway can't sign in to a model's provider.
+    "exchange": {"v": "version", "p": "provider", "step": "sign-in step that failed"},
 }
 
 

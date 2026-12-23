@@ -323,13 +323,14 @@ Azure AI host family:
 | `.azure.us` or `.usgovcloudapi.net` | Azure Government |
 | `.azure.com` | Azure Commercial |
 | `api.anthropic.com`, the whole host | Anthropic API, whose key is `anthropic` |
+| `api.openai.com`, or one of its [regional hosts](model-endpoints.md#regions) | OpenAI API, whose key is `openai` |
 | Anything else | None until an administrator names one |
 
 On the **Endpoint facts** tab, an administrator can override the cloud MOSAIC detected for an
 endpoint, or name one for an endpoint whose host doesn't say. A cloud other than Azure Commercial or
-Azure Government is a custom one, such as `openai` for an OpenAI-compatible provider, or a name for
+Azure Government is a custom one, such as `groq` for an OpenAI-compatible provider, or a name for
 another sovereign cloud. Its key is up to 40 lowercase letters, digits, and hyphens. MOSAIC ships no
-prices for custom clouds or for the Anthropic API, so their prices are entered like any other.
+prices for custom clouds, the Anthropic API or the OpenAI API, so their prices are entered like any other.
 
 These overrides affect prices only. They never change a resource's Azure management connection,
 credential authority, runtime cloud, or same-cloud publishing rules.
@@ -353,6 +354,16 @@ Three things make the estimate differ from Anthropic's bill:
 - While it's off, a caller or the Anthropic workspace's own default can still ask for US processing.
   MOSAIC doesn't see that, so it estimates those calls without the extra 10%.
 - MOSAIC doesn't price cache reads and writes separately.
+
+### The OpenAI API
+
+Enter [OpenAI's price](https://developers.openai.com/api/docs/pricing) for each model, for the `openai`
+cloud and every deployment type.
+
+OpenAI charges 10% more for some newer models when a region also processes the requests
+([its guide](https://developers.openai.com/api/docs/guides/data-residency) says which). MOSAIC doesn't
+add that for you. For an endpoint in one of those regions, enter the higher price for that endpoint's
+deployment.
 
 ## How a deployment finds its price
 
@@ -501,7 +512,10 @@ Utilization is blank for a model Learn has no figures for.
 On the **Cost** tab, choose **Chargeback by month** under **Export**, then **Export CSV**. The file
 has one row per month, party, model, deployment, and endpoint, with requests, prompt, completion,
 and total tokens, cost, and whether the row was priced fully, partly, or not at all. A note says
-why a row isn't fully priced. **Cost by deployment** exports the Cost tab's deployments table.
+why a row isn't fully priced. The last column, **May be missing calls**, is `true` when a self-hosted
+gateway served some of the row's calls, so its figures are
+[a minimum](usage-analytics.md#at-least). **Cost by deployment** exports the Cost tab's deployments
+table.
 
 A grant's calls are charged to its subject: the person, application, or security group it was
 granted to, with its Entra object ID. The **Cost center** and **Cost center name** columns after
@@ -534,28 +548,30 @@ it does not acquire invoices, change an endpoint's cloud/region/provider, deploy
 publish an end-user offering. The existing pricer supplies administrator analytics, forecasts,
 portal usage, cost-center reports, exports and budgets.
 
-### Acquire, validate, review and activate
+### Update prices
 
-1. Open **Pricing > Public catalog**. Inspect the active catalog separately from acquisition
-   attempts, source-read dates, trust labels, deployed coverage and dated activation history.
-2. Choose **Fetch Commercial prices** or **Import pricing package**, then explicitly acquire.
-   The fixed Retail adapter needs no Azure credential and has no schedule. Import accepts the
-   versioned JSON described below, not a billing export or arbitrary download URL.
-3. **Validate** shows source/mapping counts, supplied evidence and missing newly sourced prices.
-   A failed or incomplete retrieval never replaces the last usable catalog. A known missing
-   public rate retains a usable prior rate with its old provenance, or remains **No price**.
-   Availability-only definitions explicitly say **No public meter mapping**; they do not
-   establish a price. The bundled definitions add separately sourced GPT-5.1 and Government
-   GPT-5.6 availability references without inventing their numeric rates or meter names.
-4. **Review changes** compares exact cloud/model/version/publisher/type/region and token/PTU
-   scopes, deployed coverage, retained manual/billing rates and remaining gaps. Inspect supplied
-   source excerpts, not just a plausible URL. Imported source-read dates are **administrator
-   assertions**, never independently fetched/verified dates; actual acquisition time is separate.
-5. Review the **UTC effective date**, enter an **Activation note**, acknowledge source evidence
-   and gaps, then explicitly choose **Activate catalog**. No earlier checkpoint activates data.
-   The default is the UTC approval day: today's whole-day estimates can change. A future date
-   keeps today and earlier days unchanged. Each price applies no earlier than its reviewed and
-   source effective dates, even when its amount is unchanged.
+**Pricing > Public catalog** shows the prices in use, whether there are new ones, how many
+deployments have a price, and where the prices come from. **Update prices** takes three steps, and
+nothing changes until the last one is saved.
+
+1. **Where from.**
+   - **From MOSAIC** looks for [a newer signed version](#check-for-new-prices) of the package MOSAIC
+     publishes. Turn on online checks on the page first.
+   - **From a file** imports a [price file](#json-package-and-bounds), signed by MOSAIC or written by
+     you. It isn't for bills, and it takes no web address.
+   - **Straight from Azure** reads the Retail Prices API now, for the models MOSAIC knows. It needs no
+     Azure credential, and covers Azure Commercial only.
+2. **What changes.** Compare each price with the one in use now: its model, type, regions and units.
+   The page also counts your own prices that stay, and the deployments that would still have none.
+   **Technical details** lists the sources, the evidence in the file, and what each model reads. The
+   dates in a file you import are its author's claims. MOSAIC doesn't check them.
+3. **Start date.** Choose the UTC day the prices start, write a note, confirm that you checked them,
+   and select **Use these prices**. Today is the default, and today's costs can change. A later date
+   keeps your current prices until then. No price starts before the date its source gives it.
+
+A failed or incomplete read never replaces the prices in use. A model whose public price is missing
+keeps the price it had, with its old source, or stays at **No price**. A definition that only shows
+where a model is available sets no price.
 
 Backdating is a separate acknowledged correction: it can revise earlier reports and current
 budget status. Superseded retained price windows are shortened for the corrected scopes without
@@ -568,12 +584,15 @@ An immutable manifest identifies hashed 256 KiB chunks. Activation atomically co
 tenant head, versioned draft, activation and audit outbox event. Other API replicas read the head
 on their next book snapshot; no restart, rebuild or package-file replacement is required.
 `pricing.catalogAcquired`, `pricing.catalogAcquisitionFailed`, `pricing.catalogActivated` and
-`pricing.catalogRecovered` record source/method fingerprints, actor, date and revision context.
+`pricing.catalogRecovered` record source/method fingerprints, actor, date and revision context. For an
+import, `signedByMosaic` says whether MOSAIC had signed the file.
+`pricing.catalogOnlineChecksChanged`, `pricing.catalogUpdateCheckStarted` and
+`pricing.catalogUpdateChecked` record who turned online checks on or off, who ran one, and what it found.
 Historical public versions and source receipts remain available in the retained snapshots.
 
 ### JSON package and bounds
 
-The acquisition workspace downloads a fictional example and the current JSON schema from
+**Update prices > From a file > Write your own file** downloads a fictional example and the current JSON schema from
 `GET /api/v1/pricing/catalog/template`. Replace the fictional assertions with evidence you have
 reviewed; never upload credentials, signed URLs, personal invoice data or unrelated account data.
 
@@ -603,7 +622,9 @@ All catalog routes require `Admin`. In addition to status/template, the API prov
 
 | Route under `/api/v1/pricing/catalog` | Effect |
 | --- | --- |
-| `POST /imports?baseRevision=...` | Bounded JSON body; creates a validated or explicitly failed attempt, never activation. |
+| `PUT /updates` | Turn online checks on or off. |
+| `POST /updates/checks` | Look for a newer signed package once, at most once a minute, and stage it. Never activation. |
+| `POST /imports?baseRevision=...` | Bounded JSON body, signed or not; creates a validated or explicitly failed attempt, never activation. |
 | `POST /refreshes` | Explicit Commercial acquisition; `baseRevision` and an optional validated `draftId` select mapping context. No Government numeric fetch is implied. |
 | `GET /drafts/{id}` | Saved status, version, source trust, evidence and mappings; reconcile an uncertain activation here. |
 | `POST /drafts/{id}/preview` | Recompute against the reviewed date, catalog, explicit prices and deployment facts; return a digest. |
@@ -616,10 +637,13 @@ tenant's pinned book; saved billing runs are never silently rederived.
 
 ### The published package
 
-MOSAIC publishes its own package, so you don't have to write one:
-[`catalog/public-catalog.json`](../catalog/public-catalog.json). To use it, download the file from
-the branch or release you trust, choose **Import pricing package**, and follow the steps above. For
-a released copy, take it from `main`.
+MOSAIC publishes its own package, so you don't have to write one. Each change gets the next version
+number, and a maintainer approves it before it's signed. You can get it two ways:
+
+- **Signed,** through [an online check](#check-for-new-prices), or as a file from the
+  [`price-catalog` branch](https://github.com/microsoft/mosaic-apim/tree/price-catalog).
+- **Not signed,** as [`catalog/public-catalog.json`](../catalog/public-catalog.json). `development`
+  has the newest prices, before they are released. MOSAIC marks this file as not signed.
 
 It holds every reviewed definition and today's Azure Commercial prices. It leaves out:
 
@@ -628,8 +652,32 @@ It holds every reviewed definition and today's Azure Commercial prices. It leave
 - **Prices that have ended.** Your installation keeps its own history.
 - **PTU sizing**, which changes only with the application.
 
-MOSAIC doesn't look for a newer package by itself. The file isn't signed: get it from this
-repository over HTTPS, and review it before you activate it.
+### Check for new prices
+
+Online checks are off until an administrator turns on **Check for new prices online**. After that,
+MOSAIC looks only when someone selects **Check now** or **Check for new prices**. There is no schedule.
+
+A check reads `raw.githubusercontent.com` over HTTPS, at the address the page shows, and sends nothing
+about your installation. If your network limits outbound traffic, allow that host. MOSAIC accepts
+only a package that its maintainers signed with a key this version trusts. A new version waits for
+review like any other import.
+
+| The page says | What it means |
+| --- | --- |
+| **Version 2 is ready to review** | Select **Review**. Your prices haven't changed. |
+| **You have the latest prices** | The published version is the one you use, or none has been published. |
+| **Version 3 needs a newer MOSAIC** | Your prices keep working. Upgrade MOSAIC to get the new ones. |
+| **The last check didn't work** | MOSAIC couldn't reach the address, or refused what it got. The page says which. Your prices haven't changed. |
+| **This version of MOSAIC can't check online yet** | It ships without a signing key. Import a file instead. |
+
+**Without internet access,** download the newest `mosaic-prices-*.json` file from the `price-catalog`
+branch on another computer, and import it with **From a file**. MOSAIC checks its signature the same
+way. It never accepts a signed file that was changed, and it marks a file with no signature as **Not
+signed by MOSAIC**.
+
+A signature proves who published the prices and that they arrived unchanged. It doesn't prove that
+they're right for you, so review them. [Signed price updates](adr/0046-signed-price-updates.md)
+explains what signing protects against, and what it doesn't.
 
 ### Conflicts, recovery and rollout
 
@@ -637,13 +685,13 @@ repository over HTTPS, and review it before you activate it.
   Correct the source or retry explicitly. A 15 MiB overflow is HTTP 413; schema/dimension errors
   are 422. There is no truncated-success fallback.
 - **Stale review (409):** load and review the current preview. If another catalog changed the
-  base revision, return to Public catalog and create a draft against that revision. Do not retry
+  base revision, choose **Update prices** again to compare with the prices in use now. Do not retry
   an old digest or quietly replace another administrator's catalog.
-- **Unknown activation response:** choose **Check activation status**. An identical reviewed
+- **MOSAIC didn't confirm the change:** choose **Check now** in the message. An identical reviewed
   activation is idempotent; changed dates/content/acknowledgements are not the same operation.
   The UI locks the uncertain approval and never automatically resubmits it.
-- **Wrong but readable activated rates:** select **Restore as new activation** on a prior
-  revision. Review the new date and effects; restoring does not erase the intervening timeline.
+- **Wrong but readable activated rates:** open **History** and select **Use again** beside earlier
+  prices. Review the new date and effects; restoring does not erase the intervening timeline.
   A historical correction still needs its separate acknowledgement.
 - **Unreadable/corrupt committed snapshot:** pricing fails explicitly rather than substitute the
   package or return successful-looking stale costs. Retry the exact immutable content; if it is
@@ -663,7 +711,8 @@ safety. No new migration, deployment, backup service, role or permission is prov
 ### Every week
 
 Azure's public prices are read every Monday and proposed as one pull request. After it merges, you
-can import the package without upgrading MOSAIC.
+can use the package without upgrading MOSAIC: import it, or
+[check for the signed version](#check-for-new-prices) once it's released.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/workflow-price-refresh-dark.png">
@@ -671,12 +720,13 @@ can import the package without upgrading MOSAIC.
 </picture>
 
 The [Price catalog refresh](../.github/workflows/price-catalog.yml) workflow runs on Mondays and on
-demand. It reads the Retail Prices API once, then writes three files:
+demand. It reads the Retail Prices API once, then writes four files:
 
 | File | What it holds |
 | --- | --- |
 | `apps/api/src/mosaic_api/data/model_prices.json` | The prices the next release ships, with the history of the ones they replaced |
-| `catalog/public-catalog.json` | [The published package](#the-published-package), which **Import pricing package** accepts |
+| `catalog/public-catalog.json` | [The published package](#the-published-package), which **Update prices** accepts as a file |
+| `apps/api/src/mosaic_api/data/price_release.json` | The package's version number and hash. The number goes up when the package changes. |
 | `catalog/azure-unread-meters.json` | Every meter the API lists that no definition reads |
 
 - **It proposes, and never decides.** The pull request shows each rate that moved, before and after.
@@ -711,7 +761,9 @@ second run doesn't fetch them again, and `--date` records another day as the day
 read.
 
 **After changing `model_catalog.json` or `model_prices.json`, run `python -m scripts.public_catalog`**
-and commit the package with it. A test fails if they disagree.
+and commit the package and `price_release.json` with it. A test fails if they disagree. When the new
+version reaches `main`, a maintainer
+[approves its publication](development.md#publish-signed-prices).
 
 ### How history is kept
 

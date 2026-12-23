@@ -11,8 +11,16 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import Field
 from pydantic import ValidationError as PydanticValidationError
 
+from mosaic_api import __version__
 from mosaic_api.domain import AuditEvent, MosaicModel, deterministic_id, new_id
-from mosaic_api.errors import ConflictError, DomainError, NotFoundError, ValidationError
+from mosaic_api.errors import (
+    ConflictError,
+    DomainError,
+    NotFoundError,
+    TooSoonError,
+    ValidationError,
+)
+from mosaic_api.integrations.price_updates import LATEST_URL, PriceUpdateFeed
 from mosaic_api.integrations.retail_prices import RetailPricesAdapter
 from mosaic_api.pricing import (
     DeploymentFacts,
@@ -39,9 +47,12 @@ from mosaic_api.pricing_catalog import (
     CatalogPackage,
     CatalogRateRecord,
     CatalogReceipt,
+    CatalogSignature,
+    CatalogUpdateCheck,
     _scope,
     canonical_json,
     catalog_head_id,
+    catalog_update_check_id,
     content_hash,
     load_catalog_definitions,
     validate_price_windows,
@@ -50,9 +61,27 @@ from mosaic_api.pricing_catalog import (
 from mosaic_api.repositories.base import PricingRepository
 from mosaic_api.retail_catalog import CARRIED_SUFFIX, carry_forward
 from mosaic_api.services.directory import Actor
+from mosaic_api.signed_prices import (
+    PackageNeedsUpgrade,
+    SignedPackage,
+    SignedPackageError,
+    TrustedKeys,
+    can_use,
+    is_signed,
+    open_signed_package,
+    packaged_release,
+    signature_of,
+    trusted_keys,
+)
 
 if TYPE_CHECKING:
     from mosaic_api.services.pricing import PricingService
+
+ONLINE_CHECK_INTERVAL = timedelta(minutes=1)
+NO_SIGNING_KEY = (
+    "This version of MOSAIC can't check published prices yet. A later version turns this on. "
+    "You can still import a file."
+)
 
 
 class CatalogSourceView(MosaicModel):
@@ -60,7 +89,7 @@ class CatalogSourceView(MosaicModel):
     title: str
     url: str
     retrieved_on: date
-    method: Literal["supplied", "retail", "packaged"]
+    method: Literal["supplied", "retail", "packaged", "published"]
     acquired_at: datetime | None = None
     age_days: int
 
@@ -74,6 +103,8 @@ class CatalogDraftView(MosaicModel):
     error: str | None
     acquired_at: datetime
     activation_id: str | None
+    signature: CatalogSignature | None = None
+    newer_revision: int | None = None
     definitions: int = 0
     prices: int = 0
     sources: list[CatalogSourceView] = Field(default_factory=list)
@@ -128,8 +159,24 @@ class CatalogPreviewView(MosaicModel):
     next_offset: int | None
 
 
+class CatalogUpdatesView(MosaicModel):
+    """New prices from MOSAIC. ``supported`` is false in a release that ships no signing key."""
+
+    supported: bool
+    online_enabled: bool
+    address: str = LATEST_URL
+    app_version: str = __version__
+    last_checked_at: datetime | None
+    state: Literal["notChecked", "upToDate", "available", "needsUpgrade", "failed"]
+    message: str | None = None
+    release: CatalogSignature | None = None
+    draft_id: str | None = None
+
+
 class CatalogStatusView(MosaicModel):
     revision: str | None
+    active_signature: CatalogSignature | None = None
+    updates: CatalogUpdatesView
     seed_last_updated: date
     sources: list[CatalogSourceView]
     definitions: int
@@ -167,6 +214,25 @@ def catalog_book(
     )
 
 
+def _newest_signed(drafts: list[CatalogDraft]) -> tuple[CatalogDraft, CatalogSignature] | None:
+    """The newest package MOSAIC signed that is staged or in use, with its signature."""
+
+    signed = [
+        (draft, draft.signature)
+        for draft in drafts
+        if draft.signature is not None and draft.status != "invalid"
+    ]
+    return max(
+        signed,
+        key=lambda item: (item[1].revision, item[0].status == "activated", item[0].created_at),
+        default=None,
+    )
+
+
+def _published(drafts: list[CatalogDraft]) -> frozenset[str]:
+    return frozenset(draft.receipt.content_hash for draft in drafts if draft.signature)
+
+
 class PublicCatalogService:
     def __init__(
         self,
@@ -174,8 +240,12 @@ class PublicCatalogService:
         pricing: PricingService,
         seed: PriceSeed,
         retail: RetailPricesAdapter | None = None,
+        updates: PriceUpdateFeed | None = None,
+        keys: TrustedKeys | None = None,
     ) -> None:
         self._repository = repository
+        self._updates = updates
+        self._keys = trusted_keys() if keys is None else keys
         self._pricing = pricing
         self._seed = seed
         self._retail = retail
@@ -295,6 +365,7 @@ class PublicCatalogService:
         seed: PriceSeed,
         receipt: CatalogReceipt | None = None,
         receipts: dict[str, CatalogReceipt] | None = None,
+        published: frozenset[str] = frozenset(),
     ) -> list[CatalogSourceView]:
         return [
             CatalogSourceView(
@@ -303,7 +374,7 @@ class PublicCatalogService:
                 url=source.url,
                 retrieved_on=source.retrieved_on,
                 method=(
-                    found.method
+                    ("published" if found.content_hash in published else found.method)
                     if (found := (receipts or {}).get(source.id) or receipt)
                     else "packaged"
                 ),
@@ -339,8 +410,13 @@ class PublicCatalogService:
             error=draft.error,
             acquired_at=draft.receipt.acquired_at,
             activation_id=draft.activation_id,
+            signature=draft.signature,
         )
         if draft.status != "invalid" and not brief:
+            drafts = await self._repository.list_catalog_drafts(actor.tenant_id)
+            newest = _newest_signed(drafts)
+            if draft.signature and newest and newest[1].revision > draft.signature.revision:
+                view.newer_revision = newest[1].revision
             payload = await self._draft_payload(draft)
             seed = (
                 payload.price_list if isinstance(payload, CatalogPackage) else payload.public_prices
@@ -377,22 +453,30 @@ class PublicCatalogService:
                 seed,
                 draft.receipt if isinstance(payload, CatalogPackage) else None,
                 payload.receipts if isinstance(payload, CatalogContent) else None,
+                _published(drafts),
             )
         return view
 
     async def status(self, actor: Actor, offset: int = 0, limit: int = 100) -> CatalogStatusView:
         revision, content = await self.active_content(actor.tenant_id)
-        book, facts, drafts, history = await asyncio.gather(
+        book, facts, drafts, history, check = await asyncio.gather(
             self._pricing.book(actor.tenant_id),
             self._pricing.deployments(actor.tenant_id),
             self._repository.list_catalog_drafts(actor.tenant_id),
             self._repository.list_catalog_activations(actor.tenant_id),
+            self._repository.get_catalog_update_check(actor.tenant_id),
         )
         today = self._now().date()
         return CatalogStatusView(
             revision=revision,
+            active_signature=next(
+                (d.signature for d in drafts if revision and d.activation_id == revision), None
+            ),
+            updates=self._updates_view(check, drafts, revision),
             seed_last_updated=self._seed.last_updated,
-            sources=self._sources(content.public_prices, receipts=content.receipts)
+            sources=self._sources(
+                content.public_prices, receipts=content.receipts, published=_published(drafts)
+            )
             if content
             else self._sources(self._seed),
             definitions=len(content.catalog) if content else len(load_catalog_definitions()),
@@ -439,8 +523,12 @@ class PublicCatalogService:
         digest: str,
         error: str | None = None,
         recovered_from: str | None = None,
+        signature: CatalogSignature | None = None,
     ) -> CatalogDraft:
-        identifier = deterministic_id("catalogdraft", actor.tenant_id, base or "", method, digest)
+        # The same prices with a signature are a different draft, or an earlier unsigned import of
+        # them would hide who published these.
+        kind = f"signed:{signature.key_id}:{signature.revision}" if signature else method
+        identifier = deterministic_id("catalogdraft", actor.tenant_id, base or "", kind, digest)
         existing = await self._repository.get_catalog_draft(actor.tenant_id, identifier)
         if existing:
             return existing
@@ -470,7 +558,17 @@ class PublicCatalogService:
             error=error,
             recovery_revision=recovered_from,
             created_by=actor.object_id,
+            signature=signature,
         )
+        provenance: dict[str, object] = {}
+        if method == "supplied":
+            provenance["signedByMosaic"] = signature is not None
+        if signature:
+            provenance |= {
+                "priceRevision": signature.revision,
+                "keyId": signature.key_id,
+                "sourceCommit": signature.source_commit,
+            }
         try:
             return await self._repository.create_catalog_draft(
                 draft,
@@ -483,6 +581,7 @@ class PublicCatalogService:
                     baseRevision=base,
                     manifestId=draft.manifest_id,
                     error=error,
+                    **provenance,
                 ),
             )
         except ConflictError:
@@ -494,10 +593,40 @@ class PublicCatalogService:
     async def import_bytes(
         self, actor: Actor, data: bytes, base_revision: str | None
     ) -> CatalogDraftView:
+        """Stage a file. One that claims MOSAIC's signature is verified, never read without it."""
+
         await self._base(actor, base_revision)
-        digest = content_hash(data)
         if len(data) > MAX_CATALOG_BYTES:
             raise ValidationError("The catalog JSON exceeds 15 MiB")
+        if not is_signed(data):
+            return await self.draft_view(actor, (await self._stage(actor, data, base_revision)).id)
+        try:
+            signed = open_signed_package(data, self._keys)
+        except (SignedPackageError, PackageNeedsUpgrade) as exc:
+            draft = await self._record(
+                actor, None, base_revision, "supplied", content_hash(data), exc.message
+            )
+            exc.details["draftId"] = draft.id
+            raise
+        return await self.draft_view(
+            actor, (await self._stage_signed(actor, signed, base_revision)).id
+        )
+
+    async def _stage_signed(
+        self, actor: Actor, signed: SignedPackage, base_revision: str | None
+    ) -> CatalogDraft:
+        return await self._stage(
+            actor, signed.payload, base_revision, signature_of(signed.manifest)
+        )
+
+    async def _stage(
+        self,
+        actor: Actor,
+        data: bytes,
+        base_revision: str | None,
+        signature: CatalogSignature | None = None,
+    ) -> CatalogDraft:
+        digest = content_hash(data)
         try:
             package = CatalogPackage.model_validate_json(data)
             validate_source_dates(package, self._now().date())
@@ -510,18 +639,174 @@ class PublicCatalogService:
                     description = "A price or PTU sizing entry cites an unknown source ID"
                 issues.append(f"{location}: {description[:300]}")
             message = "; ".join(issues)
-            draft = await self._record(actor, None, base_revision, "supplied", digest, message)
+            draft = await self._record(
+                actor, None, base_revision, "supplied", digest, message, signature=signature
+            )
             raise ValidationError(
                 "The pricing package is invalid; the active catalog is unchanged",
                 details={"draftId": draft.id, "issues": message},
             ) from exc
         except ValidationError as exc:
-            draft = await self._record(actor, None, base_revision, "supplied", digest, exc.message)
+            draft = await self._record(
+                actor, None, base_revision, "supplied", digest, exc.message, signature=signature
+            )
             raise ValidationError(exc.message, details={"draftId": draft.id}) from exc
-        draft = await self._record(
-            actor, package, base_revision, "supplied", content_hash(canonical_json(package))
+        return await self._record(
+            actor,
+            package,
+            base_revision,
+            "supplied",
+            content_hash(canonical_json(package)),
+            signature=signature,
         )
-        return await self.draft_view(actor, draft.id)
+
+    def _updates_view(
+        self, check: CatalogUpdateCheck | None, drafts: list[CatalogDraft], head: str | None
+    ) -> CatalogUpdatesView:
+        """What to tell an administrator now. A stored result can be out of date: someone may have
+        activated other prices, or upgraded MOSAIC, since the last check."""
+
+        check = check or CatalogUpdateCheck(id="", tenant_id="")
+        view = CatalogUpdatesView(
+            supported=bool(self._keys),
+            online_enabled=check.online_enabled,
+            last_checked_at=check.last_checked_at,
+            state="notChecked",
+        )
+        newest = _newest_signed(drafts)
+        # The newest version this MOSAIC already has. An upgrade can bring one with it.
+        known = max(newest[1].revision if newest else 0, 0 if head else packaged_release().revision)
+        # What the last check found but this MOSAIC was too old to use. It may not be any more.
+        offered = check.offered if check.offered and check.offered.revision > known else None
+        unusable = check.last_result in {"failed", "needsUpgrade"} and check.offered is None
+        if offered and not can_use(offered.minimum_app_version):
+            view.state, view.release, view.message = "needsUpgrade", offered, check.last_message
+            return view
+        if offered:
+            view.message = (
+                f"This MOSAIC can now use version {offered.revision}. Check again to review it."
+            )
+        elif unusable:
+            view.message = check.last_message
+        if newest and newest[0].status == "readyForReview" and newest[0].base_revision == head:
+            view.state, view.release, view.draft_id = "available", newest[1], newest[0].id
+        elif unusable and check.last_result:
+            view.state = check.last_result
+        elif offered:
+            return view  # Something newer is known, so the version in use isn't the latest.
+        elif newest and newest[0].status == "readyForReview":
+            view.message = (
+                f"Your prices changed after version {newest[1].revision} was downloaded. "
+                "Check again to review it."
+            )
+        elif check.last_result == "upToDate" or (newest and newest[0].status == "activated"):
+            view.state = "upToDate"
+            view.release = newest[1] if newest else None
+        return view
+
+    async def _save_check(
+        self, actor: Actor, action: str, changes: dict[str, object], **details: object
+    ) -> CatalogUpdateCheck:
+        current = await self._repository.get_catalog_update_check(actor.tenant_id)
+        current = current or CatalogUpdateCheck(
+            id=catalog_update_check_id(actor.tenant_id), tenant_id=actor.tenant_id
+        )
+        return await self._repository.save_catalog_update_check(
+            current.model_copy(update={**changes, "updated_at": self._now()}),
+            self._audit(actor, action, current.id, **details),
+        )
+
+    async def _current_updates(self, actor: Actor) -> CatalogUpdatesView:
+        check, drafts, head = await asyncio.gather(
+            self._repository.get_catalog_update_check(actor.tenant_id),
+            self._repository.list_catalog_drafts(actor.tenant_id),
+            self._repository.get_catalog_head(actor.tenant_id),
+        )
+        return self._updates_view(check, drafts, head.revision if head else None)
+
+    async def set_online_checks(self, actor: Actor, enabled: bool) -> CatalogUpdatesView:
+        if enabled and not self._keys:
+            raise ConflictError(NO_SIGNING_KEY)
+        await self._save_check(
+            actor,
+            "pricing.catalogOnlineChecksChanged",
+            {"online_enabled": enabled},
+            onlineEnabled=enabled,
+            address=LATEST_URL,
+        )
+        return await self._current_updates(actor)
+
+    async def check_online(self, actor: Actor) -> CatalogUpdatesView:
+        """Look for a newer signed package once, and stage it for review. It activates nothing."""
+
+        if not self._keys:
+            raise ConflictError(NO_SIGNING_KEY)
+        now = self._now()
+        check = await self._repository.get_catalog_update_check(actor.tenant_id)
+        if check is None or not check.online_enabled:
+            raise ConflictError("Online checks are off. Turn them on first.")
+        if check.last_checked_at and now - check.last_checked_at < ONLINE_CHECK_INTERVAL:
+            raise TooSoonError("MOSAIC checked less than a minute ago. Try again in a minute.")
+        # Saved before the download, over the version just read, so only one check runs at a time.
+        await self._repository.save_catalog_update_check(
+            check.model_copy(update={"last_checked_at": now, "updated_at": now}),
+            self._audit(
+                actor, "pricing.catalogUpdateCheckStarted", check.id, address=LATEST_URL
+            ),
+        )
+        result: Literal["upToDate", "available", "needsUpgrade", "failed"]
+        message, offered = None, None
+        try:
+            result = await self._look_online(actor)
+        except PackageNeedsUpgrade as exc:
+            result, message = "needsUpgrade", exc.message
+            offered = signature_of(exc.manifest) if exc.manifest else None
+        except DomainError as exc:
+            result, message = "failed", exc.message
+        await self._save_check(
+            actor,
+            "pricing.catalogUpdateChecked",
+            {"last_result": result, "last_message": message, "offered": offered},
+            result=result,
+            message=message,
+            priceRevision=offered.revision if offered else None,
+        )
+        return await self._current_updates(actor)
+
+    async def _look_online(self, actor: Actor) -> Literal["upToDate", "available"]:
+        if self._updates is None:
+            raise ValidationError("This MOSAIC can't check online. Import a file instead.")
+        data = await self._updates.download()
+        if data is None:
+            return "upToDate"
+        signed = open_signed_package(data, self._keys)
+        revision = signed.manifest.revision
+        head, _ = await self.active_content(actor.tenant_id)
+        newest = _newest_signed(await self._repository.list_catalog_drafts(actor.tenant_id))
+        built_in = packaged_release().revision
+        known = max(built_in, newest[1].revision if newest else 0)
+        if revision < known:
+            raise SignedPackageError(
+                f"The published prices are version {revision}, but this MOSAIC already has version "
+                f"{known}. An older version is never taken from an online check."
+            )
+        if revision == built_in and signed.manifest.sha256 != packaged_release().sha256:
+            raise SignedPackageError(
+                f"The published version {revision} has different prices from version {revision} "
+                "as built into this MOSAIC, so it wasn't used."
+            )
+        if newest and revision == newest[1].revision:
+            if signed.manifest.sha256 != newest[1].sha256:
+                raise SignedPackageError(
+                    f"Version {revision} of the prices changed after MOSAIC first read it, so it "
+                    "wasn't used."
+                )
+            if newest[0].status == "activated":
+                return "upToDate"
+        elif revision == built_in and head is None:
+            return "upToDate"
+        await self._stage_signed(actor, signed, head)
+        return "available"
 
     async def refresh(
         self, actor: Actor, base_revision: str | None, draft_id: str | None
@@ -843,6 +1128,8 @@ class PublicCatalogService:
                     effective_from=max(day, price.effective_from),
                 )
             )
+        # What a reviewer has to look at comes first, however many prices stay the same.
+        changes.sort(key=lambda item: item.change == "unchanged")
         explicit_lines: dict[str, list[PriceEntry]] = {}
         for entry in explicit:
             explicit_lines.setdefault(entry.line_id, []).append(entry)

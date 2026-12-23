@@ -69,7 +69,7 @@ describe('RuntimeEvidence', () => {
     api.recordSelfHostedEvidence.mockResolvedValue({ id: 'evidence_1' })
     show({ appliedStage: 'closed' })
     await userEvent.upload(screen.getByLabelText('Proof run report (.json)'), report({
-      format: 'mosaic-self-hosted-proof/1', publicationId: 'publication_1', rulesRevision: 'self-hosted-chat/1',
+      format: 'mosaic-self-hosted-proof/1', publicationId: 'publication_1', rulesRevision: 'self-hosted-chat/2',
       evidenceScope: 'a'.repeat(64), checkedAt: '2026-12-22T10:00:00Z', results: { ingress: 'confirmed' },
       fence: 'notRun', observedLimits: [], steps: { S1: 'confirmed' }, verifierVersion: '1.0', note: 'stays here',
     }))

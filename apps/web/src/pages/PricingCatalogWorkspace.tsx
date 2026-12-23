@@ -1,422 +1,160 @@
-import {
-  Badge, Button, Checkbox, Field, Input, Link, MessageBar, MessageBarBody,
-  MessageBarTitle, Radio, RadioGroup, Textarea,
-} from '@fluentui/react-components'
-import { ArrowDownloadRegular, ArrowUploadRegular, CloudArrowDownRegular, HistoryRegular } from '@fluentui/react-icons'
+import { Button, MessageBar, MessageBarBody, Spinner, Switch } from '@fluentui/react-components'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
-import { ApiError, useMosaicApi } from '../api'
+import { type ReactNode, useRef, useState } from 'react'
+import { useMosaicApi } from '../api'
 import { ErrorState, Loading } from '../components/AsyncState'
-import { WorkspaceEditorFrame } from '../components/WorkspaceEditorFrame'
-import { completeWorkspaceNavigation } from '../components/WorkspaceLeaveGuard'
-import { formatRate } from '../cost-format'
-import type {
-  PublicCatalogApproval, PublicCatalogDraft, PublicCatalogPreview, PublicCatalogRate,
-  PublicCatalogSource,
-} from '../types'
+import { plural } from '../labels'
+import type { PublicCatalogDraft, PublicCatalogStatus } from '../types'
+import { Mappings, Sources, Trust } from './PricingCatalogParts'
+import { type CatalogStage, PricingCatalogUpdate } from './PricingCatalogUpdate'
+import { dateLabel, timeLabel, today } from './pricing-catalog-format'
+import { usePublicCatalogUpdates } from './usePublicCatalogUpdates'
 import styles from './PricingCatalogWorkspace.module.css'
 
-type Stage = 'validate' | 'review'
 interface Props {
   draftId: string | null
-  stage: Stage
-  onSelectDraft: (id: string | null, stage?: Stage) => void
-  onWorkspaceChange: (editing: boolean) => void
+  stage: CatalogStage
+  onSelectDraft: (id: string | null, stage?: CatalogStage) => void
+  onShowUnpriced: () => void
 }
 
-const today = () => new Date().toISOString().slice(0, 10)
-const cloudName = (cloud: string | null) => cloud === 'commercial' ? 'Azure Commercial' : cloud === 'government' ? 'Azure Government' : cloud ?? 'Unknown cloud'
-function dateLabel(value: string) {
-  return new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', year: 'numeric', month: 'short', day: 'numeric' })
-    .format(new Date(value.length === 10 ? `${value}T00:00:00Z` : value))
-}
-function rateLabel(rate: PublicCatalogRate | null, missing = 'No public rate') {
-  if (!rate) return missing
-  if (rate.ptuHourly != null) return `${formatRate(rate.ptuHourly)} per PTU-hour`
-  return `${formatRate(rate.inputPerMillion)} input${rate.outputPerMillion != null ? ` / ${formatRate(rate.outputPerMillion)} output` : ' / output not listed'} per 1M tokens`
-}
-function sourceMethod(source: PublicCatalogSource) {
-  return source.method === 'supplied' ? 'Administrator supplied' : source.method === 'retail' ? 'Fetched from Retail' : 'Packaged source'
+function Row({ label, action, children }: { label: string; action?: ReactNode; children: ReactNode }) {
+  return <div className={styles.row}><dt>{label}</dt><dd>{children}</dd>{action && <dd className={styles.rowAction}>{action}</dd>}</div>
 }
 
-function Steps({ step }: { step: 1 | 2 | 3 }) {
-  return <ol className={styles.steps} aria-label="Public catalog workflow">
-    {['Acquire', 'Validate', 'Review & activate'].map((label, index) => (
-      <li key={label} aria-current={index + 1 === step ? 'step' : undefined}>
-        <span className={styles.stepNumber}>{index + 1 < step ? '✓' : index + 1}</span>
-        <span>{label}{index + 1 < step ? <span className="sr-only"> complete</span> : null}</span>
-      </li>
-    ))}
-  </ol>
+function PricesInUse({ data }: { data: PublicCatalogStatus }) {
+  const active = data.history.find((item) => item.id === data.revision)
+  if (!data.revision) return <><span>The prices built into this version of MOSAIC</span><span className={styles.muted}>Azure’s list prices on {dateLabel(data.seedLastUpdated)}</span></>
+  const name = data.activeSignature ? `MOSAIC prices, version ${data.activeSignature.revision}` : 'Prices your administrators reviewed'
+  return <><span>{name}{active && `, ${active.effectiveFrom > today() ? 'starting' : 'since'} ${dateLabel(active.effectiveFrom)}`}</span>
+    {active && <span className={styles.muted}>{active.note}</span>}</>
 }
 
-function Sources({ sources }: { sources: PublicCatalogSource[] }) {
-  return <ul className={styles.sources} aria-label="Public catalog sources">
-    {sources.map((source) => <li key={source.id}>
-      <div className={styles.sourceHeading}>
-        <Link href={source.url} target="_blank" rel="noreferrer">{source.title}</Link>
-        <Badge appearance="tint" color={source.method === 'supplied' ? 'warning' : 'informative'}>{sourceMethod(source)}</Badge>
-      </div>
-      <span className={styles.muted}>{source.method === 'supplied' ? 'Claimed source-read date' : 'Source-read date'}: {dateLabel(source.retrievedOn)} ({source.ageDays} days ago).
-        {source.acquiredAt ? ` Acquired ${dateLabel(source.acquiredAt)}.` : ''}</span>
-      {source.method === 'supplied' && <span className={styles.muted}>Not independently fetched or verified by MOSAIC. Inspect the supplied evidence before activation.</span>}
-    </li>)}
-  </ul>
+function NewPrices({ data }: { data: PublicCatalogStatus }) {
+  const api = useMosaicApi()
+  const { updates } = data
+  const { release, draftId } = updates
+  const day = today()
+  const waiting = updates.state === 'available'
+  const plan = useQuery({
+    queryKey: ['pricing', 'catalog-preview', draftId, day, 'counts'],
+    queryFn: () => api.previewPublicCatalog(draftId!, day), enabled: waiting && Boolean(draftId), retry: false,
+  })
+  if (waiting && release) return <>
+    <span className={styles.status}><strong>Version {release.revision} is ready to review</strong><Trust signed /></span>
+    <span className={styles.muted}>{plan.data && `${plural(plan.data.added, 'new price')}, ${plan.data.changed} changed. `}Published {dateLabel(release.publishedAt)}.</span>
+    {updates.message && <span className={styles.muted}>{updates.message}</span>}</>
+  if (updates.state === 'needsUpgrade') return <>
+    <strong>{release ? `Version ${release.revision} needs a newer MOSAIC` : 'New prices need a newer MOSAIC'}</strong>
+    <span className={styles.muted}>{updates.message}</span></>
+  if (!updates.supported) return <span>This version of MOSAIC can’t check online yet. You can still import a file.</span>
+  if (!updates.onlineEnabled) return <span>Online checks are off.</span>
+  const checked = updates.lastCheckedAt && <span className={styles.muted}>Checked {timeLabel(updates.lastCheckedAt)}</span>
+  if (updates.state === 'failed') return <><strong>The last check didn’t work</strong><span className={styles.muted}>{updates.message} Your prices haven’t changed.</span>{checked}</>
+  return <><span>{updates.state === 'upToDate' ? 'You have the latest prices.' : updates.message ?? (updates.lastCheckedAt ? 'Check again to see if there are new prices.' : 'Not checked yet.')}</span>{checked}</>
 }
 
-function Evidence({ draft }: { draft: PublicCatalogDraft }) {
-  const [visibleMappings, setVisibleMappings] = useState(100)
-  const [visibleEvidence, setVisibleEvidence] = useState(100)
-  return <section className={styles.panel} aria-labelledby="catalog-source-heading">
-    <h3 id="catalog-source-heading">Source evidence & freshness</h3>
-    <Sources sources={draft.sources} />
-    {draft.evidence.length > 0 && <details className={styles.disclosure}>
-      <summary>Supplied numeric evidence ({draft.evidence.length})</summary>
-      <p className={styles.muted}>These are administrator-supplied source assertions, not an independent verification of a provider price.</p>
-      <div className={styles.evidence}>
-        {draft.evidence.slice(0, visibleEvidence).map((item, index) => <article key={`${item.sourceId}-${index}`}>
-          <strong>{cloudName(item.cloud)}</strong>
-          <p>{item.excerpt}</p>
-          <span className={styles.muted}>Source: {draft.sources.find((source) => source.id === item.sourceId)?.title ?? item.sourceId}</span>
-        </article>)}
-      </div>
-      {visibleEvidence < draft.evidence.length && <Button onClick={() => setVisibleEvidence((value) => value + 100)}>Show 100 more evidence excerpts</Button>}
-    </details>}
-    <details className={styles.disclosure}>
-      <summary>Model and meter mappings ({draft.mappings.length})</summary>
-      <div className={styles.scroll} tabIndex={0} role="region" aria-label="Model and meter mappings">
-        <table className={styles.table}><thead><tr><th>Cloud / model</th><th>Type / units</th><th>Exact product / meters</th></tr></thead><tbody>
-          {draft.mappings.slice(0, visibleMappings).map((mapping, index) => <tr key={index}>
-            <td><strong>{mapping.model}</strong><small>{cloudName(mapping.cloud)} · {mapping.publisher} · {mapping.version ?? 'Any version'}</small></td>
-            <td>{mapping.deploymentType ?? 'Any supported type'}<small>{mapping.kind === 'ptu' ? 'PTU-hours' : 'Tokens'}</small></td>
-            <td>{mapping.meters ? <>{mapping.meters.product}<small>{[mapping.meters.input, mapping.meters.output, mapping.meters.cachedInput, mapping.meters.provisioned].filter(Boolean).join(' / ')}</small></> : 'No public meter mapping'}{mapping.availabilitySource && <small><Link href={mapping.availabilitySource.url} target="_blank" rel="noreferrer">Availability evidence only</Link> · {dateLabel(mapping.availabilitySource.retrievedOn)}</small>}</td>
-          </tr>)}
-        </tbody></table>
-      </div>
-      {visibleMappings < draft.mappings.length && <Button onClick={() => setVisibleMappings((value) => value + 100)}>Show 100 more mappings</Button>}
-    </details>
-  </section>
+function draftSource(draft: PublicCatalogDraft) {
+  if (draft.signature) return `MOSAIC, version ${draft.signature.revision}`
+  return draft.method === 'retail' ? 'Azure' : draft.method === 'recovery' ? 'Earlier prices' : 'File, not signed by MOSAIC'
 }
 
-function Changes({ preview }: { preview: PublicCatalogPreview }) {
-  return <section aria-labelledby="catalog-changes-heading">
-    <div className={styles.sectionHeading}><h3 id="catalog-changes-heading">Review public-price changes</h3>
-      <span className={styles.muted}>{preview.added} added · {preview.changed} changed · {preview.unchanged} unchanged</span>
-    </div>
-    <div className={styles.scroll} tabIndex={0} role="region" aria-label="Proposed public-price changes">
-      <table className={styles.table} aria-label="Public-price changes"><thead><tr>
-        <th>Model / exact price scope</th><th>Cloud / region</th><th>Current → proposed</th><th>Change / effective date</th>
-      </tr></thead><tbody>{preview.changes.map((item) => <tr key={item.price.id}>
-        <td><strong>{item.price.model}</strong><small>{item.price.publisher ?? 'Publisher not stated'} · {item.price.version ?? 'Any version'}</small><small>{item.price.deploymentType ?? 'Any supported type'}</small></td>
-        <td>{cloudName(item.price.cloud)}<small>{item.price.regions?.join(', ') ?? 'Every matching region'}</small></td>
-        <td className={styles.rates}><span className={styles.muted}>{rateLabel(item.previous, item.previousLabel)} →</span><strong>{rateLabel(item.price)}</strong>
-          {item.price.cachedInputPerMillion != null && <small>Cached input: {formatRate(item.price.cachedInputPerMillion)} / 1M; measured prompts still use ordinary input pricing.</small>}
-        </td>
-        <td><Badge appearance="tint" color={item.change === 'added' ? 'success' : item.change === 'changed' ? 'informative' : 'subtle'}>{item.change === 'unchanged' ? 'Unchanged rate' : item.change === 'added' ? 'Added' : 'Changed'}</Badge>
-          <small>{dateLabel(item.effectiveFrom)}</small><small>Source effective {dateLabel(item.price.effectiveFrom)}</small></td>
-      </tr>)}</tbody></table>
-    </div>
-    {preview.totalChanges === 0 && <p>No numeric rates are proposed. Validated model/meter definitions may still be activated; missing rates remain unpriced.</p>}
-    <p className={styles.muted}>{preview.changes.length} of {preview.totalChanges} proposed public-price rows shown. Manual and approved billing rates are not replaced.</p>
-  </section>
-}
-
-function Effects({ preview }: { preview: PublicCatalogPreview }) {
-  const before = preview.coverage.reduce((sum, item) => sum + item.pricedBefore, 0)
-  const after = preview.coverage.reduce((sum, item) => sum + item.pricedAfter, 0)
-  const total = preview.coverage.reduce((sum, item) => sum + item.deployments, 0)
-  return <aside className={styles.effects} aria-label="Catalog activation effects">
-    <section className={styles.panel}>
-      <h3>What activation changes</h3>
-      <p><strong>{preview.added + preview.changed}</strong> public-price updates</p>
-      <h4>Deployed coverage</h4>
-      <dl className={styles.coverage}>{preview.coverage.map((row) => <div key={row.cloud}><dt>{cloudName(row.cloud)}</dt><dd>{row.pricedAfter} / {row.deployments}</dd></div>)}</dl>
-      <p className={styles.muted}>{after} of {total} deployments priced after activation; {before} before. Catalog entries do not create end-user offerings.</p>
-    </section>
-    <section className={styles.panel}>
-      <h3>What stays unchanged</h3>
-      <p><strong>{preview.protectedManual} manual & {preview.protectedBilling} billing rates</strong> retained under the existing matching rules.</p>
-      <p className={styles.muted}>{preview.retained} existing price versions retained.</p>
-      <p className={styles.muted}>No model deployments, endpoint bindings, publications, grants, or billing connections change.</p>
-    </section>
-  </aside>
-}
-
-function GuidedReview({ draftId, stage, onSelectDraft }: Omit<Props, 'onWorkspaceChange'> & { draftId: string }) {
+function History({ data, onOpen }: { data: PublicCatalogStatus; onOpen: (id: string) => void }) {
   const api = useMosaicApi()
   const client = useQueryClient()
-  const initialDate = useRef(today())
-  const [effectiveFrom, setEffectiveFrom] = useState(initialDate.current)
-  const [note, setNote] = useState('')
-  const [acknowledged, setAcknowledged] = useState(false)
-  const [backdateAcknowledged, setBackdateAcknowledged] = useState(false)
-  const [offset, setOffset] = useState(0)
-  const [uncertain, setUncertain] = useState(false)
-  const [confirmedId, setConfirmedId] = useState<string | null>(null)
-  const [statusMessage, setStatusMessage] = useState('')
-  const submitted = useRef<PublicCatalogApproval | null>(null)
-  const result = useRef<HTMLDivElement>(null)
-  const draft = useQuery({ queryKey: ['pricing', 'catalog-draft', draftId], queryFn: () => api.getPublicCatalogDraft(draftId) })
-  const validDate = /^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom) && !Number.isNaN(Date.parse(`${effectiveFrom}T00:00:00Z`))
-  const preview = useQuery({
-    queryKey: ['pricing', 'catalog-preview', draftId, effectiveFrom, offset],
-    queryFn: () => api.previewPublicCatalog(draftId, effectiveFrom, offset),
-    enabled: !confirmedId && stage === 'review' && validDate && draft.data?.status === 'readyForReview',
-    retry: false,
-  })
-  async function invalidatePricing() {
-    await Promise.all(['pricing', 'analytics', 'dashboard', 'budgets'].map((key) => client.invalidateQueries({
-      queryKey: [key], predicate: (query) => query.queryKey[1] !== 'catalog-preview',
-    })))
-  }
-  const activate = useMutation({
-    mutationFn: (approval: PublicCatalogApproval) => api.activatePublicCatalog(draftId, approval),
-    retry: false,
-    onSuccess: async (activation) => {
-      client.setQueryData<PublicCatalogDraft>(['pricing', 'catalog-draft', draftId],
-        (saved) => saved ? { ...saved, status: 'activated', activationId: activation.id } : saved)
-      setConfirmedId(activation.id)
-      setUncertain(false); setStatusMessage('Catalog activation recorded.')
-      await invalidatePricing()
-    },
-    onError: (error) => {
-      if (!(error instanceof ApiError) || error.status >= 500) setUncertain(true)
-    },
-  })
-  const fetchMappings = useMutation({
-    mutationFn: () => api.refreshPublicCatalog(draft.data?.baseRevision ?? null, draftId),
-    retry: false,
+  const again = useMutation({
+    mutationFn: (revision: string) => api.recoverPublicCatalog(revision), retry: false,
     onSuccess: async (created) => {
       await client.invalidateQueries({ queryKey: ['pricing', 'catalog'] })
-      completeWorkspaceNavigation(() => onSelectDraft(created.id, 'validate'))
+      onOpen(created.id)
     },
   })
-  const checking = useMutation({
-    mutationFn: () => api.getPublicCatalogDraft(draftId),
-    onSuccess: async (latest) => {
-      client.setQueryData(['pricing', 'catalog-draft', draftId], latest)
-      setStatusMessage(latest.status === 'activated'
-        ? 'The activation is recorded. No retry is needed.'
-        : 'No activation is recorded yet. Check again, or explicitly retry the identical reviewed activation.')
-      if (latest.status === 'activated') { setConfirmedId(latest.activationId); activate.reset(); setUncertain(false); await invalidatePricing() }
-    },
-  })
-  const recorded = Boolean(confirmedId) || draft.data?.status === 'activated' || activate.isSuccess
-  const pending = activate.isPending || fetchMappings.isPending || checking.isPending
-  const backdated = preview.data?.backdated ?? effectiveFrom < today()
-  const stale = activate.error instanceof ApiError && activate.error.status === 409
-  const dirty = !recorded && (Boolean(note || acknowledged || backdateAcknowledged) || effectiveFrom !== initialDate.current || uncertain)
-  const activationBlocked = !preview.data || !preview.isSuccess || preview.isFetching || !validDate ||
-    !note.trim() || !acknowledged || (backdated && !backdateAcknowledged) || stale
-  useEffect(() => { if (recorded) result.current?.focus() }, [recorded])
-
-  function submit() {
-    if (!preview.data || !draft.data || uncertain) return
-    const approval: PublicCatalogApproval = {
-      draftVersion: preview.data.draft.version, baseRevision: preview.data.baseRevision,
-      previewDigest: preview.data.previewDigest, effectiveFrom, note: note.trim(),
-      acknowledgeSourceAndGaps: acknowledged, acknowledgeBackdateImpact: backdateAcknowledged,
-    }
-    submitted.current = approval
-    activate.mutate(approval)
+  const source = (draftId: string) => {
+    const draft = data.drafts.find((item) => item.id === draftId)
+    return draft && draftSource(draft)
   }
-  async function reload() {
-    activate.reset()
-    setAcknowledged(false)
-    setBackdateAcknowledged(false)
-    await Promise.all([draft.refetch(), preview.refetch(), client.invalidateQueries({ queryKey: ['pricing', 'catalog'] })])
-  }
-  if (draft.isPending) return <Loading label="Loading catalog draft" />
-  if (draft.isError) return <><ErrorState error={draft.error} /><Button onClick={() => onSelectDraft(null)}>Back to catalog</Button></>
-  const current = draft.data
-  return <WorkspaceEditorFrame
-    className={styles.workspace}
-    title={recorded ? 'Catalog activation recorded' : stage === 'validate' ? 'Validate public catalog' : 'Review public catalog'}
-    description="Source evidence, coverage and price effects stay separate from the explicit activation decision."
-    backLabel="Back to catalog" onBack={() => onSelectDraft(null)} onCancel={recorded || stage === 'review' ? undefined : () => onSelectDraft(null)}
-    dirty={dirty} pending={pending} pendingLabel={activate.isPending ? 'Recording catalog activation…' : 'Checking public catalog…'}
-    error={(activate.error ?? fetchMappings.error ?? checking.error)?.message}
-    errorKey={activate.submittedAt + fetchMappings.submittedAt + checking.submittedAt}
-    primaryAction={!recorded && !uncertain && current.status !== 'invalid' && stage === 'validate'
-      ? { label: 'Review changes', onClick: () => completeWorkspaceNavigation(() => onSelectDraft(draftId, 'review')) }
-      : undefined}
-  >
-    {(requestLeave) => <>
-    <Steps step={stage === 'validate' ? 2 : 3} />
-    {statusMessage && <MessageBar intent="info"><MessageBarBody>{statusMessage}</MessageBarBody></MessageBar>}
-    {recorded && <div ref={result} tabIndex={-1} role="status" aria-label="Catalog activation result"><MessageBar intent="success"><MessageBarBody><MessageBarTitle>Activation is recorded</MessageBarTitle>
-      Source dates and the reviewed effective date remain distinct. Earlier days change only for an acknowledged correction; inspect the dated history in Public catalog.
-    </MessageBarBody></MessageBar></div>}
-    {current.error && <MessageBar intent="error"><MessageBarBody>{current.error} The last usable catalog is unchanged. Return to Public catalog to retry or import corrected data.</MessageBarBody></MessageBar>}
-    {stage === 'validate' && !recorded && <section className={styles.panel}>
-      <div className={styles.sectionHeading}><h3>Validation result</h3><Badge appearance="tint" color={current.status === 'invalid' ? 'danger' : 'success'}>{current.status === 'invalid' ? 'Invalid acquisition' : 'Ready for review'}</Badge></div>
-      <p>{current.definitions} model/meter definitions · {current.prices} public-price rows · {current.sources.length} sources.</p>
-      <p className={styles.muted}>Schema, required units, source references and declared cloud scopes were checked. Integrity validation is not independent proof of a supplied source or complete provider coverage.</p>
-      <p className={styles.muted}>Existing Government records and provenance are retained unless a supported, explicitly reviewed replacement is activated. Missing rates are not zero and never fall back to another cloud.</p>
-      {current.method === 'supplied' && <Button icon={<CloudArrowDownRegular />} disabled={pending}
-        onClick={() => { if (!pending) fetchMappings.mutate() }}>Fetch Commercial prices using these mappings</Button>}
-    </section>}
-    {(stage === 'validate' || recorded) && <Evidence draft={current} />}
-    {current.missingPrices.length > 0 && <MessageBar intent="warning"><MessageBarBody><MessageBarTitle>{current.missingPrices.length} mappings have no newly sourced rate</MessageBarTitle>
-      Prior usable rates and their original source dates are retained; otherwise these combinations remain unpriced.
-      <details className={styles.disclosure}><summary>Missing sourced prices</summary><ul>{current.missingPrices.map((item) => <li key={item}>{item}</li>)}</ul></details>
-    </MessageBarBody></MessageBar>}
-    {stage === 'review' && !recorded && <>
-      {preview.isPending && validDate && <Loading label="Preparing the current pricing preview" />}
-      {preview.isError && <><ErrorState error={preview.error} /><p className={styles.muted}>If another catalog was activated, return to Public catalog and create a draft against that revision. No stale draft can replace it.</p><Button onClick={() => { void reload() }}>Reload and review</Button></>}
-      {preview.data && !preview.isError && <div className={styles.reviewGrid}>
-        <div className={styles.reviewMain}>
-          <Evidence draft={current} />
-          <Changes preview={preview.data} />
-          {preview.data.totalGaps > 0 && <MessageBar intent="warning"><MessageBarBody><MessageBarTitle>{preview.data.totalGaps} deployments remain unpriced</MessageBarTitle>
-            Missing facts, unsupported dimensions and absent rates stay visible. No zero price or cross-cloud fallback will be used.
-          </MessageBarBody></MessageBar>}
-          <details className={styles.disclosure}><summary>Unpriced deployment details ({preview.data.totalGaps})</summary>
-            <ul className={styles.gaps}>{preview.data.gaps.map((gap) => <li key={gap.key}><strong>{gap.model ?? 'Unknown model'} · {cloudName(gap.cloud)}</strong><span>{gap.region ?? 'Region unknown'} · {gap.deploymentType ?? 'Type unknown'}</span><span>{gap.message}</span></li>)}</ul>
-          </details>
-          {preview.data.nextOffset !== null || offset > 0 ? <div className={styles.actions}>
-            <Button disabled={offset === 0 || uncertain} onClick={() => setOffset(Math.max(0, offset - 100))}>Previous rows</Button>
-            <Button disabled={preview.data.nextOffset === null || uncertain} onClick={() => { if (preview.data.nextOffset !== null) setOffset(preview.data.nextOffset) }}>Next rows</Button>
-          </div> : null}
-        </div>
-        <Effects preview={preview.data} />
-      </div>}
-      <section className={styles.confirmation} aria-label="Public catalog activation controls">
-        <Field label="Effective from (UTC)" required validationMessage={!validDate ? 'Choose a valid UTC date.' : undefined} validationState={!validDate ? 'error' : 'none'}>
-          <Input type="date" value={effectiveFrom} disabled={pending || uncertain} onChange={(_, data) => {
-            setEffectiveFrom(data.value); setAcknowledged(false); setBackdateAcknowledged(false); setOffset(0); activate.reset()
-          }} />
-        </Field>
-        <Field label="Activation note" required><Textarea value={note} maxLength={500} disabled={pending || uncertain} onChange={(_, data) => setNote(data.value)} resize="vertical" /></Field>
-        <div className={styles.confirmationText}>
-          <p className={styles.muted}>{!validDate ? 'Choose a valid UTC effective date before reviewing activation.' : effectiveFrom === today() ? "Today's whole-day cost estimates may change; earlier days retain their rates." : backdated ? `This correction can reprice ${dateLabel(effectiveFrom)} through today. Historical reports and budget status may change.` : 'Today and earlier days keep their rates. Public changes apply no earlier than the selected and source effective dates.'}</p>
-          <Checkbox checked={acknowledged} disabled={pending || uncertain} onChange={(_, data) => setAcknowledged(data.checked === true)} label="I reviewed the source evidence, protected rates, and remaining coverage gaps." />
-          {backdated && <Checkbox checked={backdateAcknowledged} disabled={pending || uncertain} onChange={(_, data) => setBackdateAcknowledged(data.checked === true)} label="I acknowledge that this backdated correction changes historical costs and can change budget blocking." />}
-        </div>
-      </section>
-      {stale && <Button onClick={() => { void reload() }}>Reload and review</Button>}
-      {uncertain && <MessageBar intent="warning"><MessageBarBody><MessageBarTitle>Activation outcome is not confirmed</MessageBarTitle>
-        Check the saved draft before another write. Editable approval fields are locked.
-        <div className={styles.actions}><Button onClick={() => checking.mutate()} disabled={checking.isPending}>Check activation status</Button>
-          {statusMessage.startsWith('No activation') && submitted.current && <Button disabled={pending} onClick={() => { if (submitted.current) activate.mutate(submitted.current) }}>Retry identical reviewed activation</Button>}</div>
-      </MessageBarBody></MessageBar>}
-      <div className={styles.activationFooter}>
-        <p className={styles.footerNote}>Activation is audited. Restore previous public rates as a new dated activation, without erasing intervening history. The existing budget worker evaluates new spend at its next check; this action does not write gateway access policies.</p>
-        <div className={styles.actions}>
-          <Button disabled={pending} onClick={() => requestLeave(() => onSelectDraft(null))}>Cancel</Button>
-          {!uncertain && <Button appearance="primary" disabled={activationBlocked} disabledFocusable={pending}
-            onClick={() => { if (!pending && !activationBlocked) submit() }}>Activate catalog</Button>}
-        </div>
-      </div>
-    </>}
-    </>}
-  </WorkspaceEditorFrame>
+  return <section className={styles.panel} aria-labelledby="catalog-history">
+    <h3 id="catalog-history">History</h3>
+    {again.isError && <ErrorState error={again.error} />}
+    {data.history.length === 0 ? <p className={styles.muted}>MOSAIC has only used its built-in prices.</p>
+      : <div className={styles.scroll} tabIndex={0} role="region" aria-label="Prices used">
+        <table className={styles.table} aria-label="Prices used"><thead><tr><th scope="col">From</th><th scope="col">Prices</th><th scope="col">Note</th><th scope="col"><span className="sr-only">Action</span></th></tr></thead><tbody>
+          {data.history.map((item) => <tr key={item.id}>
+            <th scope="row">{dateLabel(item.effectiveFrom)}<small>Saved {dateLabel(item.createdAt)}{item.backdated && ', changed past costs'}</small></th>
+            <td>{item.recoveredFrom ? 'Earlier prices' : source(item.draftId) ?? 'Reviewed prices'}</td>
+            <td>{item.note}</td>
+            <td>{item.id === data.revision ? <span className={styles.muted}>{item.effectiveFrom > today() ? 'Scheduled' : 'In use'}</span>
+              : <Button size="small" disabled={again.isPending} onClick={() => again.mutate(item.id)}>Use again</Button>}</td>
+          </tr>)}
+        </tbody></table></div>}
+    {data.drafts.length > 0 && <details className={styles.fold}><summary>Imports and checks ({data.drafts.length})</summary>
+      <div className={styles.scroll} tabIndex={0} role="region" aria-label="Imports and checks">
+        <table className={styles.table} aria-label="Imports and checks"><thead><tr><th scope="col">Date</th><th scope="col">From</th><th scope="col">Result</th><th scope="col"><span className="sr-only">Action</span></th></tr></thead><tbody>
+          {data.drafts.map((draft) => <tr key={draft.id}>
+            <th scope="row">{dateLabel(draft.acquiredAt)}</th><td>{draftSource(draft)}</td>
+            <td>{draft.status === 'activated' ? 'Used' : draft.status === 'invalid' ? draft.error ?? 'Couldn’t be used' : draft.baseRevision === data.revision ? 'Ready to review' : 'Out of date. Your prices changed since.'}</td>
+            <td>{(draft.status === 'activated' || (draft.status === 'readyForReview' && draft.baseRevision === data.revision))
+              && <Button size="small" onClick={() => onOpen(draft.id)}>{draft.status === 'activated' ? 'Details' : 'Review'}</Button>}</td>
+          </tr>)}
+        </tbody></table></div></details>}
+  </section>
 }
 
-export function PricingCatalogWorkspace({ draftId, stage, onSelectDraft, onWorkspaceChange }: Props) {
+export function PricingCatalogWorkspace({ draftId, stage, onSelectDraft, onShowUnpriced }: Props) {
   const api = useMosaicApi()
-  const client = useQueryClient()
-  const [acquiring, setAcquiring] = useState(false)
-  const [mode, setMode] = useState<'import' | 'retail'>('import')
-  const [file, setFile] = useState<File | null>(null)
-  const [fileError, setFileError] = useState('')
+  const [choosing, setChoosing] = useState(false)
+  const [panel, setPanel] = useState<'history' | 'sources' | null>(null)
   const [offset, setOffset] = useState(0)
-  const status = useQuery({ queryKey: ['pricing', 'catalog', offset], queryFn: () => api.getPublicCatalog(offset) })
-  const template = useQuery({ queryKey: ['pricing', 'catalog-template'], queryFn: api.getPublicCatalogTemplate, enabled: acquiring && mode === 'import' })
-  useEffect(() => {
-    onWorkspaceChange(acquiring || Boolean(draftId))
-    return () => onWorkspaceChange(false)
-  }, [acquiring, draftId, onWorkspaceChange])
-  async function openDraft(created: PublicCatalogDraft) {
-    await client.invalidateQueries({ queryKey: ['pricing', 'catalog'] })
-    completeWorkspaceNavigation(() => {
-      setAcquiring(false); setFile(null)
-      onSelectDraft(created.id, 'validate')
-    })
-  }
-  const acquisition = useMutation({
-    mutationFn: async () => {
-      if (!status.data) throw new Error('Load the current catalog before acquisition.')
-      const baseRevision = status.data.revision
-      if (mode === 'retail') return api.refreshPublicCatalog(baseRevision)
-      if (!file || fileError) throw new Error(fileError || 'Choose a JSON pricing package.')
-      return api.importPublicCatalog(await file.text(), baseRevision)
-    },
-    retry: false, onSuccess: openDraft,
+  const updateButton = useRef<HTMLButtonElement>(null)
+  const { online, check } = usePublicCatalogUpdates()
+  // The rows always describe the newest page. Paging changes only the open panel.
+  const status = useQuery({ queryKey: ['pricing', 'catalog', 0], queryFn: () => api.getPublicCatalog(0) })
+  const older = useQuery({
+    queryKey: ['pricing', 'catalog', offset], queryFn: () => api.getPublicCatalog(offset),
+    placeholderData: (previous) => previous,
   })
-  const recover = useMutation({
-    mutationFn: (revision: string) => api.recoverPublicCatalog(revision), retry: false, onSuccess: openDraft,
-  })
-  function start(nextMode: 'import' | 'retail') {
-    if (acquisition.isPending) return
-    setMode(nextMode); setAcquiring(true); setFile(null); setFileError(''); acquisition.reset()
-  }
-  function download(kind: 'example' | 'schema') {
-    if (!template.data) return
-    const url = URL.createObjectURL(new Blob([JSON.stringify(template.data[kind], null, 2)], { type: 'application/json' }))
-    const anchor = document.createElement('a')
-    anchor.href = url; anchor.download = `mosaic-public-catalog-${kind}.json`; anchor.click()
-    URL.revokeObjectURL(url)
-  }
-  if (draftId) return <GuidedReview key={draftId} draftId={draftId} stage={stage} onSelectDraft={onSelectDraft} />
-  if (acquiring) return <WorkspaceEditorFrame
-    className={styles.workspace} title="Acquire public pricing data"
-    description="Prepare a draft from a fixed public source or a versioned package. Acquisition never activates prices."
-    backLabel="Back to catalog" onBack={() => setAcquiring(false)} onCancel={() => setAcquiring(false)}
-    dirty={Boolean(file) || mode === 'retail'} pending={acquisition.isPending}
-    pendingLabel={mode === 'retail' ? 'Fetching and validating bounded Commercial public data…' : 'Importing and validating the pricing package…'}
-    error={acquisition.error?.message} errorKey={acquisition.submittedAt}
-    primaryAction={{ label: mode === 'import' ? 'Import & validate' : 'Fetch & validate', onClick: () => acquisition.mutate(), disabled: !status.data || status.isError || (mode === 'import' && (!file || Boolean(fileError))) }}
-  >
-    <Steps step={1} />
-    <Field label="Acquisition method"><RadioGroup value={mode} disabled={acquisition.isPending} onChange={(_, data) => { if (!acquisition.isPending) { setMode(data.value === 'retail' ? 'retail' : 'import'); acquisition.reset() } }}>
-      <Radio value="import" label="Import pricing package" /><Radio value="retail" label="Fetch Commercial prices" />
-    </RadioGroup></Field>
-    <MessageBar intent="info"><MessageBarBody>The documented Retail API scope is Commercial. New Government numeric rates require explicit authoritative Government price evidence, not availability documentation or a matching Commercial meter. Existing Government records and provenance remain intact.</MessageBarBody></MessageBar>
-    {mode === 'import' ? <>
-      <Field label="Pricing package (.json)" required validationMessage={fileError || 'UTF-8 JSON, at most 15 MiB. No archives, scripts, billing exports, or credentials.'} validationState={fileError ? 'error' : 'none'}>
-        <input type="file" className={styles.fileInput} aria-label="Pricing package (.json)" accept=".json,application/json" disabled={acquisition.isPending} onChange={(event) => {
-          if (acquisition.isPending) return
-          const selected = event.target.files?.[0] ?? null
-          setFile(selected)
-          setFileError(selected && selected.size > 15 * 1024 * 1024 ? 'The JSON file exceeds 15 MiB.' : selected && !selected.name.toLowerCase().endsWith('.json') ? 'Choose a .json pricing package.' : '')
-          acquisition.reset()
-        }} />
-      </Field>
-      <p className={styles.muted}>Use the versioned schema for exact cloud, model/version, publisher, deployment type, region, token/PTU units, sources and dates. Imported source-read dates are administrator assertions, not independent freshness verification.</p>
-      {template.isError && <ErrorState error={template.error} />}
-      <div className={styles.actions}><Button icon={<ArrowDownloadRegular />} disabled={!template.data} onClick={() => download('example')}>Download fictional example</Button><Button disabled={!template.data} onClick={() => download('schema')}>Download JSON schema</Button></div>
-    </> : <section className={styles.panel}><h3>Explicit public-source acquisition</h3><p>The API fetches the current Commercial model/product mappings from prices.azure.com with bounded paging, time, rows and response size. No subscription credential, billing account, or scheduler is used.</p><p className={styles.muted}>New mappings can be imported and validated first, then used for a Commercial fetch. Unknown meters or missing prices are not guessed.</p></section>}
-  </WorkspaceEditorFrame>
-  if (status.isPending) return <Loading label="Loading public pricing catalog" />
-  if (status.isError) return <><ErrorState error={status.error} /><Button onClick={() => { void status.refetch() }}>Retry catalog status</Button></>
+  // Only when there is nothing to show. A failed refresh must not close an update someone is filling in.
+  if (!status.data) return status.isError
+    ? <><ErrorState error={status.error} /><Button onClick={() => { void status.refetch() }}>Try again</Button></>
+    : <Loading label="Loading the public catalog" />
   const data = status.data
-  return <div className={styles.overview}>
-    <div className={styles.overviewHeading}>
-      <div><h2>Public catalog</h2><p className={styles.muted}>Maintain sourced reference prices without redeploying MOSAIC. Manual and approved billing-derived rates remain protected.</p></div>
-      <div className={styles.actions}><Button icon={<CloudArrowDownRegular />} onClick={() => start('retail')}>Fetch Commercial prices</Button><Button appearance="primary" icon={<ArrowUploadRegular />} onClick={() => start('import')}>Import pricing package</Button></div>
+  const page = older.data ?? data
+  const { updates } = data
+  const problem = online.error ?? check.error ?? status.error ?? older.error
+  const toggle = (name: 'history' | 'sources') => { setPanel(panel === name ? null : name); setOffset(0) }
+  const open = (id: string) => onSelectDraft(id, 'validate')
+  return <div className={styles.stack}>
+    <div className={styles.top}>
+      <div><h2>Public catalog</h2><p className={styles.muted}>List prices MOSAIC uses when you haven’t entered or approved your own.</p></div>
+      <Button ref={updateButton} appearance="primary" size="large" onClick={() => setChoosing(true)}>Update prices</Button>
     </div>
-    <MessageBar intent="info"><MessageBarBody>{data.revision ? 'A reviewed runtime catalog is active.' : 'The packaged baseline is active; no runtime public catalog has been activated.'} An import or failed attempt never replaces the last usable catalog. Pricing data does not deploy or publish models.</MessageBarBody></MessageBar>
-    <dl className={styles.facts}><div><dt>Catalog state</dt><dd>{data.revision ? 'Reviewed runtime catalog' : 'Packaged baseline'}</dd></div><div><dt>Packaged seed read</dt><dd>{dateLabel(data.seedLastUpdated)}</dd></div><div><dt>Model/meter definitions</dt><dd>{data.definitions}</dd></div><div><dt>Deployed coverage today</dt><dd>{data.pricedDeployments} / {data.deployments}</dd></div></dl>
-    <section className={styles.panel}><h3>Source evidence & freshness</h3><Sources sources={data.sources} /></section>
-    <details className={styles.disclosure}><summary>Reference models and mappings ({data.definitions})</summary>
-      <p className={styles.muted}>Availability evidence is not a numeric rate or an end-user offering. Definitions without supported public meters remain visibly unmapped; manual prices are separate.</p>
-      <div className={styles.scroll} tabIndex={0} role="region" aria-label="Reference model definitions"><table className={styles.table}><thead><tr><th>Model / cloud</th><th>Deployment type</th><th>Public mapping / availability evidence</th></tr></thead><tbody>
-        {data.mappings.map((mapping, index) => <tr key={index}><td><strong>{mapping.model}</strong><small>{cloudName(mapping.cloud)} · {mapping.version ?? 'Any version'}</small></td><td>{mapping.deploymentType ?? 'Any supported type'}</td><td>{mapping.meters?.product ?? 'No public meter mapping'}{mapping.availabilitySource && <small><Link href={mapping.availabilitySource.url} target="_blank" rel="noreferrer">Availability evidence only</Link> · {dateLabel(mapping.availabilitySource.retrievedOn)}</small>}</td></tr>)}
-      </tbody></table></div><p className={styles.muted}>{data.mappings.length} definitions shown on this page.</p>
-    </details>
-    <section><h3>Acquisition attempts</h3><div className={styles.scroll} tabIndex={0} role="region" aria-label="Public catalog acquisitions">
-      <table className={styles.table} aria-label="Public catalog acquisitions"><thead><tr><th>Acquired</th><th>Method / state</th><th>Result</th><th>Action</th></tr></thead><tbody>
-        {data.drafts.map((draft) => <tr key={draft.id}><td>{dateLabel(draft.acquiredAt)}</td><td>{draft.method === 'retail' ? 'Commercial Retail fetch' : draft.method === 'recovery' ? 'Recovery draft' : 'JSON import'}<small>{draft.status === 'readyForReview' ? 'Ready for review' : draft.status === 'invalid' ? 'Invalid acquisition' : 'Activated'}</small></td><td>{draft.error ?? (draft.method === 'supplied' ? 'Administrator-supplied evidence; review required.' : draft.method === 'recovery' ? 'Prior content, proposed as a new dated activation.' : 'Bounded source acquisition; not automatic activation.')}</td><td><Button onClick={() => onSelectDraft(draft.id, 'validate')}>{draft.status === 'activated' ? 'Inspect evidence' : draft.status === 'invalid' ? 'Inspect issue' : 'Validate & review'}</Button></td></tr>)}
-      </tbody></table>
-    </div>{data.drafts.length === 0 && <p className={styles.muted}>No acquisition attempts. Start with a source-evidenced package or an explicit Commercial fetch.</p>}</section>
-    <section><h3>Dated activation history</h3><p className={styles.muted}>Recovery restores prior public content from a newly reviewed date. It does not erase the intervening cost history.</p>
-      {recover.isError && <ErrorState error={recover.error} />}
-      <div className={styles.scroll} tabIndex={0} role="region" aria-label="Public catalog activation history"><table className={styles.table} aria-label="Public catalog activation history"><thead><tr><th>Recorded / effective date</th><th>Review note</th><th>Operation</th><th>Recovery</th></tr></thead><tbody>
-        {data.history.map((item) => <tr key={item.id}><td>{dateLabel(item.createdAt)}<small>Effective {dateLabel(item.effectiveFrom)}{item.effectiveFrom > today() ? ' · Scheduled' : ''}{item.backdated ? ' · Acknowledged correction' : ''}</small></td><td>{item.note}</td><td><code data-sensitive>{item.id}</code><small>{item.recoveredFrom ? 'Recovery activation' : 'Public catalog activation'}</small></td><td><Button icon={<HistoryRegular />} disabled={recover.isPending || item.id === data.revision} onClick={() => recover.mutate(item.id)}>Restore as new activation</Button></td></tr>)}
-      </tbody></table></div>
-      {data.history.length === 0 && <p className={styles.muted}>No runtime activations. Packaged prices retain their original source dates.</p>}
-    </section>
-    {(data.nextOffset !== null || offset > 0) && <div className={styles.actions}><Button disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 100))}>Previous rows</Button><Button disabled={data.nextOffset === null} onClick={() => { if (data.nextOffset !== null) setOffset(data.nextOffset) }}>Next rows</Button><span className={styles.muted}>Pages cover model definitions, attempts, and activation history.</span></div>}
+    {problem && <MessageBar intent="error"><MessageBarBody>{problem.message}</MessageBarBody></MessageBar>}
+    <dl className={styles.rows}>
+      <Row label="Prices in use" action={<Button aria-expanded={panel === 'history'} onClick={() => toggle('history')}>History</Button>}><PricesInUse data={data} /></Row>
+      <Row label="New prices" action={updates.state === 'available' && updates.draftId
+        ? <Button appearance="primary" onClick={() => open(updates.draftId!)}>Review</Button>
+        : updates.supported && updates.onlineEnabled && <Button disabledFocusable={check.isPending} icon={check.isPending ? <Spinner size="tiny" /> : undefined}
+          onClick={() => { if (!check.isPending) { online.reset(); check.mutate() } }}>{check.isPending ? 'Checking…' : 'Check now'}</Button>}>
+        <div role="status"><NewPrices data={data} /></div>
+        <Switch className={styles.switch} checked={updates.onlineEnabled} disabled={online.isPending || (!updates.supported && !updates.onlineEnabled)} label="Check for new prices online"
+          onChange={(_, value) => { check.reset(); online.mutate(value.checked) }} />
+        <span className={styles.address}>MOSAIC checks only when you ask, and sends nothing about your installation. It reads <code>{updates.address}</code></span>
+      </Row>
+      <Row label="Deployments with a price" action={data.pricedDeployments < data.deployments && <Button onClick={onShowUnpriced}>See the rest</Button>}>
+        <span>{data.pricedDeployments} of {data.deployments}</span></Row>
+      <Row label="Where prices come from" action={<Button aria-expanded={panel === 'sources'} onClick={() => toggle('sources')}>{panel === 'sources' ? 'Hide' : 'Show'}</Button>}>
+        <span>{plural(data.sources.length, 'source')}, {plural(data.definitions, 'model definition')}</span></Row>
+    </dl>
+    {panel === 'history' && <History data={page} onOpen={open} />}
+    {panel === 'sources' && <section className={styles.panel} aria-labelledby="catalog-sources">
+      <h3 id="catalog-sources">Where prices come from</h3>
+      <Sources sources={data.sources} />
+      <details className={styles.fold}><summary>Models MOSAIC can price from Azure’s list ({data.definitions})</summary><Mappings key={offset} mappings={page.mappings} label="Model definitions" /></details>
+    </section>}
+    {panel && (page.nextOffset !== null || offset > 0) && <div className={styles.actions}>
+      <Button size="small" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 100))}>Previous page</Button>
+      <Button size="small" disabled={page.nextOffset === null || older.isPlaceholderData} onClick={() => { if (page.nextOffset !== null) setOffset(page.nextOffset) }}>Next page</Button></div>}
+    <PricingCatalogUpdate open={choosing || Boolean(draftId)} status={data} draftId={draftId} stage={stage} fallbackRef={updateButton}
+      onSelectDraft={onSelectDraft} onClose={() => { setChoosing(false); if (draftId) onSelectDraft(null) }} />
   </div>
 }

@@ -294,7 +294,8 @@ interchangeable. See [model pools](model-pools.md).
 No. Inventory detection, deployment discovery, publication, token metering, and pricing are
 different capabilities. Current publishing paths distinguish Azure OpenAI, Foundry model
 inference, and Anthropic Messages shapes; Claude on AWS Bedrock is available as a key-authenticated
-pool-member path, and Claude from the Anthropic API can be published on its own or in a pool. Anthropic token metering needs an eligible v2 APIM tier; classic tiers can use
+pool-member path, and Claude from the Anthropic API can be published on its own or in a pool. Models from
+the OpenAI API are published on their own. Anthropic token metering needs an eligible v2 APIM tier; classic tiers can use
 call limits instead.
 
 Creating an Azure model deployment is another distinct, explicit, potentially billable operation:
@@ -310,6 +311,22 @@ Claude on Foundry.
 Anthropic processes those requests outside Azure. By default it may process them outside the United
 States. Turn on **Require US processing** on the endpoint to prevent that, for 10% more. See
 [model providers](model-providers.md#what-works-today) for its FedRAMP status.
+
+## Can I use GPT models directly from OpenAI?
+
+Not fully yet. You can register the [OpenAI API](model-endpoints.md#openai-api-endpoints) with a
+project's key kept in Key Vault, check the key, and review a publication. Apply stays off until one
+check has passed on a real gateway. See
+[models from the OpenAI API](model-publishing.md#models-from-the-openai-api).
+
+OpenAI processes those requests outside Azure. Choose a region when you register. MOSAIC says what
+OpenAI promises for each, and leaves the decision to you.
+
+## Why does a streamed OpenAI response end with an empty `choices` list?
+
+That last chunk carries the token counts. OpenAI sends it only when asked, so the gateway asks on every
+streamed call to the OpenAI API. Without it, MOSAIC couldn't count the call. Client code should check
+that `choices` isn't empty before it reads the first one.
 
 ## Can models and MCP servers run on-premises or in another cloud?
 

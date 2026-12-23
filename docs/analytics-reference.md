@@ -51,7 +51,14 @@ nor by a grant's APIM subscription is reported as unattributed, never dropped. T
 Entra object and client IDs, which are personal data, so apply your retention and access rules to
 the workspace. The bootstrap gateway's Application Insights diagnostic logs at Information too, so
 each governed call also adds one trace there, whatever the sampling rate. To stop them, set that
-diagnostic's verbosity to Error.
+diagnostic's verbosity to Error, unless self-hosted gateways use it.
+
+A [self-hosted gateway](self-hosted-gateways.md) sends no resource logs, so MOSAIC reads its traces
+from Application Insights instead. There, each trace also names the call (`c=`), the API (`n=`) and
+the gateway (`f=`, as MOSAIC's ID for its API Management service, a slash, and its own name), and
+`mosaic-outcome v=1` records how the call ended. `integrations/trace_keys.py` lists every key.
+Tokens come from the policy's token metric.
+[Count its usage](self-hosted-gateways.md#count-its-usage) sets this up.
 
 ### How a call's cost center was chosen
 
@@ -128,13 +135,18 @@ cost center. These routes need `Admin`:
 | POST | `/gateways/{id}/telemetry/enable` | Create the logger and set API diagnostics on what MOSAIC published; audited |
 | POST | `/gateways/{id}/telemetry/refresh` | Roll up this gateway now; 202, or 429 within a minute of the last |
 | POST | `/gateways/{id}/telemetry/backfill` | Re-read `days` of older logs, 1 to 730, or `MOSAIC_USAGE_ROLLUP_BACKFILL_MAX_DAYS` when omitted; 202, audited |
+| GET | `/gateways/{id}/self-hosted/{runtimeId}/usage` | Whether a self-hosted gateway is counted, from where, and what it reported in the last 30 days |
+| GET | `/gateways/{id}/self-hosted/{runtimeId}/usage/resources` | The Application Insights resources API Management sends to |
+| POST | `/gateways/{id}/self-hosted/{runtimeId}/usage/check` | Check whether calls can be counted from `resourceId`; changes nothing |
+| PUT | `/gateways/{id}/self-hosted/{runtimeId}/usage` | Count this gateway from `resourceId`; audited |
+| DELETE | `/gateways/{id}/self-hosted/{runtimeId}/usage` | Stop counting it, keeping the figures it has; audited |
 
 ## Pricing
 
 MOSAIC prices usage from a sourced, dated price list each time a view is read. It
 ships list prices for Azure Commercial and Azure Government, read from the public Azure Retail
 Prices API, and every price cites its source. On the console's **Pricing** page, administrators add
-prices for custom clouds and other providers, such as the Anthropic API or AWS Bedrock,
+prices for custom clouds and other providers, such as the Anthropic API, the OpenAI API or AWS Bedrock,
 or override one from a date. Each is a new version, audited, and never changes the days before it.
 
 **Billing data** also accepts supported Azure Cost Details, AWS CUR/CUR 2.0, and GCP BigQuery

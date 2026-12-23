@@ -255,11 +255,19 @@ and removes it at the end. It needs:
 Without `--run` it only reads, and says whether the gateway is ready. Remove the pretend model
 afterward.
 
+Add `--provider openAi` to run them for the OpenAI API, along with the check only it needs: **Streamed
+calls report their tokens**. It still calls the pretend model, and nothing reaches OpenAI. It confirms
+that the gateway asks for token counts on a streamed call and changes nothing else in it, keeps the
+caller's other stream options, leaves other calls as they were sent, and refuses a call it can't add the
+field to.
+
 | Format | Check | Result |
 | --- | --- | --- |
 | OpenAI-compatible | Calls reach only the approved host | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
 | OpenAI-compatible | The key can't be sent anywhere else | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
 | OpenAI-compatible | Token limits and usage | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
+| OpenAI API | The three checks above, which it shares | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
+| OpenAI API | Streamed calls report their tokens | Not run |
 | Vertex AI | Calls reach only Google | Not run |
 | Vertex AI | Keyless sign-in to Google | Not run |
 | Vertex AI | Token limits and usage | Not run |

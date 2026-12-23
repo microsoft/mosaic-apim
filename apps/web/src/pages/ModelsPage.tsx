@@ -39,6 +39,8 @@ import { BedrockGatewayChoice, BedrockNotice, LeavesGovernmentNotice } from '../
 import { EnvironmentPicker } from '../components/EnvironmentPicker'
 import { ImportFromGatewayDialog } from '../components/ImportFromGatewayDialog'
 import { AnthropicEndpointFields, UsProcessingControl } from '../components/AnthropicEndpoint'
+import { OpenAiEndpointFields } from '../components/OpenAiEndpoint'
+import type { KeySource } from '../components/ProviderFields'
 import { DeclarationFields, DeclaredDeploymentsCard, StoredKeyActions } from '../components/KeyEndpoint'
 import { DeploymentPoolsCell, EndpointPoolsCard } from '../components/EndpointPools'
 import { poolsByDeployment, useEndpointPools } from '../endpoint-pools'
@@ -59,6 +61,7 @@ import {
   type DeclarationDraft,
 } from '../key-endpoint'
 import { blankAnthropicDraft, isAnthropicHost, type AnthropicDraft } from '../anthropic'
+import { blankOpenAiDraft, isOpenAiHost, type OpenAiDraft } from '../openai'
 import { keyCheckCompany, keyCheckResult, keyHandling } from '../provider-key-check'
 import { PublishModelDialog } from '../components/PublishModelDialog'
 import { PageHeader } from '../components/PageHeader'
@@ -137,6 +140,7 @@ const providerLabels: Record<ModelProvider, string> = {
   awsBedrock: 'AWS Bedrock',
   googleVertex: 'Google Vertex AI',
   anthropic: 'Anthropic API',
+  openAi: 'OpenAI API',
 }
 
 function providerLabel(provider: string): string {
@@ -163,11 +167,7 @@ const REGISTRATION_REFUSED = "MOSAIC didn't register this endpoint"
 // Registering by resource ID is the default. The key path is the explicit alternative for a
 // resource MOSAIC's managed identity can't reach, such as one in another Microsoft Entra tenant.
 // AWS Bedrock is reached with a Bedrock API key the same way, and served only through model pools.
-type RegistrationMode = 'azure' | 'key' | 'bedrock' | 'compatible' | 'vertex' | 'anthropic'
-
-// On the key, Bedrock and Anthropic paths, the administrator either gives MOSAIC the key, which MOSAIC stores
-// in its own Key Vault, or the URI of a secret they stored themselves.
-type KeySource = 'paste' | 'vault'
+type RegistrationMode = 'azure' | 'key' | 'bedrock' | 'compatible' | 'vertex' | 'anthropic' | 'openai'
 
 const BEDROCK_HOSTS =
   'https://bedrock-runtime.<region>.amazonaws.com or https://bedrock-mantle.<region>.api.aws'
@@ -867,6 +867,8 @@ function AccessPanel({
 
   return (
     <section className={styles.detailSection}>
+      {/* Its key can be checked before a gateway may use it, so both answers are shown. */}
+      {company && (access.unprovenChecks?.length ?? 0) > 0 && <ExternalEndpointReadiness endpoint={endpoint} />}
       <Title3 as="h3">Access</Title3>
       {gateways.isError && <ErrorState title="MOSAIC could not load gateway context" error={gateways.error} />}
 
@@ -1209,6 +1211,7 @@ function ModelEndpoints({ onMessage, onReview }: {
     blankDeclaration('awsBedrock'),
   ])
   const [anthropic, setAnthropic] = useState<AnthropicDraft>(blankAnthropicDraft)
+  const [openAi, setOpenAi] = useState<OpenAiDraft>(blankOpenAiDraft)
   // On a phone the providers' tabs scroll sideways, so the chosen one is kept in view.
   const providerTabs = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -1324,10 +1327,10 @@ function ModelEndpoints({ onMessage, onReview }: {
       queryClient.setQueryData<ModelEndpoint[]>(['model-endpoints'], current =>
         current?.map(endpoint => endpoint.id === checked.id ? checked : endpoint))
       announce(
-        isExternalModelProvider(checked.provider)
-          ? `Offline configuration checked for ${checked.name}. No provider, credential or gateway execution was verified.`
-          : keyCheckCompany(checked.provider)
+        keyCheckCompany(checked.provider)
           ? `Key check completed for ${checked.name}. ${checked.access.message ?? ''} Inspect the separate gateway results.`
+          : isExternalModelProvider(checked.provider)
+          ? `Offline configuration checked for ${checked.name}. No provider, credential or gateway execution was verified.`
           : `Access check completed for ${checked.name}. ` +
         `${checked.access.canRead ? 'MOSAIC access was observed.' : 'MOSAIC access is not confirmed or was refused.'} ` +
         'Inspect the separate gateway results.',
@@ -1398,8 +1401,8 @@ function ModelEndpoints({ onMessage, onReview }: {
       return
     }
     if (mode === 'key') {
-      // The API would take a Bedrock URL here as OpenAI compatible, so the Bedrock tab handles it.
-      if (isBedrockHost(endpointUrl) || isAnthropicHost(endpointUrl)) return
+      // These have tabs of their own, which ask for what the provider needs.
+      if (isBedrockHost(endpointUrl) || isAnthropicHost(endpointUrl) || isOpenAiHost(endpointUrl)) return
       const pastedKey = apiKey.trim()
       if (keySource === 'paste' && !pastedKey) {
         setApiKeyTouched(true)
@@ -1458,6 +1461,24 @@ function ModelEndpoints({ onMessage, onReview }: {
       })
       return
     }
+    if (mode === 'openai') {
+      const pastedKey = apiKey.trim()
+      if (keySource === 'paste' && !pastedKey) {
+        setApiKeyTouched(true)
+        return
+      }
+      register.mutate({
+        provider: 'openAi',
+        endpoint: `https://${openAi.host}`,
+        ...(keySource === 'paste'
+          ? { apiKey: pastedKey }
+          : { credentialSecretUri: secretUri.trim() }),
+        name: name.trim() || undefined,
+        environment,
+        deployments: toDeclarations(openAi.models, 'openAi'),
+      })
+      return
+    }
     if (mode === 'vertex') {
       register.mutate({
         provider: 'googleVertex',
@@ -1477,6 +1498,7 @@ function ModelEndpoints({ onMessage, onReview }: {
       })
       return
     }
+    if (isOpenAiHost(endpointUrl)) return
     register.mutate({
       provider: 'openAiCompatible',
       compatibleChat: true,
@@ -1574,6 +1596,7 @@ function ModelEndpoints({ onMessage, onReview }: {
       setDeclarations([blankDeclaration(null)])
       setBedrockDeclarations([blankDeclaration('awsBedrock')])
       setAnthropic(blankAnthropicDraft())
+      setOpenAi(blankOpenAiDraft())
     }
   }, [dialogOpen])
 
@@ -1656,7 +1679,7 @@ function ModelEndpoints({ onMessage, onReview }: {
                 {supportsModelDeployment(endpoint) && <Button appearance="primary" onClick={() => setDeploying(endpoint)}>Deploy model</Button>}
                 {supportsModelDiscovery(endpoint) && <Button id="open-model-discovery"
                   onClick={() => showDiscovery(endpoint.id)}>Model discovery</Button>}
-                {(endpoint.vertex || endpoint.compatibleChat) && <Button appearance="primary"
+                {(endpoint.vertex || endpoint.compatibleChat || endpoint.provider === 'openAi') && <Button appearance="primary"
                   onClick={onReview}>Review publication eligibility</Button>}
                 <Button
                   onClick={() => { if (!recheck.isPending) recheck.mutate(endpoint.id) }}
@@ -1844,6 +1867,8 @@ function ModelEndpoints({ onMessage, onReview }: {
           ? 'First register the endpoint, then configure and review an Azure model deployment. Registration stays in MOSAIC if you cancel deployment. Nothing is deployed by this registration step.'
           : mode === 'anthropic'
           ? 'Registration saves the endpoint and its models without calling Anthropic. It does not publish a model, change API Management or grant access.'
+          : mode === 'openai'
+          ? 'Registration saves the endpoint and its models without calling OpenAI. It does not publish a model, change API Management or grant access.'
           : mode === 'bedrock'
           ? 'Registration saves the endpoint and declared models without calling AWS. It does not publish a model, change API Management or grant access.'
           : mode === 'vertex' || mode === 'compatible'
@@ -1876,6 +1901,7 @@ function ModelEndpoints({ onMessage, onReview }: {
                   <Tab value="key">Azure AI with an API key</Tab>
                   <Tab value="bedrock">AWS Bedrock</Tab>
                   <Tab value="anthropic">Anthropic API</Tab>
+                  <Tab value="openai">OpenAI API</Tab>
                   <Tab value="vertex">Google Vertex AI</Tab>
                   <Tab value="compatible">OpenAI compatible</Tab>
                 </TabList>
@@ -1917,6 +1943,8 @@ function ModelEndpoints({ onMessage, onReview }: {
                           ? "That's an AWS Bedrock endpoint. Register it on the AWS Bedrock tab."
                           : isAnthropicHost(endpointUrl)
                             ? "That's the Anthropic API. Register it on the Anthropic API tab."
+                          : isOpenAiHost(endpointUrl)
+                            ? "That's the OpenAI API. Register it on the OpenAI API tab."
                             : undefined
                       }
                     >
@@ -2072,6 +2100,19 @@ function ModelEndpoints({ onMessage, onReview }: {
                     onSecretUri={setSecretUri}
                   />
                 )}
+                {mode === 'openai' && (
+                  <OpenAiEndpointFields
+                    draft={openAi}
+                    onChange={setOpenAi}
+                    keySource={keySource}
+                    onKeySource={setKeySource}
+                    apiKey={apiKey}
+                    onApiKey={setApiKey}
+                    keyMissing={apiKeyTouched && !apiKey.trim()}
+                    secretUri={secretUri}
+                    onSecretUri={setSecretUri}
+                  />
+                )}
                 {(mode === 'vertex' || mode === 'compatible') && <BoundaryNotice vertex={mode === 'vertex'} />}
                 {mode === 'vertex' && <>
                   <VertexEndpointFields value={vertex} onChange={setVertex} />
@@ -2079,7 +2120,10 @@ function ModelEndpoints({ onMessage, onReview }: {
                 {mode === 'compatible' && (
                   <>
                     <Field label="Endpoint URL" required
-                      hint="The provider’s public HTTPS address with its base path, such as https://api.groq.com/openai/v1. Leave out /chat/completions. MOSAIC uses /v1 if you give no path.">
+                      hint="The provider’s public HTTPS address with its base path, such as https://api.groq.com/openai/v1. Leave out /chat/completions. MOSAIC uses /v1 if you give no path."
+                      validationMessage={isOpenAiHost(endpointUrl)
+                        ? "That's the OpenAI API. Register it on the OpenAI API tab."
+                        : undefined}>
                       <Input
                         value={endpointUrl}
                         onChange={(_, data) => setEndpointUrl(data.value)}
@@ -2104,7 +2148,9 @@ function ModelEndpoints({ onMessage, onReview }: {
 
                 <Field label="Display name" hint={mode === 'anthropic'
                   ? 'Tells this workspace apart from others you register, because every one has the same address.'
-                  : undefined}>
+                  : mode === 'openai'
+                    ? 'Tells this project apart from others you register, because projects share an address.'
+                    : undefined}>
                   <Input value={name} onChange={(_, data) => setName(data.value)} />
                 </Field>
                 <EnvironmentPicker
@@ -2156,7 +2202,7 @@ function ModelEndpoints({ onMessage, onReview }: {
         onConfirm={() => removing && remove.mutate(removing)}
         onCancel={() => setRemoving(null)}
       >
-        {removing?.provider === 'anthropic' ? (
+        {removing && keyCheckCompany(removing.provider) ? (
           <>
             <Text block>
               MOSAIC deletes its record of this endpoint and the{' '}
@@ -2164,11 +2210,12 @@ function ModelEndpoints({ onMessage, onReview }: {
               {removing.keyStoredByMosaic
                 ? ', and the Key Vault secret it keeps the API key in'
                 : ''}
-              . Nothing changes at Anthropic: the key keeps working there until you delete it.
+              . Nothing changes at {keyCheckCompany(removing.provider)}: the key keeps working there until you delete it.
             </Text>
             <Text block>
-              MOSAIC refuses while a model from it is still published, on its own or in a model
-              pool.
+              {isExternalModelProvider(removing.provider)
+                ? 'MOSAIC refuses while a model from it is still published.'
+                : 'MOSAIC refuses while a model from it is still published, on its own or in a model pool.'}
             </Text>
           </>
         ) : removing?.provider === 'awsBedrock' ? (

@@ -122,6 +122,16 @@ _APIM_RESOURCE_ID_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# Names MOSAIC can query. Azure also allows spaces and parentheses, which a query's address can't
+# hold.
+_INSIGHTS_RESOURCE_ID_PATTERN = re.compile(
+    r"^/subscriptions/(?P<subscription>[0-9a-fA-F-]{36})"
+    r"/resourceGroups/(?P<resourceGroup>[-\w.()]{1,90})"
+    r"/providers/Microsoft\.Insights/components"
+    r"/(?P<name>[-\w.]{1,260})$",
+    re.IGNORECASE,
+)
+
 _COGNITIVE_SERVICES_RESOURCE_ID_PATTERN = re.compile(
     r"^/subscriptions/(?P<subscription>[0-9a-fA-F-]{36})"
     r"/resourceGroups/(?P<resourceGroup>[^/]{1,90})"
@@ -205,6 +215,40 @@ class ApimResourceId(BaseModel):
     def dedupe_key(self) -> str:
         key = self.canonical.casefold()
         return key if self.azure_cloud == "commercial" else f"{self.azure_cloud}:{key}"
+
+
+class ApplicationInsightsId(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    subscription_id: str
+    resource_group: str
+    name: str
+
+    @classmethod
+    def parse(cls, value: str) -> "ApplicationInsightsId":
+        candidate = value.strip().rstrip("/")
+        match = _INSIGHTS_RESOURCE_ID_PATTERN.match(
+            candidate if candidate.startswith("/") else f"/{candidate}"
+        )
+        if not match:
+            raise ValueError(
+                "Expected an Application Insights resource ID of the form /subscriptions/"
+                "{subscriptionId}/resourceGroups/{resourceGroup}/providers/"
+                "Microsoft.Insights/components/{name}, with no spaces in the name"
+            )
+        return cls(
+            subscription_id=match.group("subscription").lower(),
+            resource_group=match.group("resourceGroup"),
+            name=match.group("name"),
+        )
+
+    @property
+    def canonical(self) -> str:
+        return (
+            f"/subscriptions/{self.subscription_id}"
+            f"/resourceGroups/{self.resource_group}"
+            f"/providers/Microsoft.Insights/components/{self.name}"
+        )
 
 
 class CognitiveServicesResourceId(BaseModel):
@@ -929,6 +973,8 @@ class ModelProvider(StrEnum):
     AWS_BEDROCK = "awsBedrock"
     # The Anthropic API at api.anthropic.com, reached with an Anthropic API key.
     ANTHROPIC = "anthropic"
+    # The OpenAI API at api.openai.com or one of its regional hosts, reached with a project key.
+    OPENAI = "openAi"
 
 
 class ApiShape(StrEnum):
@@ -1275,14 +1321,15 @@ def shape_fits_provider(shape: str, provider: str) -> bool:
 
     Every Azure AI resource serves the Azure OpenAI routes. Only a Foundry (AI Services) resource
     serves the Foundry Models routes and the Anthropic Messages API. MOSAIC reaches AWS Bedrock
-    and the Anthropic API only through the Anthropic Messages API.
+    and the Anthropic API only through the Anthropic Messages API, and the OpenAI API only through
+    Chat Completions.
     """
 
     if provider in {ModelProvider.AWS_BEDROCK, ModelProvider.ANTHROPIC}:
         return shape == ApiShape.ANTHROPIC_MESSAGES
     if provider == ModelProvider.GOOGLE_VERTEX:
         return shape == ApiShape.VERTEX_GEMINI
-    if provider == ModelProvider.OPENAI_COMPATIBLE:
+    if provider in {ModelProvider.OPENAI_COMPATIBLE, ModelProvider.OPENAI}:
         return shape == ApiShape.OPENAI_CHAT
     if shape in {ApiShape.VERTEX_GEMINI, ApiShape.OPENAI_CHAT}:
         return False
@@ -1301,7 +1348,9 @@ def validate_declarations(
     seen: set[str] = set()
     for declaration in declarations:
         name = declaration.deployment_name
-        exact = provider in {ModelProvider.GOOGLE_VERTEX, ModelProvider.OPENAI_COMPATIBLE}
+        exact = provider in {
+            ModelProvider.GOOGLE_VERTEX, ModelProvider.OPENAI_COMPATIBLE, ModelProvider.OPENAI
+        }
         identity = name.casefold()
         if identity in seen:
             raise ValueError(
@@ -1322,9 +1371,11 @@ def validate_declarations(
                 f"{name} isn't an Anthropic model ID, which is up to 64 letters, digits, "
                 "periods, hyphens and underscores, starting with a letter or digit"
             )
-        if provider not in {
-            ModelProvider.AWS_BEDROCK, ModelProvider.GOOGLE_VERTEX, ModelProvider.OPENAI_COMPATIBLE
-        } and not DEPLOYMENT_NAME_PATTERN.fullmatch(name):
+        if (
+            not exact
+            and provider != ModelProvider.AWS_BEDROCK
+            and not DEPLOYMENT_NAME_PATTERN.fullmatch(name)
+        ):
             raise ValueError(
                 f"{name} isn't an Azure deployment name, which is up to 64 letters, digits, "
                 "periods, hyphens and underscores, starting with a letter or digit"
@@ -1340,6 +1391,11 @@ def validate_declarations(
             raise ValueError(
                 f"The Anthropic API serves only the Anthropic Messages API, so {name} has to be "
                 "declared with it"
+            )
+        if provider == ModelProvider.OPENAI:
+            raise ValueError(
+                f"MOSAIC publishes the OpenAI API only through Chat Completions, so {name} has to "
+                "be declared with it"
             )
         raise ValueError(
             f"An Azure OpenAI resource serves only the Azure OpenAI API, so {name} can't use the "
@@ -1493,7 +1549,7 @@ class ModelEndpoint(Entity):
         )
 
     def is_governed_external(self) -> bool:
-        return self.provider == ModelProvider.GOOGLE_VERTEX or (
+        return self.provider in {ModelProvider.GOOGLE_VERTEX, ModelProvider.OPENAI} or (
             self.provider == ModelProvider.OPENAI_COMPATIBLE and self.compatible_chat
         )
 
@@ -1507,6 +1563,9 @@ class ModelEndpoint(Entity):
 
     def is_anthropic_api(self) -> bool:
         return self.provider == ModelProvider.ANTHROPIC
+
+    def is_openai_api(self) -> bool:
+        return self.provider == ModelProvider.OPENAI
 
     def declared(self, deployment_name: str) -> DeclaredDeployment | None:
         return next(
@@ -3199,6 +3258,22 @@ class SelfHostedGatewayCreate(MosaicModel):
     image_digest: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
 
 
+class SelfHostedUsageSource(MosaicModel):
+    """The Application Insights resource a self-hosted gateway's calls are counted from."""
+
+    resource_id: str
+    set_at: datetime
+
+
+class SelfHostedUsageSourceUpdate(MosaicModel):
+    resource_id: str = Field(max_length=600)
+
+    @field_validator("resource_id")
+    @classmethod
+    def validate_resource_id(cls, value: str) -> str:
+        return ApplicationInsightsId.parse(value).canonical
+
+
 class SelfHostedGateway(Entity):
     entity_type: Literal["selfHostedGateway"] = "selfHostedGateway"
     parent_gateway_id: str
@@ -3208,6 +3283,8 @@ class SelfHostedGateway(Entity):
     image_version: str
     image_digest: str | None = None
     mcp_discovery_link: str | None = Field(default=None, exclude_if=_unset)
+    # Where its calls are counted from. None until an administrator chooses. See ADR 0044.
+    usage_source: SelfHostedUsageSource | None = Field(default=None, exclude_if=_unset)
 
 
 class SelfHostedGatewayCandidate(MosaicModel):
@@ -4248,9 +4325,9 @@ class ModelEndpointCreate(MosaicModel):
         default=None,
         exclude=True,
         description=(
-            "An Azure OpenAI or Foundry resource's API key, an AWS Bedrock API key, or an "
-            "Anthropic API key, which MOSAIC stores in its own Key Vault. Give this or "
-            "credentialSecretUri, not both. It is never returned."
+            "An Azure OpenAI or Foundry resource's API key, an AWS Bedrock API key, an Anthropic "
+            "API key, or an OpenAI project key, which MOSAIC stores in its own Key Vault. Give "
+            "this or credentialSecretUri, not both. It is never returned."
         ),
     )
     deployments: list[DeclaredDeploymentCreate] | None = Field(
@@ -4303,6 +4380,7 @@ class ModelEndpointCreate(MosaicModel):
                 if self.provider not in {None, ModelProvider.OPENAI_COMPATIBLE} or self.vertex:
                     raise ValueError("compatibleChat applies only to OpenAI-compatible hosts")
                 self.provider = ModelProvider.OPENAI_COMPATIBLE
+                self._refuse_openai_domain()
                 admit_custom_chat_url(str(self.endpoint))
                 if self.credential_secret_uri is None:
                     raise ValueError("Custom chat requires credentialSecretUri")
@@ -4316,6 +4394,8 @@ class ModelEndpointCreate(MosaicModel):
             return self._validate_anthropic()
         if self.anthropic is not None:
             raise ValueError("anthropic settings require provider anthropic")
+        if self._names_openai_api():
+            return self._validate_openai()
         if not self.azure_resource_id and not self.endpoint:
             raise ValueError(
                 "Provide an Azure resource ID for an Azure AI endpoint, or a URL for an AWS "
@@ -4391,17 +4471,19 @@ class ModelEndpointCreate(MosaicModel):
         if self.deployments:
             raise ValueError(
                 "Deployments can be declared only for an endpoint MOSAIC reaches with an API key: "
-                "an Azure OpenAI or Foundry resource, AWS Bedrock, or the Anthropic API"
+                "an Azure OpenAI or Foundry resource, AWS Bedrock, the Anthropic API, or the "
+                "OpenAI API"
             )
         if self.api_key is not None:
             raise ValueError(
                 "MOSAIC stores an API key itself only for an Azure OpenAI or Foundry resource, "
-                "AWS Bedrock, or the Anthropic API. Give an OpenAI-compatible endpoint the Key "
-                "Vault secret URI that holds its key"
+                "AWS Bedrock, the Anthropic API, or the OpenAI API. Give an OpenAI-compatible "
+                "endpoint the Key Vault secret URI that holds its key"
             )
         if self.provider is None:
             self.provider = ModelProvider.OPENAI_COMPATIBLE
             self.model_fields_set.discard("provider")
+        self._refuse_openai_domain()
         if self.credential_secret_uri is None:
             raise ValueError(
                 "An OpenAI-compatible endpoint needs a Key Vault secret URI holding its API key"
@@ -4452,6 +4534,61 @@ class ModelEndpointCreate(MosaicModel):
         if self.credential_secret_uri is not None:
             KeyVaultSecretId.parse(str(self.credential_secret_uri))
         validate_declarations(self.deployments or [], ModelProvider.ANTHROPIC)
+        return self
+
+    def _refuse_openai_domain(self) -> None:
+        """Send OpenAI's own hosts to its named provider, and its lookalike subdomains nowhere."""
+
+        from mosaic_api.integrations.openai_api import (
+            REGISTER_AS_OPENAI_MESSAGE,
+            is_openai_domain,
+        )
+
+        if is_openai_domain(urlsplit(str(self.endpoint)).hostname):
+            raise ValueError(REGISTER_AS_OPENAI_MESSAGE)
+
+    def _names_openai_api(self) -> bool:
+        """Whether this registers the OpenAI API, by name or by its host and what comes with it."""
+
+        from mosaic_api.integrations.openai_api import is_openai_host
+
+        if self.provider is None and (
+            self.endpoint is not None
+            and is_openai_host(urlsplit(str(self.endpoint)).hostname)
+            and (self.api_key is not None or bool(self.deployments))
+        ):
+            self.provider = ModelProvider.OPENAI
+            self.model_fields_set.discard("provider")
+        return self.provider == ModelProvider.OPENAI
+
+    def _validate_openai(self) -> Self:
+        from mosaic_api.integrations.openai_api import (
+            ADMIN_KEY_MESSAGE,
+            OpenAiEndpointUrl,
+            is_admin_key,
+        )
+
+        if self.azure_resource_id or self.azure_connection_id:
+            raise ValueError("The OpenAI API takes no Azure resource or connection")
+        if self.credential_secret_uri is None and self.api_key is None:
+            raise ValueError(
+                "Give the OpenAI project key, or the Key Vault secret URI that holds it"
+            )
+        if self.credential_secret_uri is not None and self.api_key is not None:
+            raise ValueError(
+                "Give the API key, or the Key Vault secret URI that holds it, not both"
+            )
+        if self.api_key is not None and is_admin_key(self.api_key.get_secret_value()):
+            raise ValueError(ADMIN_KEY_MESSAGE)
+        if not self.environment:
+            raise ValueError(
+                "Choose the endpoint's environment. A model outside Azure is published only "
+                "through a gateway in the same one"
+            )
+        self.endpoint = AnyHttpUrl(OpenAiEndpointUrl.parse(str(self.endpoint or "")).origin)
+        if self.credential_secret_uri is not None:
+            KeyVaultSecretId.parse(str(self.credential_secret_uri))
+        validate_declarations(self.deployments or [], ModelProvider.OPENAI)
         return self
 
 

@@ -9,11 +9,13 @@ import pytest
 from aoai_double import AI_RESOURCE_ID
 from apim_double import RESOURCE_ID
 from mosaic_api.domain import (
+    ApiShape,
     GatewayCreate,
     GatewayRuntimeChoice,
     GatewayUpdate,
     ModelAccessSettings,
     ModelEndpointCreate,
+    ModelProvider,
     PublicationCreate,
     PublishedResourceKind,
     PublishRunStatus,
@@ -21,7 +23,12 @@ from mosaic_api.domain import (
     utc_now,
 )
 from mosaic_api.errors import ConflictError, UpstreamError, ValidationError
-from mosaic_api.services.self_hosted import CHECKS, RUNTIME_RULES, RuntimeEvidence
+from mosaic_api.services.self_hosted import (
+    CHECKS,
+    RUNTIME_RULES,
+    RuntimeEvidence,
+    require_chat_profile,
+)
 from test_governed_lifecycle import ACTOR, PUBLICATION_ENFORCEMENT, Harness
 
 LOCAL = "https://plant.edge.example.test"
@@ -82,6 +89,30 @@ async def prepare(*, qualified: bool = True):
         ),
     )
     return harness, gateway, runtime, publication
+
+
+async def test_only_a_keyless_azure_openai_model_can_go_on_a_self_hosted_gateway() -> None:
+    """So no other provider's policy needs the parts that count a self-hosted gateway's calls."""
+
+    _, gateway, runtime, publication = await prepare()
+
+    def check(provider: ModelProvider, shape: ApiShape, *, backend_key: bool) -> None:
+        require_chat_profile(
+            gateway, runtime, provider, shape, True, publication.governed_access,
+            backend_key=backend_key,
+        )
+
+    check(ModelProvider.AZURE_OPENAI, ApiShape.AZURE_OPENAI, backend_key=False)
+    for provider, shape, backend_key in (
+        (ModelProvider.AZURE_OPENAI, ApiShape.AZURE_OPENAI, True),
+        (ModelProvider.OPENAI, ApiShape.OPENAI_CHAT, True),
+        # The provider alone is enough to refuse it.
+        (ModelProvider.OPENAI, ApiShape.OPENAI_CHAT, False),
+        (ModelProvider.OPENAI_COMPATIBLE, ApiShape.OPENAI_CHAT, False),
+        (ModelProvider.GOOGLE_VERTEX, ApiShape.VERTEX_GEMINI, False),
+    ):
+        with pytest.raises(ValidationError, match="governed Azure OpenAI Chat with Entra only"):
+            check(provider, shape, backend_key=backend_key)
 
 
 async def test_unqualified_runtime_blocks_a_plan_that_enables_another_caller() -> None:

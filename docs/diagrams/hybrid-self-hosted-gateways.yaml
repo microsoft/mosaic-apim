@@ -35,7 +35,7 @@ labels:
   - {x: 30, y: 1236, size: 21, color: muted,
      text: "Callers stay on their own network. A self-hosted gateway checks tokens, grants and limits locally, and never falls back to the Azure-managed gateway."}
   - {x: 30, y: 1268, size: 21, color: muted,
-     text: "Each gateway counts its own limits. MOSAIC's usage reports and budgets don't count calls that a self-hosted gateway serves."}
+     text: "Each gateway counts its own limits. MOSAIC counts a self-hosted gateway's calls from Application Insights, where some can go missing."}
 
 edges:
   - {from: api.e, to: apim.w, label: "Reviewed plan\nand apply"}

@@ -132,9 +132,11 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-self-hosted-gateways.png" alt="A self-hosted gateway under its parent APIM service, with a published model open to callers and all five checks confirmed">
-      <p><b>Self-hosted gateways.</b> See each runtime's local address and image, and how far every
-      publication on it has been proven.</p>
+      <img src="images/screenshots/console-self-hosted-gateways.png" alt="A self-hosted gateway under its parent APIM service, with the calls and tokens it reported in the last 30 days, and a published model open to callers with all five checks confirmed">
+      <p><b>Self-hosted gateways.</b> See what each runtime reported, its local address and image, and
+      how far every publication on it has been proven. The
+      <a href="images/screenshots/console-self-hosted-usage-setup.png">guided setup</a> picks where to
+      count its calls from, and checks that they arrive.</p>
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/console-self-hosted-publication-review.png" alt="The first review of a model published to a self-hosted gateway: stage one, attached closed, with five checks not proven">
@@ -1050,16 +1052,16 @@ appearance menu; connection drawers and dialogs remain solid for readability.
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-pricing-catalog.png" alt="Public catalog overview with source-read dates and trust labels, deployed coverage, acquisition attempts, and dated activation history">
-      <p><b>Public catalog.</b> Inspect the active reference catalog separately from the latest
-      attempt, source freshness and supplied-versus-fetched evidence. Dated history offers recovery
-      as a new reviewed activation, rather than erasing the intervening timeline.</p>
+      <img src="images/screenshots/console-pricing-catalog.png" alt="Public catalog page with the prices in use, a new signed version ready to review, the switch for online checks, and how many deployments have a price">
+      <p><b>Public catalog.</b> See which list prices are in use, whether MOSAIC has published newer
+      ones, and how many deployments have a price. Online checks are off until an administrator
+      turns them on.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-pricing-catalog-review.png" alt="Guided public-catalog review showing exact Commercial and Government rate scopes, source evidence, retained manual and billing rates, and unpriced deployments">
-      <p><b>Review public prices.</b> Follow Acquire, Validate, and Review &amp; activate to inspect
-      source assertions, unit-aware changes, protected rates, and remaining gaps. The fictional
-      future-dated approval is prepared but never submitted by capture actions.</p>
+      <img src="images/screenshots/console-pricing-catalog-review.png" alt="Second of three steps for updating prices, showing a version signed by MOSAIC with each changed price beside the price in use now">
+      <p><b>Review new prices.</b> Compare each new price with the one in use before choosing the day
+      it starts. A badge shows whether MOSAIC signed the prices, and nothing changes until the last
+      step.</p>
     </td>
   </tr>
 </table>

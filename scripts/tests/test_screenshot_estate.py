@@ -164,7 +164,8 @@ class ScreenshotEstateTests(unittest.TestCase):
             "review_bedrock_release",
             "open_anthropic_endpoint",
             "_fictional_edge", "_review_fictional_edge", "_review_fictional_edge_mcp",
-            "self_hosted_stage", "_review_self_hosted_stage", "open_contact_center",
+            "self_hosted_stage", "_review_self_hosted_stage", "self_hosted_usage",
+            "open_contact_center",
         }
         mutates_estate = [
             any(

@@ -104,6 +104,9 @@ import type {
   SelfHostedEvidence,
   SelfHostedEvidenceCreate,
   SelfHostedEvidenceSummary,
+  RuntimeUsage,
+  RuntimeUsageChecks,
+  RuntimeUsageResources,
   GatewayPolicyView,
   GatewayRuntimeAccess,
   GatewaySuggestion,
@@ -178,6 +181,7 @@ import type {
   PublicCatalogPreview,
   PublicCatalogStatus,
   PublicCatalogTemplate,
+  PublicCatalogUpdates,
   PricingOverview,
   Principal,
   PrincipalKind,
@@ -215,6 +219,10 @@ export interface DownloadedFile {
   blob: Blob
   /** The name the API gave the file, or null when it named none. */
   filename: string | null
+}
+
+function runtimeUsagePath(gatewayId: string, runtimeId: string) {
+  return `/api/v1/gateways/${encodeURIComponent(gatewayId)}/self-hosted/${encodeURIComponent(runtimeId)}/usage`
 }
 
 function attachmentName(disposition: string | null) {
@@ -279,6 +287,8 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
   previewPublicCatalog(id: string, effectiveFrom: string, offset?: number): Promise<PublicCatalogPreview>
   activatePublicCatalog(id: string, approval: PublicCatalogApproval): Promise<PublicCatalogActivation>
   recoverPublicCatalog(revision: string): Promise<PublicCatalogDraft>
+  setPublicCatalogOnline(onlineEnabled: boolean): Promise<PublicCatalogUpdates>
+  checkPublicCatalogUpdates(): Promise<PublicCatalogUpdates>
   listPrices(cloud: string): Promise<PriceListView>
   addPrice(payload: PriceCreate): Promise<PriceView>
   getPriceHistory(lineId: string): Promise<PriceHistoryView>
@@ -416,6 +426,11 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
   removeSelfHostedGateway(gatewayId: string, runtimeId: string): Promise<void>
   getSelfHostedEvidence(gatewayId: string, runtimeId: string): Promise<SelfHostedEvidenceSummary>
   recordSelfHostedEvidence(gatewayId: string, runtimeId: string, value: SelfHostedEvidenceCreate): Promise<SelfHostedEvidence>
+  getRuntimeUsage(gatewayId: string, runtimeId: string): Promise<RuntimeUsage>
+  getRuntimeUsageResources(gatewayId: string, runtimeId: string): Promise<RuntimeUsageResources>
+  checkRuntimeUsage(gatewayId: string, runtimeId: string, resourceId: string): Promise<RuntimeUsageChecks>
+  countRuntimeUsage(gatewayId: string, runtimeId: string, resourceId: string): Promise<RuntimeUsage>
+  stopRuntimeUsage(gatewayId: string, runtimeId: string): Promise<RuntimeUsage>
   getGatewayTelemetry(gatewayId: string): Promise<GatewayTelemetry>
   enableGatewayTelemetry(gatewayId: string): Promise<GatewayTelemetry>
   refreshGatewayTelemetry(gatewayId: string): Promise<AnalyticsGatewayHealth>
@@ -841,6 +856,12 @@ export function useMosaicApi(): MosaicApi {
         request<PublicCatalogDraft>('/api/v1/pricing/catalog/recoveries', {
           method: 'POST', body: { revision },
         }),
+      setPublicCatalogOnline: (onlineEnabled) =>
+        request<PublicCatalogUpdates>('/api/v1/pricing/catalog/updates', {
+          method: 'PUT', body: { onlineEnabled },
+        }),
+      checkPublicCatalogUpdates: () =>
+        request<PublicCatalogUpdates>('/api/v1/pricing/catalog/updates/checks', { method: 'POST' }),
       listPrices: (cloud) =>
         request<PriceListView>(`/api/v1/pricing/prices?cloud=${encodeURIComponent(cloud)}`),
       addPrice: (payload) =>
@@ -1161,6 +1182,15 @@ export function useMosaicApi(): MosaicApi {
       recordSelfHostedEvidence: (id, runtimeId, value) => request<SelfHostedEvidence>(`/api/v1/gateways/${encodeURIComponent(id)}/self-hosted/${encodeURIComponent(runtimeId)}/evidence`, {
         method: 'POST', body: value,
       }),
+      getRuntimeUsage: (id, runtimeId) => request<RuntimeUsage>(runtimeUsagePath(id, runtimeId)),
+      getRuntimeUsageResources: (id, runtimeId) => request<RuntimeUsageResources>(`${runtimeUsagePath(id, runtimeId)}/resources`),
+      checkRuntimeUsage: (id, runtimeId, resourceId) => request<RuntimeUsageChecks>(`${runtimeUsagePath(id, runtimeId)}/check`, {
+        method: 'POST', body: { resourceId },
+      }),
+      countRuntimeUsage: (id, runtimeId, resourceId) => request<RuntimeUsage>(runtimeUsagePath(id, runtimeId), {
+        method: 'PUT', body: { resourceId },
+      }),
+      stopRuntimeUsage: (id, runtimeId) => request<RuntimeUsage>(runtimeUsagePath(id, runtimeId), { method: 'DELETE' }),
       registerGateway: (payload) =>
         request<Gateway>('/api/v1/gateways', { method: 'POST', body: payload }),
       getGateway: (id) => request<Gateway>(`/api/v1/gateways/${id}`),

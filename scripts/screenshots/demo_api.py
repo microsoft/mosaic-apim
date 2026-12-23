@@ -21,6 +21,7 @@ import csv
 import hashlib
 import json
 import math
+import random
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -33,6 +34,7 @@ import httpx
 import uvicorn
 from azure.core.credentials import AccessToken
 from azure.core.credentials_async import AsyncTokenCredential
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI, Request
 from mosaic_api.approvals import ApprovalPolicySaveInput
 from mosaic_api.attribution import (
@@ -150,6 +152,7 @@ from mosaic_api.integrations.email import EmailAccessResult, EmailMessage, Email
 from mosaic_api.integrations.graph import DirectoryPhoto, FakeGroupManagement
 from mosaic_api.integrations.graph.fake import FakeDirectoryLookup
 from mosaic_api.integrations.graph.notifications import AdministratorDiscovery, NotificationContact
+from mosaic_api.integrations.price_updates import LATEST_URL, PriceUpdateFeed
 from mosaic_api.integrations.teams import (
     TeamsHttpTransport,
     TeamsLifecycleAuthenticator,
@@ -245,20 +248,24 @@ from mosaic_api.services.pool_health import PoolHealthService
 from mosaic_api.services.portal_access import PortalAccessService
 from mosaic_api.services.pricing import PricingService
 from mosaic_api.services.role_budgets import RoleBudgetService
+from mosaic_api.services.runtime_usage import RuntimeUsageService, usage_sources
 from mosaic_api.services.self_hosted import RUNTIME_RULES, recorded_evidence
 from mosaic_api.services.tags import TagService
 from mosaic_api.services.teams import TeamsChannelDispatcher, TeamsPersonalDispatcher, TeamsService
 from mosaic_api.services.telemetry import TelemetryService, member_host
 from mosaic_api.services.usage import RollupUsageSource
 from mosaic_api.services.usage_rollup import UsageRollupService
+from mosaic_api.signed_prices import MIN_KEY_BITS, PriceRelease, key_id, packaged_release
 from mosaic_api.tags import TagDefinition, TagSettingsUpdate
 from PIL import Image, ImageDraw
 from pydantic import SecretStr
 
+from scripts.price_publish import pointer, sign
 from scripts.screenshots.demo_fakes import (
     AI_RESOURCE_ID,
     DEV_GATEWAY_RESOURCE_ID,
     EDGE_GATEWAY_RESOURCE_ID,
+    EDGE_INSIGHTS_RESOURCE_ID,
     FOUNDRY_NORTH_CENTRAL_RESOURCE_ID,
     FOUNDRY_RESOURCE_ID,
     FOUNDRY_WEST_RESOURCE_ID,
@@ -275,6 +282,7 @@ from scripts.screenshots.demo_fakes import (
     DemoTeamsVault,
     FakeCredential,
     FakeKeyStore,
+    FakeRuntimeLogs,
     PoolMemberTraffic,
     TrafficStream,
     build_cognitive_accounts,
@@ -285,6 +293,7 @@ from scripts.screenshots.demo_fakes import (
     gateway_handler,
     log_every_call,
     mcp_handler,
+    report_to_insights,
     send_logs_to_workspace,
 )
 from scripts.screenshots.demo_onboarding import NEW_MODEL_SUMMARY, seed_model_onboarding
@@ -801,6 +810,7 @@ class DemoServices:
     logs: DemoLogs
     telemetry: TelemetryService
     usage_rollups: UsageRollupService
+    runtime_usage: RuntimeUsageService
     pricing: PricingService
     cost_centers: CostCenterService
     attribution: AttributionService
@@ -857,6 +867,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
     edge_apim = DemoApim(EDGE_GATEWAY_RESOURCE_ID, public_ip="203.0.113.27")
     edge_apim.sku_name = "Developer"
     edge_apim.seed_self_hosted("plant-edge", resource_id=EDGE_GATEWAY_RESOURCE_ID)
+    report_to_insights(edge_apim, EDGE_INSIGHTS_RESOURCE_ID)
     gov_apim = DemoApim(GOV_GATEWAY_RESOURCE_ID, public_ip="203.0.113.26", azure_cloud="government")
     # Both gateways already send their resource logs to Contoso's workspace, and log every call.
     send_logs_to_workspace(apim)
@@ -1095,9 +1106,19 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         backfill_max_days=settings.usage_rollup_backfill_max_days,
         cost_center_repository=state.cost_center_repository,
         endpoint_repository=state.model_endpoint_repository,
+        runtime_sources=usage_sources(state.gateway_repository),
     )
     state.telemetry_service = telemetry
     state.usage_rollup_service = usage_rollups
+    state.runtime_usage_service = RuntimeUsageService(
+        gateway_repository=state.gateway_repository,
+        rollup_repository=state.usage_rollup_repository,
+        telemetry=telemetry,
+        client_factory=lambda resource: ApimClient(gateway_client(resource), resource),
+        logs=logs,
+        rollups=usage_rollups,
+        history_days=settings.usage_rollup_backfill_max_days,
+    )
     # A pool's health reads the attempts its policy traced, from the same demo logs.
     state.pool_health_service = PoolHealthService(
         pools,
@@ -1113,6 +1134,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         source=RollupUsageSource(
             state.usage_rollup_repository,
             interval_seconds=settings.usage_rollup_interval_seconds,
+            gateway_repository=state.gateway_repository,
         ),
         gateway_repository=state.gateway_repository,
         endpoint_repository=state.model_endpoint_repository,
@@ -1213,6 +1235,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         endpoint_repository=state.model_endpoint_repository,
         telemetry=telemetry,
         usage_rollups=usage_rollups,
+        runtime_usage=state.runtime_usage_service,
         pricing=pricing,
         cost_centers=state.cost_center_service,
         attribution=state.attribution_service,
@@ -1686,6 +1709,58 @@ async def advance_self_hosted(
     if stage == "open" and (applied is None or applied.stage != "open"):
         await _publish(services, admin, publication_id, label)
     return publication_id
+
+
+async def report_self_hosted_usage(
+    services: DemoServices, publication_id: str, gateway_id: str, runtime_id: str, *, count: bool,
+) -> None:
+    """Invent the calls the fictional runtime reported, and count them if ``count``.
+
+    A run of the same day draws the same calls. Two in a hundred lose the trace that says how they
+    ended, because a self-hosted gateway doesn't promise that everything it reports arrives.
+    """
+
+    admin = Actor(ADMIN.object_id, TENANT_ID)
+    publication = await services.publishing.get_publication(admin, publication_id)
+    grants = [
+        item.binding.attribution_key
+        for item in services.entitlement_repository.entitlements.values()
+        if item.resource.id == publication.model_api_id
+        and item.binding is not None
+        and item.binding.attribution_key
+    ]
+    if not grants:
+        raise SeedError("Nobody can call the fictional runtime yet")
+    reported = FakeRuntimeLogs(service=gateway_id)
+    rng = random.Random("plant-edge")
+    # The newest calls are still on their way.
+    newest = utc_now() - timedelta(minutes=4)
+    for index in range(1_300):
+        elapsed = max(180, round(rng.gauss(900, 260)))
+        reported.serve(
+            newest - timedelta(minutes=index * 33 + rng.uniform(0, 20)),
+            f"{index:032x}",
+            grant=grants[index % len(grants)],
+            client_app=MODEL_CLIENT_ID,
+            api=publication.api_name,
+            gateway="plant-edge",
+            status=None if index % 50 == 7 else 200,
+            elapsed_ms=elapsed,
+            prompt=max(1, round(rng.gauss(640, 180))),
+            completion=max(1, round(rng.gauss(150, 50))),
+        )
+    services.logs.insights[EDGE_INSIGHTS_RESOURCE_ID.casefold()] = reported
+    if not count:
+        return
+    await services.runtime_usage.count(admin, gateway_id, runtime_id, EDGE_INSIGHTS_RESOURCE_ID)
+    for _ in range(MAX_ROLLUP_CYCLES):
+        states = await services.usage_rollups.run_cycle()
+        failed = next((state for state in states if state.last_error), None)
+        if failed is not None:
+            raise SeedError(f"Counting the fictional runtime failed: {failed.last_error}")
+        if not any(state.backfill_status == "running" for state in states):
+            return
+    raise SeedError(f"Counting the fictional runtime took over {MAX_ROLLUP_CYCLES} cycles")
 
 
 async def _publish_mcp(
@@ -3902,8 +3977,11 @@ async def seed_billing(services: DemoServices, estate: Estate, tenant_id: str) -
     )
 
 
+DEMO_UPDATED_MODELS = {"gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini", "gpt-5", "o3-mini"}
+
+
 async def seed_public_catalog(services: DemoServices, tenant_id: str) -> None:
-    """Activate equal fictional rates, then leave future public changes in an unsubmitted draft."""
+    """Activate equal fictional rates, then stage an unsigned file and a signed update to review."""
 
     admin = Actor(ADMIN.object_id, tenant_id)
     pricing = services.pricing
@@ -4026,6 +4104,64 @@ async def seed_public_catalog(services: DemoServices, tenant_id: str) -> None:
     await pricing.catalog.import_bytes(
         admin, canonical_json(package([proposed, government])).encode(), head.revision
     )
+    await publish_demo_prices(
+        services,
+        admin,
+        package(
+            [
+                price.model_copy(
+                    update={
+                        "effective_from": today,
+                        "input_per_million": round(price.input_per_million * 0.9, 4),
+                        "output_per_million": round(price.output_per_million * 0.9, 4),
+                    }
+                )
+                for price in pricing._seed.prices
+                if price.cloud == "commercial"
+                and price.model in DEMO_UPDATED_MODELS
+                and price.deployment_type == "GlobalStandard"
+                and price.regions is None
+                and price.effective_until is None
+                and price.input_per_million is not None
+                and price.output_per_million is not None
+            ]
+        ),
+    )
+
+
+async def publish_demo_prices(
+    services: DemoServices, admin: Actor, prices: CatalogPackage
+) -> None:
+    """Sign prices with a key made here, then find them with a check that reaches no network."""
+
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=MIN_KEY_BITS)
+    keys = {key_id(private_key.public_key()): private_key.public_key()}
+    payload = canonical_json(prices).encode()
+    release = PriceRelease(
+        revision=packaged_release().revision + 1,
+        minimum_app_version=packaged_release().minimum_app_version,
+        sha256=hashlib.sha256(payload).hexdigest(),
+    )
+    commit = "0" * 40
+    signed = sign(release, payload, key=private_key, keys=keys, commit=commit, now=utc_now())
+    name = f"mosaic-prices-{release.revision}-{utc_now():%Y%m%d}.json"
+
+    async def content(data: bytes) -> AsyncIterator[bytes]:
+        yield data
+
+    def published(request: httpx.Request) -> httpx.Response:
+        data = pointer(commit, name).encode() if str(request.url) == LATEST_URL else signed
+        return httpx.Response(200, content=content(data))
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(published))
+    services.clients.append(client)
+    catalog = services.pricing.catalog
+    catalog._keys = keys
+    catalog._updates = PriceUpdateFeed(client)
+    await catalog.set_online_checks(admin, True)
+    found = await catalog.check_online(admin)
+    if found.state != "available":
+        raise SeedError(f"The demo's signed prices weren't staged: {found.message}")
 
 
 def _budget_amount(spent: float, used: float) -> float:
@@ -4352,6 +4488,23 @@ def build_demo_app(console_port: int, portal_port: int) -> FastAPI:
         return {"publicationId": await advance_self_hosted(
             services, request.app.state.demo_estate, parent.id, runtime.id, stage,
         )}
+
+    @app.post("/_demo/self-hosted-usage/{step}")
+    async def report_runtime_usage(
+        request: Request, step: Literal["reported", "counted"]
+    ) -> dict[str, str]:
+        services: DemoServices = request.app.state.demo_services
+        admin = Actor(ADMIN.object_id, TENANT_ID)
+        parent = next(item for item in await services.gateways.list_gateways(admin)
+                      if item.azure_resource_id == EDGE_GATEWAY_RESOURCE_ID)
+        runtime = (await services.gateways.self_hosted_gateways(admin, parent.id))[0]
+        publication_id = await advance_self_hosted(
+            services, request.app.state.demo_estate, parent.id, runtime.id, "open",
+        )
+        await report_self_hosted_usage(
+            services, publication_id, parent.id, runtime.id, count=step == "counted",
+        )
+        return {"publicationId": publication_id}
 
     @app.post("/_demo/contact-center")
     async def add_contact_center(request: Request) -> dict[str, str]:

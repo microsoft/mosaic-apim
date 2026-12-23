@@ -2460,7 +2460,7 @@ class ModelPoolService:
                 details = {"endpointId": endpoint.id, "deployment": member_spec.deployment_name}
                 if endpoint.is_governed_external():
                     raise ValidationError(
-                        f"{label}: external Gemini/custom chat contracts do not support pools.",
+                        f"{label}: pools can't use Gemini, OpenAI or OpenAI-compatible models yet.",
                         details=details,
                     )
                 if endpoint.provider == ModelProvider.OPENAI_COMPATIBLE:
@@ -2960,7 +2960,7 @@ class ModelPoolService:
                 f"{compatibility_fingerprint(catalog, gateway.environment, endpoint.environment)}"
             )
             readiness, message = _readiness(endpoint, gateway.id)
-            if endpoint.provider == ModelProvider.OPENAI_COMPATIBLE:
+            if endpoint.provider in {ModelProvider.OPENAI_COMPATIBLE, ModelProvider.OPENAI}:
                 problems.append(f"{label}: pools can't use OpenAI-compatible endpoints yet.")
             if endpoint.is_bedrock():
                 warnings.append(
@@ -3256,7 +3256,7 @@ class ModelPoolService:
         return [
             await self._entry(actor, endpoint)
             for endpoint in await self._endpoints.list_endpoints(actor.tenant_id)
-            if endpoint.provider != ModelProvider.OPENAI_COMPATIBLE
+            if endpoint.provider not in {ModelProvider.OPENAI_COMPATIBLE, ModelProvider.OPENAI}
         ]
 
     async def _candidates(
