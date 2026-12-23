@@ -400,12 +400,45 @@ writes the report that MOSAIC records as evidence. It has three stages:
 
 [Self-hosted gateways](self-hosted-gateways.md#run-the-verifier) covers its flags and tokens, and the
 [runbook](e2e/runbook.md#prove-a-self-hosted-gateway) covers a disposable fixture. Record live results
-in the [proof record](e2e/self-hosted-proof.md), which currently says that nothing has been run.
+in the [proof record](e2e/self-hosted-proof.md).
+
+<a id="self-hosted-gateway-proof-2026-12-23"></a>
+
+### Azure OpenAI and MCP, 23 December 2026
+
+`scripts\verify_self_hosted_runtime.py` ran against one self-hosted gateway on a temporary AKS cluster,
+from 12:51 to 14:01 UTC. Its parent was a Developer-tier service in Azure Commercial. MOSAIC, at commits
+`93264ca` to `ab66bb0`, published one Azure OpenAI chat model and one MCP server to it. Every stage
+passed for both:
+
+| What was checked | What the real gateway did |
+| --- | --- |
+| Who gets in | It refused callers with no token, a MOSAIC token or no grant. It served a second person only after their grant was applied |
+| The Azure-managed gateway | It refused both APIs |
+| Calls | It served ordinary and streamed chat calls, and listed and called MCP tools, with its own identity |
+| Limits | It refused calls over all four limits on the model, and over the call limit on the MCP server |
+| Budgets | It refused calls within 12 seconds of MOSAIC blocking a budget, and served them again after the block was cleared |
+| Usage | Azure Monitor and MOSAIC both counted 51 model calls and 1,095 tokens |
+| Revoking while cut off from Azure | It kept serving the revoked caller for all 10 minutes, then refused them within 6 seconds of reconnecting |
+| Unpublishing | Former callers were refused. Only what MOSAIC had created was removed, apart from its shared budget lists |
+| Publishing again | It first answered `404` for the model. After the fix, it had the model and the MCP server again within seconds, and refused callers while they were closed |
+
+**What this doesn't show.** These come from Microsoft's documentation, the code or offline tests, not from
+this run:
+
+- How the gateway behaves if it restarts while it's cut off from Azure.
+- What Premium tier or several replicas do. Microsoft documents that each gateway counts its own limits.
+- How MOSAIC recovers if it stops partway through attaching an API. Offline tests cover a lost answer from
+  Azure, not every point in between.
+- The rule that an MCP server is published only with its own audience, which was merged after the run.
+
+The [proof record](e2e/self-hosted-proof.md) has each step, the versions, and what else wasn't covered.
 
 ### Self-hosted model servers
 
 Apply stays off for [vLLM and NVIDIA NIM servers](self-hosted-models.md) until a real self-hosted gateway
-has shown each of these. The checks above don't count, because they ran on a gateway Azure runs, calling a
+has shown each of these. The run above doesn't count, because its model was Azure OpenAI. Neither do the
+[checks for models outside Azure](#models-outside-azure), which ran on a gateway Azure runs, calling a
 public address. **None has been run.**
 
 | Check | What has to be shown | Needed for |

@@ -845,20 +845,43 @@ cluster: the gateway reaches Azure models with a Kubernetes workload identity.
 - A non-production Developer-tier API Management service in Azure Commercial, registered in MOSAIC and
   in **Manage** mode.
 - A resource group for everything below, so that one deletion removes it.
-- An AKS cluster with one small node, an OIDC issuer and workload identity.
+- An AKS cluster with one small node, an OIDC issuer and workload identity. Not every
+  subscription is offered every node size, so check with
+  `az vm list-skus --location <region> --size Standard_B2s --output table` first.
 - A user-assigned identity, federated to the gateway's service account, with **Cognitive Services
   OpenAI User** on one Azure OpenAI account.
 - An Application Insights resource, and an API Management logger that sends to it.
 - A self-hosted gateway resource with a certificate for its local host name.
-- For MCP, the [fixture server](../../e2e/mcp-servers/README.md) in the same cluster.
+- For MCP, the [fixture server](../../e2e/mcp-servers/README.md) on a public HTTPS address, such as a
+  container app, with its own app registration in Microsoft Entra. MOSAIC has to reach the server to
+  register it, and refuses private addresses unless its configuration allows them, so one inside the
+  cluster won't do. The server's own sign-in check refuses anyone without the gateway's token.
+- Two people who can sign in to MOSAIC's runtime app: an administrator, and someone with no grant.
+  Every stage needs the administrator's runtime token, even the closed one. Steps S3, S9 and S13 need
+  the second person's. If only one person can take part, record those checks as not run.
 - For a [self-hosted model server](../self-hosted-models.md), a small model on vLLM behind its proxy, and
   one on NVIDIA NIM with mutual TLS, in the same cluster. They need GPU time, so include that in the
   approval. Never port-forward to the model server: the verifier has to find that it can't get past the
   gateway.
 
+### Check the subscription first
+
+These stopped a real run part way, and are quicker to find beforehand:
+
+- **Resource providers.** `Microsoft.ContainerService` has to be registered for AKS, and
+  `Microsoft.App` and `Microsoft.ContainerRegistry` for the MCP fixture. Registering one affects the
+  whole subscription, so ask its owner.
+- **Azure Policy that changes public IP addresses.** AKS creates one for its outbound traffic. Look for
+  assignments with a **Modify** or **Append** effect on `Microsoft.Network/publicIPAddresses`. One that
+  adds a setting the subscription hasn't enabled makes the cluster fail with an error that doesn't name
+  the policy.
+- **Your own role.** You need to create role assignments and app registrations, and to delete them
+  afterwards. If your role is time-limited, leave enough of it for the cleanup.
+
 ### Create it
 
 ```powershell
+az provider register --namespace Microsoft.ContainerService --wait
 az group create --name <proof-group> --location <region>
 az aks create --resource-group <proof-group> --name <cluster> --tier free --node-count 1 `
   --node-vm-size Standard_B2s --enable-oidc-issuer --enable-workload-identity
@@ -883,10 +906,34 @@ repository or in a report.
 
 1. Follow [Publish a model to a self-hosted gateway](../walkthroughs/self-hosted-gateway.md) with the
    fixture, and repeat it for the MCP server.
-2. For step S15, block the runtime's outbound access to API Management, revoke your grant and apply.
-   Time how long the runtime still answers. Then restore access, and confirm it refuses you.
-3. Disable the grants, apply, run `--stage fence --record`, and unpublish.
-4. Copy the results into the [proof record](self-hosted-proof.md), including anything you didn't run.
+2. Compare the usage with the calls you made, as [Check the usage](#check-the-usage) describes.
+3. For step S15, block the runtime's outbound access to API Management, revoke your grant and apply.
+   Time how long the runtime still answers. Then restore access, and confirm it refuses you. Block it
+   on the cluster's node or network: restarting the pod loses the configuration it holds. An open
+   connection can outlive a new network security group rule, so check the gateway's log for failed
+   configuration requests.
+4. Disable the grants, apply, run `--stage fence --record`, and unpublish.
+5. Copy the results into the [proof record](self-hosted-proof.md), including anything you didn't run.
+
+### Check the usage
+
+Turn on [usage from the gateway](../self-hosted-gateways.md#count-its-usage) before the first call.
+Note how many calls of each kind you make: ordinary, streamed to the end, streamed and cancelled,
+refused by each limit, and refused for having no grant. Then compare:
+
+1. **Traces.** In Application Insights, each served or limited call has one `mosaic-attribution` trace
+   and one `mosaic-outcome` trace with the same `c=` value. `s=` is the status the caller got.
+2. **Tokens.** The `Prompt Tokens`, `Completion Tokens` and `Total Tokens` metrics match the `usage` in
+   the responses, and `valueCount` matches the number of served calls.
+3. **MOSAIC.** The gateway's usage is **Reporting**, and its totals match both.
+
+```kusto
+traces
+| where timestamp > ago(2h) and message startswith "mosaic-"
+| extend call = extract(@" c=([^ ]*)", 1, message), trace = extract(@"^mosaic-([a-z]+)", 1, message)
+| summarize traces = make_set(trace), status = max(extract(@" s=([0-9]*)", 1, message)) by call
+| summarize calls = count() by tostring(traces), status
+```
 
 ### Delete it
 
