@@ -480,6 +480,7 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-anthropic-endpoint` | Console | `/models?tab=endpoints`, fictional Claude research endpoint saved through the loopback demo API, with **Check key** never chosen and US processing required | Dark | Anthropic API endpoint |
 | `console-register-openai` | Console | `/models?register=1`, **OpenAI API** tab with the Europe region, a pasted, masked key and two model IDs, filled in and never submitted | Light | Register the OpenAI API |
 | `console-register-openai-mobile` | Console | The same OpenAI registration at 390px | Dark | Register the OpenAI API on a phone |
+| `console-bedrock-key` | Console | `/models?tab=endpoints`, fictional Bedrock endpoint saved through the loopback demo API, its **API key** section with renewal on and the five proofs open; the demo's own stand-in answers for AWS | Light | Bedrock API key |
 | `console-register-vertex` | Console | `/models?register=1`, **Google Vertex AI**, the data-leaves-Azure warning and fictional sign-in fields; never submitted | Light | Register Google Vertex AI |
 | `console-register-vertex-mobile` | Console | The same Vertex registration at 390px | Dark | Register on a phone |
 | `console-register-custom-chat` | Console | `/models?register=1`, **OpenAI compatible**, the data-leaves-Azure warning, an address with a base path, an exact model ID and a Key Vault reference; never submitted | Light | Register an OpenAI-compatible endpoint |
