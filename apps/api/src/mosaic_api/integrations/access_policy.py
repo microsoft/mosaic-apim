@@ -96,7 +96,8 @@ from mosaic_api.integrations.policy import (
     _serialize,
     _token_limit_attributes,
     add_shape_headers,
-    managed_identity_resource,
+    append_azure_identity,
+    publication_backend,
     shape_removed_headers,
 )
 from mosaic_api.integrations.runtime_usage_policy import (
@@ -2533,21 +2534,19 @@ def render_governed_policy(
     delegated_scope: str = "Models.Invoke",
     application_role: str = "Models.Invoke.Application",
     self_hosted_gateway: str | None = None,
+    endpoint_name: str | None = None,
+    backend_url: str | None = None,
 ) -> PublicationPolicy:
     """Return in-process XML and redacted facets; reject unsafe intent with ValidationError.
 
     The supplied snapshot, rather than mutable publication access settings or grants, is the
     authority for this rendering. Only the publication's identity and routing metadata are used.
+    ``endpoint_name`` and ``backend_url`` are its endpoint's, where the caller has them.
     """
     vertex = is_vertex(publication)
     if vertex and publication.backend_key_name is not None:
         raise ValidationError("MOSAIC signs in to Google without a key and never sends one.")
     external_chat = is_external_chat(publication)
-    if external_chat and publication.backend_key_name is None:
-        raise ValidationError(
-            "An OpenAI-compatible endpoint is published with a key from Key Vault. MOSAIC never "
-            "sends it the gateway's Azure identity."
-        )
     _validate(publication, snapshot)
     if publication.is_self_hosted() != (self_hosted_gateway is not None):
         raise ValidationError("The reviewed policy must name the exact self-hosted runtime.")
@@ -2656,17 +2655,12 @@ def render_governed_policy(
         if key_name is not None:
             set_backend_key(fragment, shape=publication.api_shape, named_value=key_name)
         elif publication.vertex is None:
-            auth_attributes = {
-                "resource": managed_identity_resource(
-                    publication.api_shape, azure_cloud=snapshot.azure_cloud
-                )
-            }
-            if self_hosted_gateway is not None:
-                auth_attributes["authentication-provider"] = "WorkloadIdentity"
-            ET.SubElement(
+            append_azure_identity(
                 fragment,
-                "authentication-managed-identity",
-                auth_attributes,
+                [publication_backend(publication, endpoint_name, backend_url)],
+                shape=publication.api_shape,
+                azure_cloud=snapshot.azure_cloud,
+                self_hosted=self_hosted_gateway is not None,
             )
         ET.SubElement(fragment, "set-backend-service", {"backend-id": publication.backend_name})
         # A self-hosted gateway's tokens are only ever in this metric. The managed gateway's are in
