@@ -374,13 +374,11 @@ class Proof:
         self.http, self.origin, self.key = http, origin, key
         self.subscription_key = subscription_key
         # In each call's query, so the gateway's log says which calls reached the echo API.
-        self.marker = f"proof{secrets.token_hex(6)}"
         self.large_at: datetime | None = None
 
-    async def pool(self, body: str, label: str = "sent") -> httpx.Response:
+    async def pool(self, body: str) -> httpx.Response:
         return await self.http.post(
             f"{self.origin}/{NAME}{PATH}",
-            params={"proof": f"{self.marker}{label}"},
             content=body.encode(),
             headers={
                 "Ocp-Apim-Subscription-Key": self.subscription_key,
@@ -422,8 +420,8 @@ class Proof:
         require((await self.echo("busy", body)).status_code == 429, "The busy member isn't busy.")
         require((await self.echo("a", body, "wrong")).status_code == 401, "The echo API is open.")
 
-    async def answered(self, body: str, expected: str, label: str = "sent") -> None:
-        reply = await self.pool(body, label)
+    async def answered(self, body: str, expected: str) -> None:
+        reply = await self.pool(body)
         require(reply.status_code == 200, f"A call got {reply.status_code}.")
         require(
             reply.content == expected.encode(),
@@ -454,7 +452,7 @@ class Proof:
 
     async def nothing_else_changes(self) -> str:
         expected = f'{{"model":"member-a",{REST}}}'
-        await self.answered(f'{{"model":"proof-renamed",{REST}}}', expected, "forwarded")
+        await self.answered(f'{{"model":"proof-renamed",{REST}}}', expected)
         # The comma before the last field goes with it, and the spaces around the two stay.
         await self.answered(
             f'{{ {REST} , "model" : "proof-renamed" }}', f'{{"model":"member-a", {REST} }}'
@@ -485,7 +483,7 @@ class Proof:
     async def a_doubled_model_is_refused(self) -> str:
         names = (RENAMED.public_name, RETRIED.public_name)
         for first, second in (names, names[::-1]):
-            reply = await self.pool(f'{{"model":"{first}","model":"{second}",{REST}}}', "refused")
+            reply = await self.pool(f'{{"model":"{first}","model":"{second}",{REST}}}')
             require(reply.status_code == 400, f"A doubled model got {reply.status_code}.")
             require(reply.json() == json.loads(AMBIGUOUS_REQUEST_BODY), "Another error came back.")
         return "A body that named model twice was refused, in either order."
@@ -500,21 +498,22 @@ class Proof:
         )
         self.large_at, started = datetime.now(UTC), time.monotonic()
         await self.answered(
-            f'{{"model":"proof-renamed",{rest}}}', f'{{"model":"member-a",{rest}}}', "large"
+            f'{{"model":"proof-renamed",{rest}}}', f'{{"model":"member-a",{rest}}}'
         )
         took = time.monotonic() - started
         return f"{LARGE_BYTES // 2**20} MB arrived as sent. The call took {took:.1f} s end to end."
 
 
-REFUSED_QUERY = """ApiManagementGatewayLogs
-| where TimeGenerated >= datetime({started}) and Url contains "{marker}"
-| summarize forwarded = countif(Url contains "{marker}forwarded" and ApiId contains "echo"),
-    refused = countif(Url contains "{marker}refused" and ApiId !contains "echo"),
-    reached = countif(Url contains "{marker}refused" and ApiId contains "echo")
+# The log keeps no query string, so a call is known by its API and by how it was answered.
+REFUSED_QUERY = f"""ApiManagementGatewayLogs
+| where TimeGenerated >= datetime({{started}}) and ApiId == "{NAME}"
+| summarize forwarded = countif(ResponseCode == 200 and isnotnull(BackendResponseCode)),
+    refused = countif(ResponseCode == 400),
+    reached = countif(ResponseCode == 400 and isnotnull(BackendResponseCode))
 | project ready = iff(forwarded > 0 and refused >= 2, 1, 0), reached"""
-LARGE_QUERY = """ApiManagementGatewayLogs
-| where TimeGenerated >= datetime({started})
-| where Url contains "{marker}large" and ApiId !contains "echo"
+LARGE_QUERY = f"""ApiManagementGatewayLogs
+| where TimeGenerated >= datetime({{started}}) and ApiId == "{NAME}"
+| where ResponseSize > {LARGE_BYTES}
 | project total = tolong(TotalTime), own = tolong(TotalTime - BackendTime - ClientTime)
 | take 1"""
 
@@ -532,7 +531,7 @@ async def log_is_readable(
     for query in (REFUSED_QUERY, LARGE_QUERY):
         response = await http.post(
             f"https://api.loganalytics.io/v1{resource}/query",
-            json={"query": query.format(started=datetime.now(UTC).isoformat(), marker="none")},
+            json={"query": query.format(started=datetime.now(UTC).isoformat())},
             headers={"Authorization": f"Bearer {token.token}"},
         )
         if response.status_code != 200:
@@ -540,8 +539,8 @@ async def log_is_readable(
     return True
 
 
-async def refused_calls_stopped(log: GatewayLog, proof: Proof, started: datetime) -> str:
-    query = REFUSED_QUERY.format(started=started.isoformat(), marker=proof.marker)
+async def refused_calls_stopped(log: GatewayLog, started: datetime) -> str:
+    query = REFUSED_QUERY.format(started=started.isoformat())
     found, _, reached = await log.until(query, lambda ready, _reached: ready > 0)
     if not found:
         raise NotMeasured("The gateway's log never showed the refused and the forwarded calls.")
@@ -549,8 +548,8 @@ async def refused_calls_stopped(log: GatewayLog, proof: Proof, started: datetime
     return "The gateway's log shows the refused calls, and none at the backend."
 
 
-async def large_call_times(log: GatewayLog, proof: Proof, started: datetime) -> str:
-    query = LARGE_QUERY.format(started=started.isoformat(), marker=proof.marker)
+async def large_call_times(log: GatewayLog, started: datetime) -> str:
+    query = LARGE_QUERY.format(started=started.isoformat())
     found, total, own = await log.until(query, lambda total, _own: total > 0)
     if not found:
         raise NotMeasured("The gateway's log never showed the large call.")
@@ -662,15 +661,10 @@ async def run(args: argparse.Namespace) -> int:
         print(f"Afterward the gateway held {others}.", flush=True)
         # The log and the metrics outlive what they describe, so they're read after the removal.
         if proof is not None and proof.large_at is not None:
-            log, sent, large_at = (
-                GatewayLog(http, credential, resource.canonical),
-                proof,
-                (proof.large_at),
-            )
-            await step(
-                REFUSED, "Never forwarded", lambda: refused_calls_stopped(log, sent, started)
-            )
-            await step(LARGE, "Time", lambda: large_call_times(log, sent, started))
+            log, large_at = GatewayLog(http, credential, resource.canonical), proof.large_at
+            await step(REFUSED, "Never forwarded", lambda: refused_calls_stopped(log, started))
+            if report.result(LARGE) == "confirmed":
+                await step(LARGE, "Time", lambda: large_call_times(log, started))
             await step(LARGE, "Load", lambda: gateway_load(arm, resource.canonical, large_at))
     results = {check: report.result(check) for check in CHECKS}
     if args.report:
