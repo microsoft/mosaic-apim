@@ -548,6 +548,24 @@ class TestAGatewayThatNeverReads:
         world.apim.read_error = None
         assert (await world.service.look(ACTOR, EAST)).status == warning
 
+    async def test_an_old_failed_read_goes_with_its_warning(self, world: World) -> None:  # noqa: F811
+        await world.add()
+        world.vault.paste(LONG_TERM_KEY)
+        world.apim.code = "Forbidden"
+        world.clock.forward(hours=4, minutes=10)
+        view = await world.service.look(ACTOR, EAST)
+        assert (view.status, view.gateways[0].read_error) == (
+            BedrockKeyStatus.GATEWAY_LATE, "Forbidden"
+        )
+        world.apim.read_error = UpstreamError("no answer")
+        world.clock.forward(seconds=LOOK_LASTS.total_seconds())
+        view = await world.service.look(ACTOR, EAST)
+        # It may have read the key since, so the page can't say that it failed to.
+        assert view.status == BedrockKeyStatus.NEEDS_LOOK
+        assert (view.gateways[0].needs_look, view.gateways[0].read_error) == (True, None)
+        world.apim.read_error = None
+        assert (await world.service.look(ACTOR, EAST)).gateways[0].read_error == "Forbidden"
+
     async def test_the_next_renewal_doesnt_hide_that_it_is_late(self, world: World) -> None:  # noqa: F811
         await world.renewing()
         world.apim.prompt = False
