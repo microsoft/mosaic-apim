@@ -1,3 +1,6 @@
+from collections.abc import Awaitable, Callable
+from contextlib import suppress
+
 import structlog
 from azure.core import MatchConditions
 from azure.cosmos import exceptions
@@ -9,6 +12,7 @@ from mosaic_api.domain import (
     ModelEndpoint,
     ModelEndpointSyncRun,
     bedrock_key_id,
+    deterministic_id,
 )
 from mosaic_api.errors import ConflictError
 from mosaic_api.model_deployments import ModelDeploymentPlan, ModelDeploymentRun
@@ -286,7 +290,23 @@ class CosmosModelEndpointRepository(CosmosEndpointStateBase):
             [{"name": "@id", "value": endpoint_id}],
         )
 
-    async def delete_lifecycle(self, tenant_id: str, endpoint_id: str) -> DeletedLists:
+    async def delete_lifecycle(
+        self,
+        tenant_id: str,
+        endpoint_id: str,
+        confirm: Callable[[], Awaitable[None]] | None = None,
+    ) -> DeletedLists:
+        # Another API worker may have saved records this client can't see yet. A write to the same
+        # partition brings it up to date, so the query after it misses nothing saved before.
+        marker = deterministic_id("discoveryRemoval", tenant_id, endpoint_id)
+        await self._sync.upsert_item(
+            {
+                "id": marker,
+                "tenantId": tenant_id,
+                "endpointId": endpoint_id,
+                "entityType": "modelDiscoveryRemoval",
+            }
+        )
         items = self._sync.query_items(
             query=(
                 "SELECT c.id, c.entityType FROM c WHERE c.tenantId = @tenantId "
@@ -299,8 +319,14 @@ class CosmosModelEndpointRepository(CosmosEndpointStateBase):
             ],
             partition_key=tenant_id,
         )
+        # A record's ID comes from its registration, so these can't become a later one's.
+        found = [item async for item in items]
+        with suppress(exceptions.CosmosResourceNotFoundError):
+            await self._sync.delete_item(item=marker, partition_key=tenant_id)
+        if confirm is not None:
+            await confirm()
         kinds: list[str] = []
-        for record in [item async for item in items]:
+        for record in found:
             try:
                 await self._sync.delete_item(item=record["id"], partition_key=tenant_id)
             except exceptions.CosmosResourceNotFoundError:

@@ -1,4 +1,4 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import Protocol
 
@@ -452,9 +452,15 @@ class ModelLifecycleRepository(Protocol):
         self, tenant_id: str, endpoint_id: str
     ) -> list[SavedProposalContext]: ...
 
-    async def delete_lifecycle(self, tenant_id: str, endpoint_id: str) -> DeletedLists:
+    async def delete_lifecycle(
+        self,
+        tenant_id: str,
+        endpoint_id: str,
+        confirm: Callable[[], Awaitable[None]] | None = None,
+    ) -> DeletedLists:
         """Delete every read, version and draft recorded for one endpoint.
 
+        ``confirm`` is awaited once they are found and before any is deleted, and raises to stop.
         Safe to repeat: after an interruption, it deletes and counts what is left.
         """
         ...
