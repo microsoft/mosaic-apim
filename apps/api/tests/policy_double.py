@@ -64,6 +64,21 @@ _TIMESTAMP = re.compile(
 )
 
 
+def _moment(text: str) -> tuple[datetime, str | None, str | None] | None:
+    """The time, fraction and zone of a string JSON.NET reads as a date, or nothing."""
+
+    found = _TIMESTAMP.fullmatch(text)
+    if found is None:
+        return None
+    day, hour, rest, fraction, zone = found.groups()
+    try:
+        # Midnight can be written as hour 24 of the day before.
+        moment = datetime.fromisoformat(day + ("00" if hour == "24" else hour) + rest)
+    except ValueError:
+        return None
+    return moment + timedelta(days=hour == "24"), fraction, zone
+
+
 def json_net_text(text: str) -> str:
     """What a string is once JSON.NET has read it and written it back, on a gateway set to UTC.
 
@@ -72,16 +87,10 @@ def json_net_text(text: str) -> str:
     22 December 2026. Its older ``/Date(0)/`` form isn't modelled.
     """
 
-    found = _TIMESTAMP.fullmatch(text)
+    found = _moment(text)
     if found is None:
         return text
-    day, hour, rest, fraction, zone = found.groups()
-    try:
-        # Midnight can be written as hour 24 of the day before.
-        moment = datetime.fromisoformat(day + ("00" if hour == "24" else hour) + rest)
-    except ValueError:
-        return text
-    moment += timedelta(days=hour == "24")
+    moment, fraction, zone = found
     if zone not in {None, "Z"}:
         minutes = int(zone[1:3]) * 60 + int(zone[3:].lstrip(":") or 0)
         offset = timedelta(minutes=-minutes if zone[0] == "-" else minutes)
@@ -127,6 +136,8 @@ class _Json:
 
     @property
     def kind(self) -> str:
+        if isinstance(self.value, str) and _moment(self.value):
+            return "Date"
         kinds = {type(None): "Null", bool: "Boolean", dict: "Object", list: "Array", str: "String"}
         return kinds.get(type(self.value), "Number")
 
@@ -222,7 +233,9 @@ _STATICS: Scope = {
     "StringComparison": _Named({"Ordinal": "Ordinal", _IGNORE_CASE: _IGNORE_CASE}),
     "Char": _Named({"IsWhiteSpace": str.isspace}),
     "JObject": _Named({"Parse": _Json.parse_object}),
-    "JTokenType": _Named({kind: kind for kind in ("Null", "Boolean", "Object", "Array", "String")}),
+    "JTokenType": _Named(
+        {kind: kind for kind in ("Null", "Boolean", "Object", "Array", "String", "Date")}
+    ),
     "BitConverter": _Named({"ToString": lambda data: data.hex("-").upper()}),
     "System": _Named(
         {
