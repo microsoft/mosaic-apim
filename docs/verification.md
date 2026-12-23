@@ -375,8 +375,25 @@ passed on a real gateway on 23 December 2026, and the last one failed:** a valid
 
 `scripts\verify_pool_body.py` runs them. It needs a non-production gateway, and puts a pool in front of
 an API that returns the body it received. No model runs, so nothing is billed for tokens. Without `--run`
-it only reads. With it, it adds items named `mosaic-proof-body`, removes them, and compares everything
-else on the gateway before and after.
+it only reads. With it, it adds items, removes them, and compares the gateway's other items before and
+after. The comparison covers the APIs, backends, policy fragments, named values, subscriptions and products as
+Azure lists them. It doesn't look inside an API or a product, at its operations or policy for example.
+
+Each run names its items `mosaic-proof-body-` and eight characters of its own, so two runs can't write over or
+remove each other's. A run doesn't start while another's items are there. If one was cut off, give its eight
+characters to `--cleanup`, which removes only that run's items:
+
+```powershell
+python scripts\verify_pool_body.py --gateway <api-management-resource-id>
+python scripts\verify_pool_body.py --gateway <api-management-resource-id> --run --report result.json
+python scripts\verify_pool_body.py --gateway <api-management-resource-id> --cleanup <eight-characters>
+```
+
+The script succeeds only if every check passed, all its items are gone, and the comparison found no change.
+
+**Changed since the results below.** They're from an earlier version, which used the same names for every run.
+It counted the refused calls in the log. The script now finds each call's own record, by the order of the
+calls. No gateway has run this version yet.
 
 | Check | What to look for |
 | --- | --- |
