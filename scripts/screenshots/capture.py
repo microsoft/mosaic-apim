@@ -2678,14 +2678,6 @@ SHOTS: list[Shot] = [
         "console-anthropic-endpoint", "console", "/models?tab=endpoints", "dark",
         "Model endpoints", actions=(open_anthropic_endpoint,), height=2000,
     ),
-    Shot(
-        "console-model-list-turn-on", "console", "/models?tab=endpoints", "light",
-        "Model endpoints", actions=(confirm_model_list,), height=1000,
-    ),
-    Shot(
-        "console-model-list", "console", "/models?tab=endpoints", "light",
-        "Model endpoints", actions=(read_model_list,), height=1240,
-    ),
     # Register the fictional edge parent after the provider reviews.
     Shot(
         "console-self-hosted-publication-review", "console", "/models?tab=published", "light",
@@ -2829,6 +2821,14 @@ SHOTS: list[Shot] = [
             ),
             wait_for_text("Approve a different amount"),
         ),
+    ),
+    Shot(
+        "console-model-list-turn-on", "console", "/models?tab=endpoints", "light",
+        "Model endpoints", actions=(confirm_model_list,), height=1000,
+    ),
+    Shot(
+        "console-model-list", "console", "/models?tab=endpoints", "light",
+        "Model endpoints", actions=(read_model_list,), height=1240,
     ),
     # Keep the unapplied key-setting change last, after provider reviews and connection shots.
     Shot(
