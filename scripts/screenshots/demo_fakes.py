@@ -22,6 +22,7 @@ import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 from mosaic_api.errors import UpstreamAuthorizationError, ValidationError
 from mosaic_api.integrations.apim.diagnostics import (
+    APPLICATION_INSIGHTS,
     AZURE_MONITOR,
     api_diagnostic_payload,
     azure_monitor_logger_payload,
@@ -58,6 +59,7 @@ from key_vault_double import (  # noqa: E402
 )
 from loganalytics_double import FakeLogs, GatewayCall, PoolAttempt  # noqa: E402
 from mcp_double import FakeMcpServer  # noqa: E402
+from runtime_logs_double import FakeRuntimeLogs  # noqa: E402
 
 __all__ = [
     "AI_RESOURCE_ID",
@@ -186,6 +188,11 @@ GATEWAY_RESOURCE_ID = RESOURCE_ID
 EDGE_GATEWAY_RESOURCE_ID = (
     f"/subscriptions/{SUBSCRIPTION_ID}/resourceGroups/rg-field-lab"
     "/providers/Microsoft.ApiManagement/service/field-lab-apim"
+)
+# Where the fictional self-hosted gateway sends its telemetry.
+EDGE_INSIGHTS_RESOURCE_ID = (
+    EDGE_GATEWAY_RESOURCE_ID.split("/providers/", 1)[0]
+    + "/providers/Microsoft.Insights/components/appi-field-lab"
 )
 GOV_GATEWAY_RESOURCE_ID = (
     f"/subscriptions/{SUBSCRIPTION_ID}/resourceGroups/rg-contoso-gov"
@@ -1530,6 +1537,27 @@ def log_every_call(apim: DemoApim) -> None:
     )
 
 
+def report_to_insights(apim: DemoApim, resource_id: str) -> None:
+    """Connect a gateway to Application Insights, as someone does for All APIs in the portal."""
+
+    logger = resource_id.rsplit("/", 1)[-1]
+    apim.seed(
+        f"loggers/{logger}",
+        {"properties": {"loggerType": "applicationInsights", "resourceId": resource_id}},
+    )
+    apim.seed(
+        f"diagnostics/{APPLICATION_INSIGHTS}",
+        {
+            "properties": {
+                "loggerId": f"{apim.resource_id}/loggers/{logger}",
+                "verbosity": "information",
+                "metrics": True,
+                "sampling": {"samplingType": "fixed", "percentage": 100},
+            }
+        },
+    )
+
+
 @dataclass(frozen=True)
 class PoolMemberTraffic:
     """A pool member a stream's calls can land on, and how the pool's attempt trace names it.
@@ -1836,6 +1864,8 @@ class DemoLogs(FakeLogs):
     streams: list[TrafficStream] = field(default_factory=list)
     # How long a call takes to reach the workspace: the newest calls can't be read yet.
     ingestion_lag: timedelta = timedelta(minutes=3)
+    # What each Application Insights resource holds from self-hosted gateways.
+    insights: dict[str, FakeRuntimeLogs] = field(default_factory=dict)
     _days: OrderedDict[tuple[str, date], list[GatewayCall]] = field(
         default_factory=OrderedDict, init=False, repr=False
     )
@@ -1843,6 +1873,9 @@ class DemoLogs(FakeLogs):
     async def query(
         self, resource_id: str, query: str, *, start: datetime, end: datetime
     ) -> list[Row]:
+        reported = self.insights.get(resource_id.casefold())
+        if reported is not None:
+            return await reported.query(resource_id, query, start=start, end=end)
         now = self.clock()
         visible = now - self.ingestion_lag
         day = start.astimezone(UTC).date()

@@ -51,7 +51,8 @@ have to translate them, which ADR 0012 keeps out of the gateway.
 
 Callers send the pool model's public name, as for any pool, and never name a tier. Where callers
 name the model in the request body, the policy writes each attempt's deployment name or Bedrock
-model ID there, so each tier gets the model it serves. For the Azure OpenAI shape, which names
+model ID there, so each tier gets the model it serves. Everything else in the body stays as the caller
+wrote it ([ADR 0024](0024-model-pools.md#setting-a-field-in-a-request-body)). For the Azure OpenAI shape, which names
 the model in the route, each member's backend URL carries its own deployment, as in any pool.
 
 ### Entitlements

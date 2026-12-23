@@ -100,6 +100,9 @@ import type {
   SelfHostedEvidence,
   SelfHostedEvidenceCreate,
   SelfHostedEvidenceSummary,
+  RuntimeUsage,
+  RuntimeUsageChecks,
+  RuntimeUsageResources,
   GatewayPolicyView,
   GatewayRuntimeAccess,
   GatewaySuggestion,
@@ -212,6 +215,10 @@ export interface DownloadedFile {
   blob: Blob
   /** The name the API gave the file, or null when it named none. */
   filename: string | null
+}
+
+function runtimeUsagePath(gatewayId: string, runtimeId: string) {
+  return `/api/v1/gateways/${encodeURIComponent(gatewayId)}/self-hosted/${encodeURIComponent(runtimeId)}/usage`
 }
 
 function attachmentName(disposition: string | null) {
@@ -411,6 +418,11 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
   removeSelfHostedGateway(gatewayId: string, runtimeId: string): Promise<void>
   getSelfHostedEvidence(gatewayId: string, runtimeId: string): Promise<SelfHostedEvidenceSummary>
   recordSelfHostedEvidence(gatewayId: string, runtimeId: string, value: SelfHostedEvidenceCreate): Promise<SelfHostedEvidence>
+  getRuntimeUsage(gatewayId: string, runtimeId: string): Promise<RuntimeUsage>
+  getRuntimeUsageResources(gatewayId: string, runtimeId: string): Promise<RuntimeUsageResources>
+  checkRuntimeUsage(gatewayId: string, runtimeId: string, resourceId: string): Promise<RuntimeUsageChecks>
+  countRuntimeUsage(gatewayId: string, runtimeId: string, resourceId: string): Promise<RuntimeUsage>
+  stopRuntimeUsage(gatewayId: string, runtimeId: string): Promise<RuntimeUsage>
   getGatewayTelemetry(gatewayId: string): Promise<GatewayTelemetry>
   enableGatewayTelemetry(gatewayId: string): Promise<GatewayTelemetry>
   refreshGatewayTelemetry(gatewayId: string): Promise<AnalyticsGatewayHealth>
@@ -1159,6 +1171,15 @@ export function useMosaicApi(): MosaicApi {
       recordSelfHostedEvidence: (id, runtimeId, value) => request<SelfHostedEvidence>(`/api/v1/gateways/${encodeURIComponent(id)}/self-hosted/${encodeURIComponent(runtimeId)}/evidence`, {
         method: 'POST', body: value,
       }),
+      getRuntimeUsage: (id, runtimeId) => request<RuntimeUsage>(runtimeUsagePath(id, runtimeId)),
+      getRuntimeUsageResources: (id, runtimeId) => request<RuntimeUsageResources>(`${runtimeUsagePath(id, runtimeId)}/resources`),
+      checkRuntimeUsage: (id, runtimeId, resourceId) => request<RuntimeUsageChecks>(`${runtimeUsagePath(id, runtimeId)}/check`, {
+        method: 'POST', body: { resourceId },
+      }),
+      countRuntimeUsage: (id, runtimeId, resourceId) => request<RuntimeUsage>(runtimeUsagePath(id, runtimeId), {
+        method: 'PUT', body: { resourceId },
+      }),
+      stopRuntimeUsage: (id, runtimeId) => request<RuntimeUsage>(runtimeUsagePath(id, runtimeId), { method: 'DELETE' }),
       registerGateway: (payload) =>
         request<Gateway>('/api/v1/gateways', { method: 'POST', body: payload }),
       getGateway: (id) => request<Gateway>(`/api/v1/gateways/${id}`),

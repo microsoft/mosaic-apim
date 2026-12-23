@@ -35,11 +35,21 @@ class InMemoryUsageRollupRepository:
     async def close(self) -> None:
         return None
 
-    async def get_rollup_state(self, tenant_id: str, gateway_id: str) -> UsageRollupState | None:
-        state = self._states.get((tenant_id, usage_rollup_state_id(tenant_id, gateway_id)))
+    async def get_rollup_state(
+        self, tenant_id: str, gateway_id: str, runtime_id: str | None = None
+    ) -> UsageRollupState | None:
+        state = self._states.get(
+            (tenant_id, usage_rollup_state_id(tenant_id, gateway_id, runtime_id))
+        )
         return None if state is None else _copy(state)
 
     async def list_rollup_states(self, tenant_id: str) -> list[UsageRollupState]:
+        return [state for state in self._tenant_states(tenant_id) if state.runtime_id is None]
+
+    async def list_runtime_rollup_states(self, tenant_id: str) -> list[UsageRollupState]:
+        return [state for state in self._tenant_states(tenant_id) if state.runtime_id is not None]
+
+    def _tenant_states(self, tenant_id: str) -> list[UsageRollupState]:
         return [
             _copy(state)
             for (tenant, _), state in sorted(self._states.items())
@@ -51,20 +61,24 @@ class InMemoryUsageRollupRepository:
         tenant_id: str,
         gateway_id: str,
         change: Callable[[UsageRollupState], UsageRollupState],
+        runtime_id: str | None = None,
     ) -> UsageRollupState:
         # Nothing awaits between the read and the write, so no other writer can come between them.
-        state_id = usage_rollup_state_id(tenant_id, gateway_id)
+        state_id = usage_rollup_state_id(tenant_id, gateway_id, runtime_id)
         current = self._states.get((tenant_id, state_id))
         changed = change(
             _copy(current)
             if current is not None
-            else UsageRollupState(id=state_id, tenant_id=tenant_id, gateway_id=gateway_id)
+            else UsageRollupState(
+                id=state_id, tenant_id=tenant_id, gateway_id=gateway_id, runtime_id=runtime_id
+            )
         )
         stored = changed.model_copy(
             update={
                 "id": state_id,
                 "tenant_id": tenant_id,
                 "gateway_id": gateway_id,
+                "runtime_id": runtime_id,
                 "updated_at": utc_now(),
             },
             deep=True,

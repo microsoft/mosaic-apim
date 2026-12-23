@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -115,6 +115,26 @@ describe('cost centers a contact manages', () => {
     expect(within(roles).getByRole('rowheader', { name: 'Name unavailable' })).toBeVisible()
     expect(within(roles).getByText(/2 more used this cost center without a role/)).toBeVisible()
     expect(screen.getByText('250 of 1,000 tokens')).toBeVisible()
+  })
+
+  it('says which figures may be missing a self-hosted gateway’s calls', async () => {
+    const minimum = { ...budget, bestEffort: true }
+    mocks.getContactSummary.mockResolvedValue({ ...summary, budget: minimum, month: { ...summary.month, bestEffort: true } })
+    mocks.getContactUsage.mockResolvedValue({
+      ...usage, totals: { ...usage.totals, bestEffort: true },
+      callers: [{ ...usage.callers[0], bestEffort: true }, { ...usage.callers[0], name: 'Lidia' }],
+    })
+    mocks.getContactBudgets.mockResolvedValue({ ...budgets, budget: minimum, limits: [{ ...budgets.limits[0], bestEffort: true }] })
+    open('/managed-cost-centers/insights?tab=usage')
+    expect(await screen.findByText(/At least \$166\.00 in all/)).toBeVisible()
+    const month = await screen.findByRole('group', { name: 'This month so far' })
+    expect(within(month).getAllByText('At least')).toHaveLength(3)
+    expect(screen.getByRole('rowheader', { name: /Market Research Agent.*At least: a self-hosted gateway can lose calls/ })).toBeVisible()
+    expect(screen.getByRole('rowheader', { name: /Lidia/ })).not.toHaveTextContent('At least')
+    cleanup()
+    open('/managed-cost-centers/insights?tab=budgets')
+    expect(await screen.findByText('At least $122.50 of $140.00 this month')).toBeVisible()
+    expect(screen.getByText('At least 250 of 1,000 tokens')).toBeVisible()
   })
 
   it.each([['/managed-cost-centers/other', 'not assigned'], ['/managed-cost-centers/insights', 'revoked since the list was read']])(

@@ -464,6 +464,7 @@ def test_export_filename_and_table_pick_the_view_rows() -> None:
             "request_share": None,
             "token_share": None,
             "cost": None,
+            "best_effort": False,
             "grants": 1,
             "resources": 1,
             "members": None,

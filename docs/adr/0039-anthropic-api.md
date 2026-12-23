@@ -98,8 +98,10 @@ no prices for it.
   setting changed.
 - Models before Claude 4.6 refuse the US setting. MOSAIC says so, but doesn't stop an administrator from
   requiring it for one.
-- The policy rewrites the JSON body to set the field, so its spacing changes, as it already does where a
-  pool sets the model.
+- The policy sets the field inside the caller's own text, so every other character reaches Anthropic as it
+  was sent. A message Anthropic could read differently from the gateway is refused with `400`.
+  [ADR 0024](0024-model-pools.md#setting-a-field-in-a-request-body) says how, and why. Until
+  22 December 2026 the policy wrote the body back from parsed JSON, which could change a prompt.
 
 ## Not included
 

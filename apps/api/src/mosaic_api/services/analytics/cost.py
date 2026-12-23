@@ -146,6 +146,7 @@ def part_of(api: RolledUpApi | None, key: str | None, metrics: UsageMetrics) -> 
             prompt_tokens=served.prompt_tokens,
             completion_tokens=served.completion_tokens,
             total_tokens=served.total_tokens,
+            best_effort=metrics.best_effort,
         )
     placed = MemberUsage()
     for served in members.values():
@@ -155,6 +156,7 @@ def part_of(api: RolledUpApi | None, key: str | None, metrics: UsageMetrics) -> 
         prompt_tokens=max(metrics.prompt_tokens - placed.prompt_tokens, 0),
         completion_tokens=max(metrics.completion_tokens - placed.completion_tokens, 0),
         total_tokens=max(metrics.total_tokens - placed.total_tokens, 0),
+        best_effort=metrics.best_effort,
     )
 
 

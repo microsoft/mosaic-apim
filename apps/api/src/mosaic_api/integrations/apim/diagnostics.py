@@ -13,11 +13,14 @@ prompts or completions.
 """
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
+
+from mosaic_api.domain import ApplicationInsightsId
 
 JsonObject = dict[str, Any]
 
+APPLICATION_INSIGHTS = "applicationinsights"
 AZURE_MONITOR = "azuremonitor"
 GATEWAY_LOGS = "GatewayLogs"
 GATEWAY_LLM_LOGS = "GatewayLlmLogs"
@@ -83,6 +86,46 @@ def api_diagnostic_gaps(diagnostic: JsonObject | None, *, llm: bool) -> list[Api
         if str(logs or "").casefold() != "enabled":
             gaps.append("llmLogs")
     return gaps
+
+
+@dataclass(frozen=True)
+class InsightsDiagnostic:
+    """What API Management sends to Application Insights, where self-hosted gateways report too."""
+
+    logger_name: str | None
+    # Whether the traces MOSAIC's policy writes, at Information, are sent.
+    keeps_traces: bool
+    # Whether the policy's token metrics are sent.
+    metrics: bool
+    # The resource behind the logger. None when the logger doesn't say.
+    resource_id: str | None = None
+
+    def sent_through(self, logger: JsonObject | None) -> "InsightsDiagnostic":
+        """This setting with the resource its logger sends to."""
+
+        properties = logger.get("properties") if logger else None
+        value = properties.get("resourceId") if isinstance(properties, dict) else None
+        try:
+            resource = ApplicationInsightsId.parse(value) if isinstance(value, str) else None
+        except ValueError:
+            resource = None
+        return replace(self, resource_id=resource.canonical if resource else None)
+
+
+def insights_diagnostic(diagnostic: JsonObject | None) -> InsightsDiagnostic | None:
+    """Read an Application Insights diagnostic. Its sampling never applies to a policy's traces."""
+
+    properties = diagnostic.get("properties") if diagnostic else None
+    if not isinstance(properties, dict):
+        return None
+    logger_id = str(properties.get("loggerId") or "")
+    verbosity = str(properties.get("verbosity") or "").casefold()
+    return InsightsDiagnostic(
+        logger_name=logger_id.rpartition("/")[2] or None,
+        # Error is the only verbosity that drops a trace written at Information.
+        keeps_traces=verbosity != "error",
+        metrics=properties.get("metrics") is True,
+    )
 
 
 @dataclass(frozen=True)

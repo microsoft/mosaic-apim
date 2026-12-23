@@ -566,6 +566,7 @@ class BudgetService:
                 through=figures.through if figures is not None else None,
                 unpriced_tokens=figures.unpriced_tokens if figures is not None else 0,
                 spend_is_lower_bound=figures.incomplete_usage if figures is not None else False,
+                best_effort=figures.best_effort if figures is not None else False,
                 now=now,
                 error=note,
             )
@@ -864,6 +865,7 @@ class BudgetService:
                     "forecast_used": used(budget.amount, current.forecast),
                     "through": current.through,
                     "unpriced_tokens": current.unpriced_tokens,
+                    "best_effort": current.best_effort,
                     "crossed": current.crossed,
                     "blocked": current.blocked,
                     "blocked_at": current.blocked_at,
