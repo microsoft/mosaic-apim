@@ -528,10 +528,11 @@ which the policy's other checks answer as before.
 **Order.** It runs right before the first step that reads the body as JSON. In a governed pool that's before
 the caller's grant is looked up, because the grant depends on the model the body names.
 
-**If the check stops**, the call gets the same `500` and `mosaic-unfinished` trace as above, with the step
-`names`. A `400` would tell every caller that their request was wrong. Nothing is forwarded either way. The
-trace always has the exception's message, because this check never reads the body as JSON, so its messages
-can't quote it.
+**If the check stops**, the call gets the same `500` and `mosaic-unfinished` trace as above. The step is
+`read` while the check gets the body's text, and `names` while it searches it. A `400` would tell every caller
+that their request was wrong. Nothing is forwarded either way. As above, the trace has the exception's
+message only for the search, which only looks through text and copies names, so its messages can't quote the
+body.
 
 **Cost.** These are the best of seven runs on a workstation. Nobody has measured this check on a gateway,
 which is much slower:

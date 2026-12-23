@@ -36,9 +36,10 @@ REFUSE = "refuse"
 UNFINISHED = "unfinished"
 UNFINISHED_TRACE_PREFIX = "mosaic-unfinished v=1"
 # Where a check can stop: finding its fields, deciding what to change, or reading back the body it
-# put together. The check for a repeated name is one step of its own.
+# put together.
 WALKING, DECIDING, CONFIRMING = "walk", "decide", "confirm"
-SCANNING = "names"
+# The check for a repeated name gets the body's text, and then searches it.
+READING, SCANNING = "read", "names"
 # What the caller of a check that stopped is told, in the same formats.
 UNFINISHED_BODY = (
     "The gateway couldn't finish checking this request. It isn't a problem with your JSON. Try "
@@ -107,19 +108,19 @@ def at_step(name: str) -> str:
     return f"step = {literal(name)};"
 
 
-def stopped() -> str:
+def stopped(searching: str = WALKING) -> str:
     """The ``catch`` of a check. A body that isn't JSON is refused, and anything else is unfinished.
 
     The value goes to the gateway's log, so no part of the body can be in it. It has the exception's
-    message only while the walk runs. That only searches and copies text, and those messages never
-    quote it. JSON.NET's can.
+    message only while the check is ``searching``. That only searches and copies text, and those
+    messages never quote it. JSON.NET's can.
     """
 
     return (
         f'}} catch (Exception error) {{ return step == "" ? {literal(REFUSE)} : '
         f'{literal(UNFINISHED)} + " step=" + step + " ms=" + '
         '(int)context.Elapsed.TotalMilliseconds + '
-        f'(step == {literal(WALKING)} ? " reason=" + error.Message : ""); }}'
+        f'(step == {literal(searching)} ? " reason=" + error.Message : ""); }}'
     )
 
 
@@ -337,9 +338,12 @@ def repeated_names() -> list[str]:
         f".Replace({literal(letter)}, {literal(plain)})" for letter, plain in CASE_VARIANTS.items()
     )
     return [
+        # Never empty, because nothing here reads the body as JSON: whatever stops it is unfinished.
+        f"var step = {literal(READING)};",
         "try {",
         f"if (context.Request.Body == null) {{ return {literal(CLEAR)}; }}",
         "var text = context.Request.Body.As<string>(preserveContent: true);",
+        at_step(SCANNING),
         f"if (String.IsNullOrEmpty(text)) {{ return {literal(CLEAR)}; }}",
         # The names each open object has so far, or null for a list.
         "var open = new Stack<HashSet<string>>();",
@@ -391,9 +395,7 @@ def repeated_names() -> list[str]:
         "}",
         "}",
         f"return ended ? {literal(CLEAR)} : {literal(REFUSE)};",
-        # Nothing above reads the body as JSON, so the message can't quote it.
-        f"}} catch (Exception error) {{ return {literal(f'{UNFINISHED} step={SCANNING} ms=')} + "
-        '(int)context.Elapsed.TotalMilliseconds + " reason=" + error.Message; }',
+        stopped(SCANNING),
     ]
 
 

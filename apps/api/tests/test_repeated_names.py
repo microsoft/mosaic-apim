@@ -40,6 +40,7 @@ from policy_double import Answer, Call, _Body, _Named, evaluate, run_policy
 from pool_targets import anthropic_target, azure_target
 from test_access_policy import _publication as _azure_publication
 from test_access_policy import _snapshot as _azure_snapshot
+from test_anthropic_federation import _render as _keyless
 from test_external_chat_publishing import _snapshot
 from test_pool_policy_governed import _grant, _render
 from test_pool_policy_governed import _routes as _governed_routes
@@ -107,6 +108,7 @@ DECIDES = {
     ),
     "governed Anthropic API": lambda: _governed(**DIRECT),
     "governed Anthropic API in the US": lambda: _governed(**DIRECT, us_processing_only=True),
+    "governed Anthropic API without a key": lambda: _keyless("governed"),
     "governed Bedrock": lambda: _governed(**BEDROCK),
     "governed Vertex AI": lambda: render_governed_policy(_vertex_publication(), _snapshot()),
     "governed OpenAI-compatible": lambda: _chat_policy(ModelProvider.OPENAI_COMPATIBLE),
@@ -114,6 +116,7 @@ DECIDES = {
     "self-hosted model server": lambda: _private_policy(),
     "Anthropic API": lambda: _plain(**DIRECT),
     "Anthropic API in the US": lambda: _plain(**DIRECT, us_processing_only=True),
+    "Anthropic API without a key": lambda: _keyless("plain"),
     "pool of Claude models": lambda: _pool(ApiShape.ANTHROPIC_MESSAGES, _route("model-a")),
     "pool with members of other names": lambda: _pool(
         ApiShape.ANTHROPIC_MESSAGES, _route("one", "two", us=True)
@@ -373,12 +376,23 @@ def test_it_clears(body: str | None) -> None:
     assert _double(body) == CLEAR
 
 
-def test_a_check_that_throws_says_so() -> None:
-    given = {
-        "Request": _Named({"Body": object()}), "Elapsed": _Named({"TotalMilliseconds": 9})
-    }
-    said = str(evaluate(SCAN, _Named(given), {}))
-    assert said.startswith(f"{UNFINISHED} step=names ms=9 reason=")
+def test_a_check_that_stops_says_where_and_logs_no_message_from_reading_the_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def said(body: object) -> str:
+        given = {"Request": _Named({"Body": body}), "Elapsed": _Named({"TotalMilliseconds": 9})}
+        return str(evaluate(SCAN, _Named(given), {}))
+
+    unread = said(object())
+    assert unread.startswith(f"{UNFINISHED} step=read ms=9") and "reason=" not in unread
+
+    def fail(*_: object) -> int:
+        raise ValueError("why")
+
+    monkeypatch.setitem(policy_double._STRING, "IndexOfAny", fail)
+    stopped = said(_Body('{"a":1}'))
+    assert stopped.startswith(f"{UNFINISHED} step=names ms=9")
+    assert stopped.endswith(" reason=why")
 
 
 # -- beside the real JSON.NET -------------------------------------------------------------------

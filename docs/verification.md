@@ -438,7 +438,9 @@ gateway's `azuremonitor` logger and a Log Analytics workspace. Without them, tho
 
 **Changed since the results below.** They're from an earlier version, which used the same names for every run.
 It counted the refused calls in the log. The script now finds each call's own record, by the order of the
-calls. No gateway has run this version yet.
+calls. A body that names `model` twice is now refused by
+[a check that runs first](#policies-that-check-a-body-for-repeated-names), and the script expects its answer.
+No gateway has run this version yet.
 
 | Check | What to look for |
 | --- | --- |
