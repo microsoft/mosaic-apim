@@ -346,8 +346,8 @@ def consumers_report(
                 callers=len(grant_tally.members),
                 key_requests=grant_tally.metrics.key_requests,
                 inferred_requests=grant_tally.metrics.inferred_requests,
-                peak_minute_tokens=grant_tally.metrics.peak_minute_tokens,
-                peak_minute_requests=grant_tally.metrics.peak_minute_requests,
+                peak_minute_tokens=scope.peak(grant_tally.metrics.peak_minute_tokens),
+                peak_minute_requests=scope.peak(grant_tally.metrics.peak_minute_requests),
             )
         )
 
