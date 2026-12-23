@@ -37,8 +37,8 @@ from mosaic_api.integrations.apim.client import ArmClient
 from mosaic_api.integrations.apim.credentials import ApimCredentialClient
 from mosaic_api.integrations.policy import PublicationPolicy
 from mosaic_api.integrations.pool_policy import (
-    AMBIGUOUS_REQUEST_BODY,
     BODY_VARIABLE,
+    REPEATED_NAMES_BODY,
     PoolRoute,
     PoolTarget,
     pool_operations,
@@ -484,7 +484,7 @@ class Proof:
         for first, second in (names, names[::-1]):
             reply = await self.pool(f'{{"model":"{first}","model":"{second}",{REST}}}')
             require(reply.status_code == 400, f"A doubled model got {reply.status_code}.")
-            require(reply.json() == json.loads(AMBIGUOUS_REQUEST_BODY), "Another error came back.")
+            require(reply.json() == json.loads(REPEATED_NAMES_BODY), "Another error came back.")
         return "A body that named model twice was refused, in either order."
 
     async def a_large_body_arrives(self) -> str:
