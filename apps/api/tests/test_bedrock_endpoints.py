@@ -765,19 +765,19 @@ async def test_standalone_review_retries_owned_deny_all_after_failed_recovery() 
     harness, publication_id = await _standalone()
     assert (await harness.apply(publication_id)).status == PublishRunStatus.SUCCEEDED
     publication = await harness.service.get_publication(ACTOR, publication_id)
-    fragment = f"policyFragments/{publication.fragment_name}"
     policy_path = f"apis/{publication.api_name}/policies/policy"
-    harness.apim.fail_write(fragment, 403)
+    # Every policy but the one that refuses all calls, so neither way back works.
+    harness.apim.refuse_policy_containing(policy_path, "include-fragment")
     failed = await harness.apply(publication_id)
     assert failed.status == PublishRunStatus.FAILED
-    assert any("Restoring the last safe access snapshot failed" in error for error in failed.errors)
+    assert "every call to this model is refused" in failed.errors[-1]
     denied = await harness.service.get_publication(ACTOR, publication_id)
     assert denied.access_state == "failed"
     assert denied.applied_access is not None
     assert not denied.applied_access.settings.keys_enabled
     assert not denied.applied_access.settings.entra_enabled
     assert harness.apim.written[policy_path]["properties"]["value"] == DENY_ALL_POLICY
-    harness.apim.write_failures.pop(fragment)
+    harness.apim.refused_text.clear()
     harness.apim.written[policy_path]["properties"]["value"] = (
         "<policies><inbound/><backend/><outbound/><on-error/></policies>"
     )
