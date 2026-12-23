@@ -71,6 +71,13 @@ class SourceReading(MosaicModel):
     notes: list[str] = Field(default_factory=list)
 
 
+class DeletedLists(NamedTuple):
+    """How much a removal deleted. Never what it was."""
+
+    reads: int = 0
+    drafts: int = 0
+
+
 class DiscoveryPath(NamedTuple):
     """Which source reads an endpoint, and in which cloud."""
 
@@ -260,3 +267,13 @@ LIFECYCLE_ENTITY_TYPES = (
     "modelDiscoveryRow",
     "modelProposalContext",
 )
+
+
+def same_keyed_endpoint(before: ModelEndpoint, now: ModelEndpoint) -> bool:
+    """Whether an endpoint is still the registration, address and key a read started with."""
+
+    return (
+        before.created_at == now.created_at
+        and before.endpoint == now.endpoint
+        and before.credential_reference_id == now.credential_reference_id
+    )

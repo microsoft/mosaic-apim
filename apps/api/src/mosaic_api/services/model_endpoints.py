@@ -1778,8 +1778,17 @@ class ModelEndpointService:
                         details={"reason": "modelEndpoint.removed", "modelEndpointId": endpoint.id},
                     ),
                 )
+            details: dict[str, Any] | None = None
+            if endpoint.uses_backend_key():
+                # Before the endpoint, so once it's gone nothing read with its key is left. If this
+                # fails, the endpoint stays and removing it can be tried again.
+                deleted = await self._repository.delete_lifecycle(actor.tenant_id, endpoint.id)
+                details = {
+                    "modelListReadsDeleted": deleted.reads,
+                    "onboardingDraftsDeleted": deleted.drafts,
+                }
             await self._repository.delete_endpoint(
-                endpoint, self._audit(actor, "modelEndpoint.removed", endpoint.id)
+                endpoint, self._audit(actor, "modelEndpoint.removed", endpoint.id, details)
             )
 
     @staticmethod

@@ -23,6 +23,7 @@ from mosaic_api.model_lifecycle import (
     DiscoverySource,
     ObservedDeployment,
     SourceReading,
+    same_keyed_endpoint,
 )
 from mosaic_api.services.directory import Actor
 
@@ -107,12 +108,7 @@ class ProviderListSource:
 
         async def allow() -> None:
             current = await self._current(endpoint.tenant_id, endpoint.id)
-            if (
-                current is None
-                or current.created_at != endpoint.created_at
-                or current.endpoint != endpoint.endpoint
-                or current.credential_reference_id != endpoint.credential_reference_id
-            ):
+            if current is None or not same_keyed_endpoint(endpoint, current):
                 raise ConflictError("The endpoint changed during the read, so MOSAIC stopped it.")
             self.admit(actor, current)
 

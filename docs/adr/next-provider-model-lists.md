@@ -61,9 +61,15 @@ read never adds, removes or publishes a declaration, whatever leaves the list.
 without an ID, a date that can't be read, or a page that doesn't say where the next one starts. The last
 complete list stays. A model whose ID MOSAIC couldn't declare is counted and left out.
 
-**Turning it off keeps the last list, with its time. Removing the endpoint deletes it.** The delete covers
-reads, versions and drafts, including a read that was still running. Removing an Azure endpoint still only
-hides its records.
+**Turning it off keeps the last list, with its time. Removing the endpoint deletes it.**
+
+- Reads, versions and drafts are deleted first, and the endpoint last. If that fails, the endpoint stays and
+  an administrator can remove it again. A list never outlives its endpoint.
+- A read checks the endpoint once more before saving. If it was removed, turned off, or given another key,
+  nothing the provider listed is saved.
+- The removal's audit entry says how many reads and drafts were deleted, and never what was in them.
+- **Azure endpoints differ.** Removing one still only hides its discovery records, which stay in the
+  database. That is unchanged here, and changing it is a separate decision.
 
 ## Alternatives considered
 

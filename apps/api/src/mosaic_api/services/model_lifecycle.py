@@ -52,6 +52,7 @@ from mosaic_api.model_lifecycle import (
     ProposalList,
     ProposalSummary,
     SavedProposalContext,
+    same_keyed_endpoint,
 )
 from mosaic_api.model_pools import ModelPool
 from mosaic_api.repositories import (
@@ -440,13 +441,13 @@ class ModelLifecycleService:
         reader.admit(actor, endpoint)
         try:
             return await self._discover(actor, endpoint, reader, request_id)
-        except DomainError:
+        except Exception:
             if (
                 endpoint.uses_backend_key()
                 and await self._repository.get_endpoint(actor.tenant_id, endpoint_id) is None
             ):
                 # Removing the endpoint deleted what MOSAIC had read. This read may have saved more
-                # in the meantime.
+                # just afterwards.
                 await self._repository.delete_lifecycle(actor.tenant_id, endpoint_id)
             raise
 
@@ -507,6 +508,7 @@ class ModelLifecycleService:
                 run, rows = await self._collect(
                     actor, reader, endpoint, run, claimed_head.complete_run_id
                 )
+                run, rows = await self._still_wanted(actor, reader, endpoint, run, rows)
                 for chunk in batched(rows, 40):
                     await self._repository.save_lifecycle(list(chunk))
         except TimeoutError:
@@ -602,6 +604,32 @@ class ModelLifecycleService:
         run.status = "complete" if complete else "partial"
         run.findings = [*reading.notes, *findings]
         return run, rows
+
+    async def _still_wanted(
+        self,
+        actor: Actor,
+        reader: LifecycleSource,
+        endpoint: ModelEndpoint,
+        run: DiscoveryRun,
+        rows: list[DiscoveryRow],
+    ) -> tuple[DiscoveryRun, list[DiscoveryRow]]:
+        """Drop what was read with a key if the endpoint changed before it could be saved.
+
+        Raises if the endpoint is gone.
+        """
+
+        current = await self._endpoint(actor, endpoint.id)
+        if not endpoint.uses_backend_key() or run.status == "failed":
+            return run, rows
+        try:
+            reader.admit(actor, current)
+            changed = not same_keyed_endpoint(endpoint, current)
+        except DomainError:
+            changed = True
+        if not changed:
+            return run, rows
+        finding = "The endpoint changed during the read, so MOSAIC saved nothing from it."
+        return run.model_copy(update={"status": "failed", "findings": [finding]}), []
 
     async def _snapshot(
         self, endpoint: ModelEndpoint

@@ -144,7 +144,7 @@ administrator turns it on for the endpoint.
   mistake. IDs match exactly, capitals included.
 - **An incomplete list changes nothing.** The page keeps the last complete one, with its time.
 - **Turning it off** stops reads and keeps the last list, with its time. **Removing the endpoint** deletes
-  its lists and drafts.
+  its lists and drafts, and the audit entry says how many.
 
 Turning it on or off is in the audit trail with who did it, and so is every read. Through the API, send
 `PATCH /api/v1/model-endpoints/{id}` with `readModelList` set to `true` or `false`, on its own.

@@ -23,12 +23,14 @@ from mosaic_api.domain import (
     ModelEndpoint,
     ModelEndpointUpdate,
     ModelProvider,
+    utc_now,
 )
 from mosaic_api.errors import (
     ConflictError,
     DomainError,
     NotFoundError,
     UpstreamAuthorizationError,
+    UpstreamError,
     ValidationError,
 )
 from mosaic_api.integrations.anthropic_key_check import ANTHROPIC_MODEL_LIST
@@ -43,8 +45,10 @@ from mosaic_api.integrations.provider_model_list import (
 )
 from mosaic_api.model_lifecycle import (
     LIFECYCLE_ENTITY_TYPES,
+    DeletedLists,
     DiscoveryRun,
     LifecycleRecord,
+    ProposalContextUpdate,
     ProposalList,
 )
 from mosaic_api.model_onboarding import ONBOARDING_SYSTEM_ACTOR, WATCHED_PATHS
@@ -648,7 +652,126 @@ async def test_removing_the_endpoint_deletes_what_was_read(world: ListWorld) -> 
     assert left == {other.id}
 
 
-async def test_removing_it_during_a_read_leaves_nothing_behind(world: ListWorld) -> None:
+async def test_a_removal_says_how_much_it_deleted_and_not_what(world: ListWorld) -> None:
+    endpoint = await world.anthropic()
+    run = await world.read(endpoint)
+    await world.read(endpoint)
+    [row, *_] = (await world.listed(endpoint)).items
+    detail = await world.lifecycle.get_proposal(ACTOR, endpoint.id, row.id)
+    await world.lifecycle.save_context(
+        ACTOR,
+        endpoint.id,
+        row.id,
+        ProposalContextUpdate(
+            evidence_run_id=detail.evidence.id,
+            evidence_digest=detail.evidence_digest,
+            expected_revision=0,
+        ),
+    )
+    await world.keys.service.delete(ACTOR, endpoint.id)
+    [event] = [
+        item for item in world.repository.audit_events.values()
+        if item.action == "modelEndpoint.removed"
+    ]
+    assert event.details == {"modelListReadsDeleted": 2, "onboardingDraftsDeleted": 1}
+    assert "claude" not in event.model_dump_json().casefold()
+    assert run.id not in event.model_dump_json()
+
+
+async def test_if_the_lists_cant_be_deleted_the_endpoint_stays_and_can_be_removed_again(
+    world: ListWorld,
+) -> None:
+    endpoint = await world.anthropic()
+    await world.read(endpoint)
+    delete = world.repository.delete_lifecycle
+
+    async def interrupted(tenant_id: str, endpoint_id: str) -> DeletedLists:
+        # One record went before the store stopped answering.
+        world.repository._lifecycle.pop(next(iter(world.repository._lifecycle)))
+        raise UpstreamError("The store stopped answering")
+
+    world.repository.delete_lifecycle = interrupted  # type: ignore[method-assign]
+    with pytest.raises(UpstreamError):
+        await world.keys.service.delete(ACTOR, endpoint.id)
+    assert endpoint.id in world.repository.endpoints and world.repository._lifecycle
+    assert "modelEndpoint.removed" not in {
+        item.action for item in world.repository.audit_events.values()
+    }
+    world.repository.delete_lifecycle = delete  # type: ignore[method-assign]
+    await world.keys.service.delete(ACTOR, endpoint.id)
+    assert endpoint.id not in world.repository.endpoints and world.repository._lifecycle == {}
+
+
+async def test_only_that_tenants_records_for_that_endpoint_are_deleted(world: ListWorld) -> None:
+    endpoint = await world.anthropic()
+    await world.read(endpoint)
+    store = world.repository._lifecycle
+    # The same endpoint ID in another tenant.
+    elsewhere = {
+        ("tenant-elsewhere", key[1]): record.model_copy(update={"tenant_id": "tenant-elsewhere"})
+        for key, record in store.items()
+    }
+    store.update(elsewhere)
+    assert (await world.repository.delete_lifecycle(ACTOR.tenant_id, endpoint.id)).reads == 1
+    assert world.repository._lifecycle == elsewhere
+    assert await world.repository.delete_lifecycle(ACTOR.tenant_id, endpoint.id) == (0, 0)
+
+
+async def test_registering_it_again_starts_off_and_empty(world: ListWorld) -> None:
+    endpoint = await world.anthropic()
+    await world.read(endpoint)
+    await world.keys.service.delete(ACTOR, endpoint.id)
+    again = await world.anthropic(on=False)
+    assert again.id == endpoint.id and not again.reads_model_list()
+    listed = await world.listed(again)
+    assert listed.latest_attempt is None and listed.items == []
+
+
+@pytest.mark.parametrize("change", ["off", "secret", "registeredAgain", "removed"])
+async def test_a_change_after_the_last_answer_saves_nothing_from_it(
+    world: ListWorld, change: str
+) -> None:
+    endpoint = await world.anthropic()
+    read_list = world.provider.reader.read
+
+    async def then_change(*args: Any) -> Any:
+        found = await read_list(*args)
+        stored = world.repository.endpoints[endpoint.id]
+        if change == "removed":
+            await world.keys.service.delete(ACTOR, endpoint.id)
+        else:
+            updates: dict[str, Any] = {
+                "off": {"model_list": None},
+                "secret": {"credential_reference_id": "another"},
+                "registeredAgain": {"created_at": utc_now()},
+            }[change]
+            world.repository.endpoints[endpoint.id] = stored.model_copy(update=updates)
+        return found
+
+    world.lifecycle._sources[0]._read_list = then_change  # type: ignore[attr-defined]
+    saved: list[str] = []
+    save = world.repository.save_lifecycle
+
+    async def watch(records: Any, audit: Any = None) -> None:
+        saved.extend(record.entity_type for record in records)
+        await save(records, audit)
+
+    world.repository.save_lifecycle = watch  # type: ignore[method-assign]
+    if change in {"removed", "registeredAgain"}:
+        with pytest.raises(DomainError):
+            await world.read(endpoint)
+    else:
+        run = await world.read(endpoint)
+        assert run.status == "failed" and "saved nothing" in run.findings[0]
+    # Not saved and then cleaned up: never saved.
+    assert "modelDiscoveryRow" not in saved
+    if change == "removed":
+        assert world.repository._lifecycle == {}
+
+
+async def test_removing_it_while_results_are_saved_leaves_nothing_behind(
+    world: ListWorld,
+) -> None:
     endpoint = await world.anthropic()
     save = world.repository.save_lifecycle
     removed = False
@@ -701,7 +824,7 @@ async def test_cosmos_deletes_every_discovery_record_of_one_endpoint() -> None:
             assert "c.endpointId = @id" in query and "@types" in query
             for record_id, item in list(self.items.items()):
                 if item["endpointId"] == values["@id"] and item["entityType"] in values["@types"]:
-                    yield {"id": record_id}
+                    yield {"id": record_id, "entityType": item["entityType"]}
 
         async def delete_item(self, *, item: str, partition_key: str) -> None:
             assert partition_key == "tenant"
@@ -715,7 +838,9 @@ async def test_cosmos_deletes_every_discovery_record_of_one_endpoint() -> None:
     )
     records = Records()
     repository._sync = records  # type: ignore[assignment]
-    await repository.delete_lifecycle("tenant", "one")
+    # The run was already gone, so it isn't counted.
+    assert await repository.delete_lifecycle("tenant", "one") == DeletedLists(reads=0, drafts=1)
+    assert await repository.delete_lifecycle("tenant", "one") == DeletedLists()
     assert sorted(records.items) == sorted(
         [*(f"{kind}-two" for kind in LIFECYCLE_ENTITY_TYPES),
          "modelEndpointSyncRun-one", "modelEndpointSyncRun-two"]
