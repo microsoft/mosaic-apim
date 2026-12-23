@@ -67,7 +67,12 @@ from mosaic_api.services.usage import (
     POOL_UNPRICED_NOTE,
     UNKNOWN_POOL_MODEL,
 )
-from mosaic_api.usage_telemetry import PoolMembers, RolledUpApi, RolledUpMember
+from mosaic_api.usage_telemetry import (
+    PoolMembers,
+    RolledUpApi,
+    RolledUpMember,
+    UsageMetrics,
+)
 from test_cost import (
     GATEWAY,
     NOW,
@@ -80,6 +85,7 @@ from test_cost import (
     harness,
     settings,
 )
+from test_tag_analytics import PROGRAM, _define
 
 __all__ = ["harness", "settings"]
 
@@ -711,7 +717,7 @@ async def test_the_unpriced_list_names_a_pools_unplaced_calls(harness: Harness) 
     )
 
 
-async def test_a_cost_center_and_its_budget_carry_a_pool_grants_cost(harness: Harness) -> None:
+async def _charge_grace_to_research(harness: Harness) -> None:
     await seed(harness)
     await harness.state.cost_center_repository.create_cost_center(
         CostCenter(id=RESEARCH, tenant_id=TENANT, name="Research", code="RES", limits=[]),
@@ -724,6 +730,61 @@ async def test_a_cost_center_and_its_budget_carry_a_pool_grants_cost(harness: Ha
         grace.model_copy(update={"cost_center_id": RESEARCH}), _audit("entitlement")
     )
     await _roll_up(harness)
+
+
+@pytest.mark.parametrize("filtered", [{"costCenterId": RESEARCH}, {"tag": "program:apollo"}])
+async def test_a_filter_by_grant_says_a_members_peak_is_unknown_rather_than_zero(
+    harness: Harness, filtered: dict[str, str]
+) -> None:
+    """MOSAIC keeps the peak of a grant and of a deployment, not of one grant's calls to one."""
+
+    await _charge_grace_to_research(harness)
+    await _define(harness, PROGRAM)
+
+    def deployments(**params: str) -> dict[str, dict[str, Any]]:
+        report = harness.get("/api/v1/analytics/models", range="30d", **params)
+        return {row["deploymentName"]: row for row in report["deployments"]}
+
+    everyone = deployments()
+    assert all(row["peakMinuteTokens"] and row["peakMinuteRequests"] for row in everyone.values())
+    assert everyone["chat-sweden"]["utilization"]
+    research = deployments(**filtered)
+    assert set(research) == {"chat-sweden", "chat-ptu"}
+    for row in research.values():
+        assert row["requests"] and row["totalTokens"]
+        assert (row["peakMinuteTokens"], row["peakMinuteRequests"]) == (None, None)
+        assert row["utilization"] is None
+    exported = harness.client.get(
+        "/api/v1/analytics/export", params={"view": "deployments", "range": "30d", **filtered}
+    )
+    lines = list(csv.DictReader(io.StringIO(exported.text.lstrip("\ufeff"))))
+    assert len(lines) == 2
+    for line in lines:
+        assert {line[name] for name in (
+            "Peak tokens a minute", "Peak requests a minute", "Peak utilization"
+        )} == {""}
+    # The grant's own peak covers all its calls, whichever member served them.
+    consumers = harness.get("/api/v1/analytics/consumers", range="30d", **filtered)
+    assert [bool(row["peakMinuteTokens"]) for row in consumers["grants"]] == [True]
+
+
+def test_a_deployment_with_any_calls_of_unknown_peak_has_an_unknown_peak() -> None:
+    """One that takes calls directly and through a pool, whose calls may be the busier."""
+
+    direct = UsageMetrics(requests=3, peak_minute_tokens=500, peak_minute_requests=2)
+    assert direct.known_peaks == (500, 2)
+    pooled = UsageMetrics(requests=9, peaks_unknown=True)
+    for first, second in ((direct, pooled), (pooled, direct)):
+        both = UsageMetrics()
+        both.add(first)
+        both.add(second)
+        assert (both.requests, both.known_peaks) == (12, (None, None))
+    # It's about one report, so it's never stored.
+    assert "peaksUnknown" not in pooled.model_dump(mode="json", by_alias=True)
+
+
+async def test_a_cost_center_and_its_budget_carry_a_pool_grants_cost(harness: Harness) -> None:
+    await _charge_grace_to_research(harness)
 
     research = harness.get("/api/v1/analytics/overview", range="30d", costCenterId=RESEARCH)
 
