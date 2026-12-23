@@ -1,6 +1,7 @@
 """Government policy/lifecycle contracts against fictional estates, not live sovereign parity."""
 
 import asyncio
+import contextlib
 import inspect
 import xml.etree.ElementTree as ET
 from collections.abc import AsyncIterator
@@ -322,7 +323,10 @@ async def test_government_recovery_goes_on_when_new_keys_cannot_be_looked_up(
     # Whatever became of the lookup, the old policy is back and the run says what isn't known.
     assert run.status == PublishRunStatus.ROLLED_BACK, run.errors
     assert government.apim.returned_policy(fragment) == before
-    assert (KEYS_NOT_LOOKED_UP in run.errors) is (lost == 2)
+    # The notification repeats the run's last line, and the model keeps it too.
+    assert run.errors[-1].endswith(KEYS_NOT_LOOKED_UP) is (lost == 2)
+    publication = await government.gateways.get_publication(TENANT, government.publication_id)
+    assert (KEYS_NOT_LOOKED_UP in publication.last_error) is (lost == 2)
     if lost == 1:
         key = government.apim.written[f"subscriptions/{name}"]["properties"]
         assert key["state"] == "suspended"
@@ -347,6 +351,12 @@ async def test_government_key_that_could_not_be_issued_before_is_new_when_it_is(
     assert run.status == PublishRunStatus.ROLLED_BACK, run.errors
     key = government.apim.written[f"subscriptions/{name}"]["properties"]
     assert key["state"] == "suspended"
+    # The grant is in the access that's back, so its key mustn't read as ready while it's off.
+    publication = await government.gateways.get_publication(TENANT, government.publication_id)
+    assert publication.key_lifecycle[name] == "pending"
+    assert (await government.apply()).status == PublishRunStatus.SUCCEEDED
+    publication = await government.gateways.get_publication(TENANT, government.publication_id)
+    assert publication.key_lifecycle[name] == "ready"
 
 
 async def test_government_new_key_that_will_not_go_off_is_called_new(
@@ -361,10 +371,60 @@ async def test_government_new_key_that_will_not_go_off_is_called_new(
     run = await government.apply()
 
     assert run.status == PublishRunStatus.ROLLED_BACK, run.errors
-    said = "1 key issued during this apply couldn't be suspended and may work."
+    said = (
+        "1 key that wasn't there before this apply couldn't be confirmed as suspended and may be "
+        "active."
+    )
     assert run.errors[-1].endswith(said)
-    assert f"Issued during this apply, and couldn't be suspended: {name}." in run.errors
+    assert f"Not there before this apply, and not confirmed as suspended: {name}." in run.errors
     assert not any("suspended before" in error for error in run.errors)
+
+
+async def test_government_new_key_is_called_new_when_someone_is_removed_too(
+    government: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The policy without the removed person comes first, and has no grant for the new key."""
+
+    removed = await government.grant()
+    await government.grant("77777777-7777-4777-8777-777777777777")
+    assert (await government.apply()).status == PublishRunStatus.SUCCEEDED
+    await government.grants.update_entitlement(ACTOR, removed.id, EntitlementUpdate(enabled=False))
+    name = government.subscription(await government.grant(NEW_USER))
+    _fail_recording_success(government.gateways, monkeypatch)
+    government.apim.fail_write_after(f"subscriptions/{name}", 1, 500)
+
+    run = await government.apply()
+
+    assert run.status == PublishRunStatus.FAILED, run.errors
+    assert "only the grants this plan keeps have access" in run.errors[-1]
+    assert "1 key that wasn't there before this apply" in run.errors[-1]
+    assert f"Not there before this apply, and not confirmed as suspended: {name}." in run.errors
+
+
+@pytest.mark.parametrize("stopped", [RuntimeError("storage"), asyncio.CancelledError()])
+async def test_government_interrupted_recovery_keeps_what_it_could_not_look_up(
+    government: Harness, monkeypatch: pytest.MonkeyPatch, stopped: BaseException
+) -> None:
+    await government.grant()
+    assert (await government.apply()).status == PublishRunStatus.SUCCEEDED
+    await government.grant(NEW_USER)
+    _fail_recording_success(government.gateways, monkeypatch)
+    _lose_reads(monkeypatch, government.gateways, "get_publication", 2)
+
+    async def stop(*_args: Any, **_options: Any) -> None:
+        raise stopped
+
+    monkeypatch.setattr(government.service, "_governed_failure", stop)
+
+    # The task ends with the error too, but only if it's one.
+    with contextlib.suppress(RuntimeError):
+        await government.apply()
+
+    publication = await government.gateways.get_publication(TENANT, government.publication_id)
+    run = await government.service.get_run(ACTOR, publication.last_run_id)
+    assert run.status == PublishRunStatus.INTERRUPTED
+    assert run.errors.count(KEYS_NOT_LOOKED_UP) == 1
+    assert KEYS_NOT_LOOKED_UP in publication.last_error
 
 
 async def test_government_failed_initial_issue_retries_after_restart_without_rotation(
@@ -1016,16 +1076,77 @@ async def test_government_pool_key_issued_just_before_a_failure_stays_owned_and_
         # Whatever became of the lookup, the old policy is back.
         assert run.status == PublishRunStatus.ROLLED_BACK, run.errors
         assert estate.apim.returned_policy(fragment) == before
-        assert (KEYS_NOT_LOOKED_UP in run.errors) is (lost == 2)
+        assert run.errors[-1].endswith(KEYS_NOT_LOOKED_UP) is (lost == 2)
+        assert (KEYS_NOT_LOOKED_UP in (await estate.pool(pool.id)).last_error) is (lost == 2)
         if lost == 2:
             return
         key = f"subscriptions/{name}"
         assert estate.apim.written[key]["properties"]["state"] == "suspended"
         pool = await estate.pool(pool.id)
         assert any(item.name == name and item.created_by_mosaic for item in pool.resources)
+        assert pool.key_lifecycle[name] == "pending"
         # The next apply takes it for its own, and turns it on.
         await estate.publish(pool.id)
         assert estate.apim.written[key]["properties"]["state"] == "active"
+        assert (await estate.pool(pool.id)).key_lifecycle[name] == "ready"
+    finally:
+        await estate.service.aclose()
+        await estate.arm.close()
+
+
+async def test_government_pool_new_key_is_called_new_when_someone_is_removed_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    estate = await _government_portal()
+    try:
+        pool = await estate.create("Government OpenAI", _gpt4o("aoai-east"))
+        removed = await estate.grant(pool, await estate.principal("Ada"))
+        await estate.grant(pool, await estate.principal("Linus"))
+        await estate.publish(pool.id)
+        await estate.change_grant(removed, enabled=False)
+        grant = await estate.grant(pool, await estate.principal("Grace"))
+        name = entitlement_key_name(pool, grant)
+        _fail_recording_success(estate.gateway_repository, monkeypatch)
+        estate.apim.fail_write_after(f"subscriptions/{name}", 1, 500)
+
+        run = await estate.apply(pool.id, await estate.service.plan(POOL_ACTOR, pool.id))
+
+        assert run.status == PublishRunStatus.FAILED, run.errors
+        assert "only the grants this plan keeps have access" in run.errors[-1]
+        assert "1 key that wasn't there before this apply" in run.errors[-1]
+        said = f"Not there before this apply, and not confirmed as suspended: {name}."
+        assert said in run.errors
+    finally:
+        await estate.service.aclose()
+        await estate.arm.close()
+
+
+@pytest.mark.parametrize("stopped", [RuntimeError("storage"), asyncio.CancelledError()])
+async def test_government_pool_interrupted_recovery_keeps_what_it_could_not_look_up(
+    monkeypatch: pytest.MonkeyPatch, stopped: BaseException
+) -> None:
+    estate = await _government_portal()
+    try:
+        pool = await estate.create("Government OpenAI", _gpt4o("aoai-east"))
+        await estate.grant(pool, await estate.principal("Ada"))
+        await estate.publish(pool.id)
+        await estate.grant(pool, await estate.principal("Grace"))
+        _fail_recording_success(estate.gateway_repository, monkeypatch)
+        _lose_reads(monkeypatch, estate.gateway_repository, "get_model_pool", 2)
+
+        async def stop(*_args: Any, **_options: Any) -> None:
+            raise stopped
+
+        monkeypatch.setattr(estate.service, "_governed_failure", stop)
+
+        with contextlib.suppress(RuntimeError):
+            await estate.apply(pool.id, await estate.service.plan(POOL_ACTOR, pool.id))
+
+        pool = await estate.pool(pool.id)
+        run = await estate.gateway_repository.get_publish_run(POOL_TENANT, pool.last_run_id)
+        assert run.status == PublishRunStatus.INTERRUPTED
+        assert run.errors.count(KEYS_NOT_LOOKED_UP) == 1
+        assert KEYS_NOT_LOOKED_UP in pool.last_error
     finally:
         await estate.service.aclose()
         await estate.arm.close()

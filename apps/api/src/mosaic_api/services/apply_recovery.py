@@ -40,8 +40,9 @@ class Keys:
     not_back: list[str] = field(default_factory=list)
     # Keys that were suspended before the apply, and couldn't be suspended again after it.
     not_off: list[str] = field(default_factory=list)
-    # Keys that weren't on the gateway before the apply, and couldn't be suspended after it. By
-    # subscription name, because the access in force has no grant for them.
+    # Keys that weren't on the gateway before the apply, and couldn't be confirmed as suspended
+    # after it. Their names alone don't show that they were made. By subscription name, because the
+    # access in force can have no grant for them.
     new_on: list[str] = field(default_factory=list)
     # All of them by subscription name, because one key can be several grants'.
     unsettled: set[str] = field(default_factory=set)
@@ -103,10 +104,14 @@ def _unsettled(keys: Keys) -> tuple[str, list[str]]:
         )
         names.append(f"Keys that couldn't be suspended again: {', '.join(keys.not_off)}.")
     if keys.new_on:
-        count = _count(len(keys.new_on), "key")
-        text += f" {count} issued during this apply couldn't be suspended and may work."
+        one = len(keys.new_on) == 1
+        text += (
+            f" {len(keys.new_on)} key{' that was' if one else 's that were'}n't there before this "
+            "apply couldn't be confirmed as suspended and may be active."
+        )
         names.append(
-            f"Issued during this apply, and couldn't be suspended: {', '.join(keys.new_on)}."
+            "Not there before this apply, and not confirmed as suspended: "
+            f"{', '.join(keys.new_on)}."
         )
     return text, names
 
@@ -120,13 +125,15 @@ def earlier_access(
     keys: Keys | None,
     shared: Sequence[str] = (),
     stopped: Sequence[str] = (),
+    unsure: Sequence[str] = (),
 ) -> tuple[str, list[str]]:
     """What a failed apply that left the earlier access in force must make plain.
 
     ``removed`` names the grants the plan removes, and ``shared`` those of them whose key also
     serves something its holder keeps, so it had to come back. ``stopped`` names the grants the
-    plan keeps whose key had to stay off, because it also serves one of those. ``open_to`` says
-    who can call something that isn't governed yet. ``keys`` is None when the apply changed
+    plan keeps whose key had to stay off, because it also serves one of those, and ``unsure`` the
+    ones where MOSAIC couldn't confirm the key's state. ``open_to`` says who can call something
+    that isn't governed yet. ``keys`` is None when the apply changed
     nothing, so every key is as it was. The sentence has counts only, because a notification
     repeats it. The names are for the run.
     """
@@ -179,6 +186,16 @@ def earlier_access(
             names.append(
                 f"Kept by this plan, but without {'a key' if tokens else 'access'} until an apply "
                 f"succeeds: {', '.join(stopped)}."
+            )
+        if unsure:
+            text += (
+                f" {_count(len(unsure), 'grant')} this plan keeps may not be able to "
+                f"{'use a key' if tokens else f'call this {noun}'} until then either, because a "
+                "key shared with a grant the plan removes couldn't be confirmed as on or off."
+            )
+            names.append(
+                f"Kept by this plan, but maybe without {'a key' if tokens else 'access'} until an "
+                f"apply succeeds: {', '.join(unsure)}."
             )
     if keys is not None:
         unsettled, whose = _unsettled(keys)
