@@ -319,6 +319,11 @@ above, for the one case where the gateway accepts no policy that leaves the pers
   back already, under a policy written for the new ones.
 - **A backend or key reference that was missing before the apply,** and that the failed apply created, stays. A model
   whose backend had been deleted can start working again.
+- **A link between a product and the API** that the failed apply created. It lets in nobody new: a governed policy
+  accepts only the keys of its own grants, whatever product they belong to.
+- **What MOSAIC's record says about a model or pool shut by hand.** If an apply fails before its first write, the
+  record goes back to what it was, so access can still read as applied while the gateway refuses every call. The run
+  says that every call is still refused.
 - **Usage links after a late storage failure.** An apply that has already recorded its success, and then can't save
   something else, puts the old policy back. The links from grants to keys and counters can stay as the new plan had
   them, so usage can be charged to the wrong grant, or to none, until an apply succeeds.
