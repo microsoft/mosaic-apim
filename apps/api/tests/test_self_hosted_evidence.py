@@ -9,6 +9,9 @@ from mosaic_api.domain import (
     EntitlementUpdate,
     McpAccessGrant,
     McpAccessSnapshot,
+    ModelAccessGrant,
+    ModelAccessSettings,
+    ModelAccessSnapshot,
     Publication,
     PublishRunStatus,
     SelfHostedEvidenceCreate,
@@ -17,6 +20,7 @@ from mosaic_api.domain import (
 )
 from mosaic_api.errors import ConflictError, ValidationError
 from mosaic_api.services.directory import Actor
+from mosaic_api.services.publishing import PublishingService
 from mosaic_api.services.self_hosted import (
     CHECKS,
     EVIDENCE_LIFETIME,
@@ -156,6 +160,20 @@ async def test_a_model_plan_refuses_a_grant_that_is_not_a_persons(runtime: Runti
     await runtime.harness.grant("22222222-2222-2222-2222-222222222222", application=True)
     with pytest.raises(ValidationError, match="only direct user grants"):
         await runtime.review()
+
+
+async def test_a_model_policy_refuses_a_security_groups_grant(runtime: Runtime) -> None:
+    """Its tokens are counted by grant alone, so nothing would say which member used them."""
+
+    snapshot = ModelAccessSnapshot(version=1, settings=ModelAccessSettings(), grants=[
+        ModelAccessGrant(
+            entitlement_id="grant", subject=EntitlementSubject(kind="securityGroup", id="group"),
+            object_id="22222222-2222-2222-2222-222222222222", display_name="Group", enabled=True,
+            intent_digest="d",
+        ),
+    ])
+    with pytest.raises(ValidationError, match="only direct user grants"):
+        PublishingService._policy(await runtime.publication(), snapshot, runtime.runtime)
 
 
 async def test_another_administrators_grant_does_not_qualify(runtime: Runtime) -> None:
@@ -355,7 +373,7 @@ async def test_only_a_fresh_report_of_the_applied_configuration_is_recorded(
         ({"checked_at": utc_now() + timedelta(hours=1)}, ValidationError, "within an hour"),
         ({"checked_at": utc_now() - timedelta(minutes=30)}, ConflictError, "Run it again"),
         ({"evidence_scope": "0" * 64}, ConflictError, "different configuration"),
-        ({"rules_revision": "self-hosted-mcp/1"}, ValidationError, "different version"),
+        ({"rules_revision": "self-hosted-mcp/2"}, ValidationError, "different version"),
     ):
         with pytest.raises(error, match=match):
             await runtime.record(CLOSED, **changes)

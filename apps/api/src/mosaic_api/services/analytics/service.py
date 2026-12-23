@@ -9,10 +9,10 @@ import asyncio
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from mosaic_api.domain import utc_now
+from mosaic_api.domain import EntitlementSubjectKind, utc_now
 from mosaic_api.errors import ConflictError, NotFoundError
 from mosaic_api.integrations.graph import DirectoryLookup
 from mosaic_api.observed import ObservedModelDeployment
@@ -99,7 +99,7 @@ from mosaic_api.services.directory import Actor
 from mosaic_api.services.environments import load_environment_catalog
 from mosaic_api.services.model_access import with_inherited_limits
 from mosaic_api.services.pricing import PricingService
-from mosaic_api.services.telemetry import governed_apis
+from mosaic_api.services.telemetry import PublishedApis, published_apis, rollup_failing
 from mosaic_api.services.usage import (
     UsageFreshness,
     current_window,
@@ -117,6 +117,8 @@ from mosaic_api.usage_telemetry import (
     UsageSummary,
     UsageSummaryEntry,
     period_bucket,
+    reporting_states,
+    served_since,
 )
 
 # An export keeps this many rows of each list, where the console keeps ROW_LIMIT.
@@ -166,6 +168,16 @@ HOURS_NOTE = (
     "by the hour."
 )
 MONTHS_NOTE = "Ranges longer than 92 days are shown by whole calendar month."
+MAY_MISS_NOTE = (
+    "“At least” marks figures that include a self-hosted gateway, whose calls can go unreported."
+)
+NOT_COUNTED_NOTE = (
+    "Calls through a self-hosted gateway aren't counted yet. Set up its usage reporting on its "
+    "page under Gateways."
+)
+NOT_READ_NOTE = (
+    "MOSAIC couldn't read a self-hosted gateway's latest calls. Its page under Gateways says why."
+)
 HYGIENE_NOTE = "Access hygiene always covers the last 30 days, whatever range is chosen."
 NO_PRICES = "This deployment has no price list, so MOSAIC can't put a cost on usage."
 
@@ -201,10 +213,33 @@ def _deployment_split(api: RolledUpApi, metrics: UsageMetrics) -> list[tuple[str
                 prompt_tokens=usage.prompt_tokens,
                 completion_tokens=usage.completion_tokens,
                 total_tokens=usage.total_tokens,
+                best_effort=metrics.best_effort,
             ),
         )
         for key, usage in sorted((metrics.members or {}).items())
     ]
+
+
+def _best_effort_apis(
+    published: PublishedApis, states: Sequence[UsageRollupState], since: date | None
+) -> dict[tuple[str, str], UsageRollupState | None]:
+    """The APIs whose figures from ``since`` on may be missing calls, and what reports them.
+
+    That's what self-hosted gateways serve now, and what they served until some day in that range.
+    An API unpublished or moved to a managed gateway before it has nothing missing.
+    """
+
+    by_runtime = {state.runtime_id: state for state in states}
+    found: dict[tuple[str, str], UsageRollupState | None] = {}
+    for runtime_id, apis in published.self_hosted.items():
+        state = by_runtime.get(runtime_id)
+        for api in apis:
+            found[(published.runtime_gateways[runtime_id], api.api_name)] = (
+                state if state is not None and state.stopped_at is None else None
+            )
+    for state, api, _ in served_since(states, since):
+        found.setdefault((state.gateway_id, api.api_name), state)
+    return found
 
 
 def _day(value: date) -> str:
@@ -259,36 +294,48 @@ class AnalyticsService:
     # -- what a request may see -------------------------------------------------------------
 
     async def _scope(
-        self, actor: Actor, filters: AnalyticsFilters, *, grants: bool = True
+        self,
+        actor: Actor,
+        filters: AnalyticsFilters,
+        *,
+        grants: bool = True,
+        since: date | None = None,
     ) -> Scope:
+        """What a request may see. ``since`` is the first day its figures can come from."""
+
         tenant = actor.tenant_id
-        gateways, catalog, governed, states = await asyncio.gather(
+        gateways, catalog, published, states, runtime_states = await asyncio.gather(
             self._gateways.list_gateways(tenant),
             load_environment_catalog(self._environments, tenant),
-            governed_apis(self._gateways, tenant, now=self._clock()),
+            published_apis(self._gateways, tenant, now=self._clock()),
             self._repository.list_rollup_states(tenant),
+            self._repository.list_runtime_rollup_states(tenant),
         )
         all_gateways = {gateway.id: gateway for gateway in gateways}
         selected, gateway_ids = resolve_gateways(filters, all_gateways, catalog)
         if filters.azure_cloud is not None:
             historical = {
                 state.gateway_id
-                for state in states
+                for state in (*states, *runtime_states)
                 if state.azure_cloud == filters.azure_cloud and state.gateway_id not in all_gateways
             }
             if filters.gateway_id is None and filters.environment is None:
                 gateway_ids = sorted(set(gateway_ids or []) | historical)
+        governed = published.managed
+        self_hosted = published.self_hosted_by_gateway()
         # APIs a gateway no longer has are still named from what its rollups remember.
         apis: dict[tuple[str, str], RolledUpApi] = {}
-        for state in states:
+        for state in (*runtime_states, *states):
             for api in state.apis:
                 apis[(state.gateway_id, api.api_name)] = api
-        for gateway_id, current in governed.items():
-            for api in current:
-                remembered = apis.get((gateway_id, api.api_name))
-                apis[(gateway_id, api.api_name)] = _with_past_members(
-                    api.with_publication_history(remembered), remembered
-                )
+        published_now = self_hosted | {
+            (gateway_id, api.api_name): api
+            for gateway_id, found in governed.items()
+            for api in found
+        }
+        for name, api in published_now.items():
+            remembered = apis.get(name)
+            apis[name] = _with_past_members(api.with_publication_history(remembered), remembered)
         allowed_apis: set[tuple[str, str]] | None = None
         resource_ids: set[str] | None = None
         if filters.resource_id is not None:
@@ -302,7 +349,9 @@ class AnalyticsService:
             all_gateways=all_gateways,
             gateways=selected,
             gateway_ids=gateway_ids,
-            states={state.gateway_id: state for state in states},
+            states=reporting_states(states, runtime_states),
+            best_effort_apis=_best_effort_apis(published, runtime_states, since),
+            self_hosted=frozenset(self_hosted),
             governed=governed,
             apis=apis,
             allowed_apis=allowed_apis,
@@ -681,7 +730,9 @@ class AnalyticsService:
         actor = Actor(object_id="system:cost-centers", tenant_id=tenant_id)
         filters = AnalyticsFilters(cost_center_id=cost_center_id)
         window = resolve_window(filters, self._clock())
-        scope = await self._scope(actor, filters)
+        scope = await self._scope(
+            actor, filters, since=min(window.first_day, month_first(window.today))
+        )
         return await self._spend(scope, await self._costs(scope, window))
 
     async def budget_spend(
@@ -699,7 +750,9 @@ class AnalyticsService:
         actor = Actor(object_id="system:budgets", tenant_id=tenant_id)
         filters = AnalyticsFilters()
         window = resolve_window(filters, self._clock())
-        scope = await self._scope(actor, filters)
+        scope = await self._scope(
+            actor, filters, since=min(window.first_day, month_first(window.today))
+        )
         costs = await self._costs(scope, window)
         if costs is None:
             return None
@@ -736,29 +789,32 @@ class AnalyticsService:
 
         By cost center, then by the caller's object ID in lowercase. The calls are those Analytics
         shows for the caller under the cost center's grants, priced the same way. A key's calls
-        count for the person its grant names. None when this deployment has no price list.
+        count for the person its grant names. Someone whose grant is on a self-hosted gateway is
+        here with no use at all, as their calls can go unreported; ``reported`` tells them apart.
+        None when this deployment has no price list.
         """
 
         actor = Actor(object_id="system:budgets", tenant_id=tenant_id)
         filters = AnalyticsFilters()
         now = self._clock()
         window = resolve_window(filters, now)
-        scope = await self._scope(actor, filters)
-        costs = await self._costs(scope, window)
-        if costs is None:
-            return None
-        wanted = set(cost_center_ids)
         starts: dict[BudgetPeriod, date] = {
             "day": period_start("day", now),
             "week": period_start("week", now),
             "month": period_start("month", now),
         }
+        scope = await self._scope(actor, filters, since=min(starts.values()))
+        costs = await self._costs(scope, window)
+        if costs is None:
+            return None
+        wanted = set(cost_center_ids)
         summaries = await self._read(
             scope, "day", min(starts.values()), window.today, ["grantCaller"]
         )
         relevant: list[UsageSummary] = []
         metrics: dict[tuple[str, str, BudgetPeriod], UsageMetrics] = defaultdict(UsageMetrics)
         tallies: dict[tuple[str, str, BudgetPeriod], CostTally] = defaultdict(CostTally)
+        best_effort: set[tuple[str, str, BudgetPeriod]] = set()
         for summary, entry in entries(summaries, scope, "grantCaller"):
             grant_key, _, caller = entry.key.rpartition("|")
             grant = scope.grants.get(grant_key)
@@ -773,10 +829,18 @@ class AnalyticsService:
                     continue
                 key = (str(grant.cost_center_id), object_id.lower(), period)
                 metrics[key].add(entry.metrics)
+                if summary.runtime_id is not None:
+                    best_effort.add(key)
                 costs.grant_cost(
                     summary.gateway_id, grant_key, "day", day, entry.metrics, tallies[key]
                 )
         await self._name(scope, relevant, people=True)
+        # Their figures may be missing calls even when none was reported, as in every report.
+        may_miss = {
+            (str(grant.cost_center_id), grant.subject_object_id.lower()): grant.subject_kind
+            for grant in scope.best_effort_grants().values()
+            if grant.subject_object_id
+        }
         found: dict[str, dict[str, PersonUse]] = {item: {} for item in wanted}
         for key, used in metrics.items():
             cost_center_id, object_id, period = key
@@ -795,7 +859,17 @@ class AnalyticsService:
                 tokens=used.total_tokens or used.prompt_tokens + used.completion_tokens,
                 cost=tally.total if tally.total is not None else (None if unpriced else 0.0),
                 lower_bound=unpriced,
+                best_effort=key in best_effort or (cost_center_id, object_id) in may_miss,
             )
+        for (cost_center_id, object_id), kind in may_miss.items():
+            # Only a person's own grant: a group's object ID isn't anyone who calls.
+            if cost_center_id not in wanted or kind != EntitlementSubjectKind.USER:
+                continue
+            use = found[cost_center_id].setdefault(
+                object_id, PersonUse(object_id=object_id, name="", reported=False)
+            )
+            for period in starts:
+                use.periods.setdefault(period, PeriodUse(best_effort=True))
         return found
 
     async def _facts(self, scope: Scope, day: date, links: set[str]) -> list[UsageFact]:
@@ -852,9 +926,11 @@ class AnalyticsService:
     # -- what every report carries ----------------------------------------------------------
 
     def _freshness(self, scope: Scope, now: datetime) -> UsageFreshness:
+        # A self-hosted gateway that's no longer counted isn't late. Its figures are just older.
+        stopped = [state for state in scope.live_states() if state.stopped_at is not None]
         return usage_freshness(
-            scope.live_states(),
-            gateways=len(scope.live_gateways()),
+            [state for state in scope.live_states() if state.stopped_at is None],
+            gateways=len(scope.live_gateways()) - len(stopped),
             now=now,
             interval=self._interval,
         )
@@ -867,7 +943,10 @@ class AnalyticsService:
                 id=f"pending-{gateway.id}", tenant_id=gateway.tenant_id, gateway_id=gateway.id
             )
             freshness = usage_freshness(
-                [state], gateways=1 if governed else 0, now=now, interval=self._interval
+                [state],
+                gateways=1 if governed or (state.runtime_id and state.stopped_at is None) else 0,
+                now=now,
+                interval=self._interval,
             )
             rows.append(
                 AnalyticsGatewayHealth(
@@ -908,7 +987,7 @@ class AnalyticsService:
         notes: list[str] = []
         if not self._configured:
             notes.append(NOT_CONFIGURED)
-        elif freshness.status == "notLinked":
+        elif freshness.status == "notLinked" and coverage is None:
             notes.append(NO_GATEWAYS)
         elif coverage is None:
             notes.append(PENDING.format(minutes=freshness.interval_minutes))
@@ -929,12 +1008,21 @@ class AnalyticsService:
             notes.append(HOURS_NOTE)
         elif window.range == "custom" and window.granularity == "month":
             notes.append(MONTHS_NOTE)
+        best_effort = scope.best_effort()
+        if best_effort:
+            notes.append(MAY_MISS_NOTE)
+            sources = scope.best_effort_sources()
+            if any(state is None for state in sources):
+                notes.append(NOT_COUNTED_NOTE)
+            if any(state is not None and rollup_failing(state) for state in sources):
+                notes.append(NOT_READ_NOTE)
         base = {
             "data_source": self._source,
             "generated_at": now,
             "window": window.model(),
             "freshness": freshness,
             "notes": notes,
+            "best_effort": best_effort,
         }
         top_limit = limit if limit > ROW_LIMIT else DENIAL_ROWS
         return Context(
@@ -953,10 +1041,13 @@ class AnalyticsService:
         *,
         limit: int,
         grants: bool = True,
+        since: date | None = None,
     ) -> tuple[Context, datetime]:
         now = self._clock()
         window = resolve_window(filters, now)
-        scope = await self._scope(actor, filters, grants=grants)
+        # A cost report's month to date can start before the range chosen.
+        first = min(window.first_day, month_first(window.today), since or window.first_day)
+        scope = await self._scope(actor, filters, grants=grants, since=first)
         return self._context(scope, window, now, limit=limit), now
 
     # -- reports ----------------------------------------------------------------------------
@@ -1147,7 +1238,10 @@ class AnalyticsService:
     async def limits(
         self, actor: Actor, filters: AnalyticsFilters, *, limit: int = ROW_LIMIT
     ) -> AnalyticsLimits:
-        context, now = await self._prepare(actor, filters, limit=limit)
+        # A quota can run for a year, whatever range is chosen.
+        context, now = await self._prepare(
+            actor, filters, limit=limit, since=date(self._clock().astimezone(UTC).year, 1, 1)
+        )
         scope, window = context.scope, context.window
         today = window.today
         week_start = current_window(now, "Weekly")[0].date()
@@ -1222,11 +1316,12 @@ class AnalyticsService:
         }
         report = await readers[REPORT_FOR[view]](actor, filters, limit=EXPORT_LIMIT)
         window = report.window
-        gateways, states = await asyncio.gather(
+        gateways, states, runtime_states = await asyncio.gather(
             self._gateways.list_gateways(actor.tenant_id),
             self._repository.list_rollup_states(actor.tenant_id),
+            self._repository.list_runtime_rollup_states(actor.tenant_id),
         )
-        clouds = {state.gateway_id: state.azure_cloud for state in states}
+        clouds = {state.gateway_id: state.azure_cloud for state in (*runtime_states, *states)}
         clouds.update({gateway.id: gateway.azure_cloud for gateway in gateways})
         endpoint_clouds = {
             endpoint.id: endpoint.azure_cloud

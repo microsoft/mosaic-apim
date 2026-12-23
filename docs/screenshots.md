@@ -217,8 +217,8 @@ Browser contexts isolate each shot's UI state, not the shared demo API. Keep mut
 the end of `SHOTS`. The Vertex, OpenAI-compatible and Bedrock reviews save fictional endpoints and
 publications through the loopback demo API, and review without applying or granting access. The
 self-hosted shots run after them so their fictional parent and publication drafts do not appear in the
-provider views. Their later stages apply grants and record invented proof runs through MOSAIC's own
-services, on the fictional runtime only. `console-model-change-review` stays last: it saves unapplied GPT-4o access intent that would
+provider views. Their later stages apply grants, record invented proof runs and count invented calls
+through MOSAIC's own services, on the fictional runtime only. `console-model-change-review` stays last: it saves unapplied GPT-4o access intent that would
 otherwise make connection shots show pending changes. No connection or estate-overview shots
 follow this terminal mutation block.
 Registration form shots never submit. The redactor covers visible sensitive input placeholders as
@@ -456,7 +456,8 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-appearance` | Console | `/settings?tab=appearance`, a fictional coral palette typed into **Your custom colors** and saved in the browser only, so the page shows Custom applied; organization colors untouched | Dark base, custom palette | Custom colors, console |
 | `portal-custom-colors` | Portal | `/catalog`, account menu **Custom colors** dialog with a draft teal palette, preview, and contrast results; never saved | Light | Custom colors, portal |
 | `console-gateways` | Console | `/gateways`, compact list with selected gateway overview | Light | Gateways |
-| `console-self-hosted-gateways` | Console | `/gateways?tab=self-hosted`, fictional runtime with one published model open to callers and its checks confirmed | Light | Self-hosted gateways |
+| `console-self-hosted-gateways` | Console | `/gateways?tab=self-hosted`, fictional runtime whose invented calls MOSAIC counts, with one published model open to callers and its checks confirmed | Light | Self-hosted gateways |
+| `console-self-hosted-usage-setup` | Console | `/gateways?tab=self-hosted`, **Set up usage reporting** on the same runtime, with a fictional Application Insights resource that passes every check; never saved | Light | Self-hosted gateways |
 | `console-self-hosted-publication-review` | Console | `/models?tab=published`, first review of a self-hosted publication: attached closed, with nothing proven | Light | Self-hosted publication review |
 | `console-self-hosted-publication-review-narrow` | Console | Same publication review at 430 px, with the stages, parent, API, and local runtime stacked | Light | Self-hosted publication review |
 | `console-self-hosted-mcp-review` | Console | `/mcps?tab=published`, first review of a self-hosted MCP server, with OAuth discovery among its checks | Light | Self-hosted MCP review |

@@ -281,8 +281,9 @@ things, for their own cost centers only:
 
 A contact sees the names of the people in their cost center and what each has used. The figures and
 change requests never show email addresses, object IDs, who is in a role, or anything about another
-cost center. A caller without a display name shows as **Name unavailable**. Being a contact
-gives no access to a model or MCP server.
+cost center. A caller without a display name shows as **Name unavailable**. Figures that include a
+self-hosted gateway say [At least](usage-analytics.md#at-least), because some of its calls can go
+unreported. Being a contact gives no access to a model or MCP server.
 
 **Request a change** asks an administrator for a new shared budget, new amounts for one role, or
 another setting in words. The request changes nothing by itself. An administrator reviews it in

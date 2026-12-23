@@ -50,6 +50,9 @@ from mosaic_api.services.analytics.rows import (
     trend,
     usage_values,
 )
+from mosaic_api.services.analytics.rows import (
+    known as known_outcomes,
+)
 from mosaic_api.services.analytics.scope import Scope
 from mosaic_api.services.analytics.window import Coverage, Window
 from mosaic_api.usage_telemetry import (
@@ -356,6 +359,12 @@ def overview(
                 cost_center_costs.get(cost_center.id), cost
             )
             cost_center_names[cost_center.id] = (cost_center.name, cost_center.code)
+    for grant in scope.best_effort_grants().values():
+        # Their totals may be missing calls even when none was reported.
+        if grant.subject_object_id in by_caller:
+            by_caller[grant.subject_object_id].best_effort = True
+        if grant.cost_center_id in by_cost_center:
+            by_cost_center[grant.cost_center_id].best_effort = True
     linked = total(by_caller.values())
     linked_by_cost_center = total(by_cost_center.values())
     top_cost_centers = rank(
@@ -473,6 +482,16 @@ def api_rows(
         for api in scope.governed.get(gateway.id, []):
             if scope.api_allowed(gateway.id, api.api_name):
                 wanted.setdefault((gateway.id, api.api_name), UsageMetrics())
+    for place in scope.best_effort_apis:
+        if place not in wanted:
+            # Listed even with no calls while it's published: none reported isn't none made.
+            published = scope.apis.get(place)
+            if published is None or published.removed_at is not None:
+                continue
+            if not (scope.in_scope(place[0]) and scope.api_allowed(*place)):
+                continue
+            wanted[place] = UsageMetrics()
+        wanted[place].best_effort = True
     combined = total(wanted.values())
     rows: list[AnalyticsApiRow] = []
     for (gateway_id, name), metrics in wanted.items():
@@ -503,7 +522,7 @@ def api_rows(
                 backend_throttled=metrics.backend_throttled,
                 p95_latency_ms=latency_percentile(metrics.latency, 95),
                 average_latency_ms=average_latency(metrics),
-                error_rate=share(metrics.errors, metrics.requests),
+                error_rate=share(metrics.errors, known_outcomes(metrics)),
                 models=(
                     sorted(served.get((gateway_id, name), set())) if models is not None else None
                 ),
@@ -582,6 +601,9 @@ def models_report(
             peaks = hourly.setdefault(entry.key, [0] * 24)
             for hour, value in enumerate(entry.hourly_peak_tokens[:24]):
                 peaks[hour] = max(peaks[hour], value)
+    local = scope.best_effort_deployments()
+    for key, metrics in by_deployment.items():
+        metrics.best_effort = metrics.best_effort or key.casefold() in local
     deployment_total = total(by_deployment.values())
     deployment_rows: list[AnalyticsDeploymentRow] = []
     for key, metrics in by_deployment.items():
