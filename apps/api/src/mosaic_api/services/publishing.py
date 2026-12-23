@@ -16,7 +16,7 @@ result. Saving a publication is never the operation that changes Azure.
 import asyncio
 import hashlib
 import json
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal
@@ -3113,7 +3113,9 @@ class PublishingService:
             applied=False,
         )
 
-    async def _interrupted(self, publication: Publication, run: PublishRun, message: str) -> None:
+    async def _interrupted(
+        self, publication: Publication, run: PublishRun, message: str, notes: Sequence[str] = ()
+    ) -> None:
         # Best effort diagnostics are not a successful apply. The non-expiring lock remains even
         # if storage is unavailable, so a different instance cannot apply or release credentials.
         try:
@@ -3122,7 +3124,15 @@ class PublishingService:
                 current.model_copy(
                     update={
                         "status": PublishRunStatus.INTERRUPTED,
-                        "errors": [*current.errors, message],
+                        "errors": [
+                            *current.errors,
+                            *(
+                                note
+                                for note in notes
+                                if not any(note in error for error in current.errors)
+                            ),
+                            message,
+                        ],
                         "updated_at": utc_now(),
                     }
                 )
@@ -3136,7 +3146,7 @@ class PublishingService:
                         update={
                             "access_state": "unknown",
                             "status": PublicationStatus.FAILED,
-                            "last_error": message,
+                            "last_error": " ".join([*notes, message]),
                             "last_run_id": run.id,
                             "updated_at": utc_now(),
                         }
@@ -3162,6 +3172,8 @@ class PublishingService:
         results: list[PublishStepResult] = []
         owned = list(publication.resources)
         failure: str | None = None
+        # What the run must say about keys, however recovery ends.
+        notes: list[str] = []
         live_model: _LiveModel | None = None
         standing: Standing = "unread"
         # The state of every key MOSAIC created for the model before this run, by name.
@@ -3307,8 +3319,8 @@ class PublishingService:
                     publication, run, results, owned, started, failure, live_model, standing
                 )
             elif failure is not None:
-                notes: list[str] = []
                 if gateway.azure_cloud == "government":
+                    notes = [KEYS_NOT_LOOKED_UP]
                     issued, notes = await issued_keys(
                         lambda: self._repository.get_publication(
                             publication.tenant_id, publication.id
@@ -3324,11 +3336,11 @@ class PublishingService:
             else:
                 await self._release_run(publication, run)
         except asyncio.CancelledError:
-            await self._interrupted(publication, run, STALE_RUN_MESSAGE)
+            await self._interrupted(publication, run, STALE_RUN_MESSAGE, notes)
             raise
         except Exception as error:
             await self._interrupted(
-                publication, run, f"Apply outcome could not be durably established: {error}"
+                publication, run, f"Apply outcome could not be durably established: {error}", notes
             )
             raise
         finally:
@@ -3552,7 +3564,10 @@ class PublishingService:
         client: ApimClient,
         writer: ApimWriter,
         journal: RecoveryJournal | None = None,
+        failed: set[str] | None = None,
     ) -> list[str]:
+        """Suspend every key MOSAIC created. Returns what failed, with the names in ``failed``."""
+
         errors: list[str] = []
         for resource in publication.created_resources():
             if resource.kind != PublishedResourceKind.SUBSCRIPTION:
@@ -3599,6 +3614,8 @@ class PublishingService:
                     )
             except Exception as error:
                 errors.append(f"Suspending subscription {resource.name} failed: {error}")
+                if failed is not None:
+                    failed.add(resource.name)
         return errors
 
     def _recovery_journal(
@@ -3885,7 +3902,10 @@ class PublishingService:
 
         await require_api_deny(client, writer, publication.api_name, DENY_ALL_POLICY)
         actual = publication.model_copy(update={"resources": list(resources)})
-        keys = Keys(await self._suspend_owned_subscriptions(actual, client, writer, journal))
+        failed: set[str] = set()
+        keys = Keys(
+            await self._suspend_owned_subscriptions(actual, client, writer, journal, failed)
+        )
         restored = self._policy(publication, candidate, backend=backend)
         # The restored policy reads the gateway's blocked list, so it must exist.
         await ensure_blocked_list(self._blocked_list, client, writer, publication.tenant_id)
@@ -3923,11 +3943,14 @@ class PublishingService:
                 continue
             # Only a key that worked before this run comes back. Recovery never creates one.
             if state := key_states.get(grant.subscription_name):
+                failed.discard(grant.subscription_name)
                 await self._settle_key(
                     publication, client, writer, grant.subscription_name,
                     "active" if state == "active" else "suspended", keys, journal,
                     new=state == "new",
                 )
+        # The rest of the new keys, whose grants this policy refuses.
+        keys.new_on.extend(name for name in sorted(failed) if key_states.get(name) == "new")
         return keys
 
     async def _untouched_failure(
@@ -4061,6 +4084,8 @@ class PublishingService:
             summary, names = _kept_access(publication, live, ended, keys)
         else:
             summary, names = self._recovery_summary(publication, outcome, keys, denied=denied)
+        # The notification has only this line, so it says what couldn't be looked up too.
+        summary = " ".join([summary, *notes])
         await self._record_state(
             publication,
             status=PublicationStatus.ROLLED_BACK if put_back else PublicationStatus.FAILED,
@@ -4069,11 +4094,12 @@ class PublishingService:
             # The model shows this until an apply succeeds, so nobody takes a removal as done.
             error=f"{failure} {summary}"
             if denied and not publication.is_self_hosted()
-            else failure,
+            else " ".join([failure, *notes]),
             applied=False,
             access_snapshot=safe if denied and not put_back else None,
             access_state=None if put_back else "failed" if denied else "unknown",
             put_back=put_back,
+            new_keys=[name for name, state in key_states.items() if state == "new"],
         )
         if put_back:
             try:
@@ -4084,7 +4110,7 @@ class PublishingService:
                 recovery_errors.append(
                     f"The audit log has no record of this: {type(error).__name__}."
                 )
-        errors = [failure, *notes, *recovery_errors, *names, summary]
+        errors = [failure, *recovery_errors, *names, summary]
         await self._finish_run(
             run,
             PublishRunStatus.ROLLED_BACK
@@ -4632,11 +4658,13 @@ class PublishingService:
         access_state: str | None = None,
         applied_runtime: AppliedSelfHostedRuntime | None = None,
         put_back: bool = False,
+        new_keys: Collection[str] = (),
     ) -> None:
         """Re-read before writing, so an apply never resurrects a publication that was removed.
 
         ``put_back`` is for a failed apply that left what was live before it: the access recorded
-        then is recorded again, even if this run had already recorded its own.
+        then is recorded again, even if this run had already recorded its own. ``new_keys`` names
+        the keys a failed apply turned off again, so none of them may still read as ready.
         """
 
         current = await self._repository.get_publication(publication.tenant_id, publication.id)
@@ -4650,6 +4678,11 @@ class PublishingService:
         }
         if run_id is not None:
             updates["last_run_id"] = run_id
+        if new_keys:
+            updates["key_lifecycle"] = {
+                name: "pending" if state == "ready" and name in new_keys else state
+                for name, state in current.key_lifecycle.items()
+            }
         if status in {PublicationStatus.FAILED, PublicationStatus.ROLLED_BACK}:
             updates["applied_review"] = None
             updates["applied_runtime"] = None
