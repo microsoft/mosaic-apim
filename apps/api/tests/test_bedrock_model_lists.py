@@ -38,6 +38,7 @@ from mosaic_api.repositories import (
     InMemoryEnvironmentRepository,
     InMemoryMcpEndpointRepository,
 )
+from mosaic_api.services import model_endpoints
 from mosaic_api.services.bedrock_keys import permissions_policy
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.model_lifecycle import ModelLifecycleService
@@ -769,6 +770,22 @@ async def test_the_key_view_says_which_renewal_is_on(world: BedrockWorld) -> Non
     await world.renew(endpoint, None)
     [view] = await world.keys.service.list_keys(ACTOR)
     assert view.renewal_id is None
+
+
+async def test_each_decision_is_told_apart_when_the_clock_stands_still(
+    world: BedrockWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A coarse clock gives two quick decisions the same time."""
+
+    still = datetime(2026, 12, 23, 12, tzinfo=UTC)
+    monkeypatch.setattr(model_endpoints, "utc_now", lambda: still)
+    endpoint = await world.endpoint()
+    times = []
+    for on in (False, True, False, True):
+        settings = (await world.turn(endpoint, on=on)).model_list
+        assert settings is not None
+        times.append(settings.changed_at)
+    assert times == sorted(set(times)) and times[0] > still
 
 
 async def test_an_altered_address_never_gets_a_sign_in(world: BedrockWorld) -> None:

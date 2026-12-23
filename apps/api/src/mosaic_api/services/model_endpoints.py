@@ -12,7 +12,7 @@ import re
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import count
 from typing import Any
 from urllib.parse import urlparse
@@ -1716,8 +1716,11 @@ class ModelEndpointService:
         ):
             return endpoint
         now = utc_now()
+        # Each decision is later than the last, even within one tick of the clock. A read tells by
+        # it that the switch was touched, though it's back where it was.
+        decided = max(now, before.changed_at + timedelta(microseconds=1)) if before else now
         settings = ModelListSettings(
-            enabled=enabled, changed_by=actor.object_id, changed_at=now,
+            enabled=enabled, changed_by=actor.object_id, changed_at=decided,
             role_arn=role, renewal_id=renewal_id,
         )
         action = f"modelEndpoint.modelListReadingTurned{'On' if enabled else 'Off'}"
