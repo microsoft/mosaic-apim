@@ -61,7 +61,11 @@ from mosaic_api.integrations.apim.client import APIM_API_VERSION, ArmClient
 from mosaic_api.integrations.apim.credentials import ApimCredentialClient
 from mosaic_api.integrations.apim.diagnostics import AZURE_MONITOR, api_diagnostic_payload
 from mosaic_api.integrations.apim.model_apis import operations_for
-from mosaic_api.integrations.body_fields import REPEATED_NAMES, SCAN_VARIABLE
+from mosaic_api.integrations.body_fields import (
+    REPEATED_NAMES,
+    SCAN_VARIABLE,
+    UNFINISHED_TRACE_PREFIX,
+)
 from mosaic_api.integrations.policy import PublicationPolicy
 from mosaic_api.integrations.pool_policy import (
     BODY_VARIABLE,
@@ -794,6 +798,8 @@ class Proof:
         self.refused: list[int] = []
         self.repeated: list[int] = []
         self.large: int | None = None
+        # The nested body's call, if it got a 500.
+        self.nested: int | None = None
 
     async def pool(self, body: str) -> httpx.Response:
         self.answers.append(0)
@@ -937,6 +943,8 @@ class Proof:
         """What the pool answers to a body that goes down further than JSON.NET's usual limit."""
 
         reply = await self.pool(self.with_tool(RENAMED, nested(CLAUDE_TOOL)))
+        if reply.status_code == 500:
+            self.nested = len(self.answers) - 1
         expected = self.with_tool("member-a", nested(CLAUDE_TOOL))
         return outcome(reply, expected)
 
@@ -978,6 +986,8 @@ class ModelCalls:
         self.url = f"{origin}/{self.api}{model.path}"
         self.answers: list[int] = []
         self.refused: list[int] = []
+        # The nested body's call, if it got a 500.
+        self.nested: int | None = None
 
     async def send(self, body: str) -> httpx.Response:
         self.answers.append(0)
@@ -1039,7 +1049,10 @@ class ModelCalls:
     async def nesting(self) -> str:
         tool = nested(self.model.tool)
         expected = self.model.body(tool, '"inference_geo":"us",' if self.model.us else "")
-        return outcome(await self.send(self.model.body(tool)), expected)
+        reply = await self.send(self.model.body(tool))
+        if reply.status_code == 500:
+            self.nested = len(self.answers) - 1
+        return outcome(reply, expected)
 
 
 class MarkerArm:
@@ -1096,12 +1109,13 @@ async def marker_was_removed(arm: MarkerArm) -> str:
 
 
 # One row for each call to one API, in order.
-CALLS_QUERY = """ApiManagementGatewayLogs
-| where TimeGenerated >= datetime({started}) and ApiId == "{api}"
+CALLS_QUERY = f"""ApiManagementGatewayLogs
+| where TimeGenerated >= datetime({{started}}) and ApiId == "{{api}}"
 | order by TimeGenerated asc
 | project TimeGenerated, CorrelationId, code = toint(ResponseCode),
     reached = isnotnull(BackendResponseCode), total = tolong(TotalTime),
-    own = tolong(TotalTime - BackendTime - ClientTime)"""
+    own = tolong(TotalTime - BackendTime - ClientTime),
+    stopped = extract(@"{UNFINISHED_TRACE_PREFIX} ([^""\\\\]*)", 1, tostring(TraceRecords))"""
 LOG_WAIT_SECONDS, LOG_PAUSE_SECONDS = 20 * 60, 30
 # Why the log can say nothing about a run's calls.
 NOT_LOGGED = "The gateway has no Azure Monitor logger, or this run couldn't turn on logging."
@@ -1115,6 +1129,8 @@ class Logged:
     reached: bool
     total_ms: int | None
     own_ms: int | None
+    # What a check of the body wrote when it stopped partway.
+    stopped: str = ""
 
 
 async def log_rows(
@@ -1186,7 +1202,10 @@ class CallLog:
             return None
         if not told_apart(rows):
             raise NotMeasured("Two of the log's records can't be told apart.")
-        return [Logged(code, bool(reached), total, own) for *_, code, reached, total, own in rows]
+        return [
+            Logged(code, bool(reached), total, own, stopped or "")
+            for *_, code, reached, total, own, stopped in rows
+        ]
 
     async def of(self, answers: list[int]) -> list[Logged]:
         """Each call's record, once the log holds exactly these calls in this order.
@@ -1224,6 +1243,17 @@ async def refused_calls_stopped(
         require(call.code == 400, f"Refused body {number} is logged with {call.code}.")
         require(not call.reached, f"Refused body {number} reached the backend.")
     return "The log's record of each of the two refused bodies shows no backend."
+
+
+async def why_nesting_stopped(log: CallLog, made: Proof | ModelCalls) -> str:
+    """What the log says of a nested body that got a 500, which the call's answer doesn't tell."""
+
+    calls = await log.of(made.answers)
+    assert made.nested is not None
+    stopped = calls[made.nested].stopped
+    if not stopped:
+        return "No check wrote that it stopped, so the 500 came from something else."
+    return f"A check stopped and wrote: {stopped}"
 
 
 async def large_call_times(log: CallLog, proof: Proof) -> str:
@@ -1425,15 +1455,18 @@ async def run(args: argparse.Namespace) -> int:
             log, stopped = log_of(names.pool), refused_calls_stopped
             await step(REFUSED, "Never forwarded", lambda: stopped(log, made))
             await step(REPEATED, "Never forwarded", lambda: stopped(log, made, made.repeated))
+            if made.nested is not None:
+                await step(NESTED, "Pool: why", lambda: why_nesting_stopped(log, made))
             if arrived:
                 await step(LARGE, "Time", lambda: large_call_times(log, made))
 
         async def model_log(calls: ModelCalls) -> None:
+            log, title = log_of(calls.api), calls.model.title
             await step(
-                GOVERNED,
-                f"{calls.model.title}: never forwarded",
-                lambda: refused_calls_stopped(log_of(calls.api), calls),
+                GOVERNED, f"{title}: never forwarded", lambda: refused_calls_stopped(log, calls)
             )
+            if calls.nested is not None:
+                await step(NESTED, f"{title}: why", lambda: why_nesting_stopped(log, calls))
 
         if proof is not None:
             await step(MARKED, "Removal", lambda: marker_was_removed(marker_arm))

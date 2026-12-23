@@ -127,6 +127,8 @@ class FakeGateway(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         body = (await request.aread()).decode()
         api, member = request.url.path.split("/")[1:3]
+        if self.broken == "deep" and '{"a":' * 65 in body:
+            return httpx.Response(500)
         if api == NAMES.echo:
             return self._echo(member, request.headers["x-api-key"], body)
         assert request.headers["ocp-apim-subscription-key"] == SUBSCRIPTION
@@ -657,7 +659,8 @@ def _log(
         ((times or "0123456789")[index], (ids or "abcdefghij")[index])
         for index in range(len(rows or []))
     ]
-    dated = [[*mark, *row] for mark, row in zip(marks, rows or [], strict=True)]
+    # Kusto's extract gives an empty text for a call whose trace has no stopped check.
+    dated = [[*mark, *row, ""][:7] for mark, row in zip(marks, rows or [], strict=True)]
 
     def answer(request: httpx.Request) -> httpx.Response:
         if reads is not None:
@@ -708,6 +711,20 @@ async def test_a_log_without_exactly_these_calls_shows_nothing(
 ) -> None:
     with pytest.raises(proof_module.NotMeasured):
         await proof_module.refused_calls_stopped(_log(rows), _called(answers, [0, 1]))
+
+
+async def test_a_nested_body_that_got_a_500_is_explained_by_its_own_record() -> None:
+    wrote = "step=confirm ms=2 code=-2146233088"
+    rows = [[200, True, 9, 1], [500, False, 3, 3, wrote], [200, True, 9, 1]]
+    reads: list[str] = []
+    made = SimpleNamespace(answers=[200, 500, 200], nested=1)
+
+    said = await proof_module.why_nesting_stopped(_log(rows, reads), made)
+    assert said.endswith(f"stopped and wrote: {wrote}")
+    assert "mosaic-unfinished v=1 " in reads[0] and "TraceRecords" in reads[0]
+
+    rows[1] = [500, True, 9, 1]
+    assert "something else" in await proof_module.why_nesting_stopped(_log(rows), made)
 
 
 async def test_calls_from_before_the_first_answer_may_be_in_the_log_or_not() -> None:
@@ -870,6 +887,9 @@ async def test_a_large_call_without_a_time_is_not_measured(times: tuple[Any, Any
         await proof_module.large_call_times(_log([[200, True, *times]]), _called([200], []))
 
 
+STOPPED = "step=confirm ms=2 code=-2146233088"
+
+
 class FakeCallLog(proof_module.CallLog):  # type: ignore[misc,name-defined]
     """The gateway's log, once it has the calls."""
 
@@ -877,11 +897,14 @@ class FakeCallLog(proof_module.CallLog):  # type: ignore[misc,name-defined]
 
     async def of(self, answers: list[int]) -> list[Any]:
         self.asked.append(self.query.split('ApiId == "')[1].split('"')[0])
-        return [proof_module.Logged(code, code == 200, 900, 200) for code in answers]
+        return [
+            proof_module.Logged(code, code == 200, 900, 200, STOPPED if code == 500 else "")
+            for code in answers
+        ]
 
 
 @pytest.mark.parametrize(
-    "broken", ["", "respaces", "echo", "neighbor", "lost", "lost late", "no chat"]
+    "broken", ["", "respaces", "echo", "neighbor", "lost", "lost late", "no chat", "deep"]
 )
 async def test_a_whole_run_reports_each_check_and_leaves_nothing(
     broken: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -981,6 +1004,13 @@ async def test_a_whole_run_reports_each_check_and_leaves_nothing(
         return
     expected = dict.fromkeys(proof_module.CHECKS, "confirmed")
     steps = {step["step"]: step["result"] for step in report["steps"]}
+    why = {step["step"]: step["detail"] for step in report["steps"] if ": why" in step["step"]}
+    if broken == "deep":
+        # What a gateway does with a deeply nested body is only reported, with the log's reason.
+        assert (code, report["checks"]) == (0, expected)
+        assert len(why) == 3 and all(STOPPED in said for said in why.values())
+        return
+    assert why == {}
     if broken == "no chat":
         # One policy the gateway refuses is a failed check, and the others are still proven.
         assert (code, report["checks"]) == (1, {**expected, proof_module.GOVERNED: "failed"})
