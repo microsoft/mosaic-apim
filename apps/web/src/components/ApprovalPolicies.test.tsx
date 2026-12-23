@@ -231,6 +231,22 @@ describe('preview and turning a policy on', () => {
     expect(api.saveApprovalPolicy).not.toHaveBeenCalled()
   })
 
+  it('keeps the preview a table for a screen reader when its rows stack', async () => {
+    const user = mount()
+    await screen.findAllByText(/Would approve 1 of the 2/)
+    await user.click(screen.getByRole('button', { name: 'See preview' }))
+    const table = within(await screen.findByRole('dialog')).getByRole('table')
+    // Written out, because a stacked row no longer has a table's display to imply them.
+    const roles = (selector: string) => [...table.querySelectorAll(selector)].map(part => part.getAttribute('role'))
+    expect(table).toHaveAttribute('role', 'table')
+    expect(roles('thead, tbody')).toEqual(['rowgroup', 'rowgroup'])
+    expect(roles('tr')).toEqual(['row', 'row', 'row'])
+    expect(within(table).getAllByRole('columnheader').map(part => part.textContent)).toEqual(['Person', 'Asked for', 'Result', 'Why'])
+    expect(roles('thead th')).toEqual(Array(4).fill('columnheader'))
+    expect(roles('tbody th')).toEqual(['rowheader', 'rowheader'])
+    expect(roles('td')).toEqual(Array(6).fill('cell'))
+  })
+
   it('confirms the whole policy before turning it on, and again after a later edit', async () => {
     const user = mount()
     await screen.findAllByText(/Would approve 1 of the 2/)
