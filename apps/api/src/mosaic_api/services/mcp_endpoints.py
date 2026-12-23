@@ -69,7 +69,12 @@ from mosaic_api.repositories import (
 )
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.environments import load_environment_catalog
-from mosaic_api.services.model_access import ENVIRONMENTS_SCOPE, publication_lock, scope_lease
+from mosaic_api.services.model_access import (
+    ENVIRONMENTS_SCOPE,
+    endpoint_mutation_scope,
+    publication_lock,
+    scope_lease,
+)
 
 logger = structlog.get_logger()
 
@@ -248,17 +253,13 @@ class McpEndpointService:
                 details={"id": existing.id, "name": existing.name},
             )
 
-        credential_id: str | None = None
+        credential: CredentialReference | None = None
         if request.credential_secret_uri is not None:
-            credential_id = deterministic_id("credential", actor.tenant_id, url)
-            await self._repository.save_credential(
-                CredentialReference(
-                    id=credential_id,
-                    tenant_id=actor.tenant_id,
-                    name=f"{url} token",
-                    secret_uri=request.credential_secret_uri,
-                ),
-                self._audit(actor, "credentialReference.recorded", credential_id),
+            credential = CredentialReference(
+                id=deterministic_id("credential", actor.tenant_id, url),
+                tenant_id=actor.tenant_id,
+                name=f"{url} token",
+                secret_uri=request.credential_secret_uri,
             )
 
         assert request.auth_mode is not None
@@ -283,28 +284,52 @@ class McpEndpointService:
             azure_connection_id=request.azure_connection_id,
             environment_label=request.environment_label,
             auth_mode=request.auth_mode,
-            credential_reference_id=credential_id,
+            credential_reference_id=credential.id if credential else None,
             resource_audience=request.resource_audience,
             capabilities=McpEndpointCapabilities(notes=notes),
         )
-        endpoint = await self._apply_preflight(endpoint)
+        # The credential isn't saved yet, so the handshake is given the one this request named.
+        endpoint = await self._apply_preflight(endpoint, credential)
         if request.environment is None:
-            return await self._create(actor, endpoint, request.environment)
+            return await self._create(actor, endpoint, credential, request.environment)
         # The key is validated and saved under the tenant's environments lease, so the catalog
         # can't drop it in between.
         async with scope_lease(self._gateways, actor.tenant_id, ENVIRONMENTS_SCOPE):
-            return await self._create(actor, endpoint, request.environment)
+            return await self._create(actor, endpoint, credential, request.environment)
 
     async def _create(
-        self, actor: Actor, endpoint: McpEndpoint, environment: str | None
+        self,
+        actor: Actor,
+        endpoint: McpEndpoint,
+        credential: CredentialReference | None,
+        environment: str | None,
     ) -> McpEndpoint:
+        """Record a registration, unless another one took its place since it was checked.
+
+        Both would share one credential reference. The later one would point it at its own secret
+        before it was refused, and leave the earlier server using a token it wasn't given.
+        """
+
         if environment is not None:
             catalog = await load_environment_catalog(self._environments, actor.tenant_id)
             _validate_environment_key({item.key for item in catalog.environments}, environment)
             endpoint = endpoint.model_copy(update={"environment": environment})
-        return await self._repository.create_endpoint(
-            endpoint, self._audit(actor, "mcpEndpoint.registered", endpoint.id)
-        )
+        async with scope_lease(
+            self._gateways, actor.tenant_id, endpoint_mutation_scope(endpoint.id)
+        ):
+            existing = await self._repository.get_endpoint(actor.tenant_id, endpoint.id)
+            if existing is not None:
+                raise ConflictError(
+                    "This MCP server is already registered with MOSAIC",
+                    details={"id": existing.id, "name": existing.name},
+                )
+            if credential is not None:
+                await self._repository.save_credential(
+                    credential, self._audit(actor, "credentialReference.recorded", credential.id)
+                )
+            return await self._repository.create_endpoint(
+                endpoint, self._audit(actor, "mcpEndpoint.registered", endpoint.id)
+            )
 
     async def update(
         self, actor: Actor, endpoint_id: str, request: McpEndpointUpdate
@@ -316,6 +341,12 @@ class McpEndpointService:
         _validate_cloud_audience(endpoint.azure_cloud, audience)
         if secret_uri is not None and endpoint.azure_cloud == "government":
             raise ValidationError("Government backend-secret resolution is not configured.")
+        if audience is not None and endpoint.auth_mode != McpAuthMode.MANAGED_IDENTITY:
+            raise ValidationError(
+                "This MCP server does not authenticate with a managed identity, so it has no "
+                "audience.",
+                details={"authMode": str(endpoint.auth_mode)},
+            )
         if "name" in changes and changes["name"] is not None:
             changes["name"] = str(changes["name"]).strip()
         if secret_uri is not None:
@@ -338,12 +369,6 @@ class McpEndpointService:
                 self._audit(actor, "credentialReference.recorded", credential_id),
             )
             changes["credential_reference_id"] = credential_id
-        if audience is not None and endpoint.auth_mode != McpAuthMode.MANAGED_IDENTITY:
-            raise ValidationError(
-                "This MCP server does not authenticate with a managed identity, so it has no "
-                "audience.",
-                details={"authMode": str(endpoint.auth_mode)},
-            )
         updated = McpEndpoint.model_validate(
             {
                 **endpoint.model_dump(by_alias=False),
@@ -472,8 +497,14 @@ class McpEndpointService:
             raise NotFoundError("MCP server was not found", details={"id": endpoint_id})
         return recorded
 
-    async def _authorization_for(self, endpoint: McpEndpoint) -> str | None:
-        """Resolve the credential to present, at call time and never before."""
+    async def _authorization_for(
+        self, endpoint: McpEndpoint, unsaved: CredentialReference | None = None
+    ) -> str | None:
+        """Resolve the credential to present, at call time and never before.
+
+        ``unsaved`` is a registration's own credential reference, which isn't stored until the
+        server is.
+        """
 
         _validate_cloud_audience(endpoint.azure_cloud, endpoint.resource_audience)
         if endpoint.auth_mode == McpAuthMode.API_KEY:
@@ -484,7 +515,7 @@ class McpEndpointService:
                     "This MCP server needs a Key Vault secret that MOSAIC cannot resolve.",
                     details={"endpointId": endpoint.id},
                 )
-            credential = await self._repository.get_credential(
+            credential = unsaved or await self._repository.get_credential(
                 endpoint.tenant_id, endpoint.credential_reference_id
             )
             if credential is None:
@@ -509,14 +540,18 @@ class McpEndpointService:
             return f"Bearer {await self._token_resolver(endpoint.resource_audience)}"
         return None
 
-    async def _connect(self, endpoint: McpEndpoint) -> McpClient:
+    async def _connect(
+        self, endpoint: McpEndpoint, unsaved: CredentialReference | None = None
+    ) -> McpClient:
         detected_cloud = known_azure_host_cloud(str(endpoint.endpoint))
         if detected_cloud is not None and detected_cloud != endpoint.azure_cloud:
             raise ValidationError("The MCP endpoint hostname belongs to a different Azure cloud.")
         url = self._admit(canonical_mcp_url(str(endpoint.endpoint)))
-        return self._client_factory(url, await self._authorization_for(endpoint))
+        return self._client_factory(url, await self._authorization_for(endpoint, unsaved))
 
-    async def _apply_preflight(self, endpoint: McpEndpoint) -> McpEndpoint:
+    async def _apply_preflight(
+        self, endpoint: McpEndpoint, unsaved: CredentialReference | None = None
+    ) -> McpEndpoint:
         """Run the handshake and stop.
 
         Discovery is a separate, explicit action, so preflight stays cheap enough to run on every
@@ -526,7 +561,7 @@ class McpEndpointService:
         """
 
         try:
-            client = await self._connect(endpoint)
+            client = await self._connect(endpoint, unsaved)
             async with client:
                 session = await client.initialize()
                 await client.notify_initialized()
