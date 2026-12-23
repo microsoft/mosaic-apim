@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from azure.core.credentials import AccessToken
 from azure.identity.aio import AzureCliCredential
 from mosaic_api.domain import ApimResourceId, ApiShape
 from mosaic_api.errors import DomainError
@@ -176,6 +177,24 @@ def echo_policy() -> str:
     for section in ("backend", "outbound", "on-error"):
         ET.SubElement(ET.SubElement(policies, section), "base")
     return ET.tostring(policies, encoding="unicode")
+
+
+class HeldCredential(AzureCliCredential):
+    """Asks the Azure CLI once for each token and keeps it in memory.
+
+    The CLI starts anew for every request. On a busy computer one can take longer than it's given,
+    and a run mustn't lose its token halfway or while it removes what it wrote.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(process_timeout=90)
+        self._held: dict[tuple[str, ...], AccessToken] = {}
+
+    async def get_token(self, *scopes: str, **options: Any) -> AccessToken:
+        held = self._held.get(scopes)
+        if held is None or held.expires_on < time.time() + 300:
+            held = self._held[scopes] = await super().get_token(*scopes, **options)
+        return held
 
 
 def compared(before: dict[str, str], after: dict[str, str]) -> str:
@@ -578,7 +597,7 @@ async def run(args: argparse.Namespace) -> int:
     report, started = Report(), datetime.now(UTC)
     left: list[str] = []
     async with (
-        AzureCliCredential() as credential,
+        HeldCredential() as credential,
         ArmClient(credential) as arm,
         httpx.AsyncClient(timeout=180) as http,
     ):

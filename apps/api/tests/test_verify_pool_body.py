@@ -8,6 +8,7 @@ evidence about a real gateway.
 import importlib
 import json
 import sys
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -19,6 +20,8 @@ from typing import Any
 import httpx
 import pytest
 from apim_double import CONTRIBUTOR_PERMISSIONS, RESOURCE_ID, FakeApim, FakeCredential
+from azure.core.credentials import AccessToken
+from azure.identity.aio import AzureCliCredential
 from conftest import build_arm_client
 from mosaic_api.domain import ApimResourceId
 from mosaic_api.integrations.pool_policy import (
@@ -292,7 +295,7 @@ async def test_a_whole_run_reports_each_check_and_leaves_nothing(
         return "Capacity was at most 1% before and 2% during."
 
     client = httpx.AsyncClient(transport=FakeGateway(apim, broken))
-    monkeypatch.setattr(proof_module, "AzureCliCredential", credential)
+    monkeypatch.setattr(proof_module, "HeldCredential", credential)
     monkeypatch.setattr(proof_module, "ArmClient", lambda _credential: build_arm_client(apim))
     # Its own client only: the fake API Management is called through another.
     calls = SimpleNamespace(AsyncClient=lambda **_options: client, HTTPError=httpx.HTTPError)
@@ -325,6 +328,28 @@ async def test_a_whole_run_reports_each_check_and_leaves_nothing(
     assert (code, report["checks"]) == (0, expected)
     # Neither a key nor an address is in what gets published.
     assert "https://" not in path.read_text(encoding="utf-8")
+
+
+async def test_each_token_is_asked_for_once_until_it_nears_its_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[str] = []
+    lasts = 3600
+
+    async def ask(self: object, *scopes: str, **options: object) -> AccessToken:
+        asked.append(scopes[0])
+        return AccessToken(f"token-{len(asked)}", int(time.time()) + lasts)
+
+    monkeypatch.setattr(AzureCliCredential, "get_token", ask)
+    credential = proof_module.HeldCredential()
+    first = await credential.get_token("one")
+    assert (await credential.get_token("one")).token == first.token
+    assert (await credential.get_token("two")).token != first.token
+    assert asked == ["one", "two"]
+
+    lasts = 200
+    credential = proof_module.HeldCredential()
+    assert (await credential.get_token("one")).token != (await credential.get_token("one")).token
 
 
 async def test_the_load_step_compares_the_call_with_the_minutes_before() -> None:
