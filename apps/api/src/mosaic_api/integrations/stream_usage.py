@@ -28,7 +28,17 @@ A self-hosted server needs the same shown on a self-hosted gateway, which is the
 import xml.etree.ElementTree as ET
 
 from mosaic_api.domain import PolicyFacet, PolicyFacetKind, PolicySection, Publication
-from mosaic_api.integrations.body_fields import REFUSE, walk_fields
+from mosaic_api.integrations.body_fields import (
+    CHECK_STEP,
+    CONFIRMING,
+    DECIDING,
+    REFUSE,
+    WALKING,
+    at_step,
+    is_unfinished,
+    stopped,
+    walk_fields,
+)
 from mosaic_api.integrations.generative_protocols import STREAM_USAGE_PROVIDERS
 
 STREAM_USAGE_REFUSED = (
@@ -65,14 +75,18 @@ def stream_usage_body() -> list[str]:
     """
 
     return [
+        CHECK_STEP,
         "try {",
         "var body = context.Request.Body.As<JObject>(preserveContent: true);",
         'var stream = body["stream"];',
+        # Read before the walk, so a value that isn't a boolean is refused as the caller's.
+        "var streamed = stream != null && (bool)stream;",
         'var options = body["stream_options"];',
         "var listed = options != null && options.Type == JTokenType.Object;",
         'var asked = listed ? options["include_usage"] : null;',
         "var text = context.Request.Body.As<string>(preserveContent: true);",
         # Walk the body for its own two fields, then stream_options for the one inside it.
+        at_step(WALKING),
         "var part = text; var count = body.Count;",
         "var optionsAt = 0; var optionsTo = 0; var askedAt = 0; var askedTo = 0;",
         'foreach (var wanted in new string[] { "stream", "stream_options", "include_usage" }) {',
@@ -95,7 +109,8 @@ def stream_usage_body() -> list[str]:
         'if (wanted == "stream_options") { optionsAt = at; optionsTo = to; }',
         'if (wanted == "include_usage") { askedAt = optionsAt + at; askedTo = optionsAt + to; }',
         "}",
-        'if (stream == null || !(bool)stream) { return ""; }',
+        at_step(DECIDING),
+        'if (!streamed) { return ""; }',
         'if (asked != null && asked.Type == JTokenType.Boolean && (bool)asked) { return ""; }',
         'var start = 0; var stop = 0; var put = "";',
         "if (options == null) {",
@@ -109,10 +124,11 @@ def stream_usage_body() -> list[str]:
         " && (asked.Type == JTokenType.Boolean || asked.Type == JTokenType.Null)) {",
         'start = askedAt; stop = askedTo; put = "true";',
         f'}} else {{ return "{REFUSE}"; }}',
+        at_step(CONFIRMING),
         "var counted = text.Substring(0, start) + put + text.Substring(stop);",
         'var check = JObject.Parse(counted)["stream_options"]["include_usage"];',
         f'return check.Type == JTokenType.Boolean && (bool)check ? counted : "{REFUSE}";',
-        f'}} catch {{ return "{REFUSE}"; }}',
+        stopped(),
     ]
 
 
@@ -120,6 +136,18 @@ def stream_usage_refused() -> str:
     """A condition that is true for a call whose tokens the gateway couldn't be sure to count."""
 
     return f'@({_VALUE} == "{REFUSE}")'
+
+
+def stream_usage_unfinished() -> str:
+    """A condition that is true for a call the gateway stopped checking partway."""
+
+    return f"@({is_unfinished(f'({_VALUE})')})"
+
+
+def stream_usage_result() -> str:
+    """C# for what the check gave, for the trace of one that stopped."""
+
+    return f"({_VALUE})"
 
 
 def append_stream_usage(fragment: ET.Element) -> None:
@@ -142,6 +170,8 @@ def stream_usage_facet() -> PolicyFacet:
             "already set it. Everything else is forwarded exactly as the caller sent it.",
             "Refuses a call that names a field twice, or whose JSON has comments, single quotes or "
             "bare names. The provider could read it differently, and stream without counts.",
+            "If the gateway can't finish checking a call, it answers 500 and logs where it "
+            "stopped.",
             "The stream ends with one more chunk, which has the counts and an empty choices list.",
         ],
         attributes={"stream_options.include_usage": "true"},

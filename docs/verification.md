@@ -398,16 +398,20 @@ policy MOSAIC writes at `8dfdfd0`:
 | The policy is accepted | **Confirmed.** API Management saved the fragment and the API policy, and the loops ran |
 | The fix | **Confirmed.** The same message, `1.10`, `1.0`, escapes and unusual spacing arrived as sent, with `model` first and last in the body |
 | A retry | **Confirmed.** After a `429`, the second member got its own model and the same text. A member that requires US processing got `us`, and the next one got the caller's own `inference_geo`, or none |
-| A refused body | **Confirmed.** A body that named `model` twice got a `400`, in either order. The gateway's log shows that neither reached the backend |
+| A refused body | **Confirmed.** A body that named `model` twice got a `400`, in either order. The gateway's log has a record of each, and neither reached the backend |
 | A large body | **Failed.** A valid 10 MB request got a `400` after 10.6 seconds and never reached the backend |
 
 **The large body.** The gateway's log has no error for that call, and the answer was as long as the one
 MOSAIC's own check gives. So the check refused a body it should have let through. Why isn't known yet, and
-neither is the size at which it starts. The check goes through the body a character at a time, which took a
-quarter of a second on a workstation. Until it's fixed, a pool that sets `model`, and a model with US-only
-processing, can refuse a valid large request. Streamed calls to the OpenAI API go through the body the same
-way and haven't been tried with a large one. The gateway's capacity metric read 0% throughout, so it says
-nothing about the cost.
+neither is the size at which it starts. The check went through the body a character at a time, which took a
+quarter of a second on a workstation. Streamed calls to the OpenAI API go through the body the same way and
+haven't been tried with a large one. The gateway's capacity metric read 0% throughout, so it says nothing
+about the cost. The next section measures it. The check has been made faster since.
+
+**The two refused bodies.** The script only counts refusals, and the large body was refused too, so its own
+check couldn't show this. Each call's record was read from the log after the run. Three calls got a `400`, and
+none has a backend status. Two of them took 0 ms and came just before the one that took 10.6 seconds, which is
+the order the script sends them in. The log keeps no body or label, so the match is by order and time.
 
 **A pool with one deployment for each model.** An earlier run, at 14:38 UTC, stopped before any call.
 API Management refused to save a pool policy in which no model could be retried: `backend section allows
@@ -421,6 +425,42 @@ none had changed.
 
 **What this doesn't show.** No provider or model was called, and other tiers weren't tried. US-only
 processing on a published model outside a pool uses the same code, but wasn't run on its own.
+
+### How large a request the check can read
+
+`scripts\measure_body_size.py` sends bodies of several sizes through the policy from before the check and
+today's, and keeps every answer. It uses the same temporary items, and removes them.
+
+Two runs on 23 December 2026 used the same Developer-tier gateway. The first, from 15:51 to 15:53 UTC, timed
+the check as it was then, which read every character. The second, from 16:58 to 17:01 UTC, ran at commit
+`e703eecb` and timed today's check, which searches for the next character that matters. These are the seconds
+of the gateway's own work, without sending or receiving. The times without a check are from the second run.
+In the first, the 10 MB image took 0.42:
+
+| Body | No check, one call | Every character, one call | Today's check, middle of five calls | Today's check, lowest to highest |
+| --- | --- | --- | --- | --- |
+| Image, 256 KB | under 0.01 | 0.04 | 0.01 | 0.01 every time |
+| Image, 1 MB | 0.03 | 0.28 | 0.03 | 0.02 to 0.61 |
+| Image, 2 MB | 0.03 | 1.28 | 0.18 | 0.14 to 0.60 |
+| Image, 4 MB | 0.06 | 2.45 | 0.44 | 0.35 to 0.47 |
+| Image, 10 MB | 0.12 | 6.83 | 1.54 | 1.09 to 1.69 |
+| Source code, 4 MB | 0.09 | 1.86 | 1.08 | 0.78 to 1.65 |
+
+**Every request in both runs arrived.** In the second, a 10 MB image took 3.8 to 4.8 seconds from end to end
+through today's check, and 2.8 without one. The first run also timed a variant that searched only inside
+strings, which isn't what MOSAIC publishes. It took 1.03 seconds for the 10 MB image and 1.69 for the source
+code, once each.
+
+After both runs, everything the script added was gone, and the gateway's other 32 items hadn't changed.
+
+**What this doesn't show.**
+
+- **Why one 10 MB request was refused earlier that day.** It took 10.6 seconds, and it hasn't happened again. In
+  the first run the same check read the same size in 9.4 seconds from end to end. A limit near 10 seconds would
+  fit both, but that's a guess from two calls.
+- **What a caller gets when a check stops partway.** It should be a `500`, with a trace that says where it
+  stopped. No check stopped, so only offline tests show that.
+- **Other tiers, or a gateway under load.** The columns are also from runs an hour apart.
 
 ## Putting a policy back
 
