@@ -337,8 +337,9 @@ class AnalyticsGrantRow(AnalyticsUsage):
     key_requests: int
     # Calls charged to this grant because the gateway chose its cost center.
     inferred_requests: int = 0
-    peak_minute_tokens: int
-    peak_minute_requests: int
+    # None when a tag from the token narrows the figures: no peak is kept for its values.
+    peak_minute_tokens: int | None
+    peak_minute_requests: int | None
 
 
 class AnalyticsClientAppRow(AnalyticsUsage):
@@ -495,8 +496,9 @@ class AnalyticsDeploymentRow(AnalyticsUsage):
     # providers' models are held to a regional rate limit rather than their deployment's capacity.
     capacity_tokens_per_minute: int | None
     backend_throttled: int
-    peak_minute_tokens: int
-    peak_minute_requests: int
+    # None when a tag from the token narrows the figures: no peak is kept for its values.
+    peak_minute_tokens: int | None
+    peak_minute_requests: int | None
     utilization: float | None
     gateways: int
     # The busiest minute in each UTC hour of the day across the window. Daily windows only.

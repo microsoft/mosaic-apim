@@ -176,8 +176,8 @@ TAG_NOTE = (
 CLAIM_TAG_NOTE = (
     "The tag filter counts only calls that recorded that value. MOSAIC keeps it for each grant, "
     "never for a person, so members of a security group aren't named here. Refusals, unattributed "
-    "calls, client applications, reserved capacity nobody called, and figures by the hour carry no "
-    "tag, so they're left out."
+    "calls, client applications, reserved capacity nobody called, busiest minutes, and figures by "
+    "the hour carry no tag, so they're left out."
 )
 SELF_HOSTED_TAG_NOTE = (
     "A self-hosted gateway reports tokens for a grant, not for each call. So its calls count here, "
