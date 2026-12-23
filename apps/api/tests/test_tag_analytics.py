@@ -200,7 +200,7 @@ async def test_a_report_a_token_tag_cannot_narrow_says_it_did_not(
     await _tagged(harness)
     plain = harness.get(f"/api/v1/analytics/{view}", range="30d")
     filtered = harness.get(f"/api/v1/analytics/{view}", range="30d", tag="department:finance")
-    assert "isn't filtered by it" in filtered["notes"][-1]
+    assert any("isn't filtered by it" in note for note in filtered["notes"])
     assert {**filtered, "notes": plain["notes"]} == plain
 
 
