@@ -44,8 +44,8 @@ After S10, every check was confirmed. MOSAIC then let the model open to the seco
 was served.
 
 **S15 sets no upper limit.** The gateway showed no sign of stopping, so expect it to keep serving its
-last configuration until it reconnects or restarts. Taking access away in MOSAIC isn't enough while a
-gateway is cut off: stop the runtime in your cluster.
+last configuration until it reconnects. Restarting it while it was cut off wasn't tried. Taking access
+away in MOSAIC isn't enough while a gateway is cut off: stop the runtime in your cluster.
 
 ## Usage
 
