@@ -114,6 +114,8 @@ class Vault:
         self.reads = 0
         self.read_error: DomainError | None = None
         self.put_error: DomainError | None = None
+        # Key Vault stores the key, and MOSAIC never hears that it did.
+        self.answer_lost = False
 
     def paste(self, value: str, **details: Any) -> None:
         self.versions.append(SecretVersion(
@@ -137,6 +139,8 @@ class Vault:
         if self.put_error is not None:
             raise self.put_error
         self.paste(value.get_secret_value(), tags=dict(tags), expires_at=expires_at)
+        if self.answer_lost:
+            raise UpstreamError("MOSAIC couldn't reach Key Vault.")
 
     @property
     def made_by_mosaic(self) -> int:
@@ -171,7 +175,8 @@ class Apim:
             raise self.refresh_error
         self.asked.append(self.clock())
         if self.prompt:
-            self.last_read = self.clock()
+            # A moment after the key was stored, as it would be.
+            self.last_read = self.clock() + timedelta(seconds=1)
 
 
 class Entra:

@@ -161,6 +161,29 @@ describe('BedrockKeyCard', () => {
     expect(screen.getByRole('status')).not.toHaveTextContent(/\d/)
   })
 
+  it('forgets what AWS said about a key once another one replaces it', async () => {
+    const user = userEvent.setup()
+    const newer = bedrockKey({
+      check: null, key: { ...bedrockKey().key!, origin: 'pasted', storedAt: '2026-12-22T11:39:00Z' },
+    })
+    api.listBedrockKeys.mockResolvedValue([bedrockKey()])
+    api.checkBedrockKey.mockResolvedValue(bedrockKey())
+    api.updateModelEndpoint.mockImplementation(async () => {
+      api.listBedrockKeys.mockResolvedValue([newer])
+      return { ...endpoint, status: 'pending', access: { evaluation: 'notEvaluated' } }
+    })
+    show()
+    await user.click(await screen.findByRole('button', { name: 'Check key' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('AWS accepted the key.'))
+
+    await user.click(screen.getByRole('button', { name: 'Replace API key' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByLabelText(/^New Bedrock API key/), 'a-fictional-key-0001')
+    await user.click(within(dialog).getByRole('button', { name: /^Replace/ }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/^Stored the new key for/))
+    expect(screen.getByRole('status')).not.toHaveTextContent(/AWS accepted/)
+  })
+
   it('still lets someone replace the key when its status cannot be loaded', async () => {
     api.listBedrockKeys.mockRejectedValue(new Error('down'))
     show()

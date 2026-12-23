@@ -87,12 +87,28 @@ role that another endpoint or a billing connection already uses. The console wri
 paste in AWS. The trust policy names this tenant's sign-in address, the audience and MOSAIC's identity
 by ID. The permissions policy allows short-term keys, for the declared models, in one region.
 
+### When two things happen at once
+
+Making a key takes a few seconds at AWS, and someone can act meanwhile. Their choice wins.
+
+- **One lease covers every write.** Storing a key, **Replace API key**, removing the endpoint and turning
+  renewal off all take it. Nothing is held while MOSAIC waits on AWS.
+- **An attempt counts only while what it began from still holds.** Under the lease, MOSAIC checks that
+  the renewal setting is the same one and that Key Vault still holds the version it saw. If not, it
+  drops the new key and records no failure. It doesn't begin if it can't see which version is there.
+- **A slow look can't bring an old key back.** MOSAIC reads its record before Key Vault, and saves what
+  it saw only if the record hasn't changed. Otherwise it reads both again.
+- **A read in the same second isn't proof.** Key Vault gives whole seconds, so a gateway's read counts
+  only from the next one. MOSAIC asks that gateway again.
+
 ### What survives a restart
 
 The key's end date and MOSAIC's own name for it are on the Key Vault version. After a restart, or a
 crash between storing a key and recording it, MOSAIC reads what's there instead of making another.
-Storing takes the same lease as **Replace API key** and removal. If someone stored a key while
-MOSAIC was making one, theirs is kept.
+
+Turning renewal on is saved as a plan before the first key is written. If MOSAIC stops in between, it
+looks for that key by name two minutes later. It finishes turning renewal on if the key is there, and
+drops the plan if it isn't. The same settles a write whose answer was lost.
 
 ## If something goes wrong
 
@@ -112,7 +128,8 @@ MOSAIC was making one, theirs is kept.
 - The key format comes from AWS's open-source generators, because the user guide doesn't describe it.
   If AWS changes it, the check in step 3 stops a bad key from being stored on `bedrock-mantle` hosts.
   On `bedrock-runtime` hosts there's no such check.
-- A key MOSAIC can't date, such as a long-term one, is never replaced on its own.
+- A key MOSAIC can't date, such as a long-term one, is never replaced on its own, even after someone
+  asked for a new key and that failed.
 - Keys in a secret the administrator manages, and every key in Azure Government, are followed but not
   renewed.
 - The previous release ignores the new records. After a rollback nothing renews the key, so paste one.

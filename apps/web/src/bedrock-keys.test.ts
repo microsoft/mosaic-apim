@@ -92,6 +92,27 @@ describe('describeKey', () => {
     expect(late.proofs[0].detail).toMatch(/role mosaic-bedrock-keys \(AccessDenied\)\. Last tried at /)
   })
 
+  it('says a new key that was asked for failed, without calling the one in use at risk', () => {
+    const view = bedrockKey({
+      status: 'expiryUnknown', failure: { ...failure, attempts: 1, nextAttemptAt: null }, check: null,
+      key: { ...bedrockKey().key!, origin: 'pasted', expiresAt: null, expirySource: null },
+    })
+    const said = describeKey(view)
+    expect(said.tone).toBe('informative')
+    expect(said.alert?.title).toBe(failure.message)
+    expect(said.alert?.body).toMatch(/^1 try since .* MOSAIC doesn't try again on its own\. The key in use is untouched\.$/)
+  })
+
+  it("doesn't call a read old when nobody knows when the key was stored", () => {
+    const view = bedrockKey({
+      key: { ...bedrockKey().key!, storedAt: null },
+      gateways: [{ ...bedrockKey().gateways[0], readSinceStored: false }],
+    })
+    expect(proof(view, 'Gateway read Key Vault')).toMatchObject({
+      status: 'unknown', detail: expect.stringMatching(/doesn't know when this key was stored/),
+    })
+  })
+
   it('says a pasted key may end sooner than its own date', () => {
     const pasted = { ...bedrockKey().key!, origin: 'pasted' as const, expirySource: 'keyDates' as const }
     const view = bedrockKey({ status: 'renewNow', renewal: 'off', key: pasted, check: null })

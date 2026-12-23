@@ -32,6 +32,11 @@ SAFE_MARGIN = GATEWAY_REFRESH + CLOCK_ALLOWANCE
 # Renewal starts when this much is left.
 RENEW_LEAD = SAFE_MARGIN + RETRY_WINDOW
 
+# Key Vault's dates have no fraction of a second.
+VAULT_CLOCK_STEP = timedelta(seconds=1)
+# Longer than any write of MOSAIC's can still be on its way: the lease it needs lasts a minute.
+TURN_ON_SETTLES = timedelta(minutes=2)
+
 _FIRST_RETRIES = tuple(timedelta(minutes=minutes) for minutes in (1, 2, 4, 8))
 RETRY_INTERVAL = timedelta(minutes=15)
 
@@ -103,10 +108,17 @@ class GatewayKeyEvidence(MosaicModel):
     observe_error: str | None = None
 
     def read_since(self, stored_at: datetime | None) -> bool:
+        """Whether its last read is known to be after the key was stored.
+
+        Key Vault gives the time in whole seconds, so a read in that same second may have come
+        first. Without a time there is nothing to compare with, and no read is proof.
+        """
+
         return (
             self.last_read_at is not None
             and self.read_error is None
-            and (stored_at is None or self.last_read_at >= stored_at)
+            and stored_at is not None
+            and self.last_read_at >= stored_at.replace(microsecond=0) + VAULT_CLOCK_STEP
         )
 
 
@@ -127,7 +139,20 @@ class RenewalFailure(MosaicModel):
     since: datetime
     last_attempt_at: datetime
     attempts: int = Field(ge=1)
-    next_attempt_at: datetime
+    # None when MOSAIC won't try again on its own, because it can't tell that the key ends.
+    next_attempt_at: datetime | None = None
+
+
+class PendingTurnOn(MosaicModel):
+    """Renewal being turned on, saved before the first key is written.
+
+    If MOSAIC stops in between, the key's own name in Key Vault says whether it got there.
+    """
+
+    renewal_id: str
+    role_arn: str
+    actor_object_id: str
+    started_at: datetime
 
 
 class BedrockKeyRecord(Entity):
@@ -138,6 +163,10 @@ class BedrockKeyRecord(Entity):
     renews: bool = False
     role_arn: str | None = None
     renews_since: datetime | None = None
+    # Changes with every choice someone makes about renewal, so an attempt that began under an
+    # earlier choice can tell it was overtaken.
+    setting_id: str | None = None
+    turning_on: PendingTurnOn | None = None
     key: BedrockKeyFacts | None = None
     # The version before, which a gateway may still be sending until it reads Key Vault again.
     previous: BedrockKeyFacts | None = None
@@ -173,7 +202,7 @@ def safe_until(facts: BedrockKeyFacts | None) -> datetime | None:
 def pending_gateways(record: BedrockKeyRecord) -> list[GatewayKeyEvidence]:
     """The gateways not yet known to have read Key Vault since the current key was stored."""
 
-    if record.key is None:
+    if record.key is None or record.key.stored_at is None:
         return []
     return [item for item in record.gateways if not item.read_since(record.key.stored_at)]
 
@@ -206,7 +235,7 @@ def key_status(record: BedrockKeyRecord, now: datetime) -> BedrockKeyStatus:
             return BedrockKeyStatus.GATEWAY_LATE
         return BedrockKeyStatus.WAITING_FOR_GATEWAY
     due = renew_at(key)
-    if record.renews and record.failure is not None:
+    if record.renews and record.failure is not None and record.failure.next_attempt_at is not None:
         return BedrockKeyStatus.RETRYING
     if due is not None and now >= due:
         return BedrockKeyStatus.RENEWING if record.renews else BedrockKeyStatus.RENEW_NOW

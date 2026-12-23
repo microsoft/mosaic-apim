@@ -110,12 +110,19 @@ export function BedrockKeyCard({
   const keys = useBedrockKeys()
   const [settingUp, setSettingUp] = useState(false)
   // Said beside the buttons: the page's own message is out of sight from here, and so may the proofs be.
-  const [result, setResult] = useState('')
+  const [result, setResult] = useState<{ text: string; storedAt?: string | null } | null>(null)
   const view = keys.data?.find((item) => item.endpointId === endpoint.id)
 
   function show(updated: BedrockKey) {
     queryClient.setQueryData<BedrockKey[]>(BEDROCK_KEYS, (current) =>
       current?.map((item) => (item.endpointId === updated.endpointId ? updated : item)))
+  }
+
+  /** Said about the key that's in the vault now. It goes once another one is. */
+  function say(text: string) {
+    const current = queryClient.getQueryData<BedrockKey[]>(BEDROCK_KEYS)
+      ?.find((item) => item.endpointId === endpoint.id)
+    setResult({ text, storedAt: current?.key?.storedAt })
   }
 
   const act = useMutation({
@@ -124,10 +131,10 @@ export function BedrockKeyCard({
         : action === 'refresh' ? api.refreshBedrockKey(endpoint.id)
           : action === 'check' ? api.checkBedrockKey(endpoint.id)
             : api.turnOffBedrockKeyRenewal(endpoint.id),
-    onMutate: () => setResult(''),
+    onMutate: () => setResult(null),
     onSuccess: (updated, action) => {
       show(updated)
-      setResult(outcome(updated, action))
+      say(outcome(updated, action))
     },
   })
 
@@ -174,7 +181,8 @@ export function BedrockKeyCard({
         {actions.map(({ action, label }, index) => {
           const appearance = index === 0 ? 'primary' : 'secondary'
           if (action === 'replace') {
-            return <StoredKeyActions key={action} endpoint={endpoint} appearance={appearance} onReplaced={onMessage} />
+            // Beside the buttons too, in place of whatever was said about the key before.
+            return <StoredKeyActions key={action} endpoint={endpoint} appearance={appearance} onReplaced={view ? say : onMessage} />
           }
           const busy = act.isPending && act.variables === action
           return (
@@ -185,7 +193,7 @@ export function BedrockKeyCard({
           )
         })}
       </div>
-      {view && <Text role="status" size={200} block>{result}</Text>}
+      {view && <Text role="status" size={200} block>{result?.storedAt === view.key?.storedAt ? result?.text : ''}</Text>}
       {act.isError && <ErrorState context="action" title="MOSAIC couldn't do that" error={act.error} announcementKey={act.submittedAt} />}
       {/* Opened again whenever something starts to need attention. */}
       {said && <Accordion key={said.tone === 'success' ? 'fine' : 'attention'} collapsible
@@ -209,7 +217,7 @@ export function BedrockKeyCard({
       </Accordion>}
       {view && <TurnOnDialog endpoint={endpoint} view={view} open={settingUp}
         onClose={() => setSettingUp(false)}
-        onTurnedOn={(updated) => { show(updated); setResult('Automatic renewal is on, and MOSAIC stored a first key.') }} />}
+        onTurnedOn={(updated) => { show(updated); say('Automatic renewal is on, and MOSAIC stored a first key.') }} />}
     </section>
   )
 }

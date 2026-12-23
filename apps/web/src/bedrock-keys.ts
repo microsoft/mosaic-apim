@@ -34,7 +34,8 @@ export interface BedrockKeyFailure {
   since: string
   lastAttemptAt: string
   attempts: number
-  nextAttemptAt: string
+  /** Null when MOSAIC won't try again on its own. */
+  nextAttemptAt: string | null
 }
 
 export interface BedrockKey {
@@ -190,9 +191,11 @@ function proofs(view: BedrockKey): Proof[] {
           ? { status: 'done', detail: `${gateway.gatewayName}, ${at(gateway.lastReadAt)}. This is after the key was stored.` }
           : gateway.observeError
             ? { status: 'unknown', detail: `${gateway.gatewayName}: ${gateway.observeError}` }
+          : !key.storedAt
+            ? { status: 'unknown', detail: `MOSAIC doesn't know when this key was stored, so it can't tell whether ${gateway.gatewayName} read it since.` }
             : {
                 status: 'waiting',
-                detail: `${gateway.gatewayName} ${gateway.lastReadAt ? `last read it at ${at(gateway.lastReadAt)}, before this key was stored` : "hasn't read it yet"}. ` +
+                detail: `${gateway.gatewayName} ${gateway.lastReadAt ? `last read it at ${at(gateway.lastReadAt)}. MOSAIC is waiting for a read after this key was stored` : "hasn't read it yet"}. ` +
                   `Its own refresh comes by ${at(view.gatewayBy)}.`,
               })))
   }
@@ -225,7 +228,7 @@ export function describeKey(view: BedrockKey): KeyDescription {
   const left = key?.expiresAt ? timeLeft(key.expiresAt, now) : ''
   const storeOne = byHand ? 'Store a new key in your Key Vault' : 'Paste a new key'
   const tries = failure
-    ? `${failure.attempts} ${failure.attempts === 1 ? 'try' : 'tries'} since ${at(failure.since)}. The next is at ${at(failure.nextAttemptAt)}.`
+    ? `${failure.attempts} ${failure.attempts === 1 ? 'try' : 'tries'} since ${at(failure.since)}. ${failure.nextAttemptAt ? `The next is at ${at(failure.nextAttemptAt)}.` : "MOSAIC doesn't try again on its own."}`
     : ''
   const late = view.gateways.filter((gateway) => !gateway.readSinceStored)
   const before = previous?.expiresAt
@@ -318,6 +321,8 @@ export function describeKey(view: BedrockKey): KeyDescription {
         steps: recover,
       }
   }
+  // Someone asked for a new key and it didn't work. The key in use isn't at risk because of that.
+  if (failure && !alert) alert = { title: failure.message, body: `${tries} The key in use is untouched.`, steps: recover }
   if (view.observeError && key) detail = `${detail} ${view.observeError} This is what MOSAIC last saw.`.trim()
 
   const waiting = status === 'waitingForGateway' || status === 'gatewayLate'

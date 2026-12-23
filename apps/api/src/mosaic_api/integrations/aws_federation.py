@@ -37,13 +37,15 @@ class KeyStepError(Exception):
 
     def __init__(
         self, step: KeyFailureStep, message: str, *, code: str | None = None,
-        remedy: str | None = None,
+        remedy: str | None = None, certain: bool = True,
     ) -> None:
         super().__init__(message)
         self.step = step
         self.message = message
         self.code = code
         self.remedy = remedy
+        # Whether MOSAIC knows that the step changed nothing.
+        self.certain = certain
 
 
 @dataclass(frozen=True)

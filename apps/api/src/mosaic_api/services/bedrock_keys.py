@@ -12,7 +12,8 @@ logged or returned. Failures are recorded as an error code and a sentence MOSAIC
 import asyncio
 import json
 from collections import defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
@@ -23,6 +24,7 @@ from pydantic import SecretStr
 from mosaic_api.bedrock_key_lifecycle import (
     RENEW_LEAD,
     RETRY_INTERVAL,
+    TURN_ON_SETTLES,
     AwsRoleSetup,
     BedrockKeyFacts,
     BedrockKeyFactsView,
@@ -36,6 +38,7 @@ from mosaic_api.bedrock_key_lifecycle import (
     KeyCheckEvidence,
     KeyFailureStep,
     KeyOrigin,
+    PendingTurnOn,
     RenewalFailure,
     RenewalSwitch,
     gateway_deadline,
@@ -123,6 +126,66 @@ class _MadeKey:
 
 class _Unreadable(Exception):
     """MOSAIC couldn't read or describe the secret, said in a sentence that names no secret."""
+
+
+class _Overtaken(Exception):
+    """Someone changed the key or the renewal setting after this attempt began."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class _Attempt:
+    """What an attempt to make a key began from. It counts only while both still hold."""
+
+    setting_id: str | None
+    version: str | None
+
+    @classmethod
+    def of(cls, record: BedrockKeyRecord) -> "_Attempt":
+        """Refuses to begin without knowing which key is in the vault.
+
+        Otherwise nothing could tell later that someone had stored a different one.
+        """
+
+        if record.observe_error is not None or record.key is None or record.key.version is None:
+            raise KeyStepError(
+                KeyFailureStep.STORE,
+                record.observe_error
+                or "MOSAIC couldn't see which key is in Key Vault, so it didn't make another.",
+                code="KeyNotRead",
+            )
+        return cls(record.setting_id, record.key.version)
+
+
+class _Once[T]:
+    """One answer shared by everyone who asks during a pass, fetched when the first one does."""
+
+    def __init__(self, fetch: Callable[[], Coroutine[Any, Any, T]]) -> None:
+        self._fetch = fetch
+        self._task: asyncio.Task[T] | None = None
+
+    async def get(self) -> T:
+        if self._task is None:
+            self._task = asyncio.create_task(self._fetch())
+        return await self._task
+
+
+def _settled(record: BedrockKeyRecord, now: datetime) -> bool:
+    """Whether a turning-on was left unfinished so long ago that nothing is still doing it."""
+
+    return record.turning_on is not None and (
+        now - record.turning_on.started_at >= TURN_ON_SETTLES
+    )
+
+
+def _turned_on(record: BedrockKeyRecord, role_arn: str, now: datetime) -> BedrockKeyRecord:
+    return record.model_copy(update={
+        "renews": True, "role_arn": role_arn, "renews_since": now, "turning_on": None,
+        "setting_id": new_id("setting"),
+    })
 
 
 def _duration(value: timedelta) -> str:
@@ -281,27 +344,42 @@ class BedrockKeyService:
         await self._require_free(endpoint, role)
         record = await self._observe_key(endpoint)
         try:
+            attempt = _Attempt.of(record)
             made = await self._make(endpoint, role)
             # Again under a lease, so two endpoints can't take one role at the same moment.
             async with scope_lease(self._gateways, actor.tenant_id, ROLE_SCOPE):
                 await self._require_free(endpoint, role)
-                await self._store(actor, endpoint, made, seen=record.key, turn_on=role)
+                await self._store(actor, endpoint, made, attempt, turn_on=role)
+        except _Overtaken as error:
+            raise ConflictError(
+                f"{error} Nothing was changed. Try again.",
+                details={"id": endpoint.id, "reason": "overtaken"},
+            ) from None
         except KeyStepError as error:
             raise _as_upstream(error) from None
         await self._observe_gateways(endpoint, ask=True)
         return await self._current_view(endpoint)
 
     async def turn_off(self, actor: Actor, endpoint_id: str) -> BedrockKeyView:
-        """Stop renewing. The current key keeps working until it ends."""
+        """Stop renewing. The current key keeps working until it ends.
+
+        Under the lease a key is stored with, so once this answers, no attempt that had already
+        begun can store one.
+        """
 
         endpoint = await self._endpoint(actor, endpoint_id)
-        await self._change(
-            endpoint,
-            lambda current: current.model_copy(
-                update={"renews": False, "role_arn": None, "renews_since": None, "failure": None}
-            ),
-            self._audit(actor, "bedrockKey.renewalTurnedOff", endpoint),
-        )
+        async with scope_lease(
+            self._gateways, actor.tenant_id, endpoint_mutation_scope(endpoint.id),
+            busy_message="MOSAIC is storing a key for this endpoint. Try again in a moment.",
+        ):
+            await self._change(
+                endpoint,
+                lambda current: current.model_copy(update={
+                    "renews": False, "role_arn": None, "renews_since": None, "failure": None,
+                    "turning_on": None, "setting_id": new_id("setting"),
+                }),
+                self._audit(actor, "bedrockKey.renewalTurnedOff", endpoint),
+            )
         return await self._current_view(endpoint)
 
     async def renew_now(self, actor: Actor, endpoint_id: str) -> BedrockKeyView:
@@ -325,11 +403,13 @@ class BedrockKeyService:
     async def run_once(self) -> None:
         tenant = self._system.tenant_id
         limit = asyncio.Semaphore(_PARALLEL_ENDPOINTS)
+        # Listed at most once a pass, and only if some endpoint needs it.
+        bindings = _Once(lambda: self._bindings(tenant))
 
         async def follow(endpoint: ModelEndpoint) -> None:
             async with limit:
                 try:
-                    await self._follow(endpoint)
+                    await self._follow(endpoint, bindings)
                 except Exception as error:
                     # One endpoint's trouble never stops the others. Logged without a traceback,
                     # whose frames could hold a key.
@@ -345,7 +425,9 @@ class BedrockKeyService:
             if endpoint.is_bedrock()
         ))
 
-    async def _follow(self, endpoint: ModelEndpoint) -> None:
+    async def _follow(
+        self, endpoint: ModelEndpoint, bindings: "_Once[dict[str, set[tuple[str, str]]]]"
+    ) -> None:
         now = self._clock()
         record = await self._endpoints.get_bedrock_key(endpoint.tenant_id, endpoint.id)
         due = record is not None and self._renewal_due(record, now)
@@ -355,6 +437,7 @@ class BedrockKeyService:
             looked is None
             or now - looked >= OBSERVE_INTERVAL
             or (rechecked is not None and rechecked > looked)
+            or (record is not None and _settled(record, now))
         )
         if stale or due:
             # Before a renewal too: after a restart, the vault may hold a key made just before it.
@@ -365,14 +448,15 @@ class BedrockKeyService:
             await self._renew(self._system, endpoint, record)
             stale = True
         if stale or pending_gateways(record):
-            await self._observe_gateways(endpoint)
+            await self._observe_gateways(endpoint, bindings=bindings)
 
     @staticmethod
     def _renewal_due(record: BedrockKeyRecord, now: datetime) -> bool:
         if not record.renews or record.role_arn is None:
             return False
         if record.failure is not None:
-            return now >= record.failure.next_attempt_at
+            again = record.failure.next_attempt_at
+            return again is not None and now >= again
         # A pasted key that doesn't say when it ends is left alone until someone asks: MOSAIC
         # can't tell that it needs replacing, and it may be there because renewal wasn't working.
         due = renew_at(record.key)
@@ -383,11 +467,18 @@ class BedrockKeyService:
     async def _renew(self, actor: Actor, endpoint: ModelEndpoint, record: BedrockKeyRecord) -> None:
         assert record.role_arn is not None
         region = BedrockEndpointUrl.parse(str(endpoint.endpoint)).region
+        attempt = _Attempt(record.setting_id, record.key.version if record.key else None)
         try:
+            attempt = _Attempt.of(record)
             made = await self._make(endpoint, AwsRole.parse(record.role_arn, region=region))
-            await self._store(actor, endpoint, made, seen=record.key)
+            await self._store(actor, endpoint, made, attempt)
+        except _Overtaken as error:
+            # Someone changed the key or the setting meanwhile. Theirs stands, and nothing failed.
+            logger.info(
+                "bedrock_key_renewal_overtaken", endpoint_id=endpoint.id, reason=error.reason
+            )
         except KeyStepError as error:
-            await self._failed(actor, endpoint, error)
+            await self._failed(actor, endpoint, error, attempt)
         except ConflictError:
             await self._failed(
                 actor, endpoint,
@@ -397,6 +488,7 @@ class BedrockKeyService:
                     "new key.",
                     code="Busy",
                 ),
+                attempt,
             )
         except Exception as error:
             await self._failed(
@@ -405,6 +497,7 @@ class BedrockKeyService:
                     KeyFailureStep.MAKE, "MOSAIC couldn't make a new key.",
                     code=type(error).__name__,
                 ),
+                attempt,
             )
 
     async def _make(self, endpoint: ModelEndpoint, role: AwsRole) -> _MadeKey:
@@ -458,13 +551,16 @@ class BedrockKeyService:
         actor: Actor,
         endpoint: ModelEndpoint,
         made: _MadeKey,
+        attempt: "_Attempt",
         *,
-        seen: BedrockKeyFacts | None,
         turn_on: AwsRole | None = None,
     ) -> None:
-        """Write the key as the secret's next version, unless someone stored another one first."""
+        """Write the key as the secret's next version, unless this attempt was overtaken.
 
-        # The same lease as Replace API key and removing the endpoint.
+        Everything is under the lease that Replace API key, removing the endpoint and turning
+        renewal off also take. So what's checked here can't change before the key is written.
+        """
+
         async with scope_lease(
             self._gateways, endpoint.tenant_id, endpoint_mutation_scope(endpoint.id)
         ):
@@ -475,20 +571,30 @@ class BedrockKeyService:
                     KeyFailureStep.STORE,
                     "MOSAIC can't reach the Key Vault secret it keeps this endpoint's key in.",
                 )
+            record = await self._endpoints.get_bedrock_key(endpoint.tenant_id, endpoint.id)
+            if (record.setting_id if record else None) != attempt.setting_id or (
+                turn_on is None and not (record and record.renews)
+            ):
+                raise _Overtaken("setting", "Someone changed automatic renewal meanwhile.")
             try:
                 newest = await self._facts(current)
             except _Unreadable as error:
                 raise KeyStepError(KeyFailureStep.STORE, str(error)) from None
-            if seen is not None and seen.version is not None and newest.version != seen.version:
-                await self._change(endpoint, lambda record: self._merged(record, newest))
-                if turn_on is not None:
-                    raise KeyStepError(
-                        KeyFailureStep.STORE,
-                        "Someone replaced this key while MOSAIC was making one, so MOSAIC kept "
-                        "theirs.",
-                        remedy="Try again.",
-                    )
-                return
+            if newest.version != attempt.version:
+                await self._observe_key(endpoint)
+                raise _Overtaken(
+                    "key", "Someone replaced this key while MOSAIC was making one."
+                )
+            if turn_on is not None:
+                pending = PendingTurnOn(
+                    renewal_id=str(made.facts.renewal_id),
+                    role_arn=turn_on.arn,
+                    actor_object_id=actor.object_id,
+                    started_at=self._clock(),
+                )
+                await self._change(
+                    endpoint, lambda now: now.model_copy(update={"turning_on": pending})
+                )
             tags = {
                 MANAGED_BY_TAG: MANAGED_BY,
                 MODEL_ENDPOINT_TAG: endpoint.id,
@@ -499,9 +605,7 @@ class BedrockKeyService:
                     secret, made.value, tags=tags, expires_at=made.facts.expires_at
                 )
             except DomainError as error:
-                raise KeyStepError(
-                    KeyFailureStep.STORE, str(error), code=type(error).__name__
-                ) from None
+                await self._unless_written(current, made, error)
             stored_at = self._clock()
             facts = made.facts.model_copy(update={"stored_at": stored_at})
 
@@ -509,11 +613,7 @@ class BedrockKeyService:
                 changed = self._merged(record, facts).model_copy(
                     update={"check": made.check, "failure": None, "observed_at": stored_at}
                 )
-                if turn_on is None:
-                    return changed
-                return changed.model_copy(update={
-                    "renews": True, "role_arn": turn_on.arn, "renews_since": stored_at,
-                })
+                return changed if turn_on is None else _turned_on(changed, turn_on.arn, stored_at)
 
             await self._change(
                 endpoint, stored,
@@ -524,20 +624,59 @@ class BedrockKeyService:
                     {"expiresAt": facts.expires_at.isoformat() if facts.expires_at else None},
                 ),
             )
-        # Reads back Key Vault's own version and time, which gateways' reads are compared with.
-        await self._observe_key(endpoint)
+        # Reads back Key Vault's own version and time, which gateways' reads are compared with. The
+        # key is stored and recorded either way, and the next look fills them in.
+        with suppress(ConflictError):
+            await self._observe_key(endpoint)
+
+    async def _unless_written(
+        self, endpoint: ModelEndpoint, made: _MadeKey, error: DomainError
+    ) -> None:
+        """Raise the failure of a write, unless Key Vault shows that it got there after all.
+
+        An answer can be lost after Key Vault stored the key. If Key Vault can't say either, a
+        turning-on stays pending, and is settled once it can.
+        """
+
+        failure = KeyStepError(
+            KeyFailureStep.STORE, str(error), code=type(error).__name__
+        )
+        try:
+            newest = await self._facts(endpoint)
+        except _Unreadable:
+            raise KeyStepError(
+                KeyFailureStep.STORE,
+                "MOSAIC couldn't tell whether Key Vault stored the new key.",
+                code=failure.code,
+                remedy="If it did, MOSAIC finishes this by itself once it can read Key Vault.",
+                certain=False,
+            ) from None
+        if newest.renewal_id != made.facts.renewal_id:
+            await self._change(
+                endpoint, lambda record: record.model_copy(update={"turning_on": None})
+            )
+            raise failure from None
 
     async def _failed(
-        self, actor: Actor, endpoint: ModelEndpoint, error: KeyStepError
+        self, actor: Actor, endpoint: ModelEndpoint, error: KeyStepError, attempt: "_Attempt"
     ) -> None:
+        """Record why an attempt failed, on the key and the setting it was made for."""
+
         now = self._clock()
         logger.warning(
             "bedrock_key_renewal_failed",
             endpoint_id=endpoint.id, step=str(error.step), code=error.code,
         )
 
-        def failed(record: BedrockKeyRecord) -> BedrockKeyRecord:
+        def failed(record: BedrockKeyRecord) -> BedrockKeyRecord | None:
+            if (
+                not record.renews
+                or record.setting_id != attempt.setting_id
+                or (record.key.version if record.key else None) != attempt.version
+            ):
+                return None
             attempts = (record.failure.attempts if record.failure else 0) + 1
+            due = renew_at(record.key)
             return record.model_copy(update={"failure": RenewalFailure(
                 step=error.step,
                 code=error.code,
@@ -546,55 +685,96 @@ class BedrockKeyService:
                 since=record.failure.since if record.failure else now,
                 last_attempt_at=now,
                 attempts=attempts,
-                next_attempt_at=now + retry_delay(attempts),
+                next_attempt_at=max(now + retry_delay(attempts), due) if due else None,
             )})
 
-        before = await self._endpoints.get_bedrock_key(endpoint.tenant_id, endpoint.id)
-        first = before is None or before.failure is None
-        await self._change(
-            endpoint, failed,
+        def first(record: BedrockKeyRecord) -> AuditEvent | None:
             # The first failure of a run is audited, not every retry.
-            self._audit(
+            if record.failure is not None:
+                return None
+            return self._audit(
                 actor, "bedrockKey.renewalFailed", endpoint,
                 {"step": str(error.step), "code": error.code},
-            ) if first else None,
-        )
+            )
+
+        await self._change(endpoint, failed, first)
 
     # Observing. Nothing here changes a key.
 
     async def _observe_key(self, endpoint: ModelEndpoint) -> BedrockKeyRecord:
-        try:
-            facts = await self._facts(endpoint)
-        except _Unreadable as error:
-            message = str(error)
-            return await self._change(endpoint, lambda record: record.model_copy(
-                update={"observe_error": message, "observed_at": self._clock()}
-            ))
-        return await self._change(endpoint, lambda record: self._merged(record, facts))
+        """Record what the vault holds now.
+
+        The record is read before the vault, and saved only if it's still the same one. If
+        something was recorded in between, both are read again: what the vault said earlier may be
+        about the key before.
+        """
+
+        for attempt in range(_SAVE_ATTEMPTS):
+            stored = await self._endpoints.get_bedrock_key(endpoint.tenant_id, endpoint.id)
+            record = stored or self._blank(endpoint)
+            audit: AuditEvent | None = None
+            try:
+                facts = await self._facts(endpoint)
+            except _Unreadable as error:
+                seen = record.model_copy(
+                    update={"observe_error": str(error), "observed_at": self._clock()}
+                )
+            else:
+                seen, audit = self._settle(endpoint, self._merged(record, facts), facts)
+            if stored is None and not await self._endpoints.get_endpoint(
+                endpoint.tenant_id, endpoint.id
+            ):
+                return seen
+            try:
+                return await self._endpoints.save_bedrock_key(
+                    seen.model_copy(update={"updated_at": self._clock()}), audit
+                )
+            except ConflictError:
+                if attempt + 1 == _SAVE_ATTEMPTS:
+                    raise
+        raise AssertionError("unreachable")
+
+    def _settle(
+        self, endpoint: ModelEndpoint, record: BedrockKeyRecord, facts: BedrockKeyFacts
+    ) -> tuple[BedrockKeyRecord, AuditEvent | None]:
+        """Finish turning renewal on, or give it up, after MOSAIC stopped in the middle."""
+
+        now = self._clock()
+        pending = record.turning_on
+        if pending is None or not _settled(record, now):
+            return record, None
+        if facts.renewal_id != pending.renewal_id:
+            return record.model_copy(update={"turning_on": None}), None
+        return _turned_on(record, pending.role_arn, now), self._audit(
+            Actor(object_id=pending.actor_object_id, tenant_id=endpoint.tenant_id),
+            "bedrockKey.renewalTurnedOn", endpoint,
+            {"expiresAt": facts.expires_at.isoformat() if facts.expires_at else None,
+             "finishedAfterRestart": True},
+        )
 
     def _merged(self, record: BedrockKeyRecord, facts: BedrockKeyFacts) -> BedrockKeyRecord:
         """The record with what the vault holds now. A different version starts its proofs over."""
 
-        now = self._clock()
-        seen: dict[str, object] = {"observed_at": now, "observe_error": None}
+        seen: dict[str, object] = {"observed_at": self._clock(), "observe_error": None}
         known = record.key
         if known is not None and (
             (known.renewal_id is not None and known.renewal_id == facts.renewal_id)
             or (known.version is not None and known.version == facts.version)
         ):
+            # What MOSAIC knew stays where the vault says nothing. The end date doesn't: someone
+            # can take it off the secret, and then nobody knows it.
             kept = {
-                name: value for name, value in facts.model_dump(by_alias=False).items()
-                if value is not None
+                name: getattr(facts, name) or getattr(known, name)
+                for name in ("version", "made_at", "stored_at")
             }
-            return record.model_copy(update={**seen, "key": known.model_copy(update=kept)})
-        due = renew_at(facts)
+            return record.model_copy(update={**seen, "key": facts.model_copy(update=kept)})
         return record.model_copy(update={
             **seen,
             "key": facts,
             "previous": known,
             "check": None,
-            # Someone fixed it by hand, or an earlier attempt did store its key.
-            "failure": None if due is None or now < due else record.failure,
+            # It was about the key before.
+            "failure": None,
             "gateways": [
                 item.model_copy(update={"requested_at": None, "request_error": None})
                 for item in record.gateways
@@ -677,12 +857,19 @@ class BedrockKeyService:
             expiry_source=ExpirySource.VAULT_DATE if dates.expires_at else None,
         )
 
-    async def _observe_gateways(self, endpoint: ModelEndpoint, *, ask: bool = False) -> None:
+    async def _observe_gateways(
+        self,
+        endpoint: ModelEndpoint,
+        *,
+        ask: bool = False,
+        bindings: "_Once[dict[str, set[tuple[str, str]]]] | None" = None,
+    ) -> None:
         record = await self._endpoints.get_bedrock_key(endpoint.tenant_id, endpoint.id)
         if record is None or record.key is None:
             return
         key = record.key
         known = {(item.gateway_id, item.named_value): item for item in record.gateways}
+        listed = await (bindings.get() if bindings else self._bindings(endpoint.tenant_id))
         found = await asyncio.gather(*(
             self._gateway_evidence(
                 endpoint.tenant_id,
@@ -691,7 +878,7 @@ class BedrockKeyService:
                 key,
                 ask=ask,
             )
-            for binding in sorted((await self._bindings(endpoint.tenant_id))[endpoint.id])
+            for binding in sorted(listed.get(endpoint.id, ()))
         ))
 
         def observed(current: BedrockKeyRecord) -> BedrockKeyRecord:
@@ -710,8 +897,17 @@ class BedrockKeyService:
         client = self._client_factory(gateway.arm_resource())
         item = await self._read_named_value(client, item)
         now = self._clock()
+        if item.read_since(key.stored_at):
+            return item
+        # A read in the very second the key was stored could be from before it. Asking again
+        # settles that at once, where a gateway that hasn't read at all gets time to.
+        unclear = (
+            item.last_read_at is not None
+            and key.stored_at is not None
+            and item.last_read_at >= key.stored_at.replace(microsecond=0)
+        )
         waited = item.requested_at is None or now - item.requested_at >= RETRY_INTERVAL
-        if item.read_since(key.stored_at) or not (ask or waited):
+        if not (ask or waited or unclear):
             return item
         if gateway.management_mode != ManagementMode.MANAGE:
             return item.model_copy(update={
@@ -792,24 +988,32 @@ class BedrockKeyService:
     async def _change(
         self,
         endpoint: ModelEndpoint,
-        change: Callable[[BedrockKeyRecord], BedrockKeyRecord],
-        audit: AuditEvent | None = None,
+        change: Callable[[BedrockKeyRecord], BedrockKeyRecord | None],
+        audit: AuditEvent | Callable[[BedrockKeyRecord], AuditEvent | None] | None = None,
     ) -> BedrockKeyRecord:
-        """Apply a change to the newest record, again if another one got there first."""
+        """Apply a change to the newest record, again if another one got there first.
+
+        A change that returns None no longer applies, and nothing is saved or audited. It may run
+        more than once, so it can't rely on anything read before the record it's given.
+        """
 
         for attempt in range(_SAVE_ATTEMPTS):
             stored = await self._endpoints.get_bedrock_key(endpoint.tenant_id, endpoint.id)
-            changed = change(stored or self._blank(endpoint))
+            record = stored or self._blank(endpoint)
+            changed = change(record)
+            if changed is None:
+                return record
+            event = audit(record) if callable(audit) else audit
             if stored is None and not await self._endpoints.get_endpoint(
                 endpoint.tenant_id, endpoint.id
             ):
                 # Removed while MOSAIC was working on it. Its record went with it.
                 return changed
-            if stored is not None and changed == stored and audit is None:
+            if stored is not None and changed == stored and event is None:
                 return stored
             try:
                 return await self._endpoints.save_bedrock_key(
-                    changed.model_copy(update={"updated_at": self._clock()}), audit
+                    changed.model_copy(update={"updated_at": self._clock()}), event
                 )
             except ConflictError:
                 if attempt + 1 == _SAVE_ATTEMPTS:
@@ -852,7 +1056,8 @@ class BedrockKeyService:
         """One role for one endpoint. AWS sees the same MOSAIC identity for all of them."""
 
         for record in await self._endpoints.list_bedrock_keys(endpoint.tenant_id):
-            if record.endpoint_id != endpoint.id and record.role_arn == role.arn:
+            taken = {record.role_arn, record.turning_on.role_arn if record.turning_on else None}
+            if record.endpoint_id != endpoint.id and role.arn in taken:
                 raise ConflictError(
                     "Another endpoint already uses this AWS role. Create one for this endpoint, "
                     "so what each can call stays separate.",
@@ -998,7 +1203,9 @@ def _as_upstream(error: KeyStepError) -> UpstreamError:
     return UpstreamError(
         " ".join(
             part for part in (
-                error.message, error.remedy, "Nothing was changed, and the key in use still works."
+                error.message,
+                error.remedy,
+                "Nothing was changed, and the key in use still works." if error.certain else None,
             ) if part
         ),
         details={"step": str(error.step), "code": error.code},
