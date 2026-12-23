@@ -1629,7 +1629,7 @@ export interface GatewayPolicyView {
   mosaicManagedCount: number
 }
 
-export type ModelProvider = 'azureOpenAi' | 'azureAiFoundry' | 'openAiCompatible' | 'awsBedrock' | 'googleVertex' | 'anthropic'
+export type ModelProvider = 'azureOpenAi' | 'azureAiFoundry' | 'openAiCompatible' | 'awsBedrock' | 'googleVertex' | 'anthropic' | 'openAi'
 /** What an administrator decided about an endpoint on the Anthropic API. */
 export interface AnthropicSettings {
   /** Every message must be processed in the United States, which costs 10% more. */
@@ -4090,7 +4090,7 @@ export interface PublicCatalogSource {
   title: string
   url: string
   retrievedOn: string
-  method: 'supplied' | 'retail' | 'packaged'
+  method: 'supplied' | 'retail' | 'packaged' | 'published'
   acquiredAt?: string | null
   ageDays: number
 }
@@ -4113,6 +4113,28 @@ export interface PublicCatalogEvidence {
   excerpt: string
 }
 
+/** What a verified MOSAIC signature said about a set of prices. */
+export interface PublicCatalogSignature {
+  revision: number
+  publishedAt: string
+  minimumAppVersion: string
+  sourceCommit: string
+  keyId: string
+  sha256: string
+}
+
+export interface PublicCatalogUpdates {
+  supported: boolean
+  onlineEnabled: boolean
+  address: string
+  appVersion: string
+  lastCheckedAt: string | null
+  state: 'notChecked' | 'upToDate' | 'available' | 'needsUpgrade' | 'failed'
+  message: string | null
+  release: PublicCatalogSignature | null
+  draftId: string | null
+}
+
 export interface PublicCatalogDraft {
   id: string
   version: string
@@ -4122,6 +4144,8 @@ export interface PublicCatalogDraft {
   error: string | null
   acquiredAt: string
   activationId: string | null
+  signature: PublicCatalogSignature | null
+  newerRevision: number | null
   definitions: number
   prices: number
   sources: PublicCatalogSource[]
@@ -4144,6 +4168,8 @@ export interface PublicCatalogActivation {
 
 export interface PublicCatalogStatus {
   revision: string | null
+  activeSignature: PublicCatalogSignature | null
+  updates: PublicCatalogUpdates
   seedLastUpdated: string
   sources: PublicCatalogSource[]
   definitions: number

@@ -82,7 +82,7 @@ configurations have no credentials, remain **Untested**, and make no provider ca
 worker and all source schedules stay disabled. This demonstrates review and evidence, not live
 provider connectivity, automatic activation, or a markup feature.
 
-The Anthropic API registration shot is filled in and never submitted. The endpoint shot saves one
+The Anthropic API and OpenAI API registration shots are filled in and never submitted. The endpoint shot saves one
 fictional endpoint through the normal loopback demo API and never chooses **Check key**. The demo has
 no client that could send a key to Anthropic, so the key stays **Not checked yet**.
 
@@ -472,6 +472,8 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-register-bedrock-government` | Console | The same tab for **Azure Government gateways**, with a connection, a GovCloud host and an Azure Government Key Vault secret, filled in and never submitted | Light | Register Bedrock for Azure Government |
 | `console-register-anthropic` | Console | `/models?register=1`, **Anthropic API** tab with a pasted, masked key and two model IDs, filled in and never submitted | Light | Register the Anthropic API |
 | `console-anthropic-endpoint` | Console | `/models?tab=endpoints`, fictional Claude research endpoint saved through the loopback demo API, with **Check key** never chosen and US processing required | Dark | Anthropic API endpoint |
+| `console-register-openai` | Console | `/models?register=1`, **OpenAI API** tab with the Europe region, a pasted, masked key and two model IDs, filled in and never submitted | Light | Register the OpenAI API |
+| `console-register-openai-mobile` | Console | The same OpenAI registration at 390px | Dark | Register the OpenAI API on a phone |
 | `console-register-vertex` | Console | `/models?register=1`, **Google Vertex AI**, the data-leaves-Azure warning and fictional sign-in fields; never submitted | Light | Register Google Vertex AI |
 | `console-register-vertex-mobile` | Console | The same Vertex registration at 390px | Dark | Register on a phone |
 | `console-register-custom-chat` | Console | `/models?register=1`, **OpenAI compatible**, the data-leaves-Azure warning, an address with a base path, an exact model ID and a Key Vault reference; never submitted | Light | Register an OpenAI-compatible endpoint |
@@ -542,8 +544,8 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-notification-readiness` | Console | `/settings?tab=notifications&notificationView=health`, evidence and remediation for storage, hosting, email, public links, and disabled workers | Dark | Notification readiness |
 | `console-analytics-cost` | Console | `/analytics?tab=cost` | Light | Cost |
 | `console-pricing` | Console | `/pricing`, **Prices** section filtered to `2024-11-20` | Dark | Pricing |
-| `console-pricing-catalog` | Console | `/pricing?tab=catalog`, active reference catalog, source trust/read dates, attempts and dated recovery history; unchanged active demo amounts | Light | Public catalog |
-| `console-pricing-catalog-review` | Console | The latest fictional public-catalog draft in B's guided **Review & activate** step, with separate cloud evidence, units, protected rates and selected future date; never activated by capture | Dark | Review public prices |
+| `console-pricing-catalog` | Console | `/pricing?tab=catalog`, with online checks on and a fictional new version ready to review. The demo signs it with a key it makes at start-up, and reaches no network | Light | Public catalog |
+| `console-pricing-catalog-review` | Console | **Review** on the same page: the **What changes** step of that fictional version, never activated by capture | Dark | Review new prices |
 | `console-billing-data` | Console | `/pricing?tab=billing`, untested fictional Azure/AWS/GCP source configurations and published/draft upload history; no provider calls | Light | Billing data |
 | `console-billing-review` | Console | `/pricing?tab=billing`, latest fictional Azure draft opened in **Review billing run**, quantities/rates, exclusions, bindings and effective date; never published by capture actions | Dark | Billing rate review |
 | `console-analytics-consumers` | Console | `/analytics?tab=consumers` | Light | Consumers |

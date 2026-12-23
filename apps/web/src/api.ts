@@ -174,6 +174,7 @@ import type {
   PublicCatalogPreview,
   PublicCatalogStatus,
   PublicCatalogTemplate,
+  PublicCatalogUpdates,
   PricingOverview,
   Principal,
   PrincipalKind,
@@ -275,6 +276,8 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
   previewPublicCatalog(id: string, effectiveFrom: string, offset?: number): Promise<PublicCatalogPreview>
   activatePublicCatalog(id: string, approval: PublicCatalogApproval): Promise<PublicCatalogActivation>
   recoverPublicCatalog(revision: string): Promise<PublicCatalogDraft>
+  setPublicCatalogOnline(onlineEnabled: boolean): Promise<PublicCatalogUpdates>
+  checkPublicCatalogUpdates(): Promise<PublicCatalogUpdates>
   listPrices(cloud: string): Promise<PriceListView>
   addPrice(payload: PriceCreate): Promise<PriceView>
   getPriceHistory(lineId: string): Promise<PriceHistoryView>
@@ -833,6 +836,12 @@ export function useMosaicApi(): MosaicApi {
         request<PublicCatalogDraft>('/api/v1/pricing/catalog/recoveries', {
           method: 'POST', body: { revision },
         }),
+      setPublicCatalogOnline: (onlineEnabled) =>
+        request<PublicCatalogUpdates>('/api/v1/pricing/catalog/updates', {
+          method: 'PUT', body: { onlineEnabled },
+        }),
+      checkPublicCatalogUpdates: () =>
+        request<PublicCatalogUpdates>('/api/v1/pricing/catalog/updates/checks', { method: 'POST' }),
       listPrices: (cloud) =>
         request<PriceListView>(`/api/v1/pricing/prices?cloud=${encodeURIComponent(cloud)}`),
       addPrice: (payload) =>

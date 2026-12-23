@@ -21,7 +21,6 @@ import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -157,6 +156,7 @@ REDACTION_PATTERNS = [
     r"\b(?:graph\.microsoft\.(?:com|us)|dod-graph\.microsoft\.us|"
     r"microsoftgraph\.chinacloudapi\.cn)\b",
     r"\bapi\.anthropic\.com\b",
+    r"\b(?:[a-z]{2}\.)?api\.openai\.com\b",
     r"\bbedrock-(?:mantle\.[a-z0-9-]+\.api\.aws|runtime\.[a-z0-9-]+\.amazonaws\.com)\b",
     r"//iam\.googleapis\.com/[^\s\"'<>]+",
     r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.googleapis\.com\b",
@@ -1070,6 +1070,18 @@ def _review_declared_release(
 
 # Fictional. The console masks it, and the demo has nothing that could send it to Anthropic.
 ANTHROPIC_DEMO_KEY = "demo-anthropic-key-not-a-real-key-0000"
+OPENAI_DEMO_KEY = "demo-openai-key-not-a-real-key-0000"
+
+# Filled in and never submitted.
+REGISTER_OPENAI: tuple[Action, ...] = (
+    click_tab("OpenAI API"),
+    select_option("OpenAI region", "Europe"),
+    fill_labelled(r"^OpenAI project key", OPENAI_DEMO_KEY),
+    fill_text("Model 1 ID", "gpt-4.1"),
+    click_button("Add a model"),
+    fill_text("Model 2 ID", "gpt-4.1-mini"),
+    fill_textbox("Display name", "Support assistant"),
+)
 
 
 def open_anthropic_endpoint(page: Page) -> None:
@@ -1947,44 +1959,24 @@ SHOTS: list[Shot] = [
         "console",
         "/pricing?tab=catalog",
         "light",
-        "Dated activation history",
-        width=1800,
-        height=2200,
+        "is ready to review",
+        actions=(wait_for_text("Signed by MOSAIC"), wait_for_text("changed. Published")),
+        width=1400,
+        height=900,
     ),
     Shot(
         "console-pricing-catalog-review",
         "console",
         "/pricing?tab=catalog",
         "dark",
-        "Dated activation history",
+        "is ready to review",
         actions=(
-            lambda page: (
-                page.get_by_role("table", name="Public catalog acquisitions", exact=True)
-                .get_by_role("row")
-                .filter(has_text="Ready for review")
-                .get_by_role("button", name="Validate & review", exact=True)
-                .click()
-            ),
-            wait_for_text("Validate public catalog"),
-            lambda page: page.get_by_role("button", name="Review changes", exact=True).click(),
-            wait_for_text("Review public catalog"),
-            lambda page: page.get_by_label("Effective from (UTC)", exact=False).fill(
-                (datetime.now(UTC).date() + timedelta(days=1)).isoformat()
-            ),
-            lambda page: page.get_by_label("Activation note", exact=False).fill(
-                "Fictional public price evidence reviewed; future draft, never activated."
-            ),
-            lambda page: page.get_by_role(
-                "checkbox",
-                name=(
-                    "I reviewed the source evidence, protected rates, "
-                    "and remaining coverage gaps."
-                ),
-                exact=True,
-            ).check(),
+            lambda page: page.get_by_role("button", name="Review", exact=True).click(),
+            wait_for_text("MOSAIC prices, version"),
+            lambda page: page.get_by_role("table", name="Price changes", exact=True).wait_for(),
         ),
-        width=1800,
-        height=2100,
+        width=1400,
+        height=1050,
     ),
     Shot(
         "console-billing-review",
@@ -2474,6 +2466,14 @@ SHOTS: list[Shot] = [
             fill_textbox("Display name", "Claude research"),
         ),
         height=1240,
+    ),
+    Shot(
+        "console-register-openai", "console", "/models?register=1", "light",
+        "Register model endpoint", actions=REGISTER_OPENAI, height=1240,
+    ),
+    Shot(
+        "console-register-openai-mobile", "console", "/models?register=1", "dark",
+        "Register model endpoint", actions=REGISTER_OPENAI, width=390, height=1900,
     ),
     Shot(
         "console-register-vertex", "console", "/models?register=1", "light",

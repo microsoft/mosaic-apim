@@ -17,6 +17,7 @@ from mosaic_api.retail_catalog import PROVISIONED_METERS, PROVISIONED_PRODUCTS
 from scripts import price_refresh
 from scripts.price_refresh import refresh, unread_meters
 from scripts.price_seed import DATA_DIR, RetailReadError
+from scripts.public_catalog import RELEASE_PATH
 
 FIRST = date(2026, 12, 21)
 SECOND = date(2026, 12, 28)
@@ -164,7 +165,10 @@ class PriceRefreshTests(unittest.TestCase):
                 "SEED_PATH": root / "model_prices.json",
                 "PACKAGE_PATH": root / "public-catalog.json",
                 "UNREAD_PATH": root / "azure-unread-meters.json",
+                "RELEASE_PATH": root / "price_release.json",
             }
+            released = json.loads(RELEASE_PATH.read_text(encoding="utf-8"))
+            paths["RELEASE_PATH"].write_text(json.dumps(released), encoding="utf-8")
             arguments = [
                 "--date",
                 FIRST.isoformat(),
@@ -196,6 +200,11 @@ class PriceRefreshTests(unittest.TestCase):
                 (root / "output").read_text(encoding="utf-8"), "changed=true\nchanged=false\n"
             )
             self.assertTrue(all(path.exists() for path in paths.values()))
+            # The second run changed nothing, so the version number went up once.
+            self.assertEqual(
+                json.loads(paths["RELEASE_PATH"].read_text(encoding="utf-8"))["revision"],
+                released["revision"] + 1,
+            )
             self.assertIn("## Checklist", (root / "body.md").read_text(encoding="utf-8"))
         self.assertEqual(catalog.read_bytes(), definitions)
 

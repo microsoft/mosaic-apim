@@ -423,6 +423,17 @@ class CatalogManifest(Entity):
     digest: str
 
 
+class CatalogSignature(MosaicModel):
+    """What a verified signature said about a package, kept with the draft made from it."""
+
+    revision: int
+    published_at: datetime
+    minimum_app_version: str
+    source_commit: str
+    key_id: str
+    sha256: str
+
+
 class CatalogDraft(Entity):
     entity_type: Literal["publicCatalogDraft"] = "publicCatalogDraft"
     manifest_id: str | None = None
@@ -434,6 +445,22 @@ class CatalogDraft(Entity):
     recovery_revision: str | None = None
     activation_id: str | None = None
     created_by: str
+    # Only here, never on the head, an activation or the price book: stored records refuse unknown
+    # fields, and an older API must still be able to read what it prices from. It's left out of an
+    # unsigned draft, so an older API can also list those.
+    signature: CatalogSignature | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class CatalogUpdateCheck(Entity):
+    """Whether administrators may look for new prices online, and what the last look found."""
+
+    entity_type: Literal["publicCatalogUpdateCheck"] = "publicCatalogUpdateCheck"
+    online_enabled: bool = False
+    last_checked_at: datetime | None = None
+    last_result: Literal["upToDate", "available", "needsUpgrade", "failed"] | None = None
+    last_message: str | None = None
+    # Set only for a genuine package that this version of MOSAIC is too old to use.
+    offered: CatalogSignature | None = None
 
 
 class CatalogHead(Entity):
@@ -457,6 +484,14 @@ class CatalogActivation(Entity):
 
 def catalog_head_id(tenant_id: str) -> str:
     return deterministic_id("publiccataloghead", tenant_id)
+
+
+def catalog_update_check_id(tenant_id: str) -> str:
+    return deterministic_id("publiccatalogupdatecheck", tenant_id)
+
+
+class CatalogUpdateSettings(MosaicModel):
+    online_enabled: bool
 
 
 class CatalogPreviewRequest(MosaicModel):
