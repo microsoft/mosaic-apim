@@ -3257,6 +3257,29 @@ def chat(model: str, prompt: int, completion: int, latency_ms: int) -> dict[str,
     }
 
 
+# The department each person's token names. Applications and keys have none.
+DEPARTMENTS = {
+    MEGAN.label: "marketing",
+    ISAIAH.label: "marketing",
+    LIDIA.label: "marketing",
+    DIEGO.label: "finance",
+    PATTI.label: "customer-service",
+    JOHANNA.label: "claims",
+    ALEX.label: "engineering",
+    PRADEEP.label: "engineering",
+    NESTOR.label: "engineering",
+}
+
+
+def recorded_tags(caller: Person, client_app: str) -> str:
+    """What the gateway's policy records for a call, given the tags the demo defines."""
+
+    apps = {VS_CODE: "vs-code", AZURE_CLI: "azure-cli"}
+    app = apps.get(client_app, "other") if client_app else "unknown"
+    department = DEPARTMENTS.get(caller.label, "unknown") if client_app else "unknown"
+    return f"app:{app},department:{department}"
+
+
 async def traffic_streams(
     services: DemoServices, estate: Estate, tenant_id: str
 ) -> list[TrafficStream]:
@@ -3380,6 +3403,8 @@ async def traffic_streams(
             member=caller.object_id if caller else "",
             # A key call names its subscription; only a validated token names a client app.
             client_app="" if key else client_app,
+            tags=recorded_tags(caller or subject, "" if key else client_app),
+            tagged_from=today - timedelta(days=24),
             subscription=(binding.apim_subscription_name or "") if key else "",
             since=entitlement.created_at.date(),
             **shape,

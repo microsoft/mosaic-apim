@@ -69,6 +69,12 @@ async def _tagged(harness: Harness) -> None:
     for call in harness.logs.calls:
         if call.time.day >= 14 and call.grant in recorded:
             call.tags = f"department:{recorded[call.grant]}"
+    # A cycle reads only today and yesterday again, so read every day as a new gateway is read.
+    await harness.state.usage_rollup_repository.update_rollup_state(
+        TENANT,
+        GATEWAY,
+        lambda state: state.model_copy(update={"last_run_at": None, "backfill_from": None}),
+    )
     await _roll_up(harness)
 
 

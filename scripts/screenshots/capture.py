@@ -1779,6 +1779,14 @@ SHOTS: list[Shot] = [
         height=1900,
     ),
     Shot(
+        "console-analytics-tags",
+        "console",
+        "/analytics?tab=tags&splitBy=department",
+        "light",
+        "Cost by Department",
+        height=1100,
+    ),
+    Shot(
         "console-tags",
         "console",
         "/cost-centers?tab=tags",
