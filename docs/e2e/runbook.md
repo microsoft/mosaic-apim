@@ -851,6 +851,10 @@ cluster: the gateway reaches Azure models with a Kubernetes workload identity.
 - An Application Insights resource, and an API Management logger that sends to it.
 - A self-hosted gateway resource with a certificate for its local host name.
 - For MCP, the [fixture server](../../e2e/mcp-servers/README.md) in the same cluster.
+- For a [self-hosted model server](../self-hosted-models.md), a small model on vLLM behind its proxy, and
+  one on NVIDIA NIM with mutual TLS, in the same cluster. They need GPU time, so include that in the
+  approval. Never port-forward to the model server: the verifier has to find that it can't get past the
+  gateway.
 
 ### Create it
 

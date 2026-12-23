@@ -6,7 +6,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useRef } from 'react'
 import { useMosaicApi } from '../api'
 import { confirmedCount, evidenceQueryKey, parseProofReport, stageLabel } from '../self-hosted-evidence'
-import type { SelfHostedCheckName, SelfHostedLimitKind, SelfHostedRuntimeReview, SelfHostedStage } from '../types'
+import type { BackendProtection, SelfHostedCheckName, SelfHostedLimitKind, SelfHostedRuntimeReview, SelfHostedStage } from '../types'
 import { ErrorState } from './AsyncState'
 import { ReadinessChecklist } from './ReadinessChecklist'
 import styles from './RuntimeEvidence.module.css'
@@ -15,9 +15,16 @@ const checks: Record<SelfHostedCheckName, { label: string; detail: string }> = {
   ingress: { label: 'Local ingress', detail: 'The local address answers over TLS, and Azure-managed ingress refuses this API' },
   topology: { label: 'Topology', detail: 'One replica serves the runtime' },
   backend: { label: 'Backend identity', detail: 'The runtime reaches its backend with its own workload identity, no key' },
+  boundary: { label: 'Network boundary', detail: 'A caller’s machine can’t open a connection to the model server' },
   policy: { label: 'Policy', detail: 'Calls, streaming, refusals and limits behave on this runtime' },
   telemetry: { label: 'Attribution', detail: 'Calls and refusals are traced to grants, and a budget block arrives' },
   discovery: { label: 'OAuth discovery', detail: 'MCP clients are sent to the local address to sign in' },
+}
+// A private model server doesn't take the runtime's workload identity, so what is measured differs.
+const privateBackendDetails: Record<BackendProtection, string> = {
+  apiKey: 'The runtime reaches the model server with its key, and the server refuses a call without one',
+  mutualTls: 'The runtime reaches the model server with its certificate, and the server refuses a call without one',
+  networkBoundary: 'The runtime reaches the model server, which checks no credential',
 }
 const limitLabels: Record<SelfHostedLimitKind, string> = {
   callLimit: 'call limit', callQuota: 'call quota', tokenLimit: 'tokens-per-minute limit', tokenQuota: 'token quota',
@@ -107,6 +114,8 @@ export function RuntimeEvidence({ gatewayId, runtime, onRecorded }: {
     <ReadinessChecklist label="Runtime checks" items={runtime.checks.map((item) => ({
       key: item.check,
       ...checks[item.check],
+      ...(item.check === 'backend' && runtime.privateBackend
+        ? { label: 'Model server', detail: privateBackendDetails[runtime.privateBackend.protection] } : {}),
       state: item.state,
       neededTo: item.neededFor === 'qualifying' ? 'Qualify' : 'Open',
       checkedAt: item.checkedAt ?? null,

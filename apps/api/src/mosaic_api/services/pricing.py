@@ -64,6 +64,7 @@ from mosaic_api.pricing import (
     CLOUD_KEY,
     CURRENCY,
     DEPLOYMENT_TYPES,
+    SELF_HOSTED_TYPE,
     DeploymentFacts,
     DeploymentPricing,
     EndpointPricing,
@@ -81,7 +82,7 @@ from mosaic_api.pricing import (
     canonical_deployment_type,
     cloud_label,
     deployment_facts,
-    detect_cloud,
+    endpoint_cloud,
     endpoint_pricing_id,
     is_provisioned,
     load_seed,
@@ -860,6 +861,14 @@ class PricingService:
                     "MOSAIC has no record of that deployment",
                     details={"deployment": request.deployment},
                 )
+            priced = facts[request.deployment]
+            if priced.deployment_type == SELF_HOSTED_TYPE and request.monthly_amount is None:
+                # It's charged for its capacity, so a price per token would never apply.
+                raise ValidationError(
+                    f"{priced.deployment_name} runs on your own servers. Enter a monthly amount "
+                    "for its GPU capacity.",
+                    details={"deployment": request.deployment},
+                )
         if request.overrides is not None:
             book = await self.book(actor.tenant_id)
             if not any(entry.id == request.overrides for entry in book.entries):
@@ -1074,11 +1083,7 @@ class PricingService:
         views: list[EndpointPricingView] = []
         for endpoint in endpoints:
             current = settings.get(endpoint.id)
-            detected = (
-                endpoint.azure_cloud
-                if endpoint.azure_resource_id
-                else detect_cloud(str(endpoint.endpoint))
-            )
+            detected = endpoint_cloud(endpoint)
             override = current.cloud if current else None
             cloud = override or detected
             detected_region = normalize_region(endpoint.capabilities.location)
@@ -1152,17 +1157,19 @@ class PricingService:
                     f"{endpoint.name} has no deployment named {item.deployment_name}",
                     details={"deploymentName": item.deployment_name},
                 )
+            if endpoint.self_hosted is not None and (item.deployment_type or item.capacity):
+                raise ValidationError(
+                    f"{endpoint.name} is a self-hosted model server, which has no deployment type "
+                    "to set. Enter a monthly amount for its GPU capacity as a price instead.",
+                    details={"deploymentName": item.deployment_name},
+                )
             if name in typed and (item.deployment_type or item.capacity):
                 raise ValidationError(
                     f"Azure reports {item.deployment_name}'s deployment type and capacity, so "
                     "MOSAIC uses those.",
                     details={"deploymentName": item.deployment_name},
                 )
-        detected = (
-            endpoint.azure_cloud
-            if endpoint.azure_resource_id
-            else detect_cloud(str(endpoint.endpoint))
-        )
+        detected = endpoint_cloud(endpoint)
         fields = update.model_fields_set
         for attempt in range(SAVE_ATTEMPTS):
             current = await self._repository.get_endpoint_pricing(tenant, endpoint_id)

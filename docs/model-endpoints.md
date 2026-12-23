@@ -314,6 +314,7 @@ itself has [its own tab](#openai-api-endpoints), and MOSAIC refuses its address 
 - **Model IDs.** Exactly as the provider spells them. A slash is fine. Two IDs that differ only in
   case are refused, because usage couldn't be told apart.
 
+For a server on your own network, use [**Self-hosted**](self-hosted-models.md) instead. Here,
 MOSAIC refuses private, local and metadata addresses, IP addresses, other ports, and addresses with
 a query or a credential. The same address can be registered once in each environment.
 

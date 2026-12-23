@@ -1289,7 +1289,7 @@ export interface SelfHostedGateway extends SelfHostedGatewayCreate {
   createdAt: string
 }
 
-export type SelfHostedCheckName = 'ingress' | 'topology' | 'backend' | 'policy' | 'telemetry' | 'discovery'
+export type SelfHostedCheckName = 'ingress' | 'topology' | 'backend' | 'boundary' | 'policy' | 'telemetry' | 'discovery'
 export type SelfHostedOutcome = 'confirmed' | 'failed' | 'notRun'
 export type SelfHostedStage = 'closed' | 'qualifying' | 'open'
 export type SelfHostedLimitKind = 'callLimit' | 'callQuota' | 'tokenLimit' | 'tokenQuota'
@@ -1362,6 +1362,53 @@ export interface SelfHostedRuntimeReview {
   checks: SelfHostedCheckState[]
   limits: SelfHostedLimitKind[]
   observedLimits: SelfHostedLimitKind[]
+  /** Present when calls go to a model server on the customer's own network. */
+  privateBackend?: PrivateBackend | null
+  clientCertificate?: ClientCertificateState | null
+}
+
+export type SelfHostedServer = 'vllm' | 'nim'
+/** What keeps anyone but the approved gateway from using a self-hosted model server. */
+export type BackendProtection = 'apiKey' | 'mutualTls' | 'networkBoundary'
+
+export interface PrivateBackend {
+  server: SelfHostedServer
+  /** The exact host and port approved for one gateway. */
+  address: string
+  protection: BackendProtection
+  clientCertificateId?: string | null
+}
+
+/** A client certificate in API Management, as read for a review. Never its private key. */
+export interface ClientCertificateState {
+  certificateId: string
+  expiresOn?: string | null
+  problem?: string | null
+}
+
+/** A model server on the customer's network, reached only through one self-hosted gateway. */
+export interface SelfHostedModelSettings {
+  gatewayId: string
+  runtimeId: string
+  runtimeName: string
+  server: SelfHostedServer
+  protection: BackendProtection
+  clientCertificateId?: string | null
+  approval: { runtimeId: string; address: string; approvedBy?: string | null; approvedAt: string }
+}
+
+export interface SelfHostedModelCreate {
+  runtimeId: string
+  server: SelfHostedServer
+  protection: BackendProtection
+  clientCertificateId?: string
+  /** The address the administrator ticked, which must match the endpoint's own. */
+  approvedAddress: string
+}
+
+export interface SelfHostedProtectionUpdate {
+  protection: Exclude<BackendProtection, 'apiKey'>
+  clientCertificateId?: string
 }
 
 export type GatewaySyncStatus = 'running' | 'succeeded' | 'partial' | 'failed'
@@ -1639,7 +1686,7 @@ export interface AnthropicSettings {
   /** Every message must be processed in the United States, which costs 10% more. */
   usProcessingOnly: boolean
 }
-export type EndpointAuthMode = 'managedIdentity' | 'apiKey'
+export type EndpointAuthMode = 'managedIdentity' | 'apiKey' | 'none'
 export interface VertexConfiguration {
   projectId: string
   location: 'us'
@@ -1836,6 +1883,8 @@ export interface ModelEndpoint {
   compatibleChat?: boolean
   /** Present only on an Anthropic API endpoint that requires something. */
   anthropic?: AnthropicSettings | null
+  /** Present only on a model server on the customer's own network. */
+  selfHosted?: SelfHostedModelSettings | null
   /**
    * True when MOSAIC keeps this endpoint's API key in its own Key Vault, because an administrator
    * gave MOSAIC the key. MOSAIC replaces it on request and deletes it with the endpoint.
@@ -2130,6 +2179,8 @@ export interface PublishableModel {
   environmentVerdict: EnvironmentVerdict
   /** True when an administrator declared this deployment rather than MOSAIC reading it. */
   declared?: boolean
+  /** The only gateway that may call this model, when its server is on the customer's network. */
+  selfHostedRuntimeId?: string | null
 }
 
 export interface ModelAccessGrant {
