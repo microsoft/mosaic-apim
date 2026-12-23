@@ -12,6 +12,8 @@ _APPLICATION = re.compile(r"api://[A-Za-z0-9][A-Za-z0-9._~/-]*")
 _WEB = re.compile(r"https://(?P<host>[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?:/[A-Za-z0-9._~/-]*)?")
 # Entra's audience for signing in to another cloud, which has a suffix in some Azure clouds.
 _TOKEN_EXCHANGE = "api://azureadtokenexchange"
+# A server behind Azure Relay has an address here, but the audience is always Azure's own service.
+_SERVICE_BUS = (".servicebus.windows.net", ".servicebus.usgovcloudapi.net")
 
 _USE_INSTEAD = (
     "Use the audience of the server's own app registration, such as api://<application ID>."
@@ -33,6 +35,8 @@ def mcp_audience_reason(server_url: str, audience: str) -> str | None:
             "server's own https address."
         )
     named = match["host"].casefold()
+    if named.endswith(_SERVICE_BUS):
+        return f"This audience isn't an MCP server's own. {_USE_INSTEAD}"
     host = (urlsplit(server_url).hostname or "").casefold().rstrip(".")
     # Only the server's exact address. Who owns a wider domain can't be told from its name.
     if host == named:

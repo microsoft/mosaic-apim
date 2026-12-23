@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import csv
 import io
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from loganalytics_double import GatewayCall
 from mosaic_api.integrations.loganalytics import calls_query, runtime_calls_query
 from mosaic_api.integrations.loganalytics.kql import QueryWindow
 from mosaic_api.services.analytics.export import COLUMNS
@@ -28,10 +30,12 @@ from mosaic_api.usage_telemetry import (
 from test_budgets import Budgets, budgets
 from test_cost import (
     ALICE,
+    BOB,
     GATEWAY,
     TENANT,
     Harness,
     _audit,
+    _call,
     _roll_up,
     harness,
     settings,
@@ -62,7 +66,7 @@ async def _define(harness: Harness, *tags: dict[str, Any], **rules: Any) -> None
     )
 
 
-async def _tagged(harness: Harness) -> None:
+async def _tagged(harness: Harness, *more: GatewayCall) -> None:
     await _charge_research(harness)
     await _define(harness, DEPARTMENT, PROGRAM)
     recorded = {"k-alice": "finance", "k-bob": "sales", "k-analysts": "finance",
@@ -70,6 +74,7 @@ async def _tagged(harness: Harness) -> None:
     for call in harness.logs.calls:
         if call.time.day >= 14 and call.grant in recorded:
             call.tags = f"department:{recorded[call.grant]}"
+    harness.logs.calls.extend(more)
     # A cycle reads only today and yesterday again, so read every day as a new gateway is read.
     await harness.state.usage_rollup_repository.update_rollup_state(
         TENANT,
@@ -114,6 +119,59 @@ async def test_a_token_tag_splits_what_was_recorded_and_says_what_was_not(
     assert centers == {"general": 7, "RES": 1}
     assert any("couldn't link to a grant carry no tags" in note for note in report["notes"])
     assert report["bestEffort"] is False
+
+
+def _at(hour: int, minute: int, grant: str, member: str, tags: str = "") -> GatewayCall:
+    api = "chat" if grant == "k-alice" else "reserved"
+    return replace(_call(18, api, 1_000, 100, grant=grant, member=member, tags=tags),
+                   time=datetime(2026, 3, 18, hour, minute, tzinfo=UTC))
+
+
+# The bot's calls with a key, the last known to record nothing, were at 10:00 that day.
+@pytest.mark.parametrize(
+    ("more", "row", "by_center"),
+    [
+        pytest.param([], "10:00", {"general": "10:00"}, id="every-time-is-known"),
+        pytest.param(
+            # Alice's last call has a department. An earlier one has none, at a time nobody kept.
+            [_at(10, 30, "k-alice", ALICE), _at(11, 0, "k-alice", ALICE, "department:finance")],
+            "", {"general": ""}, id="unknown-and-maybe-later",
+        ),
+        pytest.param(
+            [_at(9, 30, "k-alice", ALICE)], "10:00", {"general": "10:00"},
+            id="unknown-but-not-later",
+        ),
+        pytest.param(
+            [_at(9, 30, "k-bob", BOB)], "10:00", {"general": "10:00", "RES": ""},
+            id="unknown-for-one-cost-center",
+        ),
+    ],
+)
+async def test_calls_without_a_value_say_when_the_last_was_only_if_it_is_known(
+    harness: Harness, more: list[GatewayCall], row: str, by_center: dict[str, str]
+) -> None:
+    """Someone waiting for untagged calls to stop would read any other time as proof either way."""
+
+    def when(clock: str, ending: str) -> str:
+        return f"2026-03-18T{clock}:00{ending}" if clock else ""
+
+    await _tagged(harness, *more)
+    report = harness.get("/api/v1/analytics/tags", range="30d", splitBy="department")
+    left = _rows(report)["Not recorded"]
+    assert (left["lastSeen"] or "") == when(row, "Z")
+    assert {part["code"]: part["lastSeen"] or "" for part in left["costCenters"]} == {
+        code: when(clock, "Z") for code, clock in by_center.items()
+    }
+    # A value's own last call is always known.
+    assert all(item["lastSeen"] for item in report["rows"] if item["key"])
+    (exported,) = [item for item in _export(harness, "tags", splitBy="department")
+                   if item["Kind of value"] == "notRecorded"]
+    assert exported["Last seen (UTC)"] == when(row, "+00:00")
+    assert {
+        item["Cost center"]: item["Last seen (UTC)"]
+        for item in _export(harness, "tagCostCenters", splitBy="department")
+        if item["Kind of value"] == "notRecorded"
+    } == {code: when(clock, "+00:00") for code, clock in by_center.items()}
 
 
 async def test_a_tag_set_by_hand_covers_past_calls_and_the_cost_center_wins(
@@ -192,6 +250,31 @@ async def test_a_token_tag_filters_by_what_each_call_recorded(harness: Harness) 
     assert both["kpis"]["requests"] == 1
     none = harness.get("/api/v1/analytics/overview", range="30d", tag="department:nobody")
     assert none["kpis"]["requests"] == 0
+
+
+async def test_a_token_tag_filter_says_a_peak_is_unknown_rather_than_zero(
+    harness: Harness,
+) -> None:
+    """MOSAIC keeps the busiest minute of a grant and of a deployment, not of a tag's value."""
+
+    peaks = ("peakMinuteTokens", "peakMinuteRequests")
+    columns = ("Peak tokens a minute", "Peak requests a minute")
+    await _tagged(harness)
+    for view, rows, export in (("consumers", "grants", "grants"),
+                               ("models", "deployments", "deployments")):
+        for tag, known in (("program:apollo", True), ("department:finance", False)):
+            used = [row for row in harness.get(f"/api/v1/analytics/{view}", range="30d",
+                                               tag=tag)[rows] if row["totalTokens"]]
+            exported = [row for row in _export(harness, export, tag=tag)
+                        if row["Total tokens"] != "0"]
+            assert used and len(exported) == len(used)
+            for row in used:
+                assert [bool(row[name]) for name in peaks] == [known, known]
+                assert known or [row[name] for name in peaks] == [None, None]
+                assert known or row.get("utilization") is None
+            for line in exported:
+                assert known or [line[name] for name in columns] == ["", ""]
+                assert known or line.get("Peak utilization", "") == ""
 
 
 @pytest.mark.parametrize("view", ["limits", "hygiene", "tags"])
@@ -297,16 +380,22 @@ async def test_no_export_has_two_columns_with_one_header(harness: Harness, view:
 # -- a self-hosted gateway -------------------------------------------------------------------------
 
 
-async def test_a_self_hosted_gateways_tags_say_at_least(budgets: Budgets) -> None:
-    edge = Edge(budgets)
-    await edge.publish()
-    await _define(edge.harness, DEPARTMENT, PROGRAM)
-    _two_calls(edge, 17)
+async def _roll_up_tagged(edge: Edge) -> None:
+    """Read the self-hosted gateway's calls, each with a department."""
+
     for row in edge.runtime.traces:
         row.message = row.message.replace(" f=", " t=department:sales f=", 1) if (
             "mosaic-attribution" in row.message
         ) else row.message
     await edge.roll_up()
+
+
+async def test_a_self_hosted_gateways_tags_say_at_least(budgets: Budgets) -> None:
+    edge = Edge(budgets)
+    await edge.publish()
+    await _define(edge.harness, DEPARTMENT, PROGRAM)
+    _two_calls(edge, 17)
+    await _roll_up_tagged(edge)
     report = edge.harness.get("/api/v1/analytics/tags", range="30d", splitBy="department")
     rows = _rows(report)
     # Its calls carry the tag. Its tokens come for the grant, so they can't be split by it.
@@ -332,6 +421,31 @@ async def test_a_self_hosted_gateways_tags_say_at_least(budgets: Budgets) -> Non
     assert {row["May be missing calls"] for row in _export(edge.harness, "tags")} == {"true"}
     states = await edge.harness.state.usage_rollup_repository.list_runtime_rollup_states(TENANT)
     assert [state.runtime_id for state in states] == [RUNTIME]
+
+
+async def test_leftover_tokens_of_a_self_hosted_gateway_are_not_an_unrecorded_call(
+    budgets: Budgets,
+) -> None:
+    """Its tokens can't be split, so some are left when every call has a value."""
+
+    edge = Edge(budgets)
+    await edge.publish()
+    await _define(edge.harness, DEPARTMENT)
+    edge.runtime.serve(datetime(2026, 3, 18, 11, tzinfo=UTC), "call-tagged", api="edge-chat",
+                       prompt=600_000, completion=60_000)
+    await _roll_up_tagged(edge)
+    rows = _rows(edge.harness.get("/api/v1/analytics/tags", range="30d", splitBy="department"))
+    assert rows["sales"]["lastSeen"] == "2026-03-18T11:00:00Z"
+    left = rows["Not recorded"]
+    assert left["totalTokens"] >= 660_000
+    # The API Management gateway's calls have no department, and its last was at 10:00.
+    parts = {part["code"]: part for part in left["costCenters"]}
+    assert parts["RES"]["totalTokens"] >= 660_000
+    assert left["lastSeen"] == parts["RES"]["lastSeen"] == "2026-03-18T10:00:00Z"
+    for view in ("tags", "tagCostCenters"):
+        times = {row["Last seen (UTC)"] for row in _export(edge.harness, view)
+                 if row["Kind of value"] == "notRecorded"}
+        assert times == {"2026-03-18T10:00:00+00:00"}
 
 
 # -- the rollup ------------------------------------------------------------------------------------
@@ -407,6 +521,13 @@ def test_what_is_left_of_a_grant_keeps_the_pool_member_that_served_it() -> None:
     assert (left.requests, left.total_tokens, left.ok, left.best_effort) == (1, 10, 1, True)
     assert left.members == {"west": used(1, 10)}
     assert beyond(part, [whole]).requests == 0
+
+
+def test_what_is_left_of_a_grant_has_a_last_call_only_if_nothing_was_recorded() -> None:
+    last = datetime(2026, 3, 18, 11, tzinfo=UTC)
+    whole = UsageMetrics(requests=5, last_seen=last)
+    assert beyond(whole, []).last_seen == last
+    assert beyond(whole, [UsageMetrics(requests=1, last_seen=last)]).last_seen is None
 
 
 def test_both_queries_read_and_group_by_the_tags() -> None:

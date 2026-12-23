@@ -9,10 +9,15 @@ from mosaic_api.clouds import (
     GRAPH_HOSTS,
     LOG_ANALYTICS_HOSTS,
     cloud_profile,
-    is_azure_management_host,
+    is_azure_service_host,
 )
 from mosaic_api.config import Settings
-from mosaic_api.domain import McpAuthMode, McpEndpointCreate, McpEndpointUpdate
+from mosaic_api.domain import (
+    KEY_VAULT_HOST_SUFFIXES,
+    McpAuthMode,
+    McpEndpointCreate,
+    McpEndpointUpdate,
+)
 from mosaic_api.errors import ValidationError
 from mosaic_api.integrations.mcp import admit_mcp_url
 from mosaic_api.integrations.mcp.audience import mcp_audience_reason
@@ -71,6 +76,18 @@ ACCEPTED = [
         ("https://contoso.westeurope.azurecontainer.io/mcp", "https://azurecontainer.io", False),
         ("https://contoso.github.io/mcp", "https://github.io", False),
         ("https://mcp.example.com:8443/mcp", "https://mcp.example.com", True),
+        # Behind Azure Relay, only the application's own audience is the server's.
+        ("https://contoso.servicebus.windows.net/mcp", "api://contoso-mcp", True),
+        (
+            "https://contoso.servicebus.windows.net/mcp",
+            "https://contoso.servicebus.windows.net",
+            False,
+        ),
+        (
+            "https://contoso.servicebus.usgovcloudapi.net/mcp",
+            "https://contoso.servicebus.usgovcloudapi.net/.default",
+            False,
+        ),
         ("https://contoso.azure-api.net/mcp", "api://contoso-mcp", True),
     ],
 )
@@ -220,7 +237,35 @@ async def test_no_path_from_a_key_to_managed_identity_skips_the_rule(
     resolver.assert_not_awaited()
 
 
-MANAGEMENT = [
+@pytest.mark.parametrize("domain", ["servicebus.windows.net", "servicebus.usgovcloudapi.net"])
+async def test_a_server_behind_azure_relay_needs_its_applications_audience(
+    fake_mcp: FakeMcpServer, mcp_repository: InMemoryMcpEndpointRepository, domain: str
+) -> None:
+    service = build_mcp_service(fake_mcp, repository=mcp_repository)
+    issue_token = AsyncMock(return_value="entra-token")
+    service._token_resolver = issue_token
+    address = f"https://contoso.{domain}"
+
+    def server(name: str, **sign_in: str) -> McpEndpointCreate:
+        return McpEndpointCreate.model_validate({"endpoint": f"{address}/{name}/mcp", **sign_in})
+
+    with pytest.raises(ValidationError, match="MCP server's own"):
+        await service.register(ACTOR, server("refused", resourceAudience=address))
+    issue_token.assert_not_awaited()
+    assert fake_mcp.requests == []
+    assert mcp_repository.endpoints == {}
+
+    secret = "https://kv.vault.azure.net/secrets/mcp-token"
+    for allowed in (server("key", credentialSecretUri=secret), server("open")):
+        assert (await service.register(ACTOR, allowed)).status == "connected"
+    issue_token.assert_not_awaited()
+
+    entra = await service.register(ACTOR, server("entra", resourceAudience="api://contoso-mcp"))
+    assert entra.status == "connected"
+    issue_token.assert_awaited_once_with("api://contoso-mcp")
+
+
+AZURE_SERVICES = [
     "https://management.azure.com",
     "https://westeurope.management.azure.com",
     "https://Management.Azure.com.",
@@ -232,36 +277,54 @@ MANAGEMENT = [
     "https://graph.microsoft.com",
     "https://graph.microsoft.us",
     "https://dod-graph.microsoft.us",
+    "https://contoso.vault.azure.net",
+    "https://contoso.vault.usgovcloudapi.net",
+    "https://contoso.managedhsm.azure.net",
+    "https://contoso.documents.azure.com",
+    "https://contoso.documents.azure.us",
+    "https://contoso.blob.core.windows.net",
+    "https://contoso.queue.core.usgovcloudapi.net",
+    "https://contoso.z01.blob.storage.azure.net",
 ]
 
 
-@pytest.mark.parametrize("address", MANAGEMENT)
-def test_azures_management_apis_are_never_mcp_servers(address: str) -> None:
+@pytest.mark.parametrize("address", AZURE_SERVICES)
+def test_azures_own_services_are_never_mcp_servers(address: str) -> None:
     for allow_private in (False, True):
-        with pytest.raises(ValidationError, match="management APIs"):
+        with pytest.raises(ValidationError, match="service endpoints"):
             admit_mcp_url(f"{address}/mcp", allow_private=allow_private)
 
 
-def test_every_management_api_mosaic_calls_is_refused() -> None:
+def test_every_azure_service_mosaic_calls_is_refused() -> None:
     fields = Settings.model_fields
     called = [str(fields[name].default) for name in ("log_analytics_endpoint", "graph_endpoint")]
     for cloud in ("commercial", "government"):
         profile = cloud_profile(cloud)
         called += [profile.arm_endpoint, profile.log_analytics_endpoint]
     called += [f"https://{host}" for host in LOG_ANALYTICS_HOSTS | GRAPH_HOSTS]
+    called += [f"https://contoso{suffix}" for suffix in KEY_VAULT_HOST_SUFFIXES]
 
-    assert [url for url in called if not is_azure_management_host(url)] == []
+    assert [url for url in called if not is_azure_service_host(url)] == []
 
 
 @pytest.mark.parametrize(
-    "address", ["https://management.example.com/mcp", "https://notmanagement.azure.com/mcp"]
+    "address",
+    [
+        "https://management.example.com/mcp",
+        "https://notmanagement.azure.com/mcp",
+        "https://contoso.azurewebsites.net/mcp",
+        "https://contoso.eastus2.azurecontainerapps.io/mcp",
+        "https://contoso.azure-api.net/mcp",
+        # Azure Relay, in front of a customer's own server.
+        "https://contoso.servicebus.windows.net/tools/mcp",
+    ],
 )
-def test_a_similar_name_isnt_a_management_api(address: str) -> None:
+def test_a_customers_server_isnt_an_azure_service(address: str) -> None:
     assert admit_mcp_url(address) == address
 
 
 @pytest.mark.parametrize("mode", list(McpAuthMode))
-async def test_a_management_api_is_refused_and_sent_nothing(
+async def test_an_azure_service_is_refused_and_sent_nothing(
     fake_mcp: FakeMcpServer, mcp_repository: InMemoryMcpEndpointRepository, mode: McpAuthMode
 ) -> None:
     address = "https://management.azure.com"
@@ -274,7 +337,7 @@ async def test_a_management_api_is_refused_and_sent_nothing(
     if mode == McpAuthMode.API_KEY:
         request["credentialSecretUri"] = "https://kv.vault.azure.net/secrets/mcp-token"
 
-    with pytest.raises(ValidationError, match="management APIs"):
+    with pytest.raises(ValidationError, match="service endpoints"):
         await service.register(ACTOR, McpEndpointCreate.model_validate(request))
     assert mcp_repository.endpoints == {}
 
@@ -293,6 +356,6 @@ async def test_a_management_api_is_refused_and_sent_nothing(
     assert (await service.sync_now(ACTOR, saved.id)).status == "failed"
     checked = await service.preflight(ACTOR, saved.id)
 
-    assert "management APIs" in (checked.access.message or "")
+    assert "service endpoints" in (checked.access.message or "")
     resolver.assert_not_awaited()
     assert fake_mcp.requests == []
