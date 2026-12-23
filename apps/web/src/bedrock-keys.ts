@@ -28,6 +28,8 @@ export interface BedrockKeyGateway {
   otherSecret: boolean
   /** What's published there still named one older version after another read, so no refresh brings a new key. */
   fixedVersion: boolean
+  /** It needed attention when MOSAIC last saw its settings, too long ago to say that it still does. */
+  needsLook: boolean
   /** While it owes a read: when its own refresh should have come, and when its old key ends. */
   refreshBy: string | null
   oldKeyEnds: string | null
@@ -47,10 +49,14 @@ export interface BedrockKeyFailure {
 
 export interface BedrockKey {
   endpointId: string
-  /** When the key's record was made. An endpoint registered again gets another. Null until the first save. */
+  /** When the endpoint was registered. One that's removed and registered again has the same ID. */
+  registeredAt: string
+  /** When the key's record was made. Null until the first save. */
   recordedSince: string | null
   /** Which save of that record this shows. It only goes up. */
   revision: number
+  /** Goes up with each other key in that record. Two keys can be stored in the same second. */
+  keySerial: number
   status: BedrockKeyStatus
   /** The API's clock when it answered, which every "in 3 h" here is counted from. */
   checkedAt: string
@@ -215,6 +221,8 @@ function proofs(view: BedrockKey): Proof[] {
           ? { status: 'done', detail: `${gateway.gatewayName}, ${at(gateway.lastReadAt)}. This is after the key was stored.` }
           : gateway.observeError
             ? { status: 'unknown', detail: `${gateway.gatewayName}: ${gateway.observeError}` }
+          : gateway.needsLook
+            ? { status: 'unknown', detail: `MOSAIC hasn't seen ${gateway.gatewayName}'s settings lately.` }
           : !key.storedAt
             ? { status: 'unknown', detail: `MOSAIC doesn't know when this key was stored, so it can't tell whether ${gateway.gatewayName} read it since.` }
             : {
@@ -254,7 +262,9 @@ export function describeKey(view: BedrockKey): KeyDescription {
   const tries = failure
     ? `${failure.attempts} ${failure.attempts === 1 ? 'try' : 'tries'} since ${at(failure.since)}. ${failure.nextAttemptAt ? `The next is at ${at(failure.nextAttemptAt)}.` : "MOSAIC doesn't try again on its own."}`
     : ''
-  const late = view.gateways.filter((gateway) => !gateway.readSinceStored)
+  const owing = view.gateways.filter((gateway) => !gateway.readSinceStored)
+  const unseen = owing.filter((gateway) => gateway.needsLook)
+  const late = owing.filter((gateway) => !gateway.needsLook)
   const asking = late.some((gateway) => gateway.requestedAt) ? 'Ask the gateway again' : 'Ask the gateway to read it'
   const soonest = (values: (string | null)[]) => values.filter((value) => value !== null).sort()[0] ?? null
   // The key a late gateway last read, which can be older than the one before this.
@@ -279,6 +289,11 @@ export function describeKey(view: BedrockKey): KeyDescription {
       detail = view.observeError ?? "It reads a key it doesn't renew only when someone opens this page."
       break
     case 'needsLook':
+      if (unseen.length && !view.observeError) {
+        headline = `MOSAIC can't tell whether ${names(unseen)} ${unseen.length > 1 ? 'have' : 'has'} read this key.`
+        detail = `${unseen.length > 1 ? 'They' : 'It'} needed attention when MOSAIC last saw ${unseen.length > 1 ? 'their' : 'its'} settings. That may have changed since.`
+        break
+      }
       headline = view.observeError ? "MOSAIC can't see how this key is now." : "MOSAIC hasn't looked at this key lately."
       detail = 'It needed attention when MOSAIC last saw it. Someone may have dealt with that since.'
       break
@@ -375,12 +390,13 @@ export function describeKey(view: BedrockKey): KeyDescription {
   if (failure && !alert) alert = { title: failure.message, body: `${tries} The key in use stays until another one is stored.`, steps: recover }
   if (view.observeError && key) detail = `${detail} ${view.observeError} This is what MOSAIC last saw.`.trim()
 
-  const waiting = ['waitingForGateway', 'gatewayLate', 'gatewayElsewhere'].includes(status)
+  const lookAgain = status === 'gatewayElsewhere' || (status === 'needsLook' && unseen.length > 0)
+  const waiting = lookAgain || status === 'waitingForGateway' || status === 'gatewayLate'
   const replace = { action: 'replace', label: 'Replace API key' } as const
   const check = { action: 'check', label: 'Check key' } as const
   const refresh = {
     action: 'refresh',
-    label: status === 'gatewayElsewhere' ? 'Look again' : !waiting ? 'Look for a new version'
+    label: lookAgain ? 'Look again' : !waiting ? 'Look for a new version'
       : asking,
   } as const
   const renew = { action: 'renew', label: failure ? 'Try again now' : 'Make a new key' } as const
