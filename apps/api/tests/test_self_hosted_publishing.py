@@ -23,11 +23,13 @@ from mosaic_api.domain import (
     utc_now,
 )
 from mosaic_api.errors import ConflictError, UpstreamError, ValidationError
+from mosaic_api.services.publishing import DENY_ALL_POLICY
 from mosaic_api.services.self_hosted import (
     CHECKS,
     RUNTIME_RULES,
     RuntimeEvidence,
     require_chat_profile,
+    same_policy,
 )
 from test_governed_lifecycle import ACTOR, PUBLICATION_ENFORCEMENT, Harness
 
@@ -367,3 +369,87 @@ async def test_operation_policy_appearing_mid_apply_blocks_activation() -> None:
     assert api_writes and all(
         payload["properties"]["subscriptionRequired"] for payload in api_writes
     )
+
+
+# As API Management returned MOSAIC's deny-all policy on a live service.
+STORED_DENY_ALL = (
+    '<policies>\r\n\t<inbound>\r\n\t\t<return-response>\r\n\t\t\t'
+    '<set-status code="403" reason="Access unavailable" />\r\n\t\t</return-response>\r\n'
+    "\t</inbound>\r\n\t<backend>\r\n\t\t<base />\r\n\t</backend>\r\n\t<outbound>\r\n"
+    "\t\t<base />\r\n\t</outbound>\r\n\t<on-error>\r\n\t\t<base />\r\n\t</on-error>\r\n"
+    "</policies>"
+)
+
+
+def test_a_policy_api_management_re_indented_is_still_the_reviewed_one() -> None:
+    assert STORED_DENY_ALL != DENY_ALL_POLICY
+    assert same_policy(STORED_DENY_ALL, DENY_ALL_POLICY)
+
+
+@pytest.mark.parametrize(
+    "live",
+    [
+        None,
+        "",
+        "<policies>",
+        STORED_DENY_ALL.replace('"403"', '"200"'),
+        STORED_DENY_ALL.replace("<return-response>", "<base /><return-response>"),
+        STORED_DENY_ALL.replace("<on-error>\r\n\t\t<base />\r\n\t</on-error>", "<on-error />"),
+    ],
+)
+def test_a_policy_that_differs_or_cannot_be_read_is_not_the_reviewed_one(live) -> None:
+    assert not same_policy(live, DENY_ALL_POLICY)
+
+
+def _body(text: str) -> str:
+    return f"<fragment><return-response><set-body>{text}</set-body></return-response></fragment>"
+
+
+@pytest.mark.parametrize(
+    "live",
+    [
+        " Access denied. ",
+        "Access denied.\n",
+        "\n\t\tAccess denied.",
+        "Access  denied.",
+        "\u00a0Access denied.",
+        "",
+    ],
+)
+def test_whitespace_inside_a_value_is_part_of_the_reviewed_policy(live: str) -> None:
+    assert same_policy(_body("Access denied."), _body("Access denied."))
+    assert not same_policy(_body(live), _body("Access denied."))
+
+
+def test_only_the_whitespace_between_elements_is_layout() -> None:
+    reviewed = "<fragment><set-body>a</set-body><set-body> </set-body></fragment>"
+    indented = reviewed.replace("><set-body>", ">\r\n\t<set-body>")
+    assert same_policy(indented, reviewed)
+    assert same_policy(indented.replace("</fragment>", "<!-- note -->\n</fragment>"), reviewed)
+    # A value that is only spaces, and spaces beside other text, are both values.
+    assert not same_policy(reviewed.replace("> <", "><"), reviewed)
+    mixed = "<set-body>Hello <b>you</b> <i>there</i></set-body>"
+    assert not same_policy(mixed.replace("</b> <i>", "</b><i>"), mixed)
+
+
+async def test_a_guard_changed_before_activation_stops_the_apply_and_denies_everyone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness, _gateway, _runtime, publication = await prepare()
+    plan = await harness.service.plan(ACTOR, publication.id)
+    stored = harness.apim._reindented
+
+    def changed(resource):
+        resource = stored(resource)
+        value = resource["properties"]["value"]
+        return {"properties": {"value": value.replace("IsManaged", "IsTampered")}}
+
+    monkeypatch.setattr(harness.apim, "_reindented", changed)
+    run = await harness.service.apply(ACTOR, publication.id, plan.id)
+    await harness.service.wait_for_idle()
+
+    run = await harness.service.get_run(ACTOR, run.id)
+    assert run.status == PublishRunStatus.FAILED
+    assert any("did not match the reviewed policy" in error for error in run.errors)
+    policy = harness.apim.written[f"apis/{publication.api_name}/policies/policy"]
+    assert policy["properties"]["value"] == DENY_ALL_POLICY

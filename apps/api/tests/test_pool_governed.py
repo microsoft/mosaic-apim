@@ -463,7 +463,8 @@ async def test_a_governed_replan_warns_about_policy_edits_made_outside_mosaic(
     applied = _policy(governed.apim, _api_policy(pool))
     # What MOSAIC compares against is the policy the run left in force, not the deny before it.
     assert applied != DENY_ALL_POLICY
-    assert (await governed.pool(pool.id)).applied_policy_sha256 == content_digest(applied)
+    returned = governed.apim.returned_policy(_api_policy(pool))
+    assert (await governed.pool(pool.id)).applied_policy_sha256 == content_digest(returned)
     assert _drift(await governed.service.plan(ACTOR, pool.id)) == []
 
     _edit(governed.apim, _api_policy(pool))

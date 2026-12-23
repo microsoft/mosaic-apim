@@ -870,7 +870,21 @@ class ApimClient:
         )
 
     async def get_gateway_api(self, gateway_name: str, api_name: str) -> JsonObject | None:
-        return await self._sub_resource(gateway_api_segment(gateway_name, api_name))
+        """The API's link to a self-hosted gateway, or None when the gateway doesn't serve it.
+
+        Azure answers 405 to a GET of one link, so this finds it in the gateway's own list. A
+        gateway that no longer exists serves nothing.
+        """
+
+        name = self_hosted_gateway_segment(gateway_name)
+        links = await self._arm.list(
+            f"{self._base}/gateways/{name}/apis", params=self._params,
+            allow_not_found=True, allow_initial_absence=True, require_complete=True,
+        )
+        return next(
+            (link for link in links if str(link.get("name")).casefold() == api_name.casefold()),
+            None,
+        )
 
     async def list_operations(
         self, api_name: str, *, strict: bool = False, allow_initial_absence: bool = False,

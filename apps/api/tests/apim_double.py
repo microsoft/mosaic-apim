@@ -8,6 +8,7 @@ import json
 import re
 import time
 from typing import Any
+from xml.etree import ElementTree as ET
 from xml.parsers import expat
 
 import httpx
@@ -531,8 +532,14 @@ class FakeApim:
                     }
                 },
             )
+        gateway_apis = self._gateway_apis(suffix)
+        if gateway_apis is not None:
+            return gateway_apis
         if suffix in self.written:
-            return httpx.Response(200, json=self._written_resource(suffix))
+            stored = self._written_resource(suffix)
+            if request.url.params.get("format") == "rawxml":
+                stored = self._reindented(stored)
+            return httpx.Response(200, json=stored)
         product_apis = self._written_product_apis(suffix)
         if product_apis is not None:
             return product_apis
@@ -541,6 +548,50 @@ class FakeApim:
             return operations
         page = request.url.params.get("page")
         return self._route(suffix, page, request.url.params.get("$filter"))
+
+    @staticmethod
+    def _reindented(resource: dict[str, Any]) -> dict[str, Any]:
+        """A policy as Azure returns it: the same content, but never the text that was sent.
+
+        Comments are kept, so an edit that only adds one still shows.
+        """
+
+        properties = resource.get("properties")
+        value = properties.get("value") if isinstance(properties, dict) else None
+        if not isinstance(value, str):
+            return resource
+        try:
+            root = ET.fromstring(
+                value, parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+            )
+        except ET.ParseError:
+            return resource
+        ET.indent(root, "\t")
+        text = ET.tostring(root, encoding="unicode").replace("\n", "\r\n")
+        return {**resource, "properties": {**properties, "value": text}}
+
+    def returned_policy(self, suffix: str) -> str:
+        """The text a read of a written policy returns, which isn't the text that was written."""
+
+        value = self._reindented(self._written_resource(suffix))["properties"]["value"]
+        assert isinstance(value, str)
+        return value
+
+    def _gateway_apis(self, suffix: str) -> httpx.Response | None:
+        """The APIs a self-hosted gateway serves. Azure lists them, but won't return just one."""
+
+        parts = suffix.split("/")
+        if parts[0] != "gateways" or parts[2:3] != ["apis"]:
+            return None
+        if len(parts) > 3:
+            return httpx.Response(
+                405,
+                json={"Message": "The requested resource does not support http method 'GET'."},
+            )
+        prefix = f"{suffix}/"
+        return self._collection(
+            [self._written_resource(key) for key in self.written if key.startswith(prefix)]
+        )
 
     def _written_operations(self, suffix: str) -> httpx.Response | None:
         """Serve the operations writes created on a written API, as a later listing would."""
@@ -578,6 +629,12 @@ class FakeApim:
 
     def _written_resource(self, suffix: str) -> dict[str, Any]:
         stored = self.written[suffix]
+        properties = stored.get("properties")
+        if isinstance(properties, dict) and isinstance(properties.get("mcpProperties"), dict):
+            # Azure accepts an MCP server's transport without ever reporting it back.
+            reported = {**properties["mcpProperties"]}
+            reported.pop("transportType", None)
+            stored = {**stored, "properties": {**properties, "mcpProperties": reported}}
         return {"name": suffix.rsplit("/", 1)[-1], **stored}
 
     def _write(self, request: httpx.Request, suffix: str) -> httpx.Response:

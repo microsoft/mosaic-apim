@@ -201,6 +201,7 @@ from mosaic_api.services.self_hosted import (
     require_runtime,
     runtime_fingerprint,
     runtime_rules,
+    same_policy,
     simple_service_policy,
 )
 from mosaic_api.services.tags import load_tags
@@ -3190,10 +3191,11 @@ class PublishingService:
             or await client.get_gateway_api(runtime.gateway_name, publication.api_name) is None
         ):
             raise ConflictError("APIM binding, association or runtime evidence changed.")
-        if (
-            await client.get_api_policy(publication.api_name, strict=True) != policy.api_policy_xml
-            or await client.get_policy_fragment(publication.fragment_name, strict=True)
-            != policy.fragment_xml
+        live_policy = await client.get_api_policy(publication.api_name, strict=True)
+        live_fragment = await client.get_policy_fragment(publication.fragment_name, strict=True)
+        if not (
+            same_policy(live_policy, policy.api_policy_xml)
+            and same_policy(live_fragment, policy.fragment_xml)
         ):
             raise ConflictError("The APIM runtime guard did not match the reviewed policy.")
 
