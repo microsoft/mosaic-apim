@@ -367,6 +367,24 @@ Azure OpenAI pools take the model from the address, so they never changed the re
 After you apply one, it refuses a request that names a field twice, or whose JSON has comments or single
 quotes. [What changes in a request](model-pools.md#runtime-request-handling) has the details.
 
+### Publish pools that have no second deployment
+
+In v0.1.0, v0.2.0 and v0.3.0, API Management refuses the policy of a pool in which no model can be
+retried. The error says `backend section allows only one policy to be specified`. That's a pool where
+every model has one active deployment, or one with its retries set to 0. Draining a pool down to one
+deployment for every model causes it too.
+
+What you see depends on the pool:
+
+- One without governed access goes back to `rolledBack`.
+- **One with governed access ends as `failed`, and every call to it gets a `403`,** even if it worked
+  before. Its keys are suspended.
+
+After the upgrade, review and apply such a pool again. If you can't upgrade yet, keep two active
+deployments on at least one of the pool's models, with retries at 1 or more, and apply that.
+
+A pool that could already retry keeps the policy it has, so it doesn't need applying again for this.
+
 ### Review MCP servers that sign in with managed identity
 
 Since December 2026, MOSAIC signs in to an MCP server only with
@@ -550,6 +568,11 @@ Earlier internal-managed-group cost centers have an explicit
 [old-MVP reconfiguration boundary](development.md#cost-center-development-and-old-mvp-data), not a
 production migration or silent member copy. An old image cannot undo real Entra membership edits
 or copied keys. Recreating records, moving charges to General, or deleting data is not rollback.
+
+An API from before [Bedrock key renewal](model-endpoints.md#renew-a-bedrock-key-automatically) ignores
+its records and renews nothing. A key MOSAIC made works for 12 hours at most. After a downgrade, paste a
+key on each endpoint that had **Renew automatically** on. That API takes keys of up to 512 characters, so
+a short-term key made from an AWS role doesn't fit and a long-term key does.
 
 ### Restore state only through a separate recovery procedure
 

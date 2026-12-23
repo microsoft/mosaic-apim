@@ -212,7 +212,7 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-register-bedrock.png" alt="Bedrock registration that asks which gateways will call the endpoint, with four Guided release stages and operator-managed key guidance">
+      <img src="images/screenshots/console-register-bedrock.png" alt="Bedrock registration that asks which gateways will call the endpoint, with four Guided release stages and guidance on short-term keys">
       <p><b>Register Bedrock.</b> Choose which gateways will call the endpoint, then save it and its
       declared models without calling AWS. Registration is separate from reviewed publication,
       access grants and usable connections.</p>

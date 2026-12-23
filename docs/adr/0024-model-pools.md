@@ -404,7 +404,8 @@ A pool owns these resources:
 - **The API, its curated operations, and the API policy.** The API policy includes the fragment,
   and holds the backend section, the retry and forward, and the outbound section, response
   hygiene. API Management might not accept `forward-request` in a fragment, so the backend section
-  stays in the API policy. MOSAIC owns a pool's API outright, so the policy ownership boundary in
+  stays in the API policy. That section takes only one policy, so the steps of an attempt are always
+  inside a `retry`, even in a pool where no model has a second attempt. Its condition is then never met. MOSAIC owns a pool's API outright, so the policy ownership boundary in
   [ADR 0004](0004-gateway-onboarding-and-policy-abstraction.md) still holds.
 - **A product, the product/API link, and the bootstrap subscription.**
 - **The keys people asked for.** Each is an API-scoped subscription on the pool's API. A plan never
@@ -803,11 +804,12 @@ So a Claude pool can take Bedrock members, like this:
   - anything else has an unknown scope.
 - **The key stays in Key Vault**, behind a named value the pool owns, exactly as for an Azure key
   member. The gateway's system-assigned identity needs Key Vault Secrets User on the vault.
-  - MOSAIC reads the secret only to check that it's there and has no stray whitespace. It never
+  - MOSAIC reads the secret only to check that it's there and has no stray whitespace. That check never
     sends the key to AWS, so a Bedrock member's readiness stays *not confirmed*. The first request
     through the pool tells whether AWS accepts the key.
   - Key expiry and rotation are operator-managed. AWS recommends short-term keys for production;
-    long-term keys are for exploration. MOSAIC does not renew them.
+    long-term keys are for exploration. Since [ADR 0050](0050-bedrock-key-renewal.md), MOSAIC can
+    renew the ones it keeps.
   - Replacing a key MOSAIC stores writes a new version of the same secret. MOSAIC reads it at
     once, and API Management within four hours.
 - **Standalone amendment (#131).** The existing pool route remains unchanged. A separately
@@ -1136,8 +1138,9 @@ Known limitations:
   then each is a target on its own, tried in order after the balanced targets.
 - **Users can't be told a model may be served outside Azure.** A pool hides its members, so the
   portal can't say that AWS may process a request. Only the administrator sees the plan's warning.
-- **A Bedrock key isn't checked until it's used.** MOSAIC never sends it to AWS, so a wrong or
-  expired key shows only as failed calls.
+- **A Bedrock key isn't checked until it's used.** Registering or publishing never sends it to AWS.
+  [ADR 0050](0050-bedrock-key-renewal.md) adds a check on `bedrock-mantle` hosts. On other hosts a
+  wrong key shows only as failed calls.
 - **Health lags and estimates.** Logs take a few minutes to arrive, so the newest calls are
   missing. Breaker trips are counted in fixed minutes, not API Management's rolling window.
 - **Some attempts can't be placed.** An attempt through a backend pool is placed by the host it

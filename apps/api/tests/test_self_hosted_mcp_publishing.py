@@ -213,8 +213,11 @@ async def test_shared_local_discovery_survives_until_the_last_mcp_server_unpubli
     with pytest.raises(ConflictError, match="cannot be shared across runtimes"):
         await harness.create()
     second = await harness.create(runtime_target=choice)
+    attached = harness.apim.write_paths().count(DISCOVERY)
     await apply_local(harness, second)
-    assert harness.apim.write_paths("PUT").count(DISCOVERY) == 1
+    # The first server's callers use this link too, so a second server never detaches it.
+    assert harness.apim.write_paths().count(DISCOVERY) == attached
+    detached = harness.apim.write_paths("DELETE").count(DISCOVERY)
     for publication_id in (first, second):
         plan = await harness.service.plan_unpublish(ACTOR, publication_id)
         run = await harness.service.unpublish(ACTOR, publication_id, plan.id)
@@ -222,7 +225,7 @@ async def test_shared_local_discovery_survives_until_the_last_mcp_server_unpubli
         finished = await harness.service.get_run(ACTOR, publication_id, run.id)
         assert finished.status == PublishRunStatus.SUCCEEDED, finished.errors
         assert (DISCOVERY in harness.apim.written) is (publication_id == first)
-    assert harness.apim.write_paths("DELETE").count(DISCOVERY) == 1
+    assert harness.apim.write_paths("DELETE").count(DISCOVERY) == detached + 1
 
 
 @pytest.mark.parametrize("uncertain", [False, True])
@@ -460,6 +463,7 @@ async def test_existing_mcp_root_with_unreadable_operations_is_not_deleted(
         return response
 
     monkeypatch.setattr(harness.apim, "_write", interrupt_list_after_own_operation_delete)
+    detached = harness.apim.write_paths("DELETE").count(DISCOVERY)
     plan = await service.plan_unpublish(ACTOR, publication_id)
     run = await service.unpublish(ACTOR, publication_id, plan.id)
     await service.wait_for_idle()
@@ -467,7 +471,7 @@ async def test_existing_mcp_root_with_unreadable_operations_is_not_deleted(
     assert result.status == PublishRunStatus.FAILED
     assert f"apis/{MCP_METADATA_API_NAME}" in harness.apim.written
     assert DISCOVERY in harness.apim.written
-    assert DISCOVERY not in harness.apim.write_paths("DELETE")
+    assert harness.apim.write_paths("DELETE").count(DISCOVERY) == detached
 
 
 async def test_a_transport_azure_does_not_report_is_no_fault_but_a_different_one_is(

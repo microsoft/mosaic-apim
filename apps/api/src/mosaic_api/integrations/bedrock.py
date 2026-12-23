@@ -32,11 +32,12 @@ BEDROCK_REDIRECT_BODY = (
 )
 BEDROCK_NOTES = (
     "AWS processes prompts, images and tool content outside Azure, in us-east-1 for this route.",
-    "The API key is operator-managed. AWS recommends short-term keys for production and "
-    "long-term keys only for exploration. MOSAIC does not renew keys; API Management may take "
-    "four hours to refresh a rotated Key Vault secret.",
-    "MOSAIC has not verified AWS accepts the key or model access. Registration and Apply "
-    "do not invoke AWS. A usable connection needs an applied grant and valid upstream access.",
+    "AWS recommends short-term API keys for production and long-term keys only for exploration. "
+    "MOSAIC renews the key only if an administrator turned that on for the endpoint. API "
+    "Management may take four hours to read a new key from Key Vault.",
+    "This review does not show that AWS accepts the key or allows the model. Registration and "
+    "Apply do not invoke AWS. A usable connection needs an applied grant and valid upstream "
+    "access.",
     "Streaming and image token limits are estimates, not an exact spending cap. Thinking "
     "consumes output tokens. Cache reads and writes have different prices; aggregate gateway "
     "logs do not provide the breakdown needed to calculate complete Bedrock costs.",

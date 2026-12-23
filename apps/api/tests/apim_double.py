@@ -314,6 +314,36 @@ def policy_expression_error(xml: str) -> tuple[str, int, int, str] | None:
     return None
 
 
+def backend_section_error(xml: str) -> tuple[str, int, int, str] | None:
+    """API Management's refusal of a backend section with more than one policy, if there is one.
+
+    A gateway gave this on 23 December 2026, for four policies beside each other. It accepted the
+    same four inside one ``retry``. A document that isn't well-formed XML is not examined.
+    """
+
+    path: list[str] = []
+    section, held = (0, 0), 0
+    parser = expat.ParserCreate()
+
+    def start(name: str, _attributes: dict[str, str]) -> None:
+        nonlocal section, held
+        path.append(name)
+        if path == ["policies", "backend"]:
+            section = (parser.CurrentLineNumber, parser.CurrentColumnNumber + 2)
+        elif len(path) == 3 and path[:2] == ["policies", "backend"]:
+            held += 1
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = lambda _name: path.pop()
+    try:
+        parser.Parse(xml, True)
+    except expat.ExpatError:
+        return None
+    if held < 2:
+        return None
+    return "backend", *section, "backend section allows only one policy to be specified."
+
+
 class FakeCredential:
     def __init__(self) -> None:
         self.token_requests = 0
@@ -473,6 +503,31 @@ class FakeApim:
 
     def write_paths(self, method: str | None = None) -> list[str]:
         return [suffix for verb, suffix in self.writes if method is None or verb == method]
+
+    def gateway_follows(self, gateway: str, api: str) -> bool:
+        """Whether the running self-hosted gateway has the API, going by what a live one did.
+
+        It dropped an API that was detached and then deleted. When the next change to any of its
+        attachments put that same API back, it called the change out of date and ignored it.
+        """
+
+        link = f"gateways/{gateway}/apis/{api}"
+        has = ignores_next = False
+        last: tuple[str, str] | None = None
+        attached: set[str] = set()
+        for verb, suffix in self.writes:
+            if (verb, suffix) == ("DELETE", f"apis/{api}"):
+                ignores_next = last == ("DELETE", link)
+            if not suffix.startswith(f"gateways/{gateway}/apis/"):
+                continue
+            if verb == "PUT" and suffix in attached:
+                continue
+            (attached.add if verb == "PUT" else attached.discard)(suffix)
+            if suffix == link:
+                has = verb == "PUT" and not ignores_next
+            ignores_next = False
+            last = (verb, suffix)
+        return has
 
     def _maybe_fail(self, suffix: str) -> httpx.Response | None:
         status_code = self.persistent_failures.get(suffix) or self.failures.pop(suffix, None)
@@ -802,13 +857,16 @@ class FakeApim:
         return value if isinstance(value, str) else ""
 
     def _refused_policy(self, body: dict[str, Any]) -> httpx.Response | None:
-        """Refuse a policy document with an expression API Management can't parse, as it does.
+        """Refuse a policy document API Management wouldn't save, as it does.
+
+        That's one with an expression it can't parse, or with two policies in its backend section.
 
         A policy is validated as it is written, so the PUT itself fails with a ValidationError
         naming the element, and nothing is stored.
         """
 
-        refusal = policy_expression_error(self._policy_xml(body))
+        xml = self._policy_xml(body)
+        refusal = backend_section_error(xml) or policy_expression_error(xml)
         if refusal is None:
             missing = self._missing_named_value(self._policy_xml(body))
             if missing is None:
