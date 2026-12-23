@@ -45,7 +45,7 @@ def _choice(**fields: Any) -> dict[str, Any]:
     return {**_tool(function=FUNCTION), "tool_choice": {"type": "function", **fields}}
 
 
-# The gateway let each of these through before it checked how names are written.
+# The gateway let each of these through at first.
 HIDDEN: dict[str, dict[str, Any]] = {
     "a part's type": _part(**TEXT, Type="image_url", image_url={"url": REMOTE}),
     "a part's type alone": _part(**TEXT, Type="image_url"),
@@ -57,6 +57,10 @@ HIDDEN: dict[str, dict[str, Any]] = {
     "a message's content": _message(content="hi", Content=[REMOTE_PART]),
     "a message's only content": _message(CONTENT=[REMOTE_PART]),
     "content that is one object": _message(content=REMOTE_PART),
+    "content that is a number": _message(content=42),
+    "content that is a fraction": _message(content=0.5),
+    "content that is false": _message(content=False),
+    "content that is true": _message(content=True),
     "audio": _message(content="hi", Audio={"id": "audio"}),
     "video": _message(content="hi", VIDEO={"url": REMOTE}),
     "input audio": _message(content="hi", Input_Audio={"data": "UklGRg==", "format": "wav"}),
@@ -91,6 +95,11 @@ CALLS = [
 ORDINARY: dict[str, dict[str, Any]] = {
     "text": _message(content="hi", name="Pat"),
     "no content": _message(content=None),
+    "no text": _message(content=""),
+    # JSON.NET reads each of these as a date and not as text.
+    "a time": _message(content="2026-12-22T09:30:00.000Z"),
+    "a time with an offset": _message(content="2026-12-22T09:30:00+02:00"),
+    "a time in an older form": _message(content="/Date(0)/"),
     "parts": _message(
         content=[
             TEXT,
