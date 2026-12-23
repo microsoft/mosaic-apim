@@ -7,8 +7,10 @@ policy MOSAIC writes for the OpenAI API, still in front of the pretend model. Se
 Azure" in docs/verification.md.
 
 It writes only resources whose names start with ``mosaic-proof-chat``, and refuses to start if any
-of them exists. It never touches the budget lists a gateway's publications share: its own policy
-holds an empty list in their place, so it also runs on a gateway that doesn't have them yet.
+of them exists, or while another proof run holds the gateway (``proof_guard.py``). If it's killed,
+run it again with ``--remove`` and the ID it printed. It never touches the budget lists a gateway's
+publications share: its own policy holds an empty list in their place, so it also runs on a gateway
+that doesn't have them yet.
 The report holds results only: no key, no address and no tenant or resource ID.
 """
 
@@ -62,6 +64,7 @@ try:
         STREAMED_COMPLETION_TOKENS,
         digest,
     )
+    from scripts.proof_guard import GatewayBusy, RunGuard, new_run, run_id
 except ModuleNotFoundError:  # Run as a file, the scripts folder itself is on the path.
     from compatible_chat_stub import (  # type: ignore[no-redef]
         BASE_PATH,
@@ -69,6 +72,12 @@ except ModuleNotFoundError:  # Run as a file, the scripts folder itself is on th
         PROMPT_TOKENS,
         STREAMED_COMPLETION_TOKENS,
         digest,
+    )
+    from proof_guard import (  # type: ignore[no-redef]
+        GatewayBusy,
+        RunGuard,
+        new_run,
+        run_id,
     )
 
 NAME = "mosaic-proof-chat"
@@ -796,7 +805,22 @@ def write_report(path: Path, content: dict[str, Any]) -> None:
     path.write_text(json.dumps(content, indent=2) + "\n", encoding="utf-8")
 
 
+async def remove_only(args: argparse.Namespace) -> int:
+    """Delete what a run that was cut off left. It needs neither of the pretend model's secrets."""
+
+    resource = ApimResourceId.parse(args.gateway)
+    async with AzureCliCredential() as credential, ArmClient(credential) as arm:
+        fixture = Fixture(arm, resource, "")
+        guard = RunGuard(arm, resource, args.remove, "verify_compatible_chat")
+        await guard.take_over()
+        left = await guard.finish(fixture.remove)
+    print(f"Still on the gateway: {', '.join(left)}" if left else "None of it is there.")
+    return 1 if left else 0
+
+
 async def run(args: argparse.Namespace) -> int:
+    if args.remove:
+        return await remove_only(args)
     provider_key = os.environ["MOSAIC_PROOF_PROVIDER_KEY"]
     reader_token = os.environ["MOSAIC_PROOF_READER_TOKEN"]
     resource = ApimResourceId.parse(args.gateway)
@@ -811,13 +835,17 @@ async def run(args: argparse.Namespace) -> int:
         httpx.AsyncClient(timeout=60) as http,
     ):
         fixture = Fixture(arm, resource, base_url, provider)
+        guard = RunGuard(arm, resource, new_run(), "verify_compatible_chat")
         service = await fixture.client.get_service()
         origin = str(((service or {}).get("properties") or {}).get("gatewayUrl") or "").rstrip("/")
         require(origin.startswith("https://"), "The gateway's address couldn't be read.")
+        await guard.require_free()
         await fixture.require_untouched_gateway()
         if not args.run:
             print("Ready. The gateway has none of this script's resources. Nothing was changed.")
             return 0
+        print(f"This is run {guard.run}. If it's cut off, use --remove {guard.run}.", flush=True)
+        await guard.start(fixture.require_untouched_gateway)
         try:
             await fixture.create(provider_key, secret)
             reader = ApimCredentialClient(arm, resource)
@@ -858,7 +886,7 @@ async def run(args: argparse.Namespace) -> int:
         except (ProofFailed, DomainError) as error:
             print(f"Stopped: {error}", file=sys.stderr)
         finally:
-            left = await fixture.remove()
+            left = await guard.finish(fixture.remove)
     print(f"Still on the gateway: {', '.join(left)}" if left else "Everything it wrote is gone.")
     results = {check: report.result(check) for check in checks_for(provider)}
     if args.report:
@@ -880,7 +908,7 @@ async def run(args: argparse.Namespace) -> int:
 def parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("--gateway", required=True, help="API Management resource ID")
-    parser.add_argument("--stub-origin", required=True, help="https:// origin of the pretend model")
+    parser.add_argument("--stub-origin", help="https:// origin of the pretend model")
     parser.add_argument(
         "--provider",
         choices=[str(provider) for provider in PROVIDERS],
@@ -898,14 +926,21 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
         "the certificate step is skipped and the egress check counts as not run",
     )
     parser.add_argument("--report", help="Write the results to this JSON file")
-    parser.add_argument(
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument(
         "--run", action="store_true", help="Write to the gateway. Without it, only read"
     )
-    return parser.parse_args(argv)
+    action.add_argument(
+        "--remove", type=run_id, metavar="RUN", help="Only delete what the killed run RUN left"
+    )
+    args = parser.parse_args(argv)
+    if not args.stub_origin and not args.remove:
+        parser.error("--stub-origin is needed, except with --remove")
+    return args
 
 
 if __name__ == "__main__":
     try:
         sys.exit(asyncio.run(run(parse())))
-    except ProofFailed as error:
+    except (ProofFailed, GatewayBusy) as error:
         sys.exit(str(error))

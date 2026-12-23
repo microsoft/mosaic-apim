@@ -282,7 +282,8 @@ rotated.
 - **One key can serve several models.** If the old policy goes back while a plan was removing someone,
   their key comes back only if they keep another model in the pool that still takes keys, or they'd
   lose that one too. Until an apply succeeds, it also works for the model being removed. The run and
-  the pool say so. If the plan also turns keys off for what they keep, their key stays suspended.
+  the pool say so. If the plan also turns keys off for what they keep, their key stays suspended, and
+  the run and the pool say what that stops.
 
 If someone has to lose access now and the apply keeps failing, block their sign-in in Microsoft Entra
 and delete their key with `DELETE /api/v1/entitlements/{id}/keys`. That ends the key for every model it
