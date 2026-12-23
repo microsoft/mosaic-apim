@@ -1809,7 +1809,7 @@ function ModelEndpoints({ onMessage, onReview }: {
                   error={recheck.error} announcementKey={recheck.submittedAt} />
               </div>
             </AnnounceProvider>}
-            {recheck.variables === endpoint.id && recheck.isSuccess && awaitsGatewayProof(recheck.data) && <Text block>
+            {recheck.variables === endpoint.id && recheck.isSuccess && (awaitsGatewayProof(recheck.data) || isKeylessAnthropic(endpoint)) && <Text block>
               The saved settings are complete. MOSAIC didn’t read a key, or contact the provider or a gateway.
             </Text>}
             {recheck.variables === endpoint.id && recheck.isSuccess && endpointKeyCompany(endpoint) && <Text block>

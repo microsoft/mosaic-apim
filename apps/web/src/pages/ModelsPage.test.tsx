@@ -4830,6 +4830,21 @@ describe('ModelsPage model endpoints', () => {
         expect(screen.queryByText(/^Key check completed/)).not.toBeInTheDocument()
       })
 
+      it('says the settings are complete once the sign-in is proven too', async () => {
+        const user = userEvent.setup()
+        const proven = keylessEndpoint([ticked], { access: access({ unprovenChecks: [] }) })
+        api.listGateways.mockResolvedValue([east])
+        api.listModelEndpoints.mockResolvedValue([proven])
+        api.preflightModelEndpoint.mockResolvedValue(proven)
+
+        renderPage()
+
+        const details = await screen.findByRole('region', { name: 'Model endpoint details' })
+        await user.click(within(details).getByRole('button', { name: 'Check configuration' }))
+        expect(await screen.findByText(/^The saved settings are complete/)).toBeVisible()
+        expect(screen.queryByText(/^(Key|Access) check completed/)).not.toBeInTheDocument()
+      })
+
       it('warns on its page that requests leave Azure Government, tested or not', async () => {
         api.listGateways.mockResolvedValue([east])
         api.listModelEndpoints.mockResolvedValue([keylessEndpoint([], { azureCloud: 'government' })])

@@ -73,7 +73,7 @@ export function SignInFields({ draft, azureCloud, checked, onChange }: {
             onChange={(_, data) => onChange({ ...draft, ruleId: data.value })} />
         </Field>
         <Field label="Workspace ID"
-          hint="Only if the rule covers more than one workspace. It starts with wrkspc_."
+          hint="Required if the rule covers all workspaces, or more than one. It starts with wrkspc_."
           validationMessage={problems.workspaceId}>
           <Input value={draft.workspaceId} spellCheck={false} placeholder="wrkspc_…"
             onChange={(_, data) => onChange({ ...draft, workspaceId: data.value })} />
