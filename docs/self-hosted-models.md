@@ -45,7 +45,8 @@ refuses the API.
 | Gateway | One [supported self-hosted gateway](self-hosted-gateways.md#whats-supported) |
 | Callers | People with their own grant and an Entra token |
 
-The Responses API, embeddings and model pools aren't included.
+The Responses API, embeddings and model pools aren't included. vLLM's `uuid` on an image is refused,
+because vLLM can answer from an image it kept under that name without checking it against the one sent.
 
 ## Before you start
 
