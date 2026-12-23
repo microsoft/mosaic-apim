@@ -192,11 +192,18 @@ def updated_settings(
 ) -> AnthropicSettings | None:
     """An endpoint's settings after an administrator's change, which can't change how it signs in.
 
+    A change that doesn't say where requests are processed leaves that as it was. No change at all
+    (``null``) clears what an administrator decided.
+
     Raises ``ValidationError`` when they name the gateways of a rule the endpoint doesn't have.
     """
 
     federation = saved.federation if saved is not None else None
-    us_only = update is not None and update.us_processing_only
+    us_only = update is not None and (
+        update.us_processing_only
+        if update.us_processing_only is not None
+        else saved is not None and saved.us_processing_only
+    )
     if update is not None and update.gateways is not None:
         if saved is None or federation is None:
             raise ValidationError(
@@ -204,9 +211,6 @@ def updated_settings(
                 "gateway to be covered by."
             )
         federation = federation.model_copy(update={"gateways": update.gateways})
-        if "us_processing_only" not in update.model_fields_set:
-            # A change to the gateways alone leaves where requests are processed as it was.
-            us_only = saved.us_processing_only
     return stored_settings(AnthropicSettings(us_processing_only=us_only, federation=federation))
 
 

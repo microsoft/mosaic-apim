@@ -1274,6 +1274,8 @@ export interface GatewayCapabilities {
   mcpServers: CapabilitySupport
   principalId?: string | null
   identityObserved: boolean
+  /** Whether `principalId` is the system-assigned identity. Missing when it was read before MOSAIC recorded that. */
+  principalSystemAssigned?: boolean | null
   /** `None`, `External`, or `Internal`; absent when MOSAIC has not recorded it. */
   virtualNetworkType?: string | null
   /** Where the gateway's calls to a public endpoint come from; empty when not deterministic. */

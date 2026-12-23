@@ -50,6 +50,7 @@ from mosaic_api.integrations.generative_protocols import (
     custom_base_url,
     publication_blockers,
 )
+from mosaic_api.integrations.token_exchange import NO_CACHE_MESSAGE
 
 # Bumped whenever a curated set changes. A Publication records the version that produced it, so an
 # API published by an older MOSAIC is identifiable rather than silently assumed to be current.
@@ -661,7 +662,10 @@ def assess_declared_deployment(
         return DeploymentFit(DeploymentCapability.CHAT, None, reason)
     if shape == ApiShape.ANTHROPIC_MESSAGES:
         fit = _anthropic_fit(endpoint, gateway_sku)
-        if provider == ModelProvider.ANTHROPIC and fit.publishable and sign_in is not None:
+        keyless = provider == ModelProvider.ANTHROPIC and sign_in is not None
+        if keyless and gateway_tier(gateway_sku) == GatewayTier.CONSUMPTION:
+            return DeploymentFit(DeploymentCapability.CHAT, None, NO_CACHE_MESSAGE)
+        if keyless and fit.publishable:
             blockers = " ".join(publication_blockers(provider, sign_in))
             return replace(fit, unpublishable_reason=blockers or None)
         return fit

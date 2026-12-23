@@ -121,6 +121,7 @@ def gateway(
         capabilities=GatewayCapabilities(
             principal_id=principal_id,
             identity_observed=observed,
+            principal_system_assigned=None if principal_id is None else True,
             virtual_network_type="None",
         ),
     )

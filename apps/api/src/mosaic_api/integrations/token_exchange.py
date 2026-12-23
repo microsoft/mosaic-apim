@@ -39,6 +39,10 @@ EXPIRY_MARGIN_SECONDS = 300
 # How long a token is kept when its reply doesn't say how long it lasts, and the least it's ever
 # kept, so a provider that hands out short tokens isn't asked for one on every call.
 SHORTEST_CACHE_SECONDS = 30
+NO_CACHE_MESSAGE = (
+    "A gateway on the Consumption tier has no built-in cache to keep the token in, so it can't "
+    "sign in without a key. Use a gateway on another tier, or an endpoint with an API key."
+)
 
 # How an expression reads the gateway's Entra token, and the token the step before returned.
 SUBJECT = f'context.Variables.GetValueOrDefault<string>("{SUBJECT_VARIABLE}", "")'

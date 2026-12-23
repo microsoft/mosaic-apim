@@ -31,7 +31,11 @@ from mosaic_api.observed import ObservedModelDeployment, ObservedProduct
 from mosaic_api.repositories import GatewayRepository, ModelEndpointRepository
 
 
-async def refresh_policy_gateway(client: ApimClient, gateway: Gateway) -> Gateway:
+async def refresh_policy_gateway(
+    client: ApimClient, gateway: Gateway, *, identity: bool = False
+) -> Gateway:
+    """The gateway with the tier it has now and, with ``identity``, the identity it has now."""
+
     service = await client.get_service()
     if service is None:
         raise UpstreamNotFoundError(
@@ -39,13 +43,13 @@ async def refresh_policy_gateway(client: ApimClient, gateway: Gateway) -> Gatewa
             details={"gatewayId": gateway.id},
         )
     observed = capabilities_from_service(service)
+    read = ["sku_name", "sku_capacity"]
+    if identity:
+        read += ["principal_id", "identity_observed", "principal_system_assigned"]
     return gateway.model_copy(
         update={
             "capabilities": gateway.capabilities.model_copy(
-                update={
-                    "sku_name": observed.sku_name,
-                    "sku_capacity": observed.sku_capacity,
-                }
+                update={name: getattr(observed, name) for name in read}
             ),
         }
     )

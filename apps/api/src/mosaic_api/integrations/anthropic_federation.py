@@ -15,14 +15,17 @@ from collections.abc import Iterable
 from mosaic_api.domain import (
     AnthropicSignIn,
     Gateway,
+    GatewayTier,
     ModelEndpoint,
     PolicyFacet,
     PolicyFacetKind,
     PolicySection,
+    gateway_tier,
 )
 from mosaic_api.errors import ConflictError, ValidationError
 from mosaic_api.integrations.anthropic import ANTHROPIC_ORIGIN
 from mosaic_api.integrations.token_exchange import (
+    NO_CACHE_MESSAGE,
     ExchangeStep,
     TokenExchange,
     append_token_exchange,
@@ -140,6 +143,34 @@ def sign_in_notices(gateway: Gateway) -> list[str]:
     ]
 
 
+def sign_in_identity(gateway: Gateway) -> str:
+    """The object ID a gateway shows Anthropic, or why it has none, as a ``ValidationError``.
+
+    The policy names no identity, so API Management uses the system-assigned one. MOSAIC may have
+    read another: a gateway that has only user-assigned identities can't sign in here.
+    """
+
+    capabilities = gateway.capabilities
+    details = {"gatewayId": gateway.id}
+    if gateway_tier(capabilities.sku_name) == GatewayTier.CONSUMPTION:
+        raise ValidationError(
+            f"{gateway.name}: {NO_CACHE_MESSAGE}", details={**details, "reason": "noTokenCache"}
+        )
+    if capabilities.principal_id and capabilities.principal_system_assigned:
+        return capabilities.principal_id
+    read = capabilities.identity_observed and (
+        not capabilities.principal_id or capabilities.principal_system_assigned is not None
+    )
+    raise ValidationError(
+        "The gateway signs in to Anthropic with its system-assigned managed identity, and "
+        f"{gateway.name} has none. Turn it on and re-run the gateway's access check first."
+        if read
+        else f"MOSAIC hasn't read {gateway.name}'s identity yet, so it can't tell whether the "
+        "sign-in rule at Anthropic covers it. Re-run the gateway's access check first.",
+        details={**details, "reason": "gatewayIdentityUnknown"},
+    )
+
+
 def require_covered_gateway(endpoint: ModelEndpoint, gateway: Gateway) -> None:
     """Refuse a gateway the administrator hasn't said the endpoint's sign-in rule covers.
 
@@ -154,18 +185,8 @@ def require_covered_gateway(endpoint: ModelEndpoint, gateway: Gateway) -> None:
             "one. Remove it and register it again.",
             details={"modelEndpointId": endpoint.id},
         )
-    identity = gateway.capabilities.principal_id
-    details = {"modelEndpointId": endpoint.id, "gatewayId": gateway.id}
-    if not identity:
-        raise ValidationError(
-            f"The gateway signs in to Anthropic with its managed identity, and {gateway.name} has "
-            "none. Turn on its system-assigned managed identity and re-run its access check first."
-            if gateway.capabilities.identity_observed
-            else f"MOSAIC hasn't read {gateway.name}'s identity yet, so it can't tell whether the "
-            "sign-in rule at Anthropic covers it. Re-run the gateway's access check first.",
-            details={**details, "reason": "gatewayIdentityUnknown"},
-        )
-    details["objectId"] = identity
+    identity = sign_in_identity(gateway)
+    details = {"modelEndpointId": endpoint.id, "gatewayId": gateway.id, "objectId": identity}
     ticked = next((item for item in federation.gateways if item.gateway_id == gateway.id), None)
     if ticked is None:
         raise ConflictError(
@@ -177,7 +198,7 @@ def require_covered_gateway(endpoint: ModelEndpoint, gateway: Gateway) -> None:
     if ticked.object_id.casefold() != identity.casefold():
         raise ConflictError(
             f"{gateway.name}'s identity changed after it was ticked on {endpoint.name}. Add its "
-            f"new object ID {identity} to the rule in the Claude Console, then tick the gateway on "
-            "the endpoint again.",
+            f"new object ID {identity} to the rule in the Claude Console and re-run the gateway's "
+            "access check. Then tick the gateway on the endpoint again.",
             details={**details, "reason": "gatewayIdentityChanged"},
         )

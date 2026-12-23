@@ -820,7 +820,8 @@ Claude Console.
 ### Sign in to Anthropic without a key
 
 The gateway shows Anthropic its own Azure identity and gets a token that lasts a day at most, so there
-is no key to store or rotate. A rule in your Claude Console says which identities may do that.
+is no key to store or rotate. A rule in your Claude Console says which identities may do that. The identity
+is always the gateway's **system-assigned** one, so turn that on in Azure first.
 
 > You can register these endpoints and review their models now. **Apply stays off** until the sign-in has
 > been [proven on a real gateway](verification.md#models-outside-azure). Nothing here has been tested live.
@@ -859,8 +860,12 @@ has the commands.
 It goes by what you tick:
 
 - The review refuses a gateway that isn't ticked, and one whose identity changed after you ticked it. It
-  names the object ID to add to the rule. Tick the gateway on the endpoint's page once you've added it.
+  names the object ID to add to the rule. Choose **Check access** on the gateway if its identity changed, then
+  tick it on the endpoint's page.
+- The review and Apply read the gateway's identity from Azure again, so they notice a new one by themselves.
 - A gateway whose identity MOSAIC hasn't read can't be ticked. Choose **Check access** on the gateway first.
+  You need to do that once for gateways last checked before MOSAIC v0.4.0.
+- A gateway with only user-assigned identities can't be ticked, because the sign-in doesn't use those.
 - If the rule itself is wrong, the first call still fails with a `502`.
 
 One endpoint holds one rule ID. Anthropic recommends a rule for each identity, so for several gateways you
@@ -877,7 +882,8 @@ Azure Government, and that this hasn't been tested from there. The Anthropic API
 guide covers only the commercial address.
 
 **What isn't supported yet:** [model pools](model-pools.md#claude-on-the-anthropic-api) and self-hosted
-gateways. The sign-in settings can't be changed later, and an endpoint can't switch between a key and no
+gateways. Gateways on the Consumption tier can't do it at all: they have no built-in cache to keep the token
+in, so every call would sign in again. The sign-in settings can't be changed later, and an endpoint can't switch between a key and no
 key. Register another one. There's no key, so **Check key** and **Model discovery** aren't offered, and
 MOSAIC never calls Anthropic for these endpoints.
 [ADR 0043](adr/0043-token-exchange-for-other-clouds.md#anthropic) has the design.

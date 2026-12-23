@@ -30,7 +30,7 @@ from mosaic_api.domain import (
 from mosaic_api.errors import ConflictError, NotFoundError, ValidationError
 from mosaic_api.integrations import generative_protocols
 from mosaic_api.integrations.access_policy import render_governed_policy
-from mosaic_api.integrations.anthropic import ANTHROPIC_ORIGIN
+from mosaic_api.integrations.anthropic import ANTHROPIC_ORIGIN, requires_us_processing
 from mosaic_api.integrations.anthropic_federation import (
     GOVERNMENT_NOTICE,
     KEYLESS_ENDPOINT_NOTES,
@@ -42,6 +42,7 @@ from mosaic_api.integrations.anthropic_federation import (
 from mosaic_api.integrations.entra_audiences import FEDERATION_AUDIENCE_REFUSED
 from mosaic_api.integrations.generative_protocols import publication_blockers, runtime_proofs
 from mosaic_api.integrations.policy import PublicationPolicy, render_publication_policy
+from mosaic_api.integrations.token_exchange import NO_CACHE_MESSAGE
 from pydantic import SecretStr
 from pydantic import ValidationError as SchemaError
 from test_anthropic_api import SONNET, SONNET_DECL
@@ -100,10 +101,14 @@ def world() -> KeyWorld:
     return KeyWorld()
 
 
-async def _harness(*, ticked: str | None = APIM_PRINCIPAL_ID) -> KeyHarness:
+async def _harness(
+    *, ticked: str | None = APIM_PRINCIPAL_ID, governed: bool = False, sku: str | None = None
+) -> KeyHarness:
     """A gateway, and a keyless endpoint that lists it with the object ID in ``ticked``."""
 
-    harness = KeyHarness()
+    harness = KeyHarness(governed=governed)
+    if sku is not None:
+        harness.apim.sku_name = sku
     await harness.setup()
     # Reading the harness's own keyed endpoint isn't what these tests count.
     harness.world.secret_reads.clear()
@@ -129,15 +134,22 @@ async def _overwrite(world: KeyWorld, endpoint_id: str, **changes: object) -> Mo
     return changed
 
 
-def _identity(harness: KeyHarness, principal_id: str | None, *, observed: bool = True) -> None:
+def _capabilities(harness: KeyHarness, **changes: object) -> None:
+    """What MOSAIC has saved about the gateway, whatever the gateway says now."""
+
     gateways = harness.world.gateway_repository.gateways
     gateway = gateways[harness.gateway_id]
     gateways[harness.gateway_id] = gateway.model_copy(
-        update={
-            "capabilities": gateway.capabilities.model_copy(
-                update={"principal_id": principal_id, "identity_observed": observed}
-            )
-        }
+        update={"capabilities": gateway.capabilities.model_copy(update=changes)}
+    )
+
+
+async def _cover(harness: KeyHarness, *object_ids: str) -> None:
+    ticked = [{"gatewayId": harness.gateway_id, "objectId": item} for item in object_ids]
+    await harness.world.service.update(
+        ACTOR,
+        harness.endpoint_id,
+        ModelEndpointUpdate.model_validate({"anthropic": {"gateways": ticked}}),
     )
 
 
@@ -251,7 +263,7 @@ async def test_a_gateway_is_ticked_only_with_the_identity_mosaic_has_read(
 
     with pytest.raises(ConflictError, match=f"now {APIM_PRINCIPAL_ID}"):
         await register(known.id, OTHER_IDENTITY)
-    with pytest.raises(ValidationError, match="hasn't read an identity for unread"):
+    with pytest.raises(ValidationError, match="hasn't read unread's identity"):
         await register(unread.id, OTHER_IDENTITY)
     with pytest.raises(NotFoundError):
         await register("gateway-that-never-was", OTHER_IDENTITY)
@@ -299,7 +311,9 @@ async def test_only_the_covered_gateways_and_us_processing_can_change_later(
     rule = "fdrl_01Fictional"
     assert settings(await update(usProcessingOnly=True)) == (True, [], rule)
     ticked = [{"gatewayId": gateway.id, "objectId": APIM_PRINCIPAL_ID}]
-    # Naming the gateways alone doesn't turn US-only processing off.
+    # Only a change that says so turns US-only processing off.
+    for unsaid in ({}, {"gateways": None}, {"usProcessingOnly": None}):
+        assert settings(await update(**unsaid)) == (True, [], rule)
     assert settings(await update(gateways=ticked)) == (True, [gateway.id], rule)
     assert settings(await update(usProcessingOnly=False)) == (False, [gateway.id], rule)
     with pytest.raises(ConflictError, match="identity has changed"):
@@ -314,6 +328,26 @@ async def test_only_the_covered_gateways_and_us_processing_can_change_later(
     for key in ({"credential_secret_uri": SECRET_URI}, {"api_key": SecretStr(KEY)}):
         with pytest.raises(ValidationError):
             await world.service.update(ACTOR, saved.id, ModelEndpointUpdate.model_validate(key))
+
+
+async def test_us_processing_stays_on_an_endpoint_with_a_key_unless_a_change_says_so(
+    world: KeyWorld,
+) -> None:
+    saved = await world.register(
+        endpoint=ANTHROPIC_ORIGIN,
+        deployments=[SONNET_DECL],
+        anthropic=AnthropicSettings(us_processing_only=True),
+    )
+
+    async def update(change: dict[str, object] | None) -> bool:
+        endpoint = await world.service.update(
+            ACTOR, saved.id, ModelEndpointUpdate.model_validate({"anthropic": change})
+        )
+        return requires_us_processing(endpoint)
+
+    assert await update({}) is True
+    assert await update({"gateways": None}) is True
+    assert await update({"usProcessingOnly": False}) is False
 
 
 async def test_an_endpoint_with_a_key_has_no_rule_to_cover_a_gateway(world: KeyWorld) -> None:
@@ -612,15 +646,128 @@ async def test_a_gateway_whose_identity_changed_is_refused_at_review(
 
 
 @pytest.mark.parametrize(
-    ("observed", "message"), [(False, "hasn't read"), (True, "has none. Turn on")]
+    ("observed", "message"), [(False, "hasn't read"), (True, "has none")]
 )
 async def test_a_gateway_without_a_known_identity_is_refused_at_review(
     observed: bool, message: str
 ) -> None:
     harness = await _harness()
     publication_id = await harness.publish(SONNET)
-    _identity(harness, None, observed=observed)
+    _capabilities(
+        harness, principal_id=None, principal_system_assigned=None, identity_observed=observed
+    )
     with pytest.raises(ValidationError, match=message):
+        await harness.service.plan(ACTOR, publication_id)
+
+
+USER_ASSIGNED_ONLY = {
+    "type": "UserAssigned",
+    "userAssignedIdentities": {"/fictional/apim-mi": {"principalId": OTHER_IDENTITY}},
+}
+
+
+async def test_a_gateway_with_only_a_user_assigned_identity_cant_sign_in(
+    confirmed: None,
+) -> None:
+    """The policy names no identity, so the gateway would have none to show Anthropic."""
+
+    harness = await _harness()
+    publication_id = await harness.publish(SONNET)
+    harness.apim.identity = USER_ASSIGNED_ONLY
+    with pytest.raises(ValidationError, match=r"system-assigned managed identity, and .* has none"):
+        await harness.service.plan(ACTOR, publication_id)
+
+    # It can't be ticked either, with the identity MOSAIC did read.
+    await harness.gateways.preflight(ACTOR, harness.gateway_id)
+    with pytest.raises(ValidationError, match="has none") as refused:
+        await _cover(harness, OTHER_IDENTITY)
+    assert refused.value.details["reason"] == "gatewayIdentityUnknown"
+
+
+async def test_an_identity_read_before_mosaic_recorded_its_kind_is_read_again(
+    confirmed: None,
+) -> None:
+    harness = await _harness()
+    _capabilities(harness, principal_system_assigned=None)
+    with pytest.raises(ValidationError, match="Re-run the gateway's access check"):
+        await _cover(harness, APIM_PRINCIPAL_ID)
+    # A live review reads the gateway itself, so it doesn't need that.
+    publication_id = await harness.publish(SONNET)
+    assert (await harness.service.plan(ACTOR, publication_id)).executable is True
+
+
+async def test_an_identity_replaced_in_azure_is_noticed_without_an_access_check(
+    confirmed: None,
+) -> None:
+    harness = await _harness()
+    publication_id = await harness.publish(SONNET)
+    plan = await harness.service.plan(ACTOR, publication_id)
+
+    harness.apim.identity = {"type": "SystemAssigned", "principalId": OTHER_IDENTITY}
+
+    for attempt in (
+        harness.service.apply(ACTOR, publication_id, plan.id),
+        harness.service.plan(ACTOR, publication_id),
+    ):
+        with pytest.raises(ConflictError, match=f"new object ID {OTHER_IDENTITY}"):
+            await attempt
+    assert harness.apim.written == {}
+
+
+async def test_a_gateway_unticked_while_apply_runs_its_checks_is_refused(confirmed: None) -> None:
+    harness = await _harness()
+    publication_id = await harness.publish(SONNET)
+    plan = await harness.service.plan(ACTOR, publication_id)
+
+    async def untick() -> None:
+        await _cover(harness)
+
+    with pytest.raises(ConflictError, match="doesn't list"):
+        await harness.service.apply(ACTOR, publication_id, plan.id, authorize=untick)
+    assert harness.apim.written == {}
+    # Nothing was started, so a later Apply isn't held up.
+    await _cover(harness, APIM_PRINCIPAL_ID)
+    run = await harness.apply(publication_id)
+    assert run.status == PublishRunStatus.SUCCEEDED, run.errors
+
+
+async def test_a_consumption_gateway_cant_keep_the_token_so_it_is_refused(
+    confirmed: None,
+) -> None:
+    harness = await _harness(ticked=None, sku="Consumption")
+    offered = {
+        item.model_endpoint_id: item
+        for item in await harness.service.publishable_models(ACTOR, harness.gateway_id)
+        if item.deployment_name == SONNET
+    }
+    refused = offered[harness.endpoint_id]
+    assert (refused.publishable, refused.reviewable) == (False, False)
+    assert refused.unpublishable_reason == NO_CACHE_MESSAGE
+    with pytest.raises(ValidationError, match="no built-in cache"):
+        await harness.publish(SONNET)
+    with pytest.raises(ValidationError, match="no built-in cache"):
+        await _cover(harness, APIM_PRINCIPAL_ID)
+
+    # With a key there is no token to keep, so the same gateway is fine.
+    keyed = await harness.world.register(
+        endpoint=ANTHROPIC_ORIGIN, deployments=[SONNET_DECL], name="Claude with a key"
+    )
+    models = await harness.service.publishable_models(ACTOR, harness.gateway_id)
+    assert [item.publishable for item in models if item.model_endpoint_id == keyed.id] == [True]
+
+
+async def test_a_draft_saved_before_the_proof_still_needs_its_token_limits(
+    request: pytest.FixtureRequest,
+) -> None:
+    harness = await _harness(governed=True, sku="StandardV2")
+    publication_id = await harness.publish(SONNET, governed_access={})
+    publication = await harness.service.get_publication(ACTOR, publication_id)
+    assert publication.enforcement is None
+    assert (await harness.service.plan(ACTOR, publication_id)).executable is False
+
+    request.getfixturevalue("confirmed")
+
+    with pytest.raises(ValidationError, match="Token enforcement is required"):
         await harness.service.plan(ACTOR, publication_id)
 
 

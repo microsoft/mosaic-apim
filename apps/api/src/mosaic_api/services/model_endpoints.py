@@ -107,6 +107,7 @@ from mosaic_api.integrations.anthropic import (
 from mosaic_api.integrations.anthropic_federation import (
     KEYLESS_ENDPOINT_NOTES,
     SETTINGS_COMPLETE_MESSAGE,
+    sign_in_identity,
 )
 from mosaic_api.integrations.anthropic_key_check import ANTHROPIC_KEY_CHECK
 from mosaic_api.integrations.aoai import (
@@ -1173,13 +1174,7 @@ class ModelEndpointService:
                     "use it.",
                     details=details,
                 )
-            identity = gateway.capabilities.principal_id
-            if not identity:
-                raise ValidationError(
-                    f"MOSAIC hasn't read an identity for {gateway.name}, so its object ID can't "
-                    "be in the rule yet. Re-run the gateway's access check first.",
-                    details=details,
-                )
+            identity = sign_in_identity(gateway)
             if identity.casefold() != item.object_id.casefold():
                 raise ConflictError(
                     f"{gateway.name}'s identity has changed. Its object ID is now {identity}. Add "

@@ -1327,16 +1327,7 @@ class PublishingService:
         self._require_writable(gateway)
         resource = gateway.arm_resource()
         client = self._client_factory(resource)
-        settings = publication.governed_access
-        if settings is None or settings.keys_enabled or settings.entra_enabled:
-            gateway = await refresh_policy_gateway(client, gateway)
-            # An external draft could be saved without limits while it was blocked.
-            if settings is None or external:
-                self._require_enforcement_fit(
-                    publication.enforcement,
-                    await publication_policy_capabilities(self._endpoints, publication, gateway),
-                    boundary="plan",
-                )
+        gateway = await self._refreshed(client, publication, endpoint, gateway, boundary="plan")
         runtime = await self._runtime(actor, publication, gateway, endpoint)
         inherited = await self._inherited_review(client, publication, endpoint, gateway, runtime)
         catalog = await load_environment_catalog(self._environments, actor.tenant_id)
@@ -1449,6 +1440,35 @@ class PublishingService:
             )
         )
         return plan
+
+    async def _refreshed(
+        self,
+        client: ApimClient,
+        publication: Publication,
+        endpoint: ModelEndpoint,
+        gateway: Gateway,
+        *,
+        boundary: PolicyBoundary,
+    ) -> Gateway:
+        """The gateway as it is now, once the publication's limits still fit it.
+
+        An endpoint without a key is reached as the gateway's own identity, so that is read again
+        too, even while nobody has access.
+        """
+
+        settings = publication.governed_access
+        serves = settings is None or settings.keys_enabled or settings.entra_enabled
+        keyless = endpoint.is_keyless_anthropic()
+        if serves or keyless:
+            gateway = await refresh_policy_gateway(client, gateway, identity=keyless)
+        # A draft could be saved without limits while it waited for its proof.
+        if serves and (settings is None or endpoint.needs_gateway_proof()):
+            self._require_enforcement_fit(
+                publication.enforcement,
+                await publication_policy_capabilities(self._endpoints, publication, gateway),
+                boundary=boundary,
+            )
+        return gateway
 
     async def _plan_external(
         self, actor: Actor, publication: Publication, endpoint: ModelEndpoint
@@ -2651,15 +2671,7 @@ class PublishingService:
             self._require_external_environment(endpoint, gateway)
         self._require_writable(gateway)
         client = self._client_factory(gateway.arm_resource())
-        settings = publication.governed_access
-        if settings is None or settings.keys_enabled or settings.entra_enabled:
-            gateway = await refresh_policy_gateway(client, gateway)
-            if settings is None or external:
-                self._require_enforcement_fit(
-                    publication.enforcement,
-                    await publication_policy_capabilities(self._endpoints, publication, gateway),
-                    boundary="apply",
-                )
+        gateway = await self._refreshed(client, publication, endpoint, gateway, boundary="apply")
         runtime = await self._runtime(actor, publication, gateway, endpoint)
         inherited = await self._inherited_review(client, publication, endpoint, gateway, runtime)
 
@@ -2743,6 +2755,11 @@ class PublishingService:
 
         if authorize is not None:
             await authorize()
+        if endpoint.is_keyless_anthropic():
+            # An administrator can untick the gateway while the checks above run.
+            require_covered_gateway(
+                await self._load_endpoint(actor, publication.model_endpoint_id), gateway
+            )
         run = self._claim(actor, publication, plan, owner)
         await self._repository.save_publish_run(run)
         await self._mark_applying(publication, run.id)

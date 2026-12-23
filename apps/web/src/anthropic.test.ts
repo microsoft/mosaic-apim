@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 import {
   anthropicModelName,
   blankAnthropicDraft,
+  cannotSignIn,
   currentTicks,
   isAnthropicHost,
+  signInIdentity,
   signInProblems,
   toFederation,
 } from './anthropic'
@@ -93,7 +95,7 @@ describe('signing in to Anthropic without a key', () => {
 
   it('keeps a tick only while the gateway has the identity it was ticked with', () => {
     const gateway = (id: string, principalId: string | null) =>
-      ({ id, capabilities: { principalId } }) as unknown as Gateway
+      ({ id, capabilities: { principalId, principalSystemAssigned: true } }) as unknown as Gateway
     const ticked = ['same', 'changed', 'unread', 'removed'].map((gatewayId) => ({
       gatewayId,
       objectId: IDENTITY,
@@ -104,6 +106,25 @@ describe('signing in to Anthropic without a key', () => {
       gateway('unread', null),
     ]
     expect(currentTicks(ticked, gateways).map((item) => item.gatewayId)).toEqual(['same'])
+  })
+
+  it('signs in only as a system-assigned identity, and never on the Consumption tier', () => {
+    const gateway = (capabilities: Partial<Gateway['capabilities']>) =>
+      ({ capabilities: { identityObserved: true, ...capabilities } }) as unknown as Gateway
+    const system = { principalId: IDENTITY, principalSystemAssigned: true }
+    expect(signInIdentity(gateway(system))).toBe(IDENTITY)
+    expect(cannotSignIn(gateway(system))).toBeNull()
+    for (const [capabilities, why] of [
+      [{ ...system, skuName: 'Consumption' }, /Consumption gateway can’t sign in without a key/],
+      [{ principalId: IDENTITY, principalSystemAssigned: false }, /only user-assigned identities/],
+      [{ principalId: null }, /It has no Azure identity/],
+      // Read before MOSAIC recorded which kind it is, or never read.
+      [{ principalId: IDENTITY }, /hasn’t read its identity yet/],
+      [{ principalId: null, identityObserved: false }, /hasn’t read its identity yet/],
+    ] as const) {
+      expect(signInIdentity(gateway(capabilities))).toBeNull()
+      expect(cannotSignIn(gateway(capabilities))).toMatch(why)
+    }
   })
 
   it('is no endpoint with a key: there is none to check, and it waits for its proof', () => {

@@ -4469,7 +4469,11 @@ describe('ModelsPage model endpoints', () => {
           ...gateway,
           id: `gateway_${name.replaceAll(' ', '_')}`,
           name,
-          capabilities: { ...gateway.capabilities, principalId, identityObserved: principalId !== null },
+          capabilities: {
+            ...gateway.capabilities, principalId,
+            principalSystemAssigned: principalId === null ? null : true,
+            identityObserved: principalId !== null,
+          },
           ...changes,
         }
       }
@@ -4562,6 +4566,12 @@ describe('ModelsPage model endpoints', () => {
           gatewayNamed('Bare gateway', null, {
             capabilities: { ...gateway.capabilities, principalId: null, identityObserved: true },
           }),
+          gatewayNamed('User-assigned gateway', null, {
+            capabilities: {
+              ...gateway.capabilities, principalId: NEW_IDENTITY, principalSystemAssigned: false,
+              identityObserved: true,
+            },
+          }),
         ])
         const dialog = await chooseKeyless(user)
         const list = within(dialog).getByRole('group', { name: 'Gateways this rule covers' })
@@ -4580,6 +4590,10 @@ describe('ModelsPage model endpoints', () => {
         const bare = within(list).getByRole('checkbox', { name: 'Bare gateway' })
         expect(bare).toBeDisabled()
         expect(bare).toHaveAccessibleDescription(/Turn on its system-assigned managed identity/)
+        // The object ID MOSAIC read isn't the one it would sign in as, so it isn't shown to copy.
+        const userAssigned = within(list).getByRole('checkbox', { name: 'User-assigned gateway' })
+        expect(userAssigned).toBeDisabled()
+        expect(userAssigned).toHaveAccessibleDescription(/^It has only user-assigned identities/)
         expect(within(list).getAllByRole('button')).toHaveLength(1)
       })
 
@@ -4631,6 +4645,21 @@ describe('ModelsPage model endpoints', () => {
         ])
       })
 
+      it('can be registered for Azure Government before any of its gateways', { timeout: 15_000 }, async () => {
+        const user = userEvent.setup()
+        api.listGateways.mockResolvedValue([east])
+        api.registerModelEndpoint.mockResolvedValue(keylessEndpoint([]))
+        const dialog = await chooseKeyless(user)
+        await fill(user, dialog, SETTINGS)
+        await user.click(within(dialog).getByRole('radio', { name: 'Azure Government gateways' }))
+        expect(within(dialog).getByText(/No gateway is registered in this cloud yet/)).toBeVisible()
+        await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+
+        await waitFor(() => expect(api.registerModelEndpoint).toHaveBeenCalledTimes(1))
+        const sent = api.registerModelEndpoint.mock.calls[0][0]
+        expect([sent.azureCloud, sent.anthropic.federation.gateways]).toEqual(['government', []])
+      })
+
       it('shows how the endpoint signs in, and no key to check or replace', async () => {
         const user = userEvent.setup()
         api.listGateways.mockResolvedValue([east])
@@ -4652,6 +4681,7 @@ describe('ModelsPage model endpoints', () => {
           expect(within(details).queryByRole('button', { name })).not.toBeInTheDocument()
         }
         expect(screen.queryByText(/Model discovery shows what/)).not.toBeInTheDocument()
+        expect(screen.getByText(/Model pools can't use them yet/)).toBeVisible()
 
         await user.click(within(details).getByRole('button', { name: 'Check configuration' }))
         expect(await screen.findByText(/^The saved settings are complete/)).toBeVisible()

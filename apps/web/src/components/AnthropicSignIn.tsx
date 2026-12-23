@@ -13,7 +13,9 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useId } from 'react'
 import { useMosaicApi } from '../api'
-import { currentTicks, signInProblems, type AnthropicSignInDraft } from '../anthropic'
+import {
+  cannotSignIn, currentTicks, signInIdentity, signInProblems, type AnthropicSignInDraft,
+} from '../anthropic'
 import type { AzureCloud, CoveredGateway, Gateway, ModelEndpoint } from '../types'
 import { ErrorState, Loading } from './AsyncState'
 import { CopyButton } from './CopyButton'
@@ -53,9 +55,7 @@ export function SignInFields({ draft, checked, onChange }: {
   checked: boolean
   onChange: (draft: AnthropicSignInDraft) => void
 }) {
-  const gateways = useGateways()
   const problems = checked ? signInProblems(draft) : {}
-  const clouds = new Set((gateways.data ?? []).map((gateway) => gateway.azureCloud ?? 'commercial'))
   return (
     <>
       <Text size={200} className={styles.muted}>{NO_KEY_NOTE}</Text>
@@ -87,17 +87,16 @@ export function SignInFields({ draft, checked, onChange }: {
             onChange={(_, data) => onChange({ ...draft, entraAudience: data.value })} />
         </Field>
       </div>
-      {(clouds.has('government') || draft.azureCloud === 'government') && (
-        <Field label="Which gateways will call this endpoint?" required>
-          <RadioGroup layout="horizontal" value={draft.azureCloud}
-            // A gateway in one cloud can't use an endpoint registered for the other.
-            onChange={(_, data) =>
-              onChange({ ...draft, azureCloud: data.value as AzureCloud, gateways: [] })}>
-            <Radio value="commercial" label="Azure Commercial gateways" />
-            <Radio value="government" label="Azure Government gateways" />
-          </RadioGroup>
-        </Field>
-      )}
+      {/* Always asked: an endpoint can be registered before its gateways, and its cloud can't change. */}
+      <Field label="Which gateways will call this endpoint?" required>
+        <RadioGroup layout="horizontal" value={draft.azureCloud}
+          // A gateway in one cloud can't use an endpoint registered for the other.
+          onChange={(_, data) =>
+            onChange({ ...draft, azureCloud: data.value as AzureCloud, gateways: [] })}>
+          <Radio value="commercial" label="Azure Commercial gateways" />
+          <Radio value="government" label="Azure Government gateways" />
+        </RadioGroup>
+      </Field>
       {draft.azureCloud === 'government' && (
         <MessageBar intent="warning" layout="multiline">
           <MessageBarBody>
@@ -115,13 +114,9 @@ export function SignInFields({ draft, checked, onChange }: {
 }
 
 function hint(gateway: Gateway, ticked: CoveredGateway | undefined): string | null {
-  const { principalId, identityObserved } = gateway.capabilities
-  if (!principalId) {
-    return identityObserved
-      ? 'It has no Azure identity. Turn on its system-assigned managed identity first.'
-      : 'MOSAIC hasn’t read its identity yet. Open the gateway and choose Check access first.'
-  }
-  return ticked && ticked.objectId.toLowerCase() !== principalId.toLowerCase()
+  const objectId = signInIdentity(gateway)
+  if (!objectId) return cannotSignIn(gateway)
+  return ticked && ticked.objectId.toLowerCase() !== objectId.toLowerCase()
     ? 'Its identity changed after it was ticked. Add this new object ID to the rule, then tick it again.'
     : null
 }
@@ -158,7 +153,7 @@ function CoveredGateways({ ticked, azureCloud, disabled, onChange }: {
       )}
       <div className={styles.gateways}>
         {choices.map((gateway) => {
-          const objectId = gateway.capabilities.principalId
+          const objectId = signInIdentity(gateway)
           const note = hint(gateway, ticked.find((item) => item.gatewayId === gateway.id))
           const described = `${id}-${gateway.id}`
           return (

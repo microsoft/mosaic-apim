@@ -29,6 +29,7 @@ async def test_system_assigned_identity_is_captured(
 
     assert gateway.capabilities.principal_id == APIM_PRINCIPAL_ID
     assert gateway.capabilities.identity_observed is True
+    assert gateway.capabilities.principal_system_assigned is True
 
 
 @pytest.mark.asyncio
@@ -53,6 +54,8 @@ async def test_user_assigned_identity_is_captured(
 
     assert gateway.capabilities.principal_id == USER_ASSIGNED_PRINCIPAL
     assert gateway.capabilities.identity_observed is True
+    # A policy that names no identity can't sign in as this one.
+    assert gateway.capabilities.principal_system_assigned is False
     assert not any("no managed identity" in note for note in gateway.capabilities.notes)
 
 
@@ -72,6 +75,7 @@ async def test_multiple_identities_are_flagged(
 
     # Which identity a policy uses depends on its client ID, which the service description does
     # not reveal, so the ambiguity is surfaced rather than guessed at silently.
+    assert gateway.capabilities.principal_system_assigned is True
     assert any("managed identities" in note for note in gateway.capabilities.notes)
 
 
@@ -84,6 +88,7 @@ async def test_absent_identity_is_recorded_as_observed_and_empty(
     gateway = await _register(fake_apim, gateway_repository)
 
     assert gateway.capabilities.principal_id is None
+    assert gateway.capabilities.principal_system_assigned is None
     # Observed and genuinely absent, which is different from never having been read.
     assert gateway.capabilities.identity_observed is True
     assert any("no managed identity" in note for note in gateway.capabilities.notes)

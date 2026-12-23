@@ -851,6 +851,14 @@ class GatewayCapabilities(MosaicModel):
             "'has no identity', and the two must not be reported the same way."
         ),
     )
+    principal_system_assigned: bool | None = Field(
+        default=None,
+        description=(
+            "Whether ``principal_id`` is the system-assigned identity, the one a policy signs in "
+            "as when it names none. A missing value beside a ``principal_id`` means the gateway "
+            "hasn't been read since MOSAIC started recording it."
+        ),
+    )
     virtual_network_type: str | None = Field(
         default=None,
         description=(
@@ -1550,7 +1558,14 @@ class AnthropicSettings(MosaicModel):
 class AnthropicSettingsUpdate(MosaicModel):
     """What can change on a registered endpoint. How it signs in to Anthropic can't."""
 
-    us_processing_only: bool = False
+    us_processing_only: bool | None = Field(
+        default=None,
+        exclude_if=_unset,
+        description=(
+            "Whether every message must be processed in the United States. Leave it out to change "
+            "nothing."
+        ),
+    )
     gateways: list[CoveredGateway] | None = Field(
         default=None,
         max_length=MAX_COVERED_GATEWAYS,

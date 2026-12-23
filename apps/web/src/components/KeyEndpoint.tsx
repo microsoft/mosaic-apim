@@ -38,6 +38,7 @@ import {
   blankDeclaration,
   effectiveShape,
   isExternalModelProvider,
+  isKeylessAnthropic,
   shapesFor,
   suggestedShape,
   type DeclarationDraft,
@@ -603,7 +604,8 @@ export function DeclaredDeploymentsCard({
   const bedrock = endpoint.provider === 'awsBedrock'
   const company = keyCheckCompany(endpoint.provider)
   const family = endpoint.provider === 'anthropic' ? 'Claude' : company
-  const poolable = !isExternalModelProvider(endpoint.provider)
+  // An endpoint without a key can't be in a pool, whichever company runs its models.
+  const poolable = !isExternalModelProvider(endpoint.provider) && !isKeylessAnthropic(endpoint)
   const external = company !== null || endpoint.provider === 'googleVertex' || endpoint.compatibleChat === true
   const endpointPools = useEndpointPools(endpoint.id)
   const deploymentPools = useMemo(

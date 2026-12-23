@@ -91,6 +91,11 @@ endpoint has either a key, as in [ADR 0039](0039-anthropic-api.md), or these set
   review, and Apply, refuse a gateway that isn't ticked or whose object ID has changed, and name the one to
   add. A tick is a statement and not proof: if the rule is wrong, the first call gets the 502. The form and
   the review say so.
+- **The identity is the system-assigned one**, because the policy names none and that's what API Management
+  then uses. MOSAIC records which kind it read, and doesn't let a gateway with only user-assigned identities
+  be ticked. A review that can be applied, and Apply, read the identity from Azure again. Apply also reads
+  the ticks again just before it starts. An untick after that is the same as one after the model is
+  published: it doesn't stop the model.
 - The gateways can be changed on a registered endpoint. The IDs can't, because another rule is another
   endpoint.
 - **Azure Government gateways are allowed, with a warning.** No key is kept there, and where the data may go
@@ -108,8 +113,8 @@ endpoint has either a key, as in [ADR 0039](0039-anthropic-api.md), or these set
 - A rule that's changed or turned off at the provider has no effect until the gateway's cached token
   expires. For Anthropic that can be up to a day, so the guide recommends a one-hour lifetime.
 - The first call after a token expires is slower by the exchange, usually well under a second.
-- Consumption gateways can't use this, because they have no built-in cache. They already can't
-  publish these models, because they have no token limits.
+- Consumption gateways can't use this, because they have no built-in cache. MOSAIC refuses Anthropic
+  without a key on them. They already can't publish Vertex AI models, because they have no token limits.
 - Everything here is tested offline only. Apply stays off for Vertex AI until its three proofs are
   recorded, and for Anthropic without a key until its one is.
 
