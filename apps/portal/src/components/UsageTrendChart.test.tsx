@@ -22,6 +22,11 @@ function axisLabels(container: HTMLElement) {
   return Array.from(container.querySelectorAll('.chart-axis span')).map((label) => label.textContent)
 }
 
+// The labels a narrow chart keeps. index.css hides the spare ones.
+function narrowAxisLabels(container: HTMLElement) {
+  return Array.from(container.querySelectorAll('.chart-axis span:not(.axis-spare)')).map((label) => label.textContent)
+}
+
 describe('UsageTrendChart', () => {
   it('labels every fifth day of a month, ending on the latest', () => {
     const { container } = render(<UsageTrendChart points={dailyPoints(30)} />)
@@ -33,6 +38,20 @@ describe('UsageTrendChart', () => {
     const { container } = render(<UsageTrendChart points={dailyPoints(7)} />)
 
     expect(axisLabels(container)).toEqual(['Aug 31', 'Sep 1', 'Sep 2', 'Sep 3', 'Sep 4', 'Sep 5', 'Sep 6'])
+  })
+
+  it('marks every other date as spare on a narrow chart, but never the latest', () => {
+    const month = render(<UsageTrendChart points={dailyPoints(30)} />)
+    expect(narrowAxisLabels(month.container)).toEqual(['Sep 9', 'Sep 19', 'Sep 29'])
+
+    const week = render(<UsageTrendChart points={dailyPoints(7)} />)
+    expect(narrowAxisLabels(week.container)).toEqual(['Aug 31', 'Sep 2', 'Sep 4', 'Sep 6'])
+  })
+
+  it('keeps every date when a few fit on a narrow chart', () => {
+    const { container } = render(<UsageTrendChart points={dailyPoints(4)} />)
+
+    expect(narrowAxisLabels(container)).toEqual(['Aug 31', 'Sep 1', 'Sep 2', 'Sep 3'])
   })
 
   it('can show tokens grouped by resource in an accessible table', async () => {
