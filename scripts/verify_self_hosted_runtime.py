@@ -34,7 +34,7 @@ except ModuleNotFoundError:  # Run as a file, the scripts folder itself is on th
 
 VERSION = "1.0"
 FORMAT = "mosaic-self-hosted-proof/1"
-RULES = {"model": "self-hosted-chat/1", "mcp": "self-hosted-mcp/1"}
+RULES = {"model": "self-hosted-chat/2", "mcp": "self-hosted-mcp/2"}
 # A private model server, by what protects it. Only the second is protected by its network alone.
 PRIVATE_RULES = "self-hosted-openai-chat/1"
 PRIVATE_BOUNDARY_RULES = "self-hosted-openai-chat-boundary/1"

@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { usePortalApi } from '../api'
 import { formatNumber } from '../entitlement-format'
 import type { PersonalBudget, PersonalBudgetLimit } from '../types'
-import { formatCurrency } from '../usage-format'
+import { atLeast, formatCurrency } from '../usage-format'
 
 const PERIODS = { day: 'today', week: 'this week', month: 'this month' } as const
 const LEVELS = {
@@ -16,10 +16,10 @@ const LEVELS = {
 const NOT_PRICED = { label: 'Not fully priced', color: 'informative' } as const
 
 /** "$12.50 of $50.00 today", "250,000 of 2,000,000 tokens this week", "At least $20.00 of $100.00 today" */
-function usedText({ used, amount, unit, period, lowerBound }: PersonalBudgetLimit) {
+function usedText({ used, amount, unit, period, lowerBound, bestEffort }: PersonalBudgetLimit) {
   const format = (value: number) => (unit === 'usd' ? formatCurrency(value, 'USD') : formatNumber(value))
   const tokens = unit === 'tokens' ? ' tokens' : ''
-  return `${used === null ? 'Not priced, out' : `${lowerBound ? 'At least ' : ''}${format(used)}`} of ${format(amount)}${tokens} ${PERIODS[period]}`
+  return `${used === null ? 'Not priced, out' : atLeast(format(used), lowerBound || bestEffort)} of ${format(amount)}${tokens} ${PERIODS[period]}`
 }
 
 // Budgets reset at midnight UTC, so the reset is a UTC date, not a local one.
@@ -71,7 +71,7 @@ export function PersonalBudgets({ alertsOnly = false }: { alertsOnly?: boolean }
               <div key={`${limit.unit}:${limit.period}`} className="personal-budget-limit">
                 <Text>{usedText(limit)}</Text>
                 <ProgressBar
-                  aria-label={`${budget.costCenter.name}, ${PERIODS[limit.period]}: ${limit.lowerBound ? 'at least ' : ''}${Math.floor((limit.share ?? 0) * 100)}% of your ${limit.unit === 'usd' ? 'dollar' : 'token'} budget used`}
+                  aria-label={`${budget.costCenter.name}, ${PERIODS[limit.period]}: ${limit.lowerBound || limit.bestEffort ? 'at least ' : ''}${Math.floor((limit.share ?? 0) * 100)}% of your ${limit.unit === 'usd' ? 'dollar' : 'token'} budget used`}
                   value={Math.min(limit.share ?? 0, 1)}
                   max={1}
                   thickness="large"
@@ -82,6 +82,9 @@ export function PersonalBudgets({ alertsOnly = false }: { alertsOnly?: boolean }
             ))}
             {partial && (
               <Text size={200}>Some of your usage has no price, so you may have used more of your dollar budget than this shows.</Text>
+            )}
+            {budget.limits.some((limit) => limit.bestEffort) && (
+              <Text size={200}>Some of your calls go through a gateway whose reports can be lost, so you may have used more than this shows.</Text>
             )}
             {note && <Text size={200}>{note}</Text>}
           </article>

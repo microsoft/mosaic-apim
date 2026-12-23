@@ -516,7 +516,10 @@ Utilization is blank for a model Learn has no figures for.
 On the **Cost** tab, choose **Chargeback by month** under **Export**, then **Export CSV**. The file
 has one row per month, party, model, deployment, and endpoint, with requests, prompt, completion,
 and total tokens, cost, and whether the row was priced fully, partly, or not at all. A note says
-why a row isn't fully priced. **Cost by deployment** exports the Cost tab's deployments table.
+why a row isn't fully priced. The last column, **May be missing calls**, is `true` when a self-hosted
+gateway served some of the row's calls, so its figures are
+[a minimum](usage-analytics.md#at-least). **Cost by deployment** exports the Cost tab's deployments
+table.
 
 A grant's calls are charged to its subject: the person, application, or security group it was
 granted to, with its Entra object ID. The **Cost center** and **Cost center name** columns after

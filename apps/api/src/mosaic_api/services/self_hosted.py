@@ -46,8 +46,9 @@ from mosaic_api.integrations.private_hosts import PrivateAddress, admit_private_
 from mosaic_api.repositories import GatewayRepository
 
 SELF_HOSTED_IMAGE = "2.13.2"
-RUNTIME_RULES = "self-hosted-chat/1"
-MCP_RUNTIME_RULES = "self-hosted-mcp/1"
+# Version 2 added the traces and token metric MOSAIC counts usage from. See ADR 0044.
+RUNTIME_RULES = "self-hosted-chat/2"
+MCP_RUNTIME_RULES = "self-hosted-mcp/2"
 # A private model server the gateway signs in to, and one that only its network protects.
 PRIVATE_CHAT_RULES = "self-hosted-openai-chat/1"
 PRIVATE_CHAT_BOUNDARY_RULES = "self-hosted-openai-chat-boundary/1"
@@ -410,7 +411,10 @@ def fingerprint(value: object) -> str:
 
 
 def runtime_fingerprint(runtime: SelfHostedGateway) -> str:
-    return fingerprint(runtime.model_dump(mode="json", exclude={"mcp_discovery_link", "etag"}))
+    # Where usage is counted from changes nothing a proof run measured.
+    return fingerprint(
+        runtime.model_dump(mode="json", exclude={"mcp_discovery_link", "usage_source", "etag"})
+    )
 
 
 @dataclass(frozen=True)

@@ -56,6 +56,7 @@ from mosaic_api.services.self_hosted import (
     PRIVATE_CHAT_RULES,
     recorded_evidence,
 )
+from mosaic_api.services.telemetry import published_apis
 from pydantic import ValidationError as SchemaError
 from test_governed_lifecycle import ACTOR, PUBLICATION_ENFORCEMENT, USER, Harness
 from test_key_publishing import GATEWAY_KEY, forwarded
@@ -590,6 +591,17 @@ async def test_a_private_vllm_server_is_published_through_its_gateway(
     assert forward is not None
     assert forward.attrib == {"buffer-response": "false", "follow-redirects": "false"}
     assert not any(path.startswith("products/") for path in plant.harness.apim.write_paths("PUT"))
+
+    # Its calls are counted under the gateway that serves them, with their tokens.
+    apis = await published_apis(plant.harness.gateways, ACTOR.tenant_id)
+    assert not any(api.api_name == API for found in apis.managed.values() for api in found)
+    [counted] = apis.self_hosted[plant.runtime.id]
+    assert (counted.api_name, counted.is_llm) == (API, True)
+    assert counted.deployment_key == f"{publication.model_endpoint_id}/{MODEL}"
+    outcome = ET.fromstring(api_xml).findtext("outbound/trace/message")
+    assert outcome is not None and f" n={API} f=" in outcome
+    [metric] = ET.fromstring(plant.fragment()).iter("llm-emit-token-metric")
+    assert [item.attrib["name"] for item in metric][-3:] == ["Grant", "Api", "Runtime"]
 
     portal = plant.harness.keys()
     portal._self_hosted_evidence = recorded_evidence(plant.harness.gateways)

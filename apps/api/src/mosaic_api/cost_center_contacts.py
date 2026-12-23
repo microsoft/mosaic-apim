@@ -34,6 +34,8 @@ class ContactBudget(MosaicModel):
     used: float | None = None
     unpriced_tokens: int = 0
     blocked: bool = False
+    # Whether the spend covers a self-hosted gateway, whose calls can go unreported.
+    best_effort: bool = False
     evaluated_at: datetime | None = None
 
 
@@ -42,6 +44,8 @@ class ContactFigures(MosaicModel):
     total_tokens: int
     # None when MOSAIC has no price for it, which is never the same as $0.
     cost: float | None = None
+    # Whether they cover a self-hosted gateway, so they're at least this much.
+    best_effort: bool = False
 
 
 class ContactSummary(MosaicModel):
@@ -127,6 +131,8 @@ class ContactLimit(MosaicModel):
     used_tokens: int | None = None
     used_calls: int | None = None
     used: float | None = None
+    # Whether a self-hosted gateway serves some of it, so its use is at least this much.
+    best_effort: bool = False
 
 
 class ContactBudgets(MosaicModel):

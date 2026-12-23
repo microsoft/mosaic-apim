@@ -4,7 +4,8 @@ This guide is for administrators who run MOSAIC. It explains how MOSAIC measures
 model APIs and MCP servers it governs, how to set up a gateway so that its use can be measured, how
 current the figures are, and what each one means. The README's
 [Usage and analytics](analytics-reference.md#usage-and-analytics) section lists the views and routes, and
-[ADR 0019](adr/0019-usage-telemetry.md) records the design. [Pricing](pricing.md) explains how
+[ADR 0019](adr/0019-usage-telemetry.md) records the design, and
+[ADR 0044](adr/0044-self-hosted-usage.md) covers self-hosted gateways. [Pricing](pricing.md) explains how
 MOSAIC turns the usage into cost.
 
 ## How MOSAIC measures usage
@@ -53,6 +54,11 @@ A pool's policy also writes a `mosaic-attempt v=1` trace after each attempt, nam
 the backend, host, and path it called, and the status it got. The rollup job ignores these traces.
 A pool's **Health** card in the console queries the workspace for them when it opens, as a
 gateway's **Telemetry** check does, and needs the same Monitoring Reader role.
+
+A [self-hosted gateway](self-hosted-gateways.md) sends none of these logs. The same job counts its
+calls from the traces and token metric it sends to Application Insights, once an administrator
+[sets that up](self-hosted-gateways.md#count-its-usage). Each self-hosted gateway is read and kept
+apart, so one that can't be read never changes another gateway's figures.
 
 ## Set up a gateway
 
@@ -257,13 +263,14 @@ one reads a gateway at a time.
 
 A re-read never lowers a day's figures. If a day before yesterday comes back with fewer calls than
 MOSAIC holds, because the workspace has since deleted some of its logs, MOSAIC keeps what it has.
-Otherwise the re-read replaces the day. Monthly totals are never lowered either. This makes a
-backfill safe to run at any time, and useful after a fix. For example, once a grant's subscription
-is recorded, a backfill links the calls its key made before, which the **Unattributed** tab listed
-under **Unknown key**. Calls linked by their trace don't need a backfill. Days rolled up before
-MOSAIC stopped counting tokens for calls the model never served keep those tokens until they're
-read again: today and yesterday at the next rollup, and older days with a backfill, while the
-workspace still holds their logs.
+Otherwise the re-read replaces the day. For a self-hosted gateway, whose tokens arrive apart from
+its calls, a day is also kept if its tokens, or any one grant's figures, would go down. Monthly
+totals are never lowered either. This makes a backfill safe to run at any time, and useful after a
+fix. For example, once a grant's subscription is recorded, a backfill links the calls its key made
+before, which the **Unattributed** tab listed under **Unknown key**. Calls linked by their trace
+don't need a backfill. Days rolled up before MOSAIC stopped counting tokens for calls the model
+never served keep those tokens until they're read again: today and yesterday at the next rollup,
+and older days with a backfill, while the workspace still holds their logs.
 
 If a query fails, MOSAIC stops that gateway's cycle, records the error, and tries again at the next
 interval.
@@ -286,6 +293,27 @@ The time range decides how the figures are grouped. All times are UTC.
   says so, and suggests **Last 12 months**.
 
 ## What the figures mean
+
+### “At least”
+
+A figure marked **At least** includes a [self-hosted gateway](self-hosted-gateways.md). That
+gateway sends no resource logs, so MOSAIC counts its calls from the traces and metrics it sends to
+Application Insights. Microsoft doesn't guarantee that all of them arrive, and one that's lost is
+never sent again. The true figure is the one shown, or more.
+
+- **Totals** are marked when anything in them could be missing calls, even if none was counted.
+  Apply a filter that leaves the self-hosted gateway out, and the mark goes.
+- **Rows** are marked for the API, its deployment, and the people, grants, and cost centers that
+  use it. A deployment that an Azure-managed gateway also calls is marked too.
+- **An API that has since moved** to an Azure-managed gateway is marked only in ranges that reach
+  back to when the self-hosted gateway served it.
+- **Budgets** show spend as a minimum, but act on it as it stands. Raising a budget still lifts a
+  block, because no better figure will arrive later.
+- **Rates** such as the error rate leave out calls that never reported how they ended. They're not
+  minimums, so they have no mark.
+
+A self-hosted gateway that MOSAIC doesn't read yet has no figures of its own. The portal says its
+calls aren't counted, and the Limits tab shows its use as unknown. Neither shows zero.
 
 ### Calls
 
@@ -346,7 +374,8 @@ is still to be confirmed, and MOSAIC counts no tokens for that call either way.
 **Models** are the ones the LLM log names. A call the model served whose LLM log names none still
 counts under a model: the one MOSAIC observed the API's deployment serving, or else the deployment's
 name. For an API MOSAIC only adopted, whose deployment it doesn't know, that's **Unknown model**.
-So the models add up to the same tokens as the APIs.
+So the models add up to the same tokens as the APIs. A self-hosted gateway never names the model,
+so its calls count under the one its API's deployment serves, including calls that failed.
 
 **Latency** is the gateway's total time for a call, sorted into buckets: under 100, 250, and 500
 milliseconds, under 1, 2, 5, 10, 30, and 60 seconds, and longer. P50, P95, and P99 are estimated
@@ -442,6 +471,8 @@ Access hygiene always covers the last 30 days, whatever range is chosen.
 - **Unused grants** had no calls. MOSAIC judges a grant only when its gateway's figures cover the
   whole 30 days and are at most a day old, and the grant is older than the 30 days. **Last used**
   looks back 12 months.
+- Grants that a self-hosted gateway serves are never listed as unused, and nor are their keys. Calls
+  to them can go unreported, and the gateway's traces don't say whether a call used a key.
 - **Unused keys** belong to grants whose calls all came with a token, while keys are turned on.
   Consider turning keys off.
 - **Untracked grants** are grants MOSAIC can't measure: grants to MOSAIC groups, because the gateway
@@ -456,7 +487,8 @@ its characters correctly. A cell that starts with `=`, `+`, `-`, or `@` gets a l
 so a spreadsheet doesn't run it as a formula. The file is named for the table and its first and
 last day, such as `mosaic-people-20260901-20260930.csv`. Tables that show cost export a
 **Cost (USD)** column, empty where MOSAIC has no price, and the Cost tab also exports a chargeback
-by month. **Model use through MCP servers** exports as `mosaic-onBehalf-<first>-<last>.csv`, with
+by month. Tables of use end with a **May be missing calls** column, which is `true` where the console
+says [At least](#at-least). **Model use through MCP servers** exports as `mosaic-onBehalf-<first>-<last>.csv`, with
 each person's and application's name and object ID beside the MCP server. The chargeback splits an
 application's grant into a row for each person its model calls were made for, still charged to the
 application's cost center. [Pricing](pricing.md#chargeback) explains its columns.
@@ -518,7 +550,8 @@ for it.
 The workspace bills ingestion by the gigabyte. Each governed call adds one row to the gateway log,
 and a model call adds at least one row to the LLM log. Logging no headers or bodies keeps the rows
 small. The bootstrap gateway's Application Insights diagnostic logs at Information too, so each
-governed call also adds a trace there. To stop them, set that diagnostic's verbosity to Error.
+governed call also adds a trace there. To stop them, set that diagnostic's verbosity to Error, unless
+self-hosted gateways use it: MOSAIC counts their calls from those traces, at least two for each call.
 What the calls themselves cost is in the Cost tab, described in [Pricing](pricing.md).
 
 The rollups store totals, not calls. Their size grows with the number of callers and APIs, not with

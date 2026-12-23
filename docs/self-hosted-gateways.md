@@ -9,7 +9,8 @@
 - [Run the verifier](#run-the-verifier)
 - [Record a proof run](#record-a-proof-run)
 - [Renew, revoke and unpublish](#renew-revoke-and-unpublish)
-- [What MOSAIC doesn't measure](#what-mosaic-doesnt-measure)
+- [Count its usage](#count-its-usage)
+- [What the figures can't tell you](#what-the-figures-cant-tell-you)
 
 A self-hosted gateway is the API Management runtime running in your own Kubernetes cluster. You
 publish to it when callers, or the servers they call, sit on a network that traffic shouldn't
@@ -202,13 +203,53 @@ against it. If you can't:
 - If the gateway resource itself was deleted from API Management, MOSAIC can't plan the publication,
   so it can't close it either.
 
-## What MOSAIC doesn't measure
+## Count its usage
 
-- **Usage and spending.** The self-hosted gateway doesn't send resource logs to Azure, which is where
-  MOSAIC reads usage from. Its calls are missing from the dashboards, the portal's usage report and
-  budget totals. A budget block that other traffic causes does reach it.
-- **Exact totals across gateways.** Each gateway counts its own limits. Someone with access through
-  two gateways has each gateway's limit.
-- **Exact streaming tokens.** API Management estimates them.
+A self-hosted gateway doesn't send the Azure resource logs that MOSAIC reads for other gateways. It
+can report to Application Insights, so MOSAIC counts its calls from there. Once you choose the
+resource, its calls appear in the Dashboard, Analytics, budgets and the portal's usage report.
 
-[ADR 0035](adr/0035-self-hosted-evidence.md) records why the gate works this way.
+1. Open **Gateways**, **Self-hosted gateways**, and choose the gateway.
+2. Under **Usage**, select **Set up usage reporting**.
+3. Choose the Application Insights resource. MOSAIC suggests the one API Management already sends to.
+4. Read the checks, and fix any that need attention. You can start before they all pass.
+5. Select **Start counting this gateway**.
+
+MOSAIC reads back as far as its other usage history, up to 90 days by default. It then reads again
+every 15 minutes.
+
+| Check | If it doesn't pass |
+| --- | --- |
+| MOSAIC can read it | Give MOSAIC's identity Monitoring Reader on the Application Insights resource. The check shows the command |
+| Calls are arriving | Connect Application Insights in API Management, for **All APIs** or for each API, with verbosity at **Information**. An API applied before MOSAIC could count it has to be [proven again](#applied-before-mosaic-counted-usage) |
+| Token counts are arriving | Add `"metrics": true` to API Management's [Application Insights diagnostic](https://learn.microsoft.com/azure/api-management/api-management-howto-app-insights#emit-custom-metrics), and turn on custom metrics with dimensions in Application Insights |
+| Application Insights keeps every call it gets | Set the resource's data sampling to 100% |
+
+To read another resource, or to stop, select **Change**. Calls already counted stay in every report.
+
+### Applied before MOSAIC counted usage
+
+The policies on these gateways now report each call, so the verifier's rules changed to version 2.
+Proof runs recorded before that don't count. An API that was already open keeps serving calls, but
+its connection details are withheld, new callers can't be added, and its calls aren't counted.
+
+To bring it up to date, prove it again [from closed to open](#from-closed-to-open): disable every
+grant and apply, run the closed stage, then qualify and open it. Nobody else can call it meanwhile.
+
+## What the figures can't tell you
+
+- **Every call.** Microsoft doesn't guarantee that everything a self-hosted gateway reports arrives.
+  If it loses its connection to Azure, some calls are never reported. MOSAIC marks each figure this
+  affects with [At least](usage-analytics.md#at-least).
+- **When a budget is spent, exactly.** A budget acts on the calls that were reported, so it can let
+  through more than its amount. A block does reach the gateway.
+- **Tokens for more than 100 grants.** Application Insights keeps 100 values for each dimension of the
+  token metric, and drops the rest without an error. Those calls count, but their tokens and cost
+  don't.
+- **Exact streaming tokens.** API Management estimates them, and a stream that breaks off can be
+  counted wrong.
+- **One limit across gateways.** Each gateway counts its own limits. Someone with access through two
+  gateways has each gateway's limit.
+
+[ADR 0035](adr/0035-self-hosted-evidence.md) records why the gate works this way, and
+[ADR 0044](adr/0044-self-hosted-usage.md) records how usage is counted.

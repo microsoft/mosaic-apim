@@ -406,6 +406,8 @@ export interface BudgetStatus {
   forecastUsed: number | null
   through: string | null
   unpricedTokens: number
+  /** A self-hosted gateway is included, so the figures are at least this much. */
+  bestEffort?: boolean
   crossed: number[]
   blocked: boolean
   blockedAt: string | null
@@ -469,6 +471,8 @@ export interface RoleLimitStatus extends RoleLimit {
   share: number | null
   /** Some of their usage has no price, so they used at least `used`, or an unknown amount. */
   lowerBound: boolean
+  /** Some of their calls may not have been reported, so they used at least `used`. */
+  bestEffort?: boolean
   resetsAt: string
 }
 
@@ -3434,6 +3438,8 @@ export interface AnalyticsRankRow {
   requestShare: number | null
   tokenShare: number | null
   cost?: number | null
+  /** A self-hosted gateway is included, so the figures are at least this much. */
+  bestEffort?: boolean
 }
 
 export interface AnalyticsGatewayHealth {
@@ -3465,6 +3471,8 @@ export interface AnalyticsReport {
   window: AnalyticsWindow
   freshness: UsageFreshness
   notes: string[]
+  /** A self-hosted gateway is included, so the figures are at least this much. */
+  bestEffort?: boolean
 }
 
 export interface AnalyticsOverview extends AnalyticsReport {
@@ -3494,6 +3502,8 @@ export interface AnalyticsUsage {
   tokenShare: number | null
   /** US dollars at list prices. Null when the row can't be priced or carries no tokens. */
   cost?: number | null
+  /** A self-hosted gateway is included, so the figures are at least this much. */
+  bestEffort?: boolean
 }
 
 export interface AnalyticsConsumerRow extends AnalyticsUsage {
@@ -3721,6 +3731,8 @@ export interface AnalyticsLimitUse {
 
 export interface AnalyticsLimitRow {
   key: string
+  /** A self-hosted gateway is included, so the figures are at least this much. */
+  bestEffort?: boolean
   entitlementId: string
   subjectKind: EntitlementSubjectKind
   subjectLabel: string
@@ -3880,6 +3892,49 @@ export interface GatewayTelemetry {
   rollup: RollupStatus | null
 }
 
+export type RuntimeUsageState = 'notCounted' | 'waiting' | 'starting' | 'counted' | 'failing'
+
+export interface InsightsResource {
+  resourceId: string
+  name: string
+}
+
+/** Whether a self-hosted gateway's calls are counted, and what it reported lately. */
+export interface RuntimeUsage {
+  gatewayId: string
+  runtimeId: string
+  state: RuntimeUsageState
+  /** Whether this deployment counts usage from telemetry at all. */
+  canCount: boolean
+  source: InsightsResource | null
+  sourceSetAt: string | null
+  historyDays: number
+  /** At least this much: the gateway can lose calls. */
+  totals: { days: number; requests: number; totalTokens: number; lastCallAt: string | null } | null
+  rollup: RollupStatus | null
+}
+
+/** The resources API Management sends to, or why MOSAIC found none. */
+export interface RuntimeUsageResources {
+  resources: InsightsResource[]
+  problem: string | null
+}
+
+export interface RuntimeUsageCheck {
+  id: 'access' | 'calls' | 'tokens' | 'sampling'
+  status: 'ok' | 'warning' | 'error' | 'unknown'
+  title: string
+  detail: string
+  command?: string | null
+}
+
+export interface RuntimeUsageChecks {
+  source: InsightsResource
+  ready: boolean
+  checkedAt: string
+  checks: RuntimeUsageCheck[]
+}
+
 export interface AnalyticsUnpricedUse {
   key: string
   kind: 'deployment' | 'api' | 'grant'
@@ -3907,6 +3962,8 @@ export interface AnalyticsCostSummary {
 
 export interface AnalyticsSpend {
   currency: 'USD'
+  /** A self-hosted gateway is included, so the figures are at least this much. */
+  bestEffort?: boolean
   monthStart: string
   daysInMonth: number
   daysElapsed: number
@@ -3937,10 +3994,14 @@ export interface AnalyticsCostRow {
   totalTokens: number
   cost: number | null
   costShare?: number | null
+  /** A self-hosted gateway is included, so the figures are at least this much. */
+  bestEffort?: boolean
 }
 
 export interface AnalyticsCostDeploymentRow {
   key: string
+  /** A self-hosted gateway is included, so the figures are at least this much. */
+  bestEffort?: boolean
   endpointId: string | null
   endpointName: string | null
   deploymentName: string

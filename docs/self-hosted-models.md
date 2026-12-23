@@ -228,6 +228,17 @@ zero.
 > **Tell callers who stream.** The stream ends with one more chunk, which has `usage` and an empty
 > `choices` list. Code that reads `choices[0]` from every chunk fails on it.
 
+## Count its calls
+
+MOSAIC counts these calls once you [set up usage reporting](self-hosted-gateways.md#count-its-usage) for
+the gateway, as it does for every self-hosted gateway. They then appear in the Dashboard, Analytics,
+budgets and the portal's usage report, under the person and cost center whose grant was used. Until
+then the figures leave them out.
+
+If the server answers with a redirect, the caller gets a 502 and the call counts as a server error. See
+[what the figures can't tell you](self-hosted-gateways.md#what-the-figures-cant-tell-you) for the limits
+every self-hosted gateway has.
+
 ## Change or remove it
 
 | Change | What to do |

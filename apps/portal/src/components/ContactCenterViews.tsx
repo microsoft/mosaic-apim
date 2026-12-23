@@ -6,13 +6,16 @@ import {
   type ContactSummary, type ContactTrendPoint, type ContactUsage,
 } from '../contact-centers'
 import { formatNumber } from '../entitlement-format'
+import { atLeast } from '../usage-format'
 
 const barColor = (share: number) => (share >= 1 ? 'error' : share >= 0.8 ? 'warning' : 'success')
 const UNNAMED = 'Name unavailable'
+/** Money that may be missing calls is a minimum. Usage with no price has none to be one of. */
+const spent = (cost: number | null, bestEffort?: boolean) => atLeast(dollars(cost), bestEffort && cost !== null)
 
-function Kpi({ title, value, detail }: { title: string; value: string; detail?: string }) {
+function Kpi({ title, value, detail, minimum }: { title: string; value: string; detail?: string; minimum?: boolean }) {
   return <Card className="usage-kpi-card">
-    <Text size={200} weight="semibold">{title}</Text><strong>{value}</strong>
+    <Text size={200} weight="semibold">{title}</Text><strong>{minimum && <span className="usage-kpi-minimum">At least </span>}{value}</strong>
     {detail && <Text size={200}>{detail}</Text>}
   </Card>
 }
@@ -23,11 +26,11 @@ export function CenterKpis({ summary }: { summary: ContactSummary }) {
   const over = budget && forecast !== null && forecast > budget.amount ? forecast - budget.amount : null
   return <>
     <div className="usage-kpi-grid" role="group" aria-label="This month so far">
-      <Kpi title="Spent this month" value={dollars(month.cost)} detail={budget ? `of ${dollars(budget.amount)} shared budget` : 'No shared budget'} />
+      <Kpi title="Spent this month" value={dollars(month.cost)} minimum={month.bestEffort && month.cost !== null} detail={budget ? `of ${dollars(budget.amount)} shared budget` : 'No shared budget'} />
       <Kpi title="Forecast for the month" value={forecast === null ? 'Not enough data' : dollars(forecast)}
         detail={over !== null ? `${dollars(over)} over the budget` : 'Projected from the month so far'} />
-      <Kpi title="Calls this month" value={formatNumber(month.requests)} />
-      <Kpi title="Tokens this month" value={formatNumber(month.totalTokens)} />
+      <Kpi title="Calls this month" value={formatNumber(month.requests)} minimum={month.bestEffort} />
+      <Kpi title="Tokens this month" value={formatNumber(month.totalTokens)} minimum={month.bestEffort} />
     </div>
     {summary.dataSource === 'notConfigured' && <MessageBar intent="info"><MessageBarBody>
       MOSAIC isn’t measuring gateway usage yet, so these figures are empty rather than zero.
@@ -46,8 +49,8 @@ export function SharedBudgetCard({ budget, name }: { budget: ContactBudget | nul
     <header><span><strong>Shared budget</strong><Text size={200} className="budget-banner-note"> everyone in {name}</Text></span>
       <Badge appearance="tint" color={level.color}>{level.label}</Badge></header>
     <div className="personal-budget-limit">
-      <Text>{budget.monthToDate === null ? 'Not priced yet, out' : dollars(budget.monthToDate)} of {dollars(budget.amount)} this month</Text>
-      <ProgressBar aria-label={`${Math.floor(used * 100)}% of the shared budget used`} value={Math.min(used, 1)} max={1}
+      <Text>{budget.monthToDate === null ? 'Not priced yet, out' : spent(budget.monthToDate, budget.bestEffort)} of {dollars(budget.amount)} this month</Text>
+      <ProgressBar aria-label={atLeast(`${Math.floor(used * 100)}% of the shared budget used`, budget.bestEffort)} value={Math.min(used, 1)} max={1}
         thickness="large" color={barColor(used)} />
       <Text size={200} className="budget-banner-note">
         {budget.forecast !== null && <>Forecast {dollars(budget.forecast)} by the end of the month · </>}Resets on the 1st (UTC)
@@ -99,7 +102,7 @@ function SpendTable({ first, rows }: {
     <tbody>{rows.map(({ key, name, note, row }) => {
       const share = Math.round((row.costShare ?? 0) * 100)
       return <tr key={key}>
-        <th scope="row">{name}<small>{note}</small></th>
+        <th scope="row">{name}<small>{note}</small>{row.bestEffort && <small>At least: a self-hosted gateway can lose calls</small>}</th>
         <td>{formatNumber(row.requests)}</td><td>{formatNumber(row.totalTokens)}</td>
         <td>{row.cost === null ? <span className="no-price">No price</span> : dollars(row.cost)}</td>
         <td>{row.costShare === null ? '—' : <div className="bar-cell"><div className="bar-track"><span style={{ width: `${share}%` }} /></div><span>{share}%</span></div>}</td>
@@ -113,8 +116,8 @@ const resourceKinds = { model: 'Model', mcp: 'MCP server', pool: 'Model pool' } 
 
 export function SpendByDay({ usage }: { usage: ContactUsage }) {
   const { totals, previous } = usage
-  return <Section title="Spend by day" description={<>Last {parseInt(usage.range)} days. {dollars(totals.cost)} in all
-    {previous?.cost != null && <>, {dollars(previous.cost)} in the {parseInt(usage.range)} days before</>}.</>}>
+  return <Section title="Spend by day" description={<>Last {parseInt(usage.range)} days. {spent(totals.cost, totals.bestEffort)} in all
+    {previous?.cost != null && <>, {spent(previous.cost, previous.bestEffort)} in the {parseInt(usage.range)} days before</>}.</>}>
     <SpendTrend points={usage.trend} name={usage.scope.center.name} />
   </Section>
 }
@@ -164,7 +167,7 @@ export function CenterBudgetViews({ budgets }: { budgets: ContactBudgets }) {
             <tbody>{roleBudgets.people.map((person, index) => <tr key={index}>
               <th scope="row">{person.name ?? UNNAMED}</th><td>{person.roleName}</td>
               <td><div className="quota-stack">{person.limits.map((limit) => <div key={`${limit.unit}:${limit.period}`} className="bar-cell">
-                <span>{limit.used === null ? 'Not priced' : `${limit.lowerBound ? 'At least ' : ''}${limit.unit === 'usd' ? dollars(limit.used) : formatNumber(limit.used)}`} of {limitAmount(limit)} {usedPeriods[limit.period]}</span>
+                <span>{limit.used === null ? 'Not priced' : `${atLeast(limit.unit === 'usd' ? dollars(limit.used) : formatNumber(limit.used), limit.lowerBound || limit.bestEffort)}`} of {limitAmount(limit)} {usedPeriods[limit.period]}</span>
                 <ProgressBar aria-label={`${person.name ?? UNNAMED}, ${usedPeriods[limit.period]}`} value={Math.min(limit.share ?? 0, 1)} max={1} color={barColor(limit.share ?? 0)} />
               </div>)}</div></td>
               <td><Badge appearance="tint" color={levelLabels[person.level].color}>{levelLabels[person.level].label}</Badge></td>
@@ -204,7 +207,7 @@ function PooledQuota({ limit }: { limit: ContactLimit }) {
     pool.monthlyCalls && { allowed: pool.monthlyCalls, used: limit.usedCalls, unit: 'calls' },
   ].filter((part) => !!part)
   return <div className="bar-cell">
-    {parts.map((part) => <span key={part.unit}>{part.used === null ? '' : `${formatNumber(part.used)} of `}{formatNumber(part.allowed)} {part.unit}</span>)}
+    {parts.map((part) => <span key={part.unit}>{part.used === null ? '' : `${atLeast(formatNumber(part.used), limit.bestEffort)} of `}{formatNumber(part.allowed)} {part.unit}</span>)}
     {limit.used !== null && <ProgressBar aria-label={`${limit.name ?? UNNAMED} pooled quota used`} value={Math.min(limit.used, 1)} max={1} color={barColor(limit.used)} />}
   </div>
 }

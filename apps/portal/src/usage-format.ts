@@ -196,6 +196,16 @@ export function formatCurrency(value: number | null, currency: string) {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(value)
 }
 
+/** A figure that may be missing calls is a minimum: "At least 1,200". */
+export function atLeast(text: string, applies: boolean | undefined) {
+  return applies ? `At least ${text}` : text
+}
+
+/** Whether a self-hosted gateway serves any of these, so what they add up to is a minimum. */
+export function mayMissCalls(rows: UsageResourceRow[]) {
+  return rows.some((row) => Boolean(row.selfHosted))
+}
+
 export function formatMetric(value: number | null, unavailableLabel = '—') {
   return value === null ? unavailableLabel : formatNumber(value)
 }
@@ -292,11 +302,11 @@ export function quotaPercentLabel(utilization: number | null) {
   return `${Math.round(utilization * 100)}% used`
 }
 
-export function quotaLabel(quota: UsageQuota) {
+export function quotaLabel(quota: UsageQuota, minimum = false) {
   const metric = metricLabel(quota.metric)
   const window = quotaWindowLabel(quota.period)
   if (quota.used === null) return `${metric}: up to ${formatNumber(quota.limit)} ${window}`
-  return `${metric}: ${formatNumber(quota.used)} of ${formatNumber(quota.limit)} ${window}`
+  return `${metric}: ${minimum ? 'at least ' : ''}${formatNumber(quota.used)} of ${formatNumber(quota.limit)} ${window}`
 }
 
 export function quotaDetail(quota: UsageQuota) {

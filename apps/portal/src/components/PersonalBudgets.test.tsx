@@ -57,6 +57,22 @@ describe('PersonalBudgets', () => {
     expect(screen.getByRole('progressbar', { name: /at least 20% of your dollar budget/ })).toBeVisible()
   })
 
+  it('shows use that may be missing calls as a minimum, and is still on track', async () => {
+    const [dollars, tokens] = engineer.limits
+    mocks.getMyRoleBudgets.mockResolvedValue([
+      { ...engineer, limits: [dollars!, { ...tokens!, bestEffort: true }] },
+    ])
+    show()
+
+    expect(await screen.findByText('At least 250,000 of 2,000,000 tokens today')).toBeVisible()
+    expect(screen.getByText('$41.50 of $100.00 this month')).toBeVisible()
+    expect(screen.getByText(/a gateway whose reports can be lost/)).toBeVisible()
+    expect(screen.getByRole('progressbar', { name: /at least 12% of your token budget/ })).toBeVisible()
+    // Nothing is missing a price, so it doesn't say so.
+    expect(screen.getByText('On track')).toBeVisible()
+    expect(screen.queryByText(/has no price/)).toBeNull()
+  })
+
   it('says a blocked budget stops only your own calls', async () => {
     mocks.getMyRoleBudgets.mockResolvedValue([{ ...engineer, level: 'blocked' }])
     show(true)

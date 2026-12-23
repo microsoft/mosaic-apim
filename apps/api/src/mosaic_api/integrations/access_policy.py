@@ -91,6 +91,7 @@ from mosaic_api.integrations.chat_policy import (
     describe_private_sign_in,
     is_external_chat,
 )
+from mosaic_api.integrations.loganalytics.runtime_kql import OUTCOME_TRACE_PREFIX
 from mosaic_api.integrations.policy import (
     METRIC_NAMESPACE,
     PublicationPolicy,
@@ -99,6 +100,11 @@ from mosaic_api.integrations.policy import (
     add_shape_headers,
     managed_identity_resource,
     shape_removed_headers,
+)
+from mosaic_api.integrations.runtime_usage_policy import (
+    add_outcome_traces,
+    add_token_dimensions,
+    place_traces,
 )
 from mosaic_api.integrations.stream_usage import (
     STREAM_BODY_VARIABLE,
@@ -110,6 +116,7 @@ from mosaic_api.integrations.stream_usage import (
     stream_usage_refused,
 )
 from mosaic_api.integrations.token_exchange import EXCHANGE_TRACE_PREFIX, append_token_exchange
+from mosaic_api.integrations.trace_keys import trace_pairs
 from mosaic_api.integrations.vertex_policy import (
     VERTEX_FORWARD_NOTES,
     VERTEX_REDIRECT_BODY,
@@ -655,15 +662,20 @@ def append_grant_attribution_trace(
     # properties, so the message carries every value and the metadata repeats them there. The
     # message keeps an empty m= or a= for a value the call doesn't have; the metadata can't.
     trace = ET.SubElement(fragment, "trace", {"source": "mosaic", "severity": "information"})
-    parts = [
-        f'"{GRANT_ATTRIBUTION_TRACE_PREFIX} g=" + {_GRANT}',
-        f'" m=" + {_MEMBER}',
-        f'" a=" + {_CLIENT}',
-        f'" s=" + {_SOURCE}',
-        f'" w=" + {_REASON}',
-        *(f'" {key}=" + {expression}' for key, expression, _ in keys),
-    ]
-    ET.SubElement(trace, "message").text = "@(" + " + ".join(parts) + ")"
+    parts = trace_pairs(
+        "attribution",
+        [
+            ("g", _GRANT),
+            ("m", _MEMBER),
+            ("a", _CLIENT),
+            ("s", _SOURCE),
+            ("w", _REASON),
+            *((key, expression) for key, expression, _ in keys),
+        ],
+    )
+    # The first pair joins the prefix, as one literal.
+    message = f'"{GRANT_ATTRIBUTION_TRACE_PREFIX}{parts[0][1:]}'
+    ET.SubElement(trace, "message").text = "@(" + " + ".join([message, *parts[1:]]) + ")"
     append_trace_metadata(trace, "mosaic-grant", _GRANT)
     if any(grant.enabled and grant.is_group_grant for grant in grants):
         append_trace_metadata(trace, "mosaic-member", _MEMBER)
@@ -737,6 +749,19 @@ def describe_denial_trace(facet: PolicyFacet) -> None:
     facet.attributes = {"trace": "denial"}
 
 
+def describe_outcome_trace(facet: PolicyFacet) -> None:
+    facet.summary = "Records how each call ended, so a self-hosted gateway's usage can be counted."
+    facet.details = [
+        "A self-hosted gateway sends no resource logs. MOSAIC counts its calls from these traces, "
+        "in the Application Insights resource the gateway reports to.",
+        "Each records the call's ID, API and gateway, its status, how long it took, and which "
+        "policy ended it if one did. Never request or response content.",
+        "The gateway sends them once and keeps none. One lost on the way leaves the call's "
+        "outcome unknown.",
+    ]
+    facet.attributes = {"trace": "outcome"}
+
+
 def describe_exchange_trace(facet: PolicyFacet) -> None:
     facet.summary = "Records which sign-in step failed when the gateway can't sign in."
     facet.details = [
@@ -748,15 +773,16 @@ def describe_exchange_trace(facet: PolicyFacet) -> None:
 def classify_traces(
     fragment: ET.Element, facets: Sequence[PolicyFacet], *, has_group_grants: bool
 ) -> list[PolicyFacet]:
-    """Describe the fragment's trace facets: one for its refusals and one for attribution.
+    """Describe a document's trace facets: one for its refusals, one for attribution, and on a
+    self-hosted gateway one for how calls ended.
 
-    ``facets`` are the fragment's analyzed facets, whose trace entries arrive in document order.
+    ``facets`` are the document's analyzed facets, whose trace entries arrive in document order.
     Every refusal has its own trace, but one facet describes them all.
     """
 
     traces = iter(element for element in fragment.iter() if element.tag == "trace")
     kept: list[PolicyFacet] = []
-    denial_described = exchange_described = False
+    denial_described = outcome_described = exchange_described = False
     for facet in facets:
         if facet.element != "trace":
             kept.append(facet)
@@ -768,6 +794,11 @@ def classify_traces(
                 continue
             denial_described = True
             describe_denial_trace(facet)
+        elif OUTCOME_TRACE_PREFIX in message:
+            if outcome_described:
+                continue
+            outcome_described = True
+            describe_outcome_trace(facet)
         elif EXCHANGE_TRACE_PREFIX in message:
             if exchange_described:
                 continue
@@ -2393,11 +2424,7 @@ def _facets(
     fragment_facets = classify_traces(
         fragment, fragment_analysis.facets, has_group_grants=enabled_group_grants > 0
     )
-    api_facets = (
-        api_analysis.facets
-        if publication.vertex is None
-        else classify_traces(api, api_analysis.facets, has_group_grants=False)
-    )
+    api_facets = classify_traces(api, api_analysis.facets, has_group_grants=False)
     for facet in [*fragment_facets, *api_facets]:
         facet.managed_by_mosaic = True
         if facet.section == PolicySection.UNKNOWN:
@@ -2660,7 +2687,9 @@ def render_governed_policy(
                 auth_attributes,
             )
         ET.SubElement(fragment, "set-backend-service", {"backend-id": publication.backend_name})
-        if snapshot.publication_enforcement is not None:
+        # A self-hosted gateway's tokens are only ever in this metric. The managed gateway's are in
+        # its resource logs too, so there it's needed only to enforce the publication's limits.
+        if snapshot.publication_enforcement is not None or self_hosted_gateway is not None:
             metric = ET.SubElement(
                 fragment, "llm-emit-token-metric", {"namespace": METRIC_NAMESPACE}
             )
@@ -2669,6 +2698,10 @@ def render_governed_policy(
                 ("Deployment", publication.deployment_name),
             ):
                 ET.SubElement(metric, "dimension", {"name": name, "value": f"@({_literal(value)})"})
+            if self_hosted_gateway is not None:
+                add_token_dimensions(metric, publication.api_name, publication.gateway_id)
+    if self_hosted_gateway is not None:
+        place_traces(fragment, publication.api_name, publication.gateway_id)
     fragment_xml = _serialize(fragment)
     if len(fragment_xml.encode("utf-8")) > MAX_FRAGMENT_BYTES:
         raise ValidationError(
@@ -2737,6 +2770,9 @@ def render_governed_policy(
             ET.SubElement(backend, "forward-request", {"buffer-response": "false"})
         for section in ("outbound", "on-error"):
             ET.SubElement(ET.SubElement(policies, section), "base")
+    if self_hosted_gateway is not None:
+        place_traces(policies, publication.api_name, publication.gateway_id)
+        add_outcome_traces(policies, publication.api_name, publication.gateway_id)
     api_policy_xml = _serialize(policies)
     facets, unrecognized = _facets(publication, snapshot, fragment, policies, operations)
     facets = publication_facets(facets, publication)

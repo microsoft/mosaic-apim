@@ -11,6 +11,7 @@ import { ResourceWorkbench } from './ResourceWorkbench'
 import { WorkspaceEditorFrame } from './WorkspaceEditorFrame'
 import { completeWorkspaceNavigation } from './WorkspaceLeaveGuard'
 import { RecordProofRun } from './RuntimeEvidence'
+import { RuntimeUsage } from './RuntimeUsage'
 import { ApprovedModelServers } from './SelfHostedModels'
 import { confirmedCount, evidenceQueryKey, stageLabel } from '../self-hosted-evidence'
 import styles from './SelfHostedGateways.module.css'
@@ -62,13 +63,14 @@ export function SelfHostedGateways({ parents }: { parents: Gateway[] }) {
     renderDetail={(item) => <section className={styles.details}>
       <h2>{item.gatewayName}</h2>
       {runtimeRefusal(parent, item) && <Badge appearance="tint" color="warning">{runtimeRefusal(parent, item)}</Badge>}
+      <RuntimeUsage key={item.id} runtime={item} />
       <dl>
         <div><dt>Parent APIM service</dt><dd>{parent?.name} · {parent?.managementMode === 'manage' ? 'Manage' : 'Observe'}</dd></div>
         <div><dt>Local caller ingress</dt><dd><code>{item.ingressOrigin}</code></dd></div>
         <div><dt>Registered image</dt><dd>{item.imageVersion}{item.imageDigest && <code>{item.imageDigest}</code>}</dd></div>
         <div><dt>Registered</dt><dd>{new Date(item.createdAt).toLocaleString()}</dd></div>
       </dl>
-      <Text block size={200}>These are registered facts, not proof of reachability, policy, identity, or metering.</Text>
+      <Text block size={200}>These are registered facts, not proof of reachability, policy, or identity.</Text>
       <RuntimePublications runtime={item} />
       <ApprovedModelServers runtime={item} />
       {remove.isError && <ErrorState error={remove.error} />}

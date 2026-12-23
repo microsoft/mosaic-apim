@@ -76,6 +76,13 @@ These servers leave token counts out of a stream unless the request asks, so the
 the same narrow edit it makes for the OpenAI API. If a server still reports none, usage is unknown,
 never zero.
 
+### Its calls are counted like the gateway's others
+
+The policy writes the traces and token metric in [ADR 0044](0044-self-hosted-usage.md). This path has one
+case that one doesn't: a server can answer with a redirect, which the policy replaces with a 502. That
+ends the call before the last trace, so the policy records the outcome first, with the 502 the caller
+gets and the status the server answered.
+
 ### Cost is a monthly amount
 
 No public price describes a customer's own GPUs. These models take a monthly amount and nothing else.
