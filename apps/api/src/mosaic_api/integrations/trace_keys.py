@@ -9,7 +9,7 @@ one that isn't, or that a message already has.
 from collections.abc import Mapping, Sequence
 from typing import Literal
 
-TraceKind = Literal["attribution", "deny", "attempt", "outcome", "exchange"]
+TraceKind = Literal["attribution", "deny", "attempt", "outcome", "exchange", "unfinished"]
 
 # What a self-hosted gateway's policy adds to its traces, so MOSAIC can tell whose call each is
 # without resource logs. ``runtime_kql.served_by`` says how the gateway is named.
@@ -65,6 +65,14 @@ TRACE_KEYS: Mapping[TraceKind, Mapping[str, str]] = {
     }),
     # Written only when the gateway can't sign in to a model's provider.
     "exchange": {"v": "version", "p": "provider", "step": "sign-in step that failed"},
+    # Written only when the gateway couldn't finish checking a body. The reason is last, because
+    # it's a sentence.
+    "unfinished": {
+        "v": "version",
+        "step": "what the check was doing",
+        "ms": "milliseconds into the call",
+        "reason": "what stopped it",
+    },
 }
 
 
