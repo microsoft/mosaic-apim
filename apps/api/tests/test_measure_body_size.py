@@ -95,6 +95,7 @@ async def test_a_run_keeps_every_answer_and_leaves_nothing(
     ticks = iter(range(100_000))
     monkeypatch.setattr(measure, "IMAGE_SIZES", (KB, 2 * KB, 4 * KB))
     monkeypatch.setattr(measure, "CODE_SIZE", KB)
+    monkeypatch.setattr(measure, "TIMES", {measure.BEFORE: 1, measure.TODAY: 2})
     monkeypatch.setattr(measure, "log_rows", rows)
     monkeypatch.setattr(measure.proof, "SETTLE_SECONDS", 30)
     monkeypatch.setattr(measure.time, "monotonic", lambda: next(ticks))
@@ -131,12 +132,15 @@ async def test_a_run_keeps_every_answer_and_leaves_nothing(
     # A larger image isn't sent once one hasn't arrived.
     expected += [
         (measure.TODAY, images[0], 200, True),
+        (measure.TODAY, images[0], 200, True),
         (measure.TODAY, images[1], 500, False),
+        (measure.TODAY, images[1], 500, False),
+        (measure.TODAY, "code, 1 KB", 200, True),
         (measure.TODAY, "code, 1 KB", 200, True),
     ]
     assert (code, found, report["notes"]) == (0, expected, [])
-    assert sent[-2]["answer"] == "See <address>"
-    assert sent[-2]["stopped"] == "step=walk ms=9 reason=<id>"
+    assert sent[-3]["answer"] == "See <address>"
+    assert sent[-3]["stopped"] == "step=walk ms=9 reason=<id>"
     assert all(call["gateway_ms"] >= 100 and call["own_ms"] >= 50 for call in report["calls"])
     assert len(reads) == 2
     assert "https://" not in path.read_text(encoding="utf-8")

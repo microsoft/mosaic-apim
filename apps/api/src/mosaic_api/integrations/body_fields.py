@@ -29,8 +29,9 @@ REFUSE = "refuse"
 # How the value of a check that stopped partway starts. No body starts with it either.
 UNFINISHED = "unfinished"
 UNFINISHED_TRACE_PREFIX = "mosaic-unfinished v=1"
-# Where a check can stop: finding its fields, or reading back the body it put together.
-WALKING, CONFIRMING = "walk", "confirm"
+# Where a check can stop: finding its fields, deciding what to change, or reading back the body it
+# put together.
+WALKING, DECIDING, CONFIRMING = "walk", "decide", "confirm"
 # What the caller of a check that stopped is told, in the same formats.
 UNFINISHED_BODY = (
     "The gateway couldn't finish checking this request. It isn't a problem with your JSON. Try "
@@ -81,8 +82,9 @@ def at_step(name: str) -> str:
 def stopped() -> str:
     """The ``catch`` of a check. A body that isn't JSON is refused, and anything else is unfinished.
 
-    The value goes to the gateway's log. It has the exception's message only while the walk runs,
-    because JSON.NET's messages can quote the caller's body.
+    The value goes to the gateway's log, so no part of the body can be in it. It has the exception's
+    message only while the walk runs. That only searches and copies text, and those messages never
+    quote it. JSON.NET's can.
     """
 
     return (

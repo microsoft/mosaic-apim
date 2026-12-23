@@ -46,6 +46,8 @@ CODE_SIZE = 4096 * KB
 LOG_WAIT_SECONDS, LOG_PAUSE_SECONDS = 20 * 60, 30
 POLICY_HEADER = "x-mosaic-proof-policy"
 BEFORE, TODAY = "before 274", "today"
+# How often each body is sent. One call says nothing about how steady the times are.
+TIMES = {BEFORE: 1, TODAY: 5}
 
 # Neither belongs in what a person reads or a report keeps.
 _PRIVATE = (
@@ -156,12 +158,19 @@ class Measurement:
         """Each size in turn. Once an image doesn't arrive, a larger one isn't sent."""
 
         for size in IMAGE_SIZES:
-            result, _ = await self.send(policy, f"image, {size // KB} KB", image_rest(size))
-            show(result)
-            if not result.arrived:
+            if not await self.several(policy, f"image, {size // KB} KB", image_rest(size)):
                 break
-        result, _ = await self.send(policy, f"code, {CODE_SIZE // KB} KB", code_rest(CODE_SIZE))
-        show(result)
+        await self.several(policy, f"code, {CODE_SIZE // KB} KB", code_rest(CODE_SIZE))
+
+    async def several(self, policy: str, label: str, rest: str) -> bool:
+        """Send one body as often as its policy is measured, and say whether every one arrived."""
+
+        arrived = True
+        for _ in range(TIMES[policy]):
+            result, _running = await self.send(policy, label, rest)
+            show(result)
+            arrived = arrived and result.arrived
+        return arrived
 
 
 def show(result: Measured) -> None:

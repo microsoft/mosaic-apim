@@ -7,6 +7,7 @@ timestamp, as measured on a workstation. Neither is a gateway, so a real one sti
 
 import html
 import json
+import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -22,6 +23,7 @@ from mosaic_api.integrations.body_fields import (
     AMBIGUOUS_BODY,
     CONFIRMING,
     REFUSE,
+    UNFINISHED,
     UNFINISHED_BODY,
     WALKING,
     at_step,
@@ -546,6 +548,90 @@ def test_a_review_says_what_the_check_does_in_plain_words() -> None:
 
 
 # -- a large body, and a check that stops ---------------------------------------------------------
+
+
+def _by_character(expression: str) -> str:
+    """The same check as it was before it searched: one that looks at every character."""
+
+    # In the policy, `text` is the caller's body, and `part` is a piece of it for streamed calls.
+    found = re.search(r"i < (\w+)\.Length; i\+\+", expression)
+    assert found is not None
+    text = found[1]
+    for searched, by_character in (
+        (f"if (depth > 1) {{ i = {text}.IndexOfAny(marks, i); }}\n", ""),
+        (
+            f"i = {text}.IndexOfAny(ends, from);\n"
+            f"while (i >= 0 && {text}[i] == '\\\\') {{\n"
+            f"i = i + 2 < {text}.Length ? {text}.IndexOfAny(ends, i + 2) : -1;\n}}\n",
+            f"i++;\nwhile (i < {text}.Length && {text}[i] != '\"') "
+            f"{{ i = i + ({text}[i] == '\\\\' ? 2 : 1); }}\n"
+            f"if (i >= {text}.Length) {{ i = -1; }}\n",
+        ),
+    ):
+        assert expression.count(searched) == 1, searched
+        expression = expression.replace(searched, by_character)
+    assert "IndexOfAny" not in expression
+    return expression
+
+
+def _nested(depth: int) -> str:
+    return "[" * depth + "]" * depth
+
+
+# What stands in for ~ in a body, where a search could lose its place and a slower walk wouldn't.
+AWKWARD = {
+    "escaped quotes": r'"a":"\"","b":"x\"y\"","c":"\"\""',
+    "a backslash at the end of a string": r'"a":"\\","b":"x\\\\","c":"\\\""',
+    "an escaped quote after a backslash": r'"a":["\\\"]}","\\"]',
+    "surrogate pairs": r'"a":"😀","b":["\ud83d\ude00\"😀"],"😀":"😀\\"',
+    "half a surrogate pair": r'"a":["\ud83d","\ude00\\"]',
+    "marks inside strings": r'"a":[{"b":"}]{[()/*\u0027 \u0022,:"}],"c":"{\"model\":\"x\"}"',
+    "empty strings and values": '"":"","a":[],"b":{},"c":[[],{},""]',
+    "as deep as JSON.NET reads": f'"a":{_nested(63)}',
+    "one deeper than that": f'"a":{_nested(64)}',
+    "an unterminated string": r'"a":"never ends',
+    "an unterminated string that ends in an escape": r'"a":["\"',
+    "an unterminated string that ends in a backslash": "\"a\":[\"\\",
+    "a string that takes the closing braces": r'"a":["x\"',
+}
+
+
+def test_searching_gives_what_reading_every_character_does(tmp_path: Path) -> None:
+    """Run as C#, with the real JSON.NET, for each of the three policies that use the walk."""
+
+    policy = _pool(WITH_US)
+    checks = [
+        *_pool_expressions(policy, 1)[:-1],
+        _published_expressions(_anthropic_policy())[0],
+        *_stream_expressions(),
+    ]
+    shapes = (
+        '{"model":"m","stream":true,~}',
+        '{~,"stream":true,"model":"m"}',
+        '{"tools":[{~}],"inference_geo":"eu","stream":true,"stream_options":{~},"model":"m"}',
+    )
+    bodies = [shape.replace("~", text) for text in AWKWARD.values() for shape in shapes]
+    bodies += [_ambiguous(template, "model", '"m"') for template in AMBIGUOUS.values()]
+
+    given = run_expressions(
+        tmp_path,
+        [
+            Steps(body, [(name, code), (name, _by_character(code))])
+            for body in bodies
+            for name, code in checks
+        ],
+    )
+
+    kept = refused = 0
+    for index, (searched, by_character) in enumerate(given):
+        assert searched == by_character, bodies[index // len(checks)]
+        # A body that isn't JSON is the caller's to fix, so none of these is unfinished.
+        assert not searched.startswith(UNFINISHED)
+        refused += searched == REFUSE
+        kept += searched != REFUSE
+    # Seven texts are fine in every shape. The deep one is too deep inside another object. The two
+    # checks that don't set `model` accept `Model` beside it.
+    assert (kept, refused) == ((7 * 3 + 2) * len(checks) + 2, len(given) - 94)
 
 
 def test_a_large_body_is_searched_and_not_read_a_character_at_a_time(

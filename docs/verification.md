@@ -408,9 +408,11 @@ of the gateway's own work, without sending or receiving, for one call each:
 | Image, 10 MB | 0.42 | 6.83 | 1.03 |
 | Source code, 4 MB | 0.08 | 1.86 | 1.69 |
 
-**Every request arrived, so the refusal didn't happen again.** The 10 MB image that was refused after 10.6
+**Every request arrived, so the refusal didn't happen again, and no check gave a reason.** The 10 MB image that was refused after 10.6
 seconds earlier in the day took 9.4 seconds from end to end this time. Why the first one was refused is
-still not known. A limit near 10 seconds would fit both, but two calls don't show that.
+still not known. A limit near 10 seconds would fit both, but that's a guess from two calls. One call for
+each body also says nothing about how steady the times are: the variant's 2 MB call took longer from end to
+end than its 4 MB one.
 
 The check now searches for the next character that matters, inside strings and between them. The variant did
 that only inside strings, so what the check costs today hasn't been measured on a gateway. If it stops

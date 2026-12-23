@@ -31,6 +31,7 @@ from mosaic_api.domain import PolicyFacet, PolicyFacetKind, PolicySection, Publi
 from mosaic_api.integrations.body_fields import (
     CHECK_STEP,
     CONFIRMING,
+    DECIDING,
     REFUSE,
     WALKING,
     at_step,
@@ -108,6 +109,7 @@ def stream_usage_body() -> list[str]:
         'if (wanted == "stream_options") { optionsAt = at; optionsTo = to; }',
         'if (wanted == "include_usage") { askedAt = optionsAt + at; askedTo = optionsAt + to; }',
         "}",
+        at_step(DECIDING),
         'if (!streamed) { return ""; }',
         'if (asked != null && asked.Type == JTokenType.Boolean && (bool)asked) { return ""; }',
         'var start = 0; var stop = 0; var put = "";',
