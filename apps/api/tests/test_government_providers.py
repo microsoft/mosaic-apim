@@ -21,8 +21,10 @@ from mosaic_api.domain import (
     ModelEndpointCreate,
     ModelEndpointStatus,
     ModelEndpointUpdate,
+    ModelListSettings,
     ModelProvider,
     PublishRunStatus,
+    utc_now,
 )
 from mosaic_api.errors import ConflictError, ValidationError
 from mosaic_api.integrations import generative_protocols
@@ -36,6 +38,8 @@ from mosaic_api.integrations.bedrock_govcloud import (
 )
 from mosaic_api.integrations.openai_api import KEY_NOT_CHECKED_MESSAGE as OPENAI_UNCHECKED
 from mosaic_api.integrations.openai_api import region_notice
+from mosaic_api.integrations.provider_list_source import MODEL_LISTS, ProviderListSource
+from mosaic_api.services.model_lifecycle import unsupported_reason
 from pydantic import SecretStr
 from pydantic import ValidationError as SchemaError
 from test_anthropic_pools import ANTHROPIC_ID, OPUS, _add_anthropic
@@ -240,6 +244,36 @@ class TestRegistration:
         with pytest.raises(ValidationError, match=reason):
             await world.register(**{**COMPATIBLE_CHAT, "endpoint": url})
         assert world.endpoint_repository.endpoints == {}
+
+
+    @pytest.mark.parametrize("provider", EACH[:2])
+    async def test_its_model_list_is_never_read_because_that_takes_the_key(
+        self, world: GovernmentWorld, provider: dict[str, Any]
+    ) -> None:
+        endpoint = await world.register(**provider)
+        assert endpoint.provider in MODEL_LISTS
+        with pytest.raises(ValidationError, match="never reads a key kept in Azure Government"):
+            await world.service.update(
+                ACTOR, endpoint.id, ModelEndpointUpdate(read_model_list=True)
+            )
+        assert world.endpoint_repository.endpoints[endpoint.id].model_list is None
+
+        # Written straight to the record, it still reads nothing.
+        settings = ModelListSettings(
+            enabled=True, changed_by=ACTOR.object_id, changed_at=utc_now()
+        )
+        switched_on = endpoint.model_copy(update={"model_list": settings})
+        with pytest.raises(ValidationError, match="never reads a key kept in Azure Government"):
+            await world.service.provider_key(switched_on)
+
+        async def unused(*_: Any) -> Any:
+            raise AssertionError("nothing is read")
+
+        source = ProviderListSource(unused, unused, unused, unused)
+        assert not source.supports(switched_on)
+        assert source.supports(endpoint.model_copy(update={"azure_cloud": "commercial"}))
+        assert "never reads a key kept in Azure Government" in unsupported_reason(switched_on)
+        world.untouched()
 
 
 # -- publishing one -------------------------------------------------------------------------------

@@ -158,3 +158,14 @@ export function toDeclarations(
       apiShape: effectiveShape(draft, provider),
     }))
 }
+
+const GOVERNMENT_VAULT_HINT =
+  'The secret in an Azure Government Key Vault that holds the key. MOSAIC keeps only this URI and ' +
+  'never reads the key. Each gateway needs Key Vault Secrets User on the vault.'
+
+/** The hint and example for a secret URI, in the cloud whose gateways will read it. */
+export function secretField(government: boolean, vaultHint: string, example: string) {
+  return government
+    ? { hint: GOVERNMENT_VAULT_HINT, placeholder: example.replace('.vault.azure.net', '.vault.usgovcloudapi.net') }
+    : { hint: vaultHint, placeholder: example }
+}

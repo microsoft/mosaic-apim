@@ -148,7 +148,7 @@ from mosaic_api.integrations.key_vault import (
 from mosaic_api.integrations.openai_key_check import OPENAI_KEY_CHECK
 from mosaic_api.integrations.private_hosts import PrivateAddress, admit_private_chat_url
 from mosaic_api.integrations.provider_key_check import ProviderKeyCheck, key_check_verdict
-from mosaic_api.integrations.provider_list_source import ProviderKey
+from mosaic_api.integrations.provider_list_source import GOVERNMENT_KEY_MESSAGE, ProviderKey
 from mosaic_api.integrations.rbac import permits
 from mosaic_api.model_deployments import deployment_lock_scope
 from mosaic_api.model_pools import ModelPool
@@ -1577,6 +1577,8 @@ class ModelEndpointService:
                 "with its key.",
                 details={"id": endpoint.id, "provider": str(endpoint.provider)},
             )
+        if enabled and endpoint.azure_cloud == "government":
+            raise ValidationError(GOVERNMENT_KEY_MESSAGE, details={"id": endpoint.id})
         if endpoint.reads_model_list() == enabled:
             return endpoint
         now = utc_now()
@@ -1627,6 +1629,8 @@ class ModelEndpointService:
     async def provider_key(self, endpoint: ModelEndpoint) -> ProviderKey:
         """A named provider's stored key, for a request to that provider. No error quotes it."""
 
+        if endpoint.azure_cloud == "government":
+            raise ValidationError(GOVERNMENT_KEY_MESSAGE)
         secret = await self._key_secret(endpoint)
         if (
             endpoint.provider not in PROVIDER_KEY_CHECKS

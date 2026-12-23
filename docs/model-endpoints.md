@@ -102,7 +102,7 @@ inventory. For the job step by step, see
 | Azure OpenAI or Foundry in commercial Azure, registered by resource ID | On request, and [on a schedule](model-onboarding.md) if you turn that on | The account, its models and its deployments, from Azure Resource Manager. **Reader** on the account for MOSAIC's identity or the chosen connection |
 | The same in Azure Government | On request only | The same three reads, from Azure Government's own Resource Manager. **Reader** on the account for the [Government connection](azure-government.md#configure-a-management-connection)'s service principal |
 | Azure OpenAI or Foundry reached with an API key | No | You declare its deployments. The key can't list them |
-| Anthropic API, OpenAI API | On request only, once you [turn it on](#read-a-providers-model-list) for the endpoint | The provider's model list, with the endpoint's own API key. No other permission |
+| Anthropic API, OpenAI API | On request only, once you [turn it on](#read-a-providers-model-list) for the endpoint | The provider's model list, with the endpoint's own API key. No other permission. Not for an endpoint whose key is in Azure Government, because MOSAIC never reads that key |
 | AWS Bedrock, Google Vertex AI | No | You declare the model IDs |
 | OpenAI-compatible | No | You declare the model IDs. MOSAIC never contacts the endpoint |
 
@@ -350,6 +350,10 @@ itself has [its own tab](#openai-api-endpoints), and MOSAIC refuses its address 
   the key.
 - **Model IDs.** Exactly as the provider spells them. A slash is fine. Two IDs that differ only in
   case are refused, because usage couldn't be told apart.
+
+For a gateway in Azure Government, answer **Which gateways will call this endpoint?** with **Azure
+Government gateways**, and keep the key in an Azure Government vault. See
+[Models outside Azure](azure-government.md#models-outside-azure).
 
 For a server on your own network, use [**Self-hosted**](self-hosted-models.md) instead. Here,
 MOSAIC refuses private, local and metadata addresses, IP addresses, other ports, and addresses with
@@ -776,8 +780,9 @@ What MOSAIC does with it:
   gateway sends that address a key.
 - **It leaves the price to an administrator**, under the `anthropic` cloud. See
   [prices for the Anthropic API](pricing.md#the-anthropic-api).
-- **Gateways in Azure Government need their own registration**, with the key in an Azure Government vault
-  that MOSAIC never reads. **Check key** can't work there. See
+- **Gateways in Azure Government need their own registration.** Answer **Which gateways will call this
+  endpoint?** with **Azure Government gateways**. The key stays in an Azure Government vault that MOSAIC
+  never reads, so **Check key** can't work there. See
   [Models outside Azure](azure-government.md#models-outside-azure).
 
 ### Check key
@@ -861,8 +866,9 @@ What MOSAIC does with the endpoint:
 - **It explains a refusal, and doesn't stop you from publishing.** With HTTP 401, the key may be wrong,
   turned off, or from a project in another region. With HTTP 403, the key may not be allowed to list
   models, and could still be able to call one.
-- **Gateways in Azure Government need their own registration**, with the key in an Azure Government vault
-  that MOSAIC never reads. **Check key** can't work there. See
+- **Gateways in Azure Government need their own registration.** Answer **Which gateways will call this
+  endpoint?** with **Azure Government gateways**. The key stays in an Azure Government vault that MOSAIC
+  never reads, so **Check key** can't work there. See
   [Models outside Azure](azure-government.md#models-outside-azure).
 - **It leaves the price to an administrator**, under the `openai` cloud. See
   [prices for the OpenAI API](pricing.md#the-openai-api).

@@ -86,13 +86,15 @@ To set one up:
    warn you about an administrator key. Use one that can only call models.
 2. **Assign two roles on that vault.** Give each gateway's managed identity **Key Vault Secrets User**.
    Give the connection's service principal **Reader**, so MOSAIC can check that the secret exists.
-3. **Register the endpoint.** For AWS Bedrock, use the console. For the others, use the API: the console
-   doesn't offer Azure Government for them yet. Send `POST /api/v1/model-endpoints` with that provider's
-   usual fields, and add `azureCloud` set to `government`, `azureConnectionId` and
-   `credentialSecretUri`. An OpenAI-compatible endpoint also needs `compatibleChat` set to `true`.
+3. **Register the endpoint.** On the provider's tab, answer **Which gateways will call this endpoint?**
+   with **Azure Government gateways**. Choose the connection and give the secret's URI. Through the API,
+   send `POST /api/v1/model-endpoints` with that provider's usual fields, and add `azureCloud` set to
+   `government`, `azureConnectionId` and `credentialSecretUri`. An OpenAI-compatible endpoint also needs
+   `compatibleChat` set to `true`.
 4. **Choose Check access** on the endpoint. It says whether the secret exists and which gateways can read
-   it. It can't tell whether the provider accepts the key. **Check key** isn't offered, because MOSAIC
-   would have to read the key.
+   it. It can't tell whether the provider accepts the key. **Check key** and
+   [reading the provider's model list](model-endpoints.md#read-a-providers-model-list) aren't offered,
+   because MOSAIC would have to read the key.
 5. **Publish it** as you would for a commercial gateway, with keys as the only way to sign in.
 
 To change the key, add a new version of the same secret. API Management can take up to four hours to use

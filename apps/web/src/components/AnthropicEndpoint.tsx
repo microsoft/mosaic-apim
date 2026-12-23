@@ -17,6 +17,7 @@ import {
 } from '../anthropic'
 import type { ModelEndpoint } from '../types'
 import { ErrorState } from './AsyncState'
+import { ProviderLeavesGovernmentNotice } from './GatewayChoice'
 import { ModelIdFields, ProviderKeyFields, type ProviderKeyDraft } from './ProviderFields'
 import styles from './ProviderFields.module.css'
 
@@ -31,12 +32,14 @@ export function AnthropicEndpointFields({
 } & ProviderKeyDraft) {
   return (
     <>
-      <MessageBar intent="warning" layout="multiline">
-        <MessageBarBody>
-          <MessageBarTitle>Requests leave Azure</MessageBarTitle>
-          Prompts and responses for these models go to Anthropic, which processes them.
-        </MessageBarBody>
-      </MessageBar>
+      {key.government ? <ProviderLeavesGovernmentNotice provider="anthropic" /> : (
+        <MessageBar intent="warning" layout="multiline">
+          <MessageBarBody>
+            <MessageBarTitle>Requests leave Azure</MessageBarTitle>
+            Prompts and responses for these models go to Anthropic, which processes them.
+          </MessageBarBody>
+        </MessageBar>
+      )}
       <ProviderKeyFields
         label="Anthropic API key"
         missing="Paste the Anthropic API key."
@@ -70,7 +73,11 @@ export function AnthropicEndpointFields({
           <dt>How the gateway signs in</dt>
           <dd>With the key, read from Key Vault. Any key a caller sends is removed first.</dd>
           <dt>Token limits</dt>
-          <dd>Need a v2 API Management gateway. Other tiers limit calls only.</dd>
+          <dd>
+            {key.government
+              ? 'Azure Government gateways can’t limit tokens for Claude. Limit calls instead.'
+              : 'Need a v2 API Management gateway. Other tiers limit calls only.'}
+          </dd>
         </dl>
       </details>
     </>

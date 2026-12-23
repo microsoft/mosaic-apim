@@ -226,7 +226,7 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-register-anthropic.png" alt="The Anthropic API tab of the Register model endpoint editor, with a masked key, two Claude model IDs and a switch to require US processing">
+      <img src="images/screenshots/console-register-anthropic.png" alt="The Anthropic API tab of the Register model endpoint editor, asking which gateways will call the endpoint, with a masked key, two Claude model IDs and a switch to require US processing">
       <p><b>Register the Anthropic API.</b> To serve Claude directly from Anthropic, an administrator
       pastes a key, lists the model IDs, and decides whether requests must be processed in the United
       States. Saving calls nobody and publishes nothing.</p>
@@ -236,6 +236,14 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       <p><b>Anthropic API endpoint.</b> MOSAIC sends the key to Anthropic only when an administrator
       asks, and says until <b>Check key</b> is chosen that it hasn't been checked. US processing is
       changed here too.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-register-anthropic-government.png" alt="Anthropic API registration for Azure Government gateways, with a notice that requests leave Azure Government, a connection, and a Key Vault secret instead of a pasted key">
+      <p><b>Register the Anthropic API for Azure Government.</b> The form warns that requests leave Azure
+      Government and leaves the decision to you. The key stays in an Azure Government Key Vault, which
+      the gateway reads and MOSAIC doesn't.</p>
     </td>
   </tr>
   <tr>
@@ -257,7 +265,7 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       settings for Gemini. Registering saves them without contacting Google or giving anyone access.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-register-custom-chat.png" alt="The OpenAI-compatible registration form, with an address, a Key Vault secret and an exact model ID">
+      <img src="images/screenshots/console-register-custom-chat.png" alt="The OpenAI-compatible registration form, asking which gateways will call the endpoint, with an address, a Key Vault secret and an exact model ID">
       <p><b>Register an OpenAI-compatible endpoint.</b> Give a provider's address, the Key
       Vault secret that holds its key, and the exact model IDs. The page warns that data leaves Azure.</p>
     </td>

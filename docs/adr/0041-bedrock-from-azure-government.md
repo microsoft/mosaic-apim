@@ -126,7 +126,14 @@ and only at an address that is its own. These stay refused:
 - Google Vertex AI, whose token exchange hasn't been designed for Azure Government.
 
 **Check key can't work there.** It would mean reading the key. **Check access** says whether the secret
-exists and which gateways can read it. So MOSAIC can't notice an administrator key either.
+exists and which gateways can read it. So MOSAIC can't notice an administrator key either. For the same
+reason it doesn't read the provider's model list for these endpoints
+([ADR 0051](0051-provider-model-lists.md)), and refuses to turn that on.
+
+**The console asks each provider's tab the question Bedrock's tab asks:** which gateways will call this
+endpoint? Two other designs were considered. Asking once above the tabs would also have changed the Azure
+AI and Bedrock tabs. Asking where the key is kept assumed people know that the vault decides which
+gateways can call.
 
 **An OpenAI-compatible host can be anywhere**, Azure Government included. For one of those, the review
 says MOSAIC can't tell where the server runs. It doesn't claim that requests leave.

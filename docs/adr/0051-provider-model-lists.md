@@ -112,6 +112,10 @@ applies, is counted and left out.
 Azure endpoints reached with an API key, AWS Bedrock and Google Vertex AI
 ([#188](https://github.com/microsoft/mosaic-apim/issues/188)).
 
+An Anthropic or OpenAI endpoint registered for Azure Government gateways. Reading the list takes the key,
+and MOSAIC never reads a key kept in Azure Government
+([ADR 0041](0041-bedrock-from-azure-government.md#amendment-2026-12-23-anthropic-and-openai-endpoints)).
+
 ## Sources
 
 Read on 23 December 2026: Anthropic's [list models](https://platform.claude.com/docs/en/api/models/list) and

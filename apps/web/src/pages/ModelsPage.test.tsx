@@ -1552,6 +1552,7 @@ describe('ModelsPage model endpoints', () => {
     ['an account reached with an API key', { azureResourceId: null, authMode: 'apiKey' }, false],
     ['the Anthropic API', { azureResourceId: null, authMode: 'apiKey', provider: 'anthropic' }, true],
     ['the OpenAI API', { azureResourceId: null, authMode: 'apiKey', provider: 'openAi' }, true],
+    ['the Anthropic API, with its key in Azure Government', { azureResourceId: null, authMode: 'apiKey', provider: 'anthropic', azureCloud: 'government' }, false],
     ['AWS Bedrock', { azureResourceId: null, authMode: 'apiKey', provider: 'awsBedrock' }, false],
   ] as const)('offers model discovery only where MOSAIC can read the catalog: %s', async (_, overrides, offered) => {
     api.listModelEndpoints.mockResolvedValue([modelEndpoint(overrides)])
@@ -4121,6 +4122,119 @@ describe('ModelsPage model endpoints', () => {
     })
   })
 
+  describe('a provider outside Azure, for Azure Government gateways', () => {
+    const SECRET_URI = 'https://kv-contoso-gov.vault.usgovcloudapi.net/secrets/provider-key'
+    const COMPATIBLE_URL = 'https://models.example.com/v1'
+    const GOVERNMENT = {
+      id: 'connection_gov', name: 'Government management', azureCloud: 'government' as const,
+      azureTenantId: 'tenant-test', authentication: 'servicePrincipal', clientId: null,
+      status: 'ready', statusMessage: null, revision: 1, inUse: true,
+    }
+    const PROVIDERS = [
+      {
+        tab: 'Anthropic API', notice: 'Requests leave Azure Government for the Anthropic API',
+        commercial: 'Requests leave Azure', url: null, limits: true,
+        sent: { provider: 'anthropic', deployments: [] },
+      },
+      {
+        tab: 'OpenAI API', notice: 'Requests leave Azure Government for the OpenAI API',
+        commercial: 'Requests leave Azure', url: null, limits: false,
+        sent: { provider: 'openAi', endpoint: 'https://api.openai.com', deployments: [] },
+      },
+      {
+        tab: 'OpenAI compatible', notice: "MOSAIC can't tell where this server runs",
+        commercial: 'Your data leaves Azure', url: COMPATIBLE_URL, limits: false,
+        sent: { provider: 'openAiCompatible', compatibleChat: true, endpoint: COMPATIBLE_URL, deployments: [] },
+      },
+    ]
+
+    async function openTab(user: ReturnType<typeof userEvent.setup>, tab: string) {
+      renderPage('/models?register=1')
+      const dialog = await screen.findByRole('region', { name: 'Register model endpoint' })
+      await user.click(within(dialog).getByRole('tab', { name: tab }))
+      return dialog
+    }
+    const gateways = (dialog: HTMLElement, cloud: 'Commercial' | 'Government') =>
+      within(dialog).getByRole('radio', { name: new RegExp(`^Azure ${cloud} gateways`) })
+
+    beforeEach(() => { api.listAzureConnections.mockResolvedValue([GOVERNMENT]) })
+    afterEach(() => { api.listAzureConnections.mockImplementation(async () => []) })
+
+    it.each(PROVIDERS)('registers $tab with its key in an Azure Government vault', { timeout: 10_000 }, async (
+      { tab, notice, commercial, url, limits, sent },
+    ) => {
+      const user = userEvent.setup()
+      const dialog = await openTab(user, tab)
+      expect(gateways(dialog, 'Commercial')).toBeChecked()
+      expect(within(dialog).getByText(commercial)).toBeVisible()
+      expect(within(dialog).queryByText(notice)).not.toBeInTheDocument()
+
+      // The only connection is chosen, so there is nothing more to answer.
+      await waitFor(async () => {
+        await user.click(gateways(dialog, 'Commercial'))
+        await user.click(gateways(dialog, 'Government'))
+        expect(within(dialog).getByRole('combobox', { name: /Azure Government connection/ })).toHaveValue('connection_gov')
+      })
+      expect(within(dialog).getByText(notice)).toBeVisible()
+      expect(within(dialog).queryByText(commercial)).not.toBeInTheDocument()
+      expect(within(dialog).queryAllByText(/Call limits, not token limits/)).toHaveLength(limits ? 1 : 0)
+      // MOSAIC never reads this key, so it can't be pasted.
+      expect(within(dialog).queryByRole('radio', { name: 'Paste the API key' })).not.toBeInTheDocument()
+      expect(within(dialog).queryByLabelText(/API key|project key/)).not.toBeInTheDocument()
+
+      if (url) {
+        expect(within(dialog).getByText(/Requests go to the address you enter\./)).toBeVisible()
+        await user.click(within(dialog).getByLabelText(/Endpoint URL/))
+        await user.paste(url)
+        expect(within(dialog).getByText(/Requests go to models\.example\.com\. Assume prompts/)).toBeVisible()
+      }
+      const secret = within(dialog).getByLabelText(/Key Vault secret URI/)
+      expect(secret).toHaveAttribute('placeholder', expect.stringContaining('.vault.usgovcloudapi.net/'))
+      await user.click(secret)
+      await user.paste(SECRET_URI)
+      await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+
+      await waitFor(() => expect(api.registerModelEndpoint).toHaveBeenCalledTimes(1))
+      expect(api.registerModelEndpoint.mock.calls[0][0]).toEqual({
+        ...sent, azureCloud: 'government', azureConnectionId: 'connection_gov',
+        credentialSecretUri: SECRET_URI, name: undefined, environment: 'development',
+      })
+    })
+
+    it.each(PROVIDERS)('registers nothing for $tab until a connection is chosen', async ({ tab, url }) => {
+      const user = userEvent.setup()
+      api.listAzureConnections.mockResolvedValue([GOVERNMENT, { ...GOVERNMENT, id: 'other', name: 'Other' }])
+      const dialog = await openTab(user, tab)
+      await user.click(gateways(dialog, 'Government'))
+      if (url) {
+        await user.click(within(dialog).getByLabelText(/Endpoint URL/))
+        await user.paste(url)
+      }
+      await user.click(within(dialog).getByLabelText(/Key Vault secret URI/))
+      await user.paste(SECRET_URI)
+      // With two connections, neither is chosen for the administrator.
+      const connection = within(dialog).getByRole('combobox', { name: /Azure Government connection/ })
+      expect(connection).toHaveValue('')
+      expect(connection).toBeInvalid()
+      await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+      expect(api.registerModelEndpoint).not.toHaveBeenCalled()
+    })
+
+    it('never carries a key entered for one cloud to the other', async () => {
+      const user = userEvent.setup()
+      const dialog = await openTab(user, 'Anthropic API')
+      await user.click(within(dialog).getByLabelText(/^Anthropic API key/))
+      await user.paste('fictional-key-for-tests')
+      await user.click(gateways(dialog, 'Government'))
+      await user.click(within(dialog).getByLabelText(/Key Vault secret URI/))
+      await user.paste(SECRET_URI)
+      await user.click(gateways(dialog, 'Commercial'))
+      expect(within(dialog).getByLabelText(/^Anthropic API key/)).toHaveValue('')
+      await user.click(within(dialog).getByRole('radio', { name: 'Use a key already in Key Vault' }))
+      expect(within(dialog).getByLabelText(/Key Vault secret URI/)).toHaveValue('')
+    })
+  })
+
   describe('an Anthropic API endpoint', () => {
     const MODEL_ID = 'claude-opus-4-5-20251101'
     const SECRET_URI = 'https://kv-contoso-ai.vault.azure.net/secrets/anthropic-research-key'
@@ -4334,6 +4448,7 @@ describe('ModelsPage model endpoints', () => {
       expect(within(details).getByText("MOSAIC doesn't read keys kept in Azure Government")).toBeVisible()
       expect(within(details).getByText(/checks that the secret exists and never reads it/)).toBeVisible()
       expect(within(details).queryByText(/Check key/)).not.toBeInTheDocument()
+      expect(within(details).getByText('Requests leave Azure Government for the Anthropic API')).toBeVisible()
 
       await user.click(within(details).getByRole('button', { name: 'Check access' }))
 
