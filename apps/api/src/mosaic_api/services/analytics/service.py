@@ -222,7 +222,8 @@ def _with_past_members(api: RolledUpApi, remembered: RolledUpApi | None) -> Roll
 def _deployment_split(api: RolledUpApi, metrics: UsageMetrics) -> list[tuple[str, UsageMetrics]]:
     """A grant's calls by the deployment that served them, keyed as the deployment figures are.
 
-    A pool's calls MOSAIC couldn't place on a member reach no deployment it can name.
+    A pool's calls MOSAIC couldn't place on a member reach no deployment it can name. A grant's
+    peak covers the whole pool, so it says nothing of any one member's.
     """
 
     if api.kind != "pool":
@@ -237,6 +238,7 @@ def _deployment_split(api: RolledUpApi, metrics: UsageMetrics) -> list[tuple[str
                 completion_tokens=usage.completion_tokens,
                 total_tokens=usage.total_tokens,
                 best_effort=metrics.best_effort,
+                peaks_unknown=True,
             ),
         )
         for key, usage in sorted((metrics.members or {}).items())
@@ -279,7 +281,10 @@ _TAGGED_AS: tuple[Literal["grant", "grantCaller"], ...] = ("grant", "grantCaller
 def _with_tag(
     summary: UsageSummary, dimension: Literal["grant", "grantCaller"], key: str, value: str
 ) -> UsageSummary:
-    """A ``tag`` summary's figures for one value, as the same grants' own figures would be kept."""
+    """A ``tag`` summary's figures for one value, as the same grants' own figures would be kept.
+
+    Except their peaks, which the rollup keeps for a grant and not for a value.
+    """
 
     ending = f"|{key}|{value}"
     return summary.model_copy(
@@ -289,7 +294,8 @@ def _with_tag(
                 entry.model_copy(
                     update={
                         "key": entry.key.removesuffix(ending)
-                        + ("|" if dimension == "grantCaller" else "")
+                        + ("|" if dimension == "grantCaller" else ""),
+                        "metrics": entry.metrics.model_copy(update={"peaks_unknown": True}),
                     }
                 )
                 for entry in summary.entries
