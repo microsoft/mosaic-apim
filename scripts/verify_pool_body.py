@@ -6,9 +6,15 @@ was sent, and removes everything it wrote. The pool's members are an API on the 
 answers with the body it received, so no model runs and nothing outside the gateway is called. See
 "Pools and US-only models that set a field" in docs/verification.md.
 
-It writes only resources whose names start with ``mosaic-proof-body``, and refuses to start if any
-of them exists. Without ``--run`` it only reads, and ``--cleanup`` removes what a run that was cut
-off left behind. The report holds results only: no key, no address and no resource ID.
+Each run gives its resources a name of its own, ``mosaic-proof-body-`` and eight characters, so two
+runs can't write over or remove each other's. It refuses to start while another run's are there, or
+while another proof run holds the gateway (``proof_guard.py``).
+Without ``--run`` it only reads, and ``--cleanup`` with those eight characters removes what a run
+that was cut off left behind. The report holds results only: no key, no address and no resource ID.
+
+Before and after, it compares the gateway's APIs, backends, policy fragments, named values,
+subscriptions and products as Azure lists them. It doesn't read what is inside an API or a product,
+such as its operations or its policy.
 """
 
 from __future__ import annotations
@@ -17,24 +23,28 @@ import argparse
 import asyncio
 import hashlib
 import json
+import re
 import secrets
 import sys
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import httpx
 from azure.core.credentials import AccessToken
+from azure.core.exceptions import AzureError
 from azure.identity.aio import AzureCliCredential
 from mosaic_api.domain import ApimResourceId, ApiShape
 from mosaic_api.errors import DomainError
 from mosaic_api.integrations.anthropic import AnthropicTarget
 from mosaic_api.integrations.apim import ApimClient, ApimWriter
-from mosaic_api.integrations.apim.client import ArmClient
+from mosaic_api.integrations.apim.client import APIM_API_VERSION, ArmClient
 from mosaic_api.integrations.apim.credentials import ApimCredentialClient
+from mosaic_api.integrations.apim.diagnostics import AZURE_MONITOR, api_diagnostic_payload
 from mosaic_api.integrations.body_fields import SCAN_VARIABLE
 from mosaic_api.integrations.policy import PublicationPolicy
 from mosaic_api.integrations.pool_policy import (
@@ -48,30 +58,35 @@ from mosaic_api.integrations.pool_policy import (
 from mosaic_api.model_pools import BreakerPreset
 
 try:
+    from scripts.proof_guard import MARKER, GatewayBusy, RunGuard
     from scripts.verify_compatible_chat import (
-        GatewayLog,
+        NotMeasured,
         ProofFailed,
         Report,
         require,
         write_report,
     )
 except ModuleNotFoundError:  # Run as a file, the scripts folder itself is on the path.
+    from proof_guard import MARKER, GatewayBusy, RunGuard  # type: ignore[no-redef]
     from verify_compatible_chat import (  # type: ignore[no-redef]
-        GatewayLog,
+        NotMeasured,
         ProofFailed,
         Report,
         require,
         write_report,
     )
 
-NAME = "mosaic-proof-body"
-ECHO = f"{NAME}-echo"
-KEY = f"{NAME}-key"
+PREFIX = "mosaic-proof-body"
+_RUN_ITEM = re.compile(rf"{PREFIX}-[0-9a-f]{{8}}(-|$)")
 # The pool's members: two that answer with the body they got, and one that is always too busy.
 MEMBERS = ("a", "b", "busy")
 SHAPE = ApiShape.ANTHROPIC_MESSAGES
 PATH = "/anthropic/v1/messages"
 SETTLE_SECONDS = 180
+LOST = (
+    "This run can't show that it held the gateway all along, so another run may have used it at "
+    "the same time."
+)
 REMOVAL_ATTEMPTS = 4
 LARGE_BYTES = 10 * 1024 * 1024
 OLD, ACCEPTED, FIXED, RETRY, REFUSED, LARGE = CHECKS = (
@@ -90,45 +105,80 @@ REST = (
     '\\u0041", "model":"nested"} ,"messages":[{"role":"user","content":"' + SENT_TIME + '"}]'
 )
 _US = AnthropicTarget(us_processing=True)
+# The two models a refused body names.
+RENAMED, RETRIED = "proof-renamed", "proof-retried"
 
 
-def member(name: str, *, us: bool = False) -> PoolTarget:
-    return PoolTarget(
-        f"{NAME}-{name}",
-        f"member-{name}",
-        key_named_value=KEY,
-        anthropic=_US if us else None,
-    )
+@dataclass(frozen=True)
+class Names:
+    """What one run calls everything it writes. No other run uses the same names."""
+
+    run: str
+
+    @classmethod
+    def new(cls) -> Names:
+        return cls(secrets.token_hex(4))
+
+    @property
+    def pool(self) -> str:
+        return f"{PREFIX}-{self.run}"
+
+    @property
+    def echo(self) -> str:
+        return f"{self.pool}-echo"
+
+    @property
+    def key(self) -> str:
+        return f"{self.pool}-key"
+
+    def backend(self, member: str) -> str:
+        return f"{self.pool}-{member}"
+
+    def owns(self, name: str) -> bool:
+        return name == self.pool or name.startswith(f"{self.pool}-")
 
 
 def route(model: str, *targets: PoolTarget) -> PoolRoute:
     return PoolRoute(model, model, targets, len(targets))
 
 
-RENAMED = route("proof-renamed", member("a"))
-# The first member always answers 429, so an answer can only come from the second attempt.
-RETRIED = route("proof-retried", member("busy"), member("b"))
-US_FIRST = route("proof-us-first", member("busy", us=True), member("b"))
-US_ONLY = route("proof-us-only", member("a", us=True))
+def routes(names: Names) -> list[PoolRoute]:
+    """The first two were possible before pull request 274. The others need US processing."""
+
+    def member(name: str, *, us: bool = False) -> PoolTarget:
+        return PoolTarget(
+            names.backend(name),
+            f"member-{name}",
+            key_named_value=names.key,
+            anthropic=_US if us else None,
+        )
+
+    return [
+        route(RENAMED, member("a")),
+        # The first member always answers 429, so an answer can only come from the second attempt.
+        route(RETRIED, member("busy"), member("b")),
+        route("proof-us-first", member("busy", us=True), member("b")),
+        route("proof-us-only", member("a", us=True)),
+    ]
 
 
-def pool_policy(*routes: PoolRoute) -> PublicationPolicy:
+def pool_policy(names: Names, chosen: list[PoolRoute]) -> PublicationPolicy:
     return render_pool_policy(
-        pool_id=NAME,
-        fragment_name=NAME,
+        pool_id=names.pool,
+        fragment_name=names.pool,
         shape=SHAPE,
-        routes=list(routes),
+        routes=chosen,
         preset=BreakerPreset.THROTTLING,
         safeguard=None,
     )
 
 
-def policies() -> tuple[str, str]:
-    policy = pool_policy(RENAMED, RETRIED, US_FIRST, US_ONLY)
+def policies(names: Names) -> tuple[str, str]:
+    policy = pool_policy(names, routes(names))
     return policy.fragment_xml, policy.api_policy_xml
 
 
-def old_policies() -> tuple[str, str]:
+def old_policies(names: Names) -> tuple[str, str]:
     """The policy MOSAIC wrote for the first two of these models before pull request 274.
 
     It had no check of the body, and each attempt read the body as JSON and wrote it back. The
@@ -136,8 +186,8 @@ def old_policies() -> tuple[str, str]:
     inside that retry, and API Management takes only one policy there.
     """
 
-    routes = (RENAMED, RETRIED)
-    policy = pool_policy(*routes)
+    chosen = routes(names)[:2]
+    policy = pool_policy(names, chosen)
     root = ET.fromstring(policy.api_policy_xml)
     inbound = root.find("inbound")
     assert inbound is not None
@@ -145,7 +195,7 @@ def old_policies() -> tuple[str, str]:
         if step.tag not in {"base", "include-fragment"}:
             inbound.remove(step)
     bodies = [step for step in root.iter("set-body") if BODY_VARIABLE in (step.text or "")]
-    targets = [target for route in routes for target in route.targets]
+    targets = [target for route in chosen for target in route.targets]
     for body, target in zip(bodies, targets, strict=True):
         name = json.dumps(target.deployment_name)
         assert f'{target.deployment_name}\\"' in (body.text or "")
@@ -162,7 +212,7 @@ def old_policies() -> tuple[str, str]:
     return ET.tostring(fragment, encoding="unicode"), ET.tostring(root, encoding="unicode")
 
 
-def echo_policy() -> str:
+def echo_policy(names: Names) -> str:
     """Answers with the body it received, or 429 for the busy member. It needs the run's key."""
 
     policies = ET.Element("policies")
@@ -174,7 +224,7 @@ def echo_policy() -> str:
         return response
 
     choose = ET.SubElement(inbound, "choose")
-    key = f'context.Request.Headers.GetValueOrDefault("x-api-key", "") != "{{{{{KEY}}}}}"'
+    key = f'context.Request.Headers.GetValueOrDefault("x-api-key", "") != "{{{{{names.key}}}}}"'
     answer(ET.SubElement(choose, "when", {"condition": f"@({key})"}), 401, "Unauthorized")
     busy = 'context.Request.MatchedParameters["member"] == "busy"'
     answer(ET.SubElement(choose, "when", {"condition": f"@({busy})"}), 429, "Too Many Requests")
@@ -209,8 +259,8 @@ class HeldCredential(AzureCliCredential):
         return held
 
 
-def compared(before: dict[str, str], after: dict[str, str]) -> str:
-    """What a run changed among the gateway's other items, in words."""
+def compared(before: dict[str, str], after: dict[str, str]) -> tuple[bool, str]:
+    """Whether the gateway's other items are as they were, and that in words."""
 
     changes = {
         "added": sorted(after.keys() - before.keys()),
@@ -220,78 +270,152 @@ def compared(before: dict[str, str], after: dict[str, str]) -> str:
         ),
     }
     found = [f"{kind}: {', '.join(names)}" for kind, names in changes.items() if names]
-    return "; ".join(found) or f"the same {len(before)} items as before, and none had changed"
+    if found:
+        return False, "; ".join(found)
+    return True, f"the same {len(before)} items as before, and none had changed"
 
 
 class Fixture:
-    """The echo API and the one pool this script writes, and their removal."""
+    """The echo API and the one pool a run writes, and their removal."""
 
-    def __init__(self, arm: ArmClient, resource: ApimResourceId) -> None:
-        self.arm = arm
+    def __init__(self, arm: ArmClient, resource: ApimResourceId, names: Names) -> None:
+        self.arm, self.resource, self.names = arm, resource, names
         self.client, self.writer = ApimClient(arm, resource), ApimWriter(arm, resource)
+        # Whether the gateway's log gets this run's calls.
+        self.logged = False
+        # What else was on the gateway, whether it stayed the same, and that in words.
+        self.before: dict[str, str] = {}
+        self.unchanged, self.others = False, "not compared"
 
     async def inventory(self) -> dict[str, str]:
-        """Everything a run could touch, each with a digest of how Azure describes it."""
+        """The gateway's top-level items, each with a digest of how Azure lists it.
 
-        client = self.client
+        An incomplete list is an error here, because it could hide a change or another run.
+        The marker that a proof run holds isn't in it, because it comes and goes with the run.
+        """
+
         return {
             f"{kind} {item.get('name')}": hashlib.sha256(
                 json.dumps(item, sort_keys=True).encode()
             ).hexdigest()
-            for kind, listed in (
-                ("API", client.list_apis),
-                ("backend", client.list_backends),
-                ("policy fragment", client.list_policy_fragments),
-                ("named value", client.list_named_values),
-                ("subscription", client.list_subscriptions),
-                ("product", client.list_products),
+            for kind, segment in (
+                ("API", "apis"),
+                ("backend", "backends"),
+                ("policy fragment", "policyFragments"),
+                ("named value", "namedValues"),
+                ("subscription", "subscriptions"),
+                ("product", "products"),
             )
-            for item in await listed()
+            for item in await self.arm.list(
+                f"{self.resource.canonical}/{segment}",
+                params={"api-version": APIM_API_VERSION},
+                require_complete=True,
+            )
+            if (segment, item.get("name")) != ("namedValues", MARKER)
         }
 
     async def existing(self) -> list[str]:
-        """Everything on the gateway whose name starts with this script's."""
+        """Everything this run wrote that is still on the gateway."""
 
-        client = self.client
-        found = {item for item in await self.inventory() if item.split(" ")[-1].startswith(NAME)}
+        client, names = self.client, self.names
+        found = {item for item in await self.inventory() if names.owns(item.split(" ")[-1])}
         # Asked for by name as well, in case a list hasn't caught up with a change.
         for kind, name, read in (
-            ("API", NAME, client.get_api),
-            ("API", ECHO, client.get_api),
-            *(("backend", f"{NAME}-{name}", client.get_backend) for name in MEMBERS),
-            ("policy fragment", NAME, client.get_policy_fragment_resource),
-            ("named value", KEY, client.get_named_value),
-            ("subscription", NAME, client.get_subscription),
+            ("API", names.pool, client.get_api),
+            ("API", names.echo, client.get_api),
+            *(("backend", names.backend(name), client.get_backend) for name in MEMBERS),
+            ("policy fragment", names.pool, client.get_policy_fragment_resource),
+            ("named value", names.key, client.get_named_value),
+            ("subscription", names.pool, client.get_subscription),
         ):
             if await read(name) is not None:
                 found.add(f"{kind} {name}")
         return sorted(found)
 
-    async def require_untouched_gateway(self) -> None:
-        found = await self.existing()
-        require(not found, f"Already on this gateway: {', '.join(found)}. Nothing was changed.")
+    async def can_log(self) -> bool:
+        """Whether the gateway has the logger that a diagnostic on this run's API needs."""
+
+        try:
+            return await self.client.get_logger(AZURE_MONITOR) is not None
+        except DomainError:
+            return False
+
+    async def require_untouched_gateway(self, *, written: bool = False) -> None:
+        """Stop if another run's items are on the gateway.
+
+        This isn't what keeps two runs apart: the marker does that (``proof_guard``). This finds
+        what a run that was cut off left, and a run of an earlier version, which took no marker.
+        It's asked again once this run has ``written``, and could still miss a run of an earlier
+        version that writes later. Until then, items with its own name are another run's too, and
+        it would replace and then remove them.
+        """
+
+        items = await self.inventory()
+        found = sorted(
+            item
+            for item in items
+            if (name := item.split(" ")[-1]).startswith(PREFIX)
+            and not (written and self.names.owns(name))
+        )
+        # Before 23 December 2026 every run used the same names, with no characters of its own.
+        unnamed = [item for item in found if not _RUN_ITEM.match(item.split(" ")[-1])]
+        named = [item for item in found if item not in unnamed]
+        steps = []
+        if named:
+            steps.append(
+                f"If the run that wrote {', '.join(named)} is over, remove them with --cleanup and "
+                f"the eight characters after {PREFIX}-."
+            )
+        if unnamed:
+            steps.append(
+                f"No run of this version wrote {', '.join(unnamed)}, so --cleanup can't remove "
+                "them. If nobody uses them, delete them in the Azure portal: APIs and "
+                "subscriptions first, then policy fragments and backends, and named values last."
+            )
+        require(
+            not found,
+            "Another run's items are on this gateway. "
+            f"{'This run stops here.' if written else 'Nothing was changed.'} {' '.join(steps)}",
+        )
+
+    async def begin(self) -> None:
+        """Look at the gateway once this run holds it, so no other run can change what it sees."""
+
+        await self.require_untouched_gateway()
+        self.before = await self.inventory()
+
+    async def end(self) -> list[str]:
+        """Remove this run's items and compare the rest, while it still holds the gateway."""
+
+        left = await self.remove()
+        try:
+            self.unchanged, self.others = compared(self.before, await self.inventory())
+        except DomainError as error:
+            self.others = f"items that couldn't be compared: {type(error).__name__}"
+        print(f"The gateway's other items, as Azure lists them: {self.others}.", flush=True)
+        return left
 
     async def create(self, origin: str, key: str) -> None:
         """The echo API, and the pool with the policy from before the change."""
 
-        writer = self.writer
+        writer, names = self.writer, self.names
         await self.arm.put(
-            writer.resource_id(f"namedValues/{KEY}"),
-            {"properties": {"displayName": KEY, "value": key, "secret": True}},
+            writer.resource_id(f"namedValues/{names.key}"),
+            {"properties": {"displayName": names.key, "value": key, "secret": True}},
             params=writer._params,
             redact=(key,),
         )
         await writer.put_api(
-            ECHO,
-            display_name=ECHO,
-            path=ECHO,
+            names.echo,
+            display_name=names.echo,
+            path=names.echo,
             subscription_required=False,
             description="Temporary. Answers with the body it gets. Removed when the proof ends.",
         )
         # The policy goes on before the operation, so there's never a call it doesn't check.
-        await writer.put_api_policy(ECHO, echo_policy())
+        await writer.put_api_policy(names.echo, echo_policy(names))
         await writer.put_api_operation(
-            ECHO,
+            names.echo,
             "echo",
             display_name="Echo",
             method="POST",
@@ -301,37 +425,52 @@ class Fixture:
         )
         for name in MEMBERS:
             await writer.put_verified_backend(
-                f"{NAME}-{name}", url=f"{origin}/{ECHO}/{name}", title="MOSAIC body proof"
+                names.backend(name), url=f"{origin}/{names.echo}/{name}", title="MOSAIC body proof"
             )
         await writer.put_api(
-            NAME,
-            display_name=NAME,
-            path=NAME,
+            names.pool,
+            display_name=names.pool,
+            path=names.pool,
             subscription_required=True,
             description="Temporary. Removed when the proof ends.",
             use_default_subscription_key_names=True,
         )
-        await self.use(old_policies())
+        if await self.can_log():
+            # Its own setting, because a gateway may log only the APIs that have one. The checks of
+            # the body don't need the log, so they go on without it.
+            logger = writer.resource_id(f"loggers/{AZURE_MONITOR}")
+            payload = api_diagnostic_payload(logger, llm=False)
+            try:
+                await writer.put_api_diagnostic(names.pool, payload)
+                self.logged = True
+            except DomainError as error:
+                print(f"This run's calls won't be logged: {type(error).__name__}", flush=True)
+        await self.use(old_policies(names))
         for operation in pool_operations(SHAPE):
             await writer.put_api_operation(
-                NAME,
+                names.pool,
                 operation.name,
                 display_name=operation.display_name,
                 method=operation.method,
                 url_template=operation.url_template,
                 description=operation.description,
             )
-        await writer.put_api_subscription(NAME, display_name=NAME, api_name=NAME, state="active")
+        await writer.put_api_subscription(
+            names.pool, display_name=names.pool, api_name=names.pool, state="active"
+        )
 
     async def use(self, written: tuple[str, str]) -> str:
         """Put a policy on the pool. One API Management won't save is a failed check."""
 
         fragment, api_policy = written
+        name = self.names.pool
         try:
-            await self.writer.put_policy_fragment(NAME, fragment, description="Temporary proof")
-            await self.writer.put_api_policy(NAME, api_policy)
+            await self.writer.put_policy_fragment(name, fragment, description="Temporary proof")
+            await self.writer.put_api_policy(name, api_policy)
         except DomainError as error:
-            if (error.details or {}).get("statusCode") == 400:
+            details = error.details or {}
+            # It refuses some at once, and others only after it has accepted the write.
+            if details.get("statusCode") == 400 or details.get("code") == "ValidationError":
                 # Its reason can name the resource, so it's for the person here, not the report.
                 print(f"API Management's reason: {error.message}", file=sys.stderr)
                 raise ProofFailed("API Management refused to save the policy.") from None
@@ -345,16 +484,16 @@ class Fixture:
         backend for a moment after the policy that named it is gone.
         """
 
-        writer = self.writer
+        writer, names = self.writer, self.names
         deletes: list[tuple[Callable[[str], Any], str]] = [
-            (writer.delete_subscription, NAME),
-            (writer.delete_api_policy, NAME),
-            (writer.delete_api, NAME),
-            (writer.delete_policy_fragment, NAME),
-            *((writer.delete_backend, f"{NAME}-{name}") for name in MEMBERS),
-            (writer.delete_api_policy, ECHO),
-            (writer.delete_api, ECHO),
-            (writer.delete_named_value, KEY),
+            (writer.delete_subscription, names.pool),
+            (writer.delete_api_policy, names.pool),
+            (writer.delete_api, names.pool),
+            (writer.delete_policy_fragment, names.pool),
+            *((writer.delete_backend, names.backend(name)) for name in MEMBERS),
+            (writer.delete_api_policy, names.echo),
+            (writer.delete_api, names.echo),
+            (writer.delete_named_value, names.key),
         ]
         left: list[str] = []
         for attempt in range(REMOVAL_ATTEMPTS):
@@ -366,34 +505,59 @@ class Fixture:
                     await delete(name)
                 except DomainError as error:
                     problems.append(f"Removal problem with {name}: {error.message}")
-            left = await self.existing()
+            try:
+                left = await self.existing()
+            except DomainError as error:
+                left = [f"whatever Azure couldn't list ({error.message})"]
             if not left:
                 return []
         print("\n".join(problems), file=sys.stderr)
         return left
 
 
+def as_json(reply: httpx.Response, what: str) -> Any:
+    """What a reply says as JSON. One that isn't JSON fails the check that needed it."""
+
+    try:
+        return reply.json()
+    except ValueError:
+        raise ProofFailed(f"{what} isn't JSON.") from None
+
+
 class Proof:
     def __init__(
-        self, http: httpx.AsyncClient, origin: str, subscription_key: str, key: str
+        self,
+        http: httpx.AsyncClient,
+        origin: str,
+        subscription_key: str,
+        key: str,
+        names: Names,
     ) -> None:
-        self.http, self.origin, self.key = http, origin, key
+        self.http, self.origin, self.key, self.names = http, origin, key, names
         self.subscription_key = subscription_key
         self.large_at: datetime | None = None
+        # How every call to the pool was answered, in order. The gateway's log keeps no body, so
+        # that's how a call's own record is found.
+        self.answers: list[int] = []
+        self.refused: list[int] = []
+        self.large: int | None = None
 
     async def pool(self, body: str) -> httpx.Response:
-        return await self.http.post(
-            f"{self.origin}/{NAME}{PATH}",
+        self.answers.append(0)
+        reply = await self.http.post(
+            f"{self.origin}/{self.names.pool}{PATH}",
             content=body.encode(),
             headers={
                 "Ocp-Apim-Subscription-Key": self.subscription_key,
                 "Content-Type": "application/json",
             },
         )
+        self.answers[-1] = reply.status_code
+        return reply
 
     async def echo(self, name: str, body: str, key: str | None = None) -> httpx.Response:
         return await self.http.post(
-            f"{self.origin}/{ECHO}/{name}{PATH}",
+            f"{self.origin}/{self.names.echo}/{name}{PATH}",
             content=body.encode(),
             headers={"x-api-key": key or self.key, "Content-Type": "application/json"},
         )
@@ -439,9 +603,12 @@ class Proof:
         reply = await self.until(lambda reply: reply.status_code == 200, lambda: self.pool(body))
         require(reply is not None, "The pool never answered. The gateway may not reach itself.")
         assert reply is not None
-        arrived = reply.json()
-        require(arrived["model"] == "member-a", "The member got another model name.")
-        content = arrived["messages"][0]["content"]
+        arrived = as_json(reply, "What arrived")
+        try:
+            model, content = arrived["model"], arrived["messages"][0]["content"]
+        except (KeyError, IndexError, TypeError):
+            raise ProofFailed("What arrived has no model or no message.") from None
+        require(model == "member-a", "The member got another model name.")
         require(content == CHANGED_TIME, f"The message arrived as {content}.")
         return f"A message that was only {SENT_TIME} arrived as {CHANGED_TIME}."
 
@@ -486,11 +653,13 @@ class Proof:
         )
 
     async def a_doubled_model_is_refused(self) -> str:
-        names = (RENAMED.public_name, RETRIED.public_name)
-        for first, second in (names, names[::-1]):
+        models = (RENAMED, RETRIED)
+        for first, second in (models, models[::-1]):
             reply = await self.pool(f'{{"model":"{first}","model":"{second}",{REST}}}')
+            self.refused.append(len(self.answers) - 1)
             require(reply.status_code == 400, f"A doubled model got {reply.status_code}.")
-            require(reply.json() == json.loads(REPEATED_NAMES_BODY), "Another error came back.")
+            answer = as_json(reply, "The answer to a doubled model")
+            require(answer == json.loads(REPEATED_NAMES_BODY), "Another error came back.")
         return "A body that named model twice was refused, in either order."
 
     async def a_large_body_arrives(self) -> str:
@@ -502,6 +671,7 @@ class Proof:
             + '"}}]}]'
         )
         self.large_at, started = datetime.now(UTC), time.monotonic()
+        self.large = len(self.answers)
         await self.answered(
             f'{{"model":"proof-renamed",{rest}}}', f'{{"model":"member-a",{rest}}}'
         )
@@ -509,63 +679,145 @@ class Proof:
         return f"{LARGE_BYTES // 2**20} MB arrived as sent. The call took {took:.1f} s end to end."
 
 
-# The log keeps no query string, so a call is known by its API and by how it was answered.
-REFUSED_QUERY = f"""ApiManagementGatewayLogs
-| where TimeGenerated >= datetime({{started}}) and ApiId == "{NAME}"
-| summarize forwarded = countif(ResponseCode == 200 and isnotnull(BackendResponseCode)),
-    refused = countif(ResponseCode == 400),
-    reached = countif(ResponseCode == 400 and isnotnull(BackendResponseCode))
-| project ready = iff(forwarded > 0 and refused >= 2, 1, 0), reached"""
-LARGE_QUERY = f"""ApiManagementGatewayLogs
-| where TimeGenerated >= datetime({{started}}) and ApiId == "{NAME}"
-| where ResponseSize > {LARGE_BYTES}
-| project total = tolong(TotalTime), own = tolong(TotalTime - BackendTime - ClientTime)
-| take 1"""
+# One row for each call to the pool, in order.
+CALLS_QUERY = """ApiManagementGatewayLogs
+| where TimeGenerated >= datetime({started}) and ApiId == "{api}"
+| order by TimeGenerated asc
+| project TimeGenerated, CorrelationId, code = toint(ResponseCode),
+    reached = isnotnull(BackendResponseCode), total = tolong(TotalTime),
+    own = tolong(TotalTime - BackendTime - ClientTime)"""
+LOG_WAIT_SECONDS, LOG_PAUSE_SECONDS = 20 * 60, 30
+# Why the log can say nothing about a run's calls.
+NOT_LOGGED = "The gateway has no Azure Monitor logger, or this run couldn't turn on logging."
+UNANSWERED = "A call got no answer, so the log's records can't be matched to the calls."
+NEVER_HELD = "The gateway's log never held exactly the calls this run made."
 
 
-class NotMeasured(DomainError):
-    """Azure didn't have the record a step needs, so the step shows nothing either way."""
+@dataclass(frozen=True)
+class Logged:
+    code: int
+    reached: bool
+    total_ms: int | None
+    own_ms: int | None
 
 
-async def log_is_readable(
-    http: httpx.AsyncClient, credential: AzureCliCredential, resource: str
-) -> bool:
-    """Whether both log queries run, so a mistake in one shows before anything is written."""
+async def log_rows(
+    http: httpx.AsyncClient, credential: Any, resource: str, query: str
+) -> list[list[Any]] | None:
+    """A query's rows from the gateway's log, or None if it can't be read or isn't complete."""
 
-    token = await credential.get_token("https://api.loganalytics.io/.default")
-    for query in (REFUSED_QUERY, LARGE_QUERY):
+    try:
+        token = await credential.get_token("https://api.loganalytics.io/.default")
         response = await http.post(
             f"https://api.loganalytics.io/v1{resource}/query",
-            json={"query": query.format(started=datetime.now(UTC).isoformat())},
+            json={"query": query},
             headers={"Authorization": f"Bearer {token.token}"},
         )
-        if response.status_code != 200:
-            return False
-    return True
+        answer = response.json() if response.status_code == 200 else None
+    except (httpx.HTTPError, AzureError, ValueError):
+        return None
+    # Azure answers 200 with part of the rows and an error when it couldn't finish the query.
+    if not isinstance(answer, dict) or answer.get("error"):
+        return None
+    return (answer.get("tables") or [{}])[0].get("rows") or []
 
 
-async def refused_calls_stopped(log: GatewayLog, started: datetime) -> str:
-    query = REFUSED_QUERY.format(started=started.isoformat())
-    found, _, reached = await log.until(query, lambda ready, _reached: ready > 0)
-    if not found:
-        raise NotMeasured("The gateway's log never showed the refused and the forwarded calls.")
-    require(reached == 0, f"{reached} refused calls reached the backend.")
-    return "The gateway's log shows the refused calls, and none at the backend."
+def told_apart(rows: list[list[Any]]) -> bool:
+    """Whether every row is another call's, by the time and the ID that rows start with.
 
+    Calls are matched to their records by order, and records with the same time have none. Azure
+    can also store a record twice or lose one, and the ID is what shows that two are one call's.
+    """
 
-async def large_call_times(log: GatewayLog, started: datetime) -> str:
-    query = LARGE_QUERY.format(started=started.isoformat())
-    found, total, own = await log.until(query, lambda total, _own: total > 0)
-    if not found:
-        raise NotMeasured("The gateway's log never showed the large call.")
-    return (
-        f"The gateway spent {total} ms on it, {own} ms of that on its own work and not on "
-        "sending or receiving."
+    return all(
+        all(values) and len(set(values)) == len(rows)
+        for values in ([row[column] for row in rows] for column in (0, 1))
     )
 
 
-async def gateway_load(arm: ArmClient, resource: str, at: datetime) -> str:
-    """The gateway's highest memory use, or its capacity figure, around the large call."""
+class CallLog:
+    """The gateway's own record of each call to this run's pool."""
+
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        credential: AzureCliCredential,
+        resource: str,
+        api: str,
+        started: datetime,
+    ) -> None:
+        self.http, self.credential, self.resource = http, credential, resource
+        self.query = CALLS_QUERY.format(started=started.isoformat(), api=api)
+        self.held: list[Logged] | None = None
+        # Why no step should wait for the log, once that's known.
+        self.missing = ""
+
+    async def read(self) -> list[Logged] | None:
+        """The records so far, or None if the log can't be read."""
+
+        rows = await log_rows(self.http, self.credential, self.resource, self.query)
+        if rows is None:
+            return None
+        if not told_apart(rows):
+            raise NotMeasured("Two of the log's records can't be told apart.")
+        return [Logged(code, bool(reached), total, own) for *_, code, reached, total, own in rows]
+
+    async def of(self, answers: list[int]) -> list[Logged]:
+        """Each call's record, once the log holds exactly these calls in this order.
+
+        A call that got no answer may or may not have a record, so then none can be told apart.
+        """
+
+        if 0 in answers:
+            self.missing = self.missing or UNANSWERED
+        if self.held is None and not self.missing:
+            self.missing = NEVER_HELD
+            deadline = time.monotonic() + LOG_WAIT_SECONDS
+            while time.monotonic() < deadline:
+                found = await self.read()
+                if found is not None and [call.code for call in found] == answers:
+                    self.held = found
+                    break
+                await asyncio.sleep(LOG_PAUSE_SECONDS)
+        if self.held is None:
+            raise NotMeasured(self.missing)
+        return self.held
+
+
+async def refused_calls_stopped(log: CallLog, proof: Proof) -> str:
+    calls = await log.of(proof.answers)
+    require(len(proof.refused) == 2, "The two bodies weren't both sent.")
+    for number, index in enumerate(proof.refused, 1):
+        call = calls[index]
+        require(call.code == 400, f"Refused body {number} is logged with {call.code}.")
+        require(not call.reached, f"Refused body {number} reached the backend.")
+    return "The log's record of each of the two refused bodies shows no backend."
+
+
+async def large_call_times(log: CallLog, proof: Proof) -> str:
+    calls = await log.of(proof.answers)
+    assert proof.large is not None
+    call = calls[proof.large]
+    if call.total_ms is None or call.own_ms is None:
+        raise NotMeasured("The log has no time for the large call.")
+    return (
+        f"The gateway spent {call.total_ms} ms on it, {call.own_ms} ms of that on its own work "
+        "and not on sending or receiving."
+    )
+
+
+async def a_whole_minute_since(taken: datetime) -> None:
+    """Wait until one whole minute of the gateway's load is this run's, to compare a call with."""
+
+    whole = taken.replace(second=0, microsecond=0) + timedelta(minutes=2)
+    await asyncio.sleep(max(0.0, (whole - datetime.now(UTC)).total_seconds()))
+
+
+async def gateway_load(arm: ArmClient, resource: str, at: datetime, since: datetime) -> str:
+    """The gateway's highest memory use, or its capacity figure, around the large call.
+
+    Only from when this run held the gateway, ``since``, so an earlier run's load isn't in it.
+    """
 
     # Azure Monitor has a minute's figures a few minutes after it.
     await asyncio.sleep(max(0.0, (at + timedelta(minutes=5) - datetime.now(UTC)).total_seconds()))
@@ -592,11 +844,11 @@ async def gateway_load(arm: ArmClient, resource: str, at: datetime) -> str:
             if point.get("maximum") is not None
         ]
         minute = at.replace(second=0, microsecond=0)
-        before = [value for when, value in points if when < minute]
+        before = [value for when, value in points if since <= when < minute]
         during = [value for when, value in points if when >= minute]
         if before and during:
             return (
-                f"{metric} was at most {max(before):.0f}% in the ten minutes before, and "
+                f"{metric} was at most {max(before):.0f}% in the minutes before, and "
                 f"{max(during):.0f}% during the call and the minutes after."
             )
     raise NotMeasured("The gateway reported neither its memory nor its capacity for that time.")
@@ -611,19 +863,30 @@ async def run(args: argparse.Namespace) -> int:
         ArmClient(credential) as arm,
         httpx.AsyncClient(timeout=180) as http,
     ):
-        fixture = Fixture(arm, resource)
+        names = Names(args.cleanup) if args.cleanup else Names.new()
+        fixture = Fixture(arm, resource, names)
+        # measure_body_size.py has no cleanup of its own. Its items have the same names.
+        also = ("measure_body_size",) if args.cleanup else ()
+        guard = RunGuard(arm, resource, names.run, "verify_pool_body", also=also)
         if args.cleanup:
-            left = await fixture.remove()
+            await guard.take_over()
+            # The names are known, so a list that can't be read is no reason to leave them there.
+            print(f"Removing everything named {names.pool}, if there is any.")
+            left = await guard.finish(fixture.remove, own_names=True)
             print(f"Still there: {', '.join(left)}" if left else "Nothing of it is left.")
-            return 1 if left else 0
+            if guard.lost:
+                print(LOST)
+            return 1 if left or guard.lost else 0
         service = await fixture.client.get_service() or {}
         properties = service.get("properties") or {}
         origin = str(properties.get("gatewayUrl") or "").rstrip("/")
         require(origin.startswith("https://"), "The gateway's address couldn't be read.")
         sku = (service.get("sku") or {}).get("name")
+        await guard.require_free()
         await fixture.require_untouched_gateway()
         if not args.run:
-            readable = await log_is_readable(http, credential, resource.canonical)
+            log = CallLog(http, credential, resource.canonical, names.pool, started)
+            readable = await fixture.can_log() and await log.read() is not None
             print("The gateway's log can be read." if readable else "Its log can't be read.")
             print(
                 f"Ready. Tier {sku}, virtual network {properties.get('virtualNetworkType')}. The "
@@ -631,46 +894,71 @@ async def run(args: argparse.Namespace) -> int:
             )
             return 0
         key, proof = secrets.token_urlsafe(32), None
-        before = await fixture.inventory()
+        print(f"This run's items are named {names.pool}.", flush=True)
+        await guard.start(fixture.begin)
         step = report.step
+
+        async def end() -> list[str]:
+            """The gateway is held until its load is read, so no other run's load is in it."""
+
+            left = await fixture.end()
+            if proof is None or (at := proof.large_at) is None:
+                return left
+
+            async def load() -> str:
+                if guard.lost:
+                    raise NotMeasured(LOST)
+                print("Reading the gateway's load, which can take five minutes.", flush=True)
+                said = await gateway_load(arm, resource.canonical, at, guard.taken)
+                if not await guard.is_held_after_all():
+                    raise NotMeasured(LOST)
+                return said
+
+            await step(LARGE, "Load", load)
+            return left
+
+        arrived = False
         try:
             await fixture.create(origin, key)
+            await fixture.require_untouched_gateway(written=True)
             reader = ApimCredentialClient(arm, resource)
-            subscription = (await reader.read_key(NAME, NAME, "primary")).get_secret_value()
-            proof = Proof(http, origin, subscription, key)
+            subscription = (
+                await reader.read_key(names.pool, names.pool, "primary")
+            ).get_secret_value()
+            proof = Proof(http, origin, subscription, key, names)
             await proof.echo_is_exact()
             await step(OLD, "Before the change", proof.old_policy_changes_the_message)
             require(report.result(OLD) != "notRun", "The pool couldn't be called.")
-            await step(ACCEPTED, "Saved", lambda: fixture.use(policies()))
+            await step(ACCEPTED, "Saved", lambda: fixture.use(policies(names)))
             require(report.result(ACCEPTED) == "confirmed", "The new policy isn't on the gateway.")
             await step(ACCEPTED, "Runs", proof.new_policy_is_running)
             await step(FIXED, "Nothing else changes", proof.nothing_else_changes)
             await step(RETRY, "Own model", proof.a_retry_starts_from_the_callers_body)
             await step(RETRY, "US processing", proof.us_processing_stays_with_its_member)
             await step(REFUSED, "Answered 400", proof.a_doubled_model_is_refused)
+            await a_whole_minute_since(guard.taken)
             await step(LARGE, "Arrives", proof.a_large_body_arrives)
+            arrived = report.result(LARGE) == "confirmed"
         except (ProofFailed, DomainError, httpx.HTTPError) as error:
             print(f"Stopped: {error}", file=sys.stderr)
         finally:
-            left = await fixture.remove()
+            left = await guard.finish(end, own_names=True)
             print(
                 f"Still on the gateway: {', '.join(left)}"
                 if left
                 else "Everything it wrote is gone.",
                 flush=True,
             )
-        try:
-            others = compared(before, await fixture.inventory())
-        except DomainError as error:
-            others = f"items that couldn't be compared: {type(error).__name__}"
-        print(f"Afterward the gateway held {others}.", flush=True)
-        # The log and the metrics outlive what they describe, so they're read after the removal.
+        if guard.lost:
+            print(LOST, file=sys.stderr)
+        # The log outlives what it describes, and has this run's own calls by name.
         if proof is not None and proof.large_at is not None:
-            log, large_at = GatewayLog(http, credential, resource.canonical), proof.large_at
-            await step(REFUSED, "Never forwarded", lambda: refused_calls_stopped(log, started))
-            if report.result(LARGE) == "confirmed":
-                await step(LARGE, "Time", lambda: large_call_times(log, started))
-            await step(LARGE, "Load", lambda: gateway_load(arm, resource.canonical, large_at))
+            log = CallLog(http, credential, resource.canonical, names.pool, started)
+            log.missing = "" if fixture.logged else NOT_LOGGED
+            made = proof
+            await step(REFUSED, "Never forwarded", lambda: refused_calls_stopped(log, made))
+            if arrived:
+                await step(LARGE, "Time", lambda: large_call_times(log, made))
     results = {check: report.result(check) for check in CHECKS}
     if args.report:
         write_report(
@@ -681,11 +969,22 @@ async def run(args: argparse.Namespace) -> int:
                 "checks": results,
                 "steps": report.steps,
                 "removed": not left,
-                "otherItemsUnchanged": others.startswith("the same"),
+                "heldTheGateway": not guard.lost,
+                # Only what Azure lists: not what is inside an API or a product.
+                "otherListedItemsUnchanged": fixture.unchanged,
             },
         )
     print(json.dumps(results))
-    return 0 if not left and set(results.values()) == {"confirmed"} else 1
+    passed = set(results.values()) == {"confirmed"}
+    return 0 if passed and fixture.unchanged and not left and not guard.lost else 1
+
+
+def run_name(text: str) -> str:
+    """The eight characters of one run's name, so a cleanup can't reach further than that run."""
+
+    if not re.fullmatch(r"[0-9a-f]{8}", text):
+        raise argparse.ArgumentTypeError(f"use the eight characters after {PREFIX}-")
+    return text
 
 
 def parse(argv: list[str] | None = None) -> argparse.Namespace:
@@ -697,7 +996,10 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
         "--run", action="store_true", help="Write to the gateway. Without it, only read"
     )
     action.add_argument(
-        "--cleanup", action="store_true", help="Only remove what a run that was cut off left"
+        "--cleanup",
+        type=run_name,
+        metavar="RUN",
+        help=f"Only remove what the run {PREFIX}-RUN left when it was cut off",
     )
     return parser.parse_args(argv)
 
@@ -705,5 +1007,5 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
 if __name__ == "__main__":
     try:
         sys.exit(asyncio.run(run(parse())))
-    except ProofFailed as error:
+    except (ProofFailed, GatewayBusy) as error:
         sys.exit(str(error))

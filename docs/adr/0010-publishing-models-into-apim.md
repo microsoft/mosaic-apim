@@ -223,3 +223,10 @@ administrator sees the steps before they run, so unpublishing now follows the sa
   **Draft** beside the time of the last publish.
 
 MCP publications follow the same rules; see [ADR 0017](0017-mcp-gateway-enforcement.md).
+
+## Amendment 2026-12-23: A failed governed apply puts back what it replaced
+
+"Rollback deletes only resources this failing apply created" still holds for a model without governed access.
+A governed model's failed apply also puts back the policy and settings it replaced, from a copy held in memory
+for that run. [ADR 0011](0011-governed-model-access.md#amendment-2026-12-23-a-failed-apply-puts-back-what-was-live)
+has the rule.

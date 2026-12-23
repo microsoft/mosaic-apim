@@ -4,6 +4,7 @@ Tests drive the real ``ArmClient``/``ApimClient``/``InventoryCollector`` against
 paging, error mapping, policy parsing, and AI detection are all covered by the same fixture.
 """
 
+import hashlib
 import json
 import re
 import time
@@ -395,6 +396,8 @@ class FakeApim:
         self.written: dict[str, dict[str, Any]] = {}
         self.write_failures: dict[str, int] = {}
         self.write_failures_after: dict[str, tuple[int, int]] = {}
+        # Policy text API Management refuses, by resource, wherever a write contains it.
+        self.refused_text: dict[str, str] = {}
         # The error object a refused write's body carries, as Azure says why it refused it.
         self.write_errors: dict[str, dict[str, Any]] = {}
         # A resource removed just before another is written, as if someone else had deleted it.
@@ -454,6 +457,15 @@ class FakeApim:
         self.write_failures[path_suffix] = status_code
         if error is not None:
             self.write_errors[path_suffix] = error
+
+    def refuse_policy_containing(self, path_suffix: str, text: str) -> None:
+        """Refuse a policy for what it says, and accept any other, as API Management does.
+
+        ``fail_write`` refuses every write of a resource, so it would also refuse the policy that
+        was there before.
+        """
+
+        self.refused_text[path_suffix] = text
 
     def fail_write_after(
         self, path_suffix: str, successful_writes: int, status_code: int = 500
@@ -594,7 +606,7 @@ class FakeApim:
             stored = self._written_resource(suffix)
             if request.url.params.get("format") == "rawxml":
                 stored = self._reindented(stored)
-            return httpx.Response(200, json=stored)
+            return httpx.Response(200, json=stored, headers={"ETag": self._etag(suffix)})
         product_apis = self._written_product_apis(suffix)
         if product_apis is not None:
             return product_apis
@@ -682,6 +694,12 @@ class FakeApim:
             ]
         )
 
+    def _etag(self, suffix: str) -> str:
+        """Another one whenever the content is, however it got there."""
+
+        content = json.dumps(self.written[suffix], sort_keys=True).encode()
+        return f'"{hashlib.sha256(content).hexdigest()[:16]}"'
+
     def _written_resource(self, suffix: str) -> dict[str, Any]:
         stored = self.written[suffix]
         properties = stored.get("properties")
@@ -708,6 +726,19 @@ class FakeApim:
                 status_code = None
         else:
             status_code = failures.get(suffix)
+        refused_text = self.refused_text.get(suffix)
+        if refused_text is not None and request.method == "PUT":
+            sent = self._policy_xml(json.loads(request.content))
+            if refused_text in sent:
+                return httpx.Response(
+                    400,
+                    json={
+                        "error": {
+                            "code": "ValidationError",
+                            "message": "One or more fields contain incorrect values:",
+                        }
+                    },
+                )
         if status_code is not None:
             headers = {"Retry-After": "0"} if status_code == 429 else {}
             error = (self.write_errors.get(suffix) if request.method == "PUT" else None) or {
@@ -726,6 +757,9 @@ class FakeApim:
                         }
                     },
                 )
+            expected = request.headers.get("If-Match")
+            if suffix in self.written and expected not in {None, "*", self._etag(suffix)}:
+                return httpx.Response(412, json={"error": {"message": "another version"}})
             existed = self.written.pop(suffix, None) is not None
             return httpx.Response(200 if existed else 204)
         try:
@@ -735,7 +769,7 @@ class FakeApim:
         body = body if isinstance(body, dict) else {}
         exact_create = (
             suffix.startswith("gateways/") and "/apis/" in suffix
-        ) or suffix.startswith("namedValues/mosaic-binding-")
+        ) or suffix.startswith(("namedValues/mosaic-binding-", "namedValues/mosaic-proof-running"))
         status = 200
         if exact_create:
             if request.headers.get("If-None-Match") == "*" and suffix in self.written:

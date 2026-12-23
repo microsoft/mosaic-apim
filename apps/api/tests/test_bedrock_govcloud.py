@@ -1,15 +1,17 @@
 """AWS Bedrock behind an Azure Government gateway (ADR 0041).
 
-The one kind of backend a Government gateway reaches with a key. These register it, check its key
+The first kind of backend a Government gateway reached with a key. These register it, check its key
 without reading it, publish and govern a GovCloud Claude model, and pool one, against the Key Vault
 and API Management doubles reached through Azure Government's Resource Manager. Nothing here calls
-Azure or AWS. ``test_government_key_refusals.py`` holds everything that stays refused.
+Azure or AWS. ``test_government_providers.py`` covers the other providers outside Azure, and
+``test_government_key_refusals.py`` holds everything that stays refused.
 """
 
 import json
 import re
 import xml.etree.ElementTree as ET
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import Mock
 
 import pytest
@@ -64,6 +66,7 @@ from mosaic_api.integrations.bedrock_govcloud import (
     leaves_government_notice,
     pool_keys_refused,
 )
+from mosaic_api.services.bedrock_keys import BedrockKeyService
 from mosaic_api.services.directory import DirectoryService
 from mosaic_api.services.entitlements import EntitlementService
 from pydantic import SecretStr
@@ -669,7 +672,7 @@ def test_the_notice_never_calls_an_unknown_region_govcloud() -> None:
     assert "in us-gov-east-1" in leaves_government_notice("us-gov-east-1")
 
 
-def test_a_government_pool_policy_may_send_a_key_only_to_bedrock_hosts() -> None:
+def test_a_government_pool_policy_may_send_a_key_only_to_claude_outside_azure() -> None:
     # The services refuse these members first. This is what's left if one ever gets past them.
     allowed = government_key_backends(
         [
@@ -679,10 +682,12 @@ def test_a_government_pool_policy_may_send_a_key_only_to_bedrock_hosts() -> None
             ("foundry", "https://fabrikam.services.ai.azure.com"),
             ("fips", "https://bedrock-runtime-fips.us-gov-west-1.amazonaws.com"),
             ("lookalike", "https://bedrock-runtime.us-gov-west-1.amazonaws.com.example.com"),
-            ("elsewhere", "https://api.anthropic.com"),
+            ("anthropic", "https://api.anthropic.com/v1"),
+            ("anthropic-lookalike", "https://api.anthropic.com.example.com/v1"),
+            ("elsewhere", "https://models.example.com/v1"),
         ]
     )
-    assert allowed == {"gov", "mantle"}
+    assert allowed == {"gov", "mantle", "anthropic"}
     assert not pool_keys_refused(ApiShape.ANTHROPIC_MESSAGES, ["gov", "mantle"], allowed)
     assert pool_keys_refused(ApiShape.ANTHROPIC_MESSAGES, ["gov", "azure"], allowed)
     assert pool_keys_refused(ApiShape.AZURE_OPENAI, ["gov"], allowed)
@@ -752,20 +757,43 @@ class TestPools:
         pool = await estate.create(
             "Claude", _model(_member("bedrock-gov", BEDROCK_ID), public_name="claude-opus-4-5")
         )
+        await estate.grant(pool, await estate.principal("Ada"))
         run = await estate.apply(pool.id, await estate.service.plan(POOL_ACTOR, pool.id))
         assert run.status == PublishRunStatus.SUCCEEDED, run.errors
         estate.apim.fail_write(f"products/{pool.product_name}")
 
-        failed = await _apply_failing(estate, pool)
+        failed = await _apply_failing(estate, pool, PublishRunStatus.ROLLED_BACK)
 
-        # The restored policy is held to the same rule about keys as the one that was published.
-        assert not any(error.startswith("Restoring") for error in failed.errors), failed.errors
+        assert not any(error.startswith("Putting back") for error in failed.errors), failed.errors
         member = pool.models[0].members[0]
         assert _placements(_route(_api_policy(estate, pool), pool.models[0].id)) == [
             (None, member.backend_name, [
                 ("x-api-key", "override", f"{{{{{backend_key_name(member.backend_name)}}}}}")
             ])
         ]
+
+    async def test_a_member_that_went_back_still_gets_its_renewed_key(
+        self, estate: GovernedEstate
+    ) -> None:
+        both = _model(
+            _member("bedrock-gov", BEDROCK_ID), _member("bedrock-east", BEDROCK_ID),
+            public_name="claude-opus-4-5",
+        )
+        pool = await estate.create("Claude", both)
+        await estate.grant(pool, await estate.principal("Ada"))
+        await estate.publish(pool.id)
+        removed = pool.models[0].members[1]
+        # The saved pool no longer has it, and the apply that would have removed it fails.
+        only = _model(_member("bedrock-gov", BEDROCK_ID), public_name="claude-opus-4-5")
+        await estate.update(pool.id, models=[only])
+        estate.apim.fail_write(f"products/{pool.product_name}")
+        await _apply_failing(estate, pool, PublishRunStatus.ROLLED_BACK)
+
+        keys = cast(Any, SimpleNamespace(_gateways=estate.gateway_repository))
+        bindings = await BedrockKeyService._bindings(keys, pool.tenant_id)
+
+        name = backend_key_name(removed.backend_name)
+        assert (pool.gateway_id, name) in bindings.by_endpoint[removed.model_endpoint_id]
 
     async def test_claude_reached_with_managed_identity_is_refused_with_the_reason(
         self, estate: GovernedEstate

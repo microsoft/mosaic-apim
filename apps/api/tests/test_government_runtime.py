@@ -39,6 +39,7 @@ from mosaic_api.integrations.mcp_access_policy import render_mcp_policy
 from mosaic_api.integrations.pool_policy import _pool_key_lookup
 from mosaic_api.main import create_app
 from mosaic_api.repositories import InMemoryCostCenterRepository, InMemoryModelEndpointRepository
+from mosaic_api.services.apply_recovery import KEYS_NOT_LOOKED_UP
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.entitlements import EntitlementService
 from mosaic_api.services.model_access import cost_center_intent, entitlement_intent_digest
@@ -46,13 +47,14 @@ from mosaic_api.services.pool_access import entitlement_key_name
 from mosaic_api.services.portal_access import PortalAccessService
 from pydantic import SecretStr
 from test_access_policy import _publication, _snapshot
-from test_governed_lifecycle import ACTOR, TENANT, USER, Harness, no_sleep
+from test_governed_lifecycle import ACTOR, NEW_USER, TENANT, USER, Harness, no_sleep
 from test_mcp_access_policy import _grant as _mcp_grant
 from test_mcp_access_policy import _publication as _mcp_publication
 from test_mcp_access_policy import _snapshot as _mcp_snapshot
 from test_mcp_publishing import ACTOR as MCP_ACTOR
 from test_mcp_publishing import TENANT_ID as MCP_TENANT
 from test_mcp_publishing import Harness as McpHarness
+from test_model_pools import ACTOR as POOL_ACTOR
 from test_model_pools import TENANT as POOL_TENANT
 from test_model_pools import _gpt4o, _member, _model
 from test_pool_keys import Portal
@@ -239,6 +241,130 @@ async def test_government_initial_key_follows_apply_and_delete_is_durable(
     assert f"subscriptions/{name}" not in government.apim.written
     await government.keys().create_key(owner, grant.id)
     assert (await government.keys().connection(owner, grant.id)).key_exists
+
+
+def _fail_recording_success(repository: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Storage fails once, when the run is recorded as done. By then its keys have been issued."""
+
+    save = repository.save_publish_run
+    failed: list[bool] = []
+
+    async def failing_once(run: Any) -> Any:
+        if run.status == PublishRunStatus.SUCCEEDED and not failed:
+            failed.append(True)
+            raise RuntimeError("run storage unavailable")
+        return await save(run)
+
+    monkeypatch.setattr(repository, "save_publish_run", failing_once)
+
+
+async def test_government_key_issued_just_before_a_failure_stays_owned_and_off(
+    government: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await government.grant()
+    assert (await government.apply()).status == PublishRunStatus.SUCCEEDED
+    newcomer = await government.grant(NEW_USER)
+    name = government.subscription(newcomer)
+    _fail_recording_success(government.gateways, monkeypatch)
+
+    run = await government.apply()
+
+    assert run.status == PublishRunStatus.ROLLED_BACK, run.errors
+    key = government.apim.written[f"subscriptions/{name}"]["properties"]
+    assert key["state"] == "suspended"
+    publication = await government.service.get_publication(ACTOR, government.publication_id)
+    assert any(item.name == name and item.created_by_mosaic for item in publication.resources)
+    # The next apply takes it for its own, and turns it on.
+    run = await government.apply()
+    assert run.status == PublishRunStatus.SUCCEEDED, run.errors
+    key = government.apim.written[f"subscriptions/{name}"]["properties"]
+    assert key["state"] == "active"
+
+
+def _lose_reads(monkeypatch: pytest.MonkeyPatch, repository: Any, name: str, times: int) -> None:
+    """After the run couldn't be recorded as done, the next ``times`` reads of its record fail."""
+
+    save, read = repository.save_publish_run, getattr(repository, name)
+    left = [0]
+
+    async def saving(run: Any) -> Any:
+        try:
+            return await save(run)
+        except RuntimeError:
+            left[0] = times
+            raise
+
+    async def reading(*args: Any) -> Any:
+        if left[0]:
+            left[0] -= 1
+            raise RuntimeError("record storage unavailable")
+        return await read(*args)
+
+    monkeypatch.setattr(repository, "save_publish_run", saving)
+    monkeypatch.setattr(repository, name, reading)
+
+
+@pytest.mark.parametrize("lost", [1, 2])
+async def test_government_recovery_goes_on_when_new_keys_cannot_be_looked_up(
+    government: Harness, monkeypatch: pytest.MonkeyPatch, lost: int
+) -> None:
+    await government.grant()
+    assert (await government.apply()).status == PublishRunStatus.SUCCEEDED
+    publication = await government.service.get_publication(ACTOR, government.publication_id)
+    fragment = f"policyFragments/{publication.fragment_name}"
+    before = government.apim.returned_policy(fragment)
+    name = government.subscription(await government.grant(NEW_USER))
+    _fail_recording_success(government.gateways, monkeypatch)
+    _lose_reads(monkeypatch, government.gateways, "get_publication", lost)
+
+    run = await government.apply()
+
+    # Whatever became of the lookup, the old policy is back and the run says what isn't known.
+    assert run.status == PublishRunStatus.ROLLED_BACK, run.errors
+    assert government.apim.returned_policy(fragment) == before
+    assert (KEYS_NOT_LOOKED_UP in run.errors) is (lost == 2)
+    if lost == 1:
+        key = government.apim.written[f"subscriptions/{name}"]["properties"]
+        assert key["state"] == "suspended"
+
+
+async def test_government_key_that_could_not_be_issued_before_is_new_when_it_is(
+    government: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await government.grant()
+    name = government.subscription(await government.grant(NEW_USER))
+    government.apim.fail_activation = f"subscriptions/{name}"
+    assert (await government.apply()).status == PublishRunStatus.SUCCEEDED
+    # The name is MOSAIC's, but the key was never made.
+    publication = await government.service.get_publication(ACTOR, government.publication_id)
+    assert any(item.name == name for item in publication.resources)
+    government.apim.written.pop(f"subscriptions/{name}", None)
+    government.apim.fail_activation = None
+    _fail_recording_success(government.gateways, monkeypatch)
+
+    run = await government.apply()
+
+    assert run.status == PublishRunStatus.ROLLED_BACK, run.errors
+    key = government.apim.written[f"subscriptions/{name}"]["properties"]
+    assert key["state"] == "suspended"
+
+
+async def test_government_new_key_that_will_not_go_off_is_called_new(
+    government: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await government.grant()
+    assert (await government.apply()).status == PublishRunStatus.SUCCEEDED
+    name = government.subscription(await government.grant(NEW_USER))
+    _fail_recording_success(government.gateways, monkeypatch)
+    government.apim.fail_write_after(f"subscriptions/{name}", 1, 500)
+
+    run = await government.apply()
+
+    assert run.status == PublishRunStatus.ROLLED_BACK, run.errors
+    said = "1 key issued during this apply couldn't be suspended and may work."
+    assert run.errors[-1].endswith(said)
+    assert f"Issued during this apply, and couldn't be suspended: {name}." in run.errors
+    assert not any("suspended before" in error for error in run.errors)
 
 
 async def test_government_failed_initial_issue_retries_after_restart_without_rotation(
@@ -843,7 +969,7 @@ async def test_government_mcp_end_to_end_key_ownership_and_cleanup() -> None:
         await arm.close()
 
 
-async def test_government_pool_initial_key_is_shared_only_after_each_model_apply() -> None:
+async def _government_portal() -> Portal:
     estate = Portal()
     await estate.setup()
     gateway = estate.gateway_repository.gateways[estate.gateway_id]
@@ -865,6 +991,48 @@ async def test_government_pool_initial_key_is_shared_only_after_each_model_apply
     estate.arm = _government_arm(estate._handle)
     estate.service._client_factory = lambda resource: ApimClient(estate.arm, resource)
     estate.service._writer_factory = lambda resource: ApimWriter(estate.arm, resource)
+    return estate
+
+
+@pytest.mark.parametrize("lost", [0, 1, 2])
+async def test_government_pool_key_issued_just_before_a_failure_stays_owned_and_off(
+    monkeypatch: pytest.MonkeyPatch, lost: int
+) -> None:
+    estate = await _government_portal()
+    try:
+        pool = await estate.create("Government OpenAI", _gpt4o("aoai-east"))
+        await estate.grant(pool, await estate.principal("Ada"))
+        await estate.publish(pool.id)
+        name = entitlement_key_name(
+            pool, await estate.grant(pool, await estate.principal("Grace"))
+        )
+        fragment = f"policyFragments/{pool.fragment_name}"
+        before = estate.apim.returned_policy(fragment)
+        _fail_recording_success(estate.gateway_repository, monkeypatch)
+        _lose_reads(monkeypatch, estate.gateway_repository, "get_model_pool", lost)
+
+        run = await estate.apply(pool.id, await estate.service.plan(POOL_ACTOR, pool.id))
+
+        # Whatever became of the lookup, the old policy is back.
+        assert run.status == PublishRunStatus.ROLLED_BACK, run.errors
+        assert estate.apim.returned_policy(fragment) == before
+        assert (KEYS_NOT_LOOKED_UP in run.errors) is (lost == 2)
+        if lost == 2:
+            return
+        key = f"subscriptions/{name}"
+        assert estate.apim.written[key]["properties"]["state"] == "suspended"
+        pool = await estate.pool(pool.id)
+        assert any(item.name == name and item.created_by_mosaic for item in pool.resources)
+        # The next apply takes it for its own, and turns it on.
+        await estate.publish(pool.id)
+        assert estate.apim.written[key]["properties"]["state"] == "active"
+    finally:
+        await estate.service.aclose()
+        await estate.arm.close()
+
+
+async def test_government_pool_initial_key_is_shared_only_after_each_model_apply() -> None:
+    estate = await _government_portal()
     try:
         pool = await estate.create(
             "Government OpenAI",

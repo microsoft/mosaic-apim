@@ -16,35 +16,52 @@ import {
   type AnthropicDraft,
 } from '../anthropic'
 import type { ModelEndpoint } from '../types'
+import { SignInChoice, SignInFields } from './AnthropicSignIn'
 import { ErrorState } from './AsyncState'
+import { ProviderLeavesGovernmentNotice } from './GatewayChoice'
 import { ModelIdFields, ProviderKeyFields, type ProviderKeyDraft } from './ProviderFields'
 import styles from './ProviderFields.module.css'
 
 /** What the Anthropic API tab asks for, above the name and environment every tab shares. */
 export function AnthropicEndpointFields({
   draft,
+  signInChecked,
   onChange,
   ...key
 }: {
   draft: AnthropicDraft
+  /** Whether the form was submitted, so a missing sign-in setting is pointed out. */
+  signInChecked: boolean
   onChange: (draft: AnthropicDraft) => void
 } & ProviderKeyDraft) {
   return (
     <>
-      <MessageBar intent="warning" layout="multiline">
-        <MessageBarBody>
-          <MessageBarTitle>Requests leave Azure</MessageBarTitle>
-          Prompts and responses for these models go to Anthropic, which processes them.
-        </MessageBarBody>
-      </MessageBar>
-      <ProviderKeyFields
-        label="Anthropic API key"
-        missing="Paste the Anthropic API key."
-        pasteHint="Use a key scoped to one workspace. MOSAIC stores it in Key Vault, never shows it again, and sends it to Anthropic only if you choose Check key later."
-        vaultHint="The secret that holds a key scoped to one workspace. MOSAIC keeps only this URI. MOSAIC and each gateway need Key Vault Secrets User on the vault."
-        secretExample="https://my-vault.vault.azure.net/secrets/anthropic-key"
-        draft={key}
-      />
+      {key.government ? <ProviderLeavesGovernmentNotice provider="anthropic" keyless={draft.keyless} /> : (
+        <MessageBar intent="warning" layout="multiline">
+          <MessageBarBody>
+            <MessageBarTitle>Requests leave Azure</MessageBarTitle>
+            Prompts and responses for these models go to Anthropic, which processes them.
+          </MessageBarBody>
+        </MessageBar>
+      )}
+      <SignInChoice keyless={draft.keyless} onChange={(keyless) => onChange({ ...draft, keyless })} />
+      {draft.keyless ? (
+        <SignInFields
+          draft={draft.signIn}
+          azureCloud={key.government ? 'government' : 'commercial'}
+          checked={signInChecked}
+          onChange={(signIn) => onChange({ ...draft, signIn })}
+        />
+      ) : (
+        <ProviderKeyFields
+          label="Anthropic API key"
+          missing="Paste the Anthropic API key."
+          pasteHint="Use a key scoped to one workspace. MOSAIC stores it in Key Vault, never shows it again, and sends it to Anthropic only if you choose Check key later."
+          vaultHint="The secret that holds a key scoped to one workspace. MOSAIC keeps only this URI. MOSAIC and each gateway need Key Vault Secrets User on the vault."
+          secretExample="https://my-vault.vault.azure.net/secrets/anthropic-key"
+          draft={key}
+        />
+      )}
       <ModelIdFields
         provider="anthropic"
         company="Anthropic"
@@ -68,9 +85,28 @@ export function AnthropicEndpointFields({
           <dt>What callers use</dt>
           <dd>The Anthropic Messages API, at /anthropic/v1/messages on your gateway.</dd>
           <dt>How the gateway signs in</dt>
-          <dd>With the key, read from Key Vault. Any key a caller sends is removed first.</dd>
+          <dd>
+            {draft.keyless
+              ? 'With a short-lived token Anthropic gives it in return for its Azure identity.'
+              : 'With the key, read from Key Vault.'}{' '}
+            Any key a caller sends is removed first.
+          </dd>
+          {draft.keyless && (
+            <>
+              <dt>In the Claude Console</dt>
+              <dd>
+                Edit the issuer for your Microsoft Entra tenant so it accepts tokens that last 24
+                hours. A gateway’s Azure token lasts that long and the Console sets less, so sign-in
+                fails without this.
+              </dd>
+            </>
+          )}
           <dt>Token limits</dt>
-          <dd>Need a v2 API Management gateway. Other tiers limit calls only.</dd>
+          <dd>
+            {key.government
+              ? 'Azure Government gateways can’t limit tokens for Claude. Limit calls instead.'
+              : 'Need a v2 API Management gateway. Other tiers limit calls only.'}
+          </dd>
         </dl>
       </details>
     </>

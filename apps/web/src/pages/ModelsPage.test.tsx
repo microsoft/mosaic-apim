@@ -1,3 +1,4 @@
+import { AnnounceProvider } from '@fluentui/react-components'
 import { QueryClient, QueryClientProvider, useMutation } from '@tanstack/react-query'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -281,7 +282,10 @@ function UnrelatedPendingMutation() {
   return <button onClick={() => mutation.mutate()}>Start unrelated operation</button>
 }
 
-function renderModelsPage(entry = '/models', includeUnrelatedMutation = false, loader?: LoaderFunction) {
+function renderModelsPage(
+  entry = '/models', includeUnrelatedMutation = false, loader?: LoaderFunction,
+  announce: (message: string) => void = () => undefined,
+) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -291,7 +295,9 @@ function renderModelsPage(entry = '/models', includeUnrelatedMutation = false, l
         <LocationProbe />
       </> }], { initialEntries: [entry] })
   return {
-    ...render(<QueryClientProvider client={queryClient}><RouterProvider router={router} /></QueryClientProvider>),
+    ...render(<QueryClientProvider client={queryClient}>
+      <AnnounceProvider value={{ announce }}><RouterProvider router={router} /></AnnounceProvider>
+    </QueryClientProvider>),
     queryClient, router,
   }
 }
@@ -1552,6 +1558,7 @@ describe('ModelsPage model endpoints', () => {
     ['an account reached with an API key', { azureResourceId: null, authMode: 'apiKey' }, false],
     ['the Anthropic API', { azureResourceId: null, authMode: 'apiKey', provider: 'anthropic' }, true],
     ['the OpenAI API', { azureResourceId: null, authMode: 'apiKey', provider: 'openAi' }, true],
+    ['the Anthropic API, with its key in Azure Government', { azureResourceId: null, authMode: 'apiKey', provider: 'anthropic', azureCloud: 'government' }, false],
     ['AWS Bedrock', { azureResourceId: null, authMode: 'apiKey', provider: 'awsBedrock' }, false],
   ] as const)('offers model discovery only where MOSAIC can read the catalog: %s', async (_, overrides, offered) => {
     api.listModelEndpoints.mockResolvedValue([modelEndpoint(overrides)])
@@ -4121,6 +4128,146 @@ describe('ModelsPage model endpoints', () => {
     })
   })
 
+  describe('a provider outside Azure, for Azure Government gateways', () => {
+    const SECRET_URI = 'https://kv-contoso-gov.vault.usgovcloudapi.net/secrets/provider-key'
+    const COMPATIBLE_URL = 'https://models.example.com/v1'
+    const GOVERNMENT = {
+      id: 'connection_gov', name: 'Government management', azureCloud: 'government' as const,
+      azureTenantId: 'tenant-test', authentication: 'servicePrincipal', clientId: null,
+      status: 'ready', statusMessage: null, revision: 1, inUse: true,
+    }
+    const PROVIDERS = [
+      {
+        tab: 'Anthropic API', notice: 'Requests leave Azure Government for the Anthropic API',
+        commercial: 'Requests leave Azure', url: null, limits: true,
+        sent: { provider: 'anthropic', deployments: [] },
+      },
+      {
+        tab: 'OpenAI API', notice: 'Requests leave Azure Government for the OpenAI API',
+        commercial: 'Requests leave Azure', url: null, limits: false,
+        sent: { provider: 'openAi', endpoint: 'https://api.openai.com', deployments: [] },
+      },
+      {
+        tab: 'OpenAI compatible', notice: "MOSAIC can't tell where this server runs",
+        commercial: 'Your data leaves Azure', url: COMPATIBLE_URL, limits: false,
+        sent: { provider: 'openAiCompatible', compatibleChat: true, endpoint: COMPATIBLE_URL, deployments: [] },
+      },
+    ]
+
+    async function openTab(user: ReturnType<typeof userEvent.setup>, tab: string) {
+      renderPage('/models?register=1')
+      const dialog = await screen.findByRole('region', { name: 'Register model endpoint' })
+      await user.click(within(dialog).getByRole('tab', { name: tab }))
+      return dialog
+    }
+    const gateways = (dialog: HTMLElement, cloud: 'Commercial' | 'Government') =>
+      within(dialog).getByRole('radio', { name: new RegExp(`^Azure ${cloud} gateways`) })
+
+    beforeEach(() => { api.listAzureConnections.mockResolvedValue([GOVERNMENT]) })
+
+    it.each([
+      ['government', 'Access check completed for Partner model. MOSAIC access was observed.'],
+      ['commercial', 'Offline configuration checked for Partner model.'],
+    ] as const)('announces what a check in Azure %s did', async (azureCloud, outcome) => {
+      const user = userEvent.setup()
+      const announce = vi.fn<(message: string) => void>()
+      for (const provider of ['openAi', 'openAiCompatible'] as const) {
+        const endpoint = modelEndpoint({
+          id: 'endpoint_partner', name: 'Partner model', provider, azureCloud, authMode: 'apiKey',
+          compatibleChat: provider === 'openAiCompatible', azureResourceId: null, keyStoredByMosaic: false,
+          access: { ...modelEndpoint().access, canRead: true, unprovenChecks: [] },
+        })
+        // A commercial OpenAI key is checked with OpenAI, which has an announcement of its own.
+        if (provider === 'openAi' && azureCloud === 'commercial') continue
+        api.listModelEndpoints.mockResolvedValue([endpoint])
+        api.preflightModelEndpoint.mockResolvedValue(endpoint)
+        announce.mockClear()
+        const page = renderModelsPage('/models?tab=endpoints', false, undefined, announce)
+        const details = await screen.findByRole('region', { name: 'Model endpoint details' })
+        await user.click(within(details).getByRole('button', { name: 'Check access' }))
+        await waitFor(() => expect(announce).toHaveBeenCalledWith(
+          expect.stringContaining(outcome), expect.anything(),
+        ))
+        page.unmount()
+      }
+    })
+    afterEach(() => { api.listAzureConnections.mockImplementation(async () => []) })
+
+    it.each(PROVIDERS)('registers $tab with its key in an Azure Government vault', { timeout: 10_000 }, async (
+      { tab, notice, commercial, url, limits, sent },
+    ) => {
+      const user = userEvent.setup()
+      const dialog = await openTab(user, tab)
+      expect(gateways(dialog, 'Commercial')).toBeChecked()
+      expect(within(dialog).getByText(commercial)).toBeVisible()
+      expect(within(dialog).queryByText(notice)).not.toBeInTheDocument()
+
+      // The only connection is chosen, so there is nothing more to answer.
+      await waitFor(async () => {
+        await user.click(gateways(dialog, 'Commercial'))
+        await user.click(gateways(dialog, 'Government'))
+        expect(within(dialog).getByRole('combobox', { name: /Azure Government connection/ })).toHaveValue('connection_gov')
+      })
+      expect(within(dialog).getByText(notice)).toBeVisible()
+      expect(within(dialog).queryByText(commercial)).not.toBeInTheDocument()
+      expect(within(dialog).queryAllByText(/Call limits, not token limits/)).toHaveLength(limits ? 1 : 0)
+      // MOSAIC never reads this key, so it can't be pasted.
+      expect(within(dialog).queryByRole('radio', { name: 'Paste the API key' })).not.toBeInTheDocument()
+      expect(within(dialog).queryByLabelText(/^(Anthropic API|OpenAI project) key/)).not.toBeInTheDocument()
+
+      if (url) {
+        expect(within(dialog).getByText(/Requests go to the address you enter\./)).toBeVisible()
+        await user.click(within(dialog).getByLabelText(/Endpoint URL/))
+        await user.paste(url)
+        expect(within(dialog).getByText(/Requests go to models\.example\.com\. Assume prompts/)).toBeVisible()
+      }
+      const secret = within(dialog).getByLabelText(/Key Vault secret URI/)
+      expect(secret).toHaveAttribute('placeholder', expect.stringContaining('.vault.usgovcloudapi.net/'))
+      await user.click(secret)
+      await user.paste(SECRET_URI)
+      await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+
+      await waitFor(() => expect(api.registerModelEndpoint).toHaveBeenCalledTimes(1))
+      expect(api.registerModelEndpoint.mock.calls[0][0]).toEqual({
+        ...sent, azureCloud: 'government', azureConnectionId: 'connection_gov',
+        credentialSecretUri: SECRET_URI, name: undefined, environment: 'development',
+      })
+    })
+
+    it.each(PROVIDERS)('registers nothing for $tab until a connection is chosen', async ({ tab, url }) => {
+      const user = userEvent.setup()
+      api.listAzureConnections.mockResolvedValue([GOVERNMENT, { ...GOVERNMENT, id: 'other', name: 'Other' }])
+      const dialog = await openTab(user, tab)
+      await user.click(gateways(dialog, 'Government'))
+      if (url) {
+        await user.click(within(dialog).getByLabelText(/Endpoint URL/))
+        await user.paste(url)
+      }
+      await user.click(within(dialog).getByLabelText(/Key Vault secret URI/))
+      await user.paste(SECRET_URI)
+      // With two connections, neither is chosen for the administrator.
+      const connection = within(dialog).getByRole('combobox', { name: /Azure Government connection/ })
+      expect(connection).toHaveValue('')
+      expect(connection).toBeInvalid()
+      await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+      expect(api.registerModelEndpoint).not.toHaveBeenCalled()
+    })
+
+    it('never carries a key entered for one cloud to the other', async () => {
+      const user = userEvent.setup()
+      const dialog = await openTab(user, 'Anthropic API')
+      await user.click(within(dialog).getByLabelText(/^Anthropic API key/))
+      await user.paste('fictional-key-for-tests')
+      await user.click(gateways(dialog, 'Government'))
+      await user.click(within(dialog).getByLabelText(/Key Vault secret URI/))
+      await user.paste(SECRET_URI)
+      await user.click(gateways(dialog, 'Commercial'))
+      expect(within(dialog).getByLabelText(/^Anthropic API key/)).toHaveValue('')
+      await user.click(within(dialog).getByRole('radio', { name: 'Use a key already in Key Vault' }))
+      expect(within(dialog).getByLabelText(/Key Vault secret URI/)).toHaveValue('')
+    })
+  })
+
   describe('an Anthropic API endpoint', () => {
     const MODEL_ID = 'claude-opus-4-5-20251101'
     const SECRET_URI = 'https://kv-contoso-ai.vault.azure.net/secrets/anthropic-research-key'
@@ -4318,6 +4465,30 @@ describe('ModelsPage model endpoints', () => {
       expect(screen.queryByText('MOSAIC access was observed.')).not.toBeInTheDocument()
     })
 
+    it('offers no key check for Azure Government, where its key is never read', async () => {
+      const user = userEvent.setup()
+      const message = "The secret is in Key Vault kv-contoso-gov. MOSAIC doesn't read it."
+      const government = anthropicEndpoint({
+        azureCloud: 'government', azureConnectionId: 'gov-connection', keyStoredByMosaic: false,
+        access: access({ message }),
+      })
+      api.listModelEndpoints.mockResolvedValue([government])
+      api.preflightModelEndpoint.mockResolvedValue(government)
+
+      renderPage()
+
+      const details = await screen.findByRole('region', { name: 'Model endpoint details' })
+      expect(within(details).getByText("MOSAIC doesn't read keys kept in Azure Government")).toBeVisible()
+      expect(within(details).getByText(/checks that the secret exists and never reads it/)).toBeVisible()
+      expect(within(details).queryByText(/Check key/)).not.toBeInTheDocument()
+      expect(within(details).getByText('Requests leave Azure Government for the Anthropic API')).toBeVisible()
+
+      await user.click(within(details).getByRole('button', { name: 'Check access' }))
+
+      expect(await screen.findByText(/^Access check completed at /)).toBeVisible()
+      expect(screen.queryByText(/^Key check completed/)).not.toBeInTheDocument()
+    })
+
     it.each([
       ['a refusal', 'unauthorized', 'probe', 'Anthropic refused the key'],
       ['an answer that settles nothing', 'degraded', 'notEvaluated', "MOSAIC couldn't check the key"],
@@ -4454,6 +4625,353 @@ describe('ModelsPage model endpoints', () => {
           'Removed Claude research from MOSAIC. Nothing changed in your Anthropic account.',
         ),
       ).toBeVisible()
+    })
+
+    describe('that signs in without a key', () => {
+      const ORGANIZATION = '00000000-1111-2222-3333-444444444444'
+      const AUDIENCE = 'api://fictional-anthropic'
+      const IDENTITY = '11111111-aaaa-bbbb-cccc-111111111111'
+      const NEW_IDENTITY = '22222222-aaaa-bbbb-cccc-222222222222'
+
+      function gatewayNamed(
+        name: string, principalId: string | null, changes: Partial<Gateway> = {},
+      ): Gateway {
+        return {
+          ...gateway,
+          id: `gateway_${name.replaceAll(' ', '_')}`,
+          name,
+          capabilities: {
+            ...gateway.capabilities, principalId,
+            principalSystemAssigned: principalId === null ? null : true,
+            identityObserved: principalId !== null,
+          },
+          ...changes,
+        }
+      }
+      const east = gatewayNamed('East gateway', IDENTITY)
+      const ticked = { gatewayId: east.id, objectId: IDENTITY }
+
+      function keylessEndpoint(
+        gateways = [ticked], overrides: Partial<ModelEndpoint> = {},
+      ): ModelEndpoint {
+        return anthropicEndpoint({
+          authMode: 'managedIdentity',
+          credentialReferenceId: null,
+          keyStoredByMosaic: false,
+          anthropic: {
+            usProcessingOnly: false,
+            federation: {
+              organizationId: ORGANIZATION, ruleId: 'fdrl_01Fictional', entraAudience: AUDIENCE, gateways,
+            },
+          },
+          access: access({
+            message: 'Not proven on a real gateway: keyless sign-in to Anthropic.',
+            unprovenChecks: ['Keyless sign-in to Anthropic'],
+          }),
+          ...overrides,
+        })
+      }
+
+      async function chooseKeyless(user: ReturnType<typeof userEvent.setup>) {
+        const dialog = await openTab(user)
+        await user.click(within(dialog).getByRole('radio', { name: /Without a key/ }))
+        return dialog
+      }
+
+      async function fill(
+        user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement, values: Record<string, string>,
+      ) {
+        for (const [label, value] of Object.entries(values)) {
+          await user.click(within(dialog).getByLabelText(new RegExp(`^${label}`)))
+          await user.paste(value)
+        }
+      }
+
+      const SETTINGS = {
+        'Anthropic organization ID': ORGANIZATION,
+        'Sign-in rule ID': 'fdrl_01Fictional',
+        'Microsoft Entra application ID URI': AUDIENCE,
+      }
+
+      it('registers the settings and the ticked gateways, and no key', { timeout: 15_000 }, async () => {
+        const user = userEvent.setup()
+        api.listGateways.mockResolvedValue([east, gatewayNamed('West gateway', NEW_IDENTITY)])
+        api.registerModelEndpoint.mockResolvedValue(keylessEndpoint())
+        const dialog = await openTab(user)
+        await user.click(within(dialog).getByLabelText(/^Anthropic API key/))
+        await user.paste(API_KEY)
+
+        await user.click(within(dialog).getByRole('radio', { name: /Without a key/ }))
+        expect(within(dialog).queryByLabelText(/^Anthropic API key/)).not.toBeInTheDocument()
+        await fill(user, dialog, { ...SETTINGS, 'Workspace ID': 'wrkspc_01Fictional' })
+        await user.click(await within(dialog).findByRole('checkbox', { name: 'East gateway' }))
+        await fill(user, dialog, { 'Model 1 ID': MODEL_ID })
+        await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+
+        await waitFor(() => expect(api.registerModelEndpoint).toHaveBeenCalledTimes(1))
+        expect(api.registerModelEndpoint.mock.calls[0][0]).toEqual({
+          provider: 'anthropic',
+          anthropic: {
+            usProcessingOnly: false,
+            federation: {
+              organizationId: ORGANIZATION,
+              ruleId: 'fdrl_01Fictional',
+              workspaceId: 'wrkspc_01Fictional',
+              entraAudience: AUDIENCE,
+              gateways: [ticked],
+            },
+          },
+          name: undefined,
+          environment: 'development',
+          deployments: [
+            { deploymentName: MODEL_ID, modelName: 'claude-opus-4-5', apiShape: 'anthropicMessages' },
+          ],
+        })
+      })
+
+      it('names each checkbox after its gateway, with the object ID to copy', async () => {
+        const user = userEvent.setup()
+        api.listGateways.mockResolvedValue([
+          east,
+          gatewayNamed('Unread gateway', null),
+          gatewayNamed('Bare gateway', null, {
+            capabilities: { ...gateway.capabilities, principalId: null, identityObserved: true },
+          }),
+          gatewayNamed('User-assigned gateway', null, {
+            capabilities: {
+              ...gateway.capabilities, principalId: NEW_IDENTITY, principalSystemAssigned: false,
+              identityObserved: true,
+            },
+          }),
+        ])
+        const dialog = await chooseKeyless(user)
+        const list = within(dialog).getByRole('group', { name: 'Gateways this rule covers' })
+        expect(list).toHaveTextContent('if the rule itself is wrong, the first call fails with a 502 error')
+
+        const box = await within(list).findByRole('checkbox', { name: 'East gateway' })
+        expect(box).toBeEnabled()
+        expect(box).not.toBeChecked()
+        expect(box).toHaveAccessibleDescription(IDENTITY)
+        expect(within(list).getByRole('button', { name: 'Copy object ID of East gateway' })).toBeVisible()
+
+        // One whose identity MOSAIC doesn't know can't be ticked, and says why.
+        const unread = within(list).getByRole('checkbox', { name: 'Unread gateway' })
+        expect(unread).toBeDisabled()
+        expect(unread).toHaveAccessibleDescription(/hasn’t read its identity yet.*choose Check access first/)
+        const bare = within(list).getByRole('checkbox', { name: 'Bare gateway' })
+        expect(bare).toBeDisabled()
+        expect(bare).toHaveAccessibleDescription(/Turn on its system-assigned managed identity/)
+        // The object ID MOSAIC read isn't the one it would sign in as, so it isn't shown to copy.
+        const userAssigned = within(list).getByRole('checkbox', { name: 'User-assigned gateway' })
+        expect(userAssigned).toBeDisabled()
+        expect(userAssigned).toHaveAccessibleDescription(/^It has only user-assigned identities/)
+        expect(within(list).getAllByRole('button')).toHaveLength(1)
+      })
+
+      it('points out what is wrong before sending anything', async () => {
+        const user = userEvent.setup()
+        api.listGateways.mockResolvedValue([east])
+        const dialog = await chooseKeyless(user)
+        expect(within(dialog).getByLabelText(/^Anthropic organization ID/)).toBeRequired()
+        expect(within(dialog).getByLabelText(/^Workspace ID/)).not.toBeRequired()
+        await fill(user, dialog, {
+          'Anthropic organization ID': 'contoso',
+          'Sign-in rule ID': 'rule_01',
+          'Workspace ID': 'default',
+          'Microsoft Entra application ID URI': 'https://management.azure.com',
+        })
+        expect(within(dialog).queryByText(/^Enter the rule ID/)).not.toBeInTheDocument()
+        await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+
+        expect(await within(dialog).findByText('Enter the rule ID. It starts with fdrl_.')).toBeVisible()
+        expect(within(dialog).getByText(/^Enter the organization ID/)).toBeVisible()
+        expect(within(dialog).getByText(/^A workspace ID starts with wrkspc_/)).toBeVisible()
+        expect(within(dialog).getByText(/^Enter the application ID URI/)).toBeVisible()
+        expect(api.registerModelEndpoint).not.toHaveBeenCalled()
+      })
+
+      it('warns about Azure Government, and offers only that cloud’s gateways', { timeout: 15_000 }, async () => {
+        const user = userEvent.setup()
+        const government = gatewayNamed('Government gateway', NEW_IDENTITY, { azureCloud: 'government' })
+        api.listGateways.mockResolvedValue([east, government])
+        api.registerModelEndpoint.mockResolvedValue(keylessEndpoint([]))
+        const dialog = await chooseKeyless(user)
+        await fill(user, dialog, SETTINGS)
+        await user.click(await within(dialog).findByRole('checkbox', { name: 'East gateway' }))
+        expect(within(dialog).queryByText(/^Requests leave Azure Government/)).not.toBeInTheDocument()
+
+        // One question for both ways to sign in. Without a key there's no vault to check, so no connection.
+        await user.click(within(dialog).getByRole('radio', { name: /^Azure Government gateways/ }))
+        expect(within(dialog).getAllByRole('radiogroup', { name: /Which gateways will call/ })).toHaveLength(1)
+        expect(within(dialog).queryByRole('combobox', { name: /Azure Government connection/ })).not.toBeInTheDocument()
+        expect(within(dialog).getByText('Requests leave Azure Government for the Anthropic API')).toBeVisible()
+        expect(within(dialog).getByText(/hasn’t been tested from an Azure Government gateway/)).toBeVisible()
+        expect(within(dialog).queryByRole('checkbox', { name: 'East gateway' })).not.toBeInTheDocument()
+        await user.click(within(dialog).getByRole('checkbox', { name: 'Government gateway' }))
+        await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+
+        await waitFor(() => expect(api.registerModelEndpoint).toHaveBeenCalledTimes(1))
+        const sent = api.registerModelEndpoint.mock.calls[0][0]
+        expect(sent.azureCloud).toBe('government')
+        expect(sent).not.toHaveProperty('azureConnectionId')
+        // What was ticked for the other cloud isn't sent.
+        expect(sent.anthropic.federation.gateways).toEqual([
+          { gatewayId: government.id, objectId: NEW_IDENTITY },
+        ])
+      })
+
+      it('sends no gateway of the cloud another tab moved the form away from', { timeout: 15_000 }, async () => {
+        const user = userEvent.setup()
+        api.listGateways.mockResolvedValue([east])
+        api.listAzureConnections.mockResolvedValue([{
+          id: 'connection_gov', name: 'Government management', azureCloud: 'government',
+          azureTenantId: 'tenant-test', authentication: 'servicePrincipal', clientId: null,
+          status: 'ready', statusMessage: null, revision: 1, inUse: true,
+        }])
+        api.registerModelEndpoint.mockResolvedValue(keylessEndpoint([]))
+        const dialog = await chooseKeyless(user)
+        await fill(user, dialog, SETTINGS)
+        await user.click(await within(dialog).findByRole('checkbox', { name: 'East gateway' }))
+
+        await user.click(within(dialog).getByRole('tab', { name: 'Azure AI' }))
+        await user.selectOptions(
+          await within(dialog).findByRole('combobox', { name: /Azure connection/ }), 'connection_gov',
+        )
+        await user.click(within(dialog).getByRole('tab', { name: 'Anthropic API' }))
+        expect(within(dialog).queryByRole('checkbox', { name: 'East gateway' })).not.toBeInTheDocument()
+        await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+
+        await waitFor(() => expect(api.registerModelEndpoint).toHaveBeenCalledTimes(1))
+        const sent = api.registerModelEndpoint.mock.calls[0][0]
+        expect([sent.azureCloud, sent.anthropic.federation.gateways]).toEqual(['government', []])
+      })
+
+      it('can be registered for Azure Government before any of its gateways', { timeout: 15_000 }, async () => {
+        const user = userEvent.setup()
+        api.listGateways.mockResolvedValue([east])
+        api.registerModelEndpoint.mockResolvedValue(keylessEndpoint([]))
+        const dialog = await chooseKeyless(user)
+        await fill(user, dialog, SETTINGS)
+        await user.click(within(dialog).getByRole('radio', { name: /^Azure Government gateways/ }))
+        expect(within(dialog).getByText(/No gateway is registered in this cloud yet/)).toBeVisible()
+        await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+
+        await waitFor(() => expect(api.registerModelEndpoint).toHaveBeenCalledTimes(1))
+        const sent = api.registerModelEndpoint.mock.calls[0][0]
+        expect([sent.azureCloud, sent.anthropic.federation.gateways]).toEqual(['government', []])
+      })
+
+      it('shows how the endpoint signs in, and no key to check or replace', async () => {
+        const user = userEvent.setup()
+        api.listGateways.mockResolvedValue([east])
+        api.listModelEndpoints.mockResolvedValue([keylessEndpoint()])
+        api.preflightModelEndpoint.mockResolvedValue(keylessEndpoint())
+
+        renderPage()
+
+        const details = await screen.findByRole('region', { name: 'Model endpoint details' })
+        expect(within(details).getByText('Keyless sign-in to Anthropic')).toBeVisible()
+        expect(within(details).getByRole('heading', { name: 'Signs in without a key' })).toBeVisible()
+        expect(within(details).getByText('1 gateway check not proven')).toBeVisible()
+        expect(await within(details).findByRole('checkbox', { name: 'East gateway' })).toBeChecked()
+        expect(within(details).getByText('fdrl_01Fictional')).not.toBeVisible()
+        await user.click(within(details).getByText('Sign-in settings'))
+        expect(within(details).getByText('fdrl_01Fictional')).toBeVisible()
+        // Reading Anthropic's model list takes a key too.
+        for (const name of ['Check key', 'Check access', 'Replace API key', 'Model discovery']) {
+          expect(within(details).queryByRole('button', { name })).not.toBeInTheDocument()
+        }
+        expect(screen.queryByText(/Model discovery shows what/)).not.toBeInTheDocument()
+        expect(screen.getByText(/Model pools can't use them yet/)).toBeVisible()
+
+        await user.click(within(details).getByRole('button', { name: 'Check configuration' }))
+        expect(await screen.findByText(/^The saved settings are complete/)).toBeVisible()
+        expect(screen.queryByText(/^Key check completed/)).not.toBeInTheDocument()
+      })
+
+      it('says the settings are complete once the sign-in is proven too', async () => {
+        const user = userEvent.setup()
+        const proven = keylessEndpoint([ticked], { access: access({ unprovenChecks: [] }) })
+        api.listGateways.mockResolvedValue([east])
+        api.listModelEndpoints.mockResolvedValue([proven])
+        api.preflightModelEndpoint.mockResolvedValue(proven)
+
+        renderPage()
+
+        const details = await screen.findByRole('region', { name: 'Model endpoint details' })
+        await user.click(within(details).getByRole('button', { name: 'Check configuration' }))
+        expect(await screen.findByText(/^The saved settings are complete/)).toBeVisible()
+        expect(screen.queryByText(/^(Key|Access) check completed/)).not.toBeInTheDocument()
+      })
+
+      it('warns on its page that requests leave Azure Government, tested or not', async () => {
+        api.listGateways.mockResolvedValue([east])
+        api.listModelEndpoints.mockResolvedValue([keylessEndpoint([], { azureCloud: 'government' })])
+
+        renderPage()
+
+        const details = await screen.findByRole('region', { name: 'Model endpoint details' })
+        expect(within(details).getByText('Requests leave Azure Government for the Anthropic API')).toBeVisible()
+        expect(within(details).getByText(/hasn’t been tested from an Azure Government gateway/)).toBeVisible()
+        expect(within(details).queryByText(/Azure Government Key Vault/)).not.toBeInTheDocument()
+      })
+
+      it('asks for a new tick when a gateway’s identity changed, and saves it at once', async () => {
+        const user = userEvent.setup()
+        const replaced = { ...east, capabilities: { ...east.capabilities, principalId: NEW_IDENTITY } }
+        const west = gatewayNamed('West gateway', IDENTITY)
+        const other = { gatewayId: west.id, objectId: IDENTITY }
+        const updated = keylessEndpoint([other, { gatewayId: east.id, objectId: NEW_IDENTITY }])
+        api.listGateways.mockResolvedValue([replaced, west])
+        api.listModelEndpoints.mockResolvedValueOnce([keylessEndpoint([ticked, other])])
+          .mockResolvedValue([updated])
+        api.updateModelEndpoint.mockResolvedValue(updated)
+
+        renderPage()
+
+        const box = await screen.findByRole('checkbox', { name: 'East gateway' })
+        expect(box).not.toBeChecked()
+        expect(box).toHaveAccessibleDescription(new RegExp(`${NEW_IDENTITY}.*Its identity changed`))
+        await user.click(box)
+
+        await waitFor(() =>
+          expect(api.updateModelEndpoint).toHaveBeenCalledWith('endpoint_anthropic', {
+            anthropic: { gateways: [other, { gatewayId: east.id, objectId: NEW_IDENTITY }] },
+          }),
+        )
+        await waitFor(() => expect(screen.getByRole('checkbox', { name: 'East gateway' })).toBeChecked())
+        expect(screen.queryByText(/Its identity changed/)).not.toBeInTheDocument()
+      })
+
+      it('says why MOSAIC refused a tick, and shows the list as it is', async () => {
+        const user = userEvent.setup()
+        api.listGateways.mockResolvedValue([east])
+        api.listModelEndpoints.mockResolvedValue([keylessEndpoint([])])
+        api.updateModelEndpoint.mockRejectedValue(
+          new TestApiError('East gateway’s identity has changed.', 409, {}),
+        )
+
+        renderPage()
+
+        await user.click(await screen.findByRole('checkbox', { name: 'East gateway' }))
+        expect(await screen.findByText('MOSAIC didn’t save this change')).toBeVisible()
+        expect(screen.getByRole('checkbox', { name: 'East gateway' })).not.toBeChecked()
+      })
+
+      it('removes the endpoint without speaking of a key', async () => {
+        const user = userEvent.setup()
+        api.listGateways.mockResolvedValue([east])
+        api.listModelEndpoints.mockResolvedValue([keylessEndpoint()])
+
+        renderPage()
+
+        const details = await screen.findByRole('region', { name: 'Model endpoint details' })
+        await openRowMenu(user, details)
+        await user.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+        const dialog = await screen.findByRole('alertdialog', { name: 'Remove Claude research?' })
+        expect(dialog).toHaveTextContent('Nothing changes at Anthropic: your sign-in rule stays there')
+        expect(dialog).not.toHaveTextContent(/\bkey\b/)
+      })
     })
   })
 })

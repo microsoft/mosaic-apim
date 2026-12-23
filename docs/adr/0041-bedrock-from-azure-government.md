@@ -94,7 +94,8 @@ publications can limit calls, and a token limit is refused with that reason.
   a new review.
 - Token use on these routes may be unknown. Budgets that depend on it can't see it.
 - If another provider needs a key on a Government gateway, it needs its own decision. Nothing here
-  opens that path for one.
+  opens that path for one. The [amendment below](#amendment-2026-12-23-anthropic-and-openai-endpoints)
+  is that decision for Anthropic and OpenAI.
 
 ## Not confirmed
 
@@ -102,6 +103,49 @@ publications can limit calls, and a token limit is refused with that reason.
   a non-production gateway and AWS account.
 - Whether a Government gateway's logs carry any token counts for Claude.
 - Whether Bedrock's FIPS hosts serve the Messages API.
+
+## Amendment 2026-12-23: Anthropic and OpenAI endpoints
+
+This replaces "Only Bedrock gets a key on a Government gateway" above. The rest of the decision stands.
+
+A Government gateway can now also call the Anthropic API, the OpenAI API, and OpenAI-compatible
+endpoints registered with `compatibleChat`. MOSAIC used to refuse them. Where a customer's data may go
+is the customer's decision, so MOSAIC now says plainly that requests leave Azure Government, and doesn't
+stop them.
+
+**The rules are Bedrock's.** The key is in an Azure Government vault, named by its secret's address.
+MOSAIC takes no pasted key and never reads the one in the vault. An Azure Government connection is
+required, because that's how MOSAIC checks the vault. Callers use keys only.
+
+**It's still a list of what's allowed.** A provider is let through by name, with the one API it serves,
+and only at an address that is its own. These stay refused:
+
+- an Azure address with a key, whatever provider it's recorded as;
+- an older OpenAI-compatible record that never opted into chat;
+- a self-hosted model server;
+- Google Vertex AI, whose token exchange hasn't been designed for Azure Government.
+
+**Check key can't work there.** It would mean reading the key. **Check access** says whether the secret
+exists and which gateways can read it. So MOSAIC can't notice an administrator key either. For the same
+reason it doesn't read the provider's model list for these endpoints
+([ADR 0051](0051-provider-model-lists.md)), and refuses to turn that on.
+
+**The console asks each provider's tab the question Bedrock's tab asks:** which gateways will call this
+endpoint? Two other designs were considered. Asking once above the tabs would also have changed the Azure
+AI and Bedrock tabs. Asking where the key is kept assumed people know that the vault decides which
+gateways can call.
+
+**An OpenAI-compatible host can be anywhere**, Azure Government included. For one of those, the review
+says MOSAIC can't tell where the server runs. It doesn't claim that requests leave.
+
+**Limits differ by API.** Claude gets call limits only, as above. Chat Completions keeps the token limits
+the gateway's tier has.
+
+**Pools** can mix Bedrock and the Anthropic API. They still can't use OpenAI-compatible endpoints, on any
+gateway.
+
+This is built and tested offline. The gateway checks recorded for Chat Completions ran on a commercial
+gateway, and none has run on a Government one.
 
 ## Sources
 

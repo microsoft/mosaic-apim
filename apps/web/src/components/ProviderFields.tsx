@@ -1,6 +1,6 @@
 import { Button, Field, Input, Radio, RadioGroup, Text } from '@fluentui/react-components'
 import { AddRegular, DismissRegular } from '@fluentui/react-icons'
-import { blankDeclaration, type DeclarationDraft } from '../key-endpoint'
+import { blankDeclaration, secretField, type DeclarationDraft } from '../key-endpoint'
 import type { ModelProvider } from '../types'
 import styles from './ProviderFields.module.css'
 
@@ -15,6 +15,8 @@ export interface ProviderKeyDraft {
   keyMissing: boolean
   secretUri: string
   onSecretUri: (uri: string) => void
+  /** Azure Government gateways call it, so the key is in their vault and is never pasted. */
+  government: boolean
 }
 
 /** How MOSAIC gets a named provider's key: pasted once, or already in the customer's Key Vault. */
@@ -33,9 +35,10 @@ export function ProviderKeyFields({
   secretExample: string
   draft: ProviderKeyDraft
 }) {
+  const secret = secretField(draft.government, vaultHint, secretExample)
   return (
     <>
-      <Field label="How MOSAIC gets the key">
+      {!draft.government && <Field label="How MOSAIC gets the key">
         <RadioGroup
           layout="horizontal"
           value={draft.keySource}
@@ -44,8 +47,8 @@ export function ProviderKeyFields({
           <Radio value="paste" label="Paste the API key" />
           <Radio value="vault" label="Use a key already in Key Vault" />
         </RadioGroup>
-      </Field>
-      {draft.keySource === 'paste' ? (
+      </Field>}
+      {draft.keySource === 'paste' && !draft.government ? (
         <Field
           label={label}
           required
@@ -61,11 +64,11 @@ export function ProviderKeyFields({
           />
         </Field>
       ) : (
-        <Field label="Key Vault secret URI" required hint={vaultHint}>
+        <Field label="Key Vault secret URI" required hint={secret.hint}>
           <Input
             value={draft.secretUri}
             onChange={(_, data) => draft.onSecretUri(data.value)}
-            placeholder={secretExample}
+            placeholder={secret.placeholder}
           />
         </Field>
       )}

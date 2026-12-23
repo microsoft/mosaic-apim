@@ -48,8 +48,15 @@ using Newtonsoft.Json.Linq;
 public sealed class MosaicBody {
     public string Text;
     public T As<T>(bool preserveContent = false) {
-        return typeof(T) == typeof(JObject) ? (T)(object)JObject.Parse(Text) : (T)(object)Text;
+        var text = Text;
+        if (!preserveContent) { Text = null; }
+        return typeof(T) == typeof(JObject) ? (T)(object)JObject.Parse(text) : (T)(object)text;
     }
+}
+public interface IResponse { int StatusCode { get; } MosaicBody Body { get; } }
+public sealed class MosaicResponse : IResponse {
+    public int StatusCode { get; set; }
+    public MosaicBody Body { get; set; }
 }
 public sealed class MosaicRequest { public MosaicBody Body = new MosaicBody(); }
 public sealed class Jwt { public IReadOnlyDictionary<string, string[]> Claims; }
@@ -78,6 +85,12 @@ public static class MosaicPolicy {
             foreach (var item in (JObject)call["given"]) {
                 context.Variables[item.Key] = Read(item.Value);
             }
+            foreach (var item in (JObject)call["replies"]) {
+                context.Variables[item.Key] = new MosaicResponse {
+                    StatusCode = (int)item.Value["status"],
+                    Body = new MosaicBody { Text = Read(item.Value["body"]) }
+                };
+            }
             if (call["claims"].Type != JTokenType.Null) {
                 context.Variables["mosaic-validated-token"] = new Jwt {
                     Claims = ((JObject)call["claims"]).Properties().ToDictionary(
@@ -88,9 +101,8 @@ public static class MosaicPolicy {
             var values = new JArray();
             foreach (var step in call["steps"]) {
                 var given = Evaluate((int)step["expression"], context);
-                // A condition gives a bool, and a variable's value is text.
-                var value = given is bool ? ((bool)given ? "true" : "false") : (string)given;
-                context.Variables[(string)step["name"]] = value;
+                context.Variables[(string)step["name"]] = given;
+                var value = given is bool ? ((bool)given ? "true" : "false") : given.ToString();
                 values.Add(Convert.ToBase64String(Encoding.UTF8.GetBytes(value)));
             }
             sent.Add(values);
@@ -115,13 +127,15 @@ class Steps:
     ``body`` is None for a call that has none.
 
     ``claims`` are the validated token's, for a call that brought one, and ``given`` is what other
-    variables already hold.
+    variables already hold. ``replies`` are the status and body of what ``send-request`` got back,
+    by variable. As on a gateway, a body read without keeping it can't be read again.
     """
 
     body: str | None
     expressions: Sequence[tuple[str, str]]
     claims: Mapping[str, Sequence[str]] | None = None
     given: Mapping[str, str] = field(default_factory=dict)
+    replies: Mapping[str, tuple[int, str]] = field(default_factory=dict)
 
 
 def _method(index: int, expression: str) -> str:
@@ -163,6 +177,10 @@ def run_expressions(folder: Path, calls: Sequence[Steps]) -> list[list[str]]:
                 {
                     "body": None if call.body is None else _encoded(call.body),
                     "given": {name: _encoded(value) for name, value in call.given.items()},
+                    "replies": {
+                        name: {"status": status, "body": _encoded(text)}
+                        for name, (status, text) in call.replies.items()
+                    },
                     "claims": None if call.claims is None else {
                         name: [_encoded(value) for value in values]
                         for name, values in call.claims.items()

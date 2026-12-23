@@ -306,7 +306,9 @@ it does not automatically publish it, grant access, or add it to a pool. See
 
 Yes. Register the [Anthropic API](model-endpoints.md#anthropic-api-endpoints) with a key kept in Key
 Vault, then publish its models or add them to a Claude pool. Callers use the same address as for
-Claude on Foundry.
+Claude on Foundry. A gateway can also
+[sign in without a key](model-endpoints.md#sign-in-to-anthropic-without-a-key), but those models can't be
+applied yet.
 
 Anthropic processes those requests outside Azure. By default it may process them outside the United
 States. Turn on **Require US processing** on the endpoint to prevent that, for 10% more. See
@@ -418,6 +420,9 @@ put other Claude models in a pool. Prompts leave Azure Government for AWS, and M
 region in every review. If you choose a commercial AWS region, MOSAIC warns you but doesn't stop
 you. Grants can limit calls, not tokens. See
 [For Azure Government gateways](model-endpoints.md#for-azure-government-gateways).
+
+You can also use the Anthropic API directly, or OpenAI's models. Their prompts leave Azure Government
+too. See [Models outside Azure](azure-government.md#models-outside-azure).
 
 ## Why does MOSAIC refuse Bedrock's FIPS hosts?
 

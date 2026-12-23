@@ -159,6 +159,8 @@ REDACTION_PATTERNS = [
     r"\b(?:graph\.microsoft\.(?:com|us)|dod-graph\.microsoft\.us|"
     r"microsoftgraph\.chinacloudapi\.cn)\b",
     r"\bapi\.anthropic\.com\b",
+    # Rule and workspace IDs from the Claude Console.
+    r"\b(?:fdrl|wrkspc)_[a-z0-9]+\b",
     r"\b(?:[a-z]{2}\.)?api\.openai\.com\b",
     r"\bbedrock-(?:mantle\.[a-z0-9-]+\.api\.aws|runtime\.[a-z0-9-]+\.amazonaws\.com)\b",
     r"//iam\.googleapis\.com/[^\s\"'<>]+",
@@ -732,6 +734,15 @@ def fill_textbox(name: str, text: str) -> Action:
     return act
 
 
+def check_option(role: str, name: str) -> Action:
+    """Choose the radio button, or tick the checkbox, with this accessible name."""
+
+    def act(page: Page) -> None:
+        page.get_by_role(role, name=name, exact=True).filter(visible=True).first.check()
+
+    return act
+
+
 def register_for_government_gateways(page: Page) -> None:
     """Fill the AWS Bedrock tab for the fictional Government gateway, and never submit it."""
 
@@ -745,6 +756,21 @@ def register_for_government_gateways(page: Page) -> None:
         "https://kv-contoso-gov.vault.usgovcloudapi.net/secrets/demo-bedrock-key",
     )(page)
     fill_text("Model 1 ID", "anthropic.claude-sonnet-5-5")(page)
+
+
+def register_anthropic_for_government_gateways(page: Page) -> None:
+    """Fill the Anthropic API tab for the fictional Government gateway, and never submit it."""
+
+    page.get_by_role("radio", name=re.compile(r"^Azure Government gateways")).check()
+    page.get_by_role("combobox", name=re.compile(r"^Azure Government connection")).select_option(
+        label="Government management"
+    )
+    fill_textbox(
+        "Key Vault secret URI",
+        "https://kv-contoso-gov.vault.usgovcloudapi.net/secrets/demo-anthropic-key",
+    )(page)
+    fill_text("Model 1 ID", "claude-sonnet-5-6")(page)
+    fill_textbox("Display name", "Claude for Government")(page)
 
 
 def open_custom_colors(page: Page) -> None:
@@ -2649,15 +2675,37 @@ SHOTS: list[Shot] = [
             fill_text("Model 2 ID", "claude-sonnet-5-6"),
             fill_textbox("Display name", "Claude research"),
         ),
-        height=1240,
+        height=1500,
+    ),
+    Shot(
+        "console-register-anthropic-government", "console", "/models?register=1", "light",
+        "Register model endpoint",
+        actions=(click_tab("Anthropic API"), register_anthropic_for_government_gateways),
+        height=1500,
+    ),
+    Shot(
+        "console-register-anthropic-keyless", "console", "/models?register=1", "light",
+        "Register model endpoint",
+        # Fictional settings, filled in and never submitted.
+        actions=(
+            click_tab("Anthropic API"),
+            check_option("radio", "Without a key, using the gateway\u2019s Azure identity"),
+            fill_labelled(r"^Anthropic organization ID", "00000000-1111-2222-3333-444444444444"),
+            fill_labelled(r"^Sign-in rule ID", "fdrl_01Fictional"),
+            fill_labelled(r"^Microsoft Entra application ID URI", "api://fictional-anthropic"),
+            check_option("checkbox", "Contoso AI Gateway"),
+            fill_text("Model 1 ID", "claude-opus-5-6"),
+            fill_textbox("Display name", "Claude research"),
+        ),
+        height=1760,
     ),
     Shot(
         "console-register-openai", "console", "/models?register=1", "light",
-        "Register model endpoint", actions=REGISTER_OPENAI, height=1240,
+        "Register model endpoint", actions=REGISTER_OPENAI, height=1400,
     ),
     Shot(
         "console-register-openai-mobile", "console", "/models?register=1", "dark",
-        "Register model endpoint", actions=REGISTER_OPENAI, width=390, height=1900,
+        "Register model endpoint", actions=REGISTER_OPENAI, width=390, height=2100,
     ),
     Shot(
         "console-register-vertex", "console", "/models?register=1", "light",

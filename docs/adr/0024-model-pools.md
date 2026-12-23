@@ -433,7 +433,10 @@ Deletes run after every create and update, in reverse. Removing a member updates
 first, and only then deletes the member's backend. A key member's named value is deleted last,
 after the API policy that names it.
 
-Plans, runs, ownership, rollback, and recovery follow ADR 0010 and ADR 0011, unchanged. A plan
+Plans, runs, ownership, rollback, and recovery follow ADR 0010 and ADR 0011. When a governed apply
+fails, the pool goes back to
+[what was live](0011-governed-model-access.md#amendment-2026-12-23-a-failed-apply-puts-back-what-was-live),
+members included. A plan
 resolves anything derived from observed state that shapes a written resource, so apply writes what
 was reviewed. For example, a member's priority comes from its capacity type.
 
@@ -1129,8 +1132,10 @@ Phase 3:
 - That `llm-token-limit`, `llm-emit-token-metric`, and `ApiManagementGatewayLlmLog` read the usage
   in a Bedrock response, streamed and not, on every tier that runs them.
 - Whether API Management refuses a policy that names a named value that doesn't exist. After a
-  governed apply fails, MOSAIC restores a policy for the planned members, and the run may not have
-  created their named values. If it's refused, the pool stays denied until the next apply.
+  governed apply that removes someone fails, MOSAIC first tries a policy for the planned members, and
+  the run may not have created their named values. If it's refused, what was live goes back.
+- Whether API Management takes back a backend's circuit breaker as it returned it. If it doesn't, and
+  an apply that changed one fails, the old policy can't go back.
 - That both Bedrock hosts accept the request the gateway forwards, with the member's key in
   `x-api-key` and its model ID in the body, streamed and not.
 

@@ -242,6 +242,28 @@ describe('BedrockKeyCard', () => {
     expect(client.getQueryData(['bedrock-keys'])).toEqual([again])
   })
 
+  // The API release before this one doesn't send registeredAt. The console can be newer than the API
+  // while an update rolls out, and an open page stays newer after a rollback.
+  it.each([
+    ['keeps a later save', 'both answers', { revision: 5 }, { revision: 4 }, 'had'],
+    ['takes a later save', 'both answers', { revision: 4 }, { revision: 5 }, 'found'],
+    ['keeps a later save', 'the second answer', { revision: 5 }, { revision: 4 }, 'had'],
+    ['takes a later save', 'the second answer', { revision: 4 }, { revision: 5 }, 'found'],
+    ['keeps a later save', 'the first answer', { revision: 5 }, { revision: 4 }, 'had'],
+  ] as const)('%s when %s came from the API release before', async (_, from, first, second, shown) => {
+    const older = { registeredAt: undefined }
+    const had = { ...bedrockKey(first), ...(from === 'the second answer' ? {} : older) }
+    const found = {
+      ...bedrockKey({ ...second, checkedAt: '2026-12-22T11:41:00Z' }), ...(from === 'the first answer' ? {} : older),
+    }
+    api.listBedrockKeys.mockResolvedValueOnce([had])
+    const client = show()
+    await screen.findByRole('switch', { name: 'Renew automatically' })
+    api.listBedrockKeys.mockResolvedValue([found])
+    await client.refetchQueries({ queryKey: ['bedrock-keys'] })
+    expect(client.getQueryData(['bedrock-keys'])).toEqual([shown === 'had' ? had : found])
+  })
+
   it('keeps the first look when an answer from before it arrives after it', async () => {
     const unseen = bedrockKey({
       status: 'notRead', recordedSince: null, revision: 0, renewal: 'off', roleArn: null, key: null, gateways: [], check: null,

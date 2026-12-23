@@ -585,7 +585,7 @@ async def test_recoding_a_cost_center_after_deleting_an_applied_grant_still_plan
     assert grants[removed.id] == (False, "general")
 
 
-async def test_restricting_limits_does_not_restore_old_permissions_on_failure(
+async def test_restricting_limits_keeps_the_old_ones_in_force_on_failure(
     harness: Harness,
 ) -> None:
     grant = await harness.grant()
@@ -606,10 +606,12 @@ async def test_restricting_limits_does_not_restore_old_permissions_on_failure(
         ),
     )
     harness.apim.fail_activation = f"subscriptions/{harness.subscription(grant)}"
-    assert (await harness.apply()).status == PublishRunStatus.FAILED
+    before = await harness.service.get_publication(ACTOR, harness.publication_id)
+    assert (await harness.apply()).status == PublishRunStatus.ROLLED_BACK
     publication = await harness.service.get_publication(ACTOR, harness.publication_id)
-    assert publication.applied_access
-    assert not any(grant.enabled for grant in publication.applied_access.grants)
+    # A changed limit ends nobody's grant, so nobody loses the model over it.
+    assert publication.applied_access == before.applied_access
+    assert publication.access_state == "applied"
 
 
 async def test_durable_lock_covers_other_instances_mutations_and_startup(harness: Harness) -> None:
@@ -814,7 +816,7 @@ async def test_a_governed_fragment_update_azure_rejects_is_not_applied_access(
 
     run = await harness.apply()
 
-    assert run.status == PublishRunStatus.FAILED
+    assert run.status == PublishRunStatus.ROLLED_BACK
     step = next(
         step
         for step in run.steps
@@ -824,17 +826,15 @@ async def test_a_governed_fragment_update_azure_rejects_is_not_applied_access(
     assert step.error and step.error.startswith("The Azure operation did not succeed (Failed).")
     assert f"Backend with id '{publication.backend_name}' could not be found." in step.error
     assert run.errors[0] == f"policyFragment {publication.fragment_name}: {step.error}"
-    # Restoring the last safe snapshot rewrites the fragment too, and is refused the same way,
-    # so the model is left denied rather than reported as restored.
-    assert any("Restoring the last safe access snapshot failed" in error for error in run.errors)
+    # The old policy routes to that backend, so the backend goes back before it does.
+    assert harness.apim.written[backend]["properties"]["url"]
     current = await harness.service.get_publication(ACTOR, harness.publication_id)
-    assert current.access_state == "failed"
-    assert current.applied_access
-    assert not any(grant.enabled for grant in current.applied_access.grants)
+    assert current.access_state == "applied"
+    assert current.applied_access == publication.applied_access
     assert harness.apim.written[fragment]["properties"]["value"] == previous
     assert NEW_USER not in previous
     api_policy = harness.apim.written[f"apis/{publication.api_name}/policies/policy"]
-    assert "include-fragment" not in api_policy["properties"]["value"]
+    assert "include-fragment" in api_policy["properties"]["value"]
     # Keys are created on request, so the newcomer has none for the failed apply to leave behind.
     assert f"subscriptions/{harness.subscription(newcomer)}" not in harness.apim.written
     assert await harness.gateways.get_publication_lock(TENANT, publication.id) is None
@@ -914,13 +914,14 @@ async def test_governed_access_with_per_grant_limits_is_a_fragment_api_managemen
     assert await harness.gateways.get_publication_lock(TENANT, publication.id) is None
 
 
-async def test_a_governed_fragment_api_management_cannot_parse_denies_and_can_be_planned_again(
+async def test_a_governed_fragment_api_management_cannot_parse_can_be_planned_again(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     grants = await _limit_grants(harness)
     await harness.govern()
     before = await harness.service.get_publication(ACTOR, harness.publication_id)
     fragment = f"policyFragments/{before.fragment_name}"
+    opened = harness.apim.returned_policy(fragment)
     key_lookup = access_policy._key_lookup
 
     def unbraced_key_lookup(*args: Any) -> str:
@@ -933,7 +934,7 @@ async def test_a_governed_fragment_api_management_cannot_parse_denies_and_can_be
 
     # API Management accepts the update, then fails the operation. This is its message, as the
     # run records it.
-    assert run.status == PublishRunStatus.FAILED
+    assert run.status == PublishRunStatus.ROLLED_BACK
     step = next(
         step
         for step in run.steps
@@ -947,17 +948,15 @@ async def test_a_governed_fragment_api_management_cannot_parse_denies_and_can_be
         "use single-statement control-flow statements in CSHTML pages. For example, the "
         "following is not allowed: @if(isLoggedIn) [policy markup omitted]."
     )
-    # Nothing was granted: the model is denied and every key MOSAIC owns is suspended.
+    # Nothing was granted: the model is open, as it was, until governing it succeeds.
     failed = await harness.service.get_publication(ACTOR, harness.publication_id)
-    assert failed.status == PublicationStatus.FAILED
-    assert failed.access_state == "failed"
-    assert failed.applied_access
-    assert not any(grant.enabled for grant in failed.applied_access.grants)
-    denied = harness.apim.written[fragment]["properties"]["value"]
-    assert "return-response" in denied and "@{" not in denied
+    assert failed.status == PublicationStatus.ROLLED_BACK
+    assert failed.access_state == before.access_state
+    assert failed.applied_access is None
+    assert harness.apim.returned_policy(fragment) == opened
     assert (
         harness.apim.written[f"subscriptions/{failed.subscription_name}"]["properties"]["state"]
-        == "suspended"
+        == "active"
     )
     for grant in grants:
         assert f"subscriptions/{harness.subscription(grant)}" not in harness.apim.written
@@ -997,10 +996,10 @@ async def test_persistence_failure_after_activation_is_not_success(
 
     monkeypatch.setattr(harness.gateways, "record_publication_state", fail_once)
     run = await harness.apply()
-    assert run.status == PublishRunStatus.FAILED
+    assert run.status == PublishRunStatus.ROLLED_BACK
     assert any("storage unavailable" in error for error in run.errors)
     publication = await harness.service.get_publication(ACTOR, harness.publication_id)
-    assert publication.access_state == "failed"
+    assert publication.access_state == "applied"
     assert publication.applied_access
     assert not any(
         grant.entitlement_id == newcomer.id and grant.enabled
@@ -1139,8 +1138,25 @@ async def test_governed_apply_reviews_and_resets_custom_key_parameter_names(
     assert harness.apim.written[api_path]["properties"]["subscriptionKeyParameterNames"] == expected
     await harness.key(grant)
     harness.apim.fail_activation = f"subscriptions/{harness.subscription(grant)}"
-    assert (await harness.apply()).status == PublishRunStatus.FAILED
+    assert (await harness.apply()).status == PublishRunStatus.ROLLED_BACK
     assert harness.apim.written[api_path]["properties"]["subscriptionKeyParameterNames"] == expected
+
+
+async def test_custom_key_parameter_names_return_when_governing_a_model_fails(
+    harness: Harness,
+) -> None:
+    publication = await harness.service.get_publication(ACTOR, harness.publication_id)
+    api_path = f"apis/{publication.api_name}"
+    custom = {"header": "custom-key", "query": "custom-query-key"}
+    harness.apim.written[api_path]["properties"]["subscriptionKeyParameterNames"] = custom
+    await harness.grant()
+    await harness.govern()
+    harness.apim.refuse_policy_containing(f"policyFragments/{publication.fragment_name}", USER)
+
+    assert (await harness.apply()).status == PublishRunStatus.ROLLED_BACK
+
+    # Callers of the open model still send their key under these names.
+    assert harness.apim.written[api_path]["properties"]["subscriptionKeyParameterNames"] == custom
 
 
 @pytest.mark.parametrize("relative", [False, True])

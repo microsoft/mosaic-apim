@@ -265,3 +265,92 @@ is introduced. New key creation/reveal checks eligibility. Removing a member doe
 issued tokens or copied keys: token expiry/propagation and explicit individual-key recheck and
 revoke/apply are separate. No directory watcher, immediate JWT revocation, or CAE is promised.
 Government is outside this new workflow.
+
+## Amendment 2026-12-23: A failed apply puts back what was live
+
+A governed apply refuses every call while it runs. When it failed, MOSAIC rendered the last safe access again,
+with the same code whose policy the gateway might just have refused. The gateway then refused that too, and the
+model refused every call until some apply succeeded. A new version of MOSAIC that writes a policy one gateway
+doesn't accept would have cut off every caller of every governed model it was applied to.
+
+**One person's removal never takes a model from everyone else.** The maintainer decided this on 23 December
+2026, because one person's removal shouldn't disrupt everyone. It replaces "Cleanup must not restore a revoked grant"
+above, for the one case where the gateway accepts no policy that leaves the person out.
+
+- **MOSAIC reads what is live before its first write:** the policy and fragment, the API's settings and operations,
+  the backend's address, the key reference, and each key's state. An apply that fails before it changes the model
+  leaves it alone, and says what callers had: access, a refusal, or no published model.
+- **Every call is refused by the API's own policy until everything else is back.** The policy that lets calls in goes
+  last. If that refusal can't be put in place, the old policy doesn't go back.
+- **A plan that removes nobody** puts that back. A grant the plan only changes, such as its limits, counts as kept.
+- **A plan that removes someone** first serves everyone else with a policy rendered without them. Only if that fails
+  does the old policy go back. A kept person's key that won't come back never undoes a removal the gateway accepted.
+  The removed person's key is suspended before the old policy lets calls in, because keys don't depend on the policy.
+  If it can't be suspended, nobody else is kept out over it, and the run, the model and the notification say that it
+  may still work. Their Entra token works until an apply succeeds.
+- **Ways to sign in.** The policy without the removed people allows only the ways that both plans allow. A plan that
+  adds one still tries that policy first, with only the old ways. If the plan turns one off for everyone, the old
+  policy goes back first. If nobody the plan keeps could sign in with what both allow, the policy without the removed
+  people isn't tried at all.
+- **Nobody can take that removal as done.** The run names the people, and the model says how many there are until
+  an apply succeeds. The failed-apply notification says the same, and the audit log keeps who they were.
+- **If the plan leaves nobody able to call,** the old policy never goes back, whether the plan ends every grant or
+  turns off every way to sign in. Nor does it if the plan keeps none of the grants that were applied. Refusing every
+  call then costs nobody access they were meant to keep. A person who can still create a key counts as able to call,
+  because that needs no other apply.
+- **If nothing was serving callers before the apply,** recovery writes no policy. MOSAIC's record alone never reopens
+  a model whose gateway refused every call, in whatever words and wherever in the policy they are, or whose policy
+  MOSAIC couldn't read. A refusal that depends on a condition doesn't count: MOSAIC can't tell whom it stops.
+- **What the apply added goes away before the old policy returns:** operations, and a link between a product and the
+  API. An open policy doesn't guard them, so someone who was cut off by removing that link by hand stays cut off.
+- **Every key goes back to the state it had,** except those of removed people. One that won't is counted wherever the
+  outcome is shown, and named in the run.
+- **A key issued just before the failure is turned off.** In Azure Government, MOSAIC issues keys after it records an
+  apply's success. If saving the run then fails, those keys are suspended and stay MOSAIC's, so the next apply can
+  use them. A key counts as new if it wasn't on the gateway when the run started, even if MOSAIC had already recorded
+  its name. If storage also fails while MOSAIC looks for them, the old policy still goes back, and the run says that
+  one may still be active. MOSAIC then has no record of that key, so a later plan can refuse its name until someone
+  deletes the key in API Management.
+- **If MOSAIC's Azure Government check fails,** the old policy doesn't go back. That check looks for an operation
+  policy that lets calls past the access policy, and it would let them past the old one too.
+- **If the old policy can't go back,** MOSAIC writes the applied access again as a new policy, less any grant the plan
+  ends, and with only the ways to sign in that both plans allow. That is never wider than what callers had, and keeps
+  most people working. Only if it's refused too does the model refuse every call, and the run says that plainly.
+- **The old text is held in memory for one run** and never stored, logged or returned, so ADR 0004's rule stands.
+  Typed snapshots are still the only record of applied access.
+- **Text that was read can be written back.** API Management accepts it and returns it unchanged
+  ([the check](../verification.md#putting-a-policy-back)).
+
+**What is not put back:**
+
+- **When the policy without the removed people is used,** it routes to the backend address and key reference the plan
+  wrote. If those were part of the problem, the people who were kept can lose service until an apply succeeds. If the
+  old policy was tried first and failed part-way, some of the earlier backend, key reference and operations may be
+  back already, under a policy written for the new ones.
+- **A backend or key reference that was missing before the apply,** and that the failed apply created, stays. A model
+  whose backend had been deleted can start working again.
+- **What MOSAIC's record says about a model or pool shut by hand.** If an apply fails before its first write, the
+  record goes back to what it was, so access can still read as applied while the gateway refuses every call. The run
+  says that every call is still refused.
+- **Usage links after a late storage failure.** An apply that has already recorded its success, and then can't save
+  something else, puts the old policy back. The links from grants to keys and counters can stay as the new plan had
+  them, so usage can be charged to the wrong grant, or to none, until an apply succeeds. For a pool they go back.
+
+**What we didn't choose.** Staying refused whenever a plan removes someone is stricter, but one removal could stop
+everyone. Putting the old policy back first, even for a removal, is simpler, but gives the person access back when
+the gateway would have accepted leaving them out. Versioned fragments would survive MOSAIC stopping part-way, but
+change what every publication owns.
+
+**Pools follow the same rules,** with two differences. The old policy relies on every member's address, circuit
+breaker, key reference and share of the calls, so those go back before it does. And one key can serve several
+models. When the plan ends a grant that a key served, the key comes back only if its holder keeps another model it
+served, and that model still takes keys. Otherwise they would lose a model they were meant to keep. Until an apply
+succeeds, that key also works for the model they're losing, and the run says so. If the plan also turns keys off for
+what they keep, their key stays suspended, and they can lose those models too until an apply succeeds. The run counts
+and names those as well.
+
+This covers models and pools on a gateway that Azure runs. A model on a self-hosted gateway stays refused, because
+its old policy would need its proof again. MCP servers keep their own recovery for now. If MOSAIC stops part-way,
+the copy in memory is lost. The gateway keeps whatever it had at that moment, which can be the refusal, the new
+policy or the old one. Access to the model or pool reads as unknown, and stays locked until an administrator runs
+recovery, which refuses every call.

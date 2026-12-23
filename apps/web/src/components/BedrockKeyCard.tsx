@@ -46,21 +46,27 @@ const BEDROCK_KEYS = ['bedrock-keys'] as const
  * then the record made later (none yet is the oldest), then the later save of it. When an answer was
  * given comes last, because one can be put together long after its record was read.
  */
-function age(key: BedrockKey): number[] {
+function age(key: BedrockKey): (number | null)[] {
   return [
-    Date.parse(key.registeredAt),
+    key.registeredAt ? Date.parse(key.registeredAt) : null,
     key.recordedSince ? Date.parse(key.recordedSince) : 0,
     key.revision,
     Date.parse(key.checkedAt),
   ]
 }
 
-/** Answers can arrive in another order than they were given. */
+/**
+ * Answers can arrive in another order than they were given. They're compared only by what both say:
+ * the API release before this one doesn't send `registeredAt`, and can answer before or after this one.
+ */
 function newer(had: BedrockKey | undefined, found: BedrockKey): BedrockKey {
   if (!had) return found
   const [before, after] = [age(had), age(found)]
-  const first = before.findIndex((value, index) => value !== after[index])
-  return first !== -1 && before[first] > after[first] ? had : found
+  for (const [index, value] of before.entries()) {
+    const other = after[index]
+    if (value !== null && other !== null && value !== other) return value > other ? had : found
+  }
+  return found
 }
 
 /** Every Bedrock key's status, as MOSAIC last saw it. Asked for only where a Bedrock endpoint is shown. */
@@ -191,7 +197,7 @@ export function BedrockKeyCard({
   function say(text: string, about: BedrockKey | undefined, stands: (now: BedrockKey) => boolean = () => true) {
     setResult({
       text,
-      holds: (now) => now.registeredAt === about?.registeredAt && now.recordedSince === about.recordedSince
+      holds: (now) => about !== undefined && now.registeredAt === about.registeredAt && now.recordedSince === about.recordedSince
         && now.keySerial === about.keySerial && stands(now),
     })
   }

@@ -20,8 +20,13 @@ from mosaic_api.errors import ValidationError
 from mosaic_api.integrations.anthropic import (
     append_model_guard,
     append_publication_route,
+    keyless_sign_in,
     publication_facets,
     serves_from_anthropic,
+)
+from mosaic_api.integrations.anthropic_federation import (
+    append_anthropic_sign_in,
+    describe_sign_in,
 )
 from mosaic_api.integrations.apim.policy_semantics import analyze_policy
 from mosaic_api.integrations.backend_keys import (
@@ -149,6 +154,17 @@ class IdentityBackend:
     url: str | None = None
 
 
+def not_azure(name: str) -> ValidationError:
+    """The refusal for an endpoint that isn't Azure's and names no sign-in of its own."""
+
+    return ValidationError(
+        f"MOSAIC never sends the gateway's Azure identity to {name}: its record "
+        "doesn't say it's an Azure OpenAI or Foundry endpoint, or name another way to "
+        "sign in. Remove the endpoint and register it again.",
+        details={"endpoint": name},
+    )
+
+
 def append_azure_identity(
     parent: ET.Element,
     backends: Sequence[IdentityBackend],
@@ -172,12 +188,7 @@ def append_azure_identity(
         )
     for backend in backends:
         if backend.provider not in AZURE_IDENTITY_PROVIDERS:
-            raise ValidationError(
-                f"MOSAIC never sends the gateway's Azure identity to {backend.name}: its record "
-                "doesn't say it's an Azure OpenAI or Foundry endpoint, or name another way to "
-                "sign in. Remove the endpoint and register it again.",
-                details={"endpoint": backend.name},
-            )
+            raise not_azure(backend.name)
         if backend.url is None:
             continue
         try:
@@ -288,7 +299,8 @@ def render_publication_policy(
         )
     append_model_guard(fragment, publication)
     key_name = publication.backend_key_name
-    if key_name is not None:
+    sign_in = keyless_sign_in(publication)
+    if key_name is not None or sign_in is not None:
         strip_caller_credentials(
             fragment,
             removed_headers=shape_removed_headers(publication.api_shape),
@@ -296,7 +308,7 @@ def render_publication_policy(
     add_shape_headers(fragment, publication.api_shape)
     if key_name is not None:
         set_backend_key(fragment, shape=publication.api_shape, named_value=key_name)
-    else:
+    elif sign_in is None:
         append_azure_identity(
             fragment,
             [publication_backend(publication, endpoint_name, backend_url)],
@@ -322,6 +334,9 @@ def render_publication_policy(
     inbound = ET.SubElement(policies, "inbound")
     ET.SubElement(inbound, "base")
     ET.SubElement(inbound, "include-fragment", {"fragment-id": publication.fragment_name})
+    if sign_in is not None:
+        # The fragment has refused the call or removed the caller's credentials by now.
+        append_anthropic_sign_in(inbound, sign_in)
     for section in ("backend", "outbound", "on-error"):
         ET.SubElement(ET.SubElement(policies, section), "base")
     api_policy_xml = _serialize(policies)
@@ -342,7 +357,10 @@ def render_publication_policy(
         facets=[
             *([scan_facet(PolicySection.INBOUND)] if scans_body(fragment) else []),
             *publication_facets(analysis.facets, publication),
-            *include_analysis.facets,
+            *(
+                include_analysis.facets if sign_in is None
+                else describe_sign_in(include_analysis.facets)
+            ),
         ],
         unrecognized_elements=sorted(
             set(analysis.unrecognized_elements) | set(include_analysis.unrecognized_elements)
