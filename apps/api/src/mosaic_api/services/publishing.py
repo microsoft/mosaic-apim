@@ -88,10 +88,13 @@ from mosaic_api.environments import (
 from mosaic_api.errors import ConflictError, NotFoundError, ValidationError
 from mosaic_api.integrations.access_policy import governed_operations, validate_cloud_access
 from mosaic_api.integrations.anthropic import (
+    ANTHROPIC_ORIGIN,
+    PREFIXED_ROUTES,
     publication_notices,
     serves_from_anthropic,
     with_endpoint_settings,
 )
+from mosaic_api.integrations.anthropic_federation import require_covered_gateway, sign_in_notices
 from mosaic_api.integrations.apim import ApimClient
 from mosaic_api.integrations.apim.client import gateway_api_segment
 from mosaic_api.integrations.apim.model_apis import (
@@ -135,7 +138,11 @@ from mosaic_api.integrations.generative_protocols import (
     vertex_operation_url,
 )
 from mosaic_api.integrations.openai_api import publication_notices as openai_notices
-from mosaic_api.integrations.policy import PublicationPolicy, render_publication_policy
+from mosaic_api.integrations.policy import (
+    PublicationPolicy,
+    not_azure,
+    render_publication_policy,
+)
 from mosaic_api.integrations.private_hosts import admit_private_chat_url
 from mosaic_api.integrations.rbac import permits as arm_permits
 from mosaic_api.integrations.vertex_policy import VERTEX_PLAN_NOTES, is_vertex
@@ -357,17 +364,21 @@ _VERTEX_FIELD_LABELS = {
     "workload_identity_audience": "Google federation audience",
     "entra_audience": "Microsoft Entra application ID URI",
 }
+_ANTHROPIC_FIELD_LABELS = {
+    "organizationId": "Anthropic organization ID",
+    "ruleId": "Sign-in rule ID",
+    "workspaceId": "Anthropic workspace ID",
+    "entraAudience": "Microsoft Entra application ID URI",
+}
 
 
 def _external_blockers(endpoint: ModelEndpoint) -> tuple[str, ...]:
-    """Why this endpoint's calls can't be forwarded yet; empty for every Azure and AWS endpoint."""
+    """Why this endpoint's calls can't be forwarded yet, or nothing when there's no such reason."""
 
-    if not endpoint.is_governed_external():
+    if not endpoint.needs_gateway_proof():
         return ()
     return publication_blockers(
-        endpoint.provider,
-        endpoint.vertex.sign_in() if endpoint.vertex else None,
-        endpoint.backend_protection(),
+        endpoint.provider, endpoint.sign_in(), endpoint.backend_protection()
     )
 
 
@@ -389,7 +400,9 @@ def _execution_checks(endpoint: ModelEndpoint) -> list[ReadinessCheck]:
             detail=proof.detail,
             state="confirmed" if proof.confirmed else "unproven",
         )
-        for proof in runtime_proofs(endpoint.provider, endpoint.backend_protection())
+        for proof in runtime_proofs(
+            endpoint.provider, endpoint.backend_protection(), endpoint.sign_in()
+        )
     ]
 
 
@@ -827,7 +840,9 @@ class PublishingService:
                 raise ValidationError("Standalone Bedrock publication requires governed access.")
         deployment = await self._require_known_deployment(actor, endpoint, request.deployment_name)
         fit = self._fit(endpoint, deployment, gateway)
-        if fit.api_shape is None or (not fit.publishable and not external):
+        if fit.api_shape is None or (
+            not fit.publishable and not endpoint.needs_gateway_proof()
+        ):
             raise ValidationError(
                 fit.unpublishable_reason or "MOSAIC can't publish this deployment yet.",
                 details={
@@ -940,9 +955,19 @@ class PublishingService:
             )
 
     @staticmethod
-    def _require_external_execution(endpoint: ModelEndpoint) -> None:
+    def _require_own_sign_in(endpoint: ModelEndpoint) -> None:
+        """Refuse a stored Anthropic record with neither a key nor its sign-in settings.
+
+        The policy renderers refuse it too. Here it's refused before there is anything to review.
+        """
+
+        if endpoint.is_keyless_anthropic() and endpoint.sign_in() == "incompleteFederation":
+            raise not_azure(endpoint.name)
+
+    def _require_external_execution(self, endpoint: ModelEndpoint) -> None:
         """Refuse every write until a real gateway has shown the whole path works."""
 
+        self._require_own_sign_in(endpoint)
         blockers = _external_blockers(endpoint)
         if not blockers:
             return
@@ -967,7 +992,7 @@ class PublishingService:
                 deployment.api_shape,
                 endpoint=str(endpoint.endpoint),
                 gateway_sku=gateway.capabilities.sku_name,
-                vertex_sign_in=endpoint.vertex.sign_in() if endpoint.vertex else None,
+                sign_in=endpoint.sign_in(),
                 protection=endpoint.backend_protection(),
             )
         return assess_deployment(
@@ -1034,7 +1059,7 @@ class PublishingService:
     async def _require_known_deployment(
         self, actor: Actor, endpoint: ModelEndpoint, deployment_name: str
     ) -> ObservedModelDeployment | DeclaredDeployment:
-        if endpoint.uses_backend_key() or endpoint.is_governed_external():
+        if endpoint.declares_deployments():
             declared = endpoint.declared(deployment_name)
             if declared is None:
                 raise ValidationError(
@@ -1256,7 +1281,7 @@ class PublishingService:
             ):
                 continue
             deployments: list[ObservedModelDeployment | DeclaredDeployment]
-            if endpoint.uses_backend_key() or endpoint.is_governed_external():
+            if endpoint.declares_deployments():
                 deployments = list(endpoint.declared_deployments)
             else:
                 deployments = list(
@@ -1310,7 +1335,7 @@ class PublishingService:
                             and not other_environment and not other_gateway
                         ),
                         reviewable=(
-                            endpoint.is_governed_external()
+                            endpoint.needs_gateway_proof() and fit.api_shape is not None
                             and not other_environment and not other_gateway
                             and verdict.level != VerdictLevel.BLOCKED
                         ),
@@ -1355,6 +1380,7 @@ class PublishingService:
             raise ConflictError("Recover this publication's interrupted apply before replanning")
         endpoint = await self._load_endpoint(actor, publication.model_endpoint_id)
         external = endpoint.is_governed_external()
+        self._require_own_sign_in(endpoint)
         if _external_blockers(endpoint):
             return await self._plan_external(actor, publication, endpoint)
         publication = _with_endpoint_settings(publication, endpoint)
@@ -1364,16 +1390,7 @@ class PublishingService:
         self._require_writable(gateway)
         resource = gateway.arm_resource()
         client = self._client_factory(resource)
-        settings = publication.governed_access
-        if settings is None or settings.keys_enabled or settings.entra_enabled:
-            gateway = await refresh_policy_gateway(client, gateway)
-            # An external draft could be saved without limits while it was blocked.
-            if settings is None or external:
-                self._require_enforcement_fit(
-                    publication.enforcement,
-                    await publication_policy_capabilities(self._endpoints, publication, gateway),
-                    boundary="plan",
-                )
+        gateway = await self._refreshed(client, publication, endpoint, gateway, boundary="plan")
         runtime = await self._runtime(actor, publication, gateway, endpoint)
         inherited = await self._inherited_review(client, publication, endpoint, gateway, runtime)
         catalog = await load_environment_catalog(self._environments, actor.tenant_id)
@@ -1461,7 +1478,7 @@ class PublishingService:
             ],
             runtime_review=runtime_review,
             runtime_snapshot=runtime_snapshot,
-            executable=True if external else None,
+            executable=True if endpoint.needs_gateway_proof() else None,
             execution_checks=_execution_checks(endpoint),
             actor_object_id=actor.object_id,
             access_snapshot=snapshot,
@@ -1487,13 +1504,45 @@ class PublishingService:
         )
         return plan
 
+    async def _refreshed(
+        self,
+        client: ApimClient,
+        publication: Publication,
+        endpoint: ModelEndpoint,
+        gateway: Gateway,
+        *,
+        boundary: PolicyBoundary,
+    ) -> Gateway:
+        """The gateway as it is now, once the publication's limits still fit it.
+
+        An endpoint without a key is reached as the gateway's own identity, so that is read again
+        too, even while nobody has access.
+        """
+
+        settings = publication.governed_access
+        serves = settings is None or settings.keys_enabled or settings.entra_enabled
+        keyless = endpoint.is_keyless_anthropic()
+        if serves or keyless:
+            gateway = await refresh_policy_gateway(client, gateway, identity=keyless)
+        # A draft could be saved without limits while it waited for its proof.
+        if serves and (settings is None or endpoint.needs_gateway_proof()):
+            self._require_enforcement_fit(
+                publication.enforcement,
+                await publication_policy_capabilities(self._endpoints, publication, gateway),
+                boundary=boundary,
+            )
+        return gateway
+
     async def _plan_external(
         self, actor: Actor, publication: Publication, endpoint: ModelEndpoint
     ) -> PublishPlan:
         """Review saved intent without probing providers, secrets, directory or gateway state."""
         gateway = await self._load_gateway(actor, publication.gateway_id)
-        self._require_external_environment(endpoint, gateway)
+        if endpoint.is_governed_external():
+            self._require_external_environment(endpoint, gateway)
         publication = _with_endpoint_settings(publication, endpoint)
+        if endpoint.is_keyless_anthropic():
+            require_covered_gateway(endpoint, gateway)
         # Refuses a private server on any gateway but the approved one, blocked or not.
         runtime = await self._runtime(actor, publication, gateway, endpoint)
         private = publication.private_backend
@@ -1525,6 +1574,13 @@ class PublishingService:
                 else "A stored Google credential"
             )
             configuration = endpoint.vertex.model_dump(mode="json")
+        elif endpoint.is_keyless_anthropic():
+            routes = [f"{ANTHROPIC_ORIGIN}/v1{route}" for route in PREFIXED_ROUTES.values()]
+            authentication = "Keyless sign-in to Anthropic"
+            sign_in = publication.anthropic_sign_in
+            configuration = (
+                sign_in.model_dump(mode="json", exclude_none=True) if sign_in is not None else {}
+            )
         elif private is not None:
             routes = [admit_private_chat_url(str(endpoint.endpoint)).base_url + CHAT_PATH]
             authentication = _PROTECTION_LABELS[private.protection]
@@ -1568,8 +1624,11 @@ class PublishingService:
                         label="Credential record",
                         value=endpoint.credential_reference_id or "None: no key is stored"),
         ])
+        labels = (
+            _ANTHROPIC_FIELD_LABELS if endpoint.is_keyless_anthropic() else _VERTEX_FIELD_LABELS
+        )
         for key, value in configuration.items():
-            if (label := _VERTEX_FIELD_LABELS.get(key)) is not None:
+            if (label := labels.get(key)) is not None:
                 review.fields.append(ReviewField(
                     key=f"external/configuration/{key}", category="Authentication",
                     label=label, value=str(value),
@@ -1595,10 +1654,13 @@ class PublishingService:
                     label="Client certificate in API Management",
                     value=private.client_certificate_id,
                 ))
+        second_route = (
+            "Token counting goes to" if endpoint.is_keyless_anthropic() else "Streamed calls go to"
+        )
         for index, route in enumerate(routes):
             review.fields.append(ReviewField(
                 key=f"external/routes/{index}", category="Routing",
-                label="Calls go to" if index == 0 else "Streamed calls go to",
+                label="Calls go to" if index == 0 else second_route,
                 value="POST " + route,
             ))
         settings = publication.governed_access
@@ -1619,7 +1681,9 @@ class PublishingService:
             actor_object_id=actor.object_id,
             warnings=[
                 *(
-                    [boundary_notice(endpoint.provider, str(endpoint.endpoint))]
+                    [*publication_notices(endpoint), *sign_in_notices(gateway)]
+                    if endpoint.is_keyless_anthropic()
+                    else [boundary_notice(endpoint.provider, str(endpoint.endpoint))]
                     if runtime is None or private is None
                     else self._private_warnings(publication, runtime)
                 ),
@@ -1936,6 +2000,8 @@ class PublishingService:
                         details={"publicationId": publication.id},
                     )
                 self._require_sign_in_identity(gateway)
+            if endpoint.is_keyless_anthropic():
+                require_covered_gateway(endpoint, gateway)
             return _Backend(origin, endpoint.name)
         self._require_key_identity(gateway)
         credential = (
@@ -2495,6 +2561,8 @@ class PublishingService:
             warnings.extend(standalone_notes(publication))
         if endpoint.is_anthropic_api():
             warnings.extend(publication_notices(endpoint))
+        if endpoint.is_keyless_anthropic():
+            warnings.extend(sign_in_notices(gateway))
         if endpoint.is_governed_external():
             warnings.append(boundary_notice(endpoint.provider, str(endpoint.endpoint)))
             if endpoint.is_openai_api():
@@ -2505,7 +2573,10 @@ class PublishingService:
         runtime = next(
             (item for item in endpoint.runtime_access if item.gateway_id == gateway.id), None
         )
-        if runtime is None:
+        if endpoint.is_keyless_anthropic():
+            # Its notices already say that only the gateway's first call can tell.
+            pass
+        elif runtime is None:
             warnings.append(
                 "MOSAIC has not evaluated whether this gateway can call the model endpoint. "
                 "Re-check the endpoint's runtime access to find out before relying on this API."
@@ -2663,15 +2734,7 @@ class PublishingService:
             self._require_external_environment(endpoint, gateway)
         self._require_writable(gateway)
         client = self._client_factory(gateway.arm_resource())
-        settings = publication.governed_access
-        if settings is None or settings.keys_enabled or settings.entra_enabled:
-            gateway = await refresh_policy_gateway(client, gateway)
-            if settings is None or external:
-                self._require_enforcement_fit(
-                    publication.enforcement,
-                    await publication_policy_capabilities(self._endpoints, publication, gateway),
-                    boundary="apply",
-                )
+        gateway = await self._refreshed(client, publication, endpoint, gateway, boundary="apply")
         runtime = await self._runtime(actor, publication, gateway, endpoint)
         inherited = await self._inherited_review(client, publication, endpoint, gateway, runtime)
 
@@ -2755,6 +2818,11 @@ class PublishingService:
 
         if authorize is not None:
             await authorize()
+        if endpoint.is_keyless_anthropic():
+            # An administrator can untick the gateway while the checks above run.
+            require_covered_gateway(
+                await self._load_endpoint(actor, publication.model_endpoint_id), gateway
+            )
         run = self._claim(actor, publication, plan, owner)
         await self._repository.save_publish_run(run)
         await self._mark_applying(publication, run.id)

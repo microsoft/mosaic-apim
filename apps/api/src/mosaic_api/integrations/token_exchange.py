@@ -24,14 +24,25 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from urllib.parse import urlencode, urlsplit
 
+from mosaic_api.domain import PolicyFacet
+from mosaic_api.integrations.entra_audiences import require_federation_audience
+
 SUBJECT_VARIABLE = "mosaic-exchange-subject"
 TOKEN_VARIABLE = "mosaic-exchange-token"
 _REPLY_VARIABLE = "mosaic-exchange-reply"
+_KEEP_VARIABLE = "mosaic-exchange-keep"
 CACHE_KEY_PREFIX = "mosaic-exchange:"
 EXCHANGE_TRACE_PREFIX = "mosaic-exchange v=1"
 CALL_TIMEOUT_SECONDS = 10
 # A cached token is dropped this long before it expires, so a slow call never carries a dead one.
 EXPIRY_MARGIN_SECONDS = 300
+# How long a token is kept when its reply doesn't say how long it lasts, and the least it's ever
+# kept, so a provider that hands out short tokens isn't asked for one on every call.
+SHORTEST_CACHE_SECONDS = 30
+NO_CACHE_MESSAGE = (
+    "A gateway on the Consumption tier has no built-in cache to keep the token in, so it can't "
+    "sign in without a key. Use a gateway on another tier, or an endpoint with an API key."
+)
 
 # How an expression reads the gateway's Entra token, and the token the step before returned.
 SUBJECT = f'context.Variables.GetValueOrDefault<string>("{SUBJECT_VARIABLE}", "")'
@@ -54,13 +65,19 @@ class ExchangeStep:
 
 @dataclass(frozen=True)
 class TokenExchange:
-    """How one provider turns the gateway's Entra token into its own."""
+    """How one provider turns the gateway's Entra token into its own.
+
+    ``lifetime_seconds`` is how long the last token lasts. Where the provider's administrator
+    chooses that, ``lifetime_field`` names the field of the last reply that says it in seconds, and
+    ``lifetime_seconds`` is only the most MOSAIC believes.
+    """
 
     provider: str
     entra_audience: str
     steps: tuple[ExchangeStep, ...]
     lifetime_seconds: int
     failure_body: str
+    lifetime_field: str | None = None
 
     @property
     def cache_key(self) -> str:
@@ -95,6 +112,8 @@ def _validate(exchange: TokenExchange) -> None:
 
     if not _AUDIENCE.fullmatch(exchange.entra_audience):
         raise ValueError("The Microsoft Entra application ID URI must look like api://<id>")
+    # Checked again here, so a record saved before this rule is held to it too.
+    require_federation_audience(exchange.entra_audience)
     if not exchange.steps or exchange.lifetime_seconds <= EXPIRY_MARGIN_SECONDS:
         raise ValueError("A token exchange needs a step and a token that outlives its margin")
     for step in exchange.steps:
@@ -111,6 +130,8 @@ def _validate(exchange: TokenExchange) -> None:
             raise ValueError("A token exchange calls only fixed HTTPS addresses")
         if not _FIELD.fullmatch(step.token_field):
             raise ValueError("A token exchange reads its token from a plain JSON field")
+    if exchange.lifetime_field is not None and not _FIELD.fullmatch(exchange.lifetime_field):
+        raise ValueError("A token exchange reads its token's lifetime from a plain JSON field")
 
 
 def append_token_exchange(inbound: ET.Element, exchange: TokenExchange) -> None:
@@ -155,7 +176,11 @@ def append_token_exchange(inbound: ET.Element, exchange: TokenExchange) -> None:
     )
     _stop_without(miss, SUBJECT, exchange, step=0)
     for number, step in enumerate(exchange.steps, start=1):
-        _append_step(miss, step)
+        _append_request(miss, step)
+        if exchange.lifetime_field is not None and number == len(exchange.steps):
+            # Before the token is read, because reading a reply's body can use it up.
+            _append_lifetime(miss, exchange.lifetime_field, exchange.lifetime_seconds)
+        _append_token(miss, step)
         _stop_without(miss, PREVIOUS, exchange, step=number)
     ET.SubElement(
         miss,
@@ -163,7 +188,12 @@ def append_token_exchange(inbound: ET.Element, exchange: TokenExchange) -> None:
         {
             "key": exchange.cache_key,
             "value": f"@({PREVIOUS})",
-            "duration": str(exchange.lifetime_seconds - EXPIRY_MARGIN_SECONDS),
+            "duration": (
+                str(exchange.lifetime_seconds - EXPIRY_MARGIN_SECONDS)
+                if exchange.lifetime_field is None
+                else f'@(context.Variables.GetValueOrDefault<int>("{_KEEP_VARIABLE}", '
+                f"{SHORTEST_CACHE_SECONDS}))"
+            ),
             "caching-type": "internal",
         },
     )
@@ -173,7 +203,7 @@ def append_token_exchange(inbound: ET.Element, exchange: TokenExchange) -> None:
     ET.SubElement(header, "value").text = f'@("Bearer " + {PREVIOUS})'
 
 
-def _append_step(parent: ET.Element, step: ExchangeStep) -> None:
+def _append_request(parent: ET.Element, step: ExchangeStep) -> None:
     request = ET.SubElement(
         parent,
         "send-request",
@@ -193,6 +223,33 @@ def _append_step(parent: ET.Element, step: ExchangeStep) -> None:
         header = ET.SubElement(request, "set-header", {"name": name, "exists-action": "override"})
         ET.SubElement(header, "value").text = value
     ET.SubElement(request, "set-body").text = step.body
+
+
+def _append_lifetime(parent: ET.Element, field: str, longest: int) -> None:
+    """Work out how long to keep the token, from how long its reply says it lasts.
+
+    That's five minutes less than its life, or half its life when it lasts under ten minutes.
+    """
+
+    shortest, margin = SHORTEST_CACHE_SECONDS, EXPIRY_MARGIN_SECONDS
+    ET.SubElement(
+        parent,
+        "set-variable",
+        {
+            "name": _KEEP_VARIABLE,
+            "value": "@{"
+            f" try {{ var lasts = context.Variables.GetValueOrDefault<IResponse>("
+            f'"{_REPLY_VARIABLE}", null).Body.As<JObject>(preserveContent: true)["{field}"];'
+            f" if (lasts == null || lasts.Type != JTokenType.Integer) {{ return {shortest}; }}"
+            f" var seconds = (int)Math.Max(0L, Math.Min((long)lasts, {longest}L));"
+            f" return Math.Max(seconds < {2 * margin} ? seconds / 2 : seconds - {margin},"
+            f" {shortest}); }}"
+            f" catch {{ return {shortest}; }} }}",
+        },
+    )
+
+
+def _append_token(parent: ET.Element, step: ExchangeStep) -> None:
     ET.SubElement(
         parent,
         "set-variable",
@@ -207,6 +264,14 @@ def _append_step(parent: ET.Element, step: ExchangeStep) -> None:
             ' catch { return ""; } }',
         },
     )
+
+
+def describe_exchange_trace(facet: PolicyFacet) -> None:
+    facet.summary = "Records which sign-in step failed when the gateway can't sign in."
+    facet.details = [
+        "It holds a fixed step number, never a token or what the provider answered.",
+    ]
+    facet.attributes = {"trace": "sign-in"}
 
 
 def _stop_without(parent: ET.Element, token: str, exchange: TokenExchange, *, step: int) -> None:

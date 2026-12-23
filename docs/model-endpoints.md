@@ -102,7 +102,7 @@ inventory. For the job step by step, see
 | Azure OpenAI or Foundry in commercial Azure, registered by resource ID | On request, and [on a schedule](model-onboarding.md) if you turn that on | The account, its models and its deployments, from Azure Resource Manager. **Reader** on the account for MOSAIC's identity or the chosen connection |
 | The same in Azure Government | On request only | The same three reads, from Azure Government's own Resource Manager. **Reader** on the account for the [Government connection](azure-government.md#configure-a-management-connection)'s service principal |
 | Azure OpenAI or Foundry reached with an API key | No | You declare its deployments. The key can't list them |
-| Anthropic API, OpenAI API | On request only, once you [turn it on](#read-a-providers-model-list) for the endpoint | The provider's model list, with the endpoint's own API key. No other permission |
+| Anthropic API, OpenAI API | On request only, once you [turn it on](#read-a-providers-model-list) for the endpoint | The provider's model list, with the endpoint's own API key. No other permission. An endpoint that [signs in without a key](#sign-in-to-anthropic-without-a-key) has none to read it with |
 | AWS Bedrock, Google Vertex AI | No | You declare the model IDs |
 | OpenAI-compatible | No | You declare the model IDs. MOSAIC never contacts the endpoint |
 
@@ -745,9 +745,11 @@ What's different:
 ## Anthropic API endpoints
 
 MOSAIC can use Claude directly from Anthropic, at `https://api.anthropic.com`, with an API key held in
-Key Vault. A model can be [published on its own](model-publishing.md#claude-from-the-anthropic-api) or
-join a Claude [model pool](model-pools.md#claude-on-the-anthropic-api). Requests to these models,
-prompts included, leave Azure, and Anthropic processes them.
+Key Vault. A gateway can also [sign in without a key](#sign-in-to-anthropic-without-a-key), but those
+models can't be applied yet. With a key, a model can be
+[published on its own](model-publishing.md#claude-from-the-anthropic-api) or join a Claude
+[model pool](model-pools.md#claude-on-the-anthropic-api). Requests to these models, prompts included,
+leave Azure, and Anthropic processes them.
 [ADR 0039](adr/0039-anthropic-api.md) records the design.
 
 1. **Create an API key** in the Claude Console, scoped to the one workspace whose models you want to
@@ -814,6 +816,77 @@ Estimates change straight away, for past days too.
 
 It covers where Anthropic runs the model. Where Anthropic stores data is a workspace setting in the
 Claude Console.
+
+### Sign in to Anthropic without a key
+
+The gateway shows Anthropic its own Azure identity and gets a token that lasts a day at most, so there
+is no key to store or rotate. A rule in your Claude Console says which identities may do that. The identity
+is always the gateway's **system-assigned** one, so turn that on in Azure first.
+
+> You can register these endpoints and review their models now. **Apply stays off** until the sign-in has
+> been [proven on a real gateway](verification.md#models-outside-azure). Nothing here has been tested live.
+
+**In Microsoft Entra**, create an app registration that stands for Anthropic, and copy its application ID
+URI, `api://<application ID>`. It needs no secret and no permissions. Set it to issue version 2 tokens, and
+make sure it has a service principal. Anthropic's
+[guide for Microsoft Entra](https://platform.claude.com/docs/en/manage-claude/wif-providers/azure#register-the-token-audience)
+has the commands.
+
+**In the Claude Console**, on the **Workload identity** page:
+
+1. Choose **Connect workload** > **Microsoft Entra**, and pick version 2 as the token issuer.
+2. **Then edit the issuer so that it accepts tokens that last 24 hours** (`86400` seconds). A gateway's
+   Azure token lasts that long. The Console sets less and doesn't ask, so every sign-in fails until you
+   change it.
+3. In the rule, match the application's client ID as the audience, and the object ID of each gateway. The
+   MOSAIC form lists the object IDs to copy. A rule that names no object ID lets in every identity in
+   your tenant.
+4. Give the rule the `workspace:inference` scope, which is enough to call models, and a token lifetime of
+   one hour. A gateway keeps its token until shortly before it expires, so a rule you change or turn off
+   can take that long to have an effect.
+
+**In MOSAIC**, choose **Register endpoint** > **Anthropic API** >
+**Without a key, using the gateway's Azure identity**, and give:
+
+| Field | What it is |
+| --- | --- |
+| Anthropic organization ID | From the **Organization** page of the Claude Console |
+| Sign-in rule ID | The rule you made. It starts with `fdrl_` |
+| Workspace ID | Only if the rule covers more than one workspace. It starts with `wrkspc_` |
+| Microsoft Entra application ID URI | What the gateway asks Entra for a token for. Entra's own token-exchange audience is refused |
+| Gateways this rule covers | Tick each gateway whose object ID is in the rule |
+
+**MOSAIC can't read the rule**, because that takes a token that manages your whole Anthropic organization.
+It goes by what you tick:
+
+- The review refuses a gateway that isn't ticked, and one whose identity changed after you ticked it. It
+  names the object ID to add to the rule. Choose **Check access** on the gateway if its identity changed, then
+  tick it on the endpoint's page.
+- The review and Apply read the gateway's identity from Azure again, so they notice a new one by themselves.
+- A gateway whose identity MOSAIC hasn't read can't be ticked. Choose **Check access** on the gateway first.
+  You need to do that once for gateways last checked before MOSAIC v0.4.0.
+- A gateway with only user-assigned identities can't be ticked, because the sign-in doesn't use those.
+- If the rule itself is wrong, the first call still fails with a `502`.
+
+One endpoint holds one rule ID. Anthropic recommends a rule for each identity, so for several gateways you
+can register an endpoint for each. To share one endpoint, use a rule whose condition lists every object ID.
+
+**When sign-in fails**, callers get a `502` that says only that the gateway couldn't sign in. The reason is
+in the Claude Console, on the **Workload identity** page's authentication history. The usual ones are the
+24-hour setting above, an object ID that isn't in the rule, and an audience that doesn't match.
+
+**Azure Government gateways** can use these endpoints. The form and the review warn that requests leave
+Azure Government, and that this hasn't been tested from there. The Anthropic API
+[has no FedRAMP authorization](model-providers.md#what-works-today). Set the app registration to version
+2 tokens and register the issuer as `https://login.microsoftonline.us/<tenant ID>/v2.0`. Anthropic's
+guide covers only the commercial address.
+
+**What isn't supported yet:** [model pools](model-pools.md#claude-on-the-anthropic-api) and self-hosted
+gateways. Gateways on the Consumption tier can't do it at all: they have no built-in cache to keep the token
+in, so every call would sign in again. The sign-in settings can't be changed later, and an endpoint can't switch between a key and no
+key. Register another one. There's no key, so **Check key** and **Model discovery** aren't offered, and
+MOSAIC never calls Anthropic for these endpoints.
+[ADR 0043](adr/0043-token-exchange-for-other-clouds.md#anthropic) has the design.
 
 ## OpenAI API endpoints
 

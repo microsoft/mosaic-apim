@@ -18,6 +18,8 @@ from urllib.parse import urlencode, urlsplit
 
 from PIL import Image, UnidentifiedImageError
 
+from mosaic_api.integrations.entra_audiences import FEDERATION_AUDIENCE_REFUSED
+
 CONTRACT_VERSION = "2026-12-22"
 VERTEX_ORIGIN = "https://aiplatform.us.rep.googleapis.com"
 VERTEX_MODEL = "gemini-3.8-flash"
@@ -212,6 +214,13 @@ RUNTIME_PROOFS: tuple[RuntimeProof, ...] = (
         "Token limits and usage",
         "The gateway counts Gemini tokens, streamed and not, so limits and cost reports work.",
     ),
+    RuntimeProof(
+        "tokenExchange",
+        "anthropicMessages",
+        "Keyless sign-in to Anthropic",
+        "The gateway swaps its Azure identity for a short-lived Anthropic token, so no key is "
+        "stored.",
+    ),
 )
 # What a self-hosted gateway has to show before it calls a private model server. They are
 # apart from the list above because those were measured on a gateway Azure runs, calling a public
@@ -258,17 +267,23 @@ _PROVIDER_SHAPES = {
     "openAiCompatible": "openAiChat",
     "openAi": "openAiChat",
 }
+# Formats only a keyless endpoint has something to prove for. With a key they aren't held back.
+_KEYLESS_SHAPES = {"anthropic": "anthropicMessages"}
 UNSUPPORTED_VERTEX_AUTH = (
     "MOSAIC signs in to Google only with workload identity federation. This endpoint uses a "
     "stored Google credential, which can't be published."
 )
 
 
-def runtime_proofs(provider: str, protection: str | None = None) -> tuple[RuntimeProof, ...]:
+def runtime_proofs(
+    provider: str, protection: str | None = None, sign_in: str | None = None
+) -> tuple[RuntimeProof, ...]:
     """Every proof a provider's format needs, confirmed or not, in the order to show them.
 
     ``protection`` is set for a self-hosted model server, which has proofs of its own. A server
     protected only by its network needs that measured on each gateway instead, so it adds none.
+    ``sign_in`` is the endpoint's ``ModelEndpoint.sign_in``. The Anthropic API has a proof only for
+    signing in without a key.
     """
 
     if protection is not None:
@@ -277,6 +292,8 @@ def runtime_proofs(provider: str, protection: str | None = None) -> tuple[Runtim
             if proof.key not in _PROTECTION_PROOFS or proof.key == protection
         )
     shape = _PROVIDER_SHAPES.get(provider)
+    if shape is None and sign_in is not None:
+        shape = _KEYLESS_SHAPES.get(provider)
     return tuple(
         proof
         for proof in RUNTIME_PROOFS
@@ -299,26 +316,39 @@ MISSING_ENTRA_AUDIENCE = (
     "again with its Microsoft Entra application ID URI."
 )
 
+MISSING_ANTHROPIC_SIGN_IN = (
+    "This endpoint has neither an Anthropic API key nor the settings to sign in without one. "
+    "Remove it and register it again."
+)
+
+REFUSED_ENTRA_AUDIENCE = (
+    f"{FEDERATION_AUDIENCE_REFUSED} Remove this endpoint and register it again with that ID URI."
+)
+
 
 def publication_blockers(
     provider: str, sign_in: str | None = None, protection: str | None = None
 ) -> tuple[str, ...]:
     """Why Apply is refused for a provider, or nothing when every proof is confirmed.
 
-    ``sign_in`` is a Vertex endpoint's own, from its configuration. A proof covers MOSAIC's policy,
-    so an endpoint that can't use that policy stays blocked whatever is proven. ``protection`` is a
+    ``sign_in`` is the endpoint's ``ModelEndpoint.sign_in``. A proof covers MOSAIC's policy, so an
+    endpoint that can't use that policy stays blocked whatever is proven. ``protection`` is a
     self-hosted server's, which has proofs of its own.
     """
 
     unsupported: tuple[str, ...] = ()
     if provider == "googleVertex" and sign_in == "incompleteFederation":
         unsupported = (MISSING_ENTRA_AUDIENCE,)
+    elif provider == "anthropic" and sign_in == "incompleteFederation":
+        unsupported = (MISSING_ANTHROPIC_SIGN_IN,)
+    elif provider in {"googleVertex", "anthropic"} and sign_in == "refusedAudience":
+        unsupported = (REFUSED_ENTRA_AUDIENCE,)
     elif provider == "googleVertex" and sign_in not in {None, "workloadIdentityFederation"}:
         unsupported = (UNSUPPORTED_VERTEX_AUTH,)
     where = "real" if protection is None else "self-hosted"
     return unsupported + tuple(
         f"Not proven on a {where} gateway: {proof.label[0].lower()}{proof.label[1:]}."
-        for proof in runtime_proofs(provider, protection)
+        for proof in runtime_proofs(provider, protection, sign_in)
         if not proof.confirmed
     )
 

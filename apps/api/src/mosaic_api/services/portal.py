@@ -548,10 +548,13 @@ class PortalService:
                 )
                 models[item.deployment_name.casefold()] = descriptor
                 models[item.id.casefold()] = descriptor
-        if endpoint.uses_backend_key():
+        if endpoint.declares_deployments():
             models = {
                 item.deployment_name.casefold(): PortalModel(
-                    name=item.model_name, format=str(item.api_shape), version=item.model_version
+                    name=item.model_name,
+                    # How a self-hosted server is called says nothing about whose model it serves.
+                    format=None if endpoint.self_hosted is not None else str(item.api_shape),
+                    version=item.model_version,
                 )
                 for item in endpoint.declared_deployments
             }
