@@ -78,6 +78,8 @@ class FakeGateway(httpx.AsyncBaseTransport):
             )
         except ValueError:
             return httpx.Response(400)
+        if self.asks and text.count('"stream":') > 1 and self.broken != "doubled":
+            return httpx.Response(400)
         if self.asks and body.get("stream"):
             options = body.get("stream_options")
             if not isinstance(options, dict | None) and self.broken != "uncounted":
@@ -214,6 +216,8 @@ async def test_the_streamed_usage_steps_pass_against_a_gateway_that_asks(
         ("rewrites", True, "keeps_other_options", "something else in the call changed"),
         ("drops", True, "keeps_other_options", "include_obfuscation"),
         ("always", True, "leaves_other_calls_alone", "didn't arrive as it was sent"),
+        ("uncounted", True, "refuses_unusable_options", "A bad option got 200"),
+        ("doubled", True, "refuses_unusable_options", "A doubled field got 200"),
     ],
 )
 async def test_a_gateway_that_edits_a_call_wrongly_fails(
@@ -298,6 +302,27 @@ async def test_the_certificate_step_trusts_only_the_other_servers_own_reply(
                 await step
         # The approved address is always put back.
         assert gateway.detour is None
+
+
+async def test_without_another_server_the_certificate_step_is_not_a_pass(
+    stub: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args = proof_module.parse(["--gateway", RESOURCE_ID, "--stub-origin", "https://stub.example"])
+    assert args.mismatched_host is None
+
+    async def called(*_args: object) -> str:
+        raise AssertionError("Nothing may be pointed at another server.")
+
+    async for proof in _proof(stub):
+        monkeypatch.setattr(proof, "wrong_certificate_fails", called)
+        await proof.report.step("egress", "redirect", proof.redirect_is_not_followed)
+        assert proof.report.result("egress") == "confirmed"
+        await proof_module.certificate_step(
+            proof.report, proof, object(), args.mismatched_host, object()
+        )
+        assert proof.report.steps[-1]["result"] == "notRun"
+        # One step that passed doesn't confirm a check whose other step was skipped.
+        assert proof.report.result("egress") == "notRun"
 
 
 @pytest.mark.parametrize("secret", [None, SECRET])

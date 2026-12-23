@@ -99,8 +99,8 @@ registration, publication and usable caller access kept separate.
 <img src="docs/images/screenshots/console-register-vertex.png" width="720" alt="The Google Vertex AI registration form, with a warning that data leaves Azure">
 
 **Models outside Azure.** Register the OpenAI API, Gemini on Google Vertex AI, or any OpenAI-compatible
-provider, with a clear warning that data leaves Azure. OpenAI-compatible models can be published. The
-OpenAI API and Gemini wait until the gateway's part has been proven.
+provider, with a clear warning that data leaves Azure. OpenAI and OpenAI-compatible models can be
+published. Gemini waits until the gateway's part has been proven.
 
 <a id="light-and-dark"></a>
 <a id="administrator-console"></a>

@@ -17,9 +17,12 @@ MOSAIC's rule that a request body isn't edited (ADR 0012), so it's kept as narro
 The new text is worked out once, before the limits, and set after them. So nothing in between may
 change the body.
 
-To use it for another provider, add the provider to ``STREAM_USAGE_PROVIDERS``. That also makes the
-provider need the ``streamUsage`` proof before Apply opens. A self-hosted server needs the same
-shown on a self-hosted gateway, which is the ``privateStreamUsage`` proof.
+To use it for another provider, add the provider to ``STREAM_USAGE_PROVIDERS``. That also lists the
+``streamUsage`` proof for it. The recorded run covers what the gateway does to the call, with a
+pretend model, so check first that the provider accepts the field and ends its streams the same way.
+
+A self-hosted server needs the same shown on a self-hosted gateway, which is the
+``privateStreamUsage`` proof. The recorded run doesn't count toward it.
 """
 
 import xml.etree.ElementTree as ET
