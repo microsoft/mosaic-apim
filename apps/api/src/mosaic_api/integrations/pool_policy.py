@@ -130,9 +130,10 @@ from mosaic_api.integrations.body_fields import (
 )
 from mosaic_api.integrations.policy import (
     METRIC_NAMESPACE,
+    IdentityBackend,
     PublicationPolicy,
     add_shape_headers,
-    managed_identity_resource,
+    append_azure_identity,
     shape_removed_headers,
 )
 from mosaic_api.model_pools import (
@@ -253,8 +254,9 @@ class PoolTarget:
 
     A ``balanced`` target is a backend pool, and can take several attempts, each on whichever
     member API Management chooses. Any other target takes one. A target reached with an API key
-    names the Key Vault-backed named value its key is read from; any other is reached with the
-    gateway's managed identity.
+    names the Key Vault-backed named value its key is read from. Any other is reached with the
+    gateway's managed identity, and ``identity`` says which endpoints get it: the target's own, or
+    for a backend pool, every member's. A pool with a target that says neither is refused.
     """
 
     backend_name: str
@@ -268,6 +270,7 @@ class PoolTarget:
     tier: int | None = None
     # Set only for a member on the Anthropic API, which takes the request at a path of its own.
     anthropic: AnthropicTarget | None = None
+    identity: tuple[IdentityBackend, ...] = ()
 
     def __post_init__(self) -> None:
         if self.attempts < 1 or (self.attempts > 1 and not self.balanced):
@@ -451,20 +454,30 @@ def _authenticate(
     shape: str,
     routes: Sequence[PoolRoute],
     *,
-    azure_cloud: AzureCloud = "commercial",
+    azure_cloud: AzureCloud,
 ) -> None:
     """Acquire the gateway's managed identity token for the members that are reached with it.
 
     In a pool with a member reached with a key, the token goes into a variable instead, and each
-    attempt sets its own member's credential. A pool reached only with keys acquires no token.
+    attempt sets its own member's credential. A pool reached only with keys acquires no token, and
+    a pool with a member outside Azure that has no key is refused.
     """
 
     if not _uses_identity(routes):
         return
-    attributes = {"resource": managed_identity_resource(shape, azure_cloud=azure_cloud)}
-    if _keyed(routes):
-        attributes["output-token-variable-name"] = TOKEN_VARIABLE
-    ET.SubElement(fragment, "authentication-managed-identity", attributes)
+    append_azure_identity(
+        fragment,
+        [
+            backend
+            for route in routes
+            for target in route.targets
+            if target.key_named_value is None
+            for backend in target.identity or (IdentityBackend(target.backend_name, None),)
+        ],
+        shape=shape,
+        azure_cloud=azure_cloud,
+        token_variable=TOKEN_VARIABLE if _keyed(routes) else None,
+    )
 
 
 def _fragment(
@@ -473,6 +486,7 @@ def _fragment(
     shape: str,
     routes: list[PoolRoute],
     safeguard: PoolSafeguard | None,
+    azure_cloud: AzureCloud,
 ) -> ET.Element:
     fragment = ET.Element("fragment")
     if _keyed(routes):
@@ -483,7 +497,7 @@ def _fragment(
     ET.SubElement(
         fragment, "set-header", {"name": "x-ms-spillover-deployment", "exists-action": "delete"}
     )
-    _authenticate(fragment, shape, routes)
+    _authenticate(fragment, shape, routes, azure_cloud=azure_cloud)
     ET.SubElement(
         fragment, "set-variable", {"name": MODEL_VARIABLE, "value": _requested_model(shape)}
     )
@@ -889,13 +903,20 @@ def render_pool_policy(
     routes: list[PoolRoute],
     preset: BreakerPreset,
     safeguard: PoolSafeguard | None,
+    azure_cloud: AzureCloud = "commercial",
 ) -> PublicationPolicy:
     """Author a pool's fragment and API policy, reduced to facets like a publication's."""
 
     if not routes:
         raise ValueError("A pool policy needs at least one model")
     fragment_xml = _serialize(
-        _fragment(pool_id=pool_id, shape=shape, routes=routes, safeguard=safeguard)
+        _fragment(
+            pool_id=pool_id,
+            shape=shape,
+            routes=routes,
+            safeguard=safeguard,
+            azure_cloud=azure_cloud,
+        )
     )
     api_policy_xml = _serialize(
         _api_policy(fragment_name=fragment_name, shape=shape, routes=routes, preset=preset)

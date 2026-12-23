@@ -16,7 +16,7 @@ back only the access both the last applied and the reviewed snapshot allow.
 import asyncio
 import hashlib
 import json
-from collections.abc import Awaitable, Callable, Coroutine, Iterable
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, Literal
@@ -109,7 +109,7 @@ from mosaic_api.integrations.bedrock_govcloud import (
     leaves_government_notice,
     vault_cloud_reason,
 )
-from mosaic_api.integrations.policy import PublicationPolicy
+from mosaic_api.integrations.policy import IdentityBackend, PublicationPolicy
 from mosaic_api.integrations.pool_policy import (
     PoolRoute,
     PoolTarget,
@@ -366,6 +366,8 @@ class _Resource:
     operation: OperationSpec | None = None
     # Set on the backend of a member on the Anthropic API. The policy says how it's reached.
     anthropic: AnthropicTarget | None = None
+    # Set on the backend of a member the gateway signs in to with its own Azure identity.
+    identity: IdentityBackend | None = None
 
 
 @dataclass(frozen=True)
@@ -468,6 +470,20 @@ class _Assessment:
             for item in self.members
             if item.keyed() and not item.member.drained
         )
+
+    def identities(self) -> dict[str, IdentityBackend]:
+        """The active members without an API key, by backend, for the policy's sign-in rule.
+
+        A member whose endpoint is no longer registered isn't here, so the rule refuses it.
+        """
+
+        return {
+            item.member.backend_name: IdentityBackend(
+                item.endpoint.name, item.endpoint.provider, str(item.endpoint.endpoint)
+            )
+            for item in self.members
+            if item.endpoint is not None and not item.keyed() and not item.member.drained
+        }
 
     def government_keys(self) -> frozenset[str]:
         """The keyed backends a Government gateway's policy may send a key: AWS Bedrock's."""
@@ -926,7 +942,11 @@ def has_unapplied_changes(pool: ModelPool) -> bool:
     )
 
 
-def _routes(pool: ModelPool, keyed: frozenset[str] = frozenset()) -> list[PoolRoute]:
+def _routes(
+    pool: ModelPool,
+    keyed: frozenset[str] = frozenset(),
+    identities: Mapping[str, IdentityBackend] | None = None,
+) -> list[PoolRoute]:
     """How the gateway serves each model with an active member.
 
     ``keyed`` names the backends of the members the gateway reaches with an API key. A backend
@@ -935,7 +955,18 @@ def _routes(pool: ModelPool, keyed: frozenset[str] = frozenset()) -> list[PoolRo
     attempts. A linear pool tries every member once, in order, whatever reaches it. A fallback
     pool does too, tier by tier, and each of its targets names the model its tier serves, so the
     response can say which model answered (ADR 0032).
+
+    ``identities`` says which endpoint is behind each backend that takes the gateway's identity. A
+    policy can't be written for a member it doesn't name.
     """
+
+    def signs_in(members: Iterable[PoolMember]) -> tuple[IdentityBackend, ...]:
+        return tuple(
+            (identities or {}).get(member.backend_name)
+            or IdentityBackend(member.deployment_name, None)
+            for member in members
+            if member.backend_name not in keyed
+        )
 
     routes: list[PoolRoute] = []
     for model in pool.models:
@@ -956,6 +987,7 @@ def _routes(pool: ModelPool, keyed: frozenset[str] = frozenset()) -> list[PoolRo
                     ),
                     served_model=_served_model(model, member.tier),
                     tier=member.tier,
+                    identity=signs_in([member]),
                 )
                 for member in ordered
             ]
@@ -974,11 +1006,18 @@ def _routes(pool: ModelPool, keyed: frozenset[str] = frozenset()) -> list[PoolRo
                             identity[0].deployment_name,
                             attempts=balanced,
                             balanced=True,
+                            identity=signs_in(identity),
                         )
                     )
                 else:
                     # A route with only its backend pool keeps the form it always had.
-                    targets.append(PoolTarget(model.backend_pool_name, identity[0].deployment_name))
+                    targets.append(
+                        PoolTarget(
+                            model.backend_pool_name,
+                            identity[0].deployment_name,
+                            identity=signs_in(identity),
+                        )
+                    )
                     attempts = balanced
             targets.extend(
                 PoolTarget(
@@ -1000,6 +1039,7 @@ def _routes(pool: ModelPool, keyed: frozenset[str] = frozenset()) -> list[PoolRo
                         if member.backend_name in keyed
                         else None
                     ),
+                    identity=signs_in([member]),
                 )
                 for member in active
             ]
@@ -1265,14 +1305,16 @@ def _render(
     shape: str,
     keyed: frozenset[str],
     anthropic: dict[str, AnthropicTarget],
+    identities: Mapping[str, IdentityBackend],
 ) -> PublicationPolicy:
     return render_pool_policy(
         pool_id=pool.id,
         fragment_name=pool.fragment_name,
         shape=shape,
-        routes=with_anthropic_targets(_routes(pool, keyed), anthropic),
+        routes=with_anthropic_targets(_routes(pool, keyed, identities), anthropic),
         preset=pool.breaker_preset,
         safeguard=pool.safeguard,
+        azure_cloud=pool.azure_cloud,
     )
 
 
@@ -1282,18 +1324,19 @@ def _policy(
     snapshot: PoolAccessSnapshot | None,
     keyed: frozenset[str],
     anthropic: dict[str, AnthropicTarget],
+    identities: Mapping[str, IdentityBackend],
     *,
     government_keys: frozenset[str],
 ) -> PublicationPolicy:
     """The pool's policy: governed by a reviewed access snapshot, or open to its subscription."""
 
     if snapshot is None:
-        return _render(pool, shape, keyed, anthropic)
+        return _render(pool, shape, keyed, anthropic, identities)
     return render_governed_pool_policy(
         pool=pool,
         snapshot=snapshot,
         shape=shape,
-        routes=with_anthropic_targets(_routes(pool, keyed), anthropic),
+        routes=with_anthropic_targets(_routes(pool, keyed, identities), anthropic),
         preset=pool.breaker_preset,
         safeguard=pool.safeguard,
         government_keys=government_keys,
@@ -1343,6 +1386,12 @@ def _anthropic_backends(desired: list[_Resource]) -> dict[str, AnthropicTarget]:
     """The backends a pool's resources reach on the Anthropic API, and where each is processed."""
 
     return {item.name: item.anthropic for item in desired if item.anthropic is not None}
+
+
+def _identity_backends(desired: list[_Resource]) -> dict[str, IdentityBackend]:
+    """The backends a pool's resources reach with the gateway's identity, and their endpoints."""
+
+    return {item.name: item.identity for item in desired if item.identity is not None}
 
 
 def _base_url(gateway: Gateway, pool: ModelPool) -> str | None:
@@ -1516,6 +1565,7 @@ def _desired(
     base = gateway.arm_resource().canonical
     # With a member on the Anthropic API, every member's address carries its provider's own prefix.
     anthropic = assessment.anthropic()
+    identities = assessment.identities()
     breakers = uses_backend_pools(pool.pool_type)
     resources: list[_Resource] = []
     for model in pool.models:
@@ -1559,6 +1609,7 @@ def _desired(
                         ),
                     },
                     anthropic=anthropic.get(member.backend_name),
+                    identity=identities.get(member.backend_name),
                 )
             )
             if keyed:
@@ -3160,11 +3211,20 @@ class ModelPoolService:
                 )
             )
         facets = []
+        problems = assessment.problems
         if assessment.shape is not None:
             try:
                 facets = _render(
-                    pool, assessment.shape, assessment.keyed(), assessment.anthropic()
+                    pool,
+                    assessment.shape,
+                    assessment.keyed(),
+                    assessment.anthropic(),
+                    assessment.identities(),
                 ).facets
+            except ValidationError as error:
+                # Planning is refused too, so the page has to say why. The pool's own problems
+                # come first, and usually are why.
+                problems = problems or [error.message]
             except ValueError:
                 facets = []
         return ModelPoolDetail(
@@ -3174,7 +3234,7 @@ class ModelPoolService:
             gateway_environment=gateway.environment,
             base_url=_base_url(gateway, pool),
             models=models,
-            problems=assessment.problems,
+            problems=problems,
             warnings=assessment.warnings,
             facets=facets,
             unapplied_changes=has_unapplied_changes(pool),
@@ -3850,6 +3910,7 @@ class ModelPoolService:
                 snapshot,
                 assessment.keyed(),
                 assessment.anthropic(),
+                assessment.identities(),
                 government_keys=assessment.government_keys(),
             )
             require_supported_limits(
@@ -3982,6 +4043,7 @@ class ModelPoolService:
             snapshot,
             assessment.keyed(),
             assessment.anthropic(),
+            assessment.identities(),
             government_keys=assessment.government_keys(),
         )
         require_supported_limits(
@@ -4526,6 +4588,7 @@ class ModelPoolService:
                     shape,
                     _keyed_backends(desired),
                     _anthropic_backends(desired),
+                    _identity_backends(desired),
                     government_keys=government_key_backends(
                         (item.name, str(item.payload["url"]))
                         for item in desired
@@ -4758,6 +4821,7 @@ class ModelPoolService:
         shape: str,
         keyed: frozenset[str],
         anthropic: dict[str, AnthropicTarget],
+        identities: Mapping[str, IdentityBackend],
         *,
         government_keys: frozenset[str],
     ) -> None:
@@ -4801,6 +4865,7 @@ class ModelPoolService:
                         candidate,
                         keyed,
                         anthropic,
+                        identities,
                         government_keys=government_keys,
                     )
                     await ensure_blocked_list(self._blocked_list, client, writer, pool.tenant_id)

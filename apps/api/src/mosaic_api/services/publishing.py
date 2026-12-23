@@ -274,11 +274,13 @@ class _Resource:
 class _Backend:
     """Where a published API forwards to, and the key it sends when its endpoint takes one.
 
-    ``key_secret`` is the versionless Key Vault secret identifier API Management resolves the key
-    from. It is an identifier, never a key, and it goes nowhere but the named value MOSAIC writes.
+    ``endpoint_name`` is for a refusal to name. ``key_secret`` is the versionless Key Vault secret
+    identifier API Management resolves the key from. It is an identifier, never a key, and it goes
+    nowhere but the named value MOSAIC writes.
     """
 
     origin: str
+    endpoint_name: str
     key_secret: str | None = None
 
 
@@ -1320,7 +1322,7 @@ class PublishingService:
         backend = await self._backend(publication, endpoint, gateway)
         origin = backend.origin
         snapshot, access_warnings = await self._access_snapshot(publication, gateway)
-        policy = self._policy(publication, snapshot, runtime)
+        policy = self._policy(publication, snapshot, runtime, backend)
         self._require_policy_fit(
             publication, policy,
             await publication_policy_capabilities(self._endpoints, publication, gateway),
@@ -1586,11 +1588,13 @@ class PublishingService:
     def _policy(
         publication: Publication, snapshot: ModelAccessSnapshot | None,
         runtime: SelfHostedGateway | None = None,
+        backend: _Backend | None = None,
     ) -> PublicationPolicy:
+        name, url = (backend.endpoint_name, backend.origin) if backend else (None, None)
         if snapshot is None:
             if publication.is_self_hosted():
                 raise ValidationError("Self-hosted publishing requires a governed access snapshot.")
-            return render_publication_policy(publication)
+            return render_publication_policy(publication, endpoint_name=name, backend_url=url)
         if runtime is not None and any(
             grant.enabled and grant.subject.kind != EntitlementSubjectKind.USER
             for grant in snapshot.grants
@@ -1599,7 +1603,8 @@ class PublishingService:
         from mosaic_api.integrations.access_policy import render_governed_policy
 
         return render_governed_policy(
-            publication, snapshot, self_hosted_gateway=runtime.gateway_name if runtime else None
+            publication, snapshot, self_hosted_gateway=runtime.gateway_name if runtime else None,
+            endpoint_name=name, backend_url=url,
         )
 
     async def _runtime(
@@ -1867,7 +1872,7 @@ class PublishingService:
                         details={"publicationId": publication.id},
                     )
                 self._require_sign_in_identity(gateway)
-            return _Backend(origin)
+            return _Backend(origin, endpoint.name)
         self._require_key_identity(gateway)
         credential = (
             await self._endpoints.get_credential(
@@ -1892,7 +1897,7 @@ class PublishingService:
             ) from None
         if endpoint.is_bedrock():
             require_vault_cloud(secret, endpoint.azure_cloud)
-        return _Backend(origin, secret.versionless)
+        return _Backend(origin, endpoint.name, secret.versionless)
 
     async def _inherited_review(
         self, client: ApimClient, publication: Publication,
@@ -1930,7 +1935,12 @@ class PublishingService:
             return None
         snapshot = publication.applied_access
         expected: tuple[str, ...] = (
-            self._policy(publication, snapshot, runtime).api_policy_xml
+            self._policy(
+                publication,
+                snapshot,
+                runtime,
+                _Backend(str(endpoint.endpoint), endpoint.name),
+            ).api_policy_xml
             if snapshot else DENY_ALL_POLICY,
         )
         if (
@@ -2636,7 +2646,7 @@ class PublishingService:
         )
         backend = await self._backend(publication, endpoint, gateway)
         snapshot, _ = await self._access_snapshot(publication, gateway, boundary="apply")
-        policy = self._policy(publication, snapshot, runtime)
+        policy = self._policy(publication, snapshot, runtime, backend)
         self._require_policy_fit(
             publication, policy,
             await publication_policy_capabilities(self._endpoints, publication, gateway),
@@ -3082,7 +3092,7 @@ class PublishingService:
                 failure = str(error)
             if failure is not None:
                 await self._governed_failure(
-                    publication, client, writer, run, results, owned, started, failure
+                    publication, client, writer, run, results, owned, started, failure, backend
                 )
             else:
                 await self._release_run(publication, run)
@@ -3417,6 +3427,7 @@ class PublishingService:
         resources: list[PublishedResource],
         started: datetime,
         failure: str,
+        backend: _Backend,
     ) -> None:
         target = run.access_snapshot
         if target is None:
@@ -3438,7 +3449,7 @@ class PublishingService:
             ):
                 try:
                     await self._assert_lock(publication, run)
-                    restored = self._policy(publication, candidate)
+                    restored = self._policy(publication, candidate, backend=backend)
                     # The restored policy reads the gateway's blocked list, so it must exist.
                     await ensure_blocked_list(
                         self._blocked_list, client, writer, publication.tenant_id

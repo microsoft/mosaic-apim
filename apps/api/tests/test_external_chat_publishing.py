@@ -203,7 +203,7 @@ def test_the_gateway_guard_holds_requests_to_the_offline_contract() -> None:
 
 
 def test_a_chat_publication_without_a_vault_key_is_never_rendered() -> None:
-    with pytest.raises(ValidationError, match="key from Key Vault"):
+    with pytest.raises(ValidationError, match="never sends the gateway's Azure identity"):
         render_governed_policy(_publication(backend_key_name=None), _snapshot())
 
 
