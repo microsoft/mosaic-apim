@@ -759,7 +759,7 @@ class FakeApim:
         body = body if isinstance(body, dict) else {}
         exact_create = (
             suffix.startswith("gateways/") and "/apis/" in suffix
-        ) or suffix.startswith("namedValues/mosaic-binding-")
+        ) or suffix.startswith(("namedValues/mosaic-binding-", "namedValues/mosaic-proof-running"))
         status = 200
         if exact_create:
             if request.headers.get("If-None-Match") == "*" and suffix in self.written:

@@ -9,8 +9,9 @@ does the same round trip with a pool member's circuit breaker and share of the c
 
 No model or API is called. The throwaway APIs have no operations and no subscription, so nobody can
 call them, and their backends point at an address that can't exist. Every resource's name starts
-with ``mosaic-proof-recovery``. The script refuses to start if one of them exists, and removes them
-all when it ends. If it's killed before then, run it again with ``--remove``.
+with ``mosaic-proof-recovery``. The script refuses to start if one of them exists, or while another
+proof run holds the gateway (``proof_guard.py``), and removes them all when it ends. If it's killed
+before then, run it again with ``--remove`` and the ID it printed.
 
 The report holds results only: no policy text, no address and no tenant or resource ID. See "Putting
 a policy back" in docs/verification.md.
@@ -62,6 +63,11 @@ from mosaic_api.model_pools import (
 from mosaic_api.services.budget_gate import GATE_NAMED_VALUES
 from mosaic_api.services.publishing import DENY_ALL_POLICY
 from mosaic_api.services.self_hosted import same_policy
+
+try:
+    from scripts.proof_guard import GatewayBusy, RunGuard, new_run, run_id
+except ModuleNotFoundError:  # Run as a file, the scripts folder itself is on the path.
+    from proof_guard import GatewayBusy, RunGuard, new_run, run_id  # type: ignore[no-redef]
 
 NAME = "mosaic-proof-recovery"
 MODEL, POOL, REFUSED = f"{NAME}-model", f"{NAME}-pool", f"{NAME}-refused"
@@ -576,25 +582,31 @@ def write_report(path: Path, content: dict[str, Any]) -> None:
 
 
 async def check(arm: ArmClient, args: argparse.Namespace) -> int:
-    fixture = Fixture(arm, ApimResourceId.parse(args.gateway))
+    resource = ApimResourceId.parse(args.gateway)
+    fixture = Fixture(arm, resource)
+    guard = RunGuard(arm, resource, args.remove or new_run(), "verify_policy_round_trip")
     if args.remove:
-        left = await fixture.remove()
+        await guard.take_over()
+        left = await guard.finish(fixture.remove)
         print(f"May still be there: {', '.join(left)}" if left else "None of it is there.")
         return 1 if left else 0
     service = await fixture.client.get_service() or {}
     tenant_id = tenant_of(service)
     # Before anything is written, so a mistake here can't leave anything behind.
     policies = model_policy(tenant_id), pool_policy(tenant_id)
+    await guard.require_free()
     await fixture.require_untouched_gateway()
     if not args.run:
         print("Ready. The gateway has none of this script's resources. Nothing was changed.")
         return 0
+    print(f"This is run {guard.run}. If it's cut off, use --remove {guard.run}.", flush=True)
+    await guard.start(fixture.require_untouched_gateway)
     report, started = Report(), datetime.now(UTC)
     left = ["not known: the removal didn't finish"]
     try:
         await measure(fixture, report, *policies, only_members=args.members)
     finally:
-        left = await fixture.remove()
+        left = await guard.finish(fixture.remove)
         print(f"May still be there: {', '.join(left)}" if left else "Everything it wrote is gone.")
     checks = CHECKS[3:] if args.members else CHECKS
     results = {name: report.result(name) for name in checks}
@@ -633,7 +645,7 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
         "--run", action="store_true", help="Write to the gateway. Without it, only read"
     )
     action.add_argument(
-        "--remove", action="store_true", help="Only delete what a killed run left behind"
+        "--remove", type=run_id, metavar="RUN", help="Only delete what the killed run RUN left"
     )
     return parser.parse_args(argv)
 
@@ -641,5 +653,5 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
 if __name__ == "__main__":
     try:
         sys.exit(asyncio.run(run(parse())))
-    except (ProofFailed, DomainError) as error:
+    except (ProofFailed, GatewayBusy, DomainError) as error:
         sys.exit(str(error))

@@ -1,0 +1,197 @@
+"""One proof run at a time on a gateway, against the fake API Management.
+
+The fake refuses a create-only write of a marker that's there, as API Management does with a
+publication's binding. It isn't evidence about a real gateway.
+"""
+
+import argparse
+import asyncio
+import importlib
+import sys
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from apim_double import CONTRIBUTOR_PERMISSIONS, RESOURCE_ID, FakeApim
+from conftest import build_arm_client
+from mosaic_api.domain import ApimResourceId
+
+# The pytest console entry point doesn't put the repository root on sys.path.
+sys.path.append(str(Path(__file__).parents[3]))
+guard_module = importlib.import_module("scripts.proof_guard")
+
+PATH = f"namedValues/{guard_module.MARKER}"
+FIRST, SECOND = "0a1b2c3d", "ffffffff"
+
+
+@pytest.fixture(autouse=True)
+def quick(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(guard_module, "WAIT_SECONDS", 0)
+
+
+@pytest.fixture
+def apim() -> FakeApim:
+    return FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)
+
+
+def guard(apim: FakeApim, run: str = FIRST, what: str = "a_script") -> Any:
+    return guard_module.RunGuard(
+        build_arm_client(apim), ApimResourceId.parse(RESOURCE_ID), run, what
+    )
+
+
+async def nothing() -> None:
+    return None
+
+
+async def removed() -> list[str]:
+    return []
+
+
+async def test_only_one_of_two_runs_that_start_together_gets_the_gateway(apim: FakeApim) -> None:
+    runs = [guard(apim, FIRST), guard(apim, SECOND, "another_script")]
+
+    results = await asyncio.gather(*(run.start(nothing) for run in runs), return_exceptions=True)
+
+    [refused] = [result for result in results if result is not None]
+    assert isinstance(refused, guard_module.GatewayBusy)
+    winner = runs[results.index(None)]
+    assert await winner.is_held()
+    assert winner.run in str(refused) and "Nothing was changed" in str(refused)
+
+
+async def test_a_finished_run_leaves_the_gateway_free(apim: FakeApim) -> None:
+    run = guard(apim)
+    await run.start(nothing)
+
+    assert await run.finish(removed) == []
+
+    assert PATH not in apim.written
+    await guard(apim, SECOND).require_free()
+
+
+async def test_what_is_left_keeps_the_gateway_until_that_run_is_cleaned_up(apim: FakeApim) -> None:
+    run = guard(apim)
+    await run.start(nothing)
+
+    async def left() -> list[str]:
+        return ["API stuck"]
+
+    assert await run.finish(left) == ["API stuck"]
+
+    with pytest.raises(guard_module.GatewayBusy, match=FIRST):
+        await guard(apim, SECOND).take()
+    with pytest.raises(guard_module.GatewayBusy, match=FIRST):
+        await guard(apim, SECOND).take_over()
+    again = guard(apim)
+    await again.take_over()
+    assert await again.finish(removed) == []
+    assert PATH not in apim.written
+
+
+async def test_a_cleanup_holds_the_gateway_even_if_the_marker_was_lost(apim: FakeApim) -> None:
+    cleanup = guard(apim)
+
+    await cleanup.take_over()
+
+    with pytest.raises(guard_module.GatewayBusy):
+        await guard(apim, SECOND).take()
+    assert await cleanup.finish(removed) == []
+
+
+async def test_leftovers_of_another_run_stop_it_and_are_not_touched(apim: FakeApim) -> None:
+    async def found() -> None:
+        raise RuntimeError("Another run's items are here.")
+
+    with pytest.raises(RuntimeError, match="Another run's items"):
+        await guard(apim).start(found)
+
+    # Its own marker is all it removes.
+    assert apim.writes == [("PUT", PATH), ("DELETE", PATH)]
+
+
+@pytest.mark.parametrize("own_names", [False, True])
+async def test_a_run_that_lost_the_marker_removes_only_items_with_its_own_names(
+    apim: FakeApim, own_names: bool
+) -> None:
+    run = guard(apim)
+    await run.start(nothing)
+    apim.written[PATH]["properties"]["value"] = f"{SECOND} another_script now"
+    calls = []
+
+    async def remove() -> list[str]:
+        calls.append(1)
+        return []
+
+    left = await run.finish(remove, own_names=own_names)
+
+    assert bool(calls) is own_names and bool(left) is not own_names
+    # The other run's marker stays.
+    assert PATH in apim.written
+
+
+async def test_a_lost_answer_is_settled_by_whose_marker_is_there(apim: FakeApim) -> None:
+    def answer_lost(request: httpx.Request) -> httpx.Response:
+        response = apim.handler(request)
+        if request.method == "PUT":
+            raise httpx.ReadTimeout("no answer")
+        return response
+
+    run = guard(apim)
+    run._arm._client = httpx.AsyncClient(transport=httpx.MockTransport(answer_lost))
+
+    await run.take()
+
+    assert await run.is_held()
+    # It's never sent twice: a second create would look like another run's marker.
+    assert apim.writes == [("PUT", PATH)]
+
+
+async def test_a_marker_that_cannot_be_made_stops_the_run(apim: FakeApim) -> None:
+    apim.fail_write(PATH, 403)
+
+    with pytest.raises(guard_module.GatewayBusy, match=f"clean up after run {FIRST}"):
+        await guard(apim).take()
+
+
+async def test_a_marker_that_was_written_over_stops_the_run(apim: FakeApim) -> None:
+    apim.create_outcomes[PATH] = 200
+
+    with pytest.raises(guard_module.GatewayBusy, match="wrote over the marker"):
+        await guard(apim).take()
+
+
+async def test_a_marker_nobody_can_read_still_holds_the_gateway(apim: FakeApim) -> None:
+    apim.seed(PATH, {"properties": {"displayName": guard_module.MARKER, "value": "by hand"}})
+
+    with pytest.raises(guard_module.GatewayBusy, match="in use by run unknown"):
+        await guard(apim).require_free()
+    with pytest.raises(guard_module.GatewayBusy):
+        await guard(apim).take_over()
+
+
+async def test_a_read_that_fails_once_does_not_leave_items_behind(apim: FakeApim) -> None:
+    """Signing in timed out during the removal of the first real run."""
+
+    run = guard(apim)
+    await run.start(nothing)
+    apim.fail_once(PATH, 403)
+
+    assert await run.finish(removed) == []
+    assert PATH not in apim.written
+
+
+async def test_a_marker_that_will_not_go_is_named(apim: FakeApim) -> None:
+    run = guard(apim)
+    await run.start(nothing)
+    apim.fail_delete(PATH, 409)
+
+    assert await run.finish(removed) == [f"named value {guard_module.MARKER}"]
+
+
+@pytest.mark.parametrize("text", ["", "0a1b2c3", "0A1B2C3D", "mosaic-proof"])
+def test_a_run_id_is_eight_characters(text: str) -> None:
+    assert guard_module.run_id(guard_module.new_run())
+    with pytest.raises(argparse.ArgumentTypeError):
+        guard_module.run_id(text)

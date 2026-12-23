@@ -7,7 +7,8 @@ answers with the body it received, so no model runs and nothing outside the gate
 "Pools and US-only models that set a field" in docs/verification.md.
 
 Each run gives its resources a name of its own, ``mosaic-proof-body-`` and eight characters, so two
-runs can't write over or remove each other's. It refuses to start while another run's are there.
+runs can't write over or remove each other's. It refuses to start while another run's are there, or
+while another proof run holds the gateway (``proof_guard.py``).
 Without ``--run`` it only reads, and ``--cleanup`` with those eight characters removes what a run
 that was cut off left behind. The report holds results only: no key, no address and no resource ID.
 
@@ -56,6 +57,7 @@ from mosaic_api.integrations.pool_policy import (
 from mosaic_api.model_pools import BreakerPreset
 
 try:
+    from scripts.proof_guard import MARKER, GatewayBusy, RunGuard
     from scripts.verify_compatible_chat import (
         NotMeasured,
         ProofFailed,
@@ -64,6 +66,7 @@ try:
         write_report,
     )
 except ModuleNotFoundError:  # Run as a file, the scripts folder itself is on the path.
+    from proof_guard import MARKER, GatewayBusy, RunGuard  # type: ignore[no-redef]
     from verify_compatible_chat import (  # type: ignore[no-redef]
         NotMeasured,
         ProofFailed,
@@ -270,11 +273,15 @@ class Fixture:
         self.client, self.writer = ApimClient(arm, resource), ApimWriter(arm, resource)
         # Whether the gateway's log gets this run's calls.
         self.logged = False
+        # What else was on the gateway, whether it stayed the same, and that in words.
+        self.before: dict[str, str] = {}
+        self.unchanged, self.others = False, "not compared"
 
     async def inventory(self) -> dict[str, str]:
         """The gateway's top-level items, each with a digest of how Azure lists it.
 
         An incomplete list is an error here, because it could hide a change or another run.
+        The marker that a proof run holds isn't in it, because it comes and goes with the run.
         """
 
         return {
@@ -294,6 +301,7 @@ class Fixture:
                 params={"api-version": APIM_API_VERSION},
                 require_complete=True,
             )
+            if item.get("name") != MARKER
         }
 
     async def existing(self) -> list[str]:
@@ -323,12 +331,13 @@ class Fixture:
             return False
 
     async def require_untouched_gateway(self, *, written: bool = False) -> None:
-        """Only one run at a time, because two would share the gateway they measure.
+        """Stop if another run's items are on the gateway.
 
-        A run asks before it writes anything, and again before its first call. Two that start
-        together both write, but each then finds the other's items, so neither goes on. Until this
-        run has ``written``, items with its own name are another run's too, and it would replace
-        and then remove them.
+        This isn't what keeps two runs apart: the marker does that (``proof_guard``). This finds
+        what a run that was cut off left, and a run of an earlier version, which took no marker.
+        It's asked again once this run has ``written``, and could still miss a run of an earlier
+        version that writes later. Until then, items with its own name are another run's too, and
+        it would replace and then remove them.
         """
 
         items = await self.inventory()
@@ -358,6 +367,23 @@ class Fixture:
             "Another run's items are on this gateway. "
             f"{'This run stops here.' if written else 'Nothing was changed.'} {' '.join(steps)}",
         )
+
+    async def begin(self) -> None:
+        """Look at the gateway once this run holds it, so no other run can change what it sees."""
+
+        await self.require_untouched_gateway()
+        self.before = await self.inventory()
+
+    async def end(self) -> list[str]:
+        """Remove this run's items and compare the rest, while it still holds the gateway."""
+
+        left = await self.remove()
+        try:
+            self.unchanged, self.others = compared(self.before, await self.inventory())
+        except DomainError as error:
+            self.others = f"items that couldn't be compared: {type(error).__name__}"
+        print(f"The gateway's other items, as Azure lists them: {self.others}.", flush=True)
+        return left
 
     async def create(self, origin: str, key: str) -> None:
         """The echo API, and the pool with the policy from before the change."""
@@ -770,8 +796,11 @@ async def large_call_times(log: CallLog, proof: Proof) -> str:
     )
 
 
-async def gateway_load(arm: ArmClient, resource: str, at: datetime) -> str:
-    """The gateway's highest memory use, or its capacity figure, around the large call."""
+async def gateway_load(arm: ArmClient, resource: str, at: datetime, since: datetime) -> str:
+    """The gateway's highest memory use, or its capacity figure, around the large call.
+
+    Only from when this run held the gateway, ``since``, so an earlier run's load isn't in it.
+    """
 
     # Azure Monitor has a minute's figures a few minutes after it.
     await asyncio.sleep(max(0.0, (at + timedelta(minutes=5) - datetime.now(UTC)).total_seconds()))
@@ -798,11 +827,11 @@ async def gateway_load(arm: ArmClient, resource: str, at: datetime) -> str:
             if point.get("maximum") is not None
         ]
         minute = at.replace(second=0, microsecond=0)
-        before = [value for when, value in points if when < minute]
+        before = [value for when, value in points if since <= when < minute]
         during = [value for when, value in points if when >= minute]
         if before and during:
             return (
-                f"{metric} was at most {max(before):.0f}% in the ten minutes before, and "
+                f"{metric} was at most {max(before):.0f}% in the minutes before, and "
                 f"{max(during):.0f}% during the call and the minutes after."
             )
     raise NotMeasured("The gateway reported neither its memory nor its capacity for that time.")
@@ -819,10 +848,12 @@ async def run(args: argparse.Namespace) -> int:
     ):
         names = Names(args.cleanup) if args.cleanup else Names.new()
         fixture = Fixture(arm, resource, names)
+        guard = RunGuard(arm, resource, names.run, "verify_pool_body")
         if args.cleanup:
+            await guard.take_over()
             # The names are known, so a list that can't be read is no reason to leave them there.
             print(f"Removing everything named {names.pool}, if there is any.")
-            left = await fixture.remove()
+            left = await guard.finish(fixture.remove, own_names=True)
             print(f"Still there: {', '.join(left)}" if left else "Nothing of it is left.")
             return 1 if left else 0
         service = await fixture.client.get_service() or {}
@@ -830,6 +861,7 @@ async def run(args: argparse.Namespace) -> int:
         origin = str(properties.get("gatewayUrl") or "").rstrip("/")
         require(origin.startswith("https://"), "The gateway's address couldn't be read.")
         sku = (service.get("sku") or {}).get("name")
+        await guard.require_free()
         await fixture.require_untouched_gateway()
         if not args.run:
             log = CallLog(http, credential, resource.canonical, names.pool, started)
@@ -841,9 +873,22 @@ async def run(args: argparse.Namespace) -> int:
             )
             return 0
         key, proof = secrets.token_urlsafe(32), None
-        before = await fixture.inventory()
         print(f"This run's items are named {names.pool}.", flush=True)
-        step = report.step
+        await guard.start(fixture.begin)
+        held_since, step = datetime.now(UTC), report.step
+
+        async def end() -> list[str]:
+            """The gateway is held until its load is read, so no other run's load is in it."""
+
+            left = await fixture.end()
+            if proof is not None and (at := proof.large_at) is not None:
+                print("Reading the gateway's load, which can take five minutes.", flush=True)
+                await step(
+                    LARGE, "Load", lambda: gateway_load(arm, resource.canonical, at, held_since)
+                )
+            return left
+
+        arrived = False
         try:
             await fixture.create(origin, key)
             await fixture.require_untouched_gateway(written=True)
@@ -863,31 +908,25 @@ async def run(args: argparse.Namespace) -> int:
             await step(RETRY, "US processing", proof.us_processing_stays_with_its_member)
             await step(REFUSED, "Answered 400", proof.a_doubled_model_is_refused)
             await step(LARGE, "Arrives", proof.a_large_body_arrives)
+            arrived = report.result(LARGE) == "confirmed"
         except (ProofFailed, DomainError, httpx.HTTPError) as error:
             print(f"Stopped: {error}", file=sys.stderr)
         finally:
-            left = await fixture.remove()
+            left = await guard.finish(end, own_names=True)
             print(
                 f"Still on the gateway: {', '.join(left)}"
                 if left
                 else "Everything it wrote is gone.",
                 flush=True,
             )
-        try:
-            unchanged, others = compared(before, await fixture.inventory())
-        except DomainError as error:
-            unchanged = False
-            others = f"items that couldn't be compared: {type(error).__name__}"
-        print(f"The gateway's other items, as Azure lists them: {others}.", flush=True)
-        # The log and the metrics outlive what they describe, so they're read after the removal.
+        # The log outlives what it describes, and has this run's own calls by name.
         if proof is not None and proof.large_at is not None:
             log = CallLog(http, credential, resource.canonical, names.pool, started)
             log.missing = "" if fixture.logged else NOT_LOGGED
-            made, large_at = proof, proof.large_at
+            made = proof
             await step(REFUSED, "Never forwarded", lambda: refused_calls_stopped(log, made))
-            if report.result(LARGE) == "confirmed":
+            if arrived:
                 await step(LARGE, "Time", lambda: large_call_times(log, made))
-            await step(LARGE, "Load", lambda: gateway_load(arm, resource.canonical, large_at))
     results = {check: report.result(check) for check in CHECKS}
     if args.report:
         write_report(
@@ -899,12 +938,12 @@ async def run(args: argparse.Namespace) -> int:
                 "steps": report.steps,
                 "removed": not left,
                 # Only what Azure lists: not what is inside an API or a product.
-                "otherListedItemsUnchanged": unchanged,
+                "otherListedItemsUnchanged": fixture.unchanged,
             },
         )
     print(json.dumps(results))
     passed = set(results.values()) == {"confirmed"}
-    return 0 if passed and unchanged and not left else 1
+    return 0 if passed and fixture.unchanged and not left else 1
 
 
 def run_name(text: str) -> str:
@@ -935,5 +974,5 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
 if __name__ == "__main__":
     try:
         sys.exit(asyncio.run(run(parse())))
-    except ProofFailed as error:
+    except (ProofFailed, GatewayBusy) as error:
         sys.exit(str(error))

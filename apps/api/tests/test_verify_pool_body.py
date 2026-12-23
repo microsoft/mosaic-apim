@@ -37,6 +37,7 @@ from pydantic import SecretStr
 # The pytest console entry point doesn't put the repository root on sys.path.
 sys.path.append(str(Path(__file__).parents[3]))
 proof_module = importlib.import_module("scripts.verify_pool_body")
+guard_module = importlib.import_module("scripts.proof_guard")
 
 ORIGIN = "https://gateway.example.com"
 KEY, SUBSCRIPTION = "run-key", "caller-key"
@@ -591,7 +592,9 @@ async def test_why_the_log_says_nothing_is_kept_from_step_to_step() -> None:
         assert str(refused.value) == why
 
 
-async def test_of_two_runs_that_start_together_neither_goes_on() -> None:
+async def test_without_the_marker_a_run_still_stops_at_the_items_of_another() -> None:
+    """As with a run of an earlier version of the script, which takes no marker."""
+
     apim = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)
     first, second = (_fixture(apim, proof_module.Names.new()) for _ in range(2))
     for run in (first, second):
@@ -654,7 +657,16 @@ async def test_a_whole_run_reports_each_check_and_leaves_nothing(
     async def credential() -> AsyncIterator[FakeCredential]:
         yield FakeCredential()
 
+    held = f"namedValues/{guard_module.MARKER}"
+    other = guard_module.RunGuard(
+        build_arm_client(apim), ApimResourceId.parse(RESOURCE_ID), "ffffffff", "measure_body_size"
+    )
+
     async def load(*_args: object) -> str:
+        # By now its items are gone, but another run would still add to the load it's reading.
+        assert ("DELETE", f"apis/{NAMES.pool}") in apim.writes
+        with pytest.raises(guard_module.GatewayBusy, match=NAMES.run):
+            await other.take()
         return "Capacity was at most 1% before and 2% during."
 
     client = httpx.AsyncClient(transport=FakeGateway(apim, broken))
@@ -674,9 +686,11 @@ async def test_a_whole_run_reports_each_check_and_leaves_nothing(
 
         async def changing(self: Any) -> dict[str, str]:
             own = await inventory(self)
+            looks.append(held in apim.written)
             return own if any(NAMES.owns(item.split(" ")[-1]) for item in own) else next(changes)
 
-        changes = iter([{}, {"API other": "1"}, {}, {"API other": "2"}])
+        looks: list[bool] = []
+        changes = iter([{}, {}, {"API other": "1"}, {}, {"API other": "2"}])
         monkeypatch.setattr(proof_module.Fixture, "inventory", changing)
 
     code = await proof_module.run(
@@ -690,6 +704,11 @@ async def test_a_whole_run_reports_each_check_and_leaves_nothing(
     assert not [
         path for path in apim.written if NAMES.pool in path and "/operations/" not in path
     ]
+    # It held the gateway while it ran, and let it go.
+    if broken == "neighbor":
+        # Everything it compares, it saw while no other run could change it.
+        assert looks[0] is False and all(looks[1:])
+    assert apim.writes[0] == ("PUT", held) and apim.writes[-1] == ("DELETE", held)
     assert "Everything it wrote is gone." in capsys.readouterr().out
     if broken == "echo":
         # Without a working control nothing is measured, so nothing passes or fails.
@@ -733,7 +752,9 @@ async def test_each_token_is_asked_for_once_until_it_nears_its_end(
 
 async def test_the_load_step_compares_the_call_with_the_minutes_before() -> None:
     at = datetime(2026, 12, 23, 15, 0, 30, tzinfo=UTC)
-    points = {"14:58": 20, "14:59": 24, "15:00": 41, "15:01": 30}
+    since = datetime(2026, 12, 23, 14, 57, 30, tzinfo=UTC)
+    # An earlier run's load, from before this one held the gateway, isn't compared.
+    points = {"14:56": 90, "14:57": 80, "14:58": 20, "14:59": 24, "15:00": 41, "15:01": 30}
 
     class Metrics:
         async def get(self, _url: str, *, params: dict[str, str]) -> dict[str, Any]:
@@ -745,9 +766,9 @@ async def test_the_load_step_compares_the_call_with_the_minutes_before() -> None
             ]
             return {"value": [{"timeseries": [{"data": data}]}]}
 
-    assert "24% in the ten minutes before, and 41%" in await proof_module.gateway_load(
-        Metrics(), RESOURCE_ID, at
+    assert "24% in the minutes before, and 41%" in await proof_module.gateway_load(
+        Metrics(), RESOURCE_ID, at, since
     )
     points.clear()
     with pytest.raises(proof_module.NotMeasured):
-        await proof_module.gateway_load(Metrics(), RESOURCE_ID, at)
+        await proof_module.gateway_load(Metrics(), RESOURCE_ID, at, since)
