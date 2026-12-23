@@ -176,10 +176,10 @@ describe('BedrockKeyCard', () => {
   })
 
   it.each([
-    ['asked', { requestedAt: '2026-12-22T11:40:00Z' }, 'MOSAIC looked at the key and asked the gateway to read it. No read is confirmed yet.'],
-    ['not asked', { requestedAt: null, requestError: 'no' }, "MOSAIC looked at the key, but couldn't ask every gateway to read it."],
-    ['fixed to a version', { fixedVersion: true }, "MOSAIC looked at the key. It can't reach a gateway until what's published there is applied again."],
-  ])('says only what happened when a gateway was %s', async (_, gateway, said) => {
+    ['asked', { requestedAt: '2026-12-22T11:40:00Z' }, 'Ask the gateway again', 'MOSAIC looked at the key and asked the gateway to read it. No read is confirmed yet.'],
+    ['not asked', { requestedAt: null, requestError: 'no' }, 'Ask the gateway to read it', "MOSAIC looked at the key, but couldn't ask every gateway to read it."],
+    ['fixed to a version', { fixedVersion: true }, 'Ask the gateway again', "MOSAIC looked at the key. It can't reach a gateway until what's published there is applied again."],
+  ])('says only what happened when a gateway was %s', async (_, gateway, button, said) => {
     const waiting = bedrockKey({
       status: 'waitingForGateway',
       gateways: [{ ...bedrockKey().gateways[0], readSinceStored: false, lastReadAt: null, ...gateway }],
@@ -187,7 +187,7 @@ describe('BedrockKeyCard', () => {
     api.listBedrockKeys.mockResolvedValue([waiting])
     api.refreshBedrockKey.mockResolvedValue(waiting)
     show()
-    await userEvent.setup().click(await screen.findByRole('button', { name: 'Ask the gateway again' }))
+    await userEvent.setup().click(await screen.findByRole('button', { name: button }))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(said))
   })
 

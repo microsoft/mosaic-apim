@@ -160,6 +160,16 @@ describe('describeKey', () => {
     expect(text(view)).not.toMatch(/refresh comes|unknown time|Ask the gateway again/)
   })
 
+  it('claims nothing about a key that was not looked at lately, and offers to look', () => {
+    const view = bedrockKey({ status: 'needsLook', renewal: 'ownSecret', roleArn: null })
+    expect(describeKey(view).alert).toBeNull()
+    expect(text(view)).toMatch(/may have dealt with that since/)
+    expect(labels(view)[0]).toBe('Look for a new version')
+    const unseen = describeKey({ ...view, observeError: "MOSAIC couldn't reach Key Vault." })
+    expect(unseen.headline).toBe("MOSAIC can't see how this key is now.")
+    expect(unseen.detail).toMatch(/couldn't reach Key Vault/)
+  })
+
   it('says a pasted key may end sooner than its own date', () => {
     const pasted = { ...bedrockKey().key!, origin: 'pasted' as const, expirySource: 'keyDates' as const }
     const view = bedrockKey({ status: 'renewNow', renewal: 'off', key: pasted, check: null })
