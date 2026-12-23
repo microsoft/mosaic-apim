@@ -336,6 +336,21 @@ before, and none had changed.
 documentation. Other tiers weren't tried, and the gateway held the key for the run instead of reading it
 from Key Vault.
 
+<a id="chat-request-check-changed-2026-12-23"></a>
+
+### The request check changed after both runs
+
+**Not run yet.** On 23 December 2026, after the runs above, MOSAIC began to refuse
+[field names written in another case](model-endpoints.md#openai-compatible-endpoints), such as a second
+`Content`. Both runs had the earlier check, so what they show about refused calls is about that one. The
+rest of the policy didn't change: the address, the removed headers, the redirect, token counting and
+streamed usage.
+
+Offline tests run the new check as C# with the real JSON library, and every method in it was already in
+the policy that API Management accepted on 23 December. No gateway has run the new check itself. Repeat
+`scripts\verify_compatible_chat.py --provider openAi` on a non-production gateway, and record the result
+here. Two of its steps cover this: **Bad calls stop at the gateway** and **Ordinary calls get through**.
+
 ## Pools and US-only models that set a field
 
 **Not run.** A pool can set `model` in a request, and US-only processing sets `inference_geo`
