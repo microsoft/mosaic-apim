@@ -617,6 +617,12 @@ class FakeApim:
 
     def _written_resource(self, suffix: str) -> dict[str, Any]:
         stored = self.written[suffix]
+        properties = stored.get("properties")
+        if isinstance(properties, dict) and isinstance(properties.get("mcpProperties"), dict):
+            # Azure accepts an MCP server's transport without ever reporting it back.
+            reported = {**properties["mcpProperties"]}
+            reported.pop("transportType", None)
+            stored = {**stored, "properties": {**properties, "mcpProperties": reported}}
         return {"name": suffix.rsplit("/", 1)[-1], **stored}
 
     def _write(self, request: httpx.Request, suffix: str) -> httpx.Response:

@@ -1532,7 +1532,7 @@ class McpPublishingService:
                 MCP_METADATA_API_NAME, owner.metadata_api_name, strict=True,
             )
             if owner.id == publication.id:
-                if not same_policy(guard, require_own_policy):
+                if require_own_policy is None or not same_policy(guard, require_own_policy):
                     raise ConflictError("The selected MCP discovery policy did not match review.")
                 found = True
             elif owner.applied_access is None or not same_policy(guard, render_mcp_metadata_policy(
@@ -2807,7 +2807,10 @@ class McpPublishingService:
         if (
             not isinstance(props, dict) or props.get("type") != "mcp"
             or props.get("path") != publication.api_path
-            or not isinstance(transport, dict) or transport.get("transportType") != "streamable"
+            # Azure accepts the transport it's sent but doesn't report it, so only a different one
+            # can be refused here. Whether calls stream is for the proof run to show.
+            or not isinstance(transport, dict)
+            or transport.get("transportType") not in {None, "streamable"}
             or props.get("serviceUrl") or (props.get("backendId") or None) != expected_backend
             or props.get("subscriptionRequired") is not prepared
             or await client.list_mcp_api_operations(publication.api_name)
