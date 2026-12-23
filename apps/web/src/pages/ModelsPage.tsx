@@ -1393,7 +1393,10 @@ function ModelEndpoints({ onMessage, onReview }: {
       announce(
         endpointKeyCompany(checked)
           ? `Key check completed for ${checked.name}. ${checked.access.message ?? ''} Inspect the separate gateway results.`
-          : isExternalModelProvider(checked.provider) || isKeylessAnthropic(checked)
+          : awaitsGatewayProof(checked) || isKeylessAnthropic(checked)
+            // For Azure Government, MOSAIC checks the vault and the gateways' access to it in Azure.
+            || (isExternalModelProvider(checked.provider)
+              && !(checked.azureCloud === 'government' && usesBackendKey(checked)))
           ? `Offline configuration checked for ${checked.name}. No provider, credential or gateway execution was verified.`
           : `Access check completed for ${checked.name}. ` +
         `${checked.access.canRead ? 'MOSAIC access was observed.' : 'MOSAIC access is not confirmed or was refused.'} ` +
@@ -1524,7 +1527,9 @@ function ModelEndpoints({ onMessage, onReview }: {
         ...(governmentGateways ? { azureCloud: connection.azureCloud } : {}),
         anthropic: {
           usProcessingOnly: anthropic.usProcessingOnly,
-          federation: toFederation(signIn, queryClient.getQueryData<Gateway[]>(['gateways']) ?? []),
+          // Another tab can change the cloud, so only the gateways this form still lists are sent.
+          federation: toFederation(signIn, (queryClient.getQueryData<Gateway[]>(['gateways']) ?? [])
+            .filter((gateway) => (gateway.azureCloud ?? 'commercial') === connection.azureCloud)),
         },
         name: name.trim() || undefined,
         environment,

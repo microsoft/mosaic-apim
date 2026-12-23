@@ -809,7 +809,8 @@ class ModelEndpointService:
             "runtime_access": [],
             "capabilities": ModelEndpointCapabilities(notes=[
                 *(
-                    government_provider_notes(endpoint) if endpoint.azure_cloud == "government"
+                    government_provider_notes(endpoint)
+                    if endpoint.azure_cloud == "government" and endpoint.uses_backend_key()
                     else PRIVATE_ENDPOINT_NOTES if endpoint.self_hosted is not None
                     else (
                         "MOSAIC saved these settings without reading a key or contacting the "

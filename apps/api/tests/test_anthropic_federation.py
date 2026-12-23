@@ -279,6 +279,11 @@ async def test_an_azure_government_endpoint_needs_no_azure_connection(world: Key
 
     saved = await world.service.register(ACTOR, _create(azure_cloud="government"))
     assert saved.azure_cloud == "government" and saved.azure_connection_id is None
+    # Nor does it have a key, so nothing it says about itself is about one.
+    checked = await world.service.preflight(ACTOR, saved.id)
+    for endpoint in (saved, checked):
+        assert endpoint.capabilities.notes and NOT_PROVEN in endpoint.capabilities.notes
+        assert not any("Key Vault" in note for note in endpoint.capabilities.notes)
     with pytest.raises(ValidationError):
         await world.service.register(
             ACTOR,

@@ -1,3 +1,4 @@
+import { AnnounceProvider } from '@fluentui/react-components'
 import { QueryClient, QueryClientProvider, useMutation } from '@tanstack/react-query'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -281,7 +282,10 @@ function UnrelatedPendingMutation() {
   return <button onClick={() => mutation.mutate()}>Start unrelated operation</button>
 }
 
-function renderModelsPage(entry = '/models', includeUnrelatedMutation = false, loader?: LoaderFunction) {
+function renderModelsPage(
+  entry = '/models', includeUnrelatedMutation = false, loader?: LoaderFunction,
+  announce: (message: string) => void = () => undefined,
+) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -291,7 +295,9 @@ function renderModelsPage(entry = '/models', includeUnrelatedMutation = false, l
         <LocationProbe />
       </> }], { initialEntries: [entry] })
   return {
-    ...render(<QueryClientProvider client={queryClient}><RouterProvider router={router} /></QueryClientProvider>),
+    ...render(<QueryClientProvider client={queryClient}>
+      <AnnounceProvider value={{ announce }}><RouterProvider router={router} /></AnnounceProvider>
+    </QueryClientProvider>),
     queryClient, router,
   }
 }
@@ -4158,6 +4164,33 @@ describe('ModelsPage model endpoints', () => {
       within(dialog).getByRole('radio', { name: new RegExp(`^Azure ${cloud} gateways`) })
 
     beforeEach(() => { api.listAzureConnections.mockResolvedValue([GOVERNMENT]) })
+
+    it.each([
+      ['government', 'Access check completed for Partner model. MOSAIC access was observed.'],
+      ['commercial', 'Offline configuration checked for Partner model.'],
+    ] as const)('announces what a check in Azure %s did', async (azureCloud, outcome) => {
+      const user = userEvent.setup()
+      const announce = vi.fn<(message: string) => void>()
+      for (const provider of ['openAi', 'openAiCompatible'] as const) {
+        const endpoint = modelEndpoint({
+          id: 'endpoint_partner', name: 'Partner model', provider, azureCloud, authMode: 'apiKey',
+          compatibleChat: provider === 'openAiCompatible', azureResourceId: null, keyStoredByMosaic: false,
+          access: { ...modelEndpoint().access, canRead: true, unprovenChecks: [] },
+        })
+        // A commercial OpenAI key is checked with OpenAI, which has an announcement of its own.
+        if (provider === 'openAi' && azureCloud === 'commercial') continue
+        api.listModelEndpoints.mockResolvedValue([endpoint])
+        api.preflightModelEndpoint.mockResolvedValue(endpoint)
+        announce.mockClear()
+        const page = renderModelsPage('/models?tab=endpoints', false, undefined, announce)
+        const details = await screen.findByRole('region', { name: 'Model endpoint details' })
+        await user.click(within(details).getByRole('button', { name: 'Check access' }))
+        await waitFor(() => expect(announce).toHaveBeenCalledWith(
+          expect.stringContaining(outcome), expect.anything(),
+        ))
+        page.unmount()
+      }
+    })
     afterEach(() => { api.listAzureConnections.mockImplementation(async () => []) })
 
     it.each(PROVIDERS)('registers $tab with its key in an Azure Government vault', { timeout: 10_000 }, async (
@@ -4785,6 +4818,32 @@ describe('ModelsPage model endpoints', () => {
         expect(sent.anthropic.federation.gateways).toEqual([
           { gatewayId: government.id, objectId: NEW_IDENTITY },
         ])
+      })
+
+      it('sends no gateway of the cloud another tab moved the form away from', { timeout: 15_000 }, async () => {
+        const user = userEvent.setup()
+        api.listGateways.mockResolvedValue([east])
+        api.listAzureConnections.mockResolvedValue([{
+          id: 'connection_gov', name: 'Government management', azureCloud: 'government',
+          azureTenantId: 'tenant-test', authentication: 'servicePrincipal', clientId: null,
+          status: 'ready', statusMessage: null, revision: 1, inUse: true,
+        }])
+        api.registerModelEndpoint.mockResolvedValue(keylessEndpoint([]))
+        const dialog = await chooseKeyless(user)
+        await fill(user, dialog, SETTINGS)
+        await user.click(await within(dialog).findByRole('checkbox', { name: 'East gateway' }))
+
+        await user.click(within(dialog).getByRole('tab', { name: 'Azure AI' }))
+        await user.selectOptions(
+          await within(dialog).findByRole('combobox', { name: /Azure connection/ }), 'connection_gov',
+        )
+        await user.click(within(dialog).getByRole('tab', { name: 'Anthropic API' }))
+        expect(within(dialog).queryByRole('checkbox', { name: 'East gateway' })).not.toBeInTheDocument()
+        await user.click(within(dialog).getByRole('button', { name: 'Register' }))
+
+        await waitFor(() => expect(api.registerModelEndpoint).toHaveBeenCalledTimes(1))
+        const sent = api.registerModelEndpoint.mock.calls[0][0]
+        expect([sent.azureCloud, sent.anthropic.federation.gateways]).toEqual(['government', []])
       })
 
       it('can be registered for Azure Government before any of its gateways', { timeout: 15_000 }, async () => {
