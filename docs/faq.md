@@ -305,10 +305,10 @@ States. Turn on **Require US processing** on the endpoint to prevent that, for 1
 
 ## Can I use GPT models directly from OpenAI?
 
-Not fully yet. You can register the [OpenAI API](model-endpoints.md#openai-api-endpoints) with a
-project's key kept in Key Vault, check the key, and review a publication. Apply stays off until one
-check has passed on a real gateway. See
-[models from the OpenAI API](model-publishing.md#models-from-the-openai-api).
+Yes. Register the [OpenAI API](model-endpoints.md#openai-api-endpoints) with a project's key kept in Key
+Vault, check the key, then [publish a model](model-publishing.md#models-from-the-openai-api). The gateway's
+part has been [proven with a pretend model](verification.md#openai-stream-usage-proof-2026-12-23), not
+with OpenAI itself, so try it outside production first.
 
 OpenAI processes those requests outside Azure. Choose a region when you register. MOSAIC says what
 OpenAI promises for each, and leaves the decision to you.

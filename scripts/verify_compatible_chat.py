@@ -121,6 +121,9 @@ class Report:
             detail, result = str(error), "failed"
         except (httpx.HTTPError, DomainError) as error:
             detail, result = type(error).__name__, "notRun"
+        self.add(check, label, result, detail)
+
+    def add(self, check: str, label: str, result: str, detail: str) -> None:
         self.steps.append({"check": check, "step": label, "result": result, "detail": detail})
         print(f"{result:>9}  {check}: {label}. {detail}", flush=True)
 
@@ -520,7 +523,15 @@ class Proof:
             )
             require(response.status_code == 400, f"A bad option got {response.status_code}.")
             require(not arrived, "A streamed call that couldn't be counted reached the backend.")
-        return "A stream the field can't be added to got a 400, and never reached the backend."
+        # Servers can keep different ones, so one could stream a call another took as ordinary.
+        for twice in ('"stream": true, "stream": false, ', '"stream": false, "stream": true, '):
+            response, arrived = await self.raw(_body(twice))
+            require(response.status_code == 400, f"A doubled field got {response.status_code}.")
+            require(not arrived, "A call that names a field twice reached the backend.")
+        return (
+            "A stream the field can't be added to got a 400, and so did a call that names a field "
+            "twice. Neither reached the backend."
+        )
 
     # -- egress -------------------------------------------------------------------------------
 
@@ -692,6 +703,28 @@ class GatewayLog:
         return "Ordinary and streamed calls were logged with their exact token counts."
 
 
+async def certificate_step(
+    report: Report,
+    proof: Proof,
+    fixture: Fixture,
+    mismatched_host: str | None,
+    log: GatewayLog,
+) -> None:
+    """Without another server to point at, the step isn't run, and neither is its check."""
+
+    check, label = CHECKS[1], "A wrong certificate stops the call"
+    if not mismatched_host:
+        report.add(check, label, "notRun", "Skipped: no --mismatched-host was given.")
+        return
+    await report.step(
+        check,
+        label,
+        lambda: proof.wrong_certificate_fails(
+            fixture, mismatched_host, log.certificate_was_the_reason
+        ),
+    )
+
+
 def write_report(path: Path, content: dict[str, Any]) -> None:
     path.write_text(json.dumps(content, indent=2) + "\n", encoding="utf-8")
 
@@ -737,13 +770,7 @@ async def run(args: argparse.Namespace) -> int:
             await step(CHECKS[0], "Bad calls stop at the gateway", proof.refused_before_forwarding)
             await step(CHECKS[0], "Streams aren't buffered", proof.streams_in_pieces)
             await step(CHECKS[1], "Redirects aren't followed", proof.redirect_is_not_followed)
-            await step(
-                CHECKS[1],
-                "A wrong certificate stops the call",
-                lambda: proof.wrong_certificate_fails(
-                    fixture, args.mismatched_host, log.certificate_was_the_reason
-                ),
-            )
+            await certificate_step(report, proof, fixture, args.mismatched_host, log)
             if STREAM_USAGE in checks_for(provider):
                 await step(STREAM_USAGE, "Streams are asked to count", proof.asks_for_counts)
                 await step(STREAM_USAGE, "Other options are kept", proof.keeps_other_options)
@@ -799,8 +826,8 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--mismatched-host",
-        required=True,
-        help="A host you own that answers HTTPS with a certificate for another name",
+        help="A host you own that answers HTTPS with a certificate for another name. Without it, "
+        "the certificate step is skipped and the egress check counts as not run",
     )
     parser.add_argument("--report", help="Write the results to this JSON file")
     parser.add_argument(

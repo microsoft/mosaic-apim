@@ -1,7 +1,7 @@
 """The OpenAI API as a named provider: its hosts, registering it, checking its key, reviewing it.
 
-Applying is held back until a gateway run covers the streamed-usage step, so these confirm the
-proofs themselves where they need to see past that. No test sends a request to OpenAI.
+Applying rests on the gateway runs recorded in docs/verification.md, so these use the records as
+they ship. No test sends a request to OpenAI.
 """
 
 import re
@@ -257,7 +257,7 @@ async def test_registers_without_sending_the_key_to_openai(
     assert endpoint.status == ModelEndpointStatus.PENDING
     assert endpoint.access.message == OPENAI_KEY_CHECK.not_checked_message
     # Whether the key works and whether a gateway may use it are separate questions.
-    assert len(endpoint.access.unproven_checks) == 1
+    assert endpoint.access.unproven_checks == []
     assert world.secret_reads == [SECRET_URI]
     assert (world.probes, provider.requests) == ([], [])
 
@@ -404,14 +404,24 @@ async def _publish(harness: KeyHarness) -> str:
     return await harness.publish(MODEL, enforcement=TOKENS, governed_access=GOVERNED)
 
 
-async def test_apply_waits_for_a_gateway_run_that_covers_the_changed_body() -> None:
+async def test_apply_waits_for_a_gateway_run_that_covers_the_changed_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        generative_protocols,
+        "RUNTIME_PROOFS",
+        tuple(
+            replace(proof, record=None) if proof.key == "streamUsage" else proof
+            for proof in generative_protocols.RUNTIME_PROOFS
+        ),
+    )
     harness = await _harness()
     publication_id = await _publish(harness)
 
     plan = await harness.service.plan(ACTOR, publication_id)
 
     assert plan.executable is False
-    # Only the check for the body change is missing. The recorded run covers the rest.
+    # Only the check for the body change is missing. The compatible provider's run covers the rest.
     assert [check.state for check in plan.execution_checks].count("confirmed") == 3
     assert len([check for check in plan.execution_checks if check.state != "confirmed"]) == 1
     warnings = " ".join(plan.warnings)
@@ -421,15 +431,7 @@ async def test_apply_waits_for_a_gateway_run_that_covers_the_changed_body() -> N
     assert harness.apim.write_paths("PUT") == []
 
 
-async def test_once_proven_it_forwards_to_the_endpoints_own_region(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        generative_protocols,
-        "RUNTIME_PROOFS",
-        tuple(replace(proof, record="offline-test") for proof in
-              generative_protocols.RUNTIME_PROOFS),
-    )
+async def test_with_every_check_recorded_it_forwards_to_the_endpoints_own_region() -> None:
     harness = await _harness()
     publication_id = await _publish(harness)
     publication = await harness.service.get_publication(ACTOR, publication_id)
@@ -437,6 +439,7 @@ async def test_once_proven_it_forwards_to_the_endpoints_own_region(
     plan = await harness.service.plan(ACTOR, publication_id)
     run = await harness.apply(publication_id)
 
+    assert [check.state for check in plan.execution_checks] == ["confirmed"] * 4
     assert region_notice("eu.api.openai.com") in plan.warnings
     assert STREAM_USAGE_NOTE in plan.warnings
     assert run.status == PublishRunStatus.SUCCEEDED
