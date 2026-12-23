@@ -324,6 +324,35 @@ async def test_what_is_left_behind_is_named() -> None:
     assert await fixture.remove() == [f"backend {NAMES.pool}-b"]
 
 
+@pytest.mark.parametrize(
+    "segment",
+    ["apis", "backends", "policyFragments", "namedValues", "subscriptions", "products"],
+)
+async def test_a_list_azure_cut_short_is_never_compared(
+    segment: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    apim = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)
+    fixture = _fixture(apim)
+    await fixture.create(ORIGIN, KEY)
+    assert await fixture.inventory()
+    read = fixture.arm.get
+
+    async def endless(url: str, **options: Any) -> Any:
+        page = await read(url, **options)
+        return {**page, "nextLink": url} if url.endswith(f"/{segment}") else page
+
+    monkeypatch.setattr(fixture.arm, "get", endless)
+    with pytest.raises(proof_module.DomainError, match="incomplete"):
+        await fixture.inventory()
+    with pytest.raises(proof_module.DomainError, match="incomplete"):
+        await fixture.require_untouched_gateway()
+    # The removal still happens, and doesn't claim more than it could see.
+    left = await fixture.remove()
+    assert len(left) == 1 and "couldn't list" in left[0]
+    monkeypatch.setattr(fixture.arm, "get", read)
+    assert await fixture.existing() == []
+
+
 def test_a_change_to_anything_else_is_named() -> None:
     before = {"API one": "1", "API two": "1", "product p": "1"}
     after = {"API one": "2", "product p": "1", "backend new": "1"}
@@ -378,15 +407,22 @@ class FakeKeys:
         return SecretStr(SUBSCRIPTION)
 
 
-def _log(rows: list[list[Any]] | None, reads: list[str] | None = None) -> Any:
+def _log(
+    rows: list[list[Any]] | None,
+    reads: list[str] | None = None,
+    times: list[str] | None = None,
+    **more: Any,
+) -> Any:
     """The log of one run's calls. None stands for a log that can't be read."""
+
+    dated = [[(times or "0123456789")[index], *row] for index, row in enumerate(rows or [])]
 
     def answer(request: httpx.Request) -> httpx.Response:
         if reads is not None:
             reads.append(json.loads(request.content)["query"])
         if rows is None:
             return httpx.Response(403)
-        return httpx.Response(200, json={"tables": [{"rows": rows}]})
+        return httpx.Response(200, json={"tables": [{"rows": dated}], **more})
 
     http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
     started = datetime(2026, 12, 23, tzinfo=UTC)
@@ -430,6 +466,29 @@ async def test_a_log_without_exactly_these_calls_shows_nothing(
 ) -> None:
     with pytest.raises(proof_module.NotMeasured):
         await proof_module.refused_calls_stopped(_log(rows), _called(answers, [0, 1]))
+
+
+async def test_calls_with_one_time_in_the_log_are_never_told_apart() -> None:
+    """Two calls can both answer 400, so swapping their records would go unnoticed."""
+
+    rows = [[400, False, 0, 0], [400, True, 9, 1]]
+    with pytest.raises(proof_module.NotMeasured, match="the same time"):
+        await _log(rows, times=["T1", "T1"]).of([400, 400])
+    assert len(await _log(rows, times=["T1", "T2"]).of([400, 400])) == 2
+
+
+async def test_part_of_a_log_is_not_read_as_all_of_it() -> None:
+    rows = [[400, False, 0, 0], [400, False, 0, 0]]
+    error = {"code": "PartialError", "message": "The query stopped early."}
+
+    assert await _log(rows, error=error).read() is None
+    assert len(await _log(rows).read()) == 2
+
+
+@pytest.mark.parametrize("times", [(None, None), (900, None), (None, 200)])
+async def test_a_large_call_without_a_time_is_not_measured(times: tuple[Any, Any]) -> None:
+    with pytest.raises(proof_module.NotMeasured, match="no time"):
+        await proof_module.large_call_times(_log([[200, True, *times]]), _called([200], []))
 
 
 class FakeCallLog(proof_module.CallLog):  # type: ignore[misc,name-defined]

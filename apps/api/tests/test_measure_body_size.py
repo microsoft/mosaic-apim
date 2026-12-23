@@ -87,7 +87,7 @@ async def test_a_run_keeps_every_answer_and_leaves_nothing(
         held = gateway.answered if len(reads) > 1 else gateway.answered[:2]
         said = "step=walk ms=9 reason=00000000-1111-2222-3333-444444444444"
         return [
-            [status, 100 + index, 50 + index, said if status == 500 else ""]
+            [f"T{index:03}", status, 100 + index, 50 + index, said if status == 500 else ""]
             for index, status in enumerate(held)
         ]
 
@@ -98,7 +98,7 @@ async def test_a_run_keeps_every_answer_and_leaves_nothing(
     monkeypatch.setattr(measure, "IMAGE_SIZES", (KB, 2 * KB, 4 * KB))
     monkeypatch.setattr(measure, "CODE_SIZE", KB)
     monkeypatch.setattr(measure, "TIMES", {measure.BEFORE: 1, measure.TODAY: 2})
-    monkeypatch.setattr(measure, "log_rows", rows)
+    monkeypatch.setattr(measure.proof, "log_rows", rows)
     monkeypatch.setattr(measure.proof, "SETTLE_SECONDS", 30)
     # The scripts' own references, so nothing else in this process loses its clock.
     clock = SimpleNamespace(monotonic=lambda: next(ticks), time=time.time)
@@ -156,9 +156,12 @@ async def test_a_run_keeps_every_answer_and_leaves_nothing(
 def test_the_log_is_only_used_when_it_holds_exactly_these_calls() -> None:
     made = [measure.Measured("p", "b", status, True, 1.0) for status in (200, 0, 400)]
 
-    assert not measure.add_gateway_times(made, [[200, 1, 1, ""]])
-    assert not measure.add_gateway_times(made, [[200, 1, 1, ""], [200, 2, 2, ""]])
-    assert measure.add_gateway_times(made, [[200, 1, 1, ""], [400, 9, 8, ""]])
+    first, last = ["T1", 200, 1, 1, ""], ["T2", 400, 9, 8, ""]
+    assert not measure.add_gateway_times(made, [first])
+    assert not measure.add_gateway_times(made, [first, ["T2", 200, 2, 2, ""]])
+    # With one time for both, their order says nothing.
+    assert not measure.add_gateway_times(made, [first, ["T1", *last[1:]]])
+    assert measure.add_gateway_times(made, [first, last])
     # A call without an answer has no row to go with it.
     assert [call.own_ms for call in made] == [1, None, 8]
 
@@ -187,7 +190,7 @@ async def test_without_run_nothing_is_written(monkeypatch: pytest.MonkeyPatch) -
 
     monkeypatch.setattr(measure.proof, "HeldCredential", credential)
     monkeypatch.setattr(measure, "ArmClient", lambda _credential: build_arm_client(apim))
-    monkeypatch.setattr(measure, "log_rows", rows)
+    monkeypatch.setattr(measure.proof, "log_rows", rows)
 
     assert await measure.run(measure.parse(["--gateway", RESOURCE_ID])) == 0
     assert apim.write_paths("PUT") == [] and apim.write_paths("DELETE") == []

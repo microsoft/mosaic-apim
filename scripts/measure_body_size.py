@@ -184,32 +184,18 @@ def show(result: Measured) -> None:
 LOG_QUERY = f"""ApiManagementGatewayLogs
 | where TimeGenerated >= datetime({{started}}) and ApiId == "{{api}}"
 | order by TimeGenerated asc
-| project code = toint(ResponseCode), total = tolong(TotalTime),
+| project TimeGenerated, code = toint(ResponseCode), total = tolong(TotalTime),
     own = tolong(TotalTime - BackendTime - ClientTime),
     stopped = extract(@"{UNFINISHED_TRACE_PREFIX} ([^""\\\\]*)", 1, tostring(TraceRecords))"""
-
-
-async def log_rows(
-    http: httpx.AsyncClient, credential: Any, resource: str, api: str, started: datetime
-) -> list[list[Any]] | None:
-    token = await credential.get_token("https://api.loganalytics.io/.default")
-    response = await http.post(
-        f"https://api.loganalytics.io/v1{resource}/query",
-        json={"query": LOG_QUERY.format(started=started.isoformat(), api=api)},
-        headers={"Authorization": f"Bearer {token.token}"},
-    )
-    if response.status_code != 200:
-        return None
-    return (response.json().get("tables") or [{}])[0].get("rows") or []
 
 
 def add_gateway_times(made: list[Measured], rows: list[list[Any]]) -> bool:
     """Put the gateway's own times beside the calls, if the log holds exactly those calls."""
 
     answered = [result for result in made if result.status]
-    if [row[0] for row in rows] != [result.status for result in answered]:
+    if not proof.in_order(rows) or [row[1] for row in rows] != [call.status for call in answered]:
         return False
-    for result, (_, total, own, stopped) in zip(answered, rows, strict=True):
+    for result, (_, _, total, own, stopped) in zip(answered, rows, strict=True):
         result.gateway_ms, result.own_ms, result.stopped = total, own, told(stopped)
     return True
 
@@ -223,12 +209,13 @@ async def run(args: argparse.Namespace) -> int:
     ):
         names = proof.Names.new()
         fixture = proof.Fixture(arm, resource, names)
+        query = LOG_QUERY.format(started=started.isoformat(), api=names.pool)
         service = await fixture.client.get_service() or {}
         origin = str((service.get("properties") or {}).get("gatewayUrl") or "").rstrip("/")
         proof.require(origin.startswith("https://"), "The gateway's address couldn't be read.")
         await fixture.require_untouched_gateway()
         if not args.run:
-            rows = await log_rows(http, credential, resource.canonical, names.pool, started)
+            rows = await proof.log_rows(http, credential, resource.canonical, query)
             readable = rows is not None
             print("The gateway's log can be read." if readable else "Its log can't be read.")
             print("Ready. The gateway has none of the temporary items. Nothing was changed.")
@@ -276,7 +263,7 @@ async def run(args: argparse.Namespace) -> int:
         matched, deadline = False, time.monotonic() + LOG_WAIT_SECONDS
         while made and not matched and time.monotonic() < deadline:
             await asyncio.sleep(LOG_PAUSE_SECONDS)
-            rows = await log_rows(http, credential, resource.canonical, names.pool, started)
+            rows = await proof.log_rows(http, credential, resource.canonical, query)
             matched = add_gateway_times(made, rows or [])
     print("The gateway's own times:" if matched else "The log never held exactly these calls.")
     for result in made:

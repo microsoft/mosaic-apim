@@ -40,7 +40,7 @@ from mosaic_api.domain import ApimResourceId, ApiShape
 from mosaic_api.errors import DomainError
 from mosaic_api.integrations.anthropic import AnthropicTarget
 from mosaic_api.integrations.apim import ApimClient, ApimWriter
-from mosaic_api.integrations.apim.client import ArmClient
+from mosaic_api.integrations.apim.client import APIM_API_VERSION, ArmClient
 from mosaic_api.integrations.apim.credentials import ApimCredentialClient
 from mosaic_api.integrations.policy import PublicationPolicy
 from mosaic_api.integrations.pool_policy import (
@@ -262,26 +262,32 @@ class Fixture:
     """The echo API and the one pool a run writes, and their removal."""
 
     def __init__(self, arm: ArmClient, resource: ApimResourceId, names: Names) -> None:
-        self.arm, self.names = arm, names
+        self.arm, self.resource, self.names = arm, resource, names
         self.client, self.writer = ApimClient(arm, resource), ApimWriter(arm, resource)
 
     async def inventory(self) -> dict[str, str]:
-        """The gateway's top-level items, each with a digest of how Azure lists it."""
+        """The gateway's top-level items, each with a digest of how Azure lists it.
 
-        client = self.client
+        An incomplete list is an error here, because it could hide a change or another run.
+        """
+
         return {
             f"{kind} {item.get('name')}": hashlib.sha256(
                 json.dumps(item, sort_keys=True).encode()
             ).hexdigest()
-            for kind, listed in (
-                ("API", client.list_apis),
-                ("backend", client.list_backends),
-                ("policy fragment", client.list_policy_fragments),
-                ("named value", client.list_named_values),
-                ("subscription", client.list_subscriptions),
-                ("product", client.list_products),
+            for kind, segment in (
+                ("API", "apis"),
+                ("backend", "backends"),
+                ("policy fragment", "policyFragments"),
+                ("named value", "namedValues"),
+                ("subscription", "subscriptions"),
+                ("product", "products"),
             )
-            for item in await listed()
+            for item in await self.arm.list(
+                f"{self.resource.canonical}/{segment}",
+                params={"api-version": APIM_API_VERSION},
+                require_complete=True,
+            )
         }
 
     async def existing(self) -> list[str]:
@@ -427,7 +433,10 @@ class Fixture:
                     await delete(name)
                 except DomainError as error:
                     problems.append(f"Removal problem with {name}: {error.message}")
-            left = await self.existing()
+            try:
+                left = await self.existing()
+            except DomainError as error:
+                left = [f"whatever Azure couldn't list ({error.message})"]
             if not left:
                 return []
         print("\n".join(problems), file=sys.stderr)
@@ -602,7 +611,7 @@ class Proof:
 CALLS_QUERY = """ApiManagementGatewayLogs
 | where TimeGenerated >= datetime({started}) and ApiId == "{api}"
 | order by TimeGenerated asc
-| project code = toint(ResponseCode), reached = isnotnull(BackendResponseCode),
+| project TimeGenerated, code = toint(ResponseCode), reached = isnotnull(BackendResponseCode),
     total = tolong(TotalTime), own = tolong(TotalTime - BackendTime - ClientTime)"""
 LOG_WAIT_SECONDS, LOG_PAUSE_SECONDS = 20 * 60, 30
 
@@ -615,8 +624,37 @@ class NotMeasured(DomainError):
 class Logged:
     code: int
     reached: bool
-    total_ms: int
-    own_ms: int
+    total_ms: int | None
+    own_ms: int | None
+
+
+async def log_rows(
+    http: httpx.AsyncClient, credential: Any, resource: str, query: str
+) -> list[list[Any]] | None:
+    """A query's rows from the gateway's log, or None if it can't be read or isn't complete."""
+
+    token = await credential.get_token("https://api.loganalytics.io/.default")
+    response = await http.post(
+        f"https://api.loganalytics.io/v1{resource}/query",
+        json={"query": query},
+        headers={"Authorization": f"Bearer {token.token}"},
+    )
+    if response.status_code != 200:
+        return None
+    answer = response.json()
+    # Azure answers 200 with part of the rows and an error when it couldn't finish the query.
+    if answer.get("error"):
+        return None
+    return (answer.get("tables") or [{}])[0].get("rows") or []
+
+
+def in_order(rows: list[list[Any]]) -> bool:
+    """Whether the times that rows start with tell every two of them apart.
+
+    Calls are matched to their records by order, and records with the same time have none.
+    """
+
+    return len({row[0] for row in rows}) == len(rows)
 
 
 class CallLog:
@@ -637,16 +675,12 @@ class CallLog:
     async def read(self) -> list[Logged] | None:
         """The records so far, or None if the log can't be read."""
 
-        token = await self.credential.get_token("https://api.loganalytics.io/.default")
-        response = await self.http.post(
-            f"https://api.loganalytics.io/v1{self.resource}/query",
-            json={"query": self.query},
-            headers={"Authorization": f"Bearer {token.token}"},
-        )
-        if response.status_code != 200:
+        rows = await log_rows(self.http, self.credential, self.resource, self.query)
+        if rows is None:
             return None
-        rows = (response.json().get("tables") or [{}])[0].get("rows") or []
-        return [Logged(code, bool(reached), total, own) for code, reached, total, own in rows]
+        if not in_order(rows):
+            raise NotMeasured("Two calls have the same time in the log, so neither can be told.")
+        return [Logged(code, bool(reached), total, own) for _, code, reached, total, own in rows]
 
     async def of(self, answers: list[int]) -> list[Logged]:
         """Each call's record, once the log holds exactly these calls in this order.
@@ -681,6 +715,8 @@ async def large_call_times(log: CallLog, proof: Proof) -> str:
     calls = await log.of(proof.answers)
     assert proof.large is not None
     call = calls[proof.large]
+    if call.total_ms is None or call.own_ms is None:
+        raise NotMeasured("The log has no time for the large call.")
     return (
         f"The gateway spent {call.total_ms} ms on it, {call.own_ms} ms of that on its own work "
         "and not on sending or receiving."
