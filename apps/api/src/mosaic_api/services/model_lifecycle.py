@@ -10,7 +10,7 @@ import json
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from itertools import batched
 from uuid import UUID
 
@@ -29,8 +29,13 @@ from mosaic_api.domain import (
 )
 from mosaic_api.endpoint_readiness import runtime_access_view
 from mosaic_api.environments import EnvironmentCatalog, compatibility_fingerprint, permits
-from mosaic_api.errors import ConflictError, DomainError, NotFoundError, ValidationError
-from mosaic_api.integrations import anthropic, openai_api
+from mosaic_api.errors import (
+    ConflictError,
+    DomainError,
+    NotFoundError,
+    UpstreamError,
+    ValidationError,
+)
 from mosaic_api.model_deployments import DeploymentModelRef
 from mosaic_api.model_lifecycle import (
     DISCOVERY_RULES_REVISION,
@@ -45,6 +50,7 @@ from mosaic_api.model_lifecycle import (
     LifecycleDeployment,
     LifecyclePool,
     LifecyclePublication,
+    LifecycleRecord,
     LifecycleSource,
     ObservedDeployment,
     ProposalContext,
@@ -63,6 +69,13 @@ from mosaic_api.repositories import (
 )
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.environments import load_environment_catalog
+from mosaic_api.services.model_access import (
+    LEASED_CHECK_SECONDS,
+    LEASED_WRITE_SECONDS,
+    keep_lease,
+    model_list_scope,
+    scope_lease,
+)
 
 logger = structlog.get_logger()
 
@@ -81,8 +94,6 @@ _AZURE_KEY_REASON = (
 _UNSUPPORTED_REASONS = {
     ModelProvider.AZURE_OPENAI: _AZURE_KEY_REASON,
     ModelProvider.AZURE_AI_FOUNDRY: _AZURE_KEY_REASON,
-    ModelProvider.ANTHROPIC: anthropic.NO_DISCOVERY_MESSAGE,
-    ModelProvider.OPENAI: openai_api.NO_DISCOVERY_MESSAGE,
     ModelProvider.AWS_BEDROCK: (
         "MOSAIC doesn't read AWS Bedrock's model list. Declare the model IDs to serve instead."
     ),
@@ -100,6 +111,17 @@ def unsupported_reason(endpoint: ModelEndpoint) -> str:
     return _UNSUPPORTED_REASONS.get(
         endpoint.provider, "MOSAIC can't read this endpoint's model catalog."
     )
+
+
+Confirm = Callable[[], Awaitable[None]]
+
+
+class _ReadOutdated(ConflictError):
+    """What was read may no longer be used, because the endpoint changed since."""
+
+
+def _not_used(run: DiscoveryRun, outdated: _ReadOutdated) -> DiscoveryRun:
+    return run.model_copy(update={"status": "failed", "findings": [outdated.message]})
 
 
 def _digest(obj: object) -> str:
@@ -142,6 +164,29 @@ def _could_match(left: DeploymentModelRef, right: DeploymentModelRef) -> bool:
         or getattr(right, field) is None
         or getattr(left, field) == getattr(right, field)
         for field in ("model_publisher", *_ORIGIN_FIELDS)
+    )
+
+
+def _with_declarations(endpoint: ModelEndpoint, row: DiscoveryRow) -> DiscoveryRow:
+    """The row beside what is declared now. A declaration needs no new read to count."""
+
+    if not endpoint.uses_backend_key():
+        return row
+    declared = endpoint.declared(row.model.model_name)
+    return row.model_copy(
+        update={
+            "deployments": [LifecycleDeployment(name=declared.deployment_name)] if declared else []
+        }
+    )
+
+
+def _withdrawn_declaration(endpoint: ModelEndpoint, row: DiscoveryRow) -> bool:
+    """Whether a row was only ever a declaration, and an administrator has since removed it."""
+
+    return (
+        row.change == "deploymentOnly"
+        and endpoint.uses_backend_key()
+        and endpoint.declared(row.model.model_name) is None
     )
 
 
@@ -206,6 +251,10 @@ def compare_reading(
         candidate.capabilities = listing.capabilities
         candidate.sku_names = listing.sku_names
         candidate.is_default_version = listing.is_default_version
+        candidate.display_name = listing.display_name
+        candidate.released_on = listing.released_on
+        candidate.deprecated_on = listing.deprecated_on
+        candidate.retires_on = listing.retires_on
         old = previous.get(candidate.proposal_id)
         if old is not None and old.listed:
             if old.catalog_digest != candidate.catalog_digest:
@@ -216,6 +265,9 @@ def compare_reading(
                 candidate.change = "unchanged"
             candidate.introduces = old.introduces if candidate.change == "new" else None
             candidate.added_sku_names = _added_skus(old, candidate)
+            candidate.retirement_added = candidate.retires_on is not None and (
+                old.retires_on is None or old.retirement_added
+            )
         elif candidate.change == "new":
             known = _model_key(listing.model) in known_models
             candidate.introduces = "version" if known else "model"
@@ -229,6 +281,7 @@ def compare_reading(
                 listed=False,
                 change="deploymentOnly" if old.change == "deploymentOnly" else "unlisted",
             )
+            missing.display_name = old.display_name
             current[missing.proposal_id] = missing
             by_triple[_triple(old.model)].append(missing)
 
@@ -293,12 +346,14 @@ class ModelLifecycleService:
         environments: EnvironmentRepository,
         cost_centers: CostCenterRepository,
         sources: Sequence[LifecycleSource],
+        clock: Callable[[], datetime] = utc_now,
     ) -> None:
         self._repository = repository
         self._gateways = gateways
         self._environments = environments
         self._cost_centers = cost_centers
         self._sources = tuple(sources)
+        self._clock = clock
         self._listeners: list[DiscoveryListener] = []
 
     def add_listener(self, listener: DiscoveryListener) -> None:
@@ -375,9 +430,8 @@ class ModelLifecycleService:
             return None
         return run
 
-    @staticmethod
-    def _run_view(run: DiscoveryRun | None) -> DiscoveryRun | None:
-        if run and run.status == "running" and utc_now() - run.started_at >= _TIMEOUT:
+    def _run_view(self, run: DiscoveryRun | None) -> DiscoveryRun | None:
+        if run and run.status == "running" and self._clock() - run.started_at >= _TIMEOUT:
             return run.model_copy(
                 update={
                     "status": "interrupted",
@@ -409,6 +463,7 @@ class ModelLifecycleService:
         reader = self._source(endpoint)
         if reader is None:
             raise ValidationError(unsupported_reason(endpoint))
+        reader.admit(actor, endpoint)
         source = reader.describe(endpoint)
         head_id = _head_id(endpoint, source)
         run_id = deterministic_id(
@@ -432,7 +487,7 @@ class ModelLifecycleService:
             request_id=request_id,
             actor_object_id=actor.object_id,
             source=source,
-            started_at=utc_now(),
+            started_at=self._clock(),
         )
         next_head = DiscoveryHead(
             id=head_id,
@@ -443,7 +498,7 @@ class ModelLifecycleService:
             complete_run_id=head.complete_run_id if head else None,
         )
         try:
-            await self._repository.save_lifecycle([run, next_head])
+            await self._save(endpoint, [run, next_head])
         except ConflictError:
             if await self._repository.get_lifecycle(DiscoveryRun, actor.tenant_id, run_id):
                 return await self._retry(endpoint, run_id)
@@ -457,13 +512,16 @@ class ModelLifecycleService:
             raise ConflictError("Discovery was superseded; reload the endpoint")
         run = claimed_run
         rows: list[DiscoveryRow] = []
+        confirm: Confirm | None = None
         try:
             async with asyncio.timeout(_TIMEOUT.total_seconds()):
-                run, rows = await self._collect(
-                    reader, endpoint, run, claimed_head.complete_run_id
+                run, rows, confirm = await self._collect(
+                    actor, reader, endpoint, run, claimed_head.complete_run_id
                 )
                 for chunk in batched(rows, 40):
-                    await self._repository.save_lifecycle(list(chunk))
+                    await self._save(endpoint, list(chunk), confirm=confirm)
+        except _ReadOutdated as outdated:
+            run = _not_used(run, outdated)
         except TimeoutError:
             run = run.model_copy(
                 update={
@@ -477,7 +535,7 @@ class ModelLifecycleService:
             or _head_id(current, self._described(current)) != head_id
         ):
             raise ConflictError("The endpoint registration or connection changed during discovery")
-        if utc_now() - run.started_at >= _TIMEOUT and run.status == "complete":
+        if self._clock() - run.started_at >= _TIMEOUT and run.status == "complete":
             run = run.model_copy(
                 update={
                     "status": "interrupted",
@@ -486,14 +544,22 @@ class ModelLifecycleService:
                     ],
                 }
             )
-        run = run.model_copy(update={"completed_at": utc_now(), "updated_at": utc_now()})
-        if run.status == "complete":
-            claimed_head.complete_run_id = run.id
-        claimed_head.updated_at = utc_now()
-        await self._repository.save_lifecycle(
-            [run, claimed_head],
-            self._audit(actor, f"modelDiscovery.{run.status}", endpoint_id, run.id),
-        )
+        run = run.model_copy(update={"completed_at": self._clock(), "updated_at": self._clock()})
+        claimed_head.updated_at = self._clock()
+
+        async def finish(run: DiscoveryRun, confirm: Confirm | None = None) -> None:
+            head = claimed_head
+            if run.status == "complete":
+                head = claimed_head.model_copy(update={"complete_run_id": run.id})
+            audit = self._audit(actor, f"modelDiscovery.{run.status}", endpoint_id, run.id)
+            await self._save(endpoint, [run, head], audit, confirm=confirm)
+
+        try:
+            await finish(run, confirm if run.status == "complete" else None)
+        except _ReadOutdated as outdated:
+            # The last complete read stays the one that's shown.
+            run = _not_used(run, outdated)
+            await finish(run)
         if run.status == "complete":
             for listener in self._listeners:
                 try:
@@ -511,15 +577,16 @@ class ModelLifecycleService:
 
     async def _collect(
         self,
+        actor: Actor,
         reader: LifecycleSource,
         endpoint: ModelEndpoint,
         run: DiscoveryRun,
         baseline_id: str | None,
-    ) -> tuple[DiscoveryRun, list[DiscoveryRow]]:
+    ) -> tuple[DiscoveryRun, list[DiscoveryRow], Confirm | None]:
         try:
-            reading = await reader.read(endpoint)
+            reading = await reader.read(actor, endpoint)
         except DomainError as exc:
-            return run.model_copy(update={"status": "failed", "findings": [exc.message]}), []
+            return run.model_copy(update={"status": "failed", "findings": [exc.message]}), [], None
         run.source = reading.source
         catalog, deployments = reading.catalog, reading.deployments
         if catalog is not None:
@@ -536,7 +603,7 @@ class ModelLifecycleService:
                 )
                 if error
             ]
-            return run, []
+            return run, [], None
         baseline_run = await self._run(endpoint, baseline_id)
         # Account kind/region changes start a new baseline, not a bulk disappearance.
         same_source = bool(
@@ -554,8 +621,61 @@ class ModelLifecycleService:
             run, catalog, deployments, baseline, first=not same_source
         )
         run.status = "complete" if complete else "partial"
-        run.findings = findings
-        return run, rows
+        run.findings = [*reading.notes, *findings]
+        return run, rows, reading.confirm
+
+    async def _save(
+        self,
+        endpoint: ModelEndpoint,
+        records: list[LifecycleRecord],
+        audit: AuditEvent | None = None,
+        *,
+        confirm: Confirm | None = None,
+    ) -> None:
+        """Save discovery records, unless they'd outlive an endpoint reached with a key.
+
+        Removing such an endpoint holds the same lease while it deletes them. So a save comes before
+        that and is deleted, or finds the endpoint gone and saves nothing. Turning its list reading
+        on or off holds the lease too, so ``confirm`` can't be overtaken by that before the save.
+        Each step has a limit, and the lease is renewed just before the write.
+        """
+
+        if not endpoint.uses_backend_key():
+            await self._repository.save_lifecycle(records, audit)
+            return
+        tenant_id, scope = endpoint.tenant_id, model_list_scope(endpoint.id)
+        async with scope_lease(
+            self._gateways,
+            tenant_id,
+            scope,
+            busy_message="Someone is removing this endpoint or saving its model list. Try again.",
+        ) as owner:
+            try:
+                async with asyncio.timeout(LEASED_CHECK_SECONDS):
+                    current = await self._repository.get_endpoint(tenant_id, endpoint.id)
+                    gone = current is None or current.created_at != endpoint.created_at
+                    if confirm is not None and not gone:
+                        await confirm()
+                if not gone:
+                    await keep_lease(self._gateways, tenant_id, scope, owner)
+            except (DomainError, TimeoutError) as error:
+                message = (
+                    error.message
+                    if isinstance(error, DomainError)
+                    else "MOSAIC couldn't check the endpoint in time, so it saved nothing."
+                )
+                raise (
+                    _ReadOutdated(message) if confirm is not None else ConflictError(message)
+                ) from None
+            if gone:
+                raise NotFoundError("The endpoint was removed, so MOSAIC saved nothing more for it")
+            try:
+                async with asyncio.timeout(LEASED_WRITE_SECONDS):
+                    await self._repository.save_lifecycle(records, audit)
+            except TimeoutError:
+                raise UpstreamError(
+                    "MOSAIC couldn't tell whether this was saved in time. Reload the page."
+                ) from None
 
     async def _snapshot(
         self, endpoint: ModelEndpoint
@@ -596,6 +716,9 @@ class ModelLifecycleService:
         *,
         current: bool,
     ) -> ProposalSummary:
+        # A draft is judged against what was read, then shown beside what is declared now.
+        status = self._context_status(endpoint, evidence, row, context, estate, current=current)
+        row = _with_declarations(endpoint, row)
         names = {deployment.name.casefold() for deployment in row.deployments}
         pools = []
         for pool in estate.pools if names else []:
@@ -645,9 +768,12 @@ class ModelLifecycleService:
             ],
             pools=sorted(pools, key=lambda pool: pool.display_name.casefold()),
             context_revision=context.revision if context else 0,
-            context_status=self._context_status(
-                endpoint, evidence, row, context, estate, current=current
-            ),
+            context_status=status,
+            display_name=row.display_name,
+            released_on=row.released_on,
+            deprecated_on=row.deprecated_on,
+            retires_on=row.retires_on,
+            retirement_added=row.retirement_added,
         )
 
     def _context_status(
@@ -691,6 +817,7 @@ class ModelLifecycleService:
                     endpoint, complete, row, by_id.get(row.proposal_id), estate, current=current
                 )
                 for row in rows
+                if not _withdrawn_declaration(endpoint, row)
             ]
             items.sort(
                 key=lambda item: (
@@ -872,7 +999,8 @@ class ModelLifecycleService:
             evidence_run_id=evidence.id,
             evidence_digest=digest,
         )
-        await self._repository.save_lifecycle(
+        await self._save(
+            endpoint,
             [saved, head],
             self._audit(
                 actor, "modelProposal.contextSaved", saved.id, f"{saved.id}:{saved.revision}"

@@ -197,7 +197,8 @@ section describes the Commercial route.
 
 The first standalone AWS route is deliberately bounded: explicitly declare
 `anthropic.claude-sonnet-5` at `https://bedrock-mantle.us-east-1.api.aws` with the Anthropic
-Messages shape and an operator-managed API key. It requires a v2 APIM gateway and governed
+Messages shape and an API key, which MOSAIC can
+[renew](model-endpoints.md#renew-a-bedrock-key-automatically). It requires a v2 APIM gateway and governed
 access. It does not add discovery, SigV4, inference-profile routing, another grant system or a
 generic-provider adapter. The existing Claude pool path is unchanged.
 

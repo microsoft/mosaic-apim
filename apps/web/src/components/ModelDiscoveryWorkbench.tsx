@@ -1,15 +1,18 @@
 import { Badge, Button, MessageBar, MessageBarBody, MessageBarTitle, ToggleButton } from '@fluentui/react-components'
 import {
-  ArrowLeftRegular, ArrowSyncRegular, CheckmarkCircleFilled, ChevronDownRegular, ChevronRightRegular,
-  CircleRegular, DismissCircleRegular, WarningRegular,
+  ArrowLeftRegular, ArrowSyncRegular, ChevronDownRegular, ChevronRightRegular,
 } from '@fluentui/react-icons'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { useMosaicApi } from '../api'
+import { keyCheckCompany } from '../provider-key-check'
+import { declaredSince, hasRecord, LISTED_IS_NOT_PROOF, listChange } from '../provider-model-list'
 import { formatTimestamp } from '../publication-state'
 import type { ModelEndpoint, ModelProposalDetail, ModelProposalSummary } from '../types'
 import { EmptyState, ErrorState, Loading } from './AsyncState'
+import { Fact } from './DiscoveryFact'
 import { ModelDiscoveryDraft } from './ModelDiscoveryDraft'
+import { DeclaredSinceFacts, ListedModelFacts, ListEvidence, ModelListSwitch } from './ProviderModelList'
 import { WorkspaceLeaveGuard } from './WorkspaceLeaveGuard'
 import styles from './ModelDiscoveryWorkbench.module.css'
 
@@ -34,21 +37,12 @@ const drafts = {
 const GENERALLY_AVAILABLE = 'GenerallyAvailable'
 
 type Filter = 'all' | 'review' | 'deployed' | 'unlisted'
-const filters: { key: Filter; label: string; test: (item: ModelProposalSummary) => boolean }[] = [
-  { key: 'all', label: 'All versions', test: () => true },
+const filters: { key: Filter; label: string; listLabel?: string; test: (item: ModelProposalSummary) => boolean }[] = [
+  { key: 'all', label: 'All versions', listLabel: 'All models', test: () => true },
   { key: 'review', label: 'New or changed', test: item => item.change === 'new' || item.change === 'changed' },
-  { key: 'deployed', label: 'Deployed', test: item => item.deploymentStatus === 'observed' },
-  { key: 'unlisted', label: 'Not in catalog', test: item => !item.listed },
+  { key: 'deployed', label: 'Deployed', listLabel: 'Declared', test: item => item.deploymentStatus === 'observed' },
+  { key: 'unlisted', label: 'Not in catalog', listLabel: 'Not on the list', test: item => !item.listed },
 ]
-
-type FactState = 'yes' | 'no' | 'unknown' | 'gone'
-function Fact({ state, children, detail }: { state: FactState; children: ReactNode; detail?: ReactNode }) {
-  const Icon = { yes: CheckmarkCircleFilled, no: CircleRegular, unknown: WarningRegular, gone: DismissCircleRegular }[state]
-  return <span className={styles.fact}>
-    <Icon className={styles[state]} aria-hidden />
-    <span>{children}{detail && <small>{detail}</small>}</span>
-  </span>
-}
 
 function VersionFacts({ item }: { item: ModelProposalSummary }) {
   const applied = item.publications.filter(publication => publication.appliedApiRecorded).length
@@ -68,9 +62,19 @@ function VersionFacts({ item }: { item: ModelProposalSummary }) {
         : unconfirmed ? 'Not confirmed' : item.publications.length ? 'Saved, not applied' : 'Not published'}</Fact></td>
     <td><Fact state={applied || pooled ? 'yes' : unconfirmed ? 'unknown' : 'no'}>
       {applied || pooled ? 'By existing grants' : unconfirmed ? 'Not confirmed' : 'No access'}</Fact></td>
-    <td>{item.contextStatus === 'notSaved' ? <span className={styles.muted}>None</span>
-      : <Badge appearance="tint" color={drafts[item.contextStatus].color}>{drafts[item.contextStatus].label}</Badge>}</td>
   </>
+}
+
+function DraftCell({ item }: { item: ModelProposalSummary }) {
+  return <td>{item.contextStatus === 'notSaved' ? <span className={styles.muted}>None</span>
+    : <Badge appearance="tint" color={drafts[item.contextStatus].color}>{drafts[item.contextStatus].label}</Badge>}</td>
+}
+
+function VersionName({ item, company }: { item: ModelProposalSummary; company: string | null }) {
+  if (!company) return <span><strong>{item.model.modelName}</strong>{' '}
+    <small>{item.model.modelPublisher ?? item.model.modelFormat} · {item.model.modelVersion}</small></span>
+  return <span><strong>{item.displayName ?? item.model.modelName}</strong>{' '}
+    {item.displayName && <small>{item.model.modelName}</small>}</span>
 }
 
 function Evidence({ proposal }: { proposal: ModelProposalDetail }) {
@@ -118,7 +122,12 @@ export function ModelDiscoveryWorkbench({ endpoint, onClose }: { endpoint: Model
   const latest = list.data?.latestAttempt
   const historical = Boolean(list.data?.lastComplete && !list.data.evidenceCurrent)
   const busy = discover.isPending
-  const items = list.data?.items ?? []
+  // A provider reached with its own API key has a list to read, not an account.
+  const company = keyCheckCompany(endpoint.provider)
+  const reads = !company || endpoint.modelList?.enabled === true
+  const recorded = list.data?.items ?? []
+  const items = company && list.data?.lastComplete ? [...recorded, ...declaredSince(endpoint, recorded)] : recorded
+  const columns = company ? 6 : 7
   const shown = items.filter(filters.find(item => item.key === filter)!.test)
   function startDiscovery() {
     if (latest?.status === 'running') { void cache.invalidateQueries({ queryKey: listKey }); return }
@@ -131,25 +140,32 @@ export function ModelDiscoveryWorkbench({ endpoint, onClose }: { endpoint: Model
     <header className={styles.header}>
       <div>
         <h2 id="model-discovery-title">Discover model changes</h2>
-        <p>{endpoint.name} · {endpoint.provider === 'azureAiFoundry' ? 'Azure AI Foundry' : endpoint.provider === 'azureOpenAi' ? 'Azure OpenAI' : 'Registered endpoint'}.
-          {' '}Discovery and drafts never deploy, publish, or give anyone access.</p>
+        <p>{endpoint.name} · {company ? `${company} API` : endpoint.provider === 'azureAiFoundry' ? 'Azure AI Foundry' : endpoint.provider === 'azureOpenAi' ? 'Azure OpenAI' : 'Registered endpoint'}.
+          {' '}Discovery and drafts never {company ? 'declare' : 'deploy'}, publish, or give anyone access.</p>
       </div>
-      {list.data?.supported && <Button appearance="primary" icon={<ArrowSyncRegular />} aria-busy={busy} disabled={busy}
+      {list.data?.supported && reads && <Button appearance="primary" icon={<ArrowSyncRegular />} aria-busy={busy} disabled={busy}
         onClick={() => requestLeave(startDiscovery)}
       >{busy ? 'Discovering changes…' : latest?.status === 'running' ? 'Check discovery status' : 'Discover changes'}</Button>}
     </header>
+    {company && <ModelListSwitch endpoint={endpoint} company={company} />}
     {list.isPending && <Loading label="Loading saved discovery" />}
     {list.isError && <ErrorState error={list.error} />}
     {discover.isError && <ErrorState context="action" title="MOSAIC could not complete discovery" error={discover.error} />}
     {latest && <MessageBar intent={latest.status === 'complete' ? 'info' : 'warning'} layout="multiline">
       <MessageBarBody><MessageBarTitle>{outcomes[latest.status]}</MessageBarTitle>
         {formatTimestamp(latest.startedAt)}. {historical && 'Showing the last complete read. Drafts can’t be saved until discovery completes.'}
+        {company && list.data?.lastComplete && (reads ? LISTED_IS_NOT_PROOF
+          : `Reading is turned off, so this is the last list MOSAIC read. ${LISTED_IS_NOT_PROOF}`)}
         {latest.findings.map(finding => <p key={finding}>{finding}</p>)}
       </MessageBarBody>
     </MessageBar>}
     {list.data && !items.length && <EmptyState title={!list.data.supported ? 'Discovery unsupported' :
+      !reads ? "MOSAIC doesn't read this endpoint's model list" :
       list.data.lastComplete ? 'No model versions observed' : latest ? 'No complete discovery yet' : 'No discovery recorded'}>
       {!list.data.supported ? list.data.unsupportedReason ?? 'Use an Azure OpenAI or Foundry endpoint registered by resource ID.' :
+        !reads ? `Turn it on above to see what ${company} lists beside the models you declared. Until then, declare model IDs on the endpoint.` :
+        company ? list.data.lastComplete ? `${company} listed no models, and none are declared.`
+          : `Choose Discover changes to read ${company}'s model list. Opening this page only shows MOSAIC's saved records.` :
         list.data.lastComplete ? 'The last complete account read contained no catalog entries or matching deployments.' :
           'Choose Discover changes to read the account catalog and deployments. Opening this view only reads MOSAIC’s saved records.'}
     </EmptyState>}
@@ -157,48 +173,56 @@ export function ModelDiscoveryWorkbench({ endpoint, onClose }: { endpoint: Model
       <div className={styles.filters} role="group" aria-label="Filter versions">
         {filters.map(item => <ToggleButton key={item.key} size="small" shape="circular" checked={filter === item.key}
           onClick={() => requestLeave(() => { setFilter(item.key); setOpenId(null) })}>
-          {item.label} ({items.filter(item.test).length})</ToggleButton>)}
+          {company && item.listLabel ? item.listLabel : item.label} ({items.filter(item.test).length})</ToggleButton>)}
       </div>
       <div className={styles.tableScroll} role="region" aria-label="Discovered model versions" tabIndex={0}>
         <table className={styles.table}>
           <thead><tr>
-            <th scope="col">Model version</th><th scope="col">Change</th><th scope="col">Provider catalog</th>
-            <th scope="col">Azure deployment</th><th scope="col">Publication</th>
-            <th scope="col">Caller access</th><th scope="col">Draft</th>
+            {company ? <>
+              <th scope="col">Model</th><th scope="col">Change</th><th scope="col">Source</th>
+              <th scope="col">{company}&apos;s list</th><th scope="col">Publication</th><th scope="col">Draft</th>
+            </> : <>
+              <th scope="col">Model version</th><th scope="col">Change</th><th scope="col">Provider catalog</th>
+              <th scope="col">Azure deployment</th><th scope="col">Publication</th>
+              <th scope="col">Caller access</th><th scope="col">Draft</th>
+            </>}
           </tr></thead>
           <tbody>
             {shown.map(item => {
               const open = openId === item.id
               return <Fragment key={item.id}>
                 <tr className={open ? styles.openRow : undefined}>
-                  <th scope="row"><button type="button" className={styles.expander} aria-expanded={open}
+                  <th scope="row">{hasRecord(item) ? <button type="button" className={styles.expander} aria-expanded={open}
                     onClick={() => requestLeave(() => setOpenId(open ? null : item.id))}>
                     {open ? <ChevronDownRegular aria-hidden /> : <ChevronRightRegular aria-hidden />}
-                    <span><strong>{item.model.modelName}</strong>{' '}
-                      <small>{item.model.modelPublisher ?? item.model.modelFormat} · {item.model.modelVersion}</small></span>
-                  </button></th>
-                  <td><Badge appearance="tint" color={changeColors[item.change]}>{changes[item.change]}</Badge></td>
-                  <VersionFacts item={item} />
+                    <VersionName item={item} company={company} />
+                  </button> : <VersionName item={item} company={company} />}</th>
+                  <td><Badge appearance="tint" color={changeColors[item.change]}>{company ? listChange(item) : changes[item.change]}</Badge></td>
+                  {!company ? <VersionFacts item={item} /> : hasRecord(item) ? <ListedModelFacts item={item} company={company} />
+                    : <DeclaredSinceFacts />}
+                  <DraftCell item={item} />
                 </tr>
-                {open && <tr className={styles.expandedRow}><td className={styles.expanded} colSpan={7}><div className={styles.panel} data-workspace-editor>
+                {open && <tr className={styles.expandedRow}><td className={styles.expanded} colSpan={columns}><div className={styles.panel} data-workspace-editor>
                   {detail.isPending && <Loading label="Loading exact-version evidence" />}
                   {detail.isError && <ErrorState error={detail.error} />}
                   {detail.data && <>
                     <div>
                       <h3>Onboarding draft</h3>
-                      <p>Record what you intend for this version, then save it. Someone still has to deploy, publish, and grant access.</p>
+                      <p>{company
+                        ? 'Record what you intend for this model, then save it. Someone still has to declare it, publish it, and grant access.'
+                        : 'Record what you intend for this version, then save it. Someone still has to deploy, publish, and grant access.'}</p>
                       <ModelDiscoveryDraft key={item.id} endpoint={endpoint} proposal={detail.data} onDirty={setDirty}
                         onSaved={saved => {
                           cache.setQueryData([...listKey, saved.id], saved)
                           void cache.invalidateQueries({ queryKey: listKey, exact: true })
                         }} />
                     </div>
-                    <Evidence proposal={detail.data} />
+                    {company ? <ListEvidence proposal={detail.data} company={company} /> : <Evidence proposal={detail.data} />}
                   </>}
                 </div></td></tr>}
               </Fragment>
             })}
-            {!shown.length && <tr><td colSpan={7} className={styles.muted}>No versions match this filter.</td></tr>}
+            {!shown.length && <tr><td colSpan={columns} className={styles.muted}>No {company ? 'models' : 'versions'} match this filter.</td></tr>}
           </tbody>
         </table>
       </div>

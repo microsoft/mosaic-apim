@@ -19,6 +19,7 @@ from mosaic_api.domain import (
 from mosaic_api.errors import ConflictError
 from mosaic_api.integrations.aoai.client import CognitiveServicesClient
 from mosaic_api.integrations.aoai.lifecycle_source import AzureAccountLifecycleSource
+from mosaic_api.integrations.provider_list_source import MODEL_LISTS
 from mosaic_api.model_deployments import DeploymentModelRef
 from mosaic_api.model_lifecycle import (
     CatalogListing,
@@ -29,6 +30,7 @@ from mosaic_api.model_lifecycle import (
 )
 from mosaic_api.model_pools import ModelPool, PoolMember, PoolModel
 from mosaic_api.services import model_lifecycle
+from mosaic_api.services.directory import Actor
 from mosaic_api.services.model_lifecycle import _UNSUPPORTED_REASONS, ModelLifecycleService
 
 OLD = {"format": "OpenAI", "name": "gpt-4o", "version": "2024-08-06"}
@@ -253,7 +255,7 @@ def test_unsupported_registration_does_not_read_azure(
 
 def test_every_provider_says_why_it_cannot_be_read() -> None:
     """A new provider names its reason here, or gets a source."""
-    assert set(_UNSUPPORTED_REASONS) == set(ModelProvider)
+    assert set(_UNSUPPORTED_REASONS) | set(MODEL_LISTS) == set(ModelProvider)
 
 
 def scan(client: TestClient, base: str) -> dict[str, Any]:
@@ -405,7 +407,10 @@ def test_another_provider_plugs_in_as_a_source(
                 provider=ModelProvider.AZURE_OPENAI, api_version="1",
             )
 
-        async def read(self, endpoint: ModelEndpoint) -> SourceReading:
+        def admit(self, actor: Actor, endpoint: ModelEndpoint) -> None:
+            return None
+
+        async def read(self, actor: Actor, endpoint: ModelEndpoint) -> SourceReading:
             model = DeploymentModelRef(
                 model_format="Other", model_name="other-chat", model_version="1"
             )

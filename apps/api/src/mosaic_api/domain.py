@@ -409,11 +409,21 @@ class KeyVaultSecretId(BaseModel):
         return f"{self.vault_uri}/secrets/{self.secret_name}"
 
 
-# An Azure AI resource's keys are 32 or 84 printable characters, and an Amazon Bedrock API key is a
-# longer printable string. MOSAIC trims what was pasted around a key, then refuses anything else
+# An Azure AI resource's keys are 32 or 84 printable characters. A long-term Amazon Bedrock API key
+# is a few hundred, and a short-term one holds its AWS session, so it can run to a few thousand.
+# MOSAIC trims what was pasted around a key, then refuses anything else
 # that isn't printable ASCII, so a key with a stray line break is never stored or sent. No message
 # here ever repeats the value.
-_API_KEY_PATTERN = re.compile(r"^[\x21-\x7e]{16,512}$")
+_API_KEY_PATTERN = re.compile(r"^[\x21-\x7e]{16,}$")
+API_KEY_MAX_LENGTH = 512
+BEDROCK_KEY_MAX_LENGTH = 4096
+
+
+def api_key_rule(longest: int) -> str:
+    return (
+        f"An API key is 16 to {longest} letters, digits and symbols, with no spaces or line "
+        "breaks. Copy it again"
+    )
 
 
 def normalized_api_key(value: SecretStr) -> SecretStr:
@@ -422,11 +432,11 @@ def normalized_api_key(value: SecretStr) -> SecretStr:
     key = value.get_secret_value().strip()
     if not key:
         raise ValueError("Paste the API key")
-    if not _API_KEY_PATTERN.fullmatch(key):
-        raise ValueError(
-            "An API key is 16 to 512 letters, digits and symbols, with no spaces or line breaks. "
-            "Copy it again"
-        )
+    # Only a Bedrock key may be longer than the rest, which is checked beside the endpoint. The
+    # message names the longer limit when what was pasted could only be one.
+    if not _API_KEY_PATTERN.fullmatch(key) or len(key) > BEDROCK_KEY_MAX_LENGTH:
+        longest = BEDROCK_KEY_MAX_LENGTH if len(key) > API_KEY_MAX_LENGTH else API_KEY_MAX_LENGTH
+        raise ValueError(api_key_rule(longest))
     return SecretStr(key)
 
 
@@ -1648,6 +1658,14 @@ class SelfHostedProtectionUpdate(MosaicModel):
         return self
 
 
+class ModelListSettings(MosaicModel):
+    """Whether MOSAIC may read a keyed provider's model list, and who last decided it."""
+
+    enabled: bool = False
+    changed_by: str
+    changed_at: datetime
+
+
 class ModelEndpoint(Entity):
     """A registered provider endpoint MOSAIC reads models from.
 
@@ -1672,6 +1690,8 @@ class ModelEndpoint(Entity):
     compatible_chat: bool = Field(default=False, exclude_if=_unset)
     anthropic: AnthropicSettings | None = Field(default=None, exclude_if=_unset)
     self_hosted: SelfHostedModelSettings | None = Field(default=None, exclude_if=_unset)
+    # Unset until an administrator decides, which is off.
+    model_list: ModelListSettings | None = Field(default=None, exclude_if=_unset)
     detail_evidence: EndpointDetailEvidence | None = Field(default=None, exclude_if=_unset)
     azure_resource_id: str | None = None
     azure_cloud: Literal["commercial", "government"] = "commercial"
@@ -1712,6 +1732,9 @@ class ModelEndpoint(Entity):
             self.azure_resource_id, azure_cloud=self.azure_cloud,
             azure_connection_id=self.azure_connection_id,
         )
+
+    def reads_model_list(self) -> bool:
+        return self.model_list is not None and self.model_list.enabled
 
     def uses_backend_key(self) -> bool:
         """Whether this endpoint uses a backend secret reference.
@@ -4218,6 +4241,12 @@ class McpPublishingCapability(MosaicModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+def bedrock_key_id(endpoint_id: str) -> str:
+    """The one record of a Bedrock endpoint's key, found from the endpoint alone."""
+
+    return f"bedrockKey-{endpoint_id}"
+
+
 class CredentialReference(Entity):
     entity_type: Literal["credentialReference"] = "credentialReference"
     name: str
@@ -4609,6 +4638,20 @@ class ModelEndpointCreate(MosaicModel):
         return {**value, "endpoint": admit_private_chat_url(str(value["endpoint"])).base_url}
 
     @model_validator(mode="after")
+    def only_bedrock_keys_are_long(self) -> Self:
+        if (
+            self.api_key is not None
+            and len(self.api_key.get_secret_value()) > API_KEY_MAX_LENGTH
+            and self.provider != ModelProvider.AWS_BEDROCK
+            and not (
+                self.provider is None
+                and is_bedrock_host(urlsplit(str(self.endpoint or "")).hostname)
+            )
+        ):
+            raise ValueError(api_key_rule(API_KEY_MAX_LENGTH))
+        return self
+
+    @model_validator(mode="after")
     def validate_identification(self) -> Self:
         if self.self_hosted is not None:
             return self._validate_self_hosted(self.self_hosted)
@@ -4919,6 +4962,14 @@ class ModelEndpointUpdate(MosaicModel):
     compatible_chat: bool | None = Field(default=None, exclude_if=_unset)
     anthropic: AnthropicSettingsUpdate | None = Field(default=None, exclude_if=_unset)
     self_hosted: SelfHostedProtectionUpdate | None = Field(default=None, exclude_if=_unset)
+    read_model_list: bool | None = Field(
+        default=None,
+        exclude_if=_unset,
+        description=(
+            "Whether an administrator may have MOSAIC read this provider's model list with the "
+            "endpoint's API key. Send it on its own. Anthropic API and OpenAI API endpoints only."
+        ),
+    )
     name: str | None = Field(default=None, min_length=1, max_length=120)
     management_mode: ManagementMode | None = None
     environment_label: str | None = Field(
@@ -4964,6 +5015,11 @@ class ModelEndpointUpdate(MosaicModel):
             raise ValueError("Give a new API key or a new Key Vault secret URI, not both")
         if self.api_key is not None and self.model_fields_set - {"api_key"}:
             raise ValueError("Send a new API key on its own, without other changes")
+        if "read_model_list" in self.model_fields_set:
+            if self.read_model_list is None:
+                raise ValueError("readModelList is true or false")
+            if self.model_fields_set != {"read_model_list"}:
+                raise ValueError("Change readModelList on its own, without other changes")
         return self
 
 

@@ -71,7 +71,8 @@ applied runtime enforcement, and measured reporting are deliberately different c
   only the resources that apply created
 - [Self-hosted gateways](self-hosted-gateways.md): publish an Azure OpenAI chat model or MCP server to
   one API Management runtime in a private network. The API attaches closed and opens in stages, as
-  recorded proof runs confirm the runtime. Covered by offline tests; not proven on a live runtime
+  recorded proof runs confirm the runtime. [Proven on a live AKS runtime](e2e/self-hosted-proof.md)
+  in December 2026
 - [Self-hosted models](self-hosted-models.md): register a vLLM or NVIDIA NIM server on your own network,
   approve its exact address for one self-hosted gateway, and review its publication. Apply waits for a
   live proof

@@ -22,10 +22,10 @@ import hashlib
 import json
 import math
 import random
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from io import BytesIO, StringIO
 from typing import Any, Literal, cast
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
@@ -152,7 +152,10 @@ from mosaic_api.integrations.email import EmailAccessResult, EmailMessage, Email
 from mosaic_api.integrations.graph import DirectoryPhoto, FakeGroupManagement
 from mosaic_api.integrations.graph.fake import FakeDirectoryLookup
 from mosaic_api.integrations.graph.notifications import AdministratorDiscovery, NotificationContact
+from mosaic_api.integrations.mcp.credentials import SecretVersion
 from mosaic_api.integrations.price_updates import LATEST_URL, PriceUpdateFeed
+from mosaic_api.integrations.provider_list_source import ProviderListSource
+from mosaic_api.integrations.provider_model_list import ListedModel, ModelList, ProviderModelList
 from mosaic_api.integrations.teams import (
     TeamsHttpTransport,
     TeamsLifecycleAuthenticator,
@@ -228,6 +231,7 @@ from mosaic_api.services.analytics import AnalyticsService
 from mosaic_api.services.approval_ai import APPROVAL_CONTRACT, AdvisoryContract
 from mosaic_api.services.approval_events import GrantNotificationRecipientResolver
 from mosaic_api.services.attribution import AttributionService
+from mosaic_api.services.bedrock_keys import BedrockKeyService
 from mosaic_api.services.budget_gate import BlockedListGate
 from mosaic_api.services.budgets import BudgetService
 from mosaic_api.services.cost_center_change_requests import CostCenterChangeRequestService
@@ -276,6 +280,7 @@ from scripts.screenshots.demo_fakes import (
     PARTNER_GATEWAY_RESOURCE_ID,
     UNCONFIRMED_AI_RESOURCE_ID,
     DemoApim,
+    DemoAws,
     DemoBotTokens,
     DemoLogs,
     DemoTeamsProvider,
@@ -710,6 +715,14 @@ async def _demo_model_key(_secret_uri: str) -> str:
     return "demo-foundry-key-not-a-real-key"
 
 
+def _demo_key_versions(store: FakeKeyStore) -> Callable[[str], Awaitable[SecretVersion]]:
+    async def read(secret_uri: str) -> SecretVersion:
+        # A secret the estate only names holds the same made-up key, with no dates.
+        return store.newest(secret_uri) or SecretVersion(SecretStr(await _demo_model_key("")))
+
+    return read
+
+
 async def _demo_key_check(_origin: str, _key: str) -> KeyCheckResult:
     # The partner's Foundry resource accepts the key, as its real counterpart would.
     return KeyCheckResult(KeyCheckOutcome.ACCEPTED, 200)
@@ -957,6 +970,8 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         principal_id=MOSAIC_PRINCIPAL_ID,
         environment_repository=state.environment_repository,
     )
+    key_store = build_key_store()
+    demo_aws = DemoAws()
     endpoints = ModelEndpointService(
         state.model_endpoint_repository,
         gateway_repository=state.gateway_repository,
@@ -973,7 +988,18 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         secret_resolver=_demo_model_key,
         key_probe=_demo_key_check,
         vault_locator=KeyVaultLocator(vault_arm, known_vault_ids=[KEY_VAULT_ID]),
-        key_store=build_key_store(),
+        key_store=key_store,
+    )
+    bedrock_keys = BedrockKeyService(
+        state.model_endpoint_repository,
+        state.gateway_repository,
+        secret_reader=_demo_key_versions(key_store),
+        key_store=key_store,
+        sign_in=demo_aws,
+        key_check=demo_aws,
+        client_factory=lambda resource: ApimClient(gateway_client(resource), resource),
+        writer_factory=lambda resource: ApimWriter(gateway_client(resource), resource),
+        tenant_id=TENANT_ID,
     )
     # Every gateway MOSAIC manages holds the list of cost centers whose budgets block their calls.
     blocked_list = BlockedListGate(
@@ -1023,6 +1049,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
     state.directory_service = directory
     state.gateway_service = gateways
     state.model_endpoint_service = endpoints
+    state.bedrock_key_service = bedrock_keys
     state.model_deployment_service = ModelDeploymentService(
         state.model_endpoint_repository,
         gateway_repository=state.gateway_repository,
@@ -1047,7 +1074,14 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
                     gov_ai_arm if resource.azure_cloud == "government" else ai_arm, resource
                 ),
                 connections.validate_resource,
-            )
+            ),
+            # The demo has no client that could reach a provider, so its lists are invented here.
+            ProviderListSource(
+                DemoModelLists().read,
+                endpoints.provider_key,
+                endpoints.provider_secret,
+                state.model_endpoint_repository.get_endpoint,
+            ),
         ],
     )
     state.publishing_service = publishing
@@ -4344,6 +4378,46 @@ def build_settings(cors_origins: list[str]) -> Settings:
         model_onboarding_enabled=False,
         billing_refresh_enabled=False,
     )
+
+
+class DemoModelLists:
+    """Stands in for a provider's model list. It sends nothing, and every date is invented.
+
+    The first read of an address is the earlier list. Later ones have a new model, and a
+    retirement date that wasn't there before.
+    """
+
+    def __init__(self) -> None:
+        self._read: set[str] = set()
+
+    async def read(
+        self,
+        listing: ProviderModelList,
+        origin: str,
+        key: str,
+        allow: Callable[[], Awaitable[None]],
+    ) -> ModelList:
+        await allow()
+        first = origin not in self._read
+        self._read.add(origin)
+        if listing.model_format != "Anthropic":
+            return ModelList([ListedModel("gpt-4.1", released_on=date(2026, 1, 15))])
+        models = [
+            ListedModel("claude-opus-5-6", "Claude Opus 5.6", "active", date(2026, 10, 6)),
+            ListedModel("claude-sonnet-5-6", "Claude Sonnet 5.6", "active", date(2026, 10, 6)),
+            ListedModel("claude-haiku-5-5", "Claude Haiku 5.5", "active", date(2026, 8, 4)),
+            ListedModel("claude-sonnet-4-5", "Claude Sonnet 4.5", "active", date(2025, 9, 29))
+            if first
+            else ListedModel(
+                "claude-sonnet-4-5", "Claude Sonnet 4.5", "deprecated", date(2025, 9, 29),
+                date(2026, 12, 1), date(2027, 2, 14),
+            ),
+        ]
+        if not first:
+            models.insert(
+                0, ListedModel("claude-fable-5-2", "Claude Fable 5.2", "active", date(2026, 12, 15))
+            )
+        return ModelList(models)
 
 
 def origins_for(port: int) -> list[str]:

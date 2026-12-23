@@ -212,7 +212,7 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-register-bedrock.png" alt="Bedrock registration that asks which gateways will call the endpoint, with four Guided release stages and operator-managed key guidance">
+      <img src="images/screenshots/console-register-bedrock.png" alt="Bedrock registration that asks which gateways will call the endpoint, with four Guided release stages and guidance on short-term keys">
       <p><b>Register Bedrock.</b> Choose which gateways will call the endpoint, then save it and its
       declared models without calling AWS. Registration is separate from reviewed publication,
       access grants and usable connections.</p>
@@ -234,7 +234,7 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
     <td width="50%" valign="top">
       <img src="images/screenshots/console-anthropic-endpoint.png" alt="A Claude endpoint's page with a Check key button, US processing required, and a key that has not been checked yet">
       <p><b>Anthropic API endpoint.</b> MOSAIC sends the key to Anthropic only when an administrator
-      chooses <b>Check key</b>, and says until then that it hasn't been checked. US processing is
+      asks, and says until <b>Check key</b> is chosen that it hasn't been checked. US processing is
       changed here too.</p>
     </td>
   </tr>
@@ -243,6 +243,18 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       <img src="images/screenshots/console-register-anthropic-keyless.png" alt="The Anthropic API tab with signing in without a key chosen, the IDs of a sign-in rule, and a list of gateways with one ticked">
       <p><b>Sign in to Anthropic without a key.</b> The gateway uses its own Azure identity. An
       administrator gives the ID of their sign-in rule at Anthropic, and ticks the gateways it covers.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-model-list-turn-on.png" alt="A dialog asking whether to let MOSAIC read Anthropic's model list, saying what is sent, what is kept, and that it is never sent on a schedule">
+      <p><b>Read a provider's model list.</b> It's off for each endpoint until an administrator reads what
+      is sent and kept, and turns it on.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-model-list.png" alt="Table of Claude models labelled as listed by Anthropic, declared by you, or both, with one new model and one with a retirement date">
+      <p><b>Listed and declared models.</b> See which models the provider lists and which you declared,
+      what is new, and what is being retired.</p>
     </td>
   </tr>
   <tr>

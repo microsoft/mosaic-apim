@@ -79,6 +79,12 @@ class Actor:
     name: str | None = None
     username: str | None = None
 
+    @property
+    def is_system(self) -> bool:
+        """Whether MOSAIC itself is acting, not a signed-in person."""
+
+        return self.object_id.startswith("system:")
+
 
 async def find_unique_principal(
     repository: DirectoryRepository, tenant_id: str, object_id: str

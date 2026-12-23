@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import Protocol
 
 from mosaic_api.appearance import AppearanceSettings
+from mosaic_api.bedrock_key_lifecycle import BedrockKeyRecord
 from mosaic_api.billing_pricing import (
     BillingAcquisitionRun,
     BillingConnection,
@@ -48,7 +49,12 @@ from mosaic_api.domain import (
 )
 from mosaic_api.environments import EnvironmentCatalog, EnvironmentUsage
 from mosaic_api.model_deployments import ModelDeploymentPlan, ModelDeploymentRun
-from mosaic_api.model_lifecycle import DiscoveryRow, LifecycleRecord, SavedProposalContext
+from mosaic_api.model_lifecycle import (
+    DeletedLists,
+    DiscoveryRow,
+    LifecycleRecord,
+    SavedProposalContext,
+)
 from mosaic_api.model_pools import ModelPool
 from mosaic_api.notifications import NotificationEvent
 from mosaic_api.observed import ObservedEndpointEntity, ObservedEntity
@@ -446,6 +452,13 @@ class ModelLifecycleRepository(Protocol):
         self, tenant_id: str, endpoint_id: str
     ) -> list[SavedProposalContext]: ...
 
+    async def delete_lifecycle(self, tenant_id: str, endpoint_id: str) -> DeletedLists:
+        """Delete every read, version and draft recorded for one endpoint.
+
+        Safe to repeat: after an interruption, it deletes and counts what is left.
+        """
+        ...
+
     async def save_lifecycle(
         self, records: list[LifecycleRecord], audit: AuditEvent | None = None
     ) -> None:
@@ -498,6 +511,18 @@ class ModelEndpointRepository(EndpointStateRepository, ModelLifecycleRepository,
     async def save_credential(
         self, credential: CredentialReference, audit_event: AuditEvent
     ) -> CredentialReference: ...
+
+    async def get_bedrock_key(
+        self, tenant_id: str, endpoint_id: str
+    ) -> BedrockKeyRecord | None: ...
+
+    async def list_bedrock_keys(self, tenant_id: str) -> list[BedrockKeyRecord]: ...
+
+    async def save_bedrock_key(
+        self, record: BedrockKeyRecord, audit_event: AuditEvent | None = None
+    ) -> BedrockKeyRecord:
+        """Create the record, or replace the version that was read. A stale one is a conflict."""
+        ...
 
     async def save_endpoint_sync_run(self, run: ModelEndpointSyncRun) -> ModelEndpointSyncRun: ...
 

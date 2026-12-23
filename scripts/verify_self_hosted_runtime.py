@@ -51,6 +51,8 @@ WRONG_RUNTIME = ("This API is not available on this gateway.",
 # refusal, and those can lift on their own, so they never show that access is gone.
 MODEL_LOOKUP_REFUSAL = "Model access denied."
 BUDGET_MESSAGE = "has used its monthly budget"
+# The gateway refuses a call that would go over as well as one made after the quota is spent.
+TOKEN_QUOTA_MESSAGES = ("Token quota is exceeded", "Token quota will exceed")
 FENCE_CONFIRMATIONS = 3
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,128}")
 OPERATION = re.compile(r"(?:/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+")
@@ -639,7 +641,7 @@ class Verifier:
             )
             if response.status_code == 403 and message.startswith(mcp.QUOTA_MESSAGE):
                 kind = "callQuota"
-            elif response.status_code == 403 and message.startswith("Token quota is exceeded"):
+            elif response.status_code == 403 and message.startswith(TOKEN_QUOTA_MESSAGES):
                 kind = "tokenQuota"
             if kind is None:
                 raise VerificationFailed(
