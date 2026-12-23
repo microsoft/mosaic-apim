@@ -35,7 +35,8 @@ The maintainer agreed to let it read this list too, knowing that:
 - every key made from the role could then read the list, because a short-term key gets its role's permissions.
 
 A role is still refused for a second endpoint or for billing. The permissions policy MOSAIC writes has the two
-actions only for the role reading is turned on for, not for one that would replace it.
+actions only for the role reading is turned on for, while the renewal it was agreed to for is still on. A role that
+would replace it doesn't get them.
 
 **It's off until an administrator turns it on, for the role they were shown.** The page shows the role's whole
 ARN, because roles in two accounts can share a name, and sends it. MOSAIC refuses if another role renews the key by
@@ -44,12 +45,14 @@ renewal stops reading until someone turns it on again, even if the same role com
 on again is a new decision too, so a read that began before it is never saved.
 
 **The last list stays until another replaces it.** If another role is agreed to, the earlier role's list is shown
-until the new one's has been read in full. That first list is a new baseline, because the role may belong to
-another AWS account.
+until the new one's has been read in full. No draft can be saved from it, because it may be another AWS account's.
+For the same reason, the new role's first list is a new baseline.
 
 **Everything is checked again immediately before the sign-in and before each request:** the switch, the role that
-renews the key now, who is asking, and that the endpoint is the same registration at the same address. The same
-checks run while the list is saved, under the lease from ADR 0051.
+renews the key now, who is asking, and that the endpoint is the same registration at the same address. The check
+before the sign-in comes after Microsoft Entra has given MOSAIC its token, because that can take a while. The same
+checks run while the list is saved, under the lease from ADR 0051. The switch itself is decided under that lease, so
+turning it off can't be undone by someone who began turning it on earlier.
 
 **The requests can only go to AWS.** MOSAIC builds the address from the region in the endpoint's own Bedrock
 host, and refuses an endpoint whose stored address isn't one. Redirects aren't followed. The AWS session is held in
@@ -65,8 +68,10 @@ and MOSAIC can't declare one.
 **A declared ID is joined to its model by AWS's own profile list,** never by comparing names. If a profile names a
 model that the region's list leaves out, the model is shown with no name or status.
 
-**Automation is locked out twice,** as in ADR 0051. The source isn't in `WATCHED_PATHS`, and it refuses MOSAIC's
-own workers.
+**MOSAIC's own automation is locked out twice,** as in ADR 0051. The source isn't in `WATCHED_PATHS`, and it refuses
+MOSAIC's own workers. That doesn't mean a person is signed in. MOSAIC authorizes by app role, so an application that
+someone gave the **Admin** role can turn reading on and ask for a read, as it can for the lists in ADR 0051. The audit
+record names it as the caller.
 
 ## Alternatives considered
 

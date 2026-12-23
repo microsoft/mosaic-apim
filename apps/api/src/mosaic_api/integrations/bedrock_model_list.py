@@ -99,6 +99,9 @@ def _routes_to(profile: Mapping[str, Any]) -> set[str]:
         if match is None:
             raise IncompleteModelList("The list has an inference profile MOSAIC couldn't read.")
         found.add(match["id"])
+    if not found:
+        # AWS says a profile has at least one, so part of the answer is missing.
+        raise IncompleteModelList("The list has an inference profile without a model.")
     return found
 
 

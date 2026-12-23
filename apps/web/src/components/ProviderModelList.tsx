@@ -98,7 +98,9 @@ export function ListReadingSwitch({ endpoint, company, on, role, hint, terms, ch
 
 /** A listed or declared model's source, its place on the list, and whether it's published. */
 export function ListedModelFacts({ item, provider }: { item: ModelProposalSummary; provider: ModelProvider }) {
-  const applied = item.publications.filter(publication => publication.appliedApiRecorded).length
+  // A model's row can have several declared IDs, each published on the same gateway.
+  const applied = new Set(item.publications.filter(publication => publication.appliedApiRecorded)
+    .map(publication => publication.gatewayId)).size
   const { state, label, detail } = listedStatus(item, provider)
   return <>
     <td><span className={styles.sources}>

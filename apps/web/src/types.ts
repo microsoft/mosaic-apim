@@ -2012,6 +2012,8 @@ export interface ModelDiscoveryRun {
     location: string | null
     accountScope: string
     connectionId: string | null
+    /** The ARN of the AWS role a Bedrock endpoint's list was read with. */
+    readAs?: string | null
     apiVersion: string
   }
   rulesRevision: string

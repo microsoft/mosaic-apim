@@ -2,9 +2,10 @@
 
 Three things must hold for the sign-in and for every request, and all are checked again immediately
 before each: the endpoint's own switch is on and hasn't been touched since the read began, it was
-turned on for the role that renews the key now, and a person asked for this read. MOSAIC's
+turned on for the role that renews the key now, and an administrator asked for this read. MOSAIC's
 background workers are refused here, whatever paths
-:data:`mosaic_api.model_onboarding.WATCHED_PATHS` names.
+:data:`mosaic_api.model_onboarding.WATCHED_PATHS` names. An application with the Admin role counts
+as an administrator.
 """
 
 from collections.abc import Awaitable, Callable
@@ -140,7 +141,7 @@ class BedrockListSource:
         try:
             role = AwsRole.parse(agreed.role_arn, region=region)
             session = await self._sign_in(
-                role, region=region, name=f"mosaic-models-{endpoint.id[-12:]}"
+                role, region=region, name=f"mosaic-models-{endpoint.id[-12:]}", allow=allow
             )
         except ValueError as error:
             raise ValidationError(f"{error}.") from None

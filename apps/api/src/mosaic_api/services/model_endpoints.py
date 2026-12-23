@@ -1677,9 +1677,22 @@ class ModelEndpointService:
     ) -> ModelEndpoint:
         """Let administrators have a provider's model list read, or stop it. Reads nothing.
 
-        ``shown_role`` is the AWS role the administrator agreed to for a Bedrock endpoint.
+        ``shown_role`` is the AWS role the administrator agreed to for a Bedrock endpoint. All of it
+        is decided under the lease, from the endpoint as it is then. So a later decision never finds
+        an earlier one half made.
         """
 
+        async def decide() -> ModelEndpoint:
+            current = await self.get_endpoint(actor, endpoint.id)
+            if current.created_at != endpoint.created_at:
+                raise ConflictError("This endpoint was registered again. Reload the page.")
+            return await self._decide_model_list_reading(actor, current, enabled, shown_role)
+
+        return await self._under_list_lease(endpoint, decide)
+
+    async def _decide_model_list_reading(
+        self, actor: Actor, endpoint: ModelEndpoint, enabled: bool, shown_role: str | None
+    ) -> ModelEndpoint:
         keyed = endpoint.provider in PROVIDER_KEY_CHECKS and endpoint.uses_backend_key()
         if not keyed and not endpoint.can_have_aws_role():
             raise ValidationError(
@@ -1725,21 +1738,17 @@ class ModelEndpointService:
         )
         action = f"modelEndpoint.modelListReadingTurned{'On' if enabled else 'Off'}"
         details = {"roleArn": role} if role is not None else None
-        return await self._under_list_lease(
-            endpoint,
-            lambda: self._repository.save_endpoint(
-                endpoint.model_copy(update={"model_list": settings, "updated_at": now}),
-                self._audit(actor, action, endpoint.id, details),
-            ),
+        return await self._repository.save_endpoint(
+            endpoint.model_copy(update={"model_list": settings, "updated_at": now}),
+            self._audit(actor, action, endpoint.id, details),
         )
 
     async def renewal_in_use(self, endpoint: ModelEndpoint) -> RenewalInUse | None:
         """The AWS role that renews a Bedrock endpoint's key now, or None if none does."""
 
-        record = await self._repository.get_bedrock_key(endpoint.tenant_id, endpoint.id)
-        if record is None or not record.renews or record.role_arn is None:
-            return None
-        return RenewalInUse(record.role_arn, record.setting_id)
+        return RenewalInUse.of(
+            await self._repository.get_bedrock_key(endpoint.tenant_id, endpoint.id)
+        )
 
     async def _apart_from_list_saves[T](
         self, endpoint: ModelEndpoint, write: Callable[[], Awaitable[T]]

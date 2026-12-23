@@ -388,7 +388,7 @@ describe('AWS Bedrock, read with the role that renews its key', () => {
   }])
   const run: ModelDiscoveryRun = {
     ...evidence,
-    source: { ...evidence.source, provider: 'awsBedrock', location: 'us-west-2', accountScope: 'bedrock.us-west-2.amazonaws.com', connectionId: ROLE },
+    source: { ...evidence.source, provider: 'awsBedrock', location: 'us-west-2', accountScope: 'bedrock.us-west-2.amazonaws.com', readAs: ROLE },
   }
   const model = (id: string, overrides: Partial<ModelProposalDetail> = {}): ModelProposalDetail => ({
     ...proposal, id: `modelproposal_${id}`, model: { modelFormat: 'Anthropic', modelName: id, modelVersion: id },
@@ -514,7 +514,8 @@ describe('AWS Bedrock, read with the role that renews its key', () => {
     expect(profiles.getByText(`us.${OLD}`)).toBeVisible()
     expect(profiles.getByText('Declared by you')).toBeVisible()
     expect(profiles.queryByText(/You declared the model's own ID/)).not.toBeInTheDocument()
-    expect(screen.getByText(/us-west-2 · read with AWS role fictional-keys/)).toBeVisible()
+    // The whole ARN, as in the confirmation.
+    expect(screen.getByText(/us-west-2 · read with AWS role/)).toHaveTextContent(ROLE)
     expect(screen.getByText(/AWS says requests to this model fail after .*2027/)).toBeVisible()
   })
 
@@ -531,6 +532,42 @@ describe('AWS Bedrock, read with the role that renews its key', () => {
     expect(profiles.getByText('No longer listed')).toBeVisible()
     expect(profiles.queryByText('Listed by AWS')).not.toBeInTheDocument()
     expect(profiles.queryByText(/route to this model\./)).not.toBeInTheDocument()
+  })
+
+  it("doesn't say AWS ever listed an ID it never did", async () => {
+    const user = userEvent.setup()
+    const typo = 'us.anthropic.claude-mistyped-v1:0'
+    const unknown = model(typo, {
+      listed: false, change: 'deploymentOnly', lifecycleStatus: null, displayName: null, profiles: [],
+      deploymentStatus: 'observed', deployments: [{ name: typo, provisioningState: null }],
+    })
+    show(model(SONNET), unknown)
+    api.getModelProposal.mockResolvedValue(unknown)
+    renews(ROLE)
+    openWorkbench(bedrock(on, typo))
+    await user.click(await screen.findByRole('button', { name: new RegExp(typo) }))
+    const section = within((await screen.findByRole('heading', { name: "Not on AWS's list" })).closest('section')!)
+    expect(section.getByText(/AWS listed no model or inference profile with that ID/)).toBeVisible()
+    for (const claim of [/any more/, /No longer listed/, /model's own/, /routed to it/]) {
+      expect(screen.queryByText(claim)).not.toBeInTheDocument()
+    }
+    expect(screen.queryByRole('heading', { name: 'Inference profiles for this model' })).not.toBeInTheDocument()
+  })
+
+  it('counts gateways, not the IDs published on them', async () => {
+    const published = (name: string, gatewayId: string, appliedApiRecorded = true) =>
+      ({ gatewayId, deploymentName: name, status: 'applied', appliedApiRecorded })
+    const ids = [`us.${SONNET}`, `global.${SONNET}`]
+    const row = (...publications: ModelProposalDetail['publications']) => {
+      show(model(SONNET, { profiles: ids, deployments: ids.map(name => ({ name, provisioningState: null })), publications }))
+      renews(ROLE)
+      openWorkbench(bedrock(on, ...ids))
+    }
+    row(published(ids[0], 'gateway_a'), published(ids[1], 'gateway_a'), published(ids[1], 'gateway_c', false))
+    expect(await screen.findByText('Applied on 1 gateway')).toBeVisible()
+    cleanup()
+    row(published(ids[0], 'gateway_a'), published(ids[1], 'gateway_b'))
+    expect(await screen.findByText('Applied on 2 gateways')).toBeVisible()
   })
 
   it("doesn't call the model's own ID a profile", async () => {

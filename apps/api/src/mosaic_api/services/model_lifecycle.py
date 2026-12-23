@@ -792,6 +792,8 @@ class ModelLifecycleService:
             and latest.id == complete.id
             and complete.status == "complete"
             and complete.rules_revision == DISCOVERY_RULES_REVISION
+            # An earlier AWS role's list is still shown, but nothing new is drafted from it.
+            and complete.source.read_as == self._described(endpoint).read_as
         )
         return head, latest, complete, current
 

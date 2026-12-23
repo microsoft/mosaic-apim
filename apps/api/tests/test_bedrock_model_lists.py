@@ -4,6 +4,7 @@ AWS is always a fake transport, its answers follow AWS's API reference, and its 
 No test sends a request to AWS.
 """
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
@@ -14,9 +15,11 @@ from uuid import uuid4
 import httpx
 import pytest
 from aoai_double import FakeCognitiveServices
+from azure.core.credentials import AccessToken
 from azure.core.credentials_async import AsyncTokenCredential
 from conftest import build_endpoint_service
 from key_vault_double import FakeKeyStore
+from mosaic_api.bedrock_key_lifecycle import RenewalInUse
 from mosaic_api.domain import (
     ApiShape,
     AuditEvent,
@@ -30,7 +33,12 @@ from mosaic_api.integrations.bedrock_list_source import BedrockListSource
 from mosaic_api.integrations.bedrock_model_list import LIST_STATEMENT, BedrockCatalogReader
 from mosaic_api.integrations.billing_aws import AwsSessionCredentials, sign_aws_sigv4_headers
 from mosaic_api.integrations.provider_model_list import MAX_PAGE_BYTES, MAX_PAGES
-from mosaic_api.model_lifecycle import DiscoveryRun, ProposalList, ProposalSummary
+from mosaic_api.model_lifecycle import (
+    DiscoveryRun,
+    ProposalContextUpdate,
+    ProposalList,
+    ProposalSummary,
+)
 from mosaic_api.model_onboarding import ONBOARDING_SYSTEM_ACTOR, WATCHED_PATHS
 from mosaic_api.repositories import (
     InMemoryCostCenterRepository,
@@ -39,7 +47,6 @@ from mosaic_api.repositories import (
     InMemoryMcpEndpointRepository,
 )
 from mosaic_api.services import model_endpoints
-from mosaic_api.services.bedrock_keys import permissions_policy
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.model_lifecycle import ModelLifecycleService
 from pydantic import ValidationError as SchemaError
@@ -454,6 +461,7 @@ async def test_what_changes_between_reads(world: BedrockWorld) -> None:
 
 
 PROFILE_WITHOUT_MODELS = {"inferenceProfileId": "us.x"}
+PROFILE_WITH_NONE = profile("us.x")
 
 
 @pytest.mark.parametrize(
@@ -478,6 +486,11 @@ PROFILE_WITHOUT_MODELS = {"inferenceProfileId": "us.x"}
         ),
         (
             "/inference-profiles",
+            {"inferenceProfileSummaries": [PROFILE_WITH_NONE]},
+            "without a model",
+        ),
+        (
+            "/inference-profiles",
             {"inferenceProfileSummaries": [profile("us.x", models=[{"modelArn": "?"}])]},
             "couldn't read",
         ),
@@ -490,7 +503,7 @@ PROFILE_WITHOUT_MODELS = {"inferenceProfileId": "us.x"}
     ],
     ids=[
         "notJson", "noList", "oddEntry", "noId", "repeated", "badDate", "tooLarge", "noProfiles",
-        "noModels", "badArn", "loop", "oddToken",
+        "noModels", "emptyModels", "badArn", "loop", "oddToken",
     ],
 )
 async def test_a_partial_read_leaves_the_last_complete_one(
@@ -684,6 +697,65 @@ async def test_another_role_has_to_be_agreed_to_again(
         assert {row.change for row in (await world.rows(endpoint)).values()} == {"baseline"}
 
 
+async def test_nothing_new_is_drafted_from_an_earlier_roles_list(world: BedrockWorld) -> None:
+    """Before the new role's first read, the earlier list is only something to look at."""
+
+    endpoint = await world.endpoint()
+    await world.read(endpoint)
+    shown = await world.rows(endpoint)
+
+    async def save(revision: int) -> None:
+        row = shown[SONNET]
+        detail = await world.lifecycle.get_proposal(ACTOR, endpoint.id, row.id)
+        await world.lifecycle.save_context(
+            ACTOR, endpoint.id, row.id,
+            ProposalContextUpdate(
+                evidence_run_id=detail.evidence.id, evidence_digest=detail.evidence_digest,
+                expected_revision=revision,
+            ),
+        )
+
+    await save(0)
+    await world.renew(endpoint, OTHER_ROLE)
+    await world.turn(endpoint, on=True)
+    listed = await world.listed(endpoint)
+    assert not listed.evidence_current and {item.model.model_name for item in listed.items} == {
+        *shown
+    }
+    assert (await world.rows(endpoint))[SONNET].context_status == "outOfDate"
+    with pytest.raises(ConflictError, match="Evidence changed"):
+        await save(1)
+    await world.read(endpoint)
+    assert (await world.listed(endpoint)).evidence_current
+    await save(1)
+
+
+async def test_turning_it_off_isnt_lost_while_someone_else_turns_it_on(
+    world: BedrockWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second person sees it still off. If they're told it's off, it has to stay off."""
+
+    endpoint = await world.endpoint(on=False)
+    find = world.service.renewal_in_use
+    waiting, go_on = asyncio.Event(), asyncio.Event()
+
+    async def slowly(endpoint: ModelEndpoint) -> RenewalInUse | None:
+        waiting.set()
+        await go_on.wait()
+        return await find(endpoint)
+
+    monkeypatch.setattr(world.service, "renewal_in_use", slowly)
+    turning_on = asyncio.create_task(world.turn(endpoint, on=True, shown=ROLE))
+    await waiting.wait()
+    turning_off = asyncio.create_task(world.turn(endpoint, on=False))
+    await asyncio.wait({turning_off}, timeout=0.05)
+    go_on.set()
+    await turning_on
+    told_off = await turning_off
+    assert not told_off.reads_model_list()
+    assert not world.stored(endpoint).reads_model_list()
+
+
 async def off(world: BedrockWorld, endpoint: ModelEndpoint) -> None:
     await world.turn(endpoint, on=False)
 
@@ -751,13 +823,27 @@ async def test_a_change_during_the_read_stops_it_and_saves_nothing(
         assert world.repository._lifecycle == {}
 
 
-async def test_the_role_setup_writes_the_policy_for_the_role_it_is_asked_about(
+@pytest.mark.parametrize("change", [off, off_and_on, role_changed, renewal_off, removed])
+async def test_a_change_while_entra_answers_stops_the_sign_in(
     world: BedrockWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    change: Callable[[BedrockWorld, ModelEndpoint], Awaitable[None]],
 ) -> None:
+    """MOSAIC needs its own token first, and that can take a while."""
+
     endpoint = await world.endpoint()
-    for role, has_it in ((ROLE, True), (OTHER_ROLE, False)):
-        setup = await world.keys.service.role_setup(ACTOR, endpoint.id, role)
-        assert ("bedrock:ListFoundationModels" in setup.permissions_policy) == has_it
+    answer = Entra.get_token
+
+    async def slowly(self: Entra, *scopes: str, **options: Any) -> AccessToken:
+        await change(world, endpoint)
+        return await answer(self, *scopes, **options)
+
+    monkeypatch.setattr(Entra, "get_token", slowly)
+    try:
+        assert (await world.read(endpoint)).status == "failed"
+    except DomainError:
+        assert change is removed
+    assert world.sign_ins == [] and world.aws.requests == []
 
 
 async def test_the_key_view_says_which_renewal_is_on(world: BedrockWorld) -> None:
@@ -851,17 +937,27 @@ async def test_the_policy_has_the_two_list_actions_only_while_reading_is_on(
         "Resource": "*",
     }
 
-    def policy(endpoint: ModelEndpoint, role: str | None) -> list[Any]:
-        written = permissions_policy(endpoint, "111122223333", "us-east-1", role)
-        return cast(list[Any], written["Statement"])
-
     endpoint = await world.endpoint(url=url, on=False)
-    without = policy(endpoint, ROLE)
-    endpoint = await world.turn(endpoint, on=True)
-    assert policy(endpoint, ROLE) == [*without, LIST_STATEMENT]
+
+    async def policy(role: str | None = ROLE) -> list[Any]:
+        setup = await world.keys.service.role_setup(ACTOR, endpoint.id, role)
+        return cast(list[Any], json.loads(setup.permissions_policy)["Statement"])
+
+    without = await policy()
+    await world.turn(endpoint, on=True)
+    assert await policy() == [*without, LIST_STATEMENT]
     # Nobody agreed to give them to a role that would replace it, or to one not named yet.
-    assert policy(endpoint, OTHER_ROLE) == policy(endpoint, None) == without
-    assert policy(await world.turn(endpoint, on=False), ROLE) == without
+    assert await policy(OTHER_ROLE) == without
+    assert LIST_STATEMENT not in await policy(None)
+    await world.turn(endpoint, on=False)
+    assert await policy() == without
+    # What was agreed to ends when renewal does, even if the same role comes back.
+    await world.turn(endpoint, on=True)
+    for role in (None, ROLE):
+        await world.renew(endpoint, role)
+        assert await policy() == without
+    await world.turn(endpoint, on=True)
+    assert await policy() == [*without, LIST_STATEMENT]
     if url == MANTLE_HOST:
         # Until then, this role can do nothing on AWS's main Bedrock service.
         assert '"bedrock:' not in json.dumps([item["Action"] for item in without])

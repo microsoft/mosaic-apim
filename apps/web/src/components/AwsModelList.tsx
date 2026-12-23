@@ -57,6 +57,13 @@ export function AwsListSetting({ endpoint, aws }: { endpoint: ModelEndpoint; aws
 /** The IDs an administrator can declare to reach a model, and which of them they did. */
 export function InferenceProfiles({ endpoint, proposal }: { endpoint: ModelEndpoint; proposal: ModelProposalDetail }) {
   const declared = new Set(endpoint.declaredDeployments?.map(item => item.deploymentName))
+  if (!proposal.listed && proposal.change !== 'unlisted') {
+    return <section>
+      <h3>Not on AWS&apos;s list</h3>
+      <p>You declared {proposal.model.modelName}, and AWS listed no model or inference profile with that ID. It may be mistyped,
+        or not offered in this region.</p>
+    </section>
+  }
   return <section>
     <h3>Inference profiles for this model</h3>
     <p>{!proposal.listed
@@ -75,7 +82,7 @@ export function AwsEvidence({ proposal }: { proposal: ModelProposalDetail }) {
   const { source, catalogObservedAt } = proposal.evidence
   return <div className={bench.evidence}>
     <h4>Source and freshness</h4>
-    <p>AWS&apos;s model catalog · {source.location}{source.connectionId && ` · read with AWS role ${roleName(source.connectionId)}`}</p>
+    <p>AWS&apos;s model catalog · {source.location}{source.readAs && <> · read with AWS role <span className={styles.arn}>{source.readAs}</span></>}</p>
     <p>Read {formatTimestamp(catalogObservedAt)}, when an administrator chose Discover changes.</p>
     {proposal.retiresOn && <p>AWS says requests to this model fail after {listedDay(proposal.retiresOn)}.</p>}
     <p>{notProof('awsBedrock')} {whatIsKept('awsBedrock')}</p>

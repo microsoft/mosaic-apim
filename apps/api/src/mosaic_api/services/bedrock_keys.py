@@ -44,6 +44,7 @@ from mosaic_api.bedrock_key_lifecycle import (
     KeyOrigin,
     PendingTurnOn,
     RenewalFailure,
+    RenewalInUse,
     RenewalOutcome,
     RenewalSwitch,
     RenewedKeyView,
@@ -376,6 +377,18 @@ class BedrockKeyService:
         role = self._role(role_arn, region) if role_arn else None
         if role is not None:
             account = role.account
+        # Reading AWS's model list counts only for the role and the renewal it was agreed to for.
+        agreed = endpoint.model_list if endpoint.reads_model_list() else None
+        renewal = RenewalInUse.of(
+            await self._endpoints.get_bedrock_key(endpoint.tenant_id, endpoint.id)
+        )
+        reads_list = (
+            role is not None
+            and agreed is not None
+            and renewal is not None
+            and renewal == (agreed.role_arn, agreed.renewal_id)
+            and renewal.role_arn == role.arn
+        )
         try:
             identity = await self._sign_in.identity()
         except KeyStepError as error:
@@ -386,7 +399,7 @@ class BedrockKeyService:
             subject=identity.subject,
             trust_policy=json.dumps(trust_policy(identity, account, region), indent=2),
             permissions_policy=json.dumps(
-                permissions_policy(endpoint, account, region, role.arn if role else None),
+                permissions_policy(endpoint, account, region, reads_list=reads_list),
                 indent=2,
             ),
         )
@@ -1575,12 +1588,12 @@ def trust_policy(identity: MosaicIdentity, account: str, region: str) -> dict[st
 
 
 def permissions_policy(
-    endpoint: ModelEndpoint, account: str, region: str, role_arn: str | None = None
+    endpoint: ModelEndpoint, account: str, region: str, *, reads_list: bool = False
 ) -> dict[str, object]:
     """The least the role needs: short-term keys, for the declared models, in one region.
 
-    If this is the role reading AWS's model list is turned on for, also the two read-only actions
-    for that. A key gets its role's permissions, so a key made from the role could read it too.
+    ``reads_list`` adds the two read-only actions for AWS's model list. A key gets its role's
+    permissions, so a key made from the role could read it too.
 
     From AWS's service authorization reference, read 22 December 2026. AWS publishes no worked
     example for ``bedrock-mantle``, so this hasn't been proven against a live account.
@@ -1588,9 +1601,7 @@ def permissions_policy(
 
     partition = _partition(region)
     models = _messages_models(endpoint)
-    reading = endpoint.model_list if endpoint.reads_model_list() else None
-    agreed = reading is not None and role_arn is not None and reading.role_arn == role_arn
-    reads_list = [LIST_STATEMENT] if agreed else []
+    list_statement = [LIST_STATEMENT] if reads_list else []
     if can_check_host(str(endpoint.endpoint)):
         return {
             "Version": "2012-10-17",
@@ -1609,7 +1620,7 @@ def permissions_policy(
                     "Resource": f"arn:{partition}:bedrock-mantle:{region}:{account}:project/*",
                     "Condition": {"StringEquals": {"bedrock-mantle:Model": models}},
                 },
-                *reads_list,
+                *list_statement,
             ],
         }
     resources: list[str] = []
@@ -1637,7 +1648,7 @@ def permissions_policy(
                 "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
                 "Resource": resources,
             },
-            *reads_list,
+            *list_statement,
         ],
     }
 

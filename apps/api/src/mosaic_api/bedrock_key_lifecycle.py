@@ -226,6 +226,14 @@ class RenewalInUse(NamedTuple):
     role_arn: str
     renewal_id: str | None
 
+    @classmethod
+    def of(cls, record: "BedrockKeyRecord | None") -> "RenewalInUse | None":
+        """None if no role renews the key now."""
+
+        if record is None or not record.renews or record.role_arn is None:
+            return None
+        return cls(record.role_arn, record.setting_id)
+
 
 class BedrockKeyStatus(StrEnum):
     NOT_READ = "notRead"
