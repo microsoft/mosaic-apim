@@ -440,7 +440,7 @@ def _unescaped(refuse: str) -> list[str]:
 def scan_result() -> str:
     """C# for what the check gave."""
 
-    return f"((string)context.Variables[{literal(SCAN_VARIABLE)}])"
+    return f"(string)context.Variables[{literal(SCAN_VARIABLE)}]"
 
 
 def scan_refused() -> str:
