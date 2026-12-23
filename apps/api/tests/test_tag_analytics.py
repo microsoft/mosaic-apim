@@ -380,16 +380,22 @@ async def test_no_export_has_two_columns_with_one_header(harness: Harness, view:
 # -- a self-hosted gateway -------------------------------------------------------------------------
 
 
-async def test_a_self_hosted_gateways_tags_say_at_least(budgets: Budgets) -> None:
-    edge = Edge(budgets)
-    await edge.publish()
-    await _define(edge.harness, DEPARTMENT, PROGRAM)
-    _two_calls(edge, 17)
+async def _roll_up_tagged(edge: Edge) -> None:
+    """Read the self-hosted gateway's calls, each with a department."""
+
     for row in edge.runtime.traces:
         row.message = row.message.replace(" f=", " t=department:sales f=", 1) if (
             "mosaic-attribution" in row.message
         ) else row.message
     await edge.roll_up()
+
+
+async def test_a_self_hosted_gateways_tags_say_at_least(budgets: Budgets) -> None:
+    edge = Edge(budgets)
+    await edge.publish()
+    await _define(edge.harness, DEPARTMENT, PROGRAM)
+    _two_calls(edge, 17)
+    await _roll_up_tagged(edge)
     report = edge.harness.get("/api/v1/analytics/tags", range="30d", splitBy="department")
     rows = _rows(report)
     # Its calls carry the tag. Its tokens come for the grant, so they can't be split by it.
@@ -415,6 +421,31 @@ async def test_a_self_hosted_gateways_tags_say_at_least(budgets: Budgets) -> Non
     assert {row["May be missing calls"] for row in _export(edge.harness, "tags")} == {"true"}
     states = await edge.harness.state.usage_rollup_repository.list_runtime_rollup_states(TENANT)
     assert [state.runtime_id for state in states] == [RUNTIME]
+
+
+async def test_leftover_tokens_of_a_self_hosted_gateway_are_not_an_unrecorded_call(
+    budgets: Budgets,
+) -> None:
+    """Its tokens can't be split, so some are left when every call has a value."""
+
+    edge = Edge(budgets)
+    await edge.publish()
+    await _define(edge.harness, DEPARTMENT)
+    edge.runtime.serve(datetime(2026, 3, 18, 11, tzinfo=UTC), "call-tagged", api="edge-chat",
+                       prompt=600_000, completion=60_000)
+    await _roll_up_tagged(edge)
+    rows = _rows(edge.harness.get("/api/v1/analytics/tags", range="30d", splitBy="department"))
+    assert rows["sales"]["lastSeen"] == "2026-03-18T11:00:00Z"
+    left = rows["Not recorded"]
+    assert left["totalTokens"] >= 660_000
+    # The API Management gateway's calls have no department, and its last was at 10:00.
+    parts = {part["code"]: part for part in left["costCenters"]}
+    assert parts["RES"]["totalTokens"] >= 660_000
+    assert left["lastSeen"] == parts["RES"]["lastSeen"] == "2026-03-18T10:00:00Z"
+    for view in ("tags", "tagCostCenters"):
+        times = {row["Last seen (UTC)"] for row in _export(edge.harness, view)
+                 if row["Kind of value"] == "notRecorded"}
+        assert times == {"2026-03-18T10:00:00+00:00"}
 
 
 # -- the rollup ------------------------------------------------------------------------------------

@@ -51,7 +51,8 @@ class _Tally:
         self.metrics.add(metrics)
         self.cost = add_cost(self.cost, cost)
         self.grants.add(grant_key)
-        if metrics.last_seen is None and latest is not None:
+        # A self-hosted gateway's leftover tokens, which come with no calls, say nothing of when.
+        if metrics.requests and metrics.last_seen is None and latest is not None:
             self.unknown_until = max(self.unknown_until or latest, latest)
 
     def figures(self) -> UsageMetrics:
