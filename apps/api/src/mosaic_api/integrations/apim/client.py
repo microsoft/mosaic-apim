@@ -788,6 +788,28 @@ class ArmClient:
             await self._await_operation(response, resource_url=self._absolute(url))
         return response.status_code
 
+    async def write_once(
+        self,
+        method: str,
+        url: str,
+        *,
+        params: dict[str, str],
+        json: JsonObject | None = None,
+        if_match: str | None = None,
+        if_none_match: str | None = None,
+    ) -> int | None:
+        """Send one conditional write once, and return the status it was first answered with.
+
+        A long-running operation isn't waited for, so an error is always about the write itself and
+        never about a later poll. ``None`` means that there was nothing to delete.
+        """
+
+        response = await self._send(
+            method, url, params=params, json=json, if_match=if_match, if_none_match=if_none_match,
+            allow_not_found=method == "DELETE", retry=False,
+        )
+        return None if response is None else response.status_code
+
     async def delete(
         self,
         url: str,

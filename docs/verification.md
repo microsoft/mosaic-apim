@@ -255,20 +255,26 @@ only checks for the marker.
   `verify_pool_body.py`, which also cleans up after `measure_body_size.py`. That works too if only the marker or
   only the items are left. It refuses while another run holds the gateway, or if another script wrote the marker.
   Run one cleanup at a time: two for the same ID aren't kept apart.
+- **If the marker is gone,** clean up only with the ID of the latest run that was cut off. With an older ID,
+  `--remove` takes away whatever has its names, even if a later run left it.
 - **If a run loses the marker,** for example because someone deleted it, another run may have used the gateway at the
-  same time. The run then doesn't pass, and `verify_pool_body.py` doesn't count the gateway's load.
+  same time. The run then doesn't pass, and `verify_pool_body.py` doesn't count the gateway's load. If the marker
+  goes in the moment between the run's last look at it and its own delete, the run may not notice, because API
+  Management can answer 204 either way. The run prints what the delete was answered.
 - **Names.** `verify_pool_body.py` and `measure_body_size.py` put the ID in the name of everything they write, so
   they remove their own items even if the marker is lost. The other two use the same names every time, so they
-  remove nothing unless the marker holds their ID.
+  remove nothing unless the marker holds their ID. They check that before they remove anything, not between items.
 
-Don't delete the marker by hand while a run is going.
+Don't delete the marker by hand while a run is going. If a script says that the marker doesn't say which run it is
+from, look at its value in API Management, and delete it there once you're sure that none of these scripts is running.
 
-This relies on three things API Management does. `verify_pool_body.py` checks them at the end of its run, once its
+This relies on two things API Management does. `verify_pool_body.py` checks them at the end of its run, once its
 own items are gone. **Not run yet:**
 
 - it returns the marker's version, its `ETag`, when the marker is read;
-- it refuses a delete that names another version with a `412`, and keeps the marker;
-- it doesn't answer `204`, which means there was nothing to delete, when it deletes the marker.
+- it refuses a delete that names another version with a `412`, and keeps the marker.
+
+The run also reports which status the marker's own delete got. Any success counts, so that isn't a check.
 
 ## Models outside Azure
 

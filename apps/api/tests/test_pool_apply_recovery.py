@@ -699,6 +699,34 @@ async def test_a_removed_persons_key_stays_off_if_nothing_they_keep_needs_it(
     assert pool.key(other_key) == "active"
 
 
+@pytest.mark.parametrize("settings", [ModelAccessSettings(), KEYS_ONLY], ids=["both", "keys"])
+async def test_a_kept_model_whose_shared_key_is_in_doubt_is_not_hidden(
+    pool: Pool, settings: ModelAccessSettings
+) -> None:
+    """The key also serves the model she's losing, and nobody can say if it's on or off."""
+
+    removed, key, record = await _two_models_one_key(pool, settings)
+    before = await pool.before()
+    await pool.remove(removed)
+    await pool.estate.update(
+        pool.id, governed_access=ModelAccessSettings(keys_enabled=False, entra_enabled=True)
+    )
+    pool.apim.fail_write(f"products/{record.product_name}")
+    pool.apim.fail_write(f"subscriptions/{key}")
+
+    run = await pool.apply()
+
+    await pool.put_back(before, run)
+    assert "couldn't be suspended and may still work" in run.errors[-1]
+    lost, without = ("use a key", "a key") if settings.entra_enabled else (
+        "call this pool", "access"
+    )
+    assert f"1 grant this plan keeps may not be able to {lost} until then" in run.errors[-1]
+    kept = f"Ada ({record.models[0].public_name})"
+    said = f"Kept by this plan, but maybe without {without} until an apply succeeds: {kept}."
+    assert said in run.errors
+
+
 async def test_a_pool_governed_for_the_first_time_goes_back_to_open(
     pool: Pool, upgrade: Callable[[], None]
 ) -> None:

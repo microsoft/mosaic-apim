@@ -148,6 +148,14 @@ class Report:
         self.steps.append({"check": check, "step": label, "result": result, "detail": detail})
         print(f"{result:>9}  {check}: {label}. {detail}", flush=True)
 
+    def withdraw(self, check: str, label: str, detail: str) -> None:
+        """Take back a confirmed step that later turned out to have measured nothing sure."""
+
+        for step in self.steps:
+            if (step["check"], step["step"], step["result"]) == (check, label, "confirmed"):
+                step.update(result="notRun", detail=detail)
+                print(f"{'notRun':>9}  {check}: {label}. {detail}", flush=True)
+
     def result(self, check: str) -> str:
         results = {step["result"] for step in self.steps if step["check"] == check}
         if "failed" in results:

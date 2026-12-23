@@ -125,8 +125,9 @@ OLD, ACCEPTED, FIXED, RETRY, REFUSED, REPEATED, GOVERNED, LARGE, MARKED = CHECKS
     "largeBody",
     "marker",
 )
-# Only measured, because nobody knows yet what a gateway does with it. It isn't one of the checks.
+# Only measured, because nobody knows yet what a gateway does with them. They aren't checks.
 NESTED, LEVELS = "deepNesting", 100
+REMOVAL = "markerRemoval"
 SENT_TIME, CHANGED_TIME = "2026-12-22T10:00:00.000Z", "2026-12-22T10:00:00Z"
 # Everything reading JSON and writing it back would change: a message that is only a timestamp,
 # numbers, escapes and spacing.
@@ -1072,19 +1073,20 @@ class ModelCalls:
 
 
 class MarkerArm:
-    """The guard's client. It remembers what Azure said to each delete, which is of the marker."""
+    """The guard's client. It remembers what Azure answered to each of the guard's deletes."""
 
     def __init__(self, arm: ArmClient) -> None:
         self._arm = arm
-        self.removed: list[bool] = []
+        self.deletes: list[int | None] = []
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._arm, name)
 
-    async def delete(self, url: str, **options: Any) -> bool:
-        there = await self._arm.delete(url, **options)
-        self.removed.append(there)
-        return there
+    async def write_once(self, method: str, url: str, **options: Any) -> int | None:
+        status = await self._arm.write_once(method, url, **options)
+        if method == "DELETE":
+            self.deletes.append(status)
+        return status
 
 
 async def marker_keeps_its_version(fixture: Fixture, guard: RunGuard) -> str:
@@ -1101,7 +1103,8 @@ async def marker_keeps_its_version(fixture: Fixture, guard: RunGuard) -> str:
     )
     writer = fixture.writer
     try:
-        await fixture.arm.delete(
+        status = await fixture.arm.write_once(
+            "DELETE",
             writer.resource_id(f"namedValues/{MARKER}"),
             params=writer._params,
             if_match=OTHER_VERSION,
@@ -1109,6 +1112,8 @@ async def marker_keeps_its_version(fixture: Fixture, guard: RunGuard) -> str:
     except UpstreamConflictError:
         pass
     else:
+        if status is None:
+            raise NotMeasured(LOST)
         raise ProofFailed("API Management took a delete that named another version of the marker.")
     require(await guard.is_held_after_all(), "The marker was gone after a delete that was refused.")
     return (
@@ -1117,11 +1122,13 @@ async def marker_keeps_its_version(fixture: Fixture, guard: RunGuard) -> str:
     )
 
 
-async def marker_was_removed(arm: MarkerArm) -> str:
-    if not arm.removed:
-        raise NotMeasured("This run never got to remove its marker.")
-    require(any(arm.removed), "API Management said there was no marker to delete.")
-    return "API Management said that it deleted the marker, and not that there was none."
+async def how_the_marker_went(arm: MarkerArm) -> str:
+    """The guard counts any success as the marker being gone, so the status is only measured."""
+
+    if not arm.deletes:
+        raise NotMeasured("No delete of the marker was answered.")
+    said = ", then ".join(str(status or 404) for status in arm.deletes)
+    return f"The guard's own delete of the marker was answered {said}."
 
 
 # One row for each call to one API, in order.
@@ -1393,6 +1400,7 @@ async def run(args: argparse.Namespace) -> int:
                 print("Reading the gateway's load, which can take five minutes.", flush=True)
                 said = await gateway_load(arm, resource.canonical, at, guard.taken)
                 if not await guard.is_held_after_all():
+                    guard.lost = True
                     raise NotMeasured(LOST)
                 return said
 
@@ -1461,6 +1469,8 @@ async def run(args: argparse.Namespace) -> int:
             )
         if guard.lost:
             print(LOST, file=sys.stderr)
+            # The loss may only have shown when the marker was removed, after the load was read.
+            report.withdraw(LARGE, "Load", LOST)
 
         def log_of(api: str) -> CallLog:
             log = CallLog(http, credential, resource.canonical, api, started)
@@ -1485,7 +1495,7 @@ async def run(args: argparse.Namespace) -> int:
                 await step(NESTED, f"{title}: why", lambda: why_nesting_stopped(log, calls))
 
         if proof is not None:
-            await step(MARKED, "Removal", lambda: marker_was_removed(marker_arm))
+            await step(REMOVAL, "Status", lambda: how_the_marker_went(marker_arm))
         # The log outlives what it describes, and has this run's own calls by name.
         if proof is not None and proof.large_at is not None:
             await asyncio.gather(pool_log(proof), *(model_log(calls) for calls in models))
