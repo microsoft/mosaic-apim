@@ -60,6 +60,7 @@ from mosaic_api.domain import (
     ModelEndpointSyncRun,
     ModelEndpointUpdate,
     ModelInventorySummary,
+    ModelListSettings,
     ModelProvider,
     PrivateHostApproval,
     Publication,
@@ -1413,6 +1414,8 @@ class ModelEndpointService:
             and request.compatible_chat is not True
         ):
             raise ValidationError("compatibleChat is an explicit opt-in, not a downgrade")
+        if request.read_model_list is not None:
+            return await self._set_model_list_reading(actor, endpoint, request.read_model_list)
         changes = request.model_dump(exclude_unset=True, by_alias=False)
         details: dict[str, Any] | None = None
         if "self_hosted" in request.model_fields_set:
@@ -1538,6 +1541,54 @@ class ModelEndpointService:
             )
             return recorded or saved
         return saved
+
+    async def _set_model_list_reading(
+        self, actor: Actor, endpoint: ModelEndpoint, enabled: bool
+    ) -> ModelEndpoint:
+        """Let administrators have a keyed provider's model list read, or stop it. Reads nothing."""
+
+        if endpoint.provider not in PROVIDER_KEY_CHECKS or not endpoint.uses_backend_key():
+            raise ValidationError(
+                "Only an Anthropic API or OpenAI API endpoint has a model list MOSAIC can read "
+                "with its key.",
+                details={"id": endpoint.id, "provider": str(endpoint.provider)},
+            )
+        if endpoint.reads_model_list() == enabled:
+            return endpoint
+        now = utc_now()
+        action = f"modelEndpoint.modelListReadingTurned{'On' if enabled else 'Off'}"
+        return await self._repository.save_endpoint(
+            endpoint.model_copy(
+                update={
+                    "model_list": ModelListSettings(
+                        enabled=enabled, changed_by=actor.object_id, changed_at=now
+                    ),
+                    "updated_at": now,
+                }
+            ),
+            self._audit(actor, action, endpoint.id),
+        )
+
+    async def provider_key(self, endpoint: ModelEndpoint) -> str:
+        """A named provider's stored key, for a request to that provider. No error quotes it."""
+
+        secret = await self._key_secret(endpoint)
+        if (
+            endpoint.provider not in PROVIDER_KEY_CHECKS
+            or self._secret_resolver is None
+            or secret is None
+        ):
+            raise ValidationError("MOSAIC can't read this endpoint's API key from Key Vault.")
+        try:
+            key = await self._secret_resolver(secret.versionless)
+        except DomainError as error:
+            raise type(error)(
+                f"MOSAIC couldn't read the API key from Key Vault {secret.vault_name}. Check key "
+                "says why."
+            ) from None
+        if (refused := _admin_key_message(endpoint, key)) is not None:
+            raise ValidationError(refused)
+        return key
 
     @staticmethod
     def _protection_change(

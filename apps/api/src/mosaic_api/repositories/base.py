@@ -445,6 +445,10 @@ class ModelLifecycleRepository(Protocol):
         self, tenant_id: str, endpoint_id: str
     ) -> list[SavedProposalContext]: ...
 
+    async def delete_lifecycle(self, tenant_id: str, endpoint_id: str) -> None:
+        """Delete every run, version and draft recorded for an endpoint."""
+        ...
+
     async def save_lifecycle(
         self, records: list[LifecycleRecord], audit: AuditEvent | None = None
     ) -> None:

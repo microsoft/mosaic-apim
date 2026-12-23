@@ -102,6 +102,8 @@ class InMemoryModelEndpointRepository(InMemoryEndpointStateBase):
     async def delete_endpoint(self, endpoint: ModelEndpoint, audit_event: AuditEvent) -> None:
         await self.delete_observed_for_endpoint(endpoint.tenant_id, endpoint.id)
         self._delete_runs_for_endpoint(endpoint.tenant_id, endpoint.id)
+        if endpoint.uses_backend_key():
+            await self.delete_lifecycle(endpoint.tenant_id, endpoint.id)
         self.endpoints.pop(endpoint.id, None)
         self._endpoint_versions.pop(endpoint.id, None)
         self.audit_events[audit_event.id] = audit_event
@@ -192,6 +194,12 @@ class InMemoryModelEndpointRepository(InMemoryEndpointStateBase):
             if isinstance(row, SavedProposalContext)
             and row.tenant_id == tenant_id and row.endpoint_id == endpoint_id
         ]
+
+    async def delete_lifecycle(self, tenant_id: str, endpoint_id: str) -> None:
+        self._lifecycle = {
+            key: record for key, record in self._lifecycle.items()
+            if record.tenant_id != tenant_id or record.endpoint_id != endpoint_id
+        }
 
     async def save_lifecycle(
         self, records: list[LifecycleRecord], audit: AuditEvent | None = None

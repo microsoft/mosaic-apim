@@ -1703,7 +1703,7 @@ function ModelEndpoints({ onMessage, onReview }: {
             <RowActions label={`More actions for ${endpoint.name}`} wrap
               primary={<>
                 {supportsModelDeployment(endpoint) && <Button appearance="primary" onClick={() => setDeploying(endpoint)}>Deploy model</Button>}
-                {supportsModelDeployment(endpoint) && <Button id="open-model-discovery"
+                {(supportsModelDeployment(endpoint) || keyCheckCompany(endpoint.provider)) && <Button id="open-model-discovery"
                   onClick={() => showDiscovery(endpoint.id)}>Model discovery</Button>}
                 {(endpoint.vertex || endpoint.compatibleChat || endpoint.provider === 'openAi') && <Button appearance="primary"
                   onClick={onReview}>Review publication eligibility</Button>}

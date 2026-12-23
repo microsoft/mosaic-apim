@@ -10,7 +10,12 @@ from mosaic_api.domain import (
 )
 from mosaic_api.errors import ConflictError
 from mosaic_api.model_deployments import ModelDeploymentPlan, ModelDeploymentRun
-from mosaic_api.model_lifecycle import DiscoveryRow, LifecycleRecord, SavedProposalContext
+from mosaic_api.model_lifecycle import (
+    LIFECYCLE_ENTITY_TYPES,
+    DiscoveryRow,
+    LifecycleRecord,
+    SavedProposalContext,
+)
 from mosaic_api.repositories.cosmos import BatchOperation
 from mosaic_api.repositories.cosmos_endpoint_state import CosmosEndpointStateBase
 from mosaic_api.repositories.observation_writes import MODEL_ENDPOINT_AUTHORED_FIELDS
@@ -109,6 +114,8 @@ class CosmosModelEndpointRepository(CosmosEndpointStateBase):
         await self._delete_runs_for_endpoint(
             ModelEndpointSyncRun, SYNC_RUN_ENTITY_TYPE, endpoint.tenant_id, endpoint.id
         )
+        if endpoint.uses_backend_key():
+            await self.delete_lifecycle(endpoint.tenant_id, endpoint.id)
         await self._mutate(
             endpoint,
             endpoint.id,
@@ -226,6 +233,25 @@ class CosmosModelEndpointRepository(CosmosEndpointStateBase):
             SavedProposalContext, "modelProposalContext", tenant_id, " AND c.endpointId = @id",
             [{"name": "@id", "value": endpoint_id}],
         )
+
+    async def delete_lifecycle(self, tenant_id: str, endpoint_id: str) -> None:
+        items = self._sync.query_items(
+            query=(
+                "SELECT c.id FROM c WHERE c.tenantId = @tenantId AND c.endpointId = @id "
+                "AND ARRAY_CONTAINS(@types, c.entityType)"
+            ),
+            parameters=[
+                {"name": "@tenantId", "value": tenant_id},
+                {"name": "@id", "value": endpoint_id},
+                {"name": "@types", "value": list(LIFECYCLE_ENTITY_TYPES)},
+            ],
+            partition_key=tenant_id,
+        )
+        for record_id in [item["id"] async for item in items]:
+            try:
+                await self._sync.delete_item(item=record_id, partition_key=tenant_id)
+            except exceptions.CosmosResourceNotFoundError:
+                continue
 
     async def save_lifecycle(
         self, records: list[LifecycleRecord], audit: AuditEvent | None = None

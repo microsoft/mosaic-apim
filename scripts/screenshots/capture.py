@@ -1186,6 +1186,37 @@ def open_anthropic_endpoint(page: Page) -> None:
     wait_for_text("Key not checked yet")(page)
 
 
+def open_anthropic_list(page: Page) -> None:
+    """Open the fictional Claude endpoint's Model discovery page, where reading is still off."""
+
+    open_anthropic_endpoint(page)
+    click_button("Model discovery")(page)
+    wait_for_text("Discover model changes")(page)
+
+
+def confirm_model_list(page: Page) -> None:
+    """Ask to turn reading on, and stop at what it says."""
+
+    open_anthropic_list(page)
+    page.get_by_role("switch", name=re.compile(r"^Let MOSAIC read Anthropic")).click()
+    page.get_by_role("dialog").get_by_role("button", name="Turn on").wait_for()
+
+
+def read_model_list(page: Page) -> None:
+    """Turn reading on and read the invented list twice, so something has changed."""
+
+    open_anthropic_list(page)
+    switch = page.get_by_role("switch", name=re.compile(r"^Let MOSAIC read Anthropic"))
+    if not switch.is_checked():
+        switch.click()
+        page.get_by_role("dialog").get_by_role("button", name="Turn on").click()
+    discover = page.get_by_role("button", name="Discover changes", exact=True)
+    discover.click()
+    wait_for_text("First read")(page)
+    discover.click()
+    wait_for_text("Retirement date added")(page)
+
+
 SHOTS: list[Shot] = [
     # The same view in both themes, shown side by side.
     Shot(
@@ -2622,6 +2653,14 @@ SHOTS: list[Shot] = [
     Shot(
         "console-anthropic-endpoint", "console", "/models?tab=endpoints", "dark",
         "Model endpoints", actions=(open_anthropic_endpoint,), height=2000,
+    ),
+    Shot(
+        "console-model-list-turn-on", "console", "/models?tab=endpoints", "light",
+        "Model endpoints", actions=(confirm_model_list,), height=1000,
+    ),
+    Shot(
+        "console-model-list", "console", "/models?tab=endpoints", "light",
+        "Model endpoints", actions=(read_model_list,), height=1240,
     ),
     # Register the fictional edge parent after the provider reviews.
     Shot(

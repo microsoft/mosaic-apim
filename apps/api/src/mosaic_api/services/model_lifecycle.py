@@ -30,7 +30,6 @@ from mosaic_api.domain import (
 from mosaic_api.endpoint_readiness import runtime_access_view
 from mosaic_api.environments import EnvironmentCatalog, compatibility_fingerprint, permits
 from mosaic_api.errors import ConflictError, DomainError, NotFoundError, ValidationError
-from mosaic_api.integrations import anthropic, openai_api
 from mosaic_api.model_deployments import DeploymentModelRef
 from mosaic_api.model_lifecycle import (
     DISCOVERY_RULES_REVISION,
@@ -81,8 +80,6 @@ _AZURE_KEY_REASON = (
 _UNSUPPORTED_REASONS = {
     ModelProvider.AZURE_OPENAI: _AZURE_KEY_REASON,
     ModelProvider.AZURE_AI_FOUNDRY: _AZURE_KEY_REASON,
-    ModelProvider.ANTHROPIC: anthropic.NO_DISCOVERY_MESSAGE,
-    ModelProvider.OPENAI: openai_api.NO_DISCOVERY_MESSAGE,
     ModelProvider.AWS_BEDROCK: (
         "MOSAIC doesn't read AWS Bedrock's model list. Declare the model IDs to serve instead."
     ),
@@ -142,6 +139,29 @@ def _could_match(left: DeploymentModelRef, right: DeploymentModelRef) -> bool:
         or getattr(right, field) is None
         or getattr(left, field) == getattr(right, field)
         for field in ("model_publisher", *_ORIGIN_FIELDS)
+    )
+
+
+def _with_declarations(endpoint: ModelEndpoint, row: DiscoveryRow) -> DiscoveryRow:
+    """The row beside what is declared now. A declaration needs no new read to count."""
+
+    if not endpoint.uses_backend_key():
+        return row
+    declared = endpoint.declared(row.model.model_name)
+    return row.model_copy(
+        update={
+            "deployments": [LifecycleDeployment(name=declared.deployment_name)] if declared else []
+        }
+    )
+
+
+def _withdrawn_declaration(endpoint: ModelEndpoint, row: DiscoveryRow) -> bool:
+    """Whether a row was only ever a declaration, and an administrator has since removed it."""
+
+    return (
+        row.change == "deploymentOnly"
+        and endpoint.uses_backend_key()
+        and endpoint.declared(row.model.model_name) is None
     )
 
 
@@ -206,6 +226,10 @@ def compare_reading(
         candidate.capabilities = listing.capabilities
         candidate.sku_names = listing.sku_names
         candidate.is_default_version = listing.is_default_version
+        candidate.display_name = listing.display_name
+        candidate.released_on = listing.released_on
+        candidate.deprecated_on = listing.deprecated_on
+        candidate.retires_on = listing.retires_on
         old = previous.get(candidate.proposal_id)
         if old is not None and old.listed:
             if old.catalog_digest != candidate.catalog_digest:
@@ -216,6 +240,9 @@ def compare_reading(
                 candidate.change = "unchanged"
             candidate.introduces = old.introduces if candidate.change == "new" else None
             candidate.added_sku_names = _added_skus(old, candidate)
+            candidate.retirement_added = candidate.retires_on is not None and (
+                old.retires_on is None or old.retirement_added
+            )
         elif candidate.change == "new":
             known = _model_key(listing.model) in known_models
             candidate.introduces = "version" if known else "model"
@@ -229,6 +256,7 @@ def compare_reading(
                 listed=False,
                 change="deploymentOnly" if old.change == "deploymentOnly" else "unlisted",
             )
+            missing.display_name = old.display_name
             current[missing.proposal_id] = missing
             by_triple[_triple(old.model)].append(missing)
 
@@ -409,6 +437,23 @@ class ModelLifecycleService:
         reader = self._source(endpoint)
         if reader is None:
             raise ValidationError(unsupported_reason(endpoint))
+        reader.admit(actor, endpoint)
+        try:
+            return await self._discover(actor, endpoint, reader, request_id)
+        except DomainError:
+            if (
+                endpoint.uses_backend_key()
+                and await self._repository.get_endpoint(actor.tenant_id, endpoint_id) is None
+            ):
+                # Removing the endpoint deleted what MOSAIC had read. This read may have saved more
+                # in the meantime.
+                await self._repository.delete_lifecycle(actor.tenant_id, endpoint_id)
+            raise
+
+    async def _discover(
+        self, actor: Actor, endpoint: ModelEndpoint, reader: LifecycleSource, request_id: UUID
+    ) -> DiscoveryRun:
+        endpoint_id = endpoint.id
         source = reader.describe(endpoint)
         head_id = _head_id(endpoint, source)
         run_id = deterministic_id(
@@ -460,7 +505,7 @@ class ModelLifecycleService:
         try:
             async with asyncio.timeout(_TIMEOUT.total_seconds()):
                 run, rows = await self._collect(
-                    reader, endpoint, run, claimed_head.complete_run_id
+                    actor, reader, endpoint, run, claimed_head.complete_run_id
                 )
                 for chunk in batched(rows, 40):
                     await self._repository.save_lifecycle(list(chunk))
@@ -511,13 +556,14 @@ class ModelLifecycleService:
 
     async def _collect(
         self,
+        actor: Actor,
         reader: LifecycleSource,
         endpoint: ModelEndpoint,
         run: DiscoveryRun,
         baseline_id: str | None,
     ) -> tuple[DiscoveryRun, list[DiscoveryRow]]:
         try:
-            reading = await reader.read(endpoint)
+            reading = await reader.read(actor, endpoint)
         except DomainError as exc:
             return run.model_copy(update={"status": "failed", "findings": [exc.message]}), []
         run.source = reading.source
@@ -554,7 +600,7 @@ class ModelLifecycleService:
             run, catalog, deployments, baseline, first=not same_source
         )
         run.status = "complete" if complete else "partial"
-        run.findings = findings
+        run.findings = [*reading.notes, *findings]
         return run, rows
 
     async def _snapshot(
@@ -596,6 +642,9 @@ class ModelLifecycleService:
         *,
         current: bool,
     ) -> ProposalSummary:
+        # A draft is judged against what was read, then shown beside what is declared now.
+        status = self._context_status(endpoint, evidence, row, context, estate, current=current)
+        row = _with_declarations(endpoint, row)
         names = {deployment.name.casefold() for deployment in row.deployments}
         pools = []
         for pool in estate.pools if names else []:
@@ -645,9 +694,12 @@ class ModelLifecycleService:
             ],
             pools=sorted(pools, key=lambda pool: pool.display_name.casefold()),
             context_revision=context.revision if context else 0,
-            context_status=self._context_status(
-                endpoint, evidence, row, context, estate, current=current
-            ),
+            context_status=status,
+            display_name=row.display_name,
+            released_on=row.released_on,
+            deprecated_on=row.deprecated_on,
+            retires_on=row.retires_on,
+            retirement_added=row.retirement_added,
         )
 
     def _context_status(
@@ -691,6 +743,7 @@ class ModelLifecycleService:
                     endpoint, complete, row, by_id.get(row.proposal_id), estate, current=current
                 )
                 for row in rows
+                if not _withdrawn_declaration(endpoint, row)
             ]
             items.sort(
                 key=lambda item: (

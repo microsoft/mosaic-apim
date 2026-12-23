@@ -69,6 +69,8 @@ from mosaic_api.integrations.loganalytics import LogAnalyticsClient
 from mosaic_api.integrations.mcp import EntraTokenProvider, KeyVaultSecretReader
 from mosaic_api.integrations.price_updates import PriceUpdateFeed
 from mosaic_api.integrations.provider_key_check import ProviderKeyProbe
+from mosaic_api.integrations.provider_list_source import ProviderListSource
+from mosaic_api.integrations.provider_model_list import ModelListReader
 from mosaic_api.integrations.retail_prices import RetailPricesAdapter
 from mosaic_api.integrations.teams import (
     BotTokenSource,
@@ -530,6 +532,8 @@ def create_app(
         endpoint_key_probe = EndpointKeyProbe()
         # A named provider's key goes only to that provider, when an administrator asks for it.
         provider_key_probe = ProviderKeyProbe()
+        # The same, for its model list, where an administrator turned that on.
+        model_list_reader = ModelListReader()
         subscription_scanner = SubscriptionScanner(arm_client)
         # Every gateway MOSAIC manages holds the list of cost centers whose budgets block their
         # calls, which every governed policy reads. See ADR 0023.
@@ -712,7 +716,12 @@ def create_app(
                         azure_clients.arm_for(resource), resource
                     ),
                     connection_service.validate_resource,
-                )
+                ),
+                ProviderListSource(
+                    model_list_reader.read,
+                    model_endpoint_service.provider_key,
+                    endpoint_repository.get_endpoint,
+                ),
             ],
         )
         app.state.publishing_service = publishing_service
@@ -1461,6 +1470,7 @@ def create_app(
                 await key_vault_writer.close()
             await endpoint_key_probe.close()
             await provider_key_probe.close()
+            await model_list_reader.close()
             await email_client.close()
             await email_credential.close()
             await mcp_http_client.aclose()
