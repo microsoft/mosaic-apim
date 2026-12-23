@@ -61,7 +61,7 @@ tab has a column for each tag you set by hand.
 | --- | --- |
 | The fallback, such as `unknown` | Calls with a key, or whose token didn't have one value for the claim |
 | `other` | Values the tag doesn't list, or beyond the 200 most used in a day |
-| **Not recorded** | Calls from before the tag was applied, or somewhere it isn't used |
+| **Not recorded** | Calls from before the tag was applied, or somewhere it isn't used, and the tokens and cost of a self-hosted gateway's calls |
 | **Not set** | For a tag you set, calls where neither the cost center nor what was called has a value |
 
 If a cost center and what was called both have a value for the same tag, the cost center's counts,

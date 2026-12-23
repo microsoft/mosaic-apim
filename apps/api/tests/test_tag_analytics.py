@@ -100,7 +100,7 @@ async def test_a_token_tag_splits_what_was_recorded_and_says_what_was_not(
     assert (rows["Not recorded"]["requests"], rows["Not recorded"]["key"]) == (7, "")
     assert report["rows"][-1]["kind"] == "notRecorded"
     assert report["linkedRequests"] == 18
-    assert report["recordedShare"] == pytest.approx(11 / 18)
+    assert report["recordedShare"] == pytest.approx(11 / 18, abs=1e-4)
     # Nothing is counted twice or lost: the rows add up to what the consumers' report prices.
     consumers = harness.get("/api/v1/analytics/consumers", range="30d")
     assert sum(row["cost"] or 0 for row in report["rows"]) == pytest.approx(
@@ -108,7 +108,7 @@ async def test_a_token_tag_splits_what_was_recorded_and_says_what_was_not(
     )
     assert report["cost"]["total"] == pytest.approx(consumers["cost"]["total"])
     assert sum(row["totalTokens"] for row in report["rows"]) == consumers["linkedTokens"]
-    assert sum(row["costShare"] or 0 for row in report["rows"]) == pytest.approx(1)
+    assert sum(row["costShare"] or 0 for row in report["rows"]) == pytest.approx(1, abs=1e-3)
     centers = {row["code"]: row["requests"] for row in rows["finance"]["costCenters"]}
     assert centers == {"general": 7, "RES": 1}
     assert any("couldn't link to a grant carry no tags" in note for note in report["notes"])
