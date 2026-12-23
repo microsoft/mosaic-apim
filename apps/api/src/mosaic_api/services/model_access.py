@@ -60,7 +60,8 @@ LEASED_CHECK_SECONDS = 20.0
 LEASED_WRITE_SECONDS = 30.0
 SCOPE_LEASE_ATTEMPTS = 5
 SCOPE_LEASE_BACKOFF_SECONDS = 0.1
-# Enough attempts to outlast a whole lease, for work that can't just be tried again from the start.
+# Enough attempts to outlast a whole lease that nobody renews, for work that can't just be tried
+# again from the start.
 OUTLAST_LEASE_ATTEMPTS = 36
 
 
@@ -302,6 +303,10 @@ async def publication_lock(
             _LOCAL_MUTATIONS.discard(owner)
 
 
+class ScopeBusyError(ConflictError):
+    """Someone else held a scope for as long as this could wait for it."""
+
+
 @asynccontextmanager
 async def scope_lease(
     repository: GatewayRepository,
@@ -326,7 +331,7 @@ async def scope_lease(
             break
         except ConflictError as error:
             if attempt + 1 >= attempts:
-                raise ConflictError(busy_message, details={"scope": scope}) from error
+                raise ScopeBusyError(busy_message, details={"scope": scope}) from error
             await asyncio.sleep(SCOPE_LEASE_BACKOFF_SECONDS * (attempt + 1))
     try:
         yield owner

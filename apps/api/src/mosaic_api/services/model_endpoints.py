@@ -1730,15 +1730,19 @@ class ModelEndpointService:
         store, tags = self._key_store, self._stored_key_tags(endpoint.id)
         await self._apart_from_list_saves(endpoint, lambda: store.put(secret, key, tags=tags))
 
-    async def _delete_stored_key(self, endpoint: ModelEndpoint) -> None:
+    async def _delete_stored_key(
+        self, endpoint: ModelEndpoint, secret: KeyVaultSecretId | None
+    ) -> None:
         """Delete the secret MOSAIC keeps an endpoint's key in, as the endpoint is removed.
+
+        ``secret`` is the one the endpoint had when its removal began. An endpoint registered again
+        gets the same IDs and another secret, so looking it up here could find the new one.
 
         The vault keeps a deleted secret for its retention period, recoverable but unused. A secret
         that's already gone is fine; any other failure refuses the removal, so MOSAIC never forgets
         an endpoint while the key it stored for it is still live.
         """
 
-        secret = await self._key_secret(endpoint)
         if secret is None:
             return
         if self._key_store is None:
@@ -1765,6 +1769,9 @@ class ModelEndpointService:
                 scope_lease(self._gateways, actor.tenant_id, endpoint_mutation_scope(endpoint_id))
             )
             endpoint = await self.get_endpoint(actor, endpoint_id)
+            stored_secret = (
+                await self._key_secret(endpoint) if endpoint.key_stored_by_mosaic else None
+            )
             if endpoint.azure_resource_id:
                 await stack.enter_async_context(
                     scope_lease(self._gateways, actor.tenant_id, deployment_lock_scope(endpoint))
@@ -1807,7 +1814,8 @@ class ModelEndpointService:
             self._refuse_while_pooled(endpoint, pool_blocking)
             if endpoint.key_stored_by_mosaic:
                 # Before anything else is removed, so a vault that refuses changes nothing.
-                await self._delete_stored_key(endpoint)
+                await self._require_same_registration(endpoint)
+                await self._delete_stored_key(endpoint, stored_secret)
             await self._forget_pool_members(actor, endpoint, pools, reason="modelEndpoint.removed")
             for publication in forgettable:
                 await self._gateways.delete_publication(
@@ -1831,8 +1839,12 @@ class ModelEndpointService:
                 # fails, the endpoint stays and removing it can be tried again. Most of it goes
                 # first, however long that takes. The rest goes while nothing can be saved, from
                 # here until the endpoint is gone.
-                await self._require_same_registration(endpoint)
-                first = await self._repository.delete_lifecycle(actor.tenant_id, endpoint.id)
+                async def same_registration() -> None:
+                    await self._require_same_registration(endpoint)
+
+                first = await self._repository.delete_lifecycle(
+                    actor.tenant_id, endpoint.id, same_registration
+                )
                 scope = model_list_scope(endpoint.id)
                 owner = await stack.enter_async_context(
                     scope_lease(self._gateways, actor.tenant_id, scope)
@@ -1841,8 +1853,9 @@ class ModelEndpointService:
                     async with asyncio.timeout(LEASED_WRITE_SECONDS):
                         # The first delete can outlast the endpoint's own lease. This one is needed
                         # to remove an endpoint, so what is found now holds until it's gone.
-                        await self._require_same_registration(endpoint)
-                        rest = await self._repository.delete_lifecycle(actor.tenant_id, endpoint.id)
+                        rest = await self._repository.delete_lifecycle(
+                            actor.tenant_id, endpoint.id, same_registration
+                        )
                     await keep_lease(self._gateways, actor.tenant_id, scope, owner)
                     async with asyncio.timeout(LEASED_WRITE_SECONDS):
                         await self._repository.delete_endpoint(

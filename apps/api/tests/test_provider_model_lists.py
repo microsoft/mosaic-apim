@@ -768,7 +768,7 @@ async def test_if_the_lists_cant_be_deleted_the_endpoint_stays_and_can_be_remove
     await world.read(endpoint)
     delete = world.repository.delete_lifecycle
 
-    async def interrupted(tenant_id: str, endpoint_id: str) -> DeletedLists:
+    async def interrupted(*_: Any) -> DeletedLists:
         # One record went before the store stopped answering.
         world.repository._lifecycle.pop(next(iter(world.repository._lifecycle)))
         raise UpstreamError("The store stopped answering")
@@ -972,7 +972,7 @@ async def test_a_removal_that_stalls_keeps_the_endpoint_and_can_be_tried_again(
     delete = world.repository.delete_lifecycle
     calls = 0
 
-    async def stall_under_the_lease(tenant_id: str, endpoint_id: str) -> DeletedLists:
+    async def stall_under_the_lease(*args: Any) -> DeletedLists:
         nonlocal calls
         calls += 1
         if calls == 2:
@@ -980,7 +980,7 @@ async def test_a_removal_that_stalls_keeps_the_endpoint_and_can_be_tried_again(
                 lapse(world)
             else:
                 await asyncio.sleep(60)
-        return await delete(tenant_id, endpoint_id)
+        return await delete(*args)
 
     if stall == "limitReached":
         monkeypatch.setattr(model_endpoints, "LEASED_WRITE_SECONDS", 0.5)
@@ -1120,8 +1120,8 @@ async def test_a_read_that_starts_during_a_removal_leaves_nothing_behind(
     delete = world.repository.delete_lifecycle
     outcomes: list[str] = []
 
-    async def then_read(tenant_id: str, endpoint_id: str) -> DeletedLists:
-        deleted = await delete(tenant_id, endpoint_id)
+    async def then_read(*args: Any) -> DeletedLists:
+        deleted = await delete(*args)
         try:
             outcomes.append((await world.read(endpoint)).status)
         except DomainError as error:
@@ -1131,7 +1131,7 @@ async def test_a_read_that_starts_during_a_removal_leaves_nothing_behind(
     world.repository.delete_lifecycle = then_read  # type: ignore[method-assign]
     await world.keys.service.delete(ACTOR, endpoint.id)
     # The first finished and was deleted. The second couldn't save while the endpoint was going.
-    assert outcomes == ["complete", "ConflictError"]
+    assert outcomes == ["complete", "ScopeBusyError"]
     assert endpoint.id not in world.repository.endpoints
     assert world.repository._lifecycle == {}
     [event] = [
@@ -1141,7 +1141,7 @@ async def test_a_read_that_starts_during_a_removal_leaves_nothing_behind(
     assert event.details["modelListReadsDeleted"] == 2
 
 
-@pytest.mark.parametrize("stalls", ["beforeTheLists", "deletingTheLists"])
+@pytest.mark.parametrize("stalls", ["beforeTheLists", "findingTheLists", "deletingTheLists"])
 async def test_a_removal_that_outlives_its_lease_spares_a_new_registration(
     world: ListWorld, stalls: str
 ) -> None:
@@ -1149,34 +1149,174 @@ async def test_a_removal_that_outlives_its_lease_spares_a_new_registration(
 
     endpoint = await world.anthropic()
     await world.read(endpoint)
-    # The last step before the lists, or the first delete of them.
-    owner, name = (
-        (world.keys.service, "_forget_pool_members")
-        if stalls == "beforeTheLists"
-        else (world.repository, "delete_lifecycle")
-    )
-    step = getattr(owner, name)
-    stalled = False
+    # The last step before the lists, the check made once they're found, or the first delete.
+    owner, name, before = {
+        "beforeTheLists": (world.keys.service, "_forget_pool_members", False),
+        "findingTheLists": (world.keys.service, "_require_same_registration", True),
+        "deletingTheLists": (world.repository, "delete_lifecycle", False),
+    }[stalls]
 
-    async def stall_once(*args: Any, **kwargs: Any) -> Any:
-        nonlocal stalled
-        done = await step(*args, **kwargs)
-        if not stalled:
-            stalled = True
-            # This one takes so long that its lease ends, and someone else finishes the job.
-            world.keys.gateway_repository.scope_leases.clear()
-            await world.keys.service.delete(ACTOR, endpoint.id)
-            again = await world.anthropic()
-            assert again.id == endpoint.id
-            assert (await world.read(again)).status == "complete"
-        return done
+    async def someone_else_finishes() -> None:
+        again = await world.anthropic()
+        assert again.id == endpoint.id
+        assert (await world.read(again)).status == "complete"
 
-    setattr(owner, name, stall_once)
+    stall_once(world, endpoint, owner, name, someone_else_finishes, before=before)
     with pytest.raises(DomainError, match="registered again"):
         await world.keys.service.delete(ACTOR, endpoint.id)
     left = world.repository.endpoints[endpoint.id]
     assert left.reads_model_list()
     assert (await the_list_in_place(world, left))[1] == ["claude-one", "claude-two"]
+
+
+def stall_once(
+    world: ListWorld,
+    endpoint: ModelEndpoint,
+    owner: object,
+    name: str,
+    then: Callable[[], Awaitable[None]],
+    *,
+    before: bool = False,
+) -> None:
+    """Make one step of a removal outlast its lease, while someone else removes the endpoint."""
+
+    step = getattr(owner, name)
+    stalled = False
+
+    async def slowly(*args: Any, **kwargs: Any) -> Any:
+        nonlocal stalled
+        result = None if before and not stalled else await step(*args, **kwargs)
+        if not stalled:
+            stalled = True
+            world.keys.gateway_repository.scope_leases.clear()
+            await world.keys.service.delete(ACTOR, endpoint.id)
+            await then()
+            if before:
+                result = await step(*args, **kwargs)
+        return result
+
+    setattr(owner, name, slowly)
+
+
+async def test_a_stalled_removal_never_deletes_a_new_registrations_key(world: ListWorld) -> None:
+    """A deleted key can't be read again, so this one must not even be looked for by its ID."""
+
+    async def register() -> ModelEndpoint:
+        return await world.keys.register(**_overrides(credential_secret_uri=None, api_key=KEY))
+
+    async def secret(endpoint: ModelEndpoint) -> str:
+        found = await world.keys.service.provider_secret(endpoint)
+        assert found is not None
+        return found
+
+    endpoint = await register()
+    store = world.keys.key_store
+    assert store is not None and endpoint.key_stored_by_mosaic
+    old, new = await secret(endpoint), ""
+
+    async def someone_else_finishes() -> None:
+        nonlocal new
+        again = await register()
+        assert again.id == endpoint.id
+        new = await secret(again)
+
+    stall_once(world, endpoint, world.keys.service, "_lock_pools", someone_else_finishes)
+    with pytest.raises(ConflictError, match="registered again"):
+        await world.keys.service.delete(ACTOR, endpoint.id)
+    assert new and new != old
+    assert store.current(new) == KEY and store.current(old) is None
+
+
+async def test_the_key_deleted_is_the_one_the_removal_began_with(world: ListWorld) -> None:
+    """Even if the check passed just before another registration, its key isn't the one deleted."""
+
+    endpoint = await world.keys.register(**_overrides(credential_secret_uri=None, api_key=KEY))
+    service, store = world.keys.service, world.keys.key_store
+    assert store is not None
+    old = await service.provider_secret(endpoint)
+    find = service._key_secret
+
+    async def another_registrations(*_: Any) -> Any:
+        return store.new_secret("mosaic-apikey-another")
+
+    delete = service._delete_stored_key
+
+    async def after_the_ids_are_reused(*args: Any) -> None:
+        service._key_secret = another_registrations  # type: ignore[method-assign]
+        await delete(*args)
+        service._key_secret = find  # type: ignore[method-assign]
+
+    service._delete_stored_key = after_the_ids_are_reused  # type: ignore[method-assign]
+    await service.delete(ACTOR, endpoint.id)
+    assert old is not None and store.current(old) is None
+
+
+@pytest.mark.parametrize("save_number", [2, 3])
+async def test_a_read_that_never_gets_the_lease_is_ended_with_a_reason(
+    world: ListWorld, save_number: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A holder can renew its lease, so no wait is always long enough."""
+
+    endpoint = await world.anthropic()
+    await world.read(endpoint)
+    before = await the_list_in_place(world, endpoint)
+    monkeypatch.setattr(model_lifecycle, "OUTLAST_LEASE_ATTEMPTS", 4)
+    gateways, scope = world.keys.gateway_repository, model_access.model_list_scope(endpoint.id)
+    save = world.lifecycle._save
+    saves = 0
+
+    async def renew() -> None:
+        while True:
+            await gateways.renew_scope_lease(
+                ACTOR.tenant_id, scope, "someone-else", lease_seconds=60
+            )
+            await asyncio.sleep(0.05)
+
+    holder: list[asyncio.Task[None]] = []
+
+    async def held_by_another(*args: Any, **kwargs: Any) -> None:
+        nonlocal saves
+        saves += 1
+        if saves == save_number:
+            await gateways.acquire_scope_lease(
+                ACTOR.tenant_id, scope, "someone-else", lease_seconds=60
+            )
+            holder.append(asyncio.create_task(renew()))
+        await save(*args, **kwargs)
+
+    world.lifecycle._save = held_by_another  # type: ignore[method-assign]
+    run = await world.read(endpoint)
+    assert run.status == "interrupted" and "for too long" in run.findings[0]
+    assert run.completed_at is not None
+    assert await the_list_in_place(world, endpoint) == before
+    # Nothing is left running, so the next read can start as soon as the other change is done.
+    holder[0].cancel()
+    await gateways.release_scope_lease(ACTOR.tenant_id, scope, "someone-else")
+    world.lifecycle._save = save  # type: ignore[method-assign]
+    assert (await world.read(endpoint)).status == "complete"
+
+
+async def test_a_read_that_waits_past_its_deadline_isnt_called_complete(world: ListWorld) -> None:
+    endpoint = await world.anthropic()
+    await world.read(endpoint)
+    before = await the_list_in_place(world, endpoint)
+    save = world.lifecycle._save
+    saves = 0
+
+    async def after_a_long_wait(*args: Any, **kwargs: Any) -> None:
+        nonlocal saves
+        saves += 1
+        if saves == 3:
+            late = utc_now() + timedelta(minutes=5, seconds=10)
+            world.lifecycle._clock = lambda: late
+        await save(*args, **kwargs)
+
+    world.lifecycle._save = after_a_long_wait  # type: ignore[method-assign]
+    run = await world.read(endpoint)
+    assert run.status == "interrupted" and "timed out" in run.findings[0]
+    assert run.completed_at is not None
+    assert run.completed_at - run.started_at > timedelta(minutes=5)
+    assert await the_list_in_place(world, endpoint) == before
 
 
 @pytest.mark.parametrize("save_number", [2, 3])
@@ -1307,6 +1447,15 @@ async def test_cosmos_deletes_every_discovery_record_of_one_endpoint() -> None:
     # The run was already gone, so it isn't counted.
     assert await repository.delete_lifecycle("tenant", "one") == DeletedLists(reads=0, drafts=1)
     assert await repository.delete_lifecycle("tenant", "one") == DeletedLists()
+
+    async def registered_again() -> None:
+        assert records.caught_up
+        raise ConflictError("It's another registration now")
+
+    before = dict(records.items)
+    with pytest.raises(ConflictError):
+        await repository.delete_lifecycle("tenant", "two", registered_again)
+    assert {key for key in before if key not in records.items} == set()
     assert sorted(records.items) == sorted(
         [*(f"{kind}-two" for kind in LIFECYCLE_ENTITY_TYPES),
          "modelEndpointSyncRun-one", "modelEndpointSyncRun-two"]
