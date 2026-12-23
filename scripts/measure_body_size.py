@@ -291,14 +291,16 @@ async def run(args: argparse.Namespace) -> int:
         made = measurement.made if measurement else []
         if any(call.answered_by != call.policy for call in made if call.body != "settling"):
             notes.append("The policy being measured didn't answer some of its calls.")
-        can_match = fixture.logged and all(call.status for call in made)
+        missing = "" if fixture.logged else proof.NOT_LOGGED
+        if not missing and not all(call.status for call in made):
+            missing = proof.UNANSWERED
         matched, deadline = False, time.monotonic() + LOG_WAIT_SECONDS
-        while made and can_match and not matched and time.monotonic() < deadline:
+        while made and not missing and not matched and time.monotonic() < deadline:
             await asyncio.sleep(LOG_PAUSE_SECONDS)
             rows = await proof.log_rows(http, credential, resource.canonical, query)
             matched = add_gateway_times(made, rows or [])
         if made and not matched:
-            notes.append("The gateway's own times are missing: its log doesn't match the calls.")
+            notes.append(f"The gateway's own times are missing. {missing or proof.NEVER_HELD}")
     print("The gateway's own times:" if matched else "There are no times from the gateway's log.")
     for result in made:
         if matched and result.body != "settling":

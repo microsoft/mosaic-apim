@@ -547,6 +547,50 @@ async def test_the_runs_own_api_is_logged_when_the_gateway_can() -> None:
     assert await fixture.remove() == []
 
 
+@pytest.mark.parametrize("fails", ["reading the logger", "writing the setting"])
+async def test_a_run_goes_on_without_logging_it_cant_turn_on(fails: str) -> None:
+    apim = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)
+    fixture = _fixture(apim)
+    await fixture.writer.put_azure_monitor_logger()
+    if fails == "reading the logger":
+        apim.fail_always("loggers/azuremonitor", 403)
+    else:
+        apim.fail_write(f"apis/{NAMES.pool}/diagnostics/azuremonitor", 400)
+
+    await fixture.create(ORIGIN, KEY)
+
+    # The pool is whole, and nothing waits for a log that won't have its calls.
+    assert not fixture.logged and f"subscriptions/{NAMES.pool}" in apim.written
+    assert await fixture.remove() == []
+
+
+async def test_a_step_that_measured_nothing_says_why_in_the_scripts_own_words() -> None:
+    async def nothing() -> str:
+        raise proof_module.NotMeasured(proof_module.NOT_LOGGED)
+
+    async def lost() -> str:
+        raise proof_module.DomainError(f"No route to {ORIGIN}")
+
+    report = proof_module.Report()
+    await report.step("a", "Time", nothing)
+    await report.step("b", "Load", lost)
+
+    kept = [(step["result"], step["detail"]) for step in report.steps]
+    assert kept == [("notRun", proof_module.NOT_LOGGED), ("notRun", "DomainError")]
+
+
+async def test_why_the_log_says_nothing_is_kept_from_step_to_step() -> None:
+    unlogged, unanswered = _log([]), _log([])
+    unlogged.missing = proof_module.NOT_LOGGED
+    for log, answers, why in (
+        (unlogged, [200, 0], proof_module.NOT_LOGGED),
+        (unanswered, [200, 0], proof_module.UNANSWERED),
+    ):
+        with pytest.raises(proof_module.NotMeasured) as refused:
+            await log.of(answers)
+        assert str(refused.value) == why
+
+
 async def test_of_two_runs_that_start_together_neither_goes_on() -> None:
     apim = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)
     first, second = (_fixture(apim, proof_module.Names.new()) for _ in range(2))
@@ -558,6 +602,8 @@ async def test_of_two_runs_that_start_together_neither_goes_on() -> None:
         with pytest.raises(proof_module.ProofFailed, match=other.names.pool) as refused:
             await run.require_untouched_gateway(written=True)
         assert run.names.pool not in str(refused.value)
+        # By now this run has written its own items.
+        assert "Nothing was changed" not in str(refused.value)
     assert await first.remove() == []
     await second.require_untouched_gateway(written=True)
     assert await second.remove() == []
@@ -570,9 +616,10 @@ async def test_a_run_whose_name_is_taken_stops_before_it_writes() -> None:
     await _fixture(apim).create(ORIGIN, KEY)
     written = len(apim.write_paths("PUT"))
 
-    with pytest.raises(proof_module.ProofFailed, match=NAMES.pool):
+    with pytest.raises(proof_module.ProofFailed, match=NAMES.pool) as refused:
         await _fixture(apim).require_untouched_gateway()
 
+    assert "Nothing was changed" in str(refused.value)
     assert (len(apim.write_paths("PUT")), apim.write_paths("DELETE")) == (written, [])
 
 

@@ -69,6 +69,8 @@ class SizedGateway(FakeGateway):
         policy = self._written(f"apis/{NAMES.pool}/policies/policy")
         label = policy.findtext("outbound/set-header[last()]/value", "")
         if label == measure.TODAY and len(body) > 1300:
+            if self.broken == "unanswered":
+                raise httpx.ReadTimeout("lost")
             if self.broken == "refuses itself":
                 return httpx.Response(413, text="Too large for the gateway.")
             refusals = policy.findall(".//return-response/set-header")
@@ -86,7 +88,8 @@ class SizedGateway(FakeGateway):
 
 
 @pytest.mark.parametrize(
-    "broken", ["", "respaces", "unsaved", "unlogged", "uncompared", "refuses itself"]
+    "broken",
+    ["", "respaces", "unsaved", "unlogged", "uncompared", "refuses itself", "unanswered"],
 )
 async def test_a_run_keeps_every_answer_and_leaves_nothing(
     broken: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -186,10 +189,16 @@ async def test_a_run_keeps_every_answer_and_leaves_nothing(
         assert sent[-3]["answer"] == f"{measure.UNNAMED_POLICY} Too large for the gateway."
         assert ["didn't answer some of its calls" in note for note in report["notes"]] == [True]
         return
+    if broken == "unanswered":
+        # Its record can't be told from the others', so the log isn't waited for.
+        assert (code, len(reads)) == (1, 0)
+        assert [call["status"] for call in sent if not call["answered_by"]] == [0, 0]
+        assert report["notes"][-1].endswith(f"missing. {measure.proof.UNANSWERED}")
+        return
     if broken:
         # What couldn't be read afterward is named, and what was measured is still there.
         assert (code, found) == (1, expected)
-        missing = {"unlogged": "own times are missing", "uncompared": "couldn't be compared"}
+        missing = {"unlogged": measure.proof.NOT_LOGGED, "uncompared": "couldn't be compared"}
         assert [missing[broken] in note for note in report["notes"]] == [True]
         assert len(reads) == (0 if broken == "unlogged" else 2)
         return

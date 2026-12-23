@@ -57,6 +57,7 @@ from mosaic_api.model_pools import BreakerPreset
 
 try:
     from scripts.verify_compatible_chat import (
+        NotMeasured,
         ProofFailed,
         Report,
         require,
@@ -64,6 +65,7 @@ try:
     )
 except ModuleNotFoundError:  # Run as a file, the scripts folder itself is on the path.
     from verify_compatible_chat import (  # type: ignore[no-redef]
+        NotMeasured,
         ProofFailed,
         Report,
         require,
@@ -315,7 +317,10 @@ class Fixture:
     async def can_log(self) -> bool:
         """Whether the gateway has the logger that a diagnostic on this run's API needs."""
 
-        return await self.client.get_logger(AZURE_MONITOR) is not None
+        try:
+            return await self.client.get_logger(AZURE_MONITOR) is not None
+        except DomainError:
+            return False
 
     async def require_untouched_gateway(self, *, written: bool = False) -> None:
         """Only one run at a time, because two would share the gateway they measure.
@@ -350,7 +355,8 @@ class Fixture:
             )
         require(
             not found,
-            f"Another run's items are on this gateway. Nothing was changed. {' '.join(steps)}",
+            "Another run's items are on this gateway. "
+            f"{'This run stops here.' if written else 'Nothing was changed.'} {' '.join(steps)}",
         )
 
     async def create(self, origin: str, key: str) -> None:
@@ -393,11 +399,16 @@ class Fixture:
             description="Temporary. Removed when the proof ends.",
             use_default_subscription_key_names=True,
         )
-        self.logged = await self.can_log()
-        if self.logged:
-            # Its own setting, because a gateway may log only the APIs that have one.
+        if await self.can_log():
+            # Its own setting, because a gateway may log only the APIs that have one. The checks of
+            # the body don't need the log, so they go on without it.
             logger = writer.resource_id(f"loggers/{AZURE_MONITOR}")
-            await writer.put_api_diagnostic(names.pool, api_diagnostic_payload(logger, llm=False))
+            payload = api_diagnostic_payload(logger, llm=False)
+            try:
+                await writer.put_api_diagnostic(names.pool, payload)
+                self.logged = True
+            except DomainError as error:
+                print(f"This run's calls won't be logged: {type(error).__name__}", flush=True)
         await self.use(old_policies(names))
         for operation in pool_operations(SHAPE):
             await writer.put_api_operation(
@@ -640,10 +651,10 @@ CALLS_QUERY = """ApiManagementGatewayLogs
     reached = isnotnull(BackendResponseCode), total = tolong(TotalTime),
     own = tolong(TotalTime - BackendTime - ClientTime)"""
 LOG_WAIT_SECONDS, LOG_PAUSE_SECONDS = 20 * 60, 30
-
-
-class NotMeasured(DomainError):
-    """Azure didn't have the record a step needs, so the step shows nothing either way."""
+# Why the log can say nothing about a run's calls.
+NOT_LOGGED = "The gateway has no Azure Monitor logger, or this run couldn't turn on logging."
+UNANSWERED = "A call got no answer, so the log's records can't be matched to the calls."
+NEVER_HELD = "The gateway's log never held exactly the calls this run made."
 
 
 @dataclass(frozen=True)
@@ -702,8 +713,8 @@ class CallLog:
         self.http, self.credential, self.resource = http, credential, resource
         self.query = CALLS_QUERY.format(started=started.isoformat(), api=api)
         self.held: list[Logged] | None = None
-        # Set once waiting is over or pointless, so no later step waits again.
-        self.given_up = False
+        # Why no step should wait for the log, once that's known.
+        self.missing = ""
 
     async def read(self) -> list[Logged] | None:
         """The records so far, or None if the log can't be read."""
@@ -721,8 +732,10 @@ class CallLog:
         A call that got no answer may or may not have a record, so then none can be told apart.
         """
 
-        if self.held is None and not self.given_up and 0 not in answers:
-            self.given_up = True
+        if 0 in answers:
+            self.missing = self.missing or UNANSWERED
+        if self.held is None and not self.missing:
+            self.missing = NEVER_HELD
             deadline = time.monotonic() + LOG_WAIT_SECONDS
             while time.monotonic() < deadline:
                 found = await self.read()
@@ -731,7 +744,7 @@ class CallLog:
                     break
                 await asyncio.sleep(LOG_PAUSE_SECONDS)
         if self.held is None:
-            raise NotMeasured("The gateway's log never held exactly the calls this run made.")
+            raise NotMeasured(self.missing)
         return self.held
 
 
@@ -869,7 +882,7 @@ async def run(args: argparse.Namespace) -> int:
         # The log and the metrics outlive what they describe, so they're read after the removal.
         if proof is not None and proof.large_at is not None:
             log = CallLog(http, credential, resource.canonical, names.pool, started)
-            log.given_up = not fixture.logged
+            log.missing = "" if fixture.logged else NOT_LOGGED
             made, large_at = proof, proof.large_at
             await step(REFUSED, "Never forwarded", lambda: refused_calls_stopped(log, made))
             if report.result(LARGE) == "confirmed":
