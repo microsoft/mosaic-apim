@@ -675,7 +675,7 @@ class FakeCallLog(proof_module.CallLog):  # type: ignore[misc,name-defined]
 
 
 @pytest.mark.parametrize(
-    "broken", ["", "respaces", "echo", "neighbor", "lost", "lost late", "lost unread"]
+    "broken", ["", "respaces", "echo", "neighbor", "lost", "lost late", "lost unread", "lost last"]
 )
 async def test_a_whole_run_reports_each_check_and_leaves_nothing(
     broken: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -710,6 +710,17 @@ async def test_a_whole_run_reports_each_check_and_leaves_nothing(
         with pytest.raises(guard_module.GatewayBusy, match=NAMES.run):
             await other.take()
         return "Capacity was at most 1% before and 2% during."
+
+    if broken == "lost last":
+        release = guard_module.RunGuard.release
+
+        async def then_taken(self: Any) -> bool:
+            # The load has been read by now, and counted.
+            apim.written[held]["properties"]["value"] = "ffffffff other now"
+            gone: bool = await release(self)
+            return gone
+
+        monkeypatch.setattr(guard_module.RunGuard, "release", then_taken)
 
     waited: list[datetime] = []
     monkeypatch.setattr(proof_module, "a_whole_minute_since", no_wait)

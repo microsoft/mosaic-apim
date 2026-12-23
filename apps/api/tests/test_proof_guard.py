@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 import pytest
 from apim_double import CONTRIBUTOR_PERMISSIONS, RESOURCE_ID, FakeApim
+from azure.core.exceptions import ClientAuthenticationError
 from conftest import build_arm_client
 from mosaic_api.domain import ApimResourceId
 
@@ -185,8 +186,9 @@ async def test_a_marker_that_changes_before_the_delete_lands_is_a_lost_gateway(
     def changed_first(request: httpx.Request) -> httpx.Response:
         if request.method == "DELETE":
             apim.written.pop(PATH, None)
-            if theirs:
-                apim.seed(PATH, theirs)
+            if not theirs:
+                return httpx.Response(404)
+            apim.seed(PATH, theirs)
         return apim.handler(request)
 
     run._arm._client = httpx.AsyncClient(transport=httpx.MockTransport(changed_first))
@@ -194,6 +196,114 @@ async def test_a_marker_that_changes_before_the_delete_lands_is_a_lost_gateway(
     assert await run.finish(removed, own_names=True) == []
 
     assert run.lost and apim.written.get(PATH) == theirs
+
+
+async def test_a_delete_answered_204_let_the_gateway_go(apim: FakeApim) -> None:
+    """Microsoft's contract lists 204 as a successful delete of a named value."""
+
+    run = guard(apim)
+    await run.start(nothing)
+
+    def no_content(request: httpx.Request) -> httpx.Response:
+        response = apim.handler(request)
+        return httpx.Response(204) if request.method == "DELETE" else response
+
+    run._arm._client = httpx.AsyncClient(transport=httpx.MockTransport(no_content))
+
+    assert await run.finish(removed) == []
+
+    assert not run.lost and PATH not in apim.written
+
+
+async def test_a_refused_delete_is_not_tried_on_a_newer_marker(apim: FakeApim) -> None:
+    """The newer one has the same ID and script, but this run didn't write it."""
+
+    run = guard(apim)
+    await run.start(nothing)
+    newer = {"properties": {"value": f"{FIRST} a_script later"}}
+    deletes = []
+
+    def replaced_first(request: httpx.Request) -> httpx.Response:
+        if request.method == "DELETE":
+            deletes.append(request)
+            apim.seed(PATH, newer)
+        return apim.handler(request)
+
+    run._arm._client = httpx.AsyncClient(transport=httpx.MockTransport(replaced_first))
+
+    assert await run.finish(removed, own_names=True) == [f"named value {guard_module.MARKER}"]
+
+    assert run.lost and len(deletes) == 1 and apim.written[PATH] == newer
+
+
+async def test_a_loss_is_not_forgotten_when_the_marker_can_be_read_again(apim: FakeApim) -> None:
+    run = guard(apim)
+    await run.start(nothing)
+    run.lost = True
+
+    assert await run.finish(removed, own_names=True) == []
+
+    assert run.lost and PATH not in apim.written
+
+
+async def test_an_accepted_create_does_not_depend_on_its_poll(apim: FakeApim) -> None:
+    run = guard(apim)
+
+    def poll_refused(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/poll"):
+            return httpx.Response(403)
+        response = apim.handler(request)
+        if request.method == "PUT":
+            response.headers["Azure-AsyncOperation"] = f"https://{request.url.host}/poll"
+        return response
+
+    run._arm._client = httpx.AsyncClient(transport=httpx.MockTransport(poll_refused))
+
+    await run.start(nothing)
+
+    assert await run.finish(removed) == []
+    assert not run.lost and PATH not in apim.written
+
+
+@pytest.mark.parametrize("phase", ["token", "connection"])
+async def test_a_write_that_was_never_sent_did_nothing(
+    apim: FakeApim, phase: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = guard(apim)
+    write_once = run._arm.write_once
+
+    async def unsent(method: str, *args: Any, **options: Any) -> Any:
+        async def no_token(*_scopes: str) -> None:
+            raise ClientAuthenticationError("no token")
+
+        def no_connection(_request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("no connection")
+
+        with monkeypatch.context() as patch:
+            if phase == "token":
+                patch.setattr(run._arm._credential, "get_token", no_token)
+            else:
+                client = httpx.AsyncClient(transport=httpx.MockTransport(no_connection))
+                patch.setattr(run._arm, "_client", client)
+            try:
+                return await write_once(method, *args, **options)
+            finally:
+                if method == "DELETE":
+                    # Somebody else removes the marker before the next look.
+                    apim.written.pop(PATH, None)
+
+    # A marker with the same ID can't be this run's, because its create was never sent.
+    await guard(apim).take()
+    with monkeypatch.context() as patch:
+        patch.setattr(run._arm, "write_once", unsent)
+        with pytest.raises(guard_module.GatewayBusy, match=f"in use by run {FIRST}"):
+            await run.take()
+    apim.written.pop(PATH)
+
+    await run.start(nothing)
+    monkeypatch.setattr(run._arm, "write_once", unsent)
+    assert await run.finish(removed, own_names=True) == []
+    assert run.lost
 
 
 async def test_a_refused_create_is_another_run_even_with_the_same_id(apim: FakeApim) -> None:
