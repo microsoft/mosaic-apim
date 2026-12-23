@@ -1,5 +1,6 @@
 """The edges of the Bedrock key lifecycle: Key Vault, API Management, Cosmos DB and the routes."""
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -22,13 +23,15 @@ from mosaic_api.domain import (
     ModelEndpoint,
     bedrock_key_id,
 )
-from mosaic_api.errors import ConflictError, UpstreamAuthorizationError
+from mosaic_api.errors import ConflictError, UpstreamAuthorizationError, UpstreamError
+from mosaic_api.integrations import key_vault
 from mosaic_api.integrations.aoai.backend_key_access import KeyVaultLocator
 from mosaic_api.integrations.apim import ApimWriter, ArmClient
 from mosaic_api.integrations.key_vault import KeyVaultSecretWriter
 from mosaic_api.integrations.mcp.credentials import KeyVaultSecretReader
 from mosaic_api.main import create_app
 from mosaic_api.repositories.cosmos_endpoints import CosmosModelEndpointRepository
+from mosaic_api.services.model_access import SCOPE_LEASE_SECONDS
 from pydantic import SecretStr
 from test_model_deployments import DeploymentCosmos
 from test_notification_repository import NotificationContainer
@@ -71,6 +74,23 @@ class TestKeyVault:
         await writer.put(secret, SecretStr(KEY), tags={})
         assert sent[0]["attributes"] == {"enabled": True, "exp": int(ENDS.timestamp())}
         assert "attributes" not in sent[1]
+
+    async def test_a_write_is_given_up_well_before_the_lease_ends(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert key_vault.STORE_LIMIT_SECONDS <= SCOPE_LEASE_SECONDS / 2
+
+        async def never(_request: httpx.Request) -> httpx.Response:
+            await asyncio.sleep(60)
+            raise AssertionError("unreachable")
+
+        monkeypatch.setattr(key_vault, "STORE_LIMIT_SECONDS", 0.02)
+        writer = KeyVaultSecretWriter(
+            _credential(), "https://kv-contoso-ai.vault.azure.net", client=_client(never)
+        )
+        with pytest.raises(UpstreamError, match="can't tell whether it stored") as slow:
+            await writer.put(KeyVaultSecretId.parse(SECRET_URI), SecretStr(KEY), tags={})
+        assert KEY not in f"{slow.value} {slow.value.details}"
 
     async def test_a_version_is_read_with_its_dates_and_a_masked_value(self) -> None:
         created = ENDS - timedelta(hours=12)

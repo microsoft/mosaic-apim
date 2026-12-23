@@ -7,7 +7,7 @@ import { onboardingApi, type OnboardingApi } from './onboarding-api'
 import type { CapabilityCheck } from './admin-types'
 import { isGatewayPolicyCapabilities } from './policy-capabilities'
 import type { OrganizationScheme } from './appearance'
-import type { AwsRoleSetup, BedrockKey } from './bedrock-keys'
+import type { AwsRoleSetup, BedrockKey, RenewedBedrockKey } from './bedrock-keys'
 import type {
   AccessRequest,
   AccessRequestApproval,
@@ -639,7 +639,7 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
   refreshBedrockKey(endpointId: string): Promise<BedrockKey>
   /** Send the key to AWS once, to ask whether AWS accepts it. */
   checkBedrockKey(endpointId: string): Promise<BedrockKey>
-  renewBedrockKey(endpointId: string): Promise<BedrockKey>
+  renewBedrockKey(endpointId: string): Promise<RenewedBedrockKey>
   getBedrockKeyRoleSetup(endpointId: string, roleArn?: string): Promise<AwsRoleSetup>
   turnOnBedrockKeyRenewal(endpointId: string, roleArn: string): Promise<BedrockKey>
   turnOffBedrockKeyRenewal(endpointId: string): Promise<BedrockKey>
@@ -1580,7 +1580,7 @@ export function useMosaicApi(): MosaicApi {
       checkBedrockKey: (id) =>
         request<BedrockKey>(`/api/v1/bedrock-keys/${encodeURIComponent(id)}/check`, { method: 'POST' }),
       renewBedrockKey: (id) =>
-        request<BedrockKey>(`/api/v1/bedrock-keys/${encodeURIComponent(id)}/renew`, { method: 'POST' }),
+        request<RenewedBedrockKey>(`/api/v1/bedrock-keys/${encodeURIComponent(id)}/renew`, { method: 'POST' }),
       getBedrockKeyRoleSetup: (id, roleArn) =>
         request<AwsRoleSetup>(`/api/v1/bedrock-keys/${encodeURIComponent(id)}/role-setup${
           roleArn ? `?${new URLSearchParams({ roleArn })}` : ''}`),

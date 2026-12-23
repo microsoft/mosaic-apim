@@ -46,7 +46,8 @@ describe('describeKey', () => {
 
   it('never says a gateway is using, holding or sending the new key', () => {
     const statuses: BedrockKeyStatus[] = [
-      'notRead', 'current', 'expiryUnknown', 'waitingForGateway', 'gatewayLate', 'renewNow', 'renewing',
+      'notRead', 'current', 'expiryUnknown', 'waitingForGateway', 'gatewayElsewhere', 'gatewayLate', 'renewNow',
+      'renewing',
       'retrying', 'atRisk', 'refused', 'expired',
     ]
     for (const status of statuses) {
@@ -63,13 +64,14 @@ describe('describeKey', () => {
   it("keeps AWS's answer apart from the gateway's while the gateway is waited for", () => {
     const view = bedrockKey({
       status: 'waitingForGateway',
-      gateways: [{ ...bedrockKey().gateways[0], readSinceStored: false, lastReadAt: at(-6) }],
-      previous: { ...bedrockKey().key!, expiresAt: at(4) },
+      gateways: [{
+        ...bedrockKey().gateways[0], readSinceStored: false, lastReadAt: at(-6), refreshBy: at(3), oldKeyEnds: at(4),
+      }],
     })
     expect(describeKey(view).headline).toBe(
       "A new key is stored. Contoso AI Gateway hasn't read Key Vault since.",
     )
-    expect(describeKey(view).detail).toMatch(/The key before it still works until/)
+    expect(describeKey(view).detail).toMatch(/The last key it read still works until/)
     expect(proof(view, 'Gateway read Key Vault')?.status).toBe('waiting')
     expect(proof(view, 'AWS accepted the key')).toMatchObject({
       status: 'done', detail: expect.stringMatching(/not that the gateway is sending it/),
@@ -111,6 +113,29 @@ describe('describeKey', () => {
     expect(proof(view, 'Gateway read Key Vault')).toMatchObject({
       status: 'unknown', detail: expect.stringMatching(/doesn't know when this key was stored/),
     })
+  })
+
+  it('names the oldest key a late gateway may still be sending', () => {
+    const [ready] = bedrockKey().gateways
+    const view = bedrockKey({
+      status: 'gatewayLate',
+      gateways: [
+        { ...ready, readSinceStored: false, refreshBy: at(-1), oldKeyEnds: at(5) },
+        { ...ready, gatewayId: 'g2', gatewayName: 'West', readSinceStored: false, refreshBy: at(1), oldKeyEnds: at(-1) },
+      ],
+    })
+    expect(describeKey(view).detail).toMatch(/The last key it read has stopped working/)
+  })
+
+  it('says to apply again when a gateway reads another secret, and claims no read', () => {
+    const view = bedrockKey({
+      status: 'gatewayElsewhere',
+      gateways: [{ ...bedrockKey().gateways[0], readSinceStored: false, lastReadAt: null, otherSecret: true }],
+    })
+    expect(describeKey(view).headline).toBe('Contoso AI Gateway reads a different Key Vault secret.')
+    expect(describeKey(view).alert?.steps[0]).toMatch(/review it and apply it/)
+    expect(proof(view, 'Gateway read Key Vault')?.status).toBe('failed')
+    expect(labels(view)[0]).toBe('Look again')
   })
 
   it('says a pasted key may end sooner than its own date', () => {

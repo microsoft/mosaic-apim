@@ -5,7 +5,12 @@ from typing import Annotated, cast
 from fastapi import APIRouter, Query, Request
 
 from mosaic_api.api import Admin, _actor
-from mosaic_api.bedrock_key_lifecycle import AwsRoleSetup, BedrockKeyView, RenewalTurnOn
+from mosaic_api.bedrock_key_lifecycle import (
+    AwsRoleSetup,
+    BedrockKeyView,
+    RenewalTurnOn,
+    RenewedKeyView,
+)
 from mosaic_api.services.bedrock_keys import BedrockKeyService
 
 bedrock_keys_router = APIRouter(prefix="/api/v1/bedrock-keys", tags=["admin"])
@@ -31,7 +36,7 @@ async def check_bedrock_key(request: Request, auth: Admin, endpoint_id: str) -> 
 
 
 @bedrock_keys_router.post("/{endpoint_id}/renew")
-async def renew_bedrock_key(request: Request, auth: Admin, endpoint_id: str) -> BedrockKeyView:
+async def renew_bedrock_key(request: Request, auth: Admin, endpoint_id: str) -> RenewedKeyView:
     return await _service(request).renew_now(_actor(auth), endpoint_id)
 
 

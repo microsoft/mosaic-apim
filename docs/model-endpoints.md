@@ -650,6 +650,9 @@ If a renewal fails, the page says why and when it tries again. You can:
 - paste a key you made yourself with **Replace API key**. MOSAIC carries on from that key when it's due;
 - turn **Renew automatically** off. The current key works until it ends.
 
+If the page says **Apply again**, a gateway still reads the Key Vault secret the endpoint used before.
+Review and apply each published model or pool that uses the endpoint.
+
 If a gateway is late, check that its managed identity still has Key Vault Secrets User on the vault and
 that the vault's firewall lets API Management in. Then choose **Ask the gateway again**.
 

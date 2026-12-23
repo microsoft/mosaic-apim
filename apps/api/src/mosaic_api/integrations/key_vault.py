@@ -10,6 +10,7 @@ error, the response, which repeats it, is never read, and an error raised here d
 HTTP failure whose frames held it.
 """
 
+import asyncio
 import secrets
 from datetime import datetime
 from typing import Protocol
@@ -27,6 +28,9 @@ MANAGED_BY_TAG = "managedBy"
 MANAGED_BY = "MOSAIC"
 MODEL_ENDPOINT_TAG = "mosaicModelEndpoint"
 STORED_KEY_PREFIX = "mosaic-apikey-"
+# How long storing a key may take, sign-in included. The lease a key is stored under lasts a minute,
+# so a write is given up well before someone else could hold it.
+STORE_LIMIT_SECONDS = 30.0
 
 
 def stored_key_name(subdomain: str) -> str:
@@ -117,14 +121,21 @@ class KeyVaultSecretWriter:
         body: dict[str, object] = {"value": value.get_secret_value(), "tags": tags}
         if expires_at is not None:
             body["attributes"] = {"enabled": True, "exp": int(expires_at.timestamp())}
-        token = await self._token()
         try:
-            response = await self._client.put(
-                f"{secret.vault_uri}/secrets/{secret.secret_name}",
-                params={"api-version": KEY_VAULT_API_VERSION},
-                headers={"Authorization": f"Bearer {token}"},
-                json=body,
-            )
+            async with asyncio.timeout(STORE_LIMIT_SECONDS):
+                token = await self._token()
+                response = await self._client.put(
+                    f"{secret.vault_uri}/secrets/{secret.secret_name}",
+                    params={"api-version": KEY_VAULT_API_VERSION},
+                    headers={"Authorization": f"Bearer {token}"},
+                    json=body,
+                )
+        except TimeoutError:
+            raise UpstreamError(
+                f"Key Vault {secret.vault_name} took too long to answer, so MOSAIC can't tell "
+                "whether it stored the API key. Check the key before trying again.",
+                details={"vault": secret.vault_name},
+            ) from None
         except httpx.HTTPError:
             raise UpstreamError(
                 f"MOSAIC couldn't reach Key Vault {secret.vault_name} to store the API key. "

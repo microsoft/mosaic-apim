@@ -29,7 +29,9 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useMosaicApi } from '../api'
-import { describeKey, keyBadge, type BedrockKey, type KeyAction, type ProofStatus } from '../bedrock-keys'
+import {
+  describeKey, keyBadge, type BedrockKey, type KeyAction, type ProofStatus, type RenewedBedrockKey,
+} from '../bedrock-keys'
 import type { ModelEndpoint } from '../types'
 import { ErrorState, Loading } from './AsyncState'
 import styles from './BedrockKeyCard.module.css'
@@ -81,15 +83,17 @@ function switchHint(view: BedrockKey): string {
 type CardAction = Exclude<KeyAction, 'replace'> | 'turnOff'
 
 /** What an action came to, shown and announced beside the button that started it. */
-function outcome(view: BedrockKey, action: CardAction): string {
+function outcome(view: BedrockKey | RenewedBedrockKey, action: CardAction): string {
   if (action === 'turnOff') return 'Automatic renewal is off. The key in use works until it ends.'
   if (action === 'check') {
     return view.check?.answer === 'accepted' ? 'AWS accepted the key.'
       : view.check?.answer === 'refused' ? 'AWS refused the key.'
         : 'AWS gave no answer about the key. Try again in a few minutes.'
   }
-  if (action === 'renew') {
-    return view.failure ? "MOSAIC couldn't make a new key." : 'MOSAIC made and stored a new key.'
+  if ('outcome' in view) {
+    return view.outcome === 'stored' ? 'MOSAIC made and stored a new key.'
+      : view.outcome === 'failed' ? "MOSAIC couldn't make a new key."
+        : 'Someone changed this key or its renewal meanwhile, so MOSAIC left theirs in place.'
   }
   return view.observeError ? "MOSAIC couldn't see the key in Key Vault."
     : view.gateways.some((gateway) => !gateway.readSinceStored)
@@ -126,7 +130,7 @@ export function BedrockKeyCard({
   }
 
   const act = useMutation({
-    mutationFn: (action: CardAction) =>
+    mutationFn: (action: CardAction): Promise<BedrockKey | RenewedBedrockKey> =>
       action === 'renew' ? api.renewBedrockKey(endpoint.id)
         : action === 'refresh' ? api.refreshBedrockKey(endpoint.id)
           : action === 'check' ? api.checkBedrockKey(endpoint.id)

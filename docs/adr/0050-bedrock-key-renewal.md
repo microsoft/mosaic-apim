@@ -71,7 +71,10 @@ whose session is 6 h 05 min or shorter.
 | AWS accepted the key | AWS counted tokens for a request made with it |
 
 The fourth is never worded as "the gateway is using the new key", because API Management doesn't say
-so. The fifth shows that AWS takes the key, not that the gateway is sending it.
+so. A read counts only if the gateway's named value names this endpoint's secret, without a version.
+After an endpoint moves to another secret, what's published still names the old one, and the page asks for
+it to be applied again. A gateway that never read an earlier key is late from that key on: making
+another doesn't start its four hours over. The fifth shows that AWS takes the key, not that the gateway is sending it.
 
 ### Asking AWS about a key
 
@@ -93,6 +96,11 @@ Making a key takes a few seconds at AWS, and someone can act meanwhile. Their ch
 
 - **One lease covers every write.** Storing a key, **Replace API key**, removing the endpoint and turning
   renewal off all take it. Nothing is held while MOSAIC waits on AWS.
+- **The lease lasts a minute, and a write gets half of it.** Key Vault can't be told to write only while a
+  lease holds. So MOSAIC renews the lease right before writing, which fails if anyone else could have
+  taken it. It gives up on Key Vault after 30 seconds, and checks the lease again before it records
+  anything. If the lease was lost, MOSAIC records what Key Vault holds then, and turns nothing on.
+  What's left is a request that Key Vault carries out more than 30 seconds after MOSAIC gave up on it.
 - **An attempt counts only while what it began from still holds.** Under the lease, MOSAIC checks that
   the renewal setting is the same one and that Key Vault still holds the version it saw. If not, it
   drops the new key and records no failure. It doesn't begin if it can't see which version is there.

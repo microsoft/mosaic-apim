@@ -17,13 +17,15 @@ from mosaic_api.bedrock_key_lifecycle import (
     KeyOrigin,
     RenewalSwitch,
 )
-from mosaic_api.domain import AuditEvent, ModelEndpoint
+from mosaic_api.domain import AuditEvent, ModelEndpoint, utc_now
 from mosaic_api.errors import ConflictError, DomainError, UpstreamError
 from mosaic_api.integrations.mcp.credentials import SecretVersion
+from mosaic_api.services.model_access import endpoint_mutation_scope
 from test_bedrock_keys import (
     ACTOR,
     LONG_TERM_KEY,
     ROLE,
+    SECRET_URI,
     START,
     TENANT,
     World,
@@ -304,6 +306,176 @@ class TestAnAnswerThatGetsLost:
         await world.service.run_once()
         assert (await world.view()).renewal == RenewalSwitch.ON
         assert world.vault.made_by_mosaic == 1
+
+
+def let_the_lease_run_out(world: World) -> None:  # noqa: F811
+    """What a slow Key Vault does: whoever holds the endpoint still works, and no longer owns it."""
+
+    key = (TENANT, endpoint_mutation_scope(EAST))
+    owner, _ = world.gateways.scope_leases[key]
+    world.gateways.scope_leases[key] = (owner, utc_now() - timedelta(seconds=1))
+
+
+class TestALeaseThatRunsOut:
+    async def test_a_slow_read_never_leads_to_a_write_someone_overtook(
+        self, world: World, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        await world.renewing()
+        world.clock.forward(hours=6)
+        held, read = Held(), world.vault.read_version
+
+        async def slow(uri: str) -> SecretVersion:
+            found = await read(uri)
+            if (TENANT, endpoint_mutation_scope(EAST)) in world.gateways.scope_leases:
+                await held.wait()
+            return found
+
+        monkeypatch.setattr(world.vault, "read_version", slow)
+        world.service = world.start()
+
+        async def turn_off() -> None:
+            let_the_lease_run_out(world)
+            await world.service.turn_off(ACTOR, EAST)
+
+        await during(held, world.service.run_once(), turn_off)
+        assert held.arrived.is_set()
+        assert world.vault.made_by_mosaic == 1
+        view = await world.view()
+        assert (view.renewal, view.failure) == (RenewalSwitch.OFF, None)
+
+    async def test_a_slow_write_never_turns_on_what_someone_turned_off(
+        self, world: World, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        await world.add()
+        world.vault.paste(LONG_TERM_KEY)
+        held, put = Held(), world.vault.put
+
+        async def slow(*args: Any, **kwargs: Any) -> None:
+            await put(*args, **kwargs)
+            await held.wait()
+
+        monkeypatch.setattr(world.vault, "put", slow)
+        world.service = world.start()
+
+        async def turn_off() -> None:
+            let_the_lease_run_out(world)
+            await world.service.turn_off(ACTOR, EAST)
+
+        result = await during(held, world.service.turn_on(ACTOR, EAST, ROLE), turn_off)
+        assert held.arrived.is_set()
+        assert isinstance(result, ConflictError)
+        # The key did reach Key Vault, so nothing may claim otherwise.
+        assert "Nothing was changed" not in str(result)
+        view = await world.view()
+        assert (view.renewal, view.key.origin) == (RenewalSwitch.OFF, KeyOrigin.MOSAIC)
+
+    async def test_a_key_pasted_during_a_slow_write_is_the_one_recorded(
+        self, world: World, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        await world.renewing()
+        endpoint = await endpoint_of(world)
+        world.clock.forward(hours=6)
+        held, put = Held(), world.vault.put
+
+        async def slow(*args: Any, **kwargs: Any) -> None:
+            await put(*args, **kwargs)
+            await held.wait()
+
+        monkeypatch.setattr(world.vault, "put", slow)
+        world.service = world.start()
+
+        async def paste() -> None:
+            let_the_lease_run_out(world)
+            world.vault.paste(LONG_TERM_KEY)
+            await world.service.key_changed(endpoint)
+
+        await during(held, world.service.run_once(), paste)
+        view = await world.view()
+        assert (view.key.origin, view.check, view.failure) == (KeyOrigin.PASTED, None, None)
+
+
+class TestAGatewayThatNeverReads:
+    async def test_the_next_renewal_doesnt_hide_that_it_is_late(self, world: World) -> None:  # noqa: F811
+        await world.renewing()
+        world.apim.prompt = False
+        # Renewed at 5 h 55 min, and again at 11 h 50 min. The gateway read only the first key.
+        world.clock.forward(hours=5, minutes=55)
+        await world.service.run_once()
+        world.clock.forward(hours=4, minutes=5)
+        assert await world.status() == BedrockKeyStatus.GATEWAY_LATE
+        world.clock.now = START + timedelta(hours=11, minutes=50)
+        await world.service.run_once()
+        assert world.vault.made_by_mosaic == 3
+        assert await world.status() == BedrockKeyStatus.GATEWAY_LATE
+        world.apim.last_read = world.clock() + timedelta(seconds=1)
+        world.clock.forward(minutes=1)
+        await world.service.run_once()
+        assert await world.status() == BedrockKeyStatus.CURRENT
+
+    async def test_reading_an_earlier_key_starts_the_wait_over(self, world: World) -> None:  # noqa: F811
+        await world.renewing()
+        world.apim.prompt = False
+        world.clock.forward(hours=5, minutes=55)
+        await world.service.run_once()
+        # It read the second key, which MOSAIC hears about only after making the third.
+        world.apim.last_read = world.clock() + timedelta(hours=1)
+        world.apim.read_error = UpstreamError("down")
+        world.clock.forward(hours=5, minutes=55)
+        await world.service.run_once()
+        world.apim.read_error = None
+        world.clock.forward(minutes=1)
+        await world.service.run_once()
+        assert await world.status() == BedrockKeyStatus.WAITING_FOR_GATEWAY
+
+
+async def test_a_key_that_loses_its_end_date_after_a_failure_is_left_alone(
+    world: World  # noqa: F811
+) -> None:
+    await world.renewing()
+    world.clock.forward(hours=1)
+    world.vault.paste(LONG_TERM_KEY, expires_at=world.clock() + timedelta(hours=5))
+    world.aws.sts_error = (403, "AccessDenied")
+    await world.service.refresh(ACTOR, EAST)
+    await world.service.run_once()
+    assert (await world.view()).status == BedrockKeyStatus.RETRYING
+    newest = world.vault.versions[-1]
+    world.vault.versions[-1] = SecretVersion(newest.value, newest.version, newest.created_at)
+    await world.service.refresh(ACTOR, EAST)
+    world.aws.sts_error = None
+    for _ in range(3):
+        world.clock.forward(hours=1)
+        await world.service.run_once()
+    assert world.vault.made_by_mosaic == 1
+    assert await world.status() == BedrockKeyStatus.EXPIRY_UNKNOWN
+
+
+async def test_a_gateway_reading_another_secret_proves_nothing(
+    world: World  # noqa: F811
+) -> None:
+    await world.add(key_stored_by_mosaic=False)
+    world.vault.paste(short_term(world.clock))
+    # What's published still names the secret from before the endpoint's was changed.
+    world.apim.secret = SECRET_URI.replace("bedrock", "the-old-one")
+    world.apim.last_read = START + timedelta(minutes=5)
+    world.clock.forward(minutes=10)
+    await world.service.run_once()
+    view = await world.view()
+    assert view.gateways[0].read_since_stored is False
+    assert view.status != BedrockKeyStatus.CURRENT
+    # Reading that secret again wouldn't help, so it isn't asked to.
+    assert world.apim.asked == []
+    assert "the-old-one" not in view.model_dump_json()
+
+
+async def test_a_renewal_someone_overtook_isnt_reported_as_done(world: World) -> None:  # noqa: F811
+    await world.renewing()
+    world.clock.forward(hours=1)
+    result = await during(
+        hold_sign_in(world), world.service.renew_now(ACTOR, EAST),
+        lambda: world.service.turn_off(ACTOR, EAST),
+    )
+    assert world.vault.made_by_mosaic == 1
+    assert result.outcome == "overtaken"
 
 
 class TestWhatCountsAsARead:

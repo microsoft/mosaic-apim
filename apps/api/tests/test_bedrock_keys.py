@@ -154,6 +154,8 @@ class Apim:
         self.clock = clock
         self.last_read: datetime | None = None
         self.code = "Success"
+        # The secret the published route names.
+        self.secret = SECRET_URI
         # Whether a requested refresh happens at once. Microsoft gives no figure for it.
         self.prompt = True
         self.asked: list[datetime] = []
@@ -167,7 +169,7 @@ class Apim:
         status: dict[str, Any] = {"code": self.code, "message": f"about {SECRET_URI}"}
         if self.last_read is not None:
             status["timeStampUtc"] = self.last_read.strftime("%Y-%m-%dT%H:%M:%SZ")
-        return {"properties": {"keyVault": {"secretIdentifier": SECRET_URI, "lastStatus": status}}}
+        return {"properties": {"keyVault": {"secretIdentifier": self.secret, "lastStatus": status}}}
 
     async def refresh_named_value(self, name: str) -> None:
         assert name == NAMED_VALUE
@@ -620,7 +622,7 @@ class TestRenewing:
         view = await world.view()
         assert view.status == BedrockKeyStatus.CURRENT
         assert view.key.expires_at == world.clock() + timedelta(hours=12)
-        assert view.previous.expires_at == START + timedelta(hours=12)
+        assert view.gateways[0].old_key_ends is None
 
     async def test_failures_are_retried_shown_and_then_cleared(self, world: World) -> None:
         await world.renewing()

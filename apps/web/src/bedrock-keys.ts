@@ -4,8 +4,8 @@
 // because API Management doesn't say which version it holds.
 
 export type BedrockKeyStatus =
-  | 'notRead' | 'current' | 'expiryUnknown' | 'waitingForGateway' | 'gatewayLate' | 'renewNow'
-  | 'renewing' | 'retrying' | 'atRisk' | 'refused' | 'expired'
+  | 'notRead' | 'current' | 'expiryUnknown' | 'waitingForGateway' | 'gatewayElsewhere' | 'gatewayLate'
+  | 'renewNow' | 'renewing' | 'retrying' | 'atRisk' | 'refused' | 'expired'
 
 export interface BedrockKeyFacts {
   origin: 'mosaic' | 'pasted' | 'vault'
@@ -24,6 +24,11 @@ export interface BedrockKeyGateway {
   readSinceStored: boolean
   readError: string | null
   observeError: string | null
+  /** What's published there names another Key Vault secret. */
+  otherSecret: boolean
+  /** While it owes a read: when its own refresh should have come, and when its old key ends. */
+  refreshBy: string | null
+  oldKeyEnds: string | null
 }
 
 export interface BedrockKeyFailure {
@@ -46,15 +51,18 @@ export interface BedrockKey {
   renewal: 'on' | 'off' | 'government' | 'ownSecret'
   roleArn: string | null
   key: BedrockKeyFacts | null
-  previous: BedrockKeyFacts | null
   renewAt: string | null
   safeUntil: string | null
-  gatewayBy: string | null
   gateways: BedrockKeyGateway[]
   keyCheck: 'available' | 'host' | 'noModel' | 'government'
   check: { answer: 'accepted' | 'refused' | 'noAnswer'; checkedAt: string; statusCode: number | null } | null
   failure: BedrockKeyFailure | null
   observeError: string | null
+}
+
+/** The key after someone asked for a new one, and what came of that. */
+export interface RenewedBedrockKey extends BedrockKey {
+  outcome: 'stored' | 'failed' | 'overtaken'
 }
 
 export interface AwsRoleSetup {
@@ -87,6 +95,7 @@ const BADGES: Record<BedrockKeyStatus, [string, KeyTone]> = {
   current: ['Current', 'success'],
   expiryUnknown: ['Expiry not known', 'informative'],
   waitingForGateway: ['Waiting for the gateway', 'informative'],
+  gatewayElsewhere: ['Apply again', 'warning'],
   gatewayLate: ['Gateway is late', 'danger'],
   renewNow: ['Renew now', 'warning'],
   renewing: ['Renewing', 'informative'],
@@ -180,12 +189,16 @@ function proofs(view: BedrockKey): Proof[] {
     rows.push({ label: asked, status: 'notYet', detail }, { label: read, status: 'notYet', detail })
   } else {
     rows.push(combined(asked, gateways.map((gateway) =>
-      gateway.requestError ? { status: 'failed', detail: `${gateway.gatewayName}: ${gateway.requestError}` }
+      gateway.otherSecret
+        ? { status: 'notYet', detail: `${gateway.gatewayName} wasn't asked, because it reads a different secret.` }
+      : gateway.requestError ? { status: 'failed', detail: `${gateway.gatewayName}: ${gateway.requestError}` }
         : gateway.requestedAt ? { status: 'done', detail: `${gateway.gatewayName}, ${at(gateway.requestedAt)}.` }
           : gateway.readSinceStored ? { status: 'done', detail: `${gateway.gatewayName} read it without being asked.` }
             : { status: 'notYet', detail: `${gateway.gatewayName} hasn't been asked yet.` })))
     rows.push(combined(read, gateways.map((gateway) =>
-      gateway.readError
+      gateway.otherSecret
+        ? { status: 'failed', detail: `${gateway.gatewayName} reads a different Key Vault secret. Apply what's published there again.` }
+      : gateway.readError
         ? { status: 'failed', detail: `${gateway.gatewayName} couldn't read Key Vault (${gateway.readError}).` }
         : gateway.readSinceStored
           ? { status: 'done', detail: `${gateway.gatewayName}, ${at(gateway.lastReadAt)}. This is after the key was stored.` }
@@ -196,7 +209,7 @@ function proofs(view: BedrockKey): Proof[] {
             : {
                 status: 'waiting',
                 detail: `${gateway.gatewayName} ${gateway.lastReadAt ? `last read it at ${at(gateway.lastReadAt)}. MOSAIC is waiting for a read after this key was stored` : "hasn't read it yet"}. ` +
-                  `Its own refresh comes by ${at(view.gatewayBy)}.`,
+                  `Its own refresh comes by ${at(gateway.refreshBy)}.`,
               })))
   }
 
@@ -221,7 +234,7 @@ function proofs(view: BedrockKey): Proof[] {
 
 /** Everything the key's card says. */
 export function describeKey(view: BedrockKey): KeyDescription {
-  const { status, key, previous, failure, checkedAt: now, renewal } = view
+  const { status, key, failure, checkedAt: now, renewal } = view
   const at = (value: string | null | undefined) => (value ? keyTime(value, now) : 'an unknown time')
   const byHand = renewal === 'government' || renewal === 'ownSecret'
   const stops = `stops working ${key?.expirySource === 'keyDates' ? 'by' : 'at'} ${at(key?.expiresAt)}`
@@ -231,10 +244,13 @@ export function describeKey(view: BedrockKey): KeyDescription {
     ? `${failure.attempts} ${failure.attempts === 1 ? 'try' : 'tries'} since ${at(failure.since)}. ${failure.nextAttemptAt ? `The next is at ${at(failure.nextAttemptAt)}.` : "MOSAIC doesn't try again on its own."}`
     : ''
   const late = view.gateways.filter((gateway) => !gateway.readSinceStored)
-  const before = previous?.expiresAt
-    ? new Date(previous.expiresAt) > new Date(now)
-      ? ` The key before it still works until ${at(previous.expiresAt)}.`
-      : ' The key before it has stopped working, so calls through this gateway fail until then.'
+  const soonest = (values: (string | null)[]) => values.filter((value) => value !== null).sort()[0] ?? null
+  // The key a late gateway last read, which can be older than the one before this.
+  const oldEnds = soonest(late.map((gateway) => gateway.oldKeyEnds))
+  const before = oldEnds
+    ? new Date(oldEnds) > new Date(now)
+      ? ` The last key it read still works until ${at(oldEnds)}.`
+      : ' The last key it read has stopped working, so calls through this gateway fail until it reads this one.'
     : ''
   const recover = [
     ...(failure?.remedy ? [failure.remedy] : []),
@@ -265,8 +281,19 @@ export function describeKey(view: BedrockKey): KeyDescription {
       break
     case 'waitingForGateway':
       headline = `A new key is stored. ${names(late)} ${late.length > 1 ? "haven't" : "hasn't"} read Key Vault since.`
-      detail = `API Management's own refresh comes by ${at(view.gatewayBy)}.${before}`
+      detail = `API Management's own refresh comes by ${at(soonest(late.map((gateway) => gateway.refreshBy)))}.${before}`
       break
+    case 'gatewayElsewhere': {
+      const elsewhere = view.gateways.filter((gateway) => gateway.otherSecret)
+      headline = `${names(elsewhere)} ${elsewhere.length > 1 ? 'read' : 'reads'} a different Key Vault secret.`
+      detail = "What's published there still names the secret this endpoint used before."
+      alert = {
+        title: 'This key is not used until you apply again',
+        body: 'Calls go on with the key in the other secret.',
+        steps: ['Open each published model or pool that uses this endpoint, review it and apply it.', 'Then choose Look again.'],
+      }
+      break
+    }
     case 'gatewayLate':
       headline = `${names(late)} should have read the new key by now.`
       detail = `The key was stored at ${at(key?.storedAt)}.${before}`
@@ -325,10 +352,13 @@ export function describeKey(view: BedrockKey): KeyDescription {
   if (failure && !alert) alert = { title: failure.message, body: `${tries} The key in use is untouched.`, steps: recover }
   if (view.observeError && key) detail = `${detail} ${view.observeError} This is what MOSAIC last saw.`.trim()
 
-  const waiting = status === 'waitingForGateway' || status === 'gatewayLate'
+  const waiting = ['waitingForGateway', 'gatewayLate', 'gatewayElsewhere'].includes(status)
   const replace = { action: 'replace', label: 'Replace API key' } as const
   const check = { action: 'check', label: 'Check key' } as const
-  const refresh = { action: 'refresh', label: waiting ? 'Ask the gateway again' : 'Look for a new version' } as const
+  const refresh = {
+    action: 'refresh',
+    label: status === 'gatewayElsewhere' ? 'Look again' : waiting ? 'Ask the gateway again' : 'Look for a new version',
+  } as const
   const renew = { action: 'renew', label: failure ? 'Try again now' : 'Make a new key' } as const
   const urgent = ['renewNow', 'atRisk', 'expired', 'refused', 'expiryUnknown'].includes(status)
   const canCheck = view.keyCheck === 'available' && key !== null

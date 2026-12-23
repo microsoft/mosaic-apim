@@ -40,10 +40,13 @@ from mosaic_api.bedrock_key_lifecycle import (
     KeyOrigin,
     PendingTurnOn,
     RenewalFailure,
+    RenewalOutcome,
     RenewalSwitch,
-    gateway_deadline,
+    RenewedKeyView,
     key_status,
+    passed_on,
     pending_gateways,
+    refresh_deadline,
     renew_at,
     retry_delay,
     safe_until,
@@ -91,7 +94,11 @@ from mosaic_api.integrations.key_vault import (
 from mosaic_api.integrations.mcp.credentials import SecretVersion
 from mosaic_api.repositories import GatewayRepository, ModelEndpointRepository
 from mosaic_api.services.directory import Actor
-from mosaic_api.services.model_access import endpoint_mutation_scope, scope_lease
+from mosaic_api.services.model_access import (
+    SCOPE_LEASE_SECONDS,
+    endpoint_mutation_scope,
+    scope_lease,
+)
 
 logger = structlog.get_logger()
 
@@ -131,9 +138,11 @@ class _Unreadable(Exception):
 class _Overtaken(Exception):
     """Someone changed the key or the renewal setting after this attempt began."""
 
-    def __init__(self, reason: str, message: str) -> None:
+    def __init__(self, reason: str, message: str, *, written: bool = False) -> None:
         super().__init__(message)
         self.reason = reason
+        # Whether the new key may have reached Key Vault all the same.
+        self.written = written
 
 
 @dataclass(frozen=True)
@@ -347,12 +356,17 @@ class BedrockKeyService:
             attempt = _Attempt.of(record)
             made = await self._make(endpoint, role)
             # Again under a lease, so two endpoints can't take one role at the same moment.
-            async with scope_lease(self._gateways, actor.tenant_id, ROLE_SCOPE):
+            async with scope_lease(self._gateways, actor.tenant_id, ROLE_SCOPE) as owner:
                 await self._require_free(endpoint, role)
-                await self._store(actor, endpoint, made, attempt, turn_on=role)
+                await self._store(
+                    actor, endpoint, made, attempt, turn_on=role, holding=((ROLE_SCOPE, owner),)
+                )
         except _Overtaken as error:
             raise ConflictError(
-                f"{error} Nothing was changed. Try again.",
+                f"{error} " + (
+                    "Check this key's status, then try again." if error.written
+                    else "Nothing was changed. Try again."
+                ),
                 details={"id": endpoint.id, "reason": "overtaken"},
             ) from None
         except KeyStepError as error:
@@ -382,7 +396,7 @@ class BedrockKeyService:
             )
         return await self._current_view(endpoint)
 
-    async def renew_now(self, actor: Actor, endpoint_id: str) -> BedrockKeyView:
+    async def renew_now(self, actor: Actor, endpoint_id: str) -> RenewedKeyView:
         """Try to make a new key at once. A failure is recorded and shown, like a scheduled one."""
 
         endpoint = await self._endpoint(actor, endpoint_id)
@@ -394,9 +408,10 @@ class BedrockKeyService:
                 "there.",
                 details={"id": endpoint.id, "reason": "renewalOff"},
             )
-        await self._renew(actor, endpoint, record)
+        outcome = await self._renew(actor, endpoint, record)
         await self._observe_gateways(endpoint, ask=True)
-        return await self._current_view(endpoint)
+        view = await self._current_view(endpoint)
+        return RenewedKeyView(**view.model_dump(by_alias=False), outcome=outcome)
 
     # What the background worker does, once a minute.
 
@@ -454,17 +469,22 @@ class BedrockKeyService:
     def _renewal_due(record: BedrockKeyRecord, now: datetime) -> bool:
         if not record.renews or record.role_arn is None:
             return False
-        if record.failure is not None:
-            again = record.failure.next_attempt_at
-            return again is not None and now >= again
-        # A pasted key that doesn't say when it ends is left alone until someone asks: MOSAIC
-        # can't tell that it needs replacing, and it may be there because renewal wasn't working.
+        # A pasted key that doesn't say when it ends is left alone until someone asks, whatever
+        # failed before: MOSAIC can't tell that it needs replacing, and it may be there because
+        # renewal wasn't working.
         due = renew_at(record.key)
-        return due is not None and now >= due
+        if due is None or now < due:
+            return False
+        again = record.failure.next_attempt_at if record.failure else None
+        return again is None or now >= again
 
     # Renewing.
 
-    async def _renew(self, actor: Actor, endpoint: ModelEndpoint, record: BedrockKeyRecord) -> None:
+    async def _renew(
+        self, actor: Actor, endpoint: ModelEndpoint, record: BedrockKeyRecord
+    ) -> RenewalOutcome:
+        """Make and store a key, or record why not. Says which of them happened."""
+
         assert record.role_arn is not None
         region = BedrockEndpointUrl.parse(str(endpoint.endpoint)).region
         attempt = _Attempt(record.setting_id, record.key.version if record.key else None)
@@ -472,15 +492,17 @@ class BedrockKeyService:
             attempt = _Attempt.of(record)
             made = await self._make(endpoint, AwsRole.parse(record.role_arn, region=region))
             await self._store(actor, endpoint, made, attempt)
+            return RenewalOutcome.STORED
         except _Overtaken as error:
             # Someone changed the key or the setting meanwhile. Theirs stands, and nothing failed.
             logger.info(
                 "bedrock_key_renewal_overtaken", endpoint_id=endpoint.id, reason=error.reason
             )
+            return RenewalOutcome.OVERTAKEN
         except KeyStepError as error:
-            await self._failed(actor, endpoint, error, attempt)
+            return await self._failed(actor, endpoint, error, attempt)
         except ConflictError:
-            await self._failed(
+            return await self._failed(
                 actor, endpoint,
                 KeyStepError(
                     KeyFailureStep.STORE,
@@ -491,7 +513,7 @@ class BedrockKeyService:
                 attempt,
             )
         except Exception as error:
-            await self._failed(
+            return await self._failed(
                 actor, endpoint,
                 KeyStepError(
                     KeyFailureStep.MAKE, "MOSAIC couldn't make a new key.",
@@ -554,16 +576,20 @@ class BedrockKeyService:
         attempt: "_Attempt",
         *,
         turn_on: AwsRole | None = None,
+        holding: tuple[tuple[str, str], ...] = (),
     ) -> None:
         """Write the key as the secret's next version, unless this attempt was overtaken.
 
         Everything is under the lease that Replace API key, removing the endpoint and turning
-        renewal off also take. So what's checked here can't change before the key is written.
+        renewal off also take. A lease runs out after a minute, and Key Vault can't be asked to
+        write only if one still holds. So the lease is renewed right before the write, which fails
+        if anyone else could have had it, and the write is given half of it. It's checked again
+        after, and what's recorded then is what Key Vault holds rather than what was written.
         """
 
-        async with scope_lease(
-            self._gateways, endpoint.tenant_id, endpoint_mutation_scope(endpoint.id)
-        ):
+        scope = endpoint_mutation_scope(endpoint.id)
+        async with scope_lease(self._gateways, endpoint.tenant_id, scope) as owner:
+            leases = (*holding, (scope, owner))
             current = await self._endpoints.get_endpoint(endpoint.tenant_id, endpoint.id)
             secret = await self._secret(current) if current is not None else None
             if current is None or secret is None or self._key_store is None:
@@ -600,12 +626,22 @@ class BedrockKeyService:
                 MODEL_ENDPOINT_TAG: endpoint.id,
                 RENEWAL_TAG: str(made.facts.renewal_id),
             }
+            await self._keep(endpoint.tenant_id, leases, written=False)
+            failed: DomainError | None = None
             try:
                 await self._key_store.put(
                     secret, made.value, tags=tags, expires_at=made.facts.expires_at
                 )
             except DomainError as error:
-                await self._unless_written(current, made, error)
+                failed = error
+            try:
+                await self._keep(endpoint.tenant_id, leases, written=True)
+            except _Overtaken:
+                with suppress(ConflictError):
+                    await self._observe_key(endpoint)
+                raise
+            if failed is not None:
+                await self._unless_written(current, made, failed)
             stored_at = self._clock()
             facts = made.facts.model_copy(update={"stored_at": stored_at})
 
@@ -628,6 +664,24 @@ class BedrockKeyService:
         # key is stored and recorded either way, and the next look fills them in.
         with suppress(ConflictError):
             await self._observe_key(endpoint)
+
+    async def _keep(
+        self, tenant_id: str, leases: tuple[tuple[str, str], ...], *, written: bool
+    ) -> None:
+        """Hold the leases for another full minute, or stop if any of them was lost."""
+
+        try:
+            for scope, owner in leases:
+                await self._gateways.renew_scope_lease(
+                    tenant_id, scope, owner, lease_seconds=SCOPE_LEASE_SECONDS
+                )
+        except ConflictError:
+            raise _Overtaken(
+                "lease",
+                "Storing the key took too long, and someone may have changed this endpoint "
+                "meanwhile.",
+                written=written,
+            ) from None
 
     async def _unless_written(
         self, endpoint: ModelEndpoint, made: _MadeKey, error: DomainError
@@ -659,7 +713,7 @@ class BedrockKeyService:
 
     async def _failed(
         self, actor: Actor, endpoint: ModelEndpoint, error: KeyStepError, attempt: "_Attempt"
-    ) -> None:
+    ) -> RenewalOutcome:
         """Record why an attempt failed, on the key and the setting it was made for."""
 
         now = self._clock()
@@ -697,7 +751,9 @@ class BedrockKeyService:
                 {"step": str(error.step), "code": error.code},
             )
 
-        await self._change(endpoint, failed, first)
+        record = await self._change(endpoint, failed, first)
+        ours = record.failure is not None and record.failure.last_attempt_at == now
+        return RenewalOutcome.FAILED if ours else RenewalOutcome.OVERTAKEN
 
     # Observing. Nothing here changes a key.
 
@@ -767,18 +823,20 @@ class BedrockKeyService:
                 name: getattr(facts, name) or getattr(known, name)
                 for name in ("version", "made_at", "stored_at")
             }
-            return record.model_copy(update={**seen, "key": facts.model_copy(update=kept)})
+            failure = record.failure
+            if failure is not None and facts.expires_at is None:
+                # Nothing is due any more, so nothing is tried again by itself.
+                failure = failure.model_copy(update={"next_attempt_at": None})
+            return record.model_copy(update={
+                **seen, "key": facts.model_copy(update=kept), "failure": failure,
+            })
         return record.model_copy(update={
             **seen,
             "key": facts,
-            "previous": known,
             "check": None,
             # It was about the key before.
             "failure": None,
-            "gateways": [
-                item.model_copy(update={"requested_at": None, "request_error": None})
-                for item in record.gateways
-            ],
+            "gateways": [passed_on(item, known) for item in record.gateways],
         })
 
     async def _facts(self, endpoint: ModelEndpoint) -> BedrockKeyFacts:
@@ -870,12 +928,14 @@ class BedrockKeyService:
         key = record.key
         known = {(item.gateway_id, item.named_value): item for item in record.gateways}
         listed = await (bindings.get() if bindings else self._bindings(endpoint.tenant_id))
+        secret = await self._secret(endpoint)
         found = await asyncio.gather(*(
             self._gateway_evidence(
                 endpoint.tenant_id,
                 known.get(binding)
                 or GatewayKeyEvidence(gateway_id=binding[0], named_value=binding[1]),
                 key,
+                secret,
                 ask=ask,
             )
             for binding in sorted(listed.get(endpoint.id, ()))
@@ -889,15 +949,27 @@ class BedrockKeyService:
         await self._change(endpoint, observed)
 
     async def _gateway_evidence(
-        self, tenant_id: str, item: GatewayKeyEvidence, key: BedrockKeyFacts, *, ask: bool
+        self,
+        tenant_id: str,
+        item: GatewayKeyEvidence,
+        key: BedrockKeyFacts,
+        secret: KeyVaultSecretId | None,
+        *,
+        ask: bool,
     ) -> GatewayKeyEvidence:
         gateway = await self._gateways.get_gateway(tenant_id, item.gateway_id)
         if gateway is None:
             return item
         client = self._client_factory(gateway.arm_resource())
-        item = await self._read_named_value(client, item)
+        item = await self._read_named_value(client, item, secret)
         now = self._clock()
+        if item.waiting_since is not None and item.read_since(item.waiting_since):
+            # It read a key stored before this one, so the wait for this one starts with it.
+            item = item.model_copy(update={"waiting_since": None})
         if item.read_since(key.stored_at):
+            return item.model_copy(update={"waiting_since": None, "old_key_ends": None})
+        if item.other_secret:
+            # Reading that secret again wouldn't bring this key.
             return item
         # A read in the very second the key was stored could be from before it. Asking again
         # settles that at once, where a gateway that hasn't read at all gets time to.
@@ -926,10 +998,14 @@ class BedrockKeyService:
                 "request_error": "This gateway's management API didn't accept the request."
             })
         asked = item.model_copy(update={"requested_at": now, "request_error": None})
-        return await self._read_named_value(client, asked)
+        asked = await self._read_named_value(client, asked, secret)
+        return (
+            asked.model_copy(update={"waiting_since": None, "old_key_ends": None})
+            if asked.read_since(key.stored_at) else asked
+        )
 
     async def _read_named_value(
-        self, client: ApimClient, item: GatewayKeyEvidence
+        self, client: ApimClient, item: GatewayKeyEvidence, secret: KeyVaultSecretId | None
     ) -> GatewayKeyEvidence:
         now = self._clock()
         try:
@@ -941,11 +1017,25 @@ class BedrockKeyService:
             })
         properties = (found or {}).get("properties")
         vault = properties.get("keyVault") if isinstance(properties, dict) else None
+        named = _secret_named(vault.get("secretIdentifier") if isinstance(vault, dict) else None)
+        if named is None or secret is None:
+            return item.model_copy(update={
+                "observed_at": now,
+                "observe_error": "This gateway didn't say which Key Vault secret it reads.",
+            })
+        if named != secret:
+            # Its reads are of another secret, or of one fixed version of this one.
+            return item.model_copy(update={
+                "observed_at": now, "observe_error": None, "other_secret": True,
+                "last_read_at": None, "read_error": None,
+            })
         last = vault.get("lastStatus") if isinstance(vault, dict) else None
         last = last if isinstance(last, dict) else {}
         code = last.get("code")
         when = _azure_time(last.get("timeStampUtc"))
-        update: dict[str, object] = {"observed_at": now, "observe_error": None}
+        update: dict[str, object] = {
+            "observed_at": now, "observe_error": None, "other_secret": False,
+        }
         if isinstance(code, str) and code.strip().casefold() == "success":
             update["read_error"] = None
             if when is not None:
@@ -1140,10 +1230,8 @@ class BedrockKeyService:
             renewal=self._renewal_switch(endpoint, record),
             role_arn=record.role_arn,
             key=_facts_view(record.key),
-            previous=_facts_view(record.previous),
             renew_at=renew_at(record.key),
             safe_until=safe_until(record.key),
-            gateway_by=gateway_deadline(record),
             gateways=[
                 GatewayKeyView(
                     gateway_id=item.gateway_id,
@@ -1154,6 +1242,11 @@ class BedrockKeyService:
                     read_since_stored=item.read_since(stored_at),
                     read_error=item.read_error,
                     observe_error=item.observe_error,
+                    other_secret=item.other_secret,
+                    refresh_by=(
+                        None if item.read_since(stored_at) else refresh_deadline(item, stored_at)
+                    ),
+                    old_key_ends=item.old_key_ends,
                 )
                 for item in record.gateways
             ],
@@ -1187,6 +1280,13 @@ def _messages_models(endpoint: ModelEndpoint) -> list[str]:
         item.deployment_name for item in endpoint.declared_deployments
         if item.api_shape == ApiShape.ANTHROPIC_MESSAGES
     ]
+
+
+def _secret_named(value: object) -> KeyVaultSecretId | None:
+    try:
+        return KeyVaultSecretId.parse(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
 
 
 def _azure_time(value: object) -> datetime | None:

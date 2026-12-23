@@ -59,7 +59,7 @@ describe('BedrockKeyCard', () => {
     api.listBedrockKeys.mockResolvedValue([
       bedrockKey({ status: 'atRisk', failure, checkedAt: '2026-12-22T16:50:00Z' }),
     ])
-    api.renewBedrockKey.mockResolvedValue(bedrockKey())
+    api.renewBedrockKey.mockResolvedValue({ ...bedrockKey(), outcome: 'stored' })
     show()
     expect(await screen.findByText(/^Calls to AWS will fail after/)).toBeVisible()
     expect(screen.getByText('Check the trust policy.')).toBeVisible()
@@ -159,6 +159,20 @@ describe('BedrockKeyCard', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(said))
     // The time left changes every minute, so it stays out of what's read aloud.
     expect(screen.getByRole('status')).not.toHaveTextContent(/\d/)
+  })
+
+  it.each([
+    ['stored', 'MOSAIC made and stored a new key.'],
+    ['failed', "MOSAIC couldn't make a new key."],
+    ['overtaken', 'Someone changed this key or its renewal meanwhile, so MOSAIC left theirs in place.'],
+  ] as const)('says what came of asking for a new key when it was %s', async (outcome, said) => {
+    const undated = { ...bedrockKey().key!, origin: 'pasted' as const, expiresAt: null, expirySource: null }
+    api.listBedrockKeys.mockResolvedValue([bedrockKey({ status: 'expiryUnknown', key: undated })])
+    // Nothing in the key itself tells an overtaken request from one that worked.
+    api.renewBedrockKey.mockResolvedValue({ ...bedrockKey({ status: 'expiryUnknown', key: undated }), outcome })
+    show()
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Make a new key' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(said))
   })
 
   it('forgets what AWS said about a key once another one replaces it', async () => {
