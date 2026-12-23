@@ -154,6 +154,8 @@ Provider operations and access checks can incur object-read, query, storage, and
 
 **AWS**
 
+- Use a role that only reads billing data. MOSAIC refuses one that makes keys for a Bedrock endpoint
+  ([ADR 0050](adr/0050-bedrock-key-renewal.md)).
 - Configure the IAM role ARN, AWS region, CUR S3 bucket and bounded prefix, optionally an export
   name/account identifier. The connector selects one authoritative manifest revision for the
   month and reads every referenced object rather than double-counting export reruns.
