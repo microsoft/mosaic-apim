@@ -4,6 +4,9 @@
 [proven on a real gateway](../verification.md#openai-stream-usage-proof-2026-12-23) with a pretend model, so
 Apply is open. No call has been made to OpenAI.
 
+**Changed by:** [Reading a provider's model list](0051-provider-model-lists.md). Where an administrator
+turns it on, MOSAIC may also read and keep part of OpenAI's list. **Check key** still doesn't.
+
 **Builds on:** [ADR 0034](0034-next-model-providers.md), which chose this provider,
 [ADR 0037](0037-forwarding-to-openai-compatible-endpoints.md) for forwarding Chat Completions,
 [ADR 0018](0018-key-authenticated-backends.md) for keys the gateway reads from Key Vault, and

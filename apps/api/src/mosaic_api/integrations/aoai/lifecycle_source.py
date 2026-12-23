@@ -32,6 +32,7 @@ from mosaic_api.model_lifecycle import (
     ObservedDeployment,
     SourceReading,
 )
+from mosaic_api.services.directory import Actor
 
 _ACCOUNT_KINDS = {
     "openai": ModelProvider.AZURE_OPENAI,
@@ -160,7 +161,10 @@ class AzureAccountLifecycleSource:
             api_version=COGNITIVE_SERVICES_API_VERSION,
         )
 
-    async def read(self, endpoint: ModelEndpoint) -> SourceReading:
+    def admit(self, actor: Actor, endpoint: ModelEndpoint) -> None:
+        """Azure's own roles decide what a read may see, for a person and a schedule alike."""
+
+    async def read(self, actor: Actor, endpoint: ModelEndpoint) -> SourceReading:
         await validate_resource_connection(
             self._connection_validator,
             endpoint.tenant_id,

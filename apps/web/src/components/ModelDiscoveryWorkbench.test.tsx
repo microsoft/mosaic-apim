@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CostCenter, Gateway, ModelDiscoveryRun, ModelEndpoint, ModelProposalContext, ModelProposalDetail } from '../types'
 import { ModelDiscoveryWorkbench } from './ModelDiscoveryWorkbench'
 
@@ -11,6 +11,7 @@ const api = vi.hoisted(() => ({
   getModelProposal: vi.fn(),
   discoverModelChanges: vi.fn(),
   saveModelProposalContext: vi.fn(),
+  updateModelEndpoint: vi.fn(),
   listGateways: vi.fn(),
   listCostCenters: vi.fn(),
 }))
@@ -51,10 +52,10 @@ const withDraft = (context: ModelProposalContext, revision = 1): ModelProposalDe
 })
 const versionRow = { name: /gpt-4o.*2024-11-20/ }
 
-function openWorkbench() {
+function openWorkbench(shown: ModelEndpoint = endpoint) {
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={cache}><MemoryRouter>
-    <ModelDiscoveryWorkbench endpoint={endpoint} onClose={vi.fn()} />
+    <ModelDiscoveryWorkbench endpoint={shown} onClose={vi.fn()} />
   </MemoryRouter></QueryClientProvider>)
 }
 
@@ -233,4 +234,129 @@ it('retries an unconfirmed request but starts a fresh scan after its terminal st
   await user.click(await screen.findByRole('button', { name: 'Discover changes' }))
   expect(api.discoverModelChanges).toHaveBeenCalledTimes(3)
   expect(api.discoverModelChanges.mock.calls[2][1]).not.toBe(requestId)
+})
+
+describe('a provider reached with its own API key', () => {
+  const declared = (id: string) => ({ deploymentName: id, modelName: id, apiShape: 'anthropicMessages' as const, declaredAt: time })
+  const claude = (enabled: boolean | null, ...ids: string[]): ModelEndpoint => ({
+    ...endpoint, name: 'Claude research', provider: 'anthropic', authMode: 'apiKey', endpoint: 'https://api.anthropic.com/',
+    modelList: enabled === null ? null : { enabled, changedBy: 'admin', changedAt: time },
+    declaredDeployments: ids.map(declared),
+  })
+  const listEvidence: ModelDiscoveryRun = {
+    ...evidence, source: { ...evidence.source, provider: 'anthropic', location: null, accountScope: 'api.anthropic.com' },
+  }
+  const model = (id: string, overrides: Partial<ModelProposalDetail> = {}): ModelProposalDetail => ({
+    ...proposal, id: `modelproposal_${id}`, model: { modelFormat: 'Anthropic', modelName: id, modelVersion: id },
+    displayName: `Name of ${id}`, lifecycleStatus: 'active', change: 'unchanged', evidence: listEvidence, ...overrides,
+  })
+  const isDeclared = (id: string) => ({ deploymentStatus: 'observed' as const, deployments: [{ name: id, provisioningState: null }] })
+  const show = (...items: ModelProposalDetail[]) => api.listModelProposals.mockResolvedValue({
+    supported: true, latestAttempt: listEvidence, lastComplete: listEvidence, evidenceCurrent: true, items,
+  })
+  const never = () => api.listModelProposals.mockResolvedValue({
+    supported: true, latestAttempt: null, lastComplete: null, evidenceCurrent: false, items: [],
+  })
+  const theSwitch = () => screen.findByRole('switch', { name: "Let MOSAIC read Anthropic's model list" })
+
+  it('is off until an administrator confirms what is sent and kept', async () => {
+    const user = userEvent.setup()
+    never()
+    api.updateModelEndpoint.mockResolvedValue(claude(true))
+    openWorkbench(claude(null))
+    expect(await theSwitch()).not.toBeChecked()
+    expect(await screen.findByText("MOSAIC doesn't read this endpoint's model list")).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Discover changes' })).not.toBeInTheDocument()
+
+    await user.click(await theSwitch())
+    const dialog = await screen.findByRole('dialog')
+    expect(api.updateModelEndpoint).not.toHaveBeenCalled()
+    for (const text of [/api\.anthropic\.com/, /ID, name and status, and its release, deprecation and retirement dates/,
+      /isn't proof that this key can call it/, /never sends it on a schedule/]) {
+      expect(within(dialog).getByText(text)).toBeVisible()
+    }
+    await user.click(within(dialog).getByRole('button', { name: 'Turn on' }))
+    expect(api.updateModelEndpoint).toHaveBeenCalledWith('endpoint_demo', { readModelList: true })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(api.discoverModelChanges).not.toHaveBeenCalled()
+  })
+
+  it('changes nothing when the confirmation is cancelled, and turns off without one', async () => {
+    const user = userEvent.setup()
+    never()
+    api.updateModelEndpoint.mockResolvedValue(claude(false))
+    openWorkbench(claude(false))
+    await user.click(await theSwitch())
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(api.updateModelEndpoint).not.toHaveBeenCalled()
+    cleanup()
+
+    openWorkbench(claude(true))
+    expect(await screen.findByRole('button', { name: 'Discover changes' })).toBeEnabled()
+    await user.click(await theSwitch())
+    expect(api.updateModelEndpoint).toHaveBeenCalledWith('endpoint_demo', { readModelList: false })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('tells listed and declared models apart, and says what changed', async () => {
+    show(
+      model('claude-new', { change: 'new' }),
+      model('claude-both', { ...isDeclared('claude-both'), change: 'changed', retirementAdded: true, retiresOn: '2027-02-14' }),
+      model('claude-alias', { ...isDeclared('claude-alias'), listed: false, change: 'deploymentOnly', displayName: null, lifecycleStatus: null }),
+      model('claude-gone', { listed: false, change: 'unlisted' }),
+    )
+    openWorkbench(claude(true, 'claude-both', 'claude-alias', 'claude-later'))
+    const row = async (name: RegExp) => within((await screen.findByRole('rowheader', { name })).closest('tr')!)
+
+    const fresh = await row(/claude-new/)
+    expect(fresh.getByText('New on the list')).toBeVisible()
+    expect(fresh.getByText('Listed by Anthropic')).toBeVisible()
+    expect(fresh.queryByText('Declared by you')).not.toBeInTheDocument()
+    const both = await row(/claude-both/)
+    expect(both.getByText('Retirement date added')).toBeVisible()
+    expect(both.getByText('Listed by Anthropic')).toBeVisible()
+    expect(both.getByText('Declared by you')).toBeVisible()
+    // The day the provider gave, wherever the browser is.
+    expect(both.getByText(/^Retires .*14.*2027/)).toBeVisible()
+    const alias = await row(/claude-alias/)
+    expect(alias.getByText('Not on the list as written')).toBeVisible()
+    expect(alias.queryByText('Listed by Anthropic')).not.toBeInTheDocument()
+    expect((await row(/claude-gone/)).getAllByText('No longer listed')).toHaveLength(2)
+    // Declared after the read, so there is no record to open and nothing is claimed about it.
+    const later = await row(/claude-later/)
+    expect(later.getByText('Not on the last list')).toBeVisible()
+    expect(later.queryByRole('button')).not.toBeInTheDocument()
+    expect(screen.queryByText('Azure deployment')).not.toBeInTheDocument()
+  })
+
+  it('keeps the last list when reading is turned off, and says so', async () => {
+    show(model('claude-one'))
+    openWorkbench(claude(false))
+    expect(await screen.findByText(/Reading is turned off, so this is the last list MOSAIC read/)).toBeVisible()
+    expect(screen.getByRole('rowheader', { name: /claude-one/ })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Discover changes' })).not.toBeInTheDocument()
+  })
+
+  it('says where a model came from, and what a draft leaves to do', async () => {
+    const user = userEvent.setup()
+    show(model('claude-one'))
+    api.getModelProposal.mockResolvedValue(model('claude-one', { releasedOn: '2026-10-06', retiresOn: '2027-02-14' }))
+    openWorkbench(claude(true))
+    await user.click(await screen.findByRole('button', { name: /claude-one/ }))
+    expect(await screen.findByText("Anthropic's model list · api.anthropic.com")).toBeVisible()
+    expect(screen.getByText(/^Released .*2026\. Retires .*2027\.$/)).toBeVisible()
+    expect(screen.getByText(/Someone still has to declare it, publish it, and grant access/)).toBeVisible()
+    expect(screen.queryByText(/Azure account catalog/)).not.toBeInTheDocument()
+  })
+
+  it("says an OpenAI fine-tuned model's ID can name the organization", async () => {
+    const user = userEvent.setup()
+    never()
+    openWorkbench({ ...claude(null), provider: 'openAi', endpoint: 'https://eu.api.openai.com/' })
+    await user.click(await screen.findByRole('switch', { name: "Let MOSAIC read OpenAI's model list" }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/can include your organization's name/)).toBeVisible()
+    expect(within(dialog).getByText(/eu\.api\.openai\.com/)).toBeVisible()
+  })
 })

@@ -26,7 +26,8 @@ Everything here is under **Models** > **New models**, and needs the administrato
 It covers commercial Azure OpenAI and Microsoft Foundry accounts registered by resource ID. You can
 read an Azure Government account yourself with
 [Model discovery](model-endpoints.md#what-discovery-can-read), but nothing here uses it: it isn't read
-on a schedule, its models aren't listed here, and a policy can't cover it. For the job step by step,
+on a schedule, its models aren't listed here, and a policy can't cover it. The same goes for a
+[model list read from Anthropic or OpenAI](model-endpoints.md#read-a-providers-model-list). For the job step by step,
 see [Onboard new models as they appear](walkthroughs/onboard-new-models.md).
 
 ## Start watching
