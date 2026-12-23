@@ -237,8 +237,8 @@ Repeat for a pool and an MCP server if you use them. No live result is recorded 
 
 ## Models outside Azure
 
-Apply opens for the OpenAI API, an OpenAI-compatible endpoint or Vertex AI only when each check below has
-evidence from a real gateway ([ADR 0037](adr/0037-forwarding-to-openai-compatible-endpoints.md)). Offline
+Apply opens for the OpenAI API, an OpenAI-compatible endpoint, Vertex AI or an Anthropic API endpoint
+without a key only when each check below has evidence from a real gateway ([ADR 0037](adr/0037-forwarding-to-openai-compatible-endpoints.md)). Offline
 tests don't count. To confirm a check, add its dated result here with an anchor, and name that
 anchor in `RUNTIME_PROOFS`.
 
@@ -274,6 +274,19 @@ field to or that names a field twice.
 | Vertex AI | Calls reach only Google | Not run |
 | Vertex AI | Keyless sign-in to Google | Not run |
 | Vertex AI | Token limits and usage | Not run |
+| Anthropic API without a key | Keyless sign-in to Anthropic | Not run |
+
+The Anthropic check needs an Anthropic organization with an issuer and a rule
+[set up for the gateway](model-endpoints.md#sign-in-to-anthropic-without-a-key), and calls that are billed.
+The gateway needs a system-assigned identity, and its access check has to be run again if that identity
+changes. It has to show that:
+
+- the gateway signs in with its system-assigned identity. Use a gateway that has a user-assigned one too,
+  with only the system-assigned one in the rule;
+- a call gets an answer, and only Anthropic's token reaches the model, with none of the caller's keys;
+- the gateway signs in again with the same Entra token once Anthropic's has expired. Azure reuses an
+  identity's token for up to 24 hours, so a refused second exchange would end the calls;
+- a gateway that isn't in the rule gets the `502`, and nothing Anthropic said reaches the caller.
 
 [Self-hosted vLLM and NVIDIA NIM servers](#self-hosted-model-servers) have checks of their own.
 

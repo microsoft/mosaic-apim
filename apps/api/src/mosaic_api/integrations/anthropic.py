@@ -21,6 +21,8 @@ from pydantic import BaseModel, ConfigDict
 from mosaic_api.deployment_capacity import ProcessingScope
 from mosaic_api.domain import (
     AnthropicSettings,
+    AnthropicSettingsUpdate,
+    AnthropicSignIn,
     ModelEndpoint,
     ModelEndpointStatus,
     ModelProvider,
@@ -29,6 +31,7 @@ from mosaic_api.domain import (
     PolicySection,
     Publication,
 )
+from mosaic_api.errors import ValidationError
 from mosaic_api.integrations.body_fields import (
     AMBIGUOUS_BODY,
     BODY_DETAILS,
@@ -177,9 +180,38 @@ class AnthropicEndpointUrl(BaseModel):
 
 
 def stored_settings(settings: AnthropicSettings | None) -> AnthropicSettings | None:
-    """What an endpoint's record keeps: nothing, unless an administrator requires something."""
+    """What an endpoint's record keeps: nothing, unless an administrator decided something."""
 
-    return settings if settings is not None and settings.us_processing_only else None
+    if settings is None or not (settings.us_processing_only or settings.federation is not None):
+        return None
+    return settings
+
+
+def updated_settings(
+    saved: AnthropicSettings | None, update: AnthropicSettingsUpdate | None
+) -> AnthropicSettings | None:
+    """An endpoint's settings after an administrator's change, which can't change how it signs in.
+
+    A change that doesn't say where requests are processed leaves that as it was. No change at all
+    (``null``) clears what an administrator decided.
+
+    Raises ``ValidationError`` when they name the gateways of a rule the endpoint doesn't have.
+    """
+
+    federation = saved.federation if saved is not None else None
+    us_only = update is not None and (
+        update.us_processing_only
+        if update.us_processing_only is not None
+        else saved is not None and saved.us_processing_only
+    )
+    if update is not None and update.gateways is not None:
+        if saved is None or federation is None:
+            raise ValidationError(
+                "This endpoint signs in to Anthropic with a key, so it has no sign-in rule for a "
+                "gateway to be covered by."
+            )
+        federation = federation.model_copy(update={"gateways": update.gateways})
+    return stored_settings(AnthropicSettings(us_processing_only=us_only, federation=federation))
 
 
 def requires_us_processing(endpoint: ModelEndpoint) -> bool:
@@ -211,7 +243,7 @@ def key_concern(endpoint: ModelEndpoint) -> str | None:
 def publication_notices(endpoint: ModelEndpoint) -> list[str]:
     """What an administrator is told before publishing a model from the Anthropic API."""
 
-    concern = key_concern(endpoint)
+    concern = None if endpoint.is_keyless_anthropic() else key_concern(endpoint)
     return [
         "Anthropic processes this API's requests outside Azure, prompts included. "
         + _where(requires_us_processing(endpoint)),
@@ -300,7 +332,35 @@ def with_endpoint_settings(publication: Publication, endpoint: ModelEndpoint) ->
 
     if not serves_from_anthropic(publication):
         return publication
-    return publication.model_copy(update={"us_processing_only": requires_us_processing(endpoint)})
+    federation = endpoint.anthropic.federation if endpoint.anthropic is not None else None
+    return publication.model_copy(
+        update={
+            "us_processing_only": requires_us_processing(endpoint),
+            "anthropic_sign_in": federation.sign_in() if federation is not None else None,
+        }
+    )
+
+
+def keyless_sign_in(publication: Publication) -> AnthropicSignIn | None:
+    """How the gateway signs in to Anthropic for this publication without a key, or None.
+
+    Raises ``ValidationError`` for a record that couldn't be served safely, however it came about.
+    """
+
+    sign_in = publication.anthropic_sign_in
+    if sign_in is None or not serves_from_anthropic(publication):
+        return None
+    if publication.backend_key_name is not None:
+        raise ValidationError(
+            "This publication has both an Anthropic API key and a sign-in without one. Remove the "
+            "publication and publish the model again."
+        )
+    if publication.is_self_hosted():
+        raise ValidationError(
+            "A self-hosted gateway can't sign in to Anthropic without a key. Publish this model on "
+            "the gateway Azure runs."
+        )
+    return sign_in
 
 
 def append_model_guard(fragment: ET.Element, publication: Publication) -> None:

@@ -176,9 +176,8 @@ def capabilities_from_service(service: JsonObject | None) -> GatewayCapabilities
     # The gateway's own managed identity is the principal that must hold a data-plane role on a
     # model endpoint before the gateway can call it. Capturing it here means the endpoint runtime
     # check never has to re-read the API Management service.
-    principal_id, identity_count = _identity_principal_id(
-        identity if isinstance(identity, dict) else {}
-    )
+    identity = identity if isinstance(identity, dict) else {}
+    principal_id, identity_count = _identity_principal_id(identity)
     notes = [
         "MOSAIC reports AI gateway policy support only once it observes those policies in use.",
     ]
@@ -203,6 +202,9 @@ def capabilities_from_service(service: JsonObject | None) -> GatewayCapabilities
         ai_gateway_policies=CapabilitySupport.UNKNOWN,
         principal_id=principal_id,
         identity_observed=True,
+        principal_system_assigned=(
+            None if principal_id is None else identity.get("principalId") == principal_id
+        ),
         virtual_network_type=network_type if isinstance(network_type, str) else None,
         egress_ip_addresses=_egress_addresses(
             sku_name, properties if isinstance(properties, dict) else {}
