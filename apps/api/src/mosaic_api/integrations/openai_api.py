@@ -173,6 +173,9 @@ def key_concern(endpoint: ModelEndpoint) -> str | None:
 
     if endpoint.access.can_read:
         return None
+    if endpoint.azure_cloud == "government":
+        # Check key can't run there: MOSAIC never reads a key kept in Azure Government.
+        return endpoint.access.message
     if endpoint.status == ModelEndpointStatus.PENDING:
         return KEY_NOT_CHECKED_MESSAGE
     return endpoint.access.message or KEY_NOT_CHECKED_MESSAGE

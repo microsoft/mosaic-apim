@@ -37,6 +37,7 @@ from mosaic_api.errors import (
     UpstreamError,
     ValidationError,
 )
+from mosaic_api.integrations.provider_list_source import GOVERNMENT_KEY_MESSAGE, MODEL_LISTS
 from mosaic_api.model_deployments import DeploymentModelRef
 from mosaic_api.model_lifecycle import (
     DISCOVERY_RULES_REVISION,
@@ -112,6 +113,12 @@ _UNSUPPORTED_REASONS = {
 
 
 def unsupported_reason(endpoint: ModelEndpoint) -> str:
+    if (
+        endpoint.provider in MODEL_LISTS
+        and endpoint.uses_backend_key()
+        and endpoint.azure_cloud == "government"
+    ):
+        return GOVERNMENT_KEY_MESSAGE
     return _UNSUPPORTED_REASONS.get(
         endpoint.provider, "MOSAIC can't read this endpoint's model catalog."
     )

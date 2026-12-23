@@ -354,8 +354,9 @@ Claude on Foundry.
   States. Until [**Check key**](model-endpoints.md#check-key) shows that Anthropic accepts the key, it
   says that too. These are notices and never block the plan.
 
-A gateway in Azure Government can't use an Anthropic API endpoint that has a key. There, MOSAIC uses a
-backend key only for [AWS Bedrock](model-endpoints.md#for-azure-government-gateways).
+A gateway in Azure Government can use an Anthropic API endpoint registered for it. The review says that
+requests leave Azure Government. See
+[Models outside Azure](azure-government.md#models-outside-azure).
 
 An endpoint that [signs in without a key](model-endpoints.md#sign-in-to-anthropic-without-a-key) can be
 reviewed in either cloud, on a gateway its sign-in rule covers. **Apply stays off** until that sign-in has

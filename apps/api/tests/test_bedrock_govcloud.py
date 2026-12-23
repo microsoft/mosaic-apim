@@ -1,9 +1,10 @@
 """AWS Bedrock behind an Azure Government gateway (ADR 0041).
 
-The one kind of backend a Government gateway reaches with a key. These register it, check its key
+The first kind of backend a Government gateway reached with a key. These register it, check its key
 without reading it, publish and govern a GovCloud Claude model, and pool one, against the Key Vault
 and API Management doubles reached through Azure Government's Resource Manager. Nothing here calls
-Azure or AWS. ``test_government_key_refusals.py`` holds everything that stays refused.
+Azure or AWS. ``test_government_providers.py`` covers the other providers outside Azure, and
+``test_government_key_refusals.py`` holds everything that stays refused.
 """
 
 import json
@@ -671,7 +672,7 @@ def test_the_notice_never_calls_an_unknown_region_govcloud() -> None:
     assert "in us-gov-east-1" in leaves_government_notice("us-gov-east-1")
 
 
-def test_a_government_pool_policy_may_send_a_key_only_to_bedrock_hosts() -> None:
+def test_a_government_pool_policy_may_send_a_key_only_to_claude_outside_azure() -> None:
     # The services refuse these members first. This is what's left if one ever gets past them.
     allowed = government_key_backends(
         [
@@ -681,10 +682,12 @@ def test_a_government_pool_policy_may_send_a_key_only_to_bedrock_hosts() -> None
             ("foundry", "https://fabrikam.services.ai.azure.com"),
             ("fips", "https://bedrock-runtime-fips.us-gov-west-1.amazonaws.com"),
             ("lookalike", "https://bedrock-runtime.us-gov-west-1.amazonaws.com.example.com"),
-            ("elsewhere", "https://api.anthropic.com"),
+            ("anthropic", "https://api.anthropic.com/v1"),
+            ("anthropic-lookalike", "https://api.anthropic.com.example.com/v1"),
+            ("elsewhere", "https://models.example.com/v1"),
         ]
     )
-    assert allowed == {"gov", "mantle"}
+    assert allowed == {"gov", "mantle", "anthropic"}
     assert not pool_keys_refused(ApiShape.ANTHROPIC_MESSAGES, ["gov", "mantle"], allowed)
     assert pool_keys_refused(ApiShape.ANTHROPIC_MESSAGES, ["gov", "azure"], allowed)
     assert pool_keys_refused(ApiShape.AZURE_OPENAI, ["gov"], allowed)

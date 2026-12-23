@@ -103,10 +103,11 @@ from mosaic_api.integrations.apim.policy_semantics import content_digest
 from mosaic_api.integrations.apim.writer import DEFAULT_SUBSCRIPTION_KEY_NAMES, ApimWriter
 from mosaic_api.integrations.backend_keys import backend_key_name
 from mosaic_api.integrations.bedrock_govcloud import (
-    endpoint_region,
+    checks_vault_cloud,
     government_key_backends,
     government_key_refused,
-    leaves_government_notice,
+    outside_azure,
+    provider_leaves_government_notice,
     vault_cloud_reason,
 )
 from mosaic_api.integrations.policy import IdentityBackend, PublicationPolicy
@@ -553,7 +554,7 @@ class _Assessment:
         }
 
     def government_keys(self) -> frozenset[str]:
-        """The keyed backends a Government gateway's policy may send a key: AWS Bedrock's."""
+        """The keyed backends a Government gateway's policy may send a key: those outside Azure."""
 
         return government_key_backends(
             (item.member.backend_name, str(item.endpoint.endpoint))
@@ -3090,11 +3091,10 @@ class ModelPoolService:
                 warnings.append(
                     _bedrock_disclosure(endpoint, label, entry.region, member.deployment_name)
                 )
-                if gateway.azure_cloud == "government":
-                    notice = leaves_government_notice(endpoint_region(endpoint))
-                    warnings.append(f"{label}: {notice}")
             if endpoint.is_anthropic_api():
                 warnings.append(member_disclosure(endpoint, label))
+            if gateway.azure_cloud == "government" and outside_azure(endpoint):
+                warnings.append(f"{label}: {provider_leaves_government_notice(endpoint)}")
             if deployment is None:
                 problems.append(
                     f"{label} is no longer declared on its endpoint. Declare it again, or remove "
@@ -3236,7 +3236,7 @@ class ModelPoolService:
         except ValueError:
             item.problems.append(f"{label}: {_BAD_KEY_SECRET}")
             return
-        if endpoint.is_bedrock() and (
+        if checks_vault_cloud(endpoint) and (
             reason := vault_cloud_reason(secret, endpoint.azure_cloud)
         ):
             item.problems.append(f"{label}: {reason}")

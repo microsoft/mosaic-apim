@@ -279,6 +279,11 @@ async def test_an_azure_government_endpoint_needs_no_azure_connection(world: Key
 
     saved = await world.service.register(ACTOR, _create(azure_cloud="government"))
     assert saved.azure_cloud == "government" and saved.azure_connection_id is None
+    # Nor does it have a key, so nothing it says about itself is about one.
+    checked = await world.service.preflight(ACTOR, saved.id)
+    for endpoint in (saved, checked):
+        assert endpoint.capabilities.notes and NOT_PROVEN in endpoint.capabilities.notes
+        assert not any("Key Vault" in note for note in endpoint.capabilities.notes)
     with pytest.raises(ValidationError):
         await world.service.register(
             ACTOR,
@@ -797,7 +802,26 @@ async def test_an_azure_government_gateway_is_warned_and_not_refused() -> None:
     await _overwrite(harness.world, harness.endpoint_id, azure_cloud="government")
     plan = await harness.service.plan(ACTOR, publication_id)
     assert GOVERNMENT_NOTICE in plan.warnings
+    # The notice for a key kept there says the same, so only one of the two is shown.
+    assert len([item for item in plan.warnings if "leave Azure Government" in item]) == 1
     assert "hasn't been tested from an Azure Government gateway" in GOVERNMENT_NOTICE
+
+
+async def test_a_model_is_published_on_an_azure_government_gateway_without_a_key() -> None:
+    """A key kept there has rules of its own, and they don't refuse an endpoint that has none."""
+
+    harness = await _harness()
+    gateways = harness.world.gateway_repository.gateways
+    gateways[harness.gateway_id] = gateways[harness.gateway_id].model_copy(
+        update={"azure_cloud": "government"}
+    )
+    await _overwrite(harness.world, harness.endpoint_id, azure_cloud="government")
+    assert await harness.publish(SONNET)
+
+    # A record with neither a key nor its sign-in settings is still refused.
+    await _overwrite(harness.world, harness.endpoint_id, anthropic=None)
+    with pytest.raises(ValidationError):
+        await harness.publish(OPUS)
 
 
 # -- pools ----------------------------------------------------------------------------------------

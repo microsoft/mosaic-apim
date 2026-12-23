@@ -110,8 +110,8 @@ no prices for it.
 
 - **Token exchange** instead of a key. It was added later, and
   [ADR 0043](0043-token-exchange-for-other-clouds.md#anthropic) records it.
-- **Gateways in Azure Government, with a key.** MOSAIC uses a backend key there only for AWS Bedrock
-  ([ADR 0041](0041-bedrock-from-azure-government.md)).
+- **Gateways in Azure Government, with a key.** Added on 23 December 2026
+  ([ADR 0041](0041-bedrock-from-azure-government.md#amendment-2026-12-23-anthropic-and-openai-endpoints)).
 - **Anthropic's usage and cost reports.** They need the administrator key, which has to stay away from
   the gateway.
 
