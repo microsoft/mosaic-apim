@@ -43,7 +43,14 @@ from scripts.price_seed import (
     fetch_service,
     write_seed,
 )
-from scripts.public_catalog import CATALOG_DIR, PACKAGE_PATH, build_package, write_package
+from scripts.public_catalog import (
+    CATALOG_DIR,
+    PACKAGE_PATH,
+    RELEASE_PATH,
+    build_package,
+    update_release,
+    write_package,
+)
 
 UNREAD_PATH = CATALOG_DIR / "azure-unread-meters.json"
 # More than this share of today's prices disappearing means a bad read, not a price change.
@@ -418,6 +425,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if result.prices_changed:
             write_seed(result.seed)
         write_package(_dump(result.package))
+        update_release(_dump(result.package), RELEASE_PATH)
         write_package(_dump(result.unread), UNREAD_PATH)
     if args.description:
         args.description.write_text(result.description, encoding="utf-8", newline="\n")

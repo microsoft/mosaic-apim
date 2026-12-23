@@ -56,6 +56,7 @@ from mosaic_api.domain import (
 from mosaic_api.errors import ConflictError, DomainError, NotFoundError, ValidationError
 from mosaic_api.integrations.key_vault import MANAGED_BY, MANAGED_BY_TAG, KeyStore
 from mosaic_api.integrations.mcp.credentials import KeyVaultSecretReader
+from mosaic_api.integrations.price_updates import PriceUpdateFeed
 from mosaic_api.integrations.retail_prices import RetailPricesAdapter
 from mosaic_api.observed import ObservedModelDeployment
 from mosaic_api.pricing import (
@@ -111,6 +112,7 @@ from mosaic_api.services.billing_leases import (
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.pricing_catalog import PublicCatalogService, catalog_book
 from mosaic_api.services.telemetry import governed_apis
+from mosaic_api.signed_prices import TrustedKeys
 from mosaic_api.usage_telemetry import RolledUpApi
 
 # The unpriced list shows each deployment's use over this many days.
@@ -463,6 +465,8 @@ class PricingService:
         secret_reader: KeyVaultSecretReader | Callable[[str], Awaitable[str]] | None = None,
         scheduled_workers_always_on: bool = False,
         retail_prices: RetailPricesAdapter | None = None,
+        price_updates: PriceUpdateFeed | None = None,
+        price_keys: TrustedKeys | None = None,
     ) -> None:
         self._repository = repository
         self._endpoints = endpoint_repository
@@ -478,7 +482,9 @@ class PricingService:
         self._secret_reader = secret_reader
         self._default_secret_store = default_store
         self._scheduled_workers_always_on = scheduled_workers_always_on
-        self.catalog = PublicCatalogService(repository, self, self._seed, retail_prices)
+        self.catalog = PublicCatalogService(
+            repository, self, self._seed, retail_prices, price_updates, price_keys
+        )
 
     @property
     def scheduled_workers_always_on(self) -> bool:
