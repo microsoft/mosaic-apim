@@ -113,8 +113,8 @@ class Settings(BaseSettings):
     bedrock_key_worker_enabled: bool = Field(
         default=True,
         description=(
-            "Run the background worker that follows every Bedrock API key's expiry, asks gateways "
-            "to read a newer key, and renews the keys an administrator turned that on for."
+            "Run the background worker that renews the Bedrock API keys an administrator turned "
+            "that on for, and follows those keys. It reads no other key."
         ),
     )
     aws_federation_audience: str = Field(

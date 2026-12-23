@@ -608,8 +608,11 @@ endpoints shows the same status. **How MOSAIC knows** opens five separate proofs
 | Gateway read Key Vault | API Management's last successful read is later than the newest version. API Management doesn't say which version it holds, so MOSAIC doesn't either |
 | AWS accepted the key | AWS answered a check made with it. That doesn't show that the gateway is sending it |
 
-- **MOSAIC looks at each key about every 15 minutes**, and at once when you replace it. If there's a
-  newer version, it asks each gateway that uses the key to read it, and asks again every 15 minutes
+- **MOSAIC looks at a key it renews about every 15 minutes.** It looks at any other key only when you open
+  the endpoint's page, choose to look again or replace the key. Until then the list shows the endpoint's
+  access instead, and **Needs a look** means that a warning may be out of date.
+- **Replacing a key asks each gateway that uses it to read the new one.** So does **Look for a new version**.
+  Opening the page doesn't. For a key it renews, MOSAIC asks again every 15 minutes
   until the gateway has. API Management's own refresh takes up to four hours.
 - **Check key** sends the key to AWS once, to count the tokens in a fixed message. It runs no model.
   AWS doesn't say whether that's free on `bedrock-mantle` hosts, the only ones where it documents the

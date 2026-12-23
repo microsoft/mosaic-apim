@@ -2,7 +2,8 @@
 
 AWS sees the same MOSAIC identity whatever MOSAIC signs in for, so it can't keep two uses of one
 role apart. A role that makes one endpoint's keys is therefore never used for another endpoint, or
-to read billing data. Whoever takes a role asks here first, and holds ``ROLE_SCOPE`` until it's saved.
+to read billing data. Whoever takes a role asks here first, and holds ``ROLE_SCOPE`` until it's
+saved.
 """
 
 from mosaic_api.repositories.base import ModelEndpointRepository

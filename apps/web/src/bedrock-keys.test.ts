@@ -46,7 +46,7 @@ describe('describeKey', () => {
 
   it('never says a gateway is using, holding or sending the new key', () => {
     const statuses: BedrockKeyStatus[] = [
-      'notRead', 'current', 'expiryUnknown', 'waitingForGateway', 'gatewayElsewhere', 'gatewayLate', 'renewNow',
+      'notRead', 'needsLook', 'current', 'expiryUnknown', 'waitingForGateway', 'gatewayElsewhere', 'gatewayLate', 'renewNow',
       'renewing',
       'retrying', 'atRisk', 'refused', 'expired',
     ]

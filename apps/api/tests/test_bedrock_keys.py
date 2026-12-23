@@ -284,6 +284,7 @@ class World:
             billing_roles=billing,
             tenant_id=TENANT,
             clock=self.clock,
+            pause=self.pause,
         )
 
     async def add(
@@ -327,6 +328,18 @@ class World:
                 _event("publication"),
             )
         return endpoint
+
+    async def pause(self, seconds: float) -> None:
+        self.clock.forward(seconds=seconds)
+
+    async def follow(self, endpoint_id: str = "endpoint-east") -> None:
+        """Renewal is on for this endpoint, so MOSAIC follows its key. It made none of them yet."""
+
+        endpoint = await self.endpoints.get_endpoint(TENANT, endpoint_id)
+        assert endpoint is not None
+        await self.endpoints.save_bedrock_key(self.service._blank(endpoint).model_copy(update={
+            "renews": True, "role_arn": ROLE, "renews_since": self.clock(), "setting_id": "setting",
+        }))
 
     async def add_gateway(self) -> None:
         await self.gateways.create_gateway(
@@ -859,6 +872,7 @@ class TestGateways:
 
     async def test_a_read_from_before_the_key_was_stored_proves_nothing(self, world: World) -> None:
         await world.add()
+        await world.follow()
         world.apim.prompt = False
         world.apim.last_read = START - timedelta(seconds=1)
         world.vault.paste(short_term(world.clock))
@@ -869,6 +883,7 @@ class TestGateways:
         self, world: World
     ) -> None:
         await world.add()
+        await world.follow()
         world.apim.code = "Forbidden"
         world.vault.paste(short_term(world.clock))
         await world.service.run_once()
@@ -882,7 +897,7 @@ class TestGateways:
         world.vault.paste(short_term(world.clock))
         world.clock.forward(minutes=5)
         world.apim.last_read = world.clock()
-        await world.service.run_once()
+        await world.service.refresh(ACTOR, "endpoint-east")
         assert world.apim.asked == []
         assert await world.status() == BedrockKeyStatus.CURRENT
 
@@ -902,7 +917,7 @@ class TestGateways:
     async def test_a_key_nothing_uses_waits_for_no_gateway(self, world: World) -> None:
         await world.add(published=False)
         world.vault.paste(short_term(world.clock))
-        await world.service.run_once()
+        await world.service.look(ACTOR, "endpoint-east")
         view = await world.view()
         assert (view.status, view.gateways) == (BedrockKeyStatus.CURRENT, [])
 
@@ -911,12 +926,12 @@ class TestKeysPeopleManage:
     async def test_a_new_version_in_the_vault_is_noticed_and_passed_on(self, world: World) -> None:
         await world.add(key_stored_by_mosaic=False)
         world.vault.paste(LONG_TERM_KEY)
-        await world.service.run_once()
+        await world.service.refresh(ACTOR, "endpoint-east")
         assert await world.status() == BedrockKeyStatus.EXPIRY_UNKNOWN
         world.clock.forward(minutes=16)
         world.vault.paste(short_term(world.clock))
         world.apim.asked.clear()
-        await world.service.run_once()
+        await world.service.refresh(ACTOR, "endpoint-east")
         view = await world.view()
         assert view.key.expiry_source == "keyDates"
         assert view.key.origin == KeyOrigin.VAULT
@@ -927,7 +942,7 @@ class TestKeysPeopleManage:
         world.vault.paste(
             short_term(world.clock), expires_at=START + timedelta(hours=8)
         )
-        await world.service.run_once()
+        await world.service.look(ACTOR, "endpoint-east")
         view = await world.view()
         assert view.key.expiry_source == "vaultDate"
         assert view.key.expires_at == START + timedelta(hours=8)
@@ -941,10 +956,10 @@ class TestKeysPeopleManage:
         assert "couldn't reach Key Vault" in view.observe_error
         assert view.key.expires_at == START + timedelta(hours=12)
 
-    async def test_a_government_key_is_followed_and_never_read(self, world: World) -> None:
+    async def test_a_government_key_is_looked_at_and_never_read(self, world: World) -> None:
         await world.add(azure_cloud="government", key_stored_by_mosaic=False)
         world.government = SecretDates("v1", START, START + timedelta(hours=5))
-        await world.service.run_once()
+        await world.service.refresh(ACTOR, "endpoint-east")
         view = await world.view()
         assert view.status == BedrockKeyStatus.RENEW_NOW
         assert (view.renewal, view.key_check) == ("government", "government")

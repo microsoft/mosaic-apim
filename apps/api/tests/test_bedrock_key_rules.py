@@ -79,8 +79,8 @@ class Chaos(World):
         self.asked_about: set[str] = set()
         # The newest version the gateway ever read, by its place in the vault.
         self.gateway_read = -1
-        # The version someone fixed the gateway to, by its place. API Management may name the version
-        # it read last instead of what was written, and nothing says which, so each gets its runs.
+        # The version someone fixed the gateway to, by its place. API Management may name the
+        # version it read last instead of what was written. Nothing says which, so both are tried.
         self.fixed: int | None = None
         self.names_what_it_read = self.random.random() < 0.4
         super().__init__()
@@ -251,6 +251,9 @@ class Chaos(World):
     async def do_check(self) -> Any:
         return await self.service.check_key(ACTOR, EAST)
 
+    async def do_look(self) -> Any:
+        return await self.service.look(ACTOR, EAST)
+
     async def do_refresh(self) -> Any:
         return await self.service.refresh(ACTOR, EAST)
 
@@ -304,7 +307,7 @@ class Chaos(World):
 
     KINDS: ClassVar = {
         "worker": 4, "renew": 2, "turn_on": 3, "turn_off": 3, "paste": 3, "check": 2,
-        "refresh": 2, "lease_runs_out": 2, "gateway_reads": 1, "gateway_changes": 2,
+        "refresh": 2, "look": 2, "lease_runs_out": 2, "gateway_reads": 1, "gateway_changes": 2,
         "billing": 1,
     }
 
@@ -375,6 +378,9 @@ class Chaos(World):
         self.gateways.scope_leases.clear()
         self.clock.forward(minutes=3)
         self.tell("all is quiet")
+        # The worker alone settles what was left halfway, whether or not renewal is on.
+        await self.act("worker")
+        assert (await self.record()).turning_on is None, "rule 5: a plan is left"
         await self.act("refresh")
         self.check_claims()
         record = await self.record()

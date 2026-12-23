@@ -1355,7 +1355,7 @@ def create_app(
             interval_seconds=60,
             timeout_seconds=600,
         )
-        # Follows every Bedrock key, and renews only those an administrator turned that on for.
+        # Follows and renews only the Bedrock keys an administrator turned that on for.
         bedrock_key_worker = ScheduledFeatureWorker(
             notification_repository,
             gateway_repository,

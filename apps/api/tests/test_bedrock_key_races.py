@@ -236,7 +236,7 @@ class TestAKeySomeonePastes:
             world.vault.paste(short_term(world.clock))
             await world.service.key_changed(endpoint)
 
-        await during(held, world.service.run_once(), paste)
+        await during(held, world.service.look(ACTOR, EAST), paste)
         assert held.arrived.is_set()
         record = await world.record()
         assert record.key is not None
@@ -458,6 +458,7 @@ class TestAGatewayThatNeverReads:
         world.clock.forward(hours=5, minutes=55)
         await world.service.run_once()
         world.clock.forward(hours=4, minutes=5)
+        await world.service.run_once()
         assert await world.status() == BedrockKeyStatus.GATEWAY_LATE
         world.clock.now = START + timedelta(hours=11, minutes=50)
         await world.service.run_once()
@@ -520,7 +521,7 @@ async def test_a_gateway_reading_another_secret_proves_nothing(
     world.apim.secret = SECRET_URI.replace("bedrock", "the-old-one")
     world.apim.last_read = START + timedelta(minutes=5)
     world.clock.forward(minutes=10)
-    await world.service.run_once()
+    await world.service.refresh(ACTOR, EAST)
     view = await world.view()
     assert view.gateways[0].read_since_stored is False
     assert view.status != BedrockKeyStatus.CURRENT
@@ -540,7 +541,7 @@ async def test_the_same_secret_counts_however_its_name_is_written(
     newest = world.vault.versions[-1]
     world.vault.versions[-1] = SecretVersion(newest.value, "a" * 32, newest.created_at)
     world.apim.last_read = START + timedelta(seconds=5)
-    await world.service.run_once()
+    await world.service.look(ACTOR, EAST)
     assert await world.status() == BedrockKeyStatus.CURRENT
 
 
@@ -548,6 +549,7 @@ async def test_a_gateway_on_another_version_is_asked_and_not_believed(
     world: World  # noqa: F811
 ) -> None:
     await world.add()
+    await world.follow()
     world.vault.paste(short_term(world.clock))
     world.apim.prompt = False
     world.apim.secret = SECRET_URI + "/" + "b" * 32
@@ -574,6 +576,7 @@ async def test_a_gateway_fixed_to_an_old_version_is_told_to_apply_again(
     world: World  # noqa: F811
 ) -> None:
     await world.add()
+    await world.follow()
     world.vault.paste(short_term(world.clock))
     # Someone pinned the version by hand. Refreshing reads that same version again.
     world.apim.secret = SECRET_URI + "/" + "b" * 32
@@ -622,6 +625,7 @@ async def test_a_gateway_mosaic_cant_ask_shows_a_fixed_version_when_it_reads_by_
     world: World  # noqa: F811
 ) -> None:
     await world.add()
+    await world.follow()
     world.vault.paste(short_term(world.clock))
     world.apim.secret = SECRET_URI + "/" + "b" * 32
     world.apim.refresh_error = UpstreamError("no")
@@ -738,6 +742,7 @@ class TestAPoolThatChangedButWasntApplied:
         self, world: World, reviewed: bool  # noqa: F811
     ) -> None:
         pool = await self._pool(world, reviewed=reviewed)
+        await world.follow()
         world.vault.paste(short_term(world.clock))
         world.apim.last_read = START + timedelta(seconds=5)
         if not reviewed:
@@ -914,14 +919,25 @@ class TestWhatCountsAsARead:
         assert view.status == BedrockKeyStatus.GATEWAY_ELSEWHERE
         assert len(world.apim.asked) == asked
 
+    @pytest.mark.parametrize("answer", [
+        {}, {"properties": None}, {"properties": {"keyVault": "?"}},
+        {"properties": {"keyVault": {}}},
+    ])
     async def test_an_answer_that_doesnt_say_which_secret_proves_nothing(
-        self, world: World  # noqa: F811
+        self, world: World, monkeypatch: pytest.MonkeyPatch, answer: Any  # noqa: F811
     ) -> None:
         await world.renewing()
-        world.apim.secret = ""
+
+        async def named(_: str) -> Any:
+            return answer
+
+        monkeypatch.setattr(world.apim, "get_named_value", named)
         view = await world.service.refresh(ACTOR, EAST)
         assert view.gateways[0].read_since_stored is False
-        assert view.status != BedrockKeyStatus.CURRENT
+        assert view.status == BedrockKeyStatus.WAITING_FOR_GATEWAY
+        # That isn't an answer that it reads some other secret, or none.
+        assert view.gateways[0].other_secret is False
+        assert "didn't say" in view.gateways[0].observe_error
 
     async def test_no_answer_at_all_leaves_what_was_proven(self, world: World) -> None:  # noqa: F811
         await world.renewing()
@@ -934,6 +950,7 @@ class TestWhatCountsAsARead:
         self, world: World  # noqa: F811
     ) -> None:
         await world.add()
+        await world.follow()
         world.vault.paste(short_term(world.clock))
         newest = world.vault.versions[-1]
         world.vault.versions[-1] = SecretVersion(newest.value, "a" * 32, newest.created_at)
@@ -966,6 +983,7 @@ class TestWhatCountsAsARead:
     async def test_a_read_in_the_same_second_proves_nothing(self, world: World) -> None:  # noqa: F811
         # Key Vault gives whole seconds, so this read may have come just before the write.
         await world.add()
+        await world.follow()
         world.apim.prompt = False
         world.vault.paste(short_term(world.clock))
         world.apim.last_read = START
@@ -979,6 +997,7 @@ class TestWhatCountsAsARead:
 
     async def test_a_key_with_no_known_time_is_never_called_read(self, world: World) -> None:  # noqa: F811
         await world.add()
+        await world.follow()
         world.apim.last_read = START - timedelta(days=30)
         world.apim.prompt = False
         world.vault.paste(short_term(world.clock))
@@ -991,12 +1010,12 @@ class TestWhatCountsAsARead:
     async def test_an_expiry_date_taken_off_the_secret_is_forgotten(self, world: World) -> None:  # noqa: F811
         await world.add(key_stored_by_mosaic=False)
         world.vault.paste(LONG_TERM_KEY, expires_at=START + timedelta(hours=8))
-        await world.service.run_once()
+        await world.service.refresh(ACTOR, EAST)
         assert (await world.view()).key.expires_at is not None
         newest = world.vault.versions[-1]
         world.vault.versions[-1] = SecretVersion(newest.value, newest.version, newest.created_at)
         world.clock.forward(hours=9)
-        await world.service.run_once()
+        await world.service.look(ACTOR, EAST)
         view = await world.view()
         assert (view.key.expires_at, view.key.expiry_source) == (None, None)
         assert view.status == BedrockKeyStatus.EXPIRY_UNKNOWN
@@ -1016,6 +1035,128 @@ async def test_renewal_that_is_on_is_never_reported_as_failed(
     assert (await world.service.turn_on(ACTOR, EAST, ROLE)).renewal == RenewalSwitch.ON
     world.clock.forward(minutes=1)
     assert (await world.service.renew_now(ACTOR, EAST)).outcome == "stored"
+
+
+class TestWhichKeysAreReadInTheBackground:
+    async def test_a_key_mosaic_doesnt_renew_is_read_only_when_someone_looks(
+        self, world: World  # noqa: F811
+    ) -> None:
+        await world.add()
+        world.vault.paste(short_term(world.clock))
+        for _ in range(3):
+            await world.service.run_once()
+            world.clock.forward(minutes=20)
+        assert (world.vault.reads, world.apim.asked) == (0, [])
+        assert await world.status() == BedrockKeyStatus.NOT_READ
+
+        view = await world.service.look(ACTOR, EAST)
+        assert view.key.expires_at is not None
+        assert view.status == BedrockKeyStatus.WAITING_FOR_GATEWAY
+        # Opening a page changes nothing in Azure, however long it's been.
+        world.clock.forward(hours=1)
+        await world.service.look(ACTOR, EAST)
+        assert world.apim.asked == []
+        await world.service.refresh(ACTOR, EAST)
+        assert len(world.apim.asked) == 1
+
+    async def test_a_key_is_followed_until_its_renewal_is_turned_off(
+        self, world: World  # noqa: F811
+    ) -> None:
+        await world.renewing()
+        reads = world.vault.reads
+        world.clock.forward(minutes=20)
+        await world.service.run_once()
+        assert world.vault.reads == reads + 1
+        await world.service.turn_off(ACTOR, EAST)
+        reads = world.vault.reads
+        world.clock.forward(minutes=20)
+        await world.service.run_once()
+        assert world.vault.reads == reads
+
+    async def test_an_unfinished_turning_on_is_followed_until_its_settled(
+        self, world: World  # noqa: F811
+    ) -> None:
+        await world.add()
+        world.vault.paste(LONG_TERM_KEY)
+
+        async def lost(*_: Any, **__: Any) -> None:
+            raise SecretMaybeStoredError("MOSAIC lost touch with Key Vault.")
+
+        world.vault.put = lost  # type: ignore[method-assign]
+        world.service = world.start()
+        with pytest.raises(UpstreamError):
+            await world.service.turn_on(ACTOR, EAST, ROLE)
+        assert (await world.record()).followed
+        world.clock.forward(minutes=3)
+        await world.service.run_once()
+        assert (await world.record()).turning_on is None
+        # Nothing was stored, so there's nothing left to follow.
+        reads = world.vault.reads
+        world.clock.forward(minutes=20)
+        await world.service.run_once()
+        assert world.vault.reads == reads
+
+    async def test_nobody_is_told_a_key_expired_that_may_have_been_replaced(
+        self, world: World  # noqa: F811
+    ) -> None:
+        await world.add(key_stored_by_mosaic=False)
+        world.vault.paste(short_term(world.clock))
+        world.apim.last_read = START + timedelta(seconds=5)
+        await world.service.look(ACTOR, EAST)
+        assert await world.status() == BedrockKeyStatus.CURRENT
+        # Their own automation stores the next one, and nobody opens the page.
+        world.clock.forward(hours=11)
+        world.vault.paste(short_term(world.clock))
+        world.apim.last_read = world.clock() + timedelta(seconds=5)
+        world.clock.forward(hours=2)
+        assert await world.status() == BedrockKeyStatus.NEEDS_LOOK
+        # A look that can't see the vault doesn't say that nobody replaced it, either.
+        world.vault.read_error = UpstreamError("down")
+        view = await world.service.look(ACTOR, EAST)
+        assert (view.status, view.observe_error is None) == (BedrockKeyStatus.NEEDS_LOOK, False)
+        world.vault.read_error = None
+        assert (await world.service.look(ACTOR, EAST)).status == BedrockKeyStatus.CURRENT
+
+    async def test_a_key_only_mosaic_replaces_does_expire_unseen(
+        self, world: World  # noqa: F811
+    ) -> None:
+        await world.add()
+        world.vault.paste(short_term(world.clock))
+        await world.service.look(ACTOR, EAST)
+        world.clock.forward(hours=13)
+        assert await world.status() == BedrockKeyStatus.EXPIRED
+
+    async def test_a_replaced_key_is_never_left_waiting_for_a_read_that_happened(
+        self, world: World, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        await world.add()
+        endpoint = await endpoint_of(world)
+
+        async def at_once(_: str) -> None:
+            world.apim.asked.append(world.clock())
+            world.apim.last_read = world.clock()
+
+        monkeypatch.setattr(world.apim, "refresh_named_value", at_once)
+        # Stored, looked at and asked for within one second. Nobody asks a second time.
+        world.clock.forward(seconds=0.2)
+        world.vault.paste(short_term(world.clock))
+        world.clock.forward(seconds=0.3)
+        await world.service.key_changed(endpoint)
+        assert len(world.apim.asked) == 1
+        assert await world.status() == BedrockKeyStatus.CURRENT
+
+    async def test_a_gateway_nobody_looked_at_since_isnt_called_late(
+        self, world: World  # noqa: F811
+    ) -> None:
+        await world.add()
+        endpoint = await endpoint_of(world)
+        world.apim.prompt = False
+        world.vault.paste(short_term(world.clock))
+        await world.service.key_changed(endpoint)
+        assert await world.status() == BedrockKeyStatus.WAITING_FOR_GATEWAY
+        world.clock.forward(hours=4, minutes=6)
+        assert await world.status() == BedrockKeyStatus.NEEDS_LOOK
+        assert (await world.service.look(ACTOR, EAST)).status == BedrockKeyStatus.GATEWAY_LATE
 
 
 class TestOneRoleForOneUse:
@@ -1124,8 +1265,10 @@ async def test_a_pass_lists_what_is_published_once(
     world: World, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
     await world.add()
+    await world.follow()
     for region in ("west", "north", "south"):
         await world.add(f"endpoint-{region}", published=False)
+        await world.follow(f"endpoint-{region}")
     world.vault.paste(short_term(world.clock))
     counts = {"list_publications": 0, "list_model_pools": 0}
     for name in counts:

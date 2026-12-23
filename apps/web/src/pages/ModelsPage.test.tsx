@@ -196,6 +196,7 @@ const unpublishPlan: PublishPlan = {
 
 const api = {
   listBedrockKeys: vi.fn(),
+  lookAtBedrockKey: vi.fn(),
   listAzureConnections: vi.fn().mockImplementation(async () => [{
     id: 'host', name: 'Host managed identity', azureCloud: 'commercial',
     azureTenantId: 'tenant-test', authentication: 'managedIdentity', clientId: null,
@@ -3613,6 +3614,7 @@ describe('ModelsPage model endpoints', () => {
     it('says where the key got to, and lists the declared models', async () => {
       const user = userEvent.setup()
       api.listBedrockKeys.mockResolvedValue([bedrockKey()])
+      api.lookAtBedrockKey.mockResolvedValue(bedrockKey())
       api.listModelEndpoints.mockResolvedValue([bedrockEndpoint()])
 
       renderPage()

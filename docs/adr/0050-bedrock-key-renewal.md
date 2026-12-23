@@ -44,8 +44,21 @@ off.
 Which gateways use a key comes from what MOSAIC last applied. A model taken out of a pool is still
 followed until the pool is applied or unpublished, because the gateway goes on serving it.
 
-MOSAIC follows every Bedrock key this way, including those it doesn't renew: it reads the end date,
-asks gateways to read a newer version, and warns.
+### MOSAIC reads only the keys it renews in the background
+
+It reads each of those about every 15 minutes, asks any gateway that hasn't read the newest version to do
+so, and warns. A key whose renewal is still being turned on is followed until that settles.
+
+Any other key is read when someone opens its page, chooses to look again, or replaces it. So MOSAIC doesn't
+read a customer's Key Vault on a schedule nobody asked for. That has three effects:
+
+- After an upgrade, a key has no status until someone opens its page once.
+- MOSAIC doesn't notice by itself that a key was replaced outside it, and asks no gateway to read it until
+  someone chooses to. The gateway's own refresh still does, within four hours.
+- What MOSAIC last saw can be out of date. So it shows **Needs a look** in place of a warning when the cause
+  could have gone since. That's a gateway that was late, and a key in a secret that others write to.
+
+Opening a page only reads. It asks nothing of a gateway.
 
 ### When it starts, and how it retries
 
@@ -132,7 +145,8 @@ Making a key takes a few seconds at AWS, and someone can act meanwhile. Their ch
   Vault refused it. After a lost answer or a fault inside Key Vault the write may still arrive, so MOSAIC
   says it can't tell.
 - **A read in the same second isn't proof.** Key Vault gives whole seconds, so a gateway's read counts
-  only from the next one. MOSAIC asks that gateway again.
+  only from the next one. MOSAIC asks that gateway again for a key it renews. After someone replaces a
+  key, it asks only once that second is over, because nobody would ask again.
 - **A message says only what's known.** Once a key is stored and renewal is on, a look at a gateway that
   fails doesn't turn that into an error. If an answer is lost, the page says it couldn't confirm the
   change, and loads the key's status again.
@@ -145,7 +159,7 @@ crash between storing a key and recording it, MOSAIC reads what's there instead 
 Turning renewal on is saved as a plan before the first key is written. If MOSAIC stops in between, it
 looks for that key by name two minutes later. It finishes turning renewal on if the key is there, and
 drops the plan if it isn't. The same settles a write whose answer was lost. A key that arrives after the
-plan was dropped is followed like any other, and renewal stays off.
+plan was dropped is treated like any other, and renewal stays off.
 
 Every key MOSAIC stores leaves an audit event, including one it found only later and one that someone
 else's key replaced at once.
@@ -177,7 +191,7 @@ rules after every action. A failure prints its seed and the order of events.
   On `bedrock-runtime` hosts there's no such check.
 - A key MOSAIC can't date, such as a long-term one, is never replaced on its own, even after someone
   asked for a new key and that failed.
-- Keys in a secret the administrator manages, and every key in Azure Government, are followed but not
+- Keys in a secret the administrator manages, and every key in Azure Government, are shown but not
   renewed.
 - The previous release ignores the new records. After a rollback nothing renews the key, so paste one.
 

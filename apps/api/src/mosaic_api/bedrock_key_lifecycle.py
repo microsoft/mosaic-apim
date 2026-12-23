@@ -39,6 +39,10 @@ TURN_ON_SETTLES = timedelta(minutes=2)
 
 _FIRST_RETRIES = tuple(timedelta(minutes=minutes) for minutes in (1, 2, 4, 8))
 RETRY_INTERVAL = timedelta(minutes=15)
+# How often MOSAIC reads a key it follows, which finds a version someone else stored.
+OBSERVE_INTERVAL = timedelta(minutes=15)
+# How long what MOSAIC saw stands for how things are. A key that's followed never gets this old.
+LOOK_LASTS = 2 * OBSERVE_INTERVAL
 
 
 def retry_delay(failures: int) -> timedelta:
@@ -202,9 +206,20 @@ class BedrockKeyRecord(Entity):
     observed_at: datetime | None = None
     observe_error: str | None = None
 
+    @property
+    def followed(self) -> bool:
+        """Whether MOSAIC reads this key in the background: one it renews, or may be about to.
+
+        Any other key is read when someone opens its page, looks again or replaces it.
+        """
+
+        return self.renews or self.turning_on is not None
+
 
 class BedrockKeyStatus(StrEnum):
     NOT_READ = "notRead"
+    # What MOSAIC last saw calls for something, and may have been dealt with since.
+    NEEDS_LOOK = "needsLook"
     CURRENT = "current"
     EXPIRY_UNKNOWN = "expiryUnknown"
     WAITING_FOR_GATEWAY = "waitingForGateway"
@@ -276,8 +291,38 @@ def passed_on(
     })
 
 
-def key_status(record: BedrockKeyRecord, now: datetime) -> BedrockKeyStatus:
-    """The one thing to say about a key, worst first."""
+_ABOUT_GATEWAYS = {BedrockKeyStatus.GATEWAY_ELSEWHERE, BedrockKeyStatus.GATEWAY_LATE}
+_ABOUT_THE_KEY = {
+    BedrockKeyStatus.EXPIRED,
+    BedrockKeyStatus.REFUSED,
+    BedrockKeyStatus.AT_RISK,
+    BedrockKeyStatus.RENEW_NOW,
+}
+
+
+def key_status(
+    record: BedrockKeyRecord, now: datetime, *, others_write: bool = False
+) -> BedrockKeyStatus:
+    """The one thing to say about a key.
+
+    A warning needs a recent look where the cause could have gone without MOSAIC knowing. A gateway
+    reads on its own. A key is replaced through MOSAIC, unless ``others_write`` its secret.
+    """
+
+    status = _last_seen_status(record, now)
+    looked = record.observed_at is not None and now - record.observed_at < LOOK_LASTS
+    if status in _ABOUT_GATEWAYS:
+        known = looked
+    elif others_write and status in _ABOUT_THE_KEY:
+        # A look that couldn't see the vault doesn't say whether the key is still there.
+        known = looked and record.observe_error is None
+    else:
+        known = True
+    return status if known else BedrockKeyStatus.NEEDS_LOOK
+
+
+def _last_seen_status(record: BedrockKeyRecord, now: datetime) -> BedrockKeyStatus:
+    """What follows from what MOSAIC last saw, worst first."""
 
     key = record.key
     if key is None:

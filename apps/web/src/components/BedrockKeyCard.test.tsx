@@ -8,6 +8,7 @@ import { BedrockKeyBadge, BedrockKeyCard } from './BedrockKeyCard'
 
 const api = {
   listBedrockKeys: vi.fn(),
+  lookAtBedrockKey: vi.fn(),
   refreshBedrockKey: vi.fn(),
   checkBedrockKey: vi.fn(),
   renewBedrockKey: vi.fn(),
@@ -37,7 +38,48 @@ function show(target = endpoint) {
 }
 
 describe('BedrockKeyCard', () => {
-  beforeEach(() => { vi.resetAllMocks() })
+  beforeEach(() => {
+    vi.resetAllMocks()
+    // Still looking, unless a test says what the look finds.
+    api.lookAtBedrockKey.mockReturnValue(new Promise(() => {}))
+  })
+
+  it('looks at the key when it opens, and asks nothing of a gateway', async () => {
+    api.listBedrockKeys.mockResolvedValue([bedrockKey({ status: 'notRead', renewal: 'off', roleArn: null, key: null, gateways: [], check: null })])
+    let found: (key: unknown) => void = () => {}
+    api.lookAtBedrockKey.mockReturnValue(new Promise((resolve) => { found = resolve }))
+    show()
+    expect(await screen.findByText('Looking at the key')).toBeVisible()
+    // The list goes on showing what it did before MOSAIC read keys.
+    expect(screen.getByText('Not checked')).toBeVisible()
+    found(bedrockKey({ renewal: 'off', roleArn: null }))
+    expect(await screen.findByText(/^This key works until/)).toBeVisible()
+    expect(screen.getAllByText('Current')).toHaveLength(2)
+    expect(api.lookAtBedrockKey).toHaveBeenCalledExactlyOnceWith('endpoint_bedrock')
+    expect(api.refreshBedrockKey).not.toHaveBeenCalled()
+  })
+
+  it('shows what MOSAIC last saw when it cannot look now', async () => {
+    api.listBedrockKeys.mockResolvedValue([bedrockKey({ status: 'needsLook', renewal: 'ownSecret', roleArn: null })])
+    api.lookAtBedrockKey.mockRejectedValue(new Error('down'))
+    show()
+    expect(await screen.findByText("MOSAIC couldn't look at this key now. This is what it last saw.")).toBeVisible()
+    expect(screen.getByText("MOSAIC hasn't looked at this key lately.")).toBeVisible()
+    expect(screen.getAllByText('Needs a look')).toHaveLength(2)
+  })
+
+  it('keeps what a look found when an older answer arrives after it', async () => {
+    const before = bedrockKey({ status: 'needsLook', renewal: 'ownSecret', roleArn: null })
+    api.listBedrockKeys.mockResolvedValue([before])
+    api.lookAtBedrockKey.mockResolvedValue(
+      bedrockKey({ renewal: 'ownSecret', roleArn: null, checkedAt: '2026-12-22T11:40:05Z' }),
+    )
+    const client = show()
+    await waitFor(() => expect(screen.getAllByText('Current')).toHaveLength(2))
+    await client.refetchQueries({ queryKey: ['bedrock-keys'] })
+    expect(api.listBedrockKeys).toHaveBeenCalledTimes(2)
+    expect(screen.getAllByText('Current')).toHaveLength(2)
+  })
 
   it('keeps the proofs folded away while the key is fine', async () => {
     api.listBedrockKeys.mockResolvedValue([bedrockKey()])
@@ -60,7 +102,9 @@ describe('BedrockKeyCard', () => {
     api.listBedrockKeys.mockResolvedValue([
       bedrockKey({ status: 'atRisk', failure, checkedAt: '2026-12-22T16:50:00Z' }),
     ])
-    api.renewBedrockKey.mockResolvedValue({ ...bedrockKey(), outcome: 'stored' })
+    api.renewBedrockKey.mockResolvedValue({
+      ...bedrockKey({ checkedAt: '2026-12-22T16:50:01Z' }), outcome: 'stored',
+    })
     show()
     expect(await screen.findByText(/^Calls to AWS will fail after/)).toBeVisible()
     expect(screen.getByText('Check the trust policy.')).toBeVisible()

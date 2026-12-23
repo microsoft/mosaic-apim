@@ -636,6 +636,8 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
   /** How every Bedrock API key is doing. Times and outcomes, never a key. */
   listBedrockKeys(): Promise<BedrockKey[]>
   /** Look for a newer key in Key Vault, and ask each gateway that hasn't read it to. */
+  /** Reads the key and its gateways. Asks nothing of a gateway. */
+  lookAtBedrockKey(endpointId: string): Promise<BedrockKey>
   refreshBedrockKey(endpointId: string): Promise<BedrockKey>
   /** Send the key to AWS once, to ask whether AWS accepts it. */
   checkBedrockKey(endpointId: string): Promise<BedrockKey>
@@ -1575,6 +1577,8 @@ export function useMosaicApi(): MosaicApi {
       preflightModelEndpoint: (id) =>
         request<ModelEndpoint>(`/api/v1/model-endpoints/${id}/preflight`, { method: 'POST' }),
       listBedrockKeys: () => request<BedrockKey[]>('/api/v1/bedrock-keys'),
+      lookAtBedrockKey: (id) =>
+        request<BedrockKey>(`/api/v1/bedrock-keys/${encodeURIComponent(id)}/look`, { method: 'POST' }),
       refreshBedrockKey: (id) =>
         request<BedrockKey>(`/api/v1/bedrock-keys/${encodeURIComponent(id)}/refresh`, { method: 'POST' }),
       checkBedrockKey: (id) =>

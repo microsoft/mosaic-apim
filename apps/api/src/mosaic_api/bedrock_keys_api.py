@@ -25,6 +25,11 @@ async def list_bedrock_keys(request: Request, auth: Admin) -> list[BedrockKeyVie
     return await _service(request).list_keys(_actor(auth))
 
 
+@bedrock_keys_router.post("/{endpoint_id}/look")
+async def look_at_bedrock_key(request: Request, auth: Admin, endpoint_id: str) -> BedrockKeyView:
+    return await _service(request).look(_actor(auth), endpoint_id)
+
+
 @bedrock_keys_router.post("/{endpoint_id}/refresh")
 async def refresh_bedrock_key(request: Request, auth: Admin, endpoint_id: str) -> BedrockKeyView:
     return await _service(request).refresh(_actor(auth), endpoint_id)

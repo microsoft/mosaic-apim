@@ -4,7 +4,7 @@
 // because API Management doesn't say which version it holds.
 
 export type BedrockKeyStatus =
-  | 'notRead' | 'current' | 'expiryUnknown' | 'waitingForGateway' | 'gatewayElsewhere' | 'gatewayLate'
+  | 'notRead' | 'needsLook' | 'current' | 'expiryUnknown' | 'waitingForGateway' | 'gatewayElsewhere' | 'gatewayLate'
   | 'renewNow' | 'renewing' | 'retrying' | 'atRisk' | 'refused' | 'expired'
 
 export interface BedrockKeyFacts {
@@ -94,6 +94,7 @@ export interface KeyDescription {
 
 const BADGES: Record<BedrockKeyStatus, [string, KeyTone]> = {
   notRead: ['Not read yet', 'informative'],
+  needsLook: ['Needs a look', 'warning'],
   current: ['Current', 'success'],
   expiryUnknown: ['Expiry not known', 'informative'],
   waitingForGateway: ['Waiting for the gateway', 'informative'],
@@ -250,6 +251,7 @@ export function describeKey(view: BedrockKey): KeyDescription {
     ? `${failure.attempts} ${failure.attempts === 1 ? 'try' : 'tries'} since ${at(failure.since)}. ${failure.nextAttemptAt ? `The next is at ${at(failure.nextAttemptAt)}.` : "MOSAIC doesn't try again on its own."}`
     : ''
   const late = view.gateways.filter((gateway) => !gateway.readSinceStored)
+  const asking = late.some((gateway) => gateway.requestedAt) ? 'Ask the gateway again' : 'Ask the gateway to read it'
   const soonest = (values: (string | null)[]) => values.filter((value) => value !== null).sort()[0] ?? null
   // The key a late gateway last read, which can be older than the one before this.
   const oldEnds = soonest(late.map((gateway) => gateway.oldKeyEnds))
@@ -270,7 +272,11 @@ export function describeKey(view: BedrockKey): KeyDescription {
   switch (status) {
     case 'notRead':
       headline = view.observeError ? "MOSAIC couldn't see this key." : "MOSAIC hasn't looked at this key yet."
-      detail = view.observeError ?? 'It looks at every Bedrock key within a minute or two.'
+      detail = view.observeError ?? "It reads a key it doesn't renew only when someone opens this page."
+      break
+    case 'needsLook':
+      headline = view.observeError ? "MOSAIC can't see how this key is now." : "MOSAIC hasn't looked at this key lately."
+      detail = 'It needed attention when MOSAIC last saw it. Someone may have dealt with that since.'
       break
     case 'current':
       headline = `This key ${key?.expirySource === 'keyDates' ? 'lasts at most until' : 'works until'} ${at(key?.expiresAt)} (${left}).`
@@ -282,7 +288,7 @@ export function describeKey(view: BedrockKey): KeyDescription {
       headline = "MOSAIC can't tell when this key stops working."
       detail = renewal === 'on'
         ? "Automatic renewal doesn't replace a key like this on its own. Choose Make a new key to go back to keys MOSAIC renews."
-        : byHand ? 'Set an expiry date on the Key Vault secret, and MOSAIC follows it.'
+        : byHand ? 'Set an expiry date on the Key Vault secret, and MOSAIC shows it here.'
           : "AWS's long-term keys don't carry a date. AWS recommends short-term keys for production."
       break
     case 'waitingForGateway':
@@ -314,7 +320,7 @@ export function describeKey(view: BedrockKey): KeyDescription {
         body: 'Nothing is unpublished and no access is removed.',
         steps: [
           "Check that the gateway's managed identity still has Key Vault Secrets User on the vault, and that the vault's firewall lets API Management in.",
-          'Then choose Ask the gateway again.',
+          `Then choose ${asking}.`,
           "If it still doesn't read the key, apply what's published there again.",
         ],
       }
@@ -338,7 +344,7 @@ export function describeKey(view: BedrockKey): KeyDescription {
       alert = {
         title: `Calls to AWS will fail after ${at(key?.expiresAt)} unless a new key is stored`,
         body: `It is past ${at(view.safeUntil)}, so the gateway's own four-hour refresh may not pick a new key up in time. ` +
-          `MOSAIC asks the gateway to read Key Vault as soon as ${byHand ? 'it sees a new version' : 'a key is stored'}. ` +
+          (byHand ? 'Look for a new version also asks the gateway to read Key Vault. ' : 'MOSAIC asks the gateway to read Key Vault as soon as a key is stored. ') +
           'Nothing is unpublished and no access is removed.',
         steps: recover,
       }
@@ -370,7 +376,8 @@ export function describeKey(view: BedrockKey): KeyDescription {
   const check = { action: 'check', label: 'Check key' } as const
   const refresh = {
     action: 'refresh',
-    label: status === 'gatewayElsewhere' ? 'Look again' : waiting ? 'Ask the gateway again' : 'Look for a new version',
+    label: status === 'gatewayElsewhere' ? 'Look again' : !waiting ? 'Look for a new version'
+      : asking,
   } as const
   const renew = { action: 'renew', label: failure ? 'Try again now' : 'Make a new key' } as const
   const urgent = ['renewNow', 'atRisk', 'expired', 'refused', 'expiryUnknown'].includes(status)

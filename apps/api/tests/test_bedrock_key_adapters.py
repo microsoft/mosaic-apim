@@ -221,7 +221,7 @@ class TestRoutes:
         assert answer.status_code == 201, answer.text
         return str(answer.json()["id"])
 
-    def test_a_registered_endpoint_is_followed_and_forgotten_with_it(
+    def test_a_registered_endpoint_is_listed_and_forgotten_with_it(
         self, settings: Settings
     ) -> None:
         app = create_app(settings)
@@ -247,6 +247,7 @@ class TestRoutes:
         assert client.put(f"{base}/renewal", json={"roleArn": "x"}).status_code == 422
         assert client.delete(f"{base}/renewal").status_code == 200
         assert client.post("/api/v1/bedrock-keys/missing/refresh").status_code == 404
+        assert client.post("/api/v1/bedrock-keys/missing/look").status_code == 404
 
 
 def test_a_record_holds_nothing_that_identifies_the_secret() -> None:

@@ -41,22 +41,32 @@ import { useDialogFocusReturn } from './useDialogFocusReturn'
 
 const BEDROCK_KEYS = ['bedrock-keys'] as const
 
-/** Every Bedrock key's status. Asked for only where a Bedrock endpoint is shown. */
+/** Answers can arrive in another order than they were given. The API's clock says which is newer. */
+function newer(had: BedrockKey | undefined, found: BedrockKey): BedrockKey {
+  return had && Date.parse(had.checkedAt) > Date.parse(found.checkedAt) ? had : found
+}
+
+/** Every Bedrock key's status, as MOSAIC last saw it. Asked for only where a Bedrock endpoint is shown. */
 function useBedrockKeys() {
   const api = useMosaicApi()
+  const queryClient = useQueryClient()
   return useQuery({
     queryKey: BEDROCK_KEYS,
-    queryFn: () => api.listBedrockKeys(),
-    // MOSAIC looks once a minute. A gateway usually answers sooner than that while it's waited for.
+    queryFn: async () => {
+      const found = await api.listBedrockKeys()
+      const had = queryClient.getQueryData<BedrockKey[]>(BEDROCK_KEYS)
+      return found.map((item) => newer(had?.find((key) => key.endpointId === item.endpointId), item))
+    },
+    // MOSAIC follows a key it renews once a minute, and a gateway usually answers sooner than that.
     refetchInterval: (query) =>
       query.state.data?.some((key) => key.status === 'waitingForGateway') ? 15_000 : 60_000,
   })
 }
 
-/** The key's status in the endpoint list, or `fallback` until it's known. */
+/** The key's status in the endpoint list, or `fallback` until MOSAIC has looked at the key. */
 export function BedrockKeyBadge({ endpointId, fallback }: { endpointId: string; fallback: ReactNode }) {
   const key = useBedrockKeys().data?.find((item) => item.endpointId === endpointId)
-  if (!key) return fallback
+  if (!key || key.status === 'notRead') return fallback
   const { label, tone } = keyBadge(key.status)
   return <Badge appearance="tint" color={tone}>{label}</Badge>
 }
@@ -129,8 +139,23 @@ export function BedrockKeyCard({
 
   function show(updated: BedrockKey) {
     queryClient.setQueryData<BedrockKey[]>(BEDROCK_KEYS, (current) =>
-      current?.map((item) => (item.endpointId === updated.endpointId ? updated : item)))
+      current?.map((item) => (item.endpointId === updated.endpointId ? newer(item, updated) : item)))
   }
+
+  // MOSAIC reads a key it doesn't renew only when someone is here to see it. So opening this looks at
+  // the key, and goes on looking while it stays open.
+  const look = useQuery({
+    queryKey: ['bedrock-key-look', endpoint.id],
+    queryFn: async () => {
+      const seen = await api.lookAtBedrockKey(endpoint.id)
+      show(seen)
+      return seen.checkedAt
+    },
+    enabled: view !== undefined,
+    staleTime: 0,
+    gcTime: 0,
+    refetchInterval: view?.status === 'waitingForGateway' ? 60_000 : 600_000,
+  })
 
   /** Said about the key that's in the vault now. It goes once another one is. */
   function say(text: string, checkedAt?: string | null) {
@@ -179,10 +204,13 @@ export function BedrockKeyCard({
         </div>
         <Text size={200} className={styles.muted}>{switchHint(view)}</Text>
         {/* Not a live region: the time left changes every minute. An action's result is announced. */}
-        <div>
-          <Text size={400} weight="semibold" block>{said.headline}</Text>
-          <Text block>{said.detail}</Text>
-        </div>
+        {look.isFetching && (view.status === 'notRead' || view.status === 'needsLook')
+          ? <Loading label="Looking at the key" />
+          : <div>
+            <Text size={400} weight="semibold" block>{said.headline}</Text>
+            <Text block>{said.detail}</Text>
+          </div>}
+        {look.isError && <ErrorState title="MOSAIC couldn't look at this key now. This is what it last saw." error={look.error} />}
         {said.alert && (
           <MessageBar intent={said.tone === 'danger' ? 'error' : 'warning'} layout="multiline">
             <MessageBarBody>

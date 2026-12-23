@@ -17,15 +17,17 @@ from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import structlog
 from pydantic import SecretStr
 
 from mosaic_api.bedrock_key_lifecycle import (
+    OBSERVE_INTERVAL,
     RENEW_LEAD,
     RETRY_INTERVAL,
     TURN_ON_SETTLES,
+    VAULT_CLOCK_STEP,
     AwsRoleSetup,
     BedrockKeyFacts,
     BedrockKeyFactsView,
@@ -108,13 +110,12 @@ from mosaic_api.services.model_access import (
 logger = structlog.get_logger()
 
 KEY_SYSTEM_ACTOR = "system:bedrock-key-renewal"
+# When to ask a gateway that hasn't read a key to read it.
+Asking = Literal["now", "whenDue", "never"]
 RENEWAL_TAG = "mosaicRenewal"
 # When the key the tag above names was made, which the key itself says too. A tag copied to another
 # key doesn't match it.
 RENEWAL_MADE_TAG = "mosaicRenewalMade"
-# How often a key nothing is happening to is looked at again, which finds a version an
-# administrator stored in Key Vault, and how often a gateway that hasn't read it is asked again.
-OBSERVE_INTERVAL = timedelta(minutes=15)
 # How long reading a key may take, sign-in included. Like a write, well under the lease's minute.
 READ_LIMIT_SECONDS = 20.0
 _SAVE_ATTEMPTS = 4
@@ -241,6 +242,7 @@ class BedrockKeyService:
         billing_roles: Callable[[str], Awaitable[set[str]]] | None = None,
         tenant_id: str,
         clock: Callable[[], datetime] = utc_now,
+        pause: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._endpoints = endpoints
         self._gateways = gateways
@@ -254,6 +256,7 @@ class BedrockKeyService:
         self._billing_roles = billing_roles
         self._system = Actor(object_id=KEY_SYSTEM_ACTOR, tenant_id=tenant_id)
         self._clock = clock
+        self._pause = pause
 
     # What an administrator sees and does.
 
@@ -274,15 +277,34 @@ class BedrockKeyService:
 
         endpoint = await self._endpoint(actor, endpoint_id)
         await self._observe_key(endpoint)
-        await self._observe_gateways(endpoint, ask=True)
+        await self._observe_gateways(endpoint, asking="now")
+        return await self._current_view(endpoint)
+
+    async def look(self, actor: Actor, endpoint_id: str) -> BedrockKeyView:
+        """Read the key and its gateways for someone who opened its page.
+
+        Nothing is asked of a gateway. Opening a page changes nothing in Azure.
+        """
+
+        endpoint = await self._endpoint(actor, endpoint_id)
+        # Something else is recording this key right now, so what's shown is as new.
+        with suppress(ConflictError):
+            await self._observe_key(endpoint)
+            await self._observe_gateways(endpoint, asking="never")
         return await self._current_view(endpoint)
 
     async def key_changed(self, endpoint: ModelEndpoint) -> None:
         """An administrator just stored a key. Never raises: the key is stored either way."""
 
         with _no_harm(endpoint):
-            await self._observe_key(endpoint)
-            await self._observe_gateways(endpoint, ask=True)
+            record = await self._observe_key(endpoint)
+            if record.key is not None and record.key.stored_at is not None:
+                # A read in the second the key was stored proves nothing, and nobody asks again
+                # for a key MOSAIC doesn't renew. So it asks once that second is over.
+                over = record.key.stored_at.replace(microsecond=0) + VAULT_CLOCK_STEP
+                wait = (over - self._clock()) / VAULT_CLOCK_STEP
+                await self._pause(min(max(wait, 0.0), 1.0))
+            await self._observe_gateways(endpoint, asking="now")
 
     async def check_key(self, actor: Actor, endpoint_id: str) -> BedrockKeyView:
         """Send the key to AWS once, because an administrator asked."""
@@ -390,7 +412,7 @@ class BedrockKeyService:
             raise _as_upstream(error) from None
         # The key is stored and renewal is on, whatever the gateways say.
         with _no_harm(endpoint):
-            await self._observe_gateways(endpoint, ask=True)
+            await self._observe_gateways(endpoint, asking="now")
         return await self._current_view(endpoint)
 
     async def turn_off(self, actor: Actor, endpoint_id: str) -> BedrockKeyView:
@@ -429,14 +451,22 @@ class BedrockKeyService:
             )
         outcome = await self._renew(actor, endpoint, record)
         with _no_harm(endpoint):
-            await self._observe_gateways(endpoint, ask=True)
+            await self._observe_gateways(endpoint, asking="now")
         view = await self._current_view(endpoint)
         return RenewedKeyView(**view.model_dump(by_alias=False), outcome=outcome)
 
     # What the background worker does, once a minute.
 
     async def run_once(self) -> None:
+        """Follow the keys MOSAIC renews. Any other is read when someone looks at it."""
+
         tenant = self._system.tenant_id
+        followed = {
+            record.endpoint_id
+            for record in await self._endpoints.list_bedrock_keys(tenant) if record.followed
+        }
+        if not followed:
+            return
         limit = asyncio.Semaphore(_PARALLEL_ENDPOINTS)
         # Listed at most once a pass, and only if some endpoint needs it.
         bindings = _Once(lambda: self._bindings(tenant))
@@ -457,7 +487,7 @@ class BedrockKeyService:
         await asyncio.gather(*(
             follow(endpoint)
             for endpoint in await self._endpoints.list_endpoints(tenant)
-            if endpoint.is_bedrock()
+            if endpoint.id in followed and endpoint.is_bedrock()
         ))
 
     async def _follow(
@@ -1013,7 +1043,7 @@ class BedrockKeyService:
         self,
         endpoint: ModelEndpoint,
         *,
-        ask: bool = False,
+        asking: Asking = "whenDue",
         bindings: "_Once[_Bindings] | None" = None,
     ) -> None:
         record = await self._endpoints.get_bedrock_key(endpoint.tenant_id, endpoint.id)
@@ -1032,7 +1062,7 @@ class BedrockKeyService:
                 or GatewayKeyEvidence(gateway_id=binding[0], named_value=binding[1]),
                 key,
                 secret,
-                ask=ask,
+                asking=asking,
             )
             for binding in sorted(live)
         ))
@@ -1055,7 +1085,7 @@ class BedrockKeyService:
         key: BedrockKeyFacts,
         secret: KeyVaultSecretId | None,
         *,
-        ask: bool,
+        asking: Asking,
     ) -> GatewayKeyEvidence:
         gateway = await self._gateways.get_gateway(tenant_id, item.gateway_id)
         if gateway is None:
@@ -1080,7 +1110,7 @@ class BedrockKeyService:
             and item.last_read_at >= key.stored_at.replace(microsecond=0)
         )
         waited = item.requested_at is None or now - item.requested_at >= RETRY_INTERVAL
-        if not (ask or waited or unclear):
+        if asking == "never" or not (asking == "now" or waited or unclear):
             return item
         if gateway.management_mode != ManagementMode.MANAGE:
             return item.model_copy(update={
@@ -1130,9 +1160,10 @@ class BedrockKeyService:
             "other_secret": False, "fixed_version": False,
             "last_read_at": None, "read_error": None,
         })
-        if not isinstance(vault, dict):
+        if found is None or (isinstance(properties, dict) and vault is None):
             # Deleted, or a plain value now. It reads no secret at all.
             return unproven.model_copy(update={"other_secret": True})
+        vault = vault if isinstance(vault, dict) else {}
         named = _secret_named(vault.get("secretIdentifier"))
         if named is None or secret is None:
             return unproven.model_copy(update={
@@ -1355,11 +1386,13 @@ class BedrockKeyService:
     ) -> BedrockKeyView:
         now = self._clock()
         stored_at = record.key.stored_at if record.key else None
+        switch = self._renewal_switch(endpoint, record)
+        others_write = switch in {RenewalSwitch.GOVERNMENT, RenewalSwitch.OWN_SECRET}
         return BedrockKeyView(
             endpoint_id=endpoint.id,
-            status=key_status(record, now),
+            status=key_status(record, now, others_write=others_write),
             checked_at=now,
-            renewal=self._renewal_switch(endpoint, record),
+            renewal=switch,
             role_arn=record.role_arn,
             key=_facts_view(record.key),
             renew_at=renew_at(record.key),
