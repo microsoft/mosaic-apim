@@ -325,7 +325,9 @@ for any OpenAI-compatible provider.
 
 **The gateway's part is proven with a pretend model.** All four of its
 [gateway checks](verification.md#models-outside-azure) are confirmed, so you can apply a reviewed
-publication. No check has called OpenAI itself, so try the first one outside production.
+publication. No check has called OpenAI itself, so try the first one outside production. Three of the four
+were recorded with the policy for OpenAI-compatible endpoints. Of those, only the step where a wrong
+certificate stops the call hasn't been repeated with the policy for the OpenAI API.
 
 **Streamed calls are counted.** OpenAI leaves token counts out of a stream unless the caller asks. When
 a caller streams and hasn't asked, the gateway sets `stream_options.include_usage` for them. Everything

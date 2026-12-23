@@ -75,6 +75,7 @@ The check is the one pools and US-only processing use. It's described in
 confirmed forwarding, key safety and token counting, with bodies forwarded unchanged. It didn't cover
 an edited one. So `openAi` needs a fourth check, `streamUsage`. A real gateway
 [passed it](../verification.md#openai-stream-usage-proof-2026-12-23) on 23 December 2026, which opened Apply.
+The other three keep their earlier record.
 
 **Administrators enter the prices**, under the `openai` cloud. MOSAIC recognizes the hosts but ships no
 prices for them.

@@ -252,7 +252,7 @@ field to or that names a field twice.
 | OpenAI-compatible | Calls reach only the approved host | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
 | OpenAI-compatible | The key can't be sent anywhere else | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
 | OpenAI-compatible | Token limits and usage | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
-| OpenAI API | The three checks above, which it shares | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
+| OpenAI API | The three checks above, which it shares | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22), with the OpenAI-compatible policy |
 | OpenAI API | Streamed calls report their tokens | [Confirmed, 23 December 2026](#openai-stream-usage-proof-2026-12-23) |
 | Vertex AI | Calls reach only Google | Not run |
 | Vertex AI | Keyless sign-in to Google | Not run |
@@ -298,12 +298,18 @@ Developer-tier gateway from 02:36 to 02:43 UTC. It used the policy MOSAIC writes
 | An ordinary call, one with streaming off, and one that already asked | Each arrived character for character |
 | Streamed calls whose `stream_options` isn't an object, and calls that named `stream` twice, in either order | Each got a `400`, and none reached the model |
 
-The forwarding and token steps from the run above passed again with this policy. Streamed calls were
-logged with their exact token counts.
+This run confirms that one check. Apply for the OpenAI API depends on four, and the other three keep
+their record from 22 December, when the gateway had the policy for OpenAI-compatible endpoints:
 
-**The certificate step was skipped**, so this run doesn't confirm **The key can't be sent anywhere else**.
-Its redirect step passed. That check rests on the run of 22 December, whose certificate settings the
-OpenAI API shares.
+| Check | Recorded by | What this run adds, with the policy for the OpenAI API |
+| --- | --- | --- |
+| Calls reach only the approved host | [22 December](#compatible-chat-proof-2026-12-22) | Its steps passed again |
+| The key can't be sent anywhere else | [22 December](#compatible-chat-proof-2026-12-22) | **Not run as a whole.** The redirect step passed, and the certificate step was skipped |
+| Token limits and usage | [22 December](#compatible-chat-proof-2026-12-22) | Its steps passed again, and streamed calls were logged with their exact token counts |
+| Streamed calls report their tokens | This run | Every step passed |
+
+So the certificate step has never been measured separately for the OpenAI API. MOSAIC writes the same
+certificate settings on every backend, which is why the check is shared.
 
 Afterward, everything it added was gone. The gateway and its resource group held the same 60 items as
 before, and none had changed.
@@ -318,7 +324,18 @@ from Key Vault.
 ([ADR 0024](adr/0024-model-pools.md#setting-a-field-in-a-request-body)). Offline tests run the same
 expressions as C# with the real JSON library, but no gateway has run them yet. Use a non-production
 gateway and a backend that returns the body it received. No model has to run, so nothing is billed for
-tokens. Record each result here with its date:
+tokens. Record each result here with its date.
+
+**A related expression has run.** Streamed calls to the OpenAI API find their field with the same code,
+`walk_fields`, and a gateway [ran that on 23 December 2026](#openai-stream-usage-proof-2026-12-23). It
+bears on two of the checks below, for that expression only:
+
+- **The policy is accepted:** API Management saved the policy, and its `for` and `while` loops ran.
+- **A refused body:** a call that named `stream` twice, in either order, got a `400` and never reached the
+  backend.
+
+Pools and US-only processing also cut the field out and put the body back together, in `rest_of_body`.
+That run didn't use it, so every check below still has to be run for them:
 
 | Check | What to look for |
 | --- | --- |
