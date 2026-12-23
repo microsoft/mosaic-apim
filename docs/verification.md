@@ -278,8 +278,11 @@ field to or that names a field twice.
 
 The Anthropic check needs an Anthropic organization with an issuer and a rule
 [set up for the gateway](model-endpoints.md#sign-in-to-anthropic-without-a-key), and calls that are billed.
-It has to show that:
+The gateway needs a system-assigned identity, and its access check has to be run again if that identity
+changes. It has to show that:
 
+- the gateway signs in with its system-assigned identity. Use a gateway that has a user-assigned one too,
+  with only the system-assigned one in the rule;
 - a call gets an answer, and only Anthropic's token reaches the model, with none of the caller's keys;
 - the gateway signs in again with the same Entra token once Anthropic's has expired. Azure reuses an
   identity's token for up to 24 hours, so a refused second exchange would end the calls;
