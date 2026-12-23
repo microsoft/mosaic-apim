@@ -9,7 +9,7 @@ Key Vault, where it keeps an API key an administrator gave it (ADR 0021).
 
 import asyncio
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -37,10 +37,12 @@ from mosaic_api.domain import (
     READER_ROLE_NAME,
     AccessEvaluation,
     AccessRemediation,
+    AnthropicFederation,
     AuditEvent,
     AzureAiEndpointUrl,
     BedrockEndpointUrl,
     CognitiveServicesResourceId,
+    CoveredGateway,
     CredentialReference,
     DeclaredDeployment,
     DeclaredDeploymentCreate,
@@ -100,6 +102,12 @@ from mosaic_api.integrations.anthropic import (
     NO_DISCOVERY_MESSAGE,
     is_admin_key,
     stored_settings,
+    updated_settings,
+)
+from mosaic_api.integrations.anthropic_federation import (
+    KEYLESS_ENDPOINT_NOTES,
+    SETTINGS_COMPLETE_MESSAGE,
+    sign_in_identity,
 )
 from mosaic_api.integrations.anthropic_key_check import ANTHROPIC_KEY_CHECK
 from mosaic_api.integrations.aoai import (
@@ -540,6 +548,12 @@ class ModelEndpointService:
             return await self._register_self_hosted(actor, request, request.self_hosted)
         if request.provider == ModelProvider.GOOGLE_VERTEX or request.compatible_chat:
             return await self._register_external(actor, request)
+        if request.anthropic is not None and request.anthropic.federation is not None:
+            # Nothing of the endpoint is in Azure, so there's no Azure connection to check, in
+            # Azure Government either.
+            return await self._register_keyless_anthropic(
+                actor, request, request.anthropic.federation
+            )
         await validate_resource_connection(
             self._connection_validator, actor.tenant_id,
             request.azure_connection_id, request.azure_cloud,
@@ -739,12 +753,10 @@ class ModelEndpointService:
 
     @staticmethod
     def _external_blockers(endpoint: ModelEndpoint) -> tuple[str, ...]:
-        if not endpoint.is_governed_external():
+        if not endpoint.needs_gateway_proof():
             return ()
         return publication_blockers(
-            endpoint.provider,
-            endpoint.vertex.sign_in() if endpoint.vertex else None,
-            endpoint.backend_protection(),
+            endpoint.provider, endpoint.sign_in(), endpoint.backend_protection()
         )
 
     @classmethod
@@ -757,15 +769,16 @@ class ModelEndpointService:
 
         if endpoint.auth_mode == EndpointAuthMode.NONE:
             return True
-        return endpoint.provider not in PROVIDER_KEY_CHECKS and bool(
-            cls._external_blockers(endpoint)
-        )
+        checks_key = endpoint.uses_backend_key() and endpoint.provider in PROVIDER_KEY_CHECKS
+        return not checks_key and bool(cls._external_blockers(endpoint))
 
     @staticmethod
     def _unproven(endpoint: ModelEndpoint) -> list[str]:
         return [
             proof.label
-            for proof in runtime_proofs(endpoint.provider, endpoint.backend_protection())
+            for proof in runtime_proofs(
+                endpoint.provider, endpoint.backend_protection(), endpoint.sign_in()
+            )
             if not proof.confirmed
         ]
 
@@ -796,24 +809,32 @@ class ModelEndpointService:
 
     @staticmethod
     def _federated_readiness(endpoint: ModelEndpoint) -> ModelEndpoint:
-        """What a check of a keyless Google endpoint can say: its settings are complete.
+        """What a check of a keyless endpoint can say: its settings are complete.
 
         Only the gateway's identity can sign in, so MOSAIC has nothing to try on its behalf.
         """
 
+        message, notes = (
+            (SETTINGS_COMPLETE_MESSAGE, KEYLESS_ENDPOINT_NOTES)
+            if endpoint.is_anthropic_api()
+            else (
+                "The sign-in settings are complete. Only the gateway can sign in to Google, so an "
+                "authorized call is what tells whether Google accepts it.",
+                (
+                    "The gateway signs in to Google with its own Azure identity. No Google key is "
+                    "stored, and MOSAIC never calls Google.",
+                ),
+            )
+        )
         return endpoint.model_copy(update={
             "status": ModelEndpointStatus.PENDING,
             "access": EndpointAccess(
                 checked_at=utc_now(),
                 rules_revision=ENDPOINT_READINESS_RULES_REVISION,
-                message="The sign-in settings are complete. Only the gateway can sign in to "
-                "Google, so an authorized call is what tells whether Google accepts it.",
+                message=message,
             ),
             "runtime_access": [],
-            "capabilities": ModelEndpointCapabilities(notes=[
-                "The gateway signs in to Google with its own Azure identity. No Google key is "
-                "stored, and MOSAIC never calls Google.",
-            ]),
+            "capabilities": ModelEndpointCapabilities(notes=list(notes)),
             "updated_at": utc_now(),
         })
 
@@ -830,7 +851,7 @@ class ModelEndpointService:
                     update={"unproven_checks": self._unproven(endpoint)}
                 )
             })
-        if not endpoint.is_governed_external() or endpoint.access.checked_at is not None:
+        if not endpoint.needs_gateway_proof() or endpoint.access.checked_at is not None:
             return endpoint
         return self._external_registered(endpoint)
 
@@ -1085,6 +1106,81 @@ class ModelEndpointService:
             credential_seed=("anthropic", endpoint_id),
         )
         return await self._register_with_key(actor, request, target, endpoint_id)
+
+    async def _register_keyless_anthropic(
+        self, actor: Actor, request: ModelEndpointCreate, federation: AnthropicFederation
+    ) -> ModelEndpoint:
+        """Register the Anthropic API with the settings a gateway signs in with instead of a key.
+
+        There is no secret to store or read, and nothing to check until a gateway makes a call.
+        """
+
+        try:
+            declarations = validate_declarations(
+                list(request.deployments or []), ModelProvider.ANTHROPIC
+            )
+        except ValueError as error:
+            raise ValidationError(str(error)) from None
+        endpoint = ModelEndpoint(
+            id=await self._id_for_name(
+                actor, ModelProvider.ANTHROPIC, ANTHROPIC_LABEL, request.name or ANTHROPIC_LABEL
+            ),
+            tenant_id=actor.tenant_id,
+            name=(request.name or ANTHROPIC_LABEL).strip(),
+            provider=ModelProvider.ANTHROPIC,
+            endpoint=AnyHttpUrl(ANTHROPIC_ORIGIN),
+            anthropic=stored_settings(request.anthropic),
+            azure_cloud=request.azure_cloud,
+            environment_label=request.environment_label,
+            environment=request.environment,
+            auth_mode=EndpointAuthMode.MANAGED_IDENTITY,
+            declared_deployments=[
+                DeclaredDeployment(
+                    **declaration.model_dump(by_alias=False), declared_by=actor.object_id
+                )
+                for declaration in declarations
+            ],
+        )
+        await self._require_seen_identities(
+            actor.tenant_id, federation.gateways, endpoint.azure_cloud
+        )
+        endpoint = await self._apply_preflight(endpoint)
+        if request.environment is None:
+            return await self._save_keyed(actor, endpoint, None)
+        async with scope_lease(self._gateways, actor.tenant_id, ENVIRONMENTS_SCOPE):
+            catalog = await load_environment_catalog(self._environments, actor.tenant_id)
+            _validate_environment_key(
+                {environment.key for environment in catalog.environments}, request.environment
+            )
+            return await self._save_keyed(actor, endpoint, None)
+
+    async def _require_seen_identities(
+        self, tenant_id: str, ticked: Sequence[CoveredGateway], azure_cloud: AzureCloud
+    ) -> None:
+        """Refuse a ticked gateway whose object ID isn't the one MOSAIC has read.
+
+        The administrator copied what they were shown into their rule at Anthropic. If the gateway
+        has another identity by now, they'd be told the rule covers it when it doesn't.
+        """
+
+        for item in ticked:
+            gateway = await self._gateways.get_gateway(tenant_id, item.gateway_id)
+            if gateway is None:
+                raise NotFoundError("Gateway was not found", details={"id": item.gateway_id})
+            details = {"gatewayId": gateway.id}
+            if gateway.azure_cloud != azure_cloud:
+                raise ValidationError(
+                    f"{gateway.name} is in another Azure cloud than this endpoint, so it can't "
+                    "use it.",
+                    details=details,
+                )
+            identity = sign_in_identity(gateway)
+            if identity.casefold() != item.object_id.casefold():
+                raise ConflictError(
+                    f"{gateway.name}'s identity has changed. Its object ID is now {identity}. Add "
+                    "that to the rule in the Claude Console, then tick the gateway again.",
+                    details={**details, "objectId": identity, "reason": "gatewayIdentityChanged"},
+                )
 
     async def _register_openai(
         self, actor: Actor, request: ModelEndpointCreate
@@ -1435,7 +1531,11 @@ class ModelEndpointService:
                     "Only an endpoint on the Anthropic API can require US processing.",
                     details={"id": endpoint.id, "provider": str(endpoint.provider)},
                 )
-            changes["anthropic"] = stored_settings(request.anthropic)
+            changes["anthropic"] = updated_settings(endpoint.anthropic, request.anthropic)
+            if request.anthropic is not None and request.anthropic.gateways is not None:
+                await self._require_seen_identities(
+                    actor.tenant_id, request.anthropic.gateways, endpoint.azure_cloud
+                )
         if "compatible_chat" in changes:
             if endpoint.self_hosted is not None:
                 raise ValidationError("A self-hosted model server already uses this format")
@@ -1537,6 +1637,8 @@ class ModelEndpointService:
         )
         if updated.is_governed_external() and not updated.is_openai_api():
             updated = self._external_registered(updated)
+        elif updated.is_keyless_anthropic():
+            updated = await self._apply_preflight(updated)
         saved = await self._repository.save_endpoint(
             updated, self._audit(actor, "modelEndpoint.updated", updated.id, details)
         )
@@ -1559,8 +1661,8 @@ class ModelEndpointService:
 
         if endpoint.provider not in PROVIDER_KEY_CHECKS or not endpoint.uses_backend_key():
             raise ValidationError(
-                "Only an Anthropic API or OpenAI API endpoint has a model list MOSAIC can read "
-                "with its key.",
+                "Only an Anthropic API or OpenAI API endpoint with a key has a model list MOSAIC "
+                "can read.",
                 details={"id": endpoint.id, "provider": str(endpoint.provider)},
             )
         if endpoint.reads_model_list() == enabled:
@@ -2026,7 +2128,7 @@ class ModelEndpointService:
             if recorded is None:
                 raise NotFoundError("Model endpoint was not found", details={"id": endpoint_id})
             return recorded
-        if endpoint.vertex is None and not endpoint.uses_backend_key() and (
+        if endpoint.sign_in() is None and not endpoint.uses_backend_key() and (
             endpoint.auth_mode == EndpointAuthMode.API_KEY or not endpoint.azure_resource_id
         ):
             raise ConflictError(
@@ -2042,7 +2144,7 @@ class ModelEndpointService:
 
     @staticmethod
     def _require_declarable(endpoint: ModelEndpoint) -> None:
-        if not endpoint.uses_backend_key() and not endpoint.is_governed_external():
+        if not endpoint.declares_deployments():
             raise ConflictError(
                 "MOSAIC reads this endpoint's deployments from Azure, so none can be declared.",
                 details={"id": endpoint.id, "authMode": str(endpoint.auth_mode)},
@@ -2218,7 +2320,7 @@ class ModelEndpointService:
         if self._unchecked_while_blocked(endpoint):
             return self._external_registered(endpoint)
 
-        if endpoint.vertex is not None:
+        if endpoint.sign_in() is not None:
             return self._federated_readiness(endpoint)
         if endpoint.uses_backend_key():
             return await self._apply_key_preflight(

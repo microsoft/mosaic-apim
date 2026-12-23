@@ -1,12 +1,15 @@
 """The policy that signs the gateway in to another cloud. Structure only: no exchange runs here."""
 
+import hashlib
 import json
 import xml.etree.ElementTree as ET
 from dataclasses import replace
+from pathlib import Path
 from urllib.parse import parse_qs
 
 import pytest
 from apim_double import policy_expression_error
+from json_net import Steps, run_expressions
 from mosaic_api.domain import VertexConfiguration
 from mosaic_api.integrations.token_exchange import (
     CACHE_KEY_PREFIX,
@@ -23,6 +26,9 @@ AUDIENCE = (
     "//iam.googleapis.com/projects/123456789/locations/global/"
     "workloadIdentityPools/fictional/providers/azure"
 )
+
+
+GOOGLE_POLICY_SHA256 = "c7e733f91acf9befcbe32bb388b0c584652077eff13b718ade2688872381eb91"
 
 
 def _google(**overrides: str) -> TokenExchange:
@@ -142,9 +148,14 @@ def test_endpoints_share_a_cached_token_only_when_they_would_get_the_same_one() 
     assert _google(project_id="another-project").cache_key == base
 
 
-def test_a_one_call_json_provider_needs_no_new_code() -> None:
-    """The form Anthropic documents, to show the module isn't Google's alone."""
+def test_googles_policy_is_byte_for_byte_what_it_was_before_replies_could_set_a_lifetime() -> None:
+    """Its digest on ``development`` at 5b2d21d6, before ``lifetime_field`` existed."""
 
+    rendered = ET.tostring(_render(_google()), encoding="unicode")
+    assert hashlib.sha256(rendered.encode()).hexdigest() == GOOGLE_POLICY_SHA256
+
+
+def _one_call(**overrides: object) -> TokenExchange:
     exchange = TokenExchange(
         provider="example",
         entra_audience=ENTRA,
@@ -162,16 +173,78 @@ def test_a_one_call_json_provider_needs_no_new_code() -> None:
         lifetime_seconds=600,
         failure_body='{"error":"sign-in failed"}',
     )
-    miss = _render(exchange).find("choose/when")
+    return replace(exchange, **overrides)  # type: ignore[arg-type]
+
+
+def test_a_one_call_json_provider_needs_no_new_code() -> None:
+    """The form Anthropic documents, to show the module isn't Google's alone."""
+
+    miss = _render(_one_call()).find("choose/when")
     assert miss is not None
     [call] = miss.findall("send-request")
     assert 'new JProperty("assertion", context.Variables' in (call.findtext("set-body") or "")
     assert miss[-1].get("duration") == "300"
 
 
+# What a reply says about how long its token lasts, and how long the gateway then keeps it.
+LIFETIMES: list[tuple[str, int]] = [
+    ('"expires_in":60', 30),
+    ('"expires_in":61', 30),
+    ('"expires_in":599', 299),
+    ('"expires_in":600', 300),
+    ('"expires_in":3600', 3_300),
+    ('"expires_in":86400', 86_100),
+    # Never longer than the provider's longest, whatever the reply says.
+    ('"expires_in":31536000', 86_100),
+    # Nothing usable: kept briefly rather than not at all, or for a guessed time.
+    ('"scope":"none"', 30),
+    ('"expires_in":null', 30),
+    ('"expires_in":"3600"', 30),
+    ('"expires_in":3600.5', 30),
+    ('"expires_in":{}', 30),
+    ('"expires_in":0', 30),
+    ('"expires_in":-3600', 30),
+    # Cut to 32 bits without a floor, this one would be kept for a very long time.
+    ('"expires_in":-9223372034707292161', 30),
+    ('"expires_in":99999999999999999999999', 30),
+]
+
+
+def test_a_token_is_kept_for_less_time_than_its_reply_says_it_lasts(tmp_path: Path) -> None:
+    exchange = _one_call(lifetime_field="expires_in", lifetime_seconds=86_400)
+    miss = _render(exchange).find("choose/when")
+    assert miss is not None
+    # Read first, and kept, because the step after it uses the reply up.
+    assert [element.tag for element in miss][2:6] == [
+        "send-request", "set-variable", "set-variable", "choose",
+    ]
+    keep, token = miss.findall("set-variable")
+    reply = str(miss.find("send-request").get("response-variable-name"))  # type: ignore[union-attr]
+    steps = [
+        (str(keep.get("name")), str(keep.get("value"))),
+        (str(token.get("name")), str(token.get("value"))),
+        ("duration", str(miss[-1].get("duration"))),
+    ]
+    given = run_expressions(
+        tmp_path,
+        [
+            Steps("{}", steps, replies={reply: (200, f'{{"access_token":"fictional",{said}}}')})
+            for said, _ in LIFETIMES
+        ]
+        + [Steps("{}", steps, replies={reply: (401, '{"error":"invalid_grant"}')})],
+    )
+    assert given == [
+        *([str(kept), "fictional", str(kept)] for _, kept in LIFETIMES),
+        # A refusal has no token, so the call ends before anything is kept.
+        ["30", "", "30"],
+    ]
+
+
 @pytest.mark.parametrize(
     "change",
     [
+        {"lifetime_field": 'expires_in"] ?? 1 //'},
+        {"lifetime_field": ""},
         {"entra_audience": "https://management.azure.com"},
         {"entra_audience": 'api://x" /><send-request />'},
         {"entra_audience": "api://@(context.Request.Headers)"},

@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import Counter
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
@@ -10,9 +11,13 @@ from mosaic_api.domain import (
     AccessRequestCreate,
     CatalogVisibility,
     DeclaredDeployment,
+    EndpointAuthMode,
     EntitlementResource,
     EntitlementSubject,
     ModelEndpoint,
+    ModelProvider,
+    PrivateHostApproval,
+    SelfHostedModelSettings,
 )
 from mosaic_api.main import create_app
 from mosaic_api.observed import ObservedModelDeployment
@@ -193,6 +198,46 @@ async def test_unknown_inventory_never_guesses_a_model_from_a_title(case: str) -
     [entry] = await harness.service.catalog(ACTOR)
     assert entry.model is None
     assert entry.display_name == "Model first"
+
+
+@pytest.mark.parametrize("auth_mode", ["apiKey", "none"])
+async def test_a_self_hosted_model_has_a_name_but_no_known_format(auth_mode: str) -> None:
+    """Two servers can use one name for unrelated models, so the portal mustn't group them."""
+
+    harness = await estate()
+    endpoint = await harness.endpoints.get_endpoint(TENANT, "endpoint")
+    assert endpoint is not None
+    declared = DeclaredDeployment(
+        deployment_name="first", model_name="house-model", api_shape="openAiChat"
+    )
+    await harness.endpoints.save_endpoint(
+        endpoint.model_copy(
+            update={
+                "provider": ModelProvider.OPENAI_COMPATIBLE,
+                "compatible_chat": True,
+                "auth_mode": EndpointAuthMode(auth_mode),
+                "declared_deployments": [declared],
+                "self_hosted": SelfHostedModelSettings(
+                    gateway_id="gateway-1",
+                    runtime_id="runtime-1",
+                    runtime_name="plant-edge",
+                    server="vllm",
+                    protection="apiKey" if auth_mode == "apiKey" else "networkBoundary",
+                    approval=PrivateHostApproval(
+                        runtime_id="runtime-1",
+                        address="vllm.plant.internal:8443",
+                        approved_by="admin",
+                        approved_at=datetime(2026, 9, 1, tzinfo=UTC),
+                    ),
+                ),
+            }
+        ),
+        _audit(),
+    )
+    await _publish_model_api(harness, "first", applied=True)
+    [entry] = await harness.service.catalog(ACTOR)
+    assert entry.model is not None
+    assert (entry.model.name, entry.model.format) == ("house-model", None)
 
 
 async def test_declared_deployment_identity_is_read_without_cloud_calls() -> None:
