@@ -383,7 +383,9 @@ from the buckets, which is why they're shown with ≈. Denied calls aren't timed
 
 **Peak minute** is the most tokens in any one minute. It's exact for each grant's limit counter
 and for a deployment on one gateway. Elsewhere it's a lower bound. A deployment reached through
-more than one gateway reports its busiest minute on any one of them.
+more than one gateway reports its busiest minute on any one of them. Filtered by cost center or tag, a
+deployment that a model pool sent calls to shows **—** for its peak and utilization, because MOSAIC keeps
+a grant's peak for the whole pool, not for each deployment in it.
 
 **Capacity** and **Utilization** show only for Azure OpenAI deployments of the Standard, Global
 Standard, and Data Zone Standard types, whose capacity is set in thousands of tokens a minute.
