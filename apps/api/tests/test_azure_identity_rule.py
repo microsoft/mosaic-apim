@@ -222,7 +222,13 @@ async def _published(kind: str) -> tuple[KeyHarness, str]:
 
 
 @pytest.mark.parametrize("kind", ["anthropic", "anthropicGoverned", "bedrock"])
-async def test_two_stored_records_without_a_key_never_plan_an_azure_token(kind: str) -> None:
+async def test_regression_a_provider_outside_azure_is_never_sent_the_azure_token(kind: str) -> None:
+    """Before the rule, the Anthropic records planned and applied with the gateway's Azure token.
+
+    Whoever changes a renderer: a publication without a key has to go through
+    ``append_azure_identity``, which refuses it unless its endpoint is Azure's.
+    """
+
     harness, publication_id = await _published(kind)
     endpoint = await _forget_keys(harness, publication_id)
 
@@ -232,7 +238,7 @@ async def test_two_stored_records_without_a_key_never_plan_an_azure_token(kind: 
     assert harness.apim.write_paths("PUT") == []
 
 
-async def test_records_that_lose_their_key_after_the_plan_are_not_applied() -> None:
+async def test_regression_a_plan_isnt_applied_once_its_records_have_no_key() -> None:
     harness, publication_id = await _published("anthropic")
     plan = await harness.service.plan(ACTOR, publication_id)
     endpoint = await _forget_keys(harness, publication_id)
@@ -307,7 +313,7 @@ MENTIONS = {
     ("integrations/policy.py", "render_policy_preview"),
     # Asks for a token of a separate audience, and sends it only to the provider's token address.
     ("integrations/token_exchange.py", "append_token_exchange"),
-    # An MCP server's audience is the one its administrator chose (ADR 0017).
+    # The MCP policy, a separate feature (ADR 0017).
     ("integrations/mcp_access_policy.py", "render_mcp_policy"),
     ("integrations/mcp_access_policy.py", "_facets"),
     # Reads policies.

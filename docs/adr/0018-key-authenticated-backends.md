@@ -232,8 +232,6 @@ Two other places write `authentication-managed-identity`, and a test holds the l
 
 - A token exchange ([ADR 0043](0043-token-exchange-for-other-clouds.md)) asks for a token of an
   audience made for that exchange, and sends it only to the provider's token address.
-- An MCP server that signs in with managed identity gets a token for the audience its administrator
-  entered ([ADR 0017](0017-mcp-gateway-enforcement.md)). MOSAIC doesn't choose that audience, so
-  this rule doesn't cover it.
+- The MCP policy is a separate feature ([ADR 0017](0017-mcp-gateway-enforcement.md)).
 
 The policy of every Azure publication and pool is byte-for-byte what it was.
