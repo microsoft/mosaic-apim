@@ -1550,6 +1550,9 @@ describe('ModelsPage model endpoints', () => {
     ['a Commercial account', {}, true],
     ['an Azure Government account', { azureCloud: 'government', azureConnectionId: 'connection-gov' }, true],
     ['an account reached with an API key', { azureResourceId: null, authMode: 'apiKey' }, false],
+    ['the Anthropic API', { azureResourceId: null, authMode: 'apiKey', provider: 'anthropic' }, true],
+    ['the OpenAI API', { azureResourceId: null, authMode: 'apiKey', provider: 'openAi' }, true],
+    ['AWS Bedrock', { azureResourceId: null, authMode: 'apiKey', provider: 'awsBedrock' }, false],
   ] as const)('offers model discovery only where MOSAIC can read the catalog: %s', async (_, overrides, offered) => {
     api.listModelEndpoints.mockResolvedValue([modelEndpoint(overrides)])
     renderPage('/models?tab=endpoints&selected=endpoint_1')

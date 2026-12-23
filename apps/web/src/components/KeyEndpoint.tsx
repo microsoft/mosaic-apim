@@ -29,6 +29,7 @@ import { EmptyState, ErrorState } from './AsyncState'
 import { useDialogFocusReturn } from './useDialogFocusReturn'
 import { useFocusAwareAnnounce } from './useFocusAwareAnnounce'
 import { DeploymentPoolsCell } from './EndpointPools'
+import { DeclaredByYou } from './ProviderModelList'
 import { poolsByDeployment, useEndpointPools } from '../endpoint-pools'
 import {
   API_SHAPE_LABELS,
@@ -649,6 +650,7 @@ export function DeclaredDeploymentsCard({
             <Text size={200} className={styles.muted}>
               You declared these by model ID. Each can be published on its own
               {poolable ? ' or in a model pool.' : ". Model pools can't use them yet."}
+              {` Model discovery shows what ${company} lists.`}
             </Text>
           ) : external ? (
             <Text size={200} className={styles.muted}>
@@ -724,7 +726,7 @@ export function DeclaredDeploymentsCard({
                       {deployment.modelVersion ? ` · ${deployment.modelVersion}` : ''}
                     </TableCell>
                     <TableCell role="cell" data-label="API">{API_SHAPE_LABELS[deployment.apiShape]}</TableCell>
-                    <TableCell role="cell" data-label="Source">Declared, not discovered</TableCell>
+                    <TableCell role="cell" data-label="Source">{company ? <DeclaredByYou /> : 'Declared, not discovered'}</TableCell>
                     {showPools && (
                       <TableCell role="cell" data-label="Pools">
                         <DeploymentPoolsCell

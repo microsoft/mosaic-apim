@@ -68,9 +68,9 @@ US_BODY_VARIABLE = "mosaic-body-rest-us"
 ANTHROPIC_ENDPOINT_NOTES: tuple[str, ...] = (
     "MOSAIC reaches the Anthropic API with a key from Key Vault. It stores only the secret's "
     "identifier, and API Management reads the key from Key Vault itself.",
-    "MOSAIC sends the key to Anthropic only when an administrator chooses Check key, in one "
-    "request that lists models and runs none. That shows whether Anthropic accepts the key, not "
-    "which models it can call.",
+    "MOSAIC sends the key to Anthropic only when an administrator asks: Check key, or, where it's "
+    "turned on, reading Anthropic's model list. Both list models and run none. Neither shows which "
+    "models the key can call.",
     "Models are declared by their Anthropic model ID.",
 )
 KEY_NOT_CHECKED_MESSAGE = (
@@ -86,7 +86,7 @@ ADMIN_KEY_MESSAGE = (
 )
 NO_DISCOVERY_MESSAGE = (
     "MOSAIC doesn't add models from Anthropic's list, because a listed model isn't proof that the "
-    "key can call it. Declare the model IDs to serve instead."
+    "key can call it. Declare the model IDs to serve instead. Model discovery can show the list."
 )
 _US_ONLY_NOTICE = (
     "Requests are sent with US-only processing, which costs 10% more. Models before Claude 4.6 "
