@@ -80,6 +80,11 @@ from mosaic_api.integrations.bedrock_govcloud import (
     key_allowed_on_government,
     standalone_contract,
 )
+from mosaic_api.integrations.body_fields import (
+    UNFINISHED_BODY,
+    UNFINISHED_TRACE_PREFIX,
+    append_unfinished_trace,
+)
 from mosaic_api.integrations.chat_policy import (
     CHAT_REDIRECT_BODY,
     CHAT_REMOVED_RESPONSE_HEADERS,
@@ -125,6 +130,8 @@ from mosaic_api.integrations.stream_usage import (
     stream_usage_body,
     stream_usage_facet,
     stream_usage_refused,
+    stream_usage_result,
+    stream_usage_unfinished,
 )
 from mosaic_api.integrations.tag_policy import append_tags, describe_tags
 from mosaic_api.integrations.token_exchange import EXCHANGE_TRACE_PREFIX, append_token_exchange
@@ -194,7 +201,8 @@ DENIAL_TRACE_PREFIX = "mosaic-deny v=1"
 TRACE_METADATA_ABSENT = "-"
 _DENIAL_REASON = re.compile(r"[a-z][a-z-]{1,31}")
 _STATUS_REASONS = {
-    400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 503: "Service Unavailable",
+    400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 500: "Internal Server Error",
+    503: "Service Unavailable",
 }
 _DENIED = "Model access denied."
 _GROUPS_OVERAGE_DENIED = (
@@ -805,6 +813,9 @@ def classify_traces(
                 continue
             denial_described = True
             describe_denial_trace(facet)
+        elif UNFINISHED_TRACE_PREFIX in message:
+            # The facet for the rule that sets the field says when this is logged.
+            continue
         elif OUTCOME_TRACE_PREFIX in message:
             if outcome_described:
                 continue
@@ -2616,6 +2627,15 @@ def render_governed_policy(
                 code=400,
                 with_caller=True,
                 message=STREAM_USAGE_REFUSED,
+            )
+            stopped = ET.SubElement(
+                ET.SubElement(fragment, "choose"),
+                "when",
+                {"condition": stream_usage_unfinished()},
+            )
+            append_unfinished_trace(stopped, stream_usage_result())
+            _deny(
+                stopped, reason="unfinished", with_caller=True, code=500, message=UNFINISHED_BODY
             )
         _variable(
             fragment,
