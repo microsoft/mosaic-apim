@@ -13,12 +13,17 @@ A body two servers could read differently is refused rather than edited. JSON.NE
 strict JSON does, and keeps the last of two fields with one name. A server that keeps the first
 could then use a value the gateway never checked. :func:`walk_fields` says what's refused.
 
+A policy that only decides from the body has the same problem: it would check one of two fields and
+forward both. :func:`repeated_names` refuses such a body before anything in the policy reads it.
+
 Policy expressions can't share a function, so these return the C# to repeat wherever it's needed.
 """
 
 import json
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
+
+from mosaic_api.domain import PolicyFacet, PolicyFacetKind, PolicySection
 
 # No body is only this word, so it can't be mistaken for one.
 REFUSE = "refuse"
@@ -33,6 +38,31 @@ BODY_DETAILS = (
     "Every other character of the body is forwarded as the caller sent it.",
     "A request is refused with 400 when its body names a top-level field twice, or has comments or "
     "single quotes, because the provider could read it differently from the gateway.",
+)
+
+# Whether the caller's body names a field twice: ``CLEAR``, ``REFUSE``, or ``FAULT`` if the check
+# itself failed.
+SCAN_VARIABLE = "mosaic-body-check"
+CLEAR = "clear"
+FAULT = "fault"
+# No real request nests this deep, and a deeper one costs JSON.NET far more than its size.
+DEEPEST = 1000
+REPEATED_NAMES = (
+    "The gateway couldn't be sure how to read this request. Send strict JSON, without comments or "
+    "single quotes, and name each field only once in an object."
+)
+SCAN_FAULT = (
+    "The gateway couldn't check this request. The fault is in the gateway, not in your request."
+)
+# What a review says about every policy that decides from the body.
+SCAN_SUMMARY = "Refuses a request whose body names a field twice in one object."
+SCAN_DETAILS = (
+    "The gateway reads the last of two fields with one name, but forwards both. The provider could "
+    "read the first, which the gateway never checked.",
+    "It answers 400. It also refuses comments, single quotes, names without quotes, and nesting "
+    f"deeper than {DEEPEST:,} levels.",
+    "At the top level, two names that differ only in case count as one. The check changes nothing "
+    "in the body.",
 )
 
 _READ_BODY = (
@@ -177,11 +207,15 @@ def append_refusal(parent: ET.Element, variables: Sequence[str], response_body: 
     refused = " || ".join(
         f"(string)context.Variables[{literal(name)}] == {literal(REFUSE)}" for name in variables
     )
-    when = ET.SubElement(
-        ET.SubElement(parent, "choose"), "when", {"condition": f"@({refused})"}
-    )
+    _append_answer(parent, f"@({refused})", "400", "Bad Request", response_body)
+
+
+def _append_answer(
+    parent: ET.Element, condition: str, code: str, reason: str, response_body: str
+) -> None:
+    when = ET.SubElement(ET.SubElement(parent, "choose"), "when", {"condition": condition})
     response = ET.SubElement(when, "return-response")
-    ET.SubElement(response, "set-status", {"code": "400", "reason": "Bad Request"})
+    ET.SubElement(response, "set-status", {"code": code, "reason": reason})
     header = ET.SubElement(
         response, "set-header", {"name": "Content-Type", "exists-action": "override"}
     )
@@ -194,4 +228,147 @@ def append_body(parent: ET.Element, variable: str, fields: Mapping[str, str]) ->
 
     ET.SubElement(parent, "set-body").text = (
         f"@({_start(fields)} + (string)context.Variables[{literal(variable)}])"
+    )
+
+
+def repeated_names() -> list[str]:
+    """Lines of an expression that says whether any object in the body names a field twice.
+
+    It reads the caller's text once, forwards, and keeps the names of the objects that are open.
+    Names are compared as JSON.NET reads them, so an escaped name equals the same name written
+    plainly. At the top level names that differ only in case are the same too. Below it they aren't,
+    because a tool's schema can have both ``id`` and ``ID``.
+
+    It also refuses what could make it and JSON.NET disagree about where a name is:
+
+    - a comment, a single quote, a parenthesis or a name without quotes, outside a string;
+    - an unfinished string, brackets that don't match, or anything after the body ends;
+    - half of a surrogate pair, written as an escape in a name. JSON.NET reads another character;
+    - objects and lists nested deeper than ``DEEPEST``.
+
+    A call with no body is clear, so the policy's own checks answer it. So is loose JSON that
+    changes no name, such as a comma after the last field.
+    """
+
+    refuse = f"{{ return {literal(REFUSE)}; }}"
+    return [
+        "try {",
+        f"if (context.Request.Body == null) {{ return {literal(CLEAR)}; }}",
+        "var text = context.Request.Body.As<string>(preserveContent: true);",
+        f"if (String.IsNullOrEmpty(text)) {{ return {literal(CLEAR)}; }}",
+        # The names each open object has so far, or null for a list.
+        "var open = new Stack<HashSet<string>>();",
+        "var expect = false; var ended = false;",
+        "for (var i = 0; i < text.Length; i++) {",
+        "var c = text[i];",
+        f"if (ended) {{ if (!Char.IsWhiteSpace(c)) {refuse} continue; }}",
+        "if (c == '\"') {",
+        "var from = i + 1;",
+        "i++;",
+        "while (i < text.Length && text[i] != '\"') { i = i + (text[i] == '\\\\' ? 2 : 1); }",
+        f"if (i >= text.Length) {refuse}",
+        "if (expect) {",
+        "expect = false;",
+        "var name = text.Substring(from, i - from);",
+        "if (name.IndexOf('\\\\') >= 0) {",
+        *_unescaped(refuse),
+        "}",
+        f"if (!open.Peek().Add(name)) {refuse}",
+        "}",
+        f"}} else if (c == '\\'' || c == '/' || c == '(' || c == ')') {refuse}",
+        f"else if (c == ':') {{ if (expect) {refuse} }}",
+        "else if (c == ',') {",
+        f"if (open.Count == 0) {refuse}",
+        "expect = open.Peek() != null;",
+        f"}} else if (c == {_OPEN} || c == '[') {{",
+        f"if (open.Count >= {DEEPEST}) {refuse}",
+        "open.Push(c == '[' ? null : new HashSet<string>(",
+        "open.Count == 0 ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal));",
+        "expect = c != '[';",
+        f"}} else if (c == {_CLOSE} || c == ']') {{",
+        f"if (open.Count == 0 || (open.Peek() == null) != (c == ']')) {refuse}",
+        "open.Pop();",
+        "expect = false; ended = open.Count == 0;",
+        "}",
+        "}",
+        f"return ended ? {literal(CLEAR)} : {literal(REFUSE)};",
+        f"}} catch {{ return {literal(FAULT)}; }}",
+    ]
+
+
+# The letters that can follow a backslash in a name, and what each then stands for.
+_ESCAPED, _MEANT = "\"\\/'bfnrt", "\"\\/'\b\f\n\r\t"
+
+
+def _unescaped(refuse: str) -> list[str]:
+    """Lines that replace ``name`` with what its escapes stand for, or refuse the call."""
+
+    return [
+        "var letters = new char[name.Length]; var size = 0; var half = false;",
+        "for (var k = 0; k < name.Length; k++) {",
+        "var letter = name[k]; var first = false; var second = false;",
+        "if (letter == '\\\\') {",
+        "k++;",
+        f"if (k >= name.Length) {refuse}",
+        "if (name[k] == 'u') {",
+        f"if (k + 4 >= name.Length) {refuse}",
+        "var code = 0;",
+        "for (var h = 1; h <= 4; h++) {",
+        "var digit = \"0123456789ABCDEFabcdef\".IndexOf(name[k + h]);",
+        f"if (digit < 0) {refuse}",
+        "code = code * 16 + (digit > 15 ? digit - 6 : digit);",
+        "}",
+        "k = k + 4;",
+        "letter = (char)code;",
+        "first = code >= 0xD800 && code <= 0xDBFF; second = code >= 0xDC00 && code <= 0xDFFF;",
+        "} else {",
+        f"var at = {literal(_ESCAPED)}.IndexOf(name[k]);",
+        f"if (at < 0) {refuse}",
+        f"letter = {literal(_MEANT)}[at];",
+        "} }",
+        # The second half of a pair comes straight after the first, and never without it.
+        f"if (second != half) {refuse}",
+        "half = first;",
+        "letters[size] = letter; size++;",
+        "}",
+        f"if (half) {refuse}",
+        "name = new String(letters, 0, size);",
+    ]
+
+
+def scan_answered(value: str) -> str:
+    """A condition: the check gave ``REFUSE``, or for ``FAULT`` anything that isn't an answer."""
+
+    given = f"(string)context.Variables[{literal(SCAN_VARIABLE)}]"
+    if value == FAULT:
+        return f"@({given} != {literal(CLEAR)})"
+    return f"@({given} == {literal(value)})"
+
+
+def append_scan(parent: ET.Element) -> None:
+    """Work out :func:`repeated_names` once. The caller adds the two refusals after it."""
+
+    lines = "\n".join(repeated_names())
+    ET.SubElement(parent, "set-variable", {"name": SCAN_VARIABLE, "value": f"@{{\n{lines}\n}}"})
+
+
+def append_scan_refusals(parent: ET.Element, *, refused: str, fault: str) -> None:
+    """Answer 400 for a body the check refused, and 500 when the check itself failed."""
+
+    _append_answer(parent, scan_answered(REFUSE), "400", "Bad Request", refused)
+    _append_answer(parent, scan_answered(FAULT), "500", "Internal Server Error", fault)
+
+
+def scans_body(document: ET.Element) -> bool:
+    return any(step.get("name") == SCAN_VARIABLE for step in document.iter("set-variable"))
+
+
+def scan_facet(section: PolicySection) -> PolicyFacet:
+    return PolicyFacet(
+        kind=PolicyFacetKind.TRANSFORMATION,
+        element="choose",
+        section=section,
+        summary=SCAN_SUMMARY,
+        details=list(SCAN_DETAILS),
+        managed_by_mosaic=True,
     )

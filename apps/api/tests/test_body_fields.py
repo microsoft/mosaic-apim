@@ -16,7 +16,12 @@ from json_net import Steps, run_expressions
 from mosaic_api.domain import ApiShape, ModelProvider, PolicySection
 from mosaic_api.integrations.access_policy import render_governed_policy
 from mosaic_api.integrations.anthropic import AnthropicTarget
-from mosaic_api.integrations.body_fields import AMBIGUOUS_BODY, REFUSE
+from mosaic_api.integrations.body_fields import (
+    AMBIGUOUS_BODY,
+    REFUSE,
+    REPEATED_NAMES,
+    SCAN_VARIABLE,
+)
 from mosaic_api.integrations.policy import PublicationPolicy, render_publication_policy
 from mosaic_api.integrations.pool_policy import (
     ATTEMPT_VARIABLE,
@@ -123,7 +128,9 @@ def _anthropic_policy() -> PublicationPolicy:
 
 def _only_choices(fragment: ET.Element) -> ET.Element:
     steps = ET.Element("fragment")
-    steps.extend(fragment.findall("choose"))
+    steps.extend(
+        step for step in fragment if step.tag == "choose" or step.get("name") == SCAN_VARIABLE
+    )
     return _end(steps)
 
 
@@ -313,10 +320,13 @@ def test_a_published_model_refuses_a_body_it_could_misread(template: str) -> Non
     assert answer.status == 400
     error = json.loads(answer.body)
     assert (error["type"], error["error"]["type"]) == ("error", "invalid_request_error")
-    if template.startswith("{"):
-        # A body that isn't an object is refused by the check for the published model instead.
-        assert error["error"]["message"] in {AMBIGUOUS_BODY, "Send a JSON body whose model is the "
-                                             "one this API publishes."}
+    # Most are refused by the check for repeated names. It allows an escaped name, which setting a
+    # field doesn't, and a body that isn't an object is left to the check for the published model.
+    assert error["error"]["message"] in {
+        REPEATED_NAMES,
+        AMBIGUOUS_BODY,
+        "Send a JSON body whose model is the one this API publishes.",
+    }
 
 
 @pytest.mark.parametrize(

@@ -364,6 +364,30 @@ That run didn't use it, so every check below still has to be run for them:
 | A refused body | A request that names `model` twice gets a `400` and never reaches the backend |
 | A large body | The time and gateway memory for a request of about 10 MB, such as one with an image in it |
 
+## Policies that check a body for repeated names
+
+**Not run.** A policy that decides from a request's body first refuses one that names a field twice
+([ADR 0024](adr/0024-model-pools.md#checking-a-body-before-deciding-from-it)). Offline tests run the policy's
+own C# beside the real JSON library, but no gateway has run it. It's the first MOSAIC expression to use
+`Stack`, `HashSet`, `StringComparer` and an array of characters. The first three are on
+[Microsoft's list of allowed types](https://learn.microsoft.com/azure/api-management/api-management-policy-expressions#CLRTypes),
+and so is `Char`.
+
+Use a non-production gateway and a backend that returns the body it received. No model has to run. Record
+each result here with its date.
+
+| Check | What to look for | Needed before |
+| --- | --- | --- |
+| A governed model | API Management saves the policy. A request with tools arrives exactly as sent. A tool that has `type` twice gets a `400` and never reaches the backend | Merging the change |
+| A pool | The same three things. The check is the same text, but the policy around it differs | Merging the change |
+| A large body | The time and gateway memory for a request of about 10 MB, with and without the check | Promotion to `staging` |
+| Deep nesting | What a request nested 100 levels deep gets, because the gateway's own reader may stop at 64 | Promotion to `staging` |
+| A self-hosted gateway | The first two checks, on a gateway in a cluster | Promotion to `staging` |
+
+If API Management refused the policy, an Apply to a governed model or pool that's already live would block its
+callers until an Apply succeeds, because recovery writes the same check. So run the first two before anything
+else.
+
 ## Verifying a promotion
 
 Before promoting `staging` to `main`, a maintainer deploys `staging` to a test estate and runs the

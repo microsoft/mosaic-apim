@@ -475,8 +475,81 @@ that requires US processing does both twice. Attempts no longer read or write JS
 with such a member. Writing it back took about 0.15 seconds and 125 MB for every attempt. A gateway's
 own figures are still to be measured.
 
-**Not covered.** A policy that sets no field still decides from API Management's reading, which keeps
-the last of two fields with one name, and forwards both.
+**Not covered.** A policy that sets no field also decides from the body. The next section covers those.
+
+#### Checking a body before deciding from it
+
+*Added 23 December 2026.*
+
+Most policies decide something from a body they don't change, such as which model it names or which tools
+it uses. They read it with API Management's JSON library, which keeps the last of two fields with one name.
+The gateway then forwards both. A tool written as `"type":"web_search","type":"function"` looks like a
+function to the gateway, and a provider that keeps the first would see a web search. No provider was
+tested. The check exists because MOSAIC can't know which of the two each one keeps.
+
+So every policy that decides from the body first checks that no object in it names a field twice, at any
+depth. A policy that decides nothing from the body has no check: Azure models without governed access, and
+Azure OpenAI pools, whose address names the model. A governed Azure OpenAI model checks only the calls whose
+address doesn't name the deployment.
+
+The check, `repeated_names` in `integrations/body_fields.py`, reads the caller's text once. It refuses with
+`400`:
+
+- two fields with one name in one object, after their escapes are read;
+- two top-level names that differ only in case. Deeper down case counts, because a tool's schema can have
+  both `id` and `ID`;
+- comments, single quotes, parentheses and names without quotes, outside a string;
+- an unfinished string, brackets that don't match, or anything after the body;
+- objects and lists nested more than 1,000 deep. No real request comes near that, and reading one costs the
+  JSON library far more than its size suggests;
+- half of an emoji's two-part escape in a name, because the library reads it as another character.
+
+It's more lenient than the check for a field MOSAIC sets, which also refuses escapes in top-level names. An
+escaped name on its own is fine here: Python writes `größe` that way. Loose JSON that changes no name, such
+as a comma after the last field, still gets through for the provider to answer. So does a call with no body,
+which the policy's other checks answer as before.
+
+**Order.** It runs right before the first step that reads the body as JSON. In a governed pool that's before
+the caller's grant is looked up, because the grant depends on the model the body names.
+
+**If the check itself fails**, the call gets a `500` that says the fault is in the gateway. A `400` would tell
+every caller that their request was wrong. Nothing is forwarded either way.
+
+**Cost.** These are times on a workstation. Nobody has measured a gateway, and how it compiles a policy's C#
+makes a large difference:
+
+| Body | Reading it as JSON | The check, optimized | The check, not optimized |
+| --- | --- | --- | --- |
+| 12 KB, 6 tools | 0.09 ms | 0.03 ms | 0.09 ms |
+| 173 KB, 40 tools | 0.55 ms | 0.3 ms | 1.2 ms |
+| 10 MB, one image | 50 ms | 18 ms | 70 ms |
+
+The 10 MB body also took about 20 MB of short-lived memory.
+
+**How it was checked.** The policy's own C# ran beside JSON.NET 13 on 1.5 million random bodies. It let no
+repeated name through, and refused no strict JSON except for the reasons above. That isn't a gateway:
+[the gateway checks](../verification.md#policies-that-check-a-body-for-repeated-names) say what's still to run.
+
+**Still not covered.** The check compares names within one object. It can't know that a provider also
+accepts a field under another name.
+
+- **One name in another case.** Some checks act only when a field has its usual name. If a provider ignored
+  case, it would act on a field the gateway never looked at. No provider was tested.
+
+  | Check | Where | Names it looks for |
+  | --- | --- | --- |
+  | Governed Bedrock | top level | `anthropic_beta`, `anthropic_version`, `service_tier`, `thinking`, `tools`, `stream` |
+  | Governed Bedrock | `thinking` | `budget_tokens` |
+  | Governed Bedrock | a tool | `type`. A tool without it is taken for a custom tool |
+  | Governed Vertex AI | `generationConfig` | `speechConfig`, `responseModalities` |
+  | OpenAI, OpenAI-compatible and self-hosted servers | a message | `audio`, `video`, `input_audio`, `file`, `attachments`, and `content`, whose parts are checked only when it's there |
+
+- **Two names in different cases, below the top level.** To the gateway,
+  `{"type":"text","Type":"image_url","image_url":{"url":"..."}}` is a text part, so it never checks the
+  address. A server that ignores case, as Go's standard library does, could read an image. Listing the
+  names a tool and a message part may have would close this.
+- **The token limit's own reading.** API Management's `llm-token-limit` reads the body itself when it
+  estimates a prompt. Where a policy has the check, the check runs first.
 
 On the way in, after authorization, the policy removes what a caller sent that could authenticate
 to or steer the backend:

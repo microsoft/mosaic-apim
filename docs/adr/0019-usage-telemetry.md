@@ -52,7 +52,8 @@ logs to.
 - Each refusal the policy makes records `mosaic-deny v=1 r=<reason>` just before it returns. The
   reason is a fixed code matching `[a-z][a-z-]{1,31}`: `no-credential`, `keys-off`, `tokens-off`,
   `key-malformed`, `key-unknown`, `token-malformed`, `groups-overage`, `no-grant`,
-  `grant-mismatch`, `operation`, `model`, or `access-off`. A refusal after the token validated
+  `grant-mismatch`, `operation`, `model`, `request`, `gateway-fault`, or `access-off`. A refusal
+  after the token validated
   also records ` o=<oid> a=<azp>`.
 - Both values come from policy variables that stay empty until the token validates, so nothing
   unvalidated is ever recorded. A 401 that carries no MOSAIC trace, such as a token that failed

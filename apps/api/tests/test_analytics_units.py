@@ -343,6 +343,8 @@ def test_latency_buckets_in_reliability_cover_only_admitted_calls() -> None:
     [
         ("unauthenticated", "Not signed in"),
         ("token-invalid", "Invalid or expired token"),
+        ("request", "Request the gateway doesn't accept"),
+        ("gateway-fault", "Gateway couldn't check the request"),
         ("something-new", "Unknown"),
     ],
 )

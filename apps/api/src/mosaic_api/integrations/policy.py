@@ -1,4 +1,5 @@
 import hashlib
+import json
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -11,6 +12,7 @@ from mosaic_api.domain import (
     PolicyFacet,
     PolicyPreview,
     PolicyPreviewRequest,
+    PolicySection,
     Publication,
     TokenEnforcement,
 )
@@ -19,6 +21,7 @@ from mosaic_api.integrations.anthropic import (
     append_model_guard,
     append_publication_route,
     publication_facets,
+    serves_from_anthropic,
 )
 from mosaic_api.integrations.apim.policy_semantics import analyze_policy
 from mosaic_api.integrations.backend_keys import (
@@ -26,6 +29,14 @@ from mosaic_api.integrations.backend_keys import (
     is_backend_key_facet,
     set_backend_key,
     strip_caller_credentials,
+)
+from mosaic_api.integrations.body_fields import (
+    REPEATED_NAMES,
+    SCAN_FAULT,
+    append_scan,
+    append_scan_refusals,
+    scan_facet,
+    scans_body,
 )
 
 
@@ -236,6 +247,12 @@ class PublicationPolicy:
     unrecognized_elements: list[str]
 
 
+def _anthropic_error(kind: str, message: str) -> str:
+    return json.dumps(
+        {"type": "error", "error": {"type": kind, "message": message}}, separators=(",", ":")
+    )
+
+
 def render_publication_policy(
     publication: Publication,
     *,
@@ -261,6 +278,14 @@ def render_publication_policy(
             "MOSAIC writes no forwarding policy without it."
         )
     fragment = ET.Element("fragment")
+    if serves_from_anthropic(publication):
+        # The guard after it decides from the body, so the body has to mean one thing only.
+        append_scan(fragment)
+        append_scan_refusals(
+            fragment,
+            refused=_anthropic_error("invalid_request_error", REPEATED_NAMES),
+            fault=_anthropic_error("api_error", SCAN_FAULT),
+        )
     append_model_guard(fragment, publication)
     key_name = publication.backend_key_name
     if key_name is not None:
@@ -314,7 +339,11 @@ def render_publication_policy(
         fragment_xml=fragment_xml,
         api_policy_xml=api_policy_xml,
         content_sha256=combined,
-        facets=[*publication_facets(analysis.facets, publication), *include_analysis.facets],
+        facets=[
+            *([scan_facet(PolicySection.INBOUND)] if scans_body(fragment) else []),
+            *publication_facets(analysis.facets, publication),
+            *include_analysis.facets,
+        ],
         unrecognized_elements=sorted(
             set(analysis.unrecognized_elements) | set(include_analysis.unrecognized_elements)
         ),

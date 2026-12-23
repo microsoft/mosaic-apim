@@ -577,7 +577,12 @@ def test_an_anthropic_pool_also_replaces_the_callers_key_header_and_rewrites_no_
 
     assert _outline(fragment) == [
         *_PRELUDE,
-        *_RESOLUTION,
+        *_RESOLUTION[:-2],
+        # The model comes from the body here, so the body has to name each field once.
+        "set mosaic-body-check",
+        "refuse request",
+        "refuse gateway-fault",
+        *_RESOLUTION[-2:],
         "key",
         "token",
         *_SELECTION,

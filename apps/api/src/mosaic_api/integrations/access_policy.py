@@ -80,6 +80,16 @@ from mosaic_api.integrations.bedrock_govcloud import (
     key_allowed_on_government,
     standalone_contract,
 )
+from mosaic_api.integrations.body_fields import (
+    FAULT,
+    REFUSE,
+    REPEATED_NAMES,
+    SCAN_FAULT,
+    append_scan,
+    scan_answered,
+    scan_facet,
+    scans_body,
+)
 from mosaic_api.integrations.chat_policy import (
     CHAT_REDIRECT_BODY,
     CHAT_REMOVED_RESPONSE_HEADERS,
@@ -194,7 +204,8 @@ DENIAL_TRACE_PREFIX = "mosaic-deny v=1"
 TRACE_METADATA_ABSENT = "-"
 _DENIAL_REASON = re.compile(r"[a-z][a-z-]{1,31}")
 _STATUS_REASONS = {
-    400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 503: "Service Unavailable",
+    400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 500: "Internal Server Error",
+    503: "Service Unavailable",
 }
 _DENIED = "Model access denied."
 _GROUPS_OVERAGE_DENIED = (
@@ -387,6 +398,31 @@ def _reject(
 ) -> None:
     when = ET.SubElement(ET.SubElement(parent, "choose"), "when", {"condition": condition})
     _deny(when, reason=reason, with_caller=with_caller, code=code, message=message, named=named)
+
+
+def reject_repeated_names(parent: ET.Element, *, with_caller: bool = False) -> None:
+    """Refuse a body two servers could read differently, before the policy decides from it.
+
+    A fault in the check answers 500, so a caller isn't told that a sound request is wrong.
+    """
+
+    append_scan(parent)
+    _reject(
+        parent,
+        scan_answered(REFUSE),
+        reason="request",
+        code=400,
+        with_caller=with_caller,
+        message=REPEATED_NAMES,
+    )
+    _reject(
+        parent,
+        scan_answered(FAULT),
+        reason="gateway-fault",
+        code=500,
+        with_caller=with_caller,
+        message=SCAN_FAULT,
+    )
 
 
 def _initialize_caller(parent: ET.Element) -> None:
@@ -1886,6 +1922,7 @@ def _operation_guard(
         ),
     )
     if publication.api_shape == ApiShape.VERTEX_GEMINI:
+        reject_repeated_names(fragment, with_caller=True)
         bindings = " || ".join(
             f"(context.Operation.Id == {_literal(op.name)} && "
             f"context.Request.OriginalUrl.Path.EndsWith({_literal(op.url_template)}, "
@@ -1916,6 +1953,13 @@ def _operation_guard(
     unscoped = [op for op in operations if not op.url_template.startswith("/openai/deployments/")]
     if unscoped:
         needs_model = " || ".join(f"context.Operation.Id == {_literal(op.name)}" for op in unscoped)
+        reads_body = fragment
+        if len(unscoped) < len(operations):
+            # Nothing is decided from the body of a call that names its deployment in the address.
+            reads_body = ET.SubElement(
+                ET.SubElement(fragment, "choose"), "when", {"condition": f"@({needs_model})"}
+            )
+        reject_repeated_names(reads_body, with_caller=True)
         _reject(
             fragment,
             _expression(
@@ -2427,6 +2471,8 @@ def _facets(
         ),
         _operations_facet(publication, operations),
     ]
+    if scans_body(fragment):
+        facets.append(scan_facet(PolicySection.INBOUND))
     limit_elements = iter(
         element
         for element in fragment.iter()

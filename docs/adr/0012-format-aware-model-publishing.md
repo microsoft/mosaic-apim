@@ -7,6 +7,10 @@ except for three fields: `model` and `inference_geo` ([ADR 0024](0024-model-pool
 and `stream_options.include_usage` ([ADR 0045](0045-openai-api.md)). It changes only the field, and
 refuses a body it can't change safely.
 
+**Body-check amendment, 23 December 2026:** a policy that decides from a request body first refuses one that
+names a field twice in any object. [ADR 0024](0024-model-pools.md#checking-a-body-before-deciding-from-it)
+says why, and which policies do.
+
 ## Context
 
 ADR 0010 published every deployment of a provider with that provider's curated operation set. An

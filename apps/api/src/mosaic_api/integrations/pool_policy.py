@@ -98,6 +98,7 @@ from mosaic_api.integrations.access_policy import (
     grant_counter_identity,
     key_mcp_call_reference,
     mcp_call_reference,
+    reject_repeated_names,
     validate_cloud_access,
 )
 from mosaic_api.integrations.access_policy import _literal as _safe_literal
@@ -124,9 +125,15 @@ from mosaic_api.integrations.bedrock_govcloud import pool_keys_refused
 from mosaic_api.integrations.body_fields import (
     AMBIGUOUS_BODY,
     BODY_DETAILS,
+    REPEATED_NAMES,
+    SCAN_FAULT,
     append_body,
     append_refusal,
     append_rest_of_body,
+    append_scan,
+    append_scan_refusals,
+    scan_facet,
+    scans_body,
 )
 from mosaic_api.integrations.policy import (
     METRIC_NAMESPACE,
@@ -207,6 +214,12 @@ MEMBER_RESPONSE_HEADERS: tuple[str, ...] = (
 NOT_FOUND_BODY = '{"error":{"code":"ModelNotFound","message":"This API has no such model."}}'
 AMBIGUOUS_REQUEST_BODY = json.dumps(
     {"error": {"code": "InvalidRequest", "message": AMBIGUOUS_BODY}}, separators=(",", ":")
+)
+REPEATED_NAMES_BODY = json.dumps(
+    {"error": {"code": "InvalidRequest", "message": REPEATED_NAMES}}, separators=(",", ":")
+)
+SCAN_FAULT_BODY = json.dumps(
+    {"error": {"code": "GatewayFault", "message": SCAN_FAULT}}, separators=(",", ":")
 )
 UNAVAILABLE_BODY = (
     '{"error":{"code":"ModelUnavailable","message":"The model is busy or unavailable. '
@@ -498,6 +511,9 @@ def _fragment(
         fragment, "set-header", {"name": "x-ms-spillover-deployment", "exists-action": "delete"}
     )
     _authenticate(fragment, shape, routes, azure_cloud=azure_cloud)
+    if body_routed(shape):
+        append_scan(fragment)
+        append_scan_refusals(fragment, refused=REPEATED_NAMES_BODY, fault=SCAN_FAULT_BODY)
     ET.SubElement(
         fragment, "set-variable", {"name": MODEL_VARIABLE, "value": _requested_model(shape)}
     )
@@ -909,15 +925,14 @@ def render_pool_policy(
 
     if not routes:
         raise ValueError("A pool policy needs at least one model")
-    fragment_xml = _serialize(
-        _fragment(
-            pool_id=pool_id,
-            shape=shape,
-            routes=routes,
-            safeguard=safeguard,
-            azure_cloud=azure_cloud,
-        )
+    fragment = _fragment(
+        pool_id=pool_id,
+        shape=shape,
+        routes=routes,
+        safeguard=safeguard,
+        azure_cloud=azure_cloud,
     )
+    fragment_xml = _serialize(fragment)
     api_policy_xml = _serialize(
         _api_policy(fragment_name=fragment_name, shape=shape, routes=routes, preset=preset)
     )
@@ -926,6 +941,7 @@ def render_pool_policy(
     api_analysis = analyze_policy(api_policy_xml)
     _describe_attempt_traces(api_analysis.facets)
     facets = [
+        *([scan_facet(PolicySection.INBOUND)] if scans_body(fragment) else []),
         *fragment_analysis.facets,
         *_describe_body_check(api_analysis.facets),
         *pool_facets(_anthropic(routes)),
@@ -1286,6 +1302,9 @@ def _governed_fragment(
     # refused exactly like one the caller holds no grant to, so a refusal never says which
     # models the pool serves.
     model_id = _string_variable(MODEL_ID_VARIABLE)
+    if body_routed(shape):
+        # Before the caller is authorized, because which grant applies depends on the model.
+        reject_repeated_names(fragment)
     _variable(fragment, MODEL_VARIABLE, _requested_model(shape))
     models = ET.SubElement(fragment, "choose")
     for route in routes:
@@ -1554,6 +1573,8 @@ def _governed_facets(
         ),
         _governed_operations_facet(shape, operations),
     ]
+    if scans_body(fragment):
+        facets.append(scan_facet(PolicySection.INBOUND))
     limits = iter(element for element in fragment.iter() if element.tag in _LIMIT_ELEMENTS)
     fragment_facets = classify_traces(
         fragment,

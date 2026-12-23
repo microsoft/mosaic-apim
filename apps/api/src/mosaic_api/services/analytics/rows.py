@@ -41,6 +41,8 @@ DENIAL_LABELS = {
     "budget-list": "Gateway's list of blocked cost centers unreadable",
     "operation": "Operation not allowed",
     "model": "Model not allowed",
+    "request": "Request the gateway doesn't accept",
+    "gateway-fault": "Gateway couldn't check the request",
     "access-off": "Access is turned off",
     # 401s that carry no MOSAIC trace, such as a failed validate-azure-ad-token check.
     "unauthenticated": "Not signed in",

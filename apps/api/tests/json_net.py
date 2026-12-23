@@ -28,7 +28,8 @@ if ($PSVersionTable.PSVersion.Major -lt 7 -or $json.GetName().Version.Major -ne 
 }
 $needed = @(
     'System.Runtime', 'System.Collections', 'System.Linq', 'System.Linq.Expressions',
-    'System.ObjectModel', 'System.ComponentModel', 'System.Text.RegularExpressions', 'netstandard'
+    'System.ObjectModel', 'System.ComponentModel', 'System.ComponentModel.TypeConverter',
+    'System.Text.RegularExpressions', 'netstandard'
 )
 Add-Type -Path (Join-Path $PSScriptRoot 'Policy.cs') `
     -ReferencedAssemblies ($needed + $json.Location) `
@@ -71,7 +72,8 @@ public static class MosaicPolicy {
         var sent = new JArray();
         foreach (var call in JArray.Parse(File.ReadAllText(from))) {
             var context = new MosaicContext();
-            context.Request.Body.Text = Read(call["body"]);
+            if (call["body"].Type == JTokenType.Null) { context.Request.Body = null; }
+            else { context.Request.Body.Text = Read(call["body"]); }
             foreach (var item in (JObject)call["given"]) {
                 context.Variables[item.Key] = Read(item.Value);
             }
@@ -107,11 +109,13 @@ public static class MosaicPolicy {
 class Steps:
     """A request body, and the expressions to run on it, each kept in the variable it names.
 
+    ``body`` is None for a call that has none.
+
     ``claims`` are the validated token's, for a call that brought one, and ``given`` is what other
     variables already hold.
     """
 
-    body: str
+    body: str | None
     expressions: Sequence[tuple[str, str]]
     claims: Mapping[str, Sequence[str]] | None = None
     given: Mapping[str, str] = field(default_factory=dict)
@@ -154,7 +158,7 @@ def run_expressions(folder: Path, calls: Sequence[Steps]) -> list[list[str]]:
         json.dumps(
             [
                 {
-                    "body": _encoded(call.body),
+                    "body": None if call.body is None else _encoded(call.body),
                     "given": {name: _encoded(value) for name, value in call.given.items()},
                     "claims": None if call.claims is None else {
                         name: [_encoded(value) for value in values]
