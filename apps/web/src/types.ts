@@ -1969,7 +1969,11 @@ export interface ModelEndpoint {
   /** Present only on a model server on the customer's own network. */
   selfHosted?: SelfHostedModelSettings | null
   /** Whether MOSAIC may read this provider's model list. Absent until an administrator decides, which is off. */
-  modelList?: { enabled: boolean; changedBy: string; changedAt: string } | null
+  modelList?: {
+    enabled: boolean; changedBy: string; changedAt: string
+    /** On AWS Bedrock, the role it was turned on for. */
+    roleArn?: string | null
+  } | null
   /**
    * True when MOSAIC keeps this endpoint's API key in its own Key Vault, because an administrator
    * gave MOSAIC the key. MOSAIC replaces it on request and deletes it with the endpoint.
@@ -2046,6 +2050,8 @@ export interface ModelProposalSummary {
   deprecatedOn?: string | null
   retiresOn?: string | null
   retirementAdded?: boolean
+  /** Other IDs that reach the same model: AWS's inference profiles. */
+  profiles?: string[]
 }
 
 export interface ModelProposalList {

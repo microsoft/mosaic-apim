@@ -12,6 +12,7 @@ const api = vi.hoisted(() => ({
   discoverModelChanges: vi.fn(),
   saveModelProposalContext: vi.fn(),
   updateModelEndpoint: vi.fn(),
+  listBedrockKeys: vi.fn(),
   listGateways: vi.fn(),
   listCostCenters: vi.fn(),
 }))
@@ -358,5 +359,137 @@ describe('a provider reached with its own API key', () => {
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText(/can include your organization's name/)).toBeVisible()
     expect(within(dialog).getByText(/eu\.api\.openai\.com/)).toBeVisible()
+  })
+})
+
+describe('AWS Bedrock, read with the role that renews its key', () => {
+  const ROLE = 'arn:aws:iam::111122223333:role/fictional-keys'
+  const SONNET = 'anthropic.claude-example-5-v1:0'
+  const bedrock = (modelList: ModelEndpoint['modelList'], ...ids: string[]): ModelEndpoint => ({
+    ...endpoint, name: 'Fictional Bedrock', provider: 'awsBedrock', authMode: 'apiKey',
+    endpoint: 'https://bedrock-runtime.us-west-2.amazonaws.com/', modelList,
+    declaredDeployments: ids.map(id => ({ deploymentName: id, modelName: 'claude-example-5', apiShape: 'anthropicMessages' as const, declaredAt: time })),
+  })
+  const on = { enabled: true, changedBy: 'admin', changedAt: time, roleArn: ROLE }
+  const renews = (roleArn: string | null) => api.listBedrockKeys.mockResolvedValue([
+    { endpointId: 'endpoint_demo', renewal: roleArn ? 'on' : 'off', roleArn, checkedAt: time, recordedSince: null, revision: 0 },
+  ])
+  const run: ModelDiscoveryRun = {
+    ...evidence,
+    source: { ...evidence.source, provider: 'awsBedrock', location: 'us-west-2', accountScope: 'bedrock.us-west-2.amazonaws.com', connectionId: ROLE },
+  }
+  const model = (id: string, overrides: Partial<ModelProposalDetail> = {}): ModelProposalDetail => ({
+    ...proposal, id: `modelproposal_${id}`, model: { modelFormat: 'Anthropic', modelName: id, modelVersion: id },
+    displayName: `Name of ${id}`, lifecycleStatus: 'ACTIVE', change: 'unchanged', evidence: run, profiles: [`us.${id}`], ...overrides,
+  })
+  const show = (...items: ModelProposalDetail[]) => api.listModelProposals.mockResolvedValue({
+    supported: true, latestAttempt: run, lastComplete: run, evidenceCurrent: true, items,
+  })
+  const never = () => api.listModelProposals.mockResolvedValue({
+    supported: true, latestAttempt: null, lastComplete: null, evidenceCurrent: false, items: [],
+  })
+  const theSwitch = () => screen.findByRole('switch', { name: "Let MOSAIC read AWS's model list" })
+
+  it('names the role, what is kept and the permissions before it is turned on', async () => {
+    const user = userEvent.setup()
+    never()
+    renews(ROLE)
+    api.updateModelEndpoint.mockResolvedValue(bedrock(on))
+    openWorkbench(bedrock(null))
+    expect(await theSwitch()).not.toBeChecked()
+    expect(screen.queryByRole('button', { name: 'Discover changes' })).not.toBeInTheDocument()
+    await user.click(await theSwitch())
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText('fictional-keys')).toBeVisible()
+    for (const text of [/sends no API key, and it runs no model/, /the day it stops working/,
+      /isn't proof that this account can call it/, /never reads it on a schedule/,
+      /keys made from this role could read the list too/, /hasn't been proven with a live AWS account/]) {
+      expect(dialog.getByText(text)).toBeVisible()
+    }
+    // The API writes the same statement into the role's policy.
+    expect(JSON.parse(dialog.getByLabelText('Permissions to add').textContent!)).toEqual({
+      Effect: 'Allow', Action: ['bedrock:ListFoundationModels', 'bedrock:ListInferenceProfiles'], Resource: '*',
+    })
+    expect(dialog.queryByText(/first permissions on AWS's main Bedrock service/)).not.toBeInTheDocument()
+    expect(api.updateModelEndpoint).not.toHaveBeenCalled()
+    await user.click(dialog.getByRole('button', { name: 'Turn on' }))
+    expect(api.updateModelEndpoint).toHaveBeenCalledWith('endpoint_demo', { readModelList: true })
+  })
+
+  it("says so where they're the role's first permissions on Bedrock itself", async () => {
+    const user = userEvent.setup()
+    never()
+    renews(ROLE)
+    openWorkbench({ ...bedrock(null), endpoint: 'https://bedrock-mantle.us-west-2.api.aws/' })
+    await user.click(await theSwitch())
+    expect(within(await screen.findByRole('dialog')).getByText(/first permissions on AWS's main Bedrock service/)).toBeVisible()
+  })
+
+  it('has no switch without a role, and keeps the last list', async () => {
+    never()
+    renews(null)
+    openWorkbench(bedrock(null))
+    expect(await screen.findByText('This endpoint has no AWS role')).toBeVisible()
+    expect(screen.getByText('Renew automatically')).toBeVisible()
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+    expect(screen.queryByText("MOSAIC doesn't read this endpoint's model list")).not.toBeInTheDocument()
+    cleanup()
+
+    show(model(SONNET))
+    openWorkbench(bedrock(on))
+    expect(await screen.findByText(/Reading is turned off, so this is the last list/)).toBeVisible()
+    expect(screen.getByRole('rowheader', { name: new RegExp(SONNET) })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Discover changes' })).not.toBeInTheDocument()
+  })
+
+  it('is off again once another role renews the key', async () => {
+    never()
+    renews('arn:aws:iam::111122223333:role/newer-role')
+    openWorkbench(bedrock(on))
+    expect(await theSwitch()).not.toBeChecked()
+    expect(screen.getByText(/turned on for AWS role fictional-keys, and newer-role renews the key now/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Discover changes' })).not.toBeInTheDocument()
+  })
+
+  it('shows a declared profile on its model, and when the model stops working', async () => {
+    const user = userEvent.setup()
+    const OLD = 'anthropic.claude-example-3-v1:0'
+    const old = model(OLD, {
+      lifecycleStatus: 'LEGACY', retiresOn: '2027-02-14', retirementAdded: true, change: 'changed',
+      deploymentStatus: 'observed', deployments: [{ name: `us.${OLD}`, provisioningState: null }],
+    })
+    show(model(SONNET, { profiles: [`us.${SONNET}`, `global.${SONNET}`] }), old)
+    api.getModelProposal.mockResolvedValue(old)
+    renews(ROLE)
+    openWorkbench(bedrock(on, `us.${OLD}`))
+    expect(await screen.findByRole('button', { name: 'Discover changes' })).toBeEnabled()
+    expect(screen.getByText(/AWS listed 2 Anthropic models and 3 inference profiles in us-west-2/)).toBeVisible()
+    const row = within(screen.getByRole('rowheader', { name: new RegExp(OLD) }).closest('tr')!)
+    expect(row.getByText('End date added')).toBeVisible()
+    expect(row.getByText('Listed by AWS')).toBeVisible()
+    expect(row.getByText('Declared by you')).toBeVisible()
+    expect(row.getByText('Legacy')).toBeVisible()
+    expect(row.getByText(/^Stops working .*14.*2027/)).toBeVisible()
+    // The declared profile is on its model's row, so it has none of its own.
+    expect(screen.getAllByRole('rowheader')).toHaveLength(2)
+
+    await user.click(screen.getByRole('button', { name: new RegExp(OLD) }))
+    const profiles = within((await screen.findByRole('heading', { name: 'Inference profiles for this model' })).closest('section')!)
+    expect(profiles.getByText(`us.${OLD}`)).toBeVisible()
+    expect(profiles.getByText('Declared by you')).toBeVisible()
+    expect(screen.getByText(/us-west-2 · read with AWS role fictional-keys/)).toBeVisible()
+    expect(screen.getByText(/AWS says requests to this model fail after .*2027/)).toBeVisible()
+  })
+
+  it("says why an endpoint can't have a role", async () => {
+    api.listModelProposals.mockResolvedValue({
+      supported: false, unsupportedReason: "MOSAIC can't renew this one's.", latestAttempt: null, lastComplete: null,
+      evidenceCurrent: false, items: [],
+    })
+    renews(null)
+    openWorkbench(bedrock(null))
+    expect(await screen.findByText("MOSAIC can't renew this one's.")).toBeVisible()
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+    expect(screen.queryByText('This endpoint has no AWS role')).not.toBeInTheDocument()
   })
 })

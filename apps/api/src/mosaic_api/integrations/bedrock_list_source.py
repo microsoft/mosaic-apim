@@ -155,8 +155,6 @@ class BedrockListSource:
         notes: list[str] = []
         try:
             found = await self._read_catalog(region, session.credentials, allow)
-            # Once more after the last answer, so a list read before a change isn't saved.
-            await allow()
         except IncompleteModelList as incomplete:
             problem = str(incomplete)
         else:
@@ -170,6 +168,7 @@ class BedrockListSource:
             catalog=catalog,
             catalog_error=problem,
             notes=notes,
+            # Awaited again while this is saved, so a list read before a change isn't.
             confirm=allow,
             # What an administrator declared, which can be a model's ID or an inference profile's.
             deployments=[
