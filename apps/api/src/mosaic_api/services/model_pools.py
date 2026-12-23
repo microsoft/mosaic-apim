@@ -230,6 +230,7 @@ from mosaic_api.services.policy_capabilities import (
 from mosaic_api.services.pool_access import (
     denied_pool_access_snapshot,
     ended_pool_grants,
+    ending_pool_keys,
     entitlement_key_name,
     is_pool_model_entitlement,
     pool_key_display_name,
@@ -244,6 +245,7 @@ from mosaic_api.services.publishing import (
     RecoveryJournal,
 )
 from mosaic_api.services.publishing import _merge_resources as _merge_resources
+from mosaic_api.services.publishing import issued_keys as issued_keys
 from mosaic_api.services.self_hosted import refuses_every_call
 from mosaic_api.services.tags import load_tags
 from mosaic_api.tags import applied_tags
@@ -4690,6 +4692,11 @@ class ModelPoolService:
                     pool, run, results, owned, started, failure, live_pool, standing
                 )
             else:
+                recorded = await self._repository.get_model_pool(pool.tenant_id, pool.id)
+                if recorded is not None:
+                    issued = issued_keys(owned, pool.resources, recorded.resources)
+                    owned = [*owned, *issued]
+                    key_states |= {item.name: "suspended" for item in issued}
                 await self._governed_failure(
                     pool,
                     client,
@@ -4988,7 +4995,7 @@ class ModelPoolService:
         writer: ApimWriter,
         live: _LivePool,
         key_states: dict[str, str],
-        ended: frozenset[str],
+        ending: frozenset[str],
         journal: RecoveryJournal,
         results: list[PublishStepResult],
         resources: list[PublishedResource],
@@ -5000,8 +5007,8 @@ class ModelPoolService:
         that share calls between them. What the run created and the old policy doesn't use stays,
         recorded as the pool's, for the next apply to use or remove.
 
-        A key is suspended before the policy lets calls in if the plan ends every grant it serves,
-        or if it was suspended before the apply.
+        A key is suspended before the policy lets calls in if it's in ``ending``
+        (:func:`ending_pool_keys`), or if it was suspended before the apply.
         One that also serves a model its holder keeps comes back, or they'd lose that model too.
         """
 
@@ -5066,13 +5073,6 @@ class ModelPoolService:
             )
         if await put_back_api(client, writer, pool.api_name, live.api, path=pool.api_path):
             await journal(PublishedResourceKind.API, pool.api_name, False, "prepare")
-        served = pool.applied_access.key_grants() if pool.applied_access else {}
-        ending = {
-            name
-            for name, grants in served.items()
-            if (enabled := [grant for grant in grants if grant.enabled])
-            and all(grant.entitlement_id in ended for grant in enabled)
-        }
         keys = Keys()
         for name, state in key_states.items():
             if name in ending or state != "active":
@@ -5201,6 +5201,7 @@ class ModelPoolService:
         live: _LivePool,
         key_states: dict[str, str],
         ended: frozenset[str],
+        ending: frozenset[str],
         keys: Keys | None,
     ) -> tuple[str, list[str]]:
         """What the run, and the pool until an apply succeeds, say about the access in force."""
@@ -5216,8 +5217,8 @@ class ModelPoolService:
             ]
 
         removed = [grant for grant in grants if grant.entitlement_id in ended]
-        # Keys that also serve a model their holder keeps, and that work now: they did before and
-        # came back, or they didn't and couldn't be suspended again.
+        # Keys that came back for a model their holder keeps, and that work now: they did before,
+        # or they didn't and couldn't be suspended again.
         unsettled = keys.unsettled if keys is not None else set()
         shared = {
             grant.key_name
@@ -5225,6 +5226,7 @@ class ModelPoolService:
             if grant.enabled
             and grant.entitlement_id not in ended
             and grant.key_name in key_states
+            and grant.key_name not in ending
             and (key_states[grant.key_name] == "active") != (grant.key_name in unsettled)
         }
         keys_work = applied is not None and applied.settings.keys_enabled
@@ -5256,7 +5258,9 @@ class ModelPoolService:
         names: list[str] = []
         summary = untouched_access("pool", standing)
         if live is not None:
-            summary, names = self._kept_access(pool, live, {}, ended, None)
+            summary, names = self._kept_access(
+                pool, live, {}, ended, frozenset(), None
+            )
         # "Rolled back" would read as working again, so it's not for a pool nobody can call.
         failed = standing in {"refusing", "unpublished"}
         await self._record_state(
@@ -5317,6 +5321,7 @@ class ModelPoolService:
         errors.extend(problems)
         previous = pool.applied_access
         ended = ended_pool_grants(previous, target)
+        ending = ending_pool_keys(previous, target)
         candidate = safe_pool_access_snapshot(pool, target)
         safe = denied_pool_access_snapshot(target)
         outcome, settled, keys = "refused", False, Keys()
@@ -5338,7 +5343,7 @@ class ModelPoolService:
                 await self._assert_lock(pool, run)
                 if way == "putBack" and live is not None:
                     keys = await self._put_back(
-                        pool, client, writer, live, key_states, ended, journal, results, resources
+                        pool, client, writer, live, key_states, ending, journal, results, resources
                     )
                     outcome = "putBack"
                 else:
@@ -5381,7 +5386,9 @@ class ModelPoolService:
         put_back = outcome == "putBack"
         names: list[str] = []
         if put_back and live is not None:
-            summary, names = self._kept_access(pool, live, key_states, ended, keys)
+            summary, names = self._kept_access(
+                pool, live, key_states, ended, ending, keys
+            )
         elif not denied:
             summary = (
                 "Runtime denial could not be confirmed. The durable lock is retained; stop the "

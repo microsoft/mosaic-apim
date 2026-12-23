@@ -303,6 +303,35 @@ def ended_pool_grants(
     )
 
 
+def ending_pool_keys(
+    previous: PoolAccessSnapshot | None, target: PoolAccessSnapshot
+) -> frozenset[str]:
+    """The keys that must stay off if what was applied goes back, although the plan failed.
+
+    One key can serve several models. A key that served a grant the plan ends would open that
+    model again, so it's needed only if another grant it served is kept and still takes keys. A
+    key that served no ended grant isn't here, even if the plan turns keys off.
+    """
+
+    if previous is None:
+        return frozenset()
+    ended = ended_pool_grants(previous, target)
+    by_key = {
+        grant.entitlement_id
+        for grant in target.grants
+        if target.settings.keys_enabled
+        and grant.enabled
+        and grant.keys_allowed
+        and not grant.is_group_grant
+    }
+    return frozenset(
+        name
+        for name, grants in previous.key_grants().items()
+        if (served := {grant.entitlement_id for grant in grants if grant.enabled}) & ended
+        and not (served - ended) & by_key
+    )
+
+
 def pool_leaves_callers(target: PoolAccessSnapshot) -> bool:
     """Whether a reviewed plan leaves anyone able to call, by a way of signing in it allows."""
 

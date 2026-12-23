@@ -665,6 +665,29 @@ async def test_a_key_that_serves_a_model_its_holder_keeps_comes_back(
     assert f"Ada ({record.models[1].public_name})" in run.errors[-2]
 
 
+async def test_a_removed_persons_key_stays_off_if_nothing_they_keep_needs_it(pool: Pool) -> None:
+    """The plan ends one of Ada's two models, and turns keys off for everyone."""
+
+    removed, key, record = await _two_models_one_key(pool)
+    _, _, other_key = await pool.grant("Grace")
+    await pool.publish(other_key)
+    before = await pool.before()
+    await pool.remove(removed)
+    await pool.estate.update(
+        pool.id, governed_access=ModelAccessSettings(keys_enabled=False, entra_enabled=True)
+    )
+    pool.apim.fail_write(f"products/{record.product_name}")
+
+    run = await pool.apply()
+
+    # Her key would open the model she's losing, and the one she keeps no longer takes keys.
+    await pool.put_back(before, run)
+    assert pool.key(key) == "suspended"
+    assert "with a key that also serves" not in run.errors[-1]
+    # Nobody is removing Grace, so she has what she had.
+    assert pool.key(other_key) == "active"
+
+
 async def test_a_pool_governed_for_the_first_time_goes_back_to_open(
     pool: Pool, upgrade: Callable[[], None]
 ) -> None:
@@ -761,7 +784,7 @@ async def test_a_shared_key_is_described_by_what_it_does_now(
     keys = Keys() if settled else Keys(unsettled={key})
 
     summary, _ = pool.estate.service._kept_access(
-        await pool.record(), live, {key: was}, frozenset({removed.id}), keys
+        await pool.record(), live, {key: was}, frozenset({removed.id}), frozenset(), keys
     )
 
     # It works if it did before and came back, or if it couldn't be suspended again.
