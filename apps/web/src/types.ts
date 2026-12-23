@@ -1928,7 +1928,7 @@ export interface ModelDiscoveryRun {
   status: 'running' | 'complete' | 'partial' | 'failed' | 'interrupted'
   source: {
     provider: ModelProvider
-    cloud: 'commercial'
+    cloud: AzureCloud
     location: string | null
     accountScope: string
     connectionId: string | null
@@ -1969,6 +1969,8 @@ export interface ModelProposalSummary {
 
 export interface ModelProposalList {
   supported: boolean
+  /** Why MOSAIC can't read this endpoint's catalog, when it can't. */
+  unsupportedReason?: string | null
   latestAttempt: ModelDiscoveryRun | null
   lastComplete: ModelDiscoveryRun | null
   evidenceCurrent: boolean

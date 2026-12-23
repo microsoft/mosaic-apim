@@ -70,6 +70,20 @@ credential or hostname is substituted. The one backend a Government gateway reac
 Key Vault that MOSAIC checks but never reads. Its requests leave Azure Government, and every review
 says so.
 
+## Discover model changes
+
+Open a Government model endpoint and choose **Model discovery**, then **Discover changes**. MOSAIC
+reads the account, its models and its deployments through the endpoint's connection, from
+`management.usgovcloudapi.net`. The service principal needs **Reader** on the account, which syncing
+the endpoint already needs. The read changes nothing and calls no model.
+
+Government accounts are read only when an administrator asks.
+[Scheduled checks and onboarding policies](model-onboarding.md) leave them out, and what a read finds
+doesn't appear under **New models** or send a notification.
+[What each version shows](model-endpoints.md#what-each-version-shows) explains the page.
+
+This has been tested with test doubles, not against a live Government account.
+
 ## Publish and grant access
 
 Register Government gateways and backends with the Government connection and classify their

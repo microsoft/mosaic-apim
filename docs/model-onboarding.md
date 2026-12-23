@@ -23,8 +23,10 @@ Everything here is under **Models** > **New models**, and needs the administrato
   <img src="images/diagrams/workflow-model-onboarding.png" width="100%" alt="Onboard a new model. 1 A scheduled check reads the account's catalog. 2 Something new becomes an event, and administrators are told. 3 A policy that covers it prepares a plan from live quota, price and permission. The plan then goes one of two ways: 4 an administrator approves it, or 5 an automatic policy starts it when every safety limit is met. Either way MOSAIC checks again, then 6 creates the deployment in Azure and 7 publishes it on a gateway or adds it to a pool. 8 Giving a cost center access stays a separate step.">
 </picture>
 
-It covers commercial Azure OpenAI and Microsoft Foundry accounts registered by resource ID, the same
-ones [Model discovery](model-endpoints.md#discover-model-changes) covers. For the job step by step,
+It covers commercial Azure OpenAI and Microsoft Foundry accounts registered by resource ID. You can
+read an Azure Government account yourself with
+[Model discovery](model-endpoints.md#what-discovery-can-read), but nothing here uses it: it isn't read
+on a schedule, its models aren't listed here, and a policy can't cover it. For the job step by step,
 see [Onboard new models as they appear](walkthroughs/onboard-new-models.md).
 
 ## Start watching

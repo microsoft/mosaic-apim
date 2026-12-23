@@ -77,7 +77,7 @@ function Evidence({ proposal }: { proposal: ModelProposalDetail }) {
   const { evidence } = proposal
   return <div className={styles.evidence}>
     <h4>Source and freshness</h4>
-    <p>Azure account catalog · {evidence.source.location ?? 'Unknown region'} · Commercial</p>
+    <p>Azure account catalog · {evidence.source.location ?? 'Unknown region'} · {evidence.source.cloud === 'government' ? 'Azure Government' : 'Commercial'}</p>
     <p>Catalog read {formatTimestamp(evidence.catalogObservedAt)}. Deployments read {formatTimestamp(evidence.deploymentsObservedAt)}.</p>
     <p>Gateway access to this endpoint: {
       proposal.runtimeFreshness === 'stale' ? 'the last check is out of date' :
@@ -149,7 +149,7 @@ export function ModelDiscoveryWorkbench({ endpoint, onClose }: { endpoint: Model
     </MessageBar>}
     {list.data && !items.length && <EmptyState title={!list.data.supported ? 'Discovery unsupported' :
       list.data.lastComplete ? 'No model versions observed' : latest ? 'No complete discovery yet' : 'No discovery recorded'}>
-      {!list.data.supported ? 'Use a Commercial Azure OpenAI or Foundry endpoint registered by ARM resource ID.' :
+      {!list.data.supported ? list.data.unsupportedReason ?? 'Use an Azure OpenAI or Foundry endpoint registered by resource ID.' :
         list.data.lastComplete ? 'The last complete account read contained no catalog entries or matching deployments.' :
           'Choose Discover changes to read the account catalog and deployments. Opening this view only reads MOSAIC’s saved records.'}
     </EmptyState>}
