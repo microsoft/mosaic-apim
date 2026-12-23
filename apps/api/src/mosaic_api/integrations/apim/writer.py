@@ -213,6 +213,20 @@ class ApimWriter:
         )
 
     async def attach_gateway_api(self, gateway_name: str, api_name: str) -> int:
+        """Attach an API to a self-hosted gateway. Returns 201 only when this call attached it.
+
+        A new attachment is made twice. When an API was unpublished and is published again with
+        nothing else changed on the gateway between, the running gateway discards the first
+        attachment as out of date and answers 404, even after a restart. It follows the second.
+        """
+
+        status = await self._put_gateway_api(gateway_name, api_name)
+        if status != 201:
+            return status
+        await self.detach_gateway_api(gateway_name, api_name)
+        return await self._put_gateway_api(gateway_name, api_name)
+
+    async def _put_gateway_api(self, gateway_name: str, api_name: str) -> int:
         return await self._arm.put_create_status(
             self.resource_id(gateway_api_segment(gateway_name, api_name)),
             {"properties": {"provisioningState": "created"}},

@@ -1,6 +1,6 @@
 # ADR 0035: Recorded evidence opens a self-hosted gateway in stages
 
-**Status:** Accepted. The live proof of the first profile is still to be recorded.
+**Status:** Accepted. [Proven on a live runtime](../e2e/self-hosted-proof.md) on 23 December 2026.
 
 ## Context
 
