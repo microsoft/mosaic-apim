@@ -44,6 +44,8 @@ class Gateway(FakeApim):
         self.identity = {**(self.identity or {}), "tenantId": TENANT}
         self.broken = broken
         self.reads: dict[str, int] = {}
+        # Writes of the pool member that carried a circuit breaker.
+        self.breakers = 0
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         suffix = request.url.path.removeprefix(RESOURCE_ID).strip("/")
@@ -58,6 +60,16 @@ class Gateway(FakeApim):
                 return httpx.Response(400, json={"error": UNRELATED})
             if self.broken == "savesAnything" and text == proof.UNCOMPILABLE:
                 self.written[suffix] = json.loads(request.content)
+                return httpx.Response(200, json={})
+        if suffix == f"backends/{proof.MEMBER}" and request.method == "PUT":
+            sent = json.loads(request.content)["properties"]
+            self.breakers += "circuitBreaker" in sent
+            if self.broken == "refusesItsBreaker" and self.breakers == 2:
+                error = {"code": "ValidationError", "message": "Refused."}
+                return httpx.Response(400, json={"error": error})
+            if self.broken == "changesItsBreaker" and self.breakers == 2:
+                sent["circuitBreaker"]["rules"][0]["tripDuration"] = "PT1H"
+                self.written[suffix] = {"properties": sent}
                 return httpx.Response(200, json={})
         response = super().handler(request)
         if request.method == "DELETE" and suffix not in self.written:
@@ -198,7 +210,9 @@ async def test_a_put_back_whose_request_is_rejected_shows_nothing(tmp_path: Path
     gateway, report = Gateway("rejectsTheRequest"), tmp_path / "report.json"
     assert await run(gateway, "--run", "--report", str(report)) == 1
 
-    assert set(saved(report)["checks"].values()) == {"notRun"}
+    assert saved(report)["checks"] == {
+        **dict.fromkeys(proof.CHECKS, "notRun"), "memberRoundTrip": "confirmed"
+    }
 
 
 async def test_refusal_is_not_confirmed_without_a_live_fragment_to_update(tmp_path: Path) -> None:
@@ -211,6 +225,7 @@ async def test_refusal_is_not_confirmed_without_a_live_fragment_to_update(tmp_pa
         "modelRoundTrip": "notRun",
         "poolRoundTrip": "confirmed",
         "refusal": "notRun",
+        "memberRoundTrip": "confirmed",
     }
     refusal = [step["result"] for step in content["steps"] if step["check"] == "refusal"]
     assert refusal == ["confirmed", "notRun"]
@@ -222,6 +237,38 @@ async def test_a_policy_that_never_saves_leaves_its_check_not_run(tmp_path: Path
     assert await run(gateway, "--run", "--report", str(report)) == 1
 
     assert saved(report)["checks"] == {**CONFIRMED, "poolRoundTrip": "notRun"}
+    assert gateway.written == {}
+
+
+async def test_the_member_check_alone_writes_two_backends(tmp_path: Path) -> None:
+    gateway, report = Gateway(), tmp_path / "report.json"
+
+    assert await run(gateway, "--run", "--members", "--report", str(report)) == 0
+
+    assert saved(report)["checks"] == {"memberRoundTrip": "confirmed"}
+    member, shared = f"backends/{proof.MEMBER}", f"backends/{proof.SHARED}"
+    puts = [path for method, path in gateway.writes if method == "PUT"]
+    assert puts == [member, shared] * 3
+    assert gateway.written == {}
+
+
+@pytest.mark.parametrize(
+    ("broken", "said"),
+    [
+        ("refusesItsBreaker", "refused the settings it returned"),
+        ("changesItsBreaker", "The second read differs from the first"),
+    ],
+)
+async def test_a_gateway_that_does_not_take_a_breaker_back_fails(
+    broken: str, said: str, tmp_path: Path
+) -> None:
+    gateway, report = Gateway(broken), tmp_path / "report.json"
+
+    assert await run(gateway, "--run", "--members", "--report", str(report)) == 1
+
+    content = saved(report)
+    assert content["checks"] == {"memberRoundTrip": "failed"}
+    assert said in str(content["steps"])
     assert gateway.written == {}
 
 

@@ -4,7 +4,8 @@ If an apply fails, MOSAIC could put back the policy that was live by writing the
 it started. That works only if API Management accepts its own text and then returns the same text
 again. This writes two throwaway APIs with MOSAIC's own policies, one for a governed model and one
 for a governed pool, and does to each what a failed apply would: read, refuse every call, put back,
-read again. It also writes a policy that can't compile, to see what a refusal leaves behind.
+read again. It also writes a policy that can't compile, to see what a refusal leaves behind, and
+does the same round trip with a pool member's circuit breaker and share of the calls.
 
 No model or API is called. The throwaway APIs have no operations and no subscription, so nobody can
 call them, and their backends point at an address that can't exist. Every resource's name starts
@@ -55,6 +56,7 @@ from mosaic_api.model_pools import (
     ModelPool,
     PoolAccessGrant,
     PoolAccessSnapshot,
+    circuit_breaker,
     pool_key_name,
 )
 from mosaic_api.services.budget_gate import GATE_NAMED_VALUES
@@ -65,8 +67,11 @@ NAME = "mosaic-proof-recovery"
 MODEL, POOL, REFUSED = f"{NAME}-model", f"{NAME}-pool", f"{NAME}-refused"
 MODEL_BACKEND = f"{NAME}-model"
 POOL_BACKENDS = (f"{NAME}-pool-a", f"{NAME}-pool-b")
+# A pool member with a circuit breaker, and the backend pool that shares calls with it.
+MEMBER, SHARED = f"{NAME}-member", f"{NAME}-shared"
 FRAGMENTS = (MODEL, POOL, REFUSED)
-BACKENDS = (MODEL_BACKEND, *POOL_BACKENDS)
+# In the order they're removed: a backend can't go while a pool names it.
+BACKENDS = (SHARED, MEMBER, MODEL_BACKEND, *POOL_BACKENDS)
 # RFC 2606 reserves .invalid, so this name never resolves.
 NOWHERE = "https://mosaic-proof-recovery.invalid"
 AUDIENCE = "00000000-0000-4000-8000-000000000001"
@@ -75,7 +80,8 @@ UNCOMPILABLE = (
     '<fragment><set-variable name="mosaic-proof" '
     'value="@{ if (true) return &quot;a&quot;; return &quot;b&quot;; }" /></fragment>'
 )
-CHECKS = ("modelRoundTrip", "poolRoundTrip", "refusal")
+CHECKS = ("modelRoundTrip", "poolRoundTrip", "refusal", "memberRoundTrip")
+TITLE = "MOSAIC recovery proof"
 REMOVAL_ROUNDS = 4
 REMOVAL_WAIT_SECONDS = 15
 
@@ -128,6 +134,16 @@ class Policies:
     @property
     def digests(self) -> tuple[str, str]:
         return content_digest(self.api), content_digest(self.fragment)
+
+
+@dataclass(frozen=True)
+class Member:
+    """Where a pool member is, when it stops taking calls, and its share of them."""
+
+    url: str
+    breaker: dict[str, Any] | None
+    # Each member's name, priority and weight.
+    shares: list[tuple[str, int, int]]
 
 
 def _object_id(number: int) -> str:
@@ -414,6 +430,76 @@ class Proof:
                 return None
         return live[0]
 
+    async def member_round_trip(self) -> None:
+        """What a failed apply that changed a pool's members would put back."""
+
+        check, client, writer = CHECKS[3], self.fixture.client, self.fixture.writer
+        live: list[Member] = []
+
+        async def put(member: Member) -> None:
+            await writer.put_backend(
+                MEMBER, url=member.url, title=TITLE, circuit_breaker=member.breaker
+            )
+            await writer.put_backend_pool(SHARED, title=TITLE, services=member.shares)
+
+        async def read() -> Member:
+            backend, shared = await asyncio.gather(
+                client.get_backend(MEMBER), client.get_backend(SHARED)
+            )
+            require(backend is not None and shared is not None, "A backend it wrote isn't there.")
+            held, pool = (backend or {}).get("properties") or {}, (shared or {}).get("properties")
+            return Member(
+                url=str(held.get("url")),
+                breaker=held.get("circuitBreaker"),
+                shares=[
+                    (str(item["id"]).rsplit("/", 1)[-1], item["priority"], item["weight"])
+                    for item in ((pool or {}).get("pool") or {}).get("services") or []
+                ],
+            )
+
+        async def save() -> str:
+            written = Member(
+                NOWHERE, dict(circuit_breaker(BreakerPreset.THROTTLING)), [(MEMBER, 1, 3)]
+            )
+            await put(written)
+            live.append(await read())
+            require(bool(live[0].breaker), "It kept no circuit breaker, so this shows nothing.")
+            require(live[0].shares == written.shares, "It returned other shares than were written.")
+            exact = live[0].breaker == written.breaker
+            return (
+                "It returned exactly the breaker that was written."
+                if exact
+                else "It returned the breaker in another form."
+            )
+
+        async def put_back() -> str:
+            changed = Member(f"{NOWHERE}/changed", None, [(MEMBER, 2, 1)])
+            await put(changed)
+            now = await read()
+            require(
+                not now.breaker and (now.url, now.shares) == (changed.url, changed.shares),
+                "The change wasn't in place, so this shows nothing.",
+            )
+            try:
+                await put(live[0])
+            except DomainError as error:
+                if refused(error):
+                    raise ProofFailed("API Management refused the settings it returned.") from error
+                raise
+            return "The address, the breaker and the shares were accepted."
+
+        async def unchanged() -> str:
+            require(await read() == live[0], "The second read differs from the first.")
+            return "The second read equals the first."
+
+        for label, action in (
+            ("A member with a breaker is saved and read", save),
+            ("The settings it returned are accepted back", put_back),
+            ("It returns the same settings again", unchanged),
+        ):
+            if not await self.report.step(check, label, action):
+                return
+
     async def refused_under_another_name(self) -> str:
         """What checking a new fragment before an apply would rely on."""
 
@@ -462,9 +548,17 @@ def tenant_of(service: dict[str, Any]) -> str:
 
 
 async def measure(
-    fixture: Fixture, report: Report, model: PublicationPolicy, pool: PublicationPolicy
+    fixture: Fixture,
+    report: Report,
+    model: PublicationPolicy,
+    pool: PublicationPolicy,
+    *,
+    only_members: bool = False,
 ) -> None:
     proof = Proof(fixture, report)
+    await proof.member_round_trip()
+    if only_members:
+        return
     kept = await proof.round_trip(CHECKS[0], MODEL, (MODEL_BACKEND,), model)
     await proof.round_trip(CHECKS[1], POOL, POOL_BACKENDS, pool)
     await report.step(
@@ -498,11 +592,12 @@ async def check(arm: ArmClient, args: argparse.Namespace) -> int:
     report, started = Report(), datetime.now(UTC)
     left = ["not known: the removal didn't finish"]
     try:
-        await measure(fixture, report, *policies)
+        await measure(fixture, report, *policies, only_members=args.members)
     finally:
         left = await fixture.remove()
         print(f"May still be there: {', '.join(left)}" if left else "Everything it wrote is gone.")
-    results = {name: report.result(name) for name in CHECKS}
+    checks = CHECKS[3:] if args.members else CHECKS
+    results = {name: report.result(name) for name in checks}
     if args.report:
         write_report(
             Path(args.report),
@@ -528,6 +623,11 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("--gateway", required=True, help="API Management resource ID")
     parser.add_argument("--report", help="Write the results to this JSON file")
+    parser.add_argument(
+        "--members",
+        action="store_true",
+        help="Check only a pool member's settings. It writes two backends and nothing else",
+    )
     action = parser.add_mutually_exclusive_group()
     action.add_argument(
         "--run", action="store_true", help="Write to the gateway. Without it, only read"

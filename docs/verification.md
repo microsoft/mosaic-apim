@@ -506,9 +506,10 @@ only if API Management accepts the text it returned and then returns the same te
 | Check | What has to happen |
 | --- | --- |
 | `modelRoundTrip`, `poolRoundTrip` | A governed model's policy, and a governed pool's, are saved and read. A policy that refuses every call replaces each one, then the text that was read goes back. API Management accepts it, and a second read equals the first, character for character |
+| `memberRoundTrip` | A pool member with a circuit breaker, and the backend pool that shares calls with it, are saved and read. Both are changed, then what was read goes back. API Management accepts it, and a second read equals the first. **Not run** |
 | `refusal` | API Management refuses a fragment that can't compile. Under a new name it keeps nothing, and as an update it leaves the previous fragment as it was |
 
-It calls no model and no API. It writes two APIs, three backends and two policy fragments, tries a third
+It calls no model and no API. It writes two APIs, five backends and two policy fragments, tries a third
 fragment that should be refused, and deletes them all. Every name starts with `mosaic-proof-recovery`, and
 it refuses to start if one exists. The APIs have no operations and no subscription, so nobody can call
 them, and the backends' address can't exist. If the gateway has MOSAIC's budget lists, the temporary
@@ -522,6 +523,8 @@ python scripts\verify_policy_round_trip.py --gateway <api-management-resource-id
 python scripts\verify_policy_round_trip.py --gateway <api-management-resource-id> --run --report result.json
 ```
 
+Add `--members` to run only `memberRoundTrip`, which writes two backends and nothing else.
+
 If it's killed before it finishes, run it with `--remove` in place of `--run`. The report has no policy
 text and no identifiers, but what it prints can contain them. Record each result here with its date.
 
@@ -530,7 +533,7 @@ text and no identifiers, but what it prints can contain them. Record each result
 ### Putting a policy back, 23 December 2026
 
 `scripts\verify_policy_round_trip.py`, at commit `097c0d3`, ran against one non-production API Management
-gateway on the Developer tier, from 15:28 to 15:33 UTC. All three checks passed:
+gateway on the Developer tier, from 15:28 to 15:33 UTC. The three checks it had then all passed:
 
 | Check | What the gateway did |
 | --- | --- |
