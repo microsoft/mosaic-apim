@@ -41,6 +41,9 @@ Nothing published changes, so no plan needs a new review. The work runs in the A
 of leased worker as model onboarding. **Replace API key** works as before, whether renewal is on or
 off.
 
+Which gateways use a key comes from what MOSAIC last applied. A model taken out of a pool is still
+followed until the pool is applied or unpublished, because the gateway goes on serving it.
+
 MOSAIC follows every Bedrock key this way, including those it doesn't renew: it reads the end date,
 asks gateways to read a newer version, and warns.
 
@@ -100,11 +103,13 @@ Making a key takes a few seconds at AWS, and someone can act meanwhile. Their ch
 - **The lease lasts a minute, and a write gets half of it.** Key Vault can't be told to write only while a
   lease holds. So MOSAIC renews the lease right before writing, which fails if anyone else could have
   taken it. It gives up on Key Vault after 30 seconds, and checks the lease again before it records
-  anything. If the lease was lost, MOSAIC records what Key Vault holds then, and turns nothing on.
+  anything. Reading a key is given up after 20 seconds. If the lease was lost, MOSAIC records what Key Vault holds then, and turns nothing on.
   What's left is a request that Key Vault carries out more than 30 seconds after MOSAIC gave up on it.
 - **An attempt counts only while what it began from still holds.** Under the lease, MOSAIC checks that
   the renewal setting is the same one and that Key Vault still holds the version it saw. If not, it
   drops the new key and records no failure. It doesn't begin if it can't see which version is there.
+- **What someone chose is checked once more as the result is saved.** So a slow answer can't turn renewal
+  back on, even after a lease ran out.
 - **A slow look can't bring an old key back.** MOSAIC reads its record before Key Vault, and saves what
   it saw only if the record hasn't changed. Otherwise it reads both again.
 - **A read in the same second isn't proof.** Key Vault gives whole seconds, so a gateway's read counts

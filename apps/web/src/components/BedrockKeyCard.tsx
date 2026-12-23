@@ -114,7 +114,12 @@ export function BedrockKeyCard({
   const keys = useBedrockKeys()
   const [settingUp, setSettingUp] = useState(false)
   // Said beside the buttons: the page's own message is out of sight from here, and so may the proofs be.
-  const [result, setResult] = useState<{ text: string; storedAt?: string | null } | null>(null)
+  const [result, setResult] = useState<{
+    text: string
+    storedAt?: string | null
+    /** Set when it's about AWS's answer, which goes once that answer does. */
+    checkedAt?: string | null
+  } | null>(null)
   const view = keys.data?.find((item) => item.endpointId === endpoint.id)
 
   function show(updated: BedrockKey) {
@@ -123,10 +128,10 @@ export function BedrockKeyCard({
   }
 
   /** Said about the key that's in the vault now. It goes once another one is. */
-  function say(text: string) {
+  function say(text: string, checkedAt?: string | null) {
     const current = queryClient.getQueryData<BedrockKey[]>(BEDROCK_KEYS)
       ?.find((item) => item.endpointId === endpoint.id)
-    setResult({ text, storedAt: current?.key?.storedAt })
+    setResult({ text, storedAt: current?.key?.storedAt, checkedAt })
   }
 
   const act = useMutation({
@@ -138,11 +143,15 @@ export function BedrockKeyCard({
     onMutate: () => setResult(null),
     onSuccess: (updated, action) => {
       show(updated)
-      say(outcome(updated, action))
+      say(outcome(updated, action), action === 'check' ? updated.check?.checkedAt ?? null : undefined)
     },
   })
 
   const said = view ? describeKey(view) : null
+  // Key Vault's times are whole seconds, so the time alone can't tell two keys apart. What AWS said
+  // stands only while the answer it came from does.
+  const stillTrue = result !== null && result.storedAt === view?.key?.storedAt
+    && (result.checkedAt === undefined || result.checkedAt === (view?.check?.checkedAt ?? null))
   // Replacing a key stays possible while its status is unknown, and from one place in the tree, so
   // its dialog survives the status arriving or changing while it's open.
   const actions = said?.actions
@@ -197,7 +206,7 @@ export function BedrockKeyCard({
           )
         })}
       </div>
-      {view && <Text role="status" size={200} block>{result?.storedAt === view.key?.storedAt ? result?.text : ''}</Text>}
+      {view && <Text role="status" size={200} block>{stillTrue ? result.text : ''}</Text>}
       {act.isError && <ErrorState context="action" title="MOSAIC couldn't do that" error={act.error} announcementKey={act.submittedAt} />}
       {/* Opened again whenever something starts to need attention. */}
       {said && <Accordion key={said.tone === 'success' ? 'fine' : 'attention'} collapsible

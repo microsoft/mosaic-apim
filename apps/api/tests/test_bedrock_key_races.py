@@ -17,18 +17,30 @@ from mosaic_api.bedrock_key_lifecycle import (
     KeyOrigin,
     RenewalSwitch,
 )
-from mosaic_api.domain import AuditEvent, ModelEndpoint, utc_now
+from mosaic_api.domain import (
+    AuditEvent,
+    ModelEndpoint,
+    PublishedResource,
+    PublishedResourceKind,
+    utc_now,
+)
 from mosaic_api.errors import ConflictError, DomainError, UpstreamError
+from mosaic_api.integrations.backend_keys import NAMED_VALUE_SUFFIX
 from mosaic_api.integrations.mcp.credentials import SecretVersion
-from mosaic_api.services.model_access import endpoint_mutation_scope
+from mosaic_api.model_pools import ModelPool, PoolMember, PoolModel
+from mosaic_api.services import bedrock_keys
+from mosaic_api.services.change_review import review_snapshot
+from mosaic_api.services.model_access import SCOPE_LEASE_SECONDS, endpoint_mutation_scope
 from test_bedrock_keys import (
     ACTOR,
     LONG_TERM_KEY,
+    NAMED_VALUE,
     ROLE,
     SECRET_URI,
     START,
     TENANT,
     World,
+    _event,
     short_term,
     world,  # noqa: F401 - a fixture
 )
@@ -452,6 +464,12 @@ class TestAGatewayThatNeverReads:
         world.clock.forward(minutes=1)
         await world.service.run_once()
         assert await world.status() == BedrockKeyStatus.WAITING_FOR_GATEWAY
+        # The first key ends, and the gateway doesn't send it any more. It has the second one.
+        world.clock.now = START + timedelta(hours=12, minutes=1)
+        await world.service.run_once()
+        view = await world.view()
+        assert view.status == BedrockKeyStatus.WAITING_FOR_GATEWAY
+        assert view.gateways[0].old_key_ends is None
 
 
 async def test_a_key_that_loses_its_end_date_after_a_failure_is_left_alone(
@@ -598,6 +616,111 @@ async def test_a_renewal_someone_overtook_isnt_reported_as_done(world: World) ->
     )
     assert world.vault.made_by_mosaic == 1
     assert result.outcome == "overtaken"
+
+
+class TestASlowLookAtKeyVault:
+    async def test_after_a_lost_answer_it_never_turns_renewal_back_on(
+        self, world: World, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        await world.add()
+        world.vault.paste(LONG_TERM_KEY)
+        world.vault.answer_lost = True
+        held, read = Held(), world.vault.read_version
+
+        async def slow(uri: str) -> SecretVersion:
+            found = await read(uri)
+            if world.vault.made_by_mosaic:
+                await held.wait()
+            return found
+
+        monkeypatch.setattr(world.vault, "read_version", slow)
+        world.service = world.start()
+
+        async def turn_off() -> None:
+            let_the_lease_run_out(world)
+            await world.service.turn_off(ACTOR, EAST)
+
+        result = await during(held, world.service.turn_on(ACTOR, EAST, ROLE), turn_off)
+        assert held.arrived.is_set()
+        assert isinstance(result, ConflictError)
+        assert "Nothing was changed" not in str(result)
+        view = await world.view()
+        assert (view.renewal, view.role_arn) == (RenewalSwitch.OFF, None)
+        # What Key Vault holds is still told as it is.
+        assert view.key.origin == KeyOrigin.MOSAIC
+
+    async def test_a_look_that_never_ends_is_given_up(
+        self, world: World, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        assert bedrock_keys.READ_LIMIT_SECONDS <= SCOPE_LEASE_SECONDS / 2
+        monkeypatch.setattr(bedrock_keys, "READ_LIMIT_SECONDS", 0.02)
+        await world.add()
+
+        async def never(_uri: str) -> SecretVersion:
+            await asyncio.sleep(60)
+            raise AssertionError("unreachable")
+
+        monkeypatch.setattr(world.vault, "read_version", never)
+        world.service = world.start()
+        view = await world.service.refresh(ACTOR, EAST)
+        assert "couldn't reach Key Vault" in view.observe_error
+
+
+class TestAPoolThatChangedButWasntApplied:
+    async def _pool(self, world: World, *, reviewed: bool) -> ModelPool:  # noqa: F811
+        """A pool whose only Bedrock member is live, on a gateway that reads this endpoint's key."""
+
+        backend = NAMED_VALUE.removesuffix(NAMED_VALUE_SUFFIX)
+        await world.add(published=False)
+        await world.add_gateway()
+        pool = ModelPool(
+            id="pool", tenant_id=TENANT, gateway_id="gateway", display_name="Claude",
+            api_name="pool", api_path="pool", fragment_name="pool", product_name="pool",
+            subscription_name="pool",
+            models=[PoolModel(
+                id="model", public_name="claude", display_name="Claude", backend_pool_name="p",
+                members=[PoolMember(
+                    model_endpoint_id=EAST, deployment_name="m", backend_name=backend
+                )],
+            )],
+            resources=[PublishedResource(
+                kind=PublishedResourceKind.NAMED_VALUE, name=NAMED_VALUE, resource_id="r",
+            )],
+        )
+        if reviewed:
+            pool = pool.model_copy(update={"applied_review": review_snapshot(pool, None)})
+        await world.gateways.save_model_pool(pool, _event("pool"))
+        return pool
+
+    @pytest.mark.parametrize("reviewed", [True, False])
+    async def test_a_member_taken_out_is_followed_while_it_still_serves(
+        self, world: World, reviewed: bool  # noqa: F811
+    ) -> None:
+        pool = await self._pool(world, reviewed=reviewed)
+        world.vault.paste(short_term(world.clock))
+        world.apim.last_read = START + timedelta(seconds=5)
+        if not reviewed:
+            # An apply that left no review behind: MOSAIC still knows the gateway from before.
+            await world.service.run_once()
+        await world.gateways.save_model_pool(
+            pool.model_copy(update={"models": []}), _event("pool-emptied")
+        )
+        world.clock.forward(minutes=20)
+        world.vault.paste(short_term(world.clock))
+        world.apim.asked.clear()
+        await world.service.run_once()
+        [gateway] = (await world.view()).gateways
+        assert gateway.gateway_id == "gateway"
+        assert len(world.apim.asked) == 1
+
+        # Applied, so the gateway holds nothing of this endpoint's any more.
+        await world.gateways.save_model_pool(
+            pool.model_copy(update={"models": [], "resources": [], "applied_review": None}),
+            _event("pool-applied"),
+        )
+        world.clock.forward(minutes=20)
+        await world.service.run_once()
+        assert (await world.view()).gateways == []
 
 
 class TestWhatCountsAsARead:

@@ -27,12 +27,13 @@ const onMessage = vi.fn()
 
 function show(target = endpoint) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  render(
     <QueryClientProvider client={client}>
       <BedrockKeyBadge endpointId={target.id} fallback={<span>Not checked</span>} />
       <BedrockKeyCard endpoint={target} onMessage={onMessage} />
     </QueryClientProvider>,
   )
+  return client
 }
 
 describe('BedrockKeyCard', () => {
@@ -196,6 +197,18 @@ describe('BedrockKeyCard', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Store new key' }))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/^Stored the new key for/))
     expect(screen.getByRole('status')).not.toHaveTextContent(/AWS accepted/)
+  })
+
+  it('forgets what AWS said when a key stored in the same second takes its place', async () => {
+    api.listBedrockKeys.mockResolvedValue([bedrockKey()])
+    api.checkBedrockKey.mockResolvedValue(bedrockKey())
+    const client = show()
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Check key' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('AWS accepted the key.'))
+    // Another administrator's key: the same time in Key Vault, and AWS hasn't been asked about it.
+    api.listBedrockKeys.mockResolvedValue([bedrockKey({ check: null })])
+    await client.invalidateQueries({ queryKey: ['bedrock-keys'] })
+    await waitFor(() => expect(screen.getByRole('status')).toBeEmptyDOMElement())
   })
 
   it('still lets someone replace the key when its status cannot be loaded', async () => {

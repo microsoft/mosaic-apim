@@ -303,16 +303,7 @@ class World:
             _event(f"credential-{endpoint_id}"),
         )
         if published:
-            await self.gateways.create_gateway(
-                Gateway(
-                    id="gateway", tenant_id=TENANT, name="Contoso AI Gateway",
-                    azure_resource_id=RESOURCE_ID,
-                    subscription_id="00000000-0000-0000-0000-000000000000",
-                    resource_group="rg-contoso-dev", service_name="apim-contoso-dev",
-                    management_mode=ManagementMode.MANAGE, capabilities=GatewayCapabilities(),
-                ),
-                _event("gateway"),
-            )
+            await self.add_gateway()
             await self.gateways.save_publication(
                 Publication(
                     id="publication", tenant_id=TENANT, gateway_id="gateway",
@@ -329,6 +320,18 @@ class World:
                 _event("publication"),
             )
         return endpoint
+
+    async def add_gateway(self) -> None:
+        await self.gateways.create_gateway(
+            Gateway(
+                id="gateway", tenant_id=TENANT, name="Contoso AI Gateway",
+                azure_resource_id=RESOURCE_ID,
+                subscription_id="00000000-0000-0000-0000-000000000000",
+                resource_group="rg-contoso-dev", service_name="apim-contoso-dev",
+                management_mode=ManagementMode.MANAGE, capabilities=GatewayCapabilities(),
+            ),
+            _event("gateway"),
+        )
 
     async def record(self, endpoint_id: str = "endpoint-east") -> BedrockKeyRecord:
         record = await self.endpoints.get_bedrock_key(TENANT, endpoint_id)

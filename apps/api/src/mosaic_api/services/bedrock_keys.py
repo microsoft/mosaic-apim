@@ -11,6 +11,7 @@ logged or returned. Failures are recorded as an error code and a sentence MOSAIC
 
 import asyncio
 import json
+import re
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import suppress
@@ -108,8 +109,12 @@ ROLE_SCOPE = "bedrock-key-roles"
 # How often a key nothing is happening to is looked at again, which finds a version an
 # administrator stored in Key Vault, and how often a gateway that hasn't read it is asked again.
 OBSERVE_INTERVAL = timedelta(minutes=15)
+# How long reading a key may take, sign-in included. Like a write, well under the lease's minute.
+READ_LIMIT_SECONDS = 20.0
 _SAVE_ATTEMPTS = 4
 _PARALLEL_ENDPOINTS = 4
+# How a pool's last apply names each member it covered (``services.change_review``).
+_REVIEWED_MEMBER = re.compile(r"models/[^/]+/members/(?P<backend>[^/]+)/endpoint")
 
 
 class SignIn(Protocol):
@@ -167,6 +172,18 @@ class _Attempt:
                 code="KeyNotRead",
             )
         return cls(record.setting_id, record.key.version)
+
+
+@dataclass
+class _Bindings:
+    """Named values on gateways: every one MOSAIC applied, and whose key each is for."""
+
+    applied: set[tuple[str, str]] = field(default_factory=set)
+    by_endpoint: dict[str, set[tuple[str, str]]] = field(default_factory=lambda: defaultdict(set))
+
+    def add(self, endpoint_id: str, binding: tuple[str, str]) -> None:
+        if binding in self.applied:
+            self.by_endpoint[endpoint_id].add(binding)
 
 
 class _Once[T]:
@@ -441,7 +458,7 @@ class BedrockKeyService:
         ))
 
     async def _follow(
-        self, endpoint: ModelEndpoint, bindings: "_Once[dict[str, set[tuple[str, str]]]]"
+        self, endpoint: ModelEndpoint, bindings: "_Once[_Bindings]"
     ) -> None:
         now = self._clock()
         record = await self._endpoints.get_bedrock_key(endpoint.tenant_id, endpoint.id)
@@ -636,32 +653,48 @@ class BedrockKeyService:
                 )
             except DomainError as error:
                 failed = error
-            try:
-                await self._keep(endpoint.tenant_id, leases, written=True)
-            except _Overtaken:
-                with suppress(ConflictError):
-                    await self._observe_key(endpoint)
-                raise
-            if failed is not None:
-                await self._unless_written(current, made, failed)
             stored_at = self._clock()
             facts = made.facts.model_copy(update={"stored_at": stored_at})
 
-            def stored(record: BedrockKeyRecord) -> BedrockKeyRecord:
+            def stored(record: BedrockKeyRecord) -> BedrockKeyRecord | None:
+                # A look at the vault may have recorded this very key already. Anything else that
+                # moved is someone's choice, made after the lease could no longer keep it out.
+                known = record.key
+                already = known is not None and known.renewal_id == made.facts.renewal_id
+                if record.setting_id != attempt.setting_id or not (
+                    already or (known.version if known else None) == attempt.version
+                ):
+                    return None
                 changed = self._merged(record, facts).model_copy(
                     update={"check": made.check, "failure": None, "observed_at": stored_at}
                 )
                 return changed if turn_on is None else _turned_on(changed, turn_on.arn, stored_at)
 
-            await self._change(
-                endpoint, stored,
-                self._audit(
-                    actor,
-                    "bedrockKey.renewalTurnedOn" if turn_on else "bedrockKey.renewed",
-                    endpoint,
-                    {"expiresAt": facts.expires_at.isoformat() if facts.expires_at else None},
-                ),
-            )
+            try:
+                await self._keep(endpoint.tenant_id, leases, written=True)
+                if failed is not None:
+                    await self._unless_written(current, made, failed)
+                    await self._keep(endpoint.tenant_id, leases, written=True)
+                recorded = await self._change(
+                    endpoint, stored,
+                    self._audit(
+                        actor,
+                        "bedrockKey.renewalTurnedOn" if turn_on else "bedrockKey.renewed",
+                        endpoint,
+                        {"expiresAt": facts.expires_at.isoformat() if facts.expires_at else None},
+                    ),
+                )
+                if recorded.key is None or recorded.key.renewal_id != made.facts.renewal_id or (
+                    turn_on is not None and recorded.role_arn != turn_on.arn
+                ):
+                    raise _Overtaken(
+                        "setting", "Someone changed this endpoint while MOSAIC was storing a key.",
+                        written=True,
+                    )
+            except _Overtaken:
+                with suppress(ConflictError):
+                    await self._observe_key(endpoint)
+                raise
         # Reads back Key Vault's own version and time, which gateways' reads are compared with. The
         # key is stored and recorded either way, and the next look fills them in.
         with suppress(ConflictError):
@@ -709,7 +742,10 @@ class BedrockKeyService:
             ) from None
         if newest.renewal_id != made.facts.renewal_id:
             await self._change(
-                endpoint, lambda record: record.model_copy(update={"turning_on": None})
+                endpoint,
+                lambda record: record.model_copy(update={"turning_on": None})
+                if record.turning_on is not None
+                and record.turning_on.renewal_id == made.facts.renewal_id else None,
             )
             raise failure from None
 
@@ -848,7 +884,8 @@ class BedrockKeyService:
         if endpoint.azure_cloud == "government":
             return await self._government_facts(endpoint, secret)
         try:
-            found = await self._read_secret(secret.versionless)
+            async with asyncio.timeout(READ_LIMIT_SECONDS):
+                found = await self._read_secret(secret.versionless)
         except UpstreamAuthorizationError:
             raise _Unreadable(
                 f"MOSAIC isn't allowed to read the key from Key Vault {secret.vault_name}."
@@ -857,7 +894,7 @@ class BedrockKeyService:
             raise _Unreadable(
                 f"The key is missing from Key Vault {secret.vault_name}, or empty."
             ) from None
-        except DomainError:
+        except (DomainError, TimeoutError):
             raise _Unreadable(
                 f"MOSAIC couldn't reach Key Vault {secret.vault_name}."
             ) from None
@@ -922,7 +959,7 @@ class BedrockKeyService:
         endpoint: ModelEndpoint,
         *,
         ask: bool = False,
-        bindings: "_Once[dict[str, set[tuple[str, str]]]] | None" = None,
+        bindings: "_Once[_Bindings] | None" = None,
     ) -> None:
         record = await self._endpoints.get_bedrock_key(endpoint.tenant_id, endpoint.id)
         if record is None or record.key is None:
@@ -930,6 +967,8 @@ class BedrockKeyService:
         key = record.key
         known = {(item.gateway_id, item.named_value): item for item in record.gateways}
         listed = await (bindings.get() if bindings else self._bindings(endpoint.tenant_id))
+        # What MOSAIC saw reading this key still does while it's applied, whatever is saved now.
+        live = listed.by_endpoint.get(endpoint.id, set()) | (known.keys() & listed.applied)
         secret = await self._secret(endpoint)
         found = await asyncio.gather(*(
             self._gateway_evidence(
@@ -940,7 +979,7 @@ class BedrockKeyService:
                 secret,
                 ask=ask,
             )
-            for binding in sorted(listed.get(endpoint.id, ()))
+            for binding in sorted(live)
         ))
 
         def observed(current: BedrockKeyRecord) -> BedrockKeyRecord:
@@ -966,8 +1005,9 @@ class BedrockKeyService:
         item = await self._read_named_value(client, item, secret, key.version)
         now = self._clock()
         if item.waiting_since is not None and item.read_since(item.waiting_since):
-            # It read a key stored before this one, so the wait for this one starts with it.
-            item = item.model_copy(update={"waiting_since": None})
+            # It read a key stored before this one, so the wait for this one starts with it. It
+            # sends that key now, and MOSAIC no longer knows when that one ends.
+            item = item.model_copy(update={"waiting_since": None, "old_key_ends": None})
         if item.read_since(key.stored_at):
             return item.model_copy(update={"waiting_since": None, "old_key_ends": None})
         if item.needs_apply:
@@ -1066,20 +1106,33 @@ class BedrockKeyService:
             update["read_error"] = "".join(ch for ch in code if ch.isprintable()).strip()[:80]
         return item.model_copy(update=update)
 
-    async def _bindings(self, tenant_id: str) -> dict[str, set[tuple[str, str]]]:
-        """Which gateways read which endpoint's key, from what MOSAIC has applied to them."""
+    async def _bindings(self, tenant_id: str) -> "_Bindings":
+        """Which gateways read which endpoint's key, from what MOSAIC has applied to them.
 
-        found: dict[str, set[tuple[str, str]]] = defaultdict(set)
+        A pool's members can be changed without applying, and the gateway goes on serving the ones
+        from before. So its last apply counts beside what's saved, for as long as what it created
+        for a member is there.
+        """
+
+        found = _Bindings()
         for publication in await self._gateways.list_publications(tenant_id):
-            name = publication.backend_key_name
-            if name is not None and _applied(publication.resources, name):
-                found[publication.model_endpoint_id].add((publication.gateway_id, name))
+            found.applied |= _named_values(publication.gateway_id, publication.resources)
+            if publication.backend_key_name is not None:
+                found.add(
+                    publication.model_endpoint_id,
+                    (publication.gateway_id, publication.backend_key_name),
+                )
         for pool in await self._gateways.list_model_pools(tenant_id):
-            for model in pool.models:
-                for member in model.members:
-                    name = backend_key_name(member.backend_name)
-                    if _applied(pool.resources, name):
-                        found[member.model_endpoint_id].add((pool.gateway_id, name))
+            found.applied |= _named_values(pool.gateway_id, pool.resources)
+            members = {
+                (member.model_endpoint_id, member.backend_name)
+                for model in pool.models for member in model.members
+            }
+            for review in pool.applied_review.fields if pool.applied_review else ():
+                if match := _REVIEWED_MEMBER.fullmatch(review.key):
+                    members.add((review.value, match["backend"]))
+            for endpoint_id, backend in members:
+                found.add(endpoint_id, (pool.gateway_id, backend_key_name(backend)))
         return found
 
     # Shared pieces.
@@ -1292,10 +1345,13 @@ def _facts_view(facts: BedrockKeyFacts | None) -> BedrockKeyFactsView | None:
     )
 
 
-def _applied(resources: list[PublishedResource], name: str) -> bool:
-    return any(
-        item.kind == PublishedResourceKind.NAMED_VALUE and item.name == name for item in resources
-    )
+def _named_values(
+    gateway_id: str, resources: list[PublishedResource]
+) -> set[tuple[str, str]]:
+    return {
+        (gateway_id, item.name) for item in resources
+        if item.kind == PublishedResourceKind.NAMED_VALUE
+    }
 
 
 def _messages_models(endpoint: ModelEndpoint) -> list[str]:
