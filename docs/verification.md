@@ -263,6 +263,13 @@ only checks for the marker.
 
 Don't delete the marker by hand while a run is going.
 
+This relies on three things API Management does. `verify_pool_body.py` checks them at the end of its run, once its
+own items are gone. **Not run yet:**
+
+- it returns the marker's version, its `ETag`, when the marker is read;
+- it refuses a delete that names another version with a `412`, and keeps the marker;
+- it doesn't answer `204`, which means there was nothing to delete, when it deletes the marker.
+
 ## Models outside Azure
 
 Apply opens for the OpenAI API, an OpenAI-compatible endpoint, Vertex AI or an Anthropic API endpoint
@@ -415,7 +422,9 @@ A pool can set `model` in a request, and US-only processing sets `inference_geo`
 passed on a real gateway on 23 December 2026, and the last one failed:** a valid 10 MB request was refused.
 
 `scripts\verify_pool_body.py` runs them. It needs a non-production gateway, and puts a pool in front of
-an API that returns the body it received. No model runs, so nothing is billed for tokens. Without `--run`
+an API that returns the body it received. It also runs the checks of
+[a repeated name](#policies-that-check-a-body-for-repeated-names), for which it adds two governed models in front
+of the same API. No model runs, so nothing is billed for tokens. Without `--run`
 it only reads. With it, it adds items, removes them, and compares the gateway's other items before and
 after. The comparison covers the APIs, backends, policy fragments, named values, subscriptions and products as
 Azure lists them. It doesn't look inside an API or a product, at its operations or policy for example.
@@ -433,8 +442,16 @@ python scripts\verify_pool_body.py --gateway <api-management-resource-id> --clea
 ```
 
 The script succeeds only if every check passed, all its items are gone, and the comparison found no change.
-Two of its steps read the gateway's log. It turns logging on for its own temporary API, which needs the
-gateway's `azuremonitor` logger and a Log Analytics workspace. Without them, those steps are "not run".
+Some of its steps read the gateway's log. It turns logging on for its own temporary pool and models, which needs
+the gateway's `azuremonitor` logger and a Log Analytics workspace. Without them, those steps are "not run".
+
+**Comparing a run with a later version.** The report has the SHA-256 of each policy the gateway saved, with zeros
+in place of the run's own characters. `--digests` prints the same for the policies your copy of MOSAIC writes, and
+needs no gateway. If they match, the gateway has already accepted those exact policies:
+
+```powershell
+python scripts\verify_pool_body.py --digests
+```
 
 **Changed since the results below.** They're from an earlier version, which used the same names for every run.
 It counted the refused calls in the log. The script now finds each call's own record, by the order of the
@@ -589,12 +606,14 @@ own C# beside the real JSON library, but no gateway has run it. It's the first M
 [Microsoft's list of allowed types](https://learn.microsoft.com/azure/api-management/api-management-policy-expressions#CLRTypes),
 and so is `Char`.
 
-Use a non-production gateway and a backend that returns the body it received. No model has to run. Record
-each result here with its date.
+[`scripts\verify_pool_body.py`](#pools-and-us-only-models-that-set-a-field) runs the first two checks, and reports
+what a deeply nested request gets. It publishes two governed models: one from the OpenAI API, whose streamed calls
+are asked to count their tokens, and a US-only one from the Anthropic API. Between them and the pool, they use
+every check MOSAIC makes of a body it changes. Record each result here with its date.
 
 | Check | What to look for | Needed before |
 | --- | --- | --- |
-| A governed model | API Management saves the policy. A request with tools arrives exactly as sent. A tool that has `type` twice gets a `400` and never reaches the backend | Merging the change |
+| A governed model | API Management saves the policy. A request with tools arrives exactly as sent, except for the field MOSAIC sets. A tool that has `type` twice gets a `400` and never reaches the backend | Merging the change |
 | A pool | The same three things. The check is the same text, but the policy around it differs | Merging the change |
 | A large body | The time and gateway memory for a request of about 10 MB, with and without the check | Promotion to `staging` |
 | Deep nesting | What a request nested 100 levels deep gets, because the gateway's own reader may stop at 64 | Promotion to `staging` |

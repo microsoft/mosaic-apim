@@ -1,10 +1,11 @@
 """The pool body proof script, against a small gateway that runs the policies it writes.
 
-The management calls go to the fake API Management, and a call to the pool runs what that holds in
-``policy_double``. So a pass shows the script measures what it says and cleans up. It isn't
-evidence about a real gateway.
+The management calls go to the fake API Management, and a call to the pool or a model runs what
+that holds in ``policy_double``. So a pass shows the script measures what it says and cleans up. It
+isn't evidence about a real gateway.
 """
 
+import asyncio
 import importlib
 import json
 import sys
@@ -24,6 +25,7 @@ from azure.core.credentials import AccessToken
 from azure.identity.aio import AzureCliCredential
 from conftest import build_arm_client
 from mosaic_api.domain import ApimResourceId
+from mosaic_api.integrations.body_fields import SCAN_VARIABLE
 from mosaic_api.integrations.pool_policy import (
     ATTEMPT_VARIABLE,
     ATTEMPTS_VARIABLE,
@@ -86,6 +88,31 @@ class FakeGateway(httpx.AsyncBaseTransport):
             answer.forwarded = _Json({**json_net_object(body), "model": "member-a"}).written()
         return answer
 
+    def _model(self, model: Any, body: str) -> httpx.Response:
+        """A call to a governed model, by the one caller who may use it."""
+
+        steps = ET.Element("fragment")
+        traces = []
+        for step in self._written(f"policyFragments/{NAMES.model(model.kind)}"):
+            unchecked = self.broken == "unchecked" and SCAN_VARIABLE in ET.tostring(step, "unicode")
+            if step.tag == "trace":
+                traces.append(step)
+            elif step.tag in {"set-variable", "choose"} and not unchecked:
+                if step.find("when/rewrite-uri") is None:
+                    steps.append(step)
+        # The double stops at this trace, and the steps that change the body come after it.
+        steps.append(traces[-1])
+        operation = "chat-completions" if model.kind == "chat" else "messages"
+        call = Call(subscription=NAMES.caller(model.kind), body=body, operation=operation)
+        answer = run_policy(steps, call)
+        if answer.status != 200:
+            said = "<html>Bad Request</html>" if self.broken == "page" else answer.body
+            return httpx.Response(answer.status, content=said.encode())
+        forwarded = answer.forwarded
+        if self.broken == "respaces":
+            forwarded = forwarded.replace("1.10", "1.1")
+        return self._echo("a", None, forwarded)
+
     def _echo(self, name: str, key: str | None, body: str) -> httpx.Response:
         held = self.apim.written[f"namedValues/{NAMES.key}"]["properties"]["value"]
         if key not in {None, held} and self.broken != "open":
@@ -103,6 +130,10 @@ class FakeGateway(httpx.AsyncBaseTransport):
         if api == NAMES.echo:
             return self._echo(member, request.headers["x-api-key"], body)
         assert request.headers["ocp-apim-subscription-key"] == SUBSCRIPTION
+        for model in proof_module.MODELS:
+            if api == NAMES.model(model.kind):
+                assert request.url.path == f"/{api}{model.path}"
+                return self._model(model, body)
         attempt = 0
         while True:
             attempt += 1
@@ -137,7 +168,8 @@ def quick(monkeypatch: pytest.MonkeyPatch) -> None:
     # The script's own references, so nothing else in this process loses its clock.
     clock = SimpleNamespace(monotonic=lambda: next(ticks), time=time.time)
     monkeypatch.setattr(proof_module, "time", clock)
-    monkeypatch.setattr(proof_module, "asyncio", SimpleNamespace(sleep=no_wait))
+    waits = SimpleNamespace(sleep=no_wait, gather=asyncio.gather)
+    monkeypatch.setattr(proof_module, "asyncio", waits)
 
 
 def _fixture(apim: FakeApim, names: Any = NAMES) -> Any:
@@ -165,7 +197,10 @@ async def test_every_step_passes_against_a_gateway_that_runs_the_policies() -> N
         assert "inference_geo us" in await proof.us_processing_stays_with_its_member()
         gateway.arrived.clear()
         assert "either order" in await proof.a_doubled_model_is_refused()
+        assert "either order" in await proof.a_doubled_type_is_refused()
         assert gateway.arrived == []
+        assert len(set(proof.refused + proof.repeated)) == 4
+        assert "with a tool arrived as sent" in await proof.tools_arrive()
         assert "arrived as sent" in await proof.a_large_body_arrives()
 
 
@@ -177,6 +212,7 @@ async def test_the_policy_from_before_the_change_fails_every_check_of_it() -> No
             proof.a_retry_starts_from_the_callers_body,
             proof.us_processing_stays_with_its_member,
             proof.a_doubled_model_is_refused,
+            proof.a_doubled_type_is_refused,
             proof.a_large_body_arrives,
         ):
             with pytest.raises(proof_module.ProofFailed):
@@ -190,9 +226,11 @@ async def test_the_policy_from_before_the_change_fails_every_check_of_it() -> No
         ("open", "echo_is_exact", "echo API is open"),
         ("idle", "echo_is_exact", "busy member isn't busy"),
         ("respaces", "nothing_else_changes", "isn't what was sent"),
+        ("respaces", "tools_arrive", "isn't what was sent"),
         ("idle", "a_retry_starts_from_the_callers_body", "isn't what was sent"),
         ("forwards", "a_doubled_model_is_refused", "got 200"),
         ("page", "a_doubled_model_is_refused", "answer to a doubled model isn't JSON"),
+        ("page", "a_doubled_type_is_refused", "answer to a doubled type isn't JSON"),
     ],
 )
 async def test_a_gateway_that_does_something_else_fails(
@@ -202,6 +240,180 @@ async def test_a_gateway_that_does_something_else_fails(
         await fixture.use(proof_module.policies(NAMES))
         with pytest.raises(proof_module.ProofFailed, match=failure):
             await getattr(proof, step)()
+
+
+async def _models(broken: str = "") -> AsyncIterator[tuple[Any, Any, FakeGateway]]:
+    async for proof, fixture, gateway in _proof(broken):
+        for model in proof_module.MODELS:
+            assert "saved" in await fixture.put_model(ORIGIN, model)
+            calls = proof_module.ModelCalls(proof.http, ORIGIN, SUBSCRIPTION, NAMES, model)
+            yield calls, fixture, gateway
+
+
+async def test_every_step_passes_for_each_governed_model() -> None:
+    kinds = []
+    async for calls, _written, gateway in _models():
+        kinds.append(calls.model.kind)
+        said = await calls.bodies_arrive()
+        assert ("token counts" in said) == (calls.model.kind == "chat")
+        gateway.arrived.clear()
+        assert "either order" in await calls.a_doubled_type_is_refused()
+        assert gateway.arrived == []
+        assert [calls.answers[index] for index in calls.refused] == [400, 400]
+    assert kinds == ["chat", "claude"]
+
+
+@pytest.mark.parametrize(
+    ("broken", "step", "failure"),
+    [
+        ("respaces", "bodies_arrive", "didn't arrive as it should"),
+        ("unchecked", "a_doubled_type_is_refused", "got 200"),
+        ("page", "a_doubled_type_is_refused", "Another error"),
+    ],
+)
+async def test_a_governed_model_that_does_something_else_fails(
+    broken: str, step: str, failure: str
+) -> None:
+    async for calls, _written, _gateway in _models(broken):
+        with pytest.raises(proof_module.ProofFailed, match=failure):
+            await getattr(calls, step)()
+
+
+def test_the_two_bodies_name_the_type_twice_in_either_order() -> None:
+    for model in proof_module.MODELS:
+        own = json.loads(model.tool)["type"]
+        pairs = [
+            [value for name, value in json.loads(tool, object_pairs_hook=list) if name == "type"]
+            for tool in proof_module.doubled(model.tool)
+        ]
+        assert pairs == [["web_search", own], [own, "web_search"]]
+
+
+def test_what_a_deeply_nested_body_got_is_only_reported() -> None:
+    body = proof_module.CHAT.body(proof_module.nested(proof_module.CHAT_TOOL))
+    depth, value = 0, json.loads(body)["tools"][0]["function"]["parameters"]
+    while isinstance(value, dict):
+        depth, value = depth + 1, value["a"]
+    assert depth == proof_module.LEVELS and proof_module.NESTED not in proof_module.CHECKS
+
+    for reply, said in (
+        (httpx.Response(200, text=body), "got 200 and arrived as sent."),
+        (httpx.Response(200, text="{}"), "got 200 and arrived changed."),
+        (httpx.Response(500), "got 500."),
+    ):
+        assert proof_module.outcome(reply, body).endswith(said)
+
+
+def test_a_digest_is_the_same_in_every_run_and_changes_with_the_policy() -> None:
+    names = [proof_module.Names.new() for _ in range(2)]
+    for write in (
+        proof_module.policies,
+        *(
+            lambda own, model=model: proof_module.model_policies(own, model)
+            for model in proof_module.MODELS
+        ),
+    ):
+        first, second = (proof_module.digest(own, write(own)) for own in names)
+        assert first == second and write(names[0]) != write(names[1])
+        fragment, api = write(names[0])
+        changed = proof_module.digest(names[0], (fragment.replace("400", "401", 1), api))
+        assert changed["fragment"] != first["fragment"]
+        assert changed["apiPolicy"] == first["apiPolicy"]
+
+
+def test_the_digests_need_no_gateway(capsys: pytest.CaptureFixture[str]) -> None:
+    assert proof_module.parse(["--digests"]).digests
+    assert set(proof_module.digests()) == {"pool", "chat", "claude"}
+    for given in ([], ["--run"], ["--gateway", RESOURCE_ID, "--digests", "--run"]):
+        with pytest.raises(SystemExit):
+            proof_module.parse(given)
+    assert "--gateway is needed" in capsys.readouterr().err
+
+
+async def test_the_echo_api_takes_the_key_in_either_place_and_no_other() -> None:
+    [condition] = [
+        when.get("condition", "")
+        for when in ET.fromstring(proof_module.echo_policy(NAMES)).iter("when")
+        if "x-api-key" in (when.get("condition") or "")
+    ]
+    held = "{{" + NAMES.key + "}}"
+    assert f'"x-api-key", "") != "{held}" && ' in condition
+    assert f'"Authorization", "") != "Bearer {held}"' in condition
+
+
+# -- the marker ---------------------------------------------------------------------------------
+
+
+async def _held() -> tuple[FakeApim, Any, Any, Any]:
+    apim = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)
+    fixture = _fixture(apim)
+    arm = proof_module.MarkerArm(fixture.arm)
+    guard = guard_module.RunGuard(arm, fixture.resource, NAMES.run, "verify_pool_body")
+    await guard.take()
+    return apim, fixture, guard, arm
+
+
+async def test_the_marker_is_only_deleted_by_its_version() -> None:
+    apim, fixture, guard, arm = await _held()
+    with pytest.raises(proof_module.NotMeasured):
+        await proof_module.marker_was_removed(arm)
+
+    assert "got a 412" in await proof_module.marker_keeps_its_version(fixture, guard)
+
+    # Its own delete isn't the guard's, so it says nothing about the removal.
+    assert arm.removed == [] and f"namedValues/{guard_module.MARKER}" in apim.written
+    assert await guard.release()
+    assert "deleted the marker" in await proof_module.marker_was_removed(arm)
+
+
+@pytest.mark.parametrize("breaks", ["no version", "any version", "says nothing was there"])
+async def test_a_gateway_the_guard_cant_rely_on_fails(
+    breaks: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _apim, fixture, guard, arm = await _held()
+    delete = fixture.arm.delete
+    if breaks == "no version":
+        monkeypatch.setattr(
+            guard, "holder", _answers(guard_module.Holder(NAMES.run, "verify_pool_body", "now"))
+        )
+    elif breaks == "any version":
+
+        async def ignores(url: str, *, if_match: str | None = None, **options: Any) -> bool:
+            return bool(await delete(url, **options))
+
+        monkeypatch.setattr(fixture.arm, "delete", ignores)
+    else:
+
+        async def silent(url: str, **options: Any) -> bool:
+            await delete(url, **options)
+            return False
+
+        monkeypatch.setattr(fixture.arm, "delete", silent)
+        assert await guard.release()
+        with pytest.raises(proof_module.ProofFailed, match="no marker to delete"):
+            await proof_module.marker_was_removed(arm)
+        return
+    with pytest.raises(proof_module.ProofFailed, match="version"):
+        await proof_module.marker_keeps_its_version(fixture, guard)
+
+
+def _answers(value: Any) -> Any:
+    async def answer() -> Any:
+        return value
+
+    return answer
+
+
+async def test_another_runs_marker_is_left_alone() -> None:
+    apim, fixture, guard, _arm = await _held()
+    held = f"namedValues/{guard_module.MARKER}"
+    apim.written[held]["properties"]["value"] = "ffffffff other now"
+    deletes = apim.write_paths("DELETE")
+
+    with pytest.raises(proof_module.NotMeasured):
+        await proof_module.marker_keeps_its_version(fixture, guard)
+
+    assert apim.write_paths("DELETE") == deletes and held in apim.written
 
 
 @pytest.mark.parametrize(
@@ -495,6 +707,21 @@ async def test_a_log_without_exactly_these_calls_shows_nothing(
         await proof_module.refused_calls_stopped(_log(rows), _called(answers, [0, 1]))
 
 
+async def test_calls_from_before_the_first_answer_may_be_in_the_log_or_not() -> None:
+    """Until then the gateway may not know the API yet, and may log such a call or not."""
+
+    answers = [404, 401, 200, 400]
+    later = [[200, True, 9, 1], [400, False, 1, 1]]
+    for early in ([], [[401, False, 0, 0]], [[404, False, 0, 0], [401, False, 0, 0]]):
+        calls = await _log([*early, *later]).of(answers)
+        assert [call.code for call in calls] == answers
+        assert (calls[2].total_ms, calls[3].reached) == (9, False)
+        assert calls[0].total_ms is None
+    # One that's missing after that still counts.
+    with pytest.raises(proof_module.NotMeasured):
+        await _log(later[:1]).of(answers)
+
+
 async def test_records_that_could_be_one_calls_are_never_used() -> None:
     """Two calls can both answer 400, so a swapped, lost or doubled record would go unnoticed."""
 
@@ -643,11 +870,16 @@ async def test_a_large_call_without_a_time_is_not_measured(times: tuple[Any, Any
 class FakeCallLog(proof_module.CallLog):  # type: ignore[misc,name-defined]
     """The gateway's log, once it has the calls."""
 
+    asked: list[str]
+
     async def of(self, answers: list[int]) -> list[Any]:
+        self.asked.append(self.query.split('ApiId == "')[1].split('"')[0])
         return [proof_module.Logged(code, code == 200, 900, 200) for code in answers]
 
 
-@pytest.mark.parametrize("broken", ["", "respaces", "echo", "neighbor", "lost", "lost late"])
+@pytest.mark.parametrize(
+    "broken", ["", "respaces", "echo", "neighbor", "lost", "lost late", "no chat"]
+)
 async def test_a_whole_run_reports_each_check_and_leaves_nothing(
     broken: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -687,6 +919,8 @@ async def test_a_whole_run_reports_each_check_and_leaves_nothing(
             return said
 
         monkeypatch.setattr(proof_module.Proof, "a_large_body_arrives", then_lost)
+    if broken == "no chat":
+        apim.fail_write(f"apis/{NAMES.model('chat')}/policies/policy", 400)
     client = httpx.AsyncClient(transport=FakeGateway(apim, broken))
     monkeypatch.setattr(proof_module, "HeldCredential", credential)
     monkeypatch.setattr(proof_module, "ArmClient", lambda _credential: build_arm_client(apim))
@@ -695,6 +929,7 @@ async def test_a_whole_run_reports_each_check_and_leaves_nothing(
     monkeypatch.setattr(proof_module, "httpx", calls)
     monkeypatch.setattr(proof_module, "ApimCredentialClient", FakeKeys)
     monkeypatch.setattr(proof_module, "CallLog", FakeCallLog)
+    monkeypatch.setattr(FakeCallLog, "asked", [], raising=False)
     monkeypatch.setattr(proof_module.Names, "new", lambda: NAMES)
     monkeypatch.setattr(proof_module, "gateway_load", load)
     path = tmp_path / "report.json"
@@ -736,10 +971,19 @@ async def test_a_whole_run_reports_each_check_and_leaves_nothing(
     assert apim.writes[-1] == ("DELETE", held)
     assert "Everything it wrote is gone." in capsys.readouterr().out
     if broken == "echo":
-        # Without a working control nothing is measured, so nothing passes or fails.
+        # Without a working control nothing is measured, so nothing passes or fails. The marker
+        # doesn't depend on it.
+        assert report["checks"].pop(proof_module.MARKED) == "confirmed"
         assert (code, set(report["checks"].values())) == (1, {"notRun"})
         return
     expected = dict.fromkeys(proof_module.CHECKS, "confirmed")
+    steps = {step["step"]: step["result"] for step in report["steps"]}
+    if broken == "no chat":
+        # One policy the gateway refuses is a failed check, and the others are still proven.
+        assert (code, report["checks"]) == (1, {**expected, proof_module.GOVERNED: "failed"})
+        assert set(report["policies"]) == {"poolBeforeTheChange", "pool", "claude"}
+        assert steps["US-only Claude: never forwarded"] == "confirmed"
+        return
     if broken == "neighbor":
         # Every check passed, but the run can't vouch for the rest of the gateway.
         assert (code, report["checks"]) == (1, expected)
@@ -749,6 +993,12 @@ async def test_a_whole_run_reports_each_check_and_leaves_nothing(
         assert code == 1 and report["checks"][proof_module.FIXED] != "confirmed"
         return
     assert (code, report["checks"]) == (0, expected)
+    # Each API's calls are looked up in its own log.
+    kinds = [NAMES.model(model.kind) for model in proof_module.MODELS]
+    assert set(FakeCallLog.asked) == {NAMES.pool, *kinds}
+    # What the gateway saved is what this version writes, in any run.
+    before = report["policies"].pop("poolBeforeTheChange")
+    assert report["policies"] == proof_module.digests() and before != report["policies"]["pool"]
     # Neither a key nor an address is in what gets published.
     assert "https://" not in path.read_text(encoding="utf-8")
 
