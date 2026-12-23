@@ -126,7 +126,14 @@ def observed_deployments(items: list[dict[str, Any]]) -> list[ObservedDeployment
 
 
 class AzureAccountLifecycleSource:
-    """Commercial Azure OpenAI and Foundry accounts registered by ARM resource ID."""
+    """Azure OpenAI and Foundry accounts registered by ARM resource ID, in either Azure cloud.
+
+    A Government account is read through its own management connection. The client factory picks
+    the connection's identity and that cloud's ARM host from the resource, and refuses a
+    Government resource without a connection, so MOSAIC's host identity never reads one.
+    """
+
+    kind = "azureAccount"
 
     def __init__(
         self,
@@ -138,8 +145,7 @@ class AzureAccountLifecycleSource:
 
     def supports(self, endpoint: ModelEndpoint) -> bool:
         return (
-            endpoint.azure_cloud == "commercial"
-            and endpoint.azure_resource_id is not None
+            endpoint.azure_resource_id is not None
             and endpoint.auth_mode == EndpointAuthMode.MANAGED_IDENTITY
             and endpoint.provider in _ACCOUNT_KINDS.values()
         )
@@ -149,6 +155,7 @@ class AzureAccountLifecycleSource:
             registration_at=endpoint.created_at,
             account_scope=endpoint.arm_resource().account_scope.casefold(),
             provider=endpoint.provider,
+            cloud=endpoint.azure_cloud,
             connection_id=endpoint.azure_connection_id,
             api_version=COGNITIVE_SERVICES_API_VERSION,
         )

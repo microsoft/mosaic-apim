@@ -21,6 +21,7 @@ from mosaic_api.domain import (
     AuditEvent,
     Gateway,
     ModelEndpoint,
+    ModelProvider,
     Publication,
     VerdictLevel,
     deterministic_id,
@@ -29,6 +30,7 @@ from mosaic_api.domain import (
 from mosaic_api.endpoint_readiness import runtime_access_view
 from mosaic_api.environments import EnvironmentCatalog, compatibility_fingerprint, permits
 from mosaic_api.errors import ConflictError, DomainError, NotFoundError, ValidationError
+from mosaic_api.integrations import anthropic, openai_api
 from mosaic_api.model_deployments import DeploymentModelRef
 from mosaic_api.model_lifecycle import (
     DISCOVERY_RULES_REVISION,
@@ -36,6 +38,7 @@ from mosaic_api.model_lifecycle import (
     CatalogListing,
     ContextStatus,
     DiscoveryHead,
+    DiscoveryPath,
     DiscoveryRow,
     DiscoveryRun,
     DiscoverySource,
@@ -69,6 +72,34 @@ _TIMEOUT = timedelta(minutes=5)
 # A publisher that only one side names isn't a conflict. These two must be equal: they say where a
 # customer's own model came from, so a missing value means a different model.
 _ORIGIN_FIELDS = ("source", "source_account")
+
+_AZURE_KEY_REASON = (
+    "MOSAIC reads an Azure account's catalog through its resource ID. This endpoint was registered "
+    "with an API key, so its deployments are declared instead."
+)
+# Why an endpoint no source reads has no discovery.
+_UNSUPPORTED_REASONS = {
+    ModelProvider.AZURE_OPENAI: _AZURE_KEY_REASON,
+    ModelProvider.AZURE_AI_FOUNDRY: _AZURE_KEY_REASON,
+    ModelProvider.ANTHROPIC: anthropic.NO_DISCOVERY_MESSAGE,
+    ModelProvider.OPENAI: openai_api.NO_DISCOVERY_MESSAGE,
+    ModelProvider.AWS_BEDROCK: (
+        "MOSAIC doesn't read AWS Bedrock's model list. Declare the model IDs to serve instead."
+    ),
+    ModelProvider.GOOGLE_VERTEX: (
+        "MOSAIC doesn't read Google Vertex AI's model list. Declare the model IDs to serve instead."
+    ),
+    ModelProvider.OPENAI_COMPATIBLE: (
+        "MOSAIC never contacts an OpenAI-compatible endpoint. Declare the model IDs to serve "
+        "instead."
+    ),
+}
+
+
+def unsupported_reason(endpoint: ModelEndpoint) -> str:
+    return _UNSUPPORTED_REASONS.get(
+        endpoint.provider, "MOSAIC can't read this endpoint's model catalog."
+    )
 
 
 def _digest(obj: object) -> str:
@@ -274,8 +305,12 @@ class ModelLifecycleService:
         """Call ``listener`` after each complete read is saved, whoever asked for the read."""
         self._listeners.append(listener)
 
-    def supports(self, endpoint: ModelEndpoint) -> bool:
-        return self._source(endpoint) is not None
+    def path(self, endpoint: ModelEndpoint) -> DiscoveryPath | None:
+        """How MOSAIC would read this endpoint, or None if it can't."""
+        source = self._source(endpoint)
+        if source is None:
+            return None
+        return DiscoveryPath(source.kind, source.describe(endpoint).cloud)
 
     async def latest_reads(
         self, endpoint: ModelEndpoint
@@ -334,6 +369,7 @@ class ModelLifecycleService:
             or run.endpoint_id != endpoint.id
             or run.source.registration_at != source.registration_at
             or run.source.account_scope != source.account_scope
+            or run.source.cloud != source.cloud
             or run.source.connection_id != source.connection_id
         ):
             return None
@@ -372,9 +408,7 @@ class ModelLifecycleService:
         endpoint = await self._endpoint(actor, endpoint_id)
         reader = self._source(endpoint)
         if reader is None:
-            raise ValidationError(
-                "Discovery supports Commercial Azure OpenAI and Foundry ARM registrations only"
-            )
+            raise ValidationError(unsupported_reason(endpoint))
         source = reader.describe(endpoint)
         head_id = _head_id(endpoint, source)
         run_id = deterministic_id(
@@ -642,7 +676,7 @@ class ModelLifecycleService:
     async def list_proposals(self, actor: Actor, endpoint_id: str) -> ProposalList:
         endpoint = await self._endpoint(actor, endpoint_id)
         if self._source(endpoint) is None:
-            return ProposalList(supported=False)
+            return ProposalList(supported=False, unsupported_reason=unsupported_reason(endpoint))
         _, latest, complete, current = await self._snapshot(endpoint)
         items = []
         if complete:
