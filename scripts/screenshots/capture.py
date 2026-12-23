@@ -21,7 +21,6 @@ import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -2019,44 +2018,24 @@ SHOTS: list[Shot] = [
         "console",
         "/pricing?tab=catalog",
         "light",
-        "Dated activation history",
-        width=1800,
-        height=2200,
+        "is ready to review",
+        actions=(wait_for_text("Signed by MOSAIC"), wait_for_text("changed. Published")),
+        width=1400,
+        height=900,
     ),
     Shot(
         "console-pricing-catalog-review",
         "console",
         "/pricing?tab=catalog",
         "dark",
-        "Dated activation history",
+        "is ready to review",
         actions=(
-            lambda page: (
-                page.get_by_role("table", name="Public catalog acquisitions", exact=True)
-                .get_by_role("row")
-                .filter(has_text="Ready for review")
-                .get_by_role("button", name="Validate & review", exact=True)
-                .click()
-            ),
-            wait_for_text("Validate public catalog"),
-            lambda page: page.get_by_role("button", name="Review changes", exact=True).click(),
-            wait_for_text("Review public catalog"),
-            lambda page: page.get_by_label("Effective from (UTC)", exact=False).fill(
-                (datetime.now(UTC).date() + timedelta(days=1)).isoformat()
-            ),
-            lambda page: page.get_by_label("Activation note", exact=False).fill(
-                "Fictional public price evidence reviewed; future draft, never activated."
-            ),
-            lambda page: page.get_by_role(
-                "checkbox",
-                name=(
-                    "I reviewed the source evidence, protected rates, "
-                    "and remaining coverage gaps."
-                ),
-                exact=True,
-            ).check(),
+            lambda page: page.get_by_role("button", name="Review", exact=True).click(),
+            wait_for_text("MOSAIC prices, version"),
+            lambda page: page.get_by_role("table", name="Price changes", exact=True).wait_for(),
         ),
-        width=1800,
-        height=2100,
+        width=1400,
+        height=1050,
     ),
     Shot(
         "console-billing-review",

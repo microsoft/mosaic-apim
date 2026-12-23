@@ -48,6 +48,7 @@ import { useDialogFocusReturn } from '../components/useDialogFocusReturn'
 import { useFocusAwareAnnounce } from '../components/useFocusAwareAnnounce'
 import { formatRate } from '../cost-format'
 import { plural } from '../labels'
+import { typeLabel } from '../pricing-labels'
 import type {
   AzureBillingRetrievalMode,
   BillingCandidateMapping,
@@ -99,19 +100,6 @@ const DEPLOYMENT_TYPES = [
   'DeveloperTier',
 ]
 
-const DEPLOYMENT_TYPE_LABELS: Record<string, string> = {
-  GlobalStandard: 'Global Standard',
-  DataZoneStandard: 'Data Zone Standard',
-  Standard: 'Standard (regional)',
-  GlobalBatch: 'Global Batch',
-  DataZoneBatch: 'Data Zone Batch',
-  GlobalProvisionedManaged: 'Global Provisioned',
-  DataZoneProvisionedManaged: 'Data Zone Provisioned',
-  ProvisionedManaged: 'Regional Provisioned',
-  DeveloperTier: 'Developer',
-  SelfHosted: 'Self-hosted',
-}
-
 // A model on the customer's own servers. It has no public price and no PTUs, only what the servers cost.
 const isSelfHosted = (value: string | null | undefined) => value === 'SelfHosted'
 
@@ -149,11 +137,6 @@ const REASON_HELP: Record<UnpricedReason, string> = {
   noOutputPrice: 'Add a sourced rate that includes output tokens.',
   beforeDeployment: 'Usage predates the deployment. Adding a price will not fix this date mismatch.',
   incompleteUsage: 'Standalone Bedrock needs separate cache read, write and uncached input counts. Adding a price alone cannot make this cost complete.',
-}
-
-function typeLabel(value: string | null | undefined, empty = 'Any type') {
-  if (!value) return empty
-  return DEPLOYMENT_TYPE_LABELS[value] ?? value
 }
 
 function isProvisioned(value: string | null | undefined) {
@@ -3027,7 +3010,6 @@ export function PricingPage() {
   const overview = useQuery({ queryKey: ['pricing', 'overview'], queryFn: api.getPricingOverview })
   const unpriced = useQuery({ queryKey: ['pricing', 'unpriced'], queryFn: api.getUnpricedDeployments })
   const [draft, setDraft] = useState<PriceDraft | null>(null)
-  const [catalogEditing, setCatalogEditing] = useState(false)
   const clouds = overview.data?.clouds ?? []
 
   function update(next: Record<string, string | null>) {
@@ -3048,7 +3030,7 @@ export function PricingPage() {
         title="Pricing"
         description="Public, manual, and approved billing-derived rates with dated history and source evidence. Review public-catalog changes before activating them."
         actions={
-          <Button appearance="primary" icon={<AddRegular />} disabled={tab === 'catalog' && catalogEditing} onClick={() => setDraft(emptyDraft(cloud))}>
+          <Button appearance="primary" icon={<AddRegular />} onClick={() => setDraft(emptyDraft(cloud))}>
             Add price
           </Button>
         }
@@ -3113,7 +3095,7 @@ export function PricingPage() {
             draftId={params.get('catalogDraft')}
             stage={params.get('catalogStage') === 'review' ? 'review' : 'validate'}
             onSelectDraft={(id, stage) => update({ tab: 'catalog', catalogDraft: id, catalogStage: id ? stage ?? 'validate' : null })}
-            onWorkspaceChange={setCatalogEditing}
+            onShowUnpriced={() => update({ tab: 'unpriced', catalogDraft: null, catalogStage: null })}
           />
         )}
         {tab === 'billing' && (

@@ -16,6 +16,7 @@ from mosaic_api.pricing_catalog import (
     CatalogDraft,
     CatalogHead,
     CatalogManifest,
+    CatalogUpdateCheck,
     content_hash,
 )
 
@@ -40,6 +41,7 @@ class InMemoryPricingRepository:
         self.catalog_chunks: dict[tuple[str, str], CatalogChunk] = {}
         self.catalog_drafts: dict[tuple[str, str], CatalogDraft] = {}
         self.catalog_activations: dict[tuple[str, str], CatalogActivation] = {}
+        self.catalog_update_checks: dict[str, CatalogUpdateCheck] = {}
 
     async def ready(self) -> bool:
         return True
@@ -157,6 +159,21 @@ class InMemoryPricingRepository:
             update={"etag": uuid4().hex}, deep=True
         )
         self.catalog_activations[(activation.tenant_id, activation.id)] = stored
+        self.audit_events[audit_event.id] = audit_event.model_copy(deep=True)
+        return stored.model_copy(deep=True)
+
+    async def get_catalog_update_check(self, tenant_id: str) -> CatalogUpdateCheck | None:
+        check = self.catalog_update_checks.get(tenant_id)
+        return check.model_copy(deep=True) if check else None
+
+    async def save_catalog_update_check(
+        self, check: CatalogUpdateCheck, audit_event: AuditEvent
+    ) -> CatalogUpdateCheck:
+        current = self.catalog_update_checks.get(check.tenant_id)
+        if (current.etag if current else None) != check.etag:
+            raise ConflictError("Another price check or change is in progress; try again")
+        stored = check.model_copy(update={"etag": uuid4().hex}, deep=True)
+        self.catalog_update_checks[check.tenant_id] = stored
         self.audit_events[audit_event.id] = audit_event.model_copy(deep=True)
         return stored.model_copy(deep=True)
 
