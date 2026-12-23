@@ -3747,10 +3747,14 @@ describe('ModelsPage model endpoints', () => {
           SONNET_ID,
         ),
       )
-      const outcome = await screen.findByRole('status')
-      expect(outcome).toHaveTextContent(
-        `Removed ${SONNET_ID} from Bedrock us-east-1. Nothing changed in AWS.`,
-      )
+      // The API key card has a status of its own, so this one is found by what it says.
+      const outcome = await waitFor(() => {
+        const found = screen.getAllByRole('status').find((item) => item.textContent?.startsWith('Removed'))
+        expect(found).toHaveTextContent(
+          `Removed ${SONNET_ID} from Bedrock us-east-1. Nothing changed in AWS.`,
+        )
+        return found
+      })
       await waitFor(() => expect(outcome).toHaveFocus())
     })
 
