@@ -42,19 +42,25 @@ import { useDialogFocusReturn } from './useDialogFocusReturn'
 const BEDROCK_KEYS = ['bedrock-keys'] as const
 
 /**
- * Answers can arrive in another order than they were given. The record's revision says which is
- * newer, because an answer can be put together long after its record was read. Revisions count
- * within one record, and an endpoint that was removed and registered again has a later one. The
- * API's clock decides only when neither says: the same save, or no record yet on one side.
+ * What makes one answer newer than another, the most telling first: the endpoint registered later,
+ * then the record made later (none yet is the oldest), then the later save of it. When an answer was
+ * given comes last, because one can be put together long after its record was read.
  */
+function age(key: BedrockKey): number[] {
+  return [
+    Date.parse(key.registeredAt),
+    key.recordedSince ? Date.parse(key.recordedSince) : 0,
+    key.revision,
+    Date.parse(key.checkedAt),
+  ]
+}
+
+/** Answers can arrive in another order than they were given. */
 function newer(had: BedrockKey | undefined, found: BedrockKey): BedrockKey {
   if (!had) return found
-  if (had.recordedSince === found.recordedSince) {
-    if (had.revision !== found.revision) return had.revision > found.revision ? had : found
-  } else if (had.recordedSince && found.recordedSince) {
-    return Date.parse(had.recordedSince) > Date.parse(found.recordedSince) ? had : found
-  }
-  return Date.parse(had.checkedAt) > Date.parse(found.checkedAt) ? had : found
+  const [before, after] = [age(had), age(found)]
+  const first = before.findIndex((value, index) => value !== after[index])
+  return first !== -1 && before[first] > after[first] ? had : found
 }
 
 /** Every Bedrock key's status, as MOSAIC last saw it. Asked for only where a Bedrock endpoint is shown. */
@@ -127,6 +133,21 @@ function outcome(view: BedrockKey | RenewedBedrockKey, action: CardAction): stri
     : "MOSAIC looked at the key, but couldn't ask every gateway to read it."
 }
 
+/** Whether what the card shows now still bears out what was said about an action's answer. */
+function bearsOut(now: BedrockKey, answer: BedrockKey, action: CardAction): boolean {
+  // What a refresh is judged by. Not when a gateway was asked, because MOSAIC may ask again.
+  const seen = (key: BedrockKey) => JSON.stringify([key.observeError, key.gateways.map((gateway) => [
+    gateway.gatewayId, gateway.readSinceStored, gateway.otherSecret, gateway.fixedVersion,
+    gateway.requestedAt !== null, gateway.requestError,
+  ])])
+  switch (action) {
+    case 'turnOff': return now.renewal !== 'on'
+    case 'check': return now.check?.checkedAt === answer.check?.checkedAt
+    case 'refresh': return seen(now) === seen(answer)
+    case 'renew': return now.failure?.since === answer.failure?.since
+  }
+}
+
 /** One Bedrock endpoint's API key: when it ends, what happens next, and how MOSAIC knows. */
 export function BedrockKeyCard({
   endpoint,
@@ -140,12 +161,7 @@ export function BedrockKeyCard({
   const keys = useBedrockKeys()
   const [settingUp, setSettingUp] = useState(false)
   // Said beside the buttons: the page's own message is out of sight from here, and so may the proofs be.
-  const [result, setResult] = useState<{
-    text: string
-    storedAt?: string | null
-    /** Set when it's about AWS's answer, which goes once that answer does. */
-    checkedAt?: string | null
-  } | null>(null)
+  const [result, setResult] = useState<{ text: string; holds: (now: BedrockKey) => boolean } | null>(null)
   const view = keys.data?.find((item) => item.endpointId === endpoint.id)
 
   function show(updated: BedrockKey) {
@@ -168,11 +184,20 @@ export function BedrockKeyCard({
     refetchInterval: view?.status === 'waitingForGateway' ? 60_000 : 600_000,
   })
 
-  /** Said about the key that's in the vault now. It goes once another one is. */
-  function say(text: string, checkedAt?: string | null) {
-    const current = queryClient.getQueryData<BedrockKey[]>(BEDROCK_KEYS)
-      ?.find((item) => item.endpointId === endpoint.id)
-    setResult({ text, storedAt: current?.key?.storedAt, checkedAt })
+  /**
+   * Said while what the card shows still bears it out: the same key of the same endpoint, and
+   * whatever else the text is about. The card may already show something newer than this answer.
+   */
+  function say(text: string, about: BedrockKey | undefined, stands: (now: BedrockKey) => boolean = () => true) {
+    setResult({
+      text,
+      holds: (now) => now.registeredAt === about?.registeredAt && now.recordedSince === about.recordedSince
+        && now.keySerial === about.keySerial && stands(now),
+    })
+  }
+
+  function sayAboutCurrent(text: string) {
+    say(text, queryClient.getQueryData<BedrockKey[]>(BEDROCK_KEYS)?.find((item) => item.endpointId === endpoint.id))
   }
 
   const act = useMutation({
@@ -184,17 +209,13 @@ export function BedrockKeyCard({
     onMutate: () => setResult(null),
     onSuccess: (updated, action) => {
       show(updated)
-      say(outcome(updated, action), action === 'check' ? updated.check?.checkedAt ?? null : undefined)
+      say(outcome(updated, action), updated, (now) => bearsOut(now, updated, action))
     },
     // An answer can be lost after the change was made, so the card looks instead of assuming.
     onError: () => { void queryClient.invalidateQueries({ queryKey: BEDROCK_KEYS }) },
   })
 
   const said = view ? describeKey(view) : null
-  // Key Vault's times are whole seconds, so the time alone can't tell two keys apart. What AWS said
-  // stands only while the answer it came from does.
-  const stillTrue = result !== null && result.storedAt === view?.key?.storedAt
-    && (result.checkedAt === undefined || result.checkedAt === (view?.check?.checkedAt ?? null))
   // Replacing a key stays possible while its status is unknown, and from one place in the tree, so
   // its dialog survives the status arriving or changing while it's open.
   const actions = said?.actions
@@ -241,7 +262,7 @@ export function BedrockKeyCard({
           const appearance = index === 0 ? 'primary' : 'secondary'
           if (action === 'replace') {
             // Beside the buttons too, in place of whatever was said about the key before.
-            return <StoredKeyActions key={action} endpoint={endpoint} appearance={appearance} onReplaced={view ? say : onMessage} />
+            return <StoredKeyActions key={action} endpoint={endpoint} appearance={appearance} onReplaced={view ? sayAboutCurrent : onMessage} />
           }
           const busy = act.isPending && act.variables === action
           return (
@@ -252,7 +273,7 @@ export function BedrockKeyCard({
           )
         })}
       </div>
-      {view && <Text role="status" size={200} block>{stillTrue ? result.text : ''}</Text>}
+      {view && <Text role="status" size={200} block>{result?.holds(view) ? result.text : ''}</Text>}
       {act.isError && <ErrorState context="action" title="MOSAIC couldn't confirm that this worked" error={act.error} announcementKey={act.submittedAt} />}
       {/* Opened again whenever something starts to need attention. */}
       {said && <Accordion key={said.tone === 'success' ? 'fine' : 'attention'} collapsible
@@ -276,7 +297,10 @@ export function BedrockKeyCard({
       </Accordion>}
       {view && <TurnOnDialog endpoint={endpoint} view={view} open={settingUp}
         onClose={() => setSettingUp(false)}
-        onTurnedOn={(updated) => { show(updated); say('Automatic renewal is on, and MOSAIC stored a first key.') }} />}
+        onTurnedOn={(updated) => {
+          show(updated)
+          say('Automatic renewal is on, and MOSAIC stored a first key.', updated, (now) => now.renewal === 'on')
+        }} />}
     </section>
   )
 }
