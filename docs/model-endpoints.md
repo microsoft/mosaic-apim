@@ -101,9 +101,10 @@ inventory. For the job step by step, see
 | --- | --- | --- |
 | Azure OpenAI or Foundry in commercial Azure, registered by resource ID | On request, and [on a schedule](model-onboarding.md) if you turn that on | The account, its models and its deployments, from Azure Resource Manager. **Reader** on the account for MOSAIC's identity or the chosen connection |
 | The same in Azure Government | On request only | The same three reads, from Azure Government's own Resource Manager. **Reader** on the account for the [Government connection](azure-government.md#configure-a-management-connection)'s service principal |
-| Azure OpenAI or Foundry reached with an API key | No | You declare its deployments. The key can't list them |
+| Azure OpenAI or Foundry reached with an API key | No | You declare its deployments. The key lists what the resource could deploy, not what is deployed |
 | Anthropic API, OpenAI API | On request only, once you [turn it on](#read-a-providers-model-list) for the endpoint | The provider's model list, with the endpoint's own API key. No other permission. An endpoint that [signs in without a key](#sign-in-to-anthropic-without-a-key) has none to read it with |
-| AWS Bedrock, Google Vertex AI | No | You declare the model IDs |
+| AWS Bedrock | On request only, once you [turn it on](#read-awss-model-list) for the endpoint | AWS's list of Anthropic models and inference profiles, with the AWS role that [renews the endpoint's key](#renew-a-bedrock-key-automatically). Two read-only permissions on that role. An endpoint without the role has none to read it with |
+| Google Vertex AI | No | You declare the model IDs |
 | OpenAI-compatible | No | You declare the model IDs. MOSAIC never contacts the endpoint |
 
 **Reader** is the role syncing the endpoint already needs, so Azure discovery asks for nothing more. A
@@ -150,6 +151,51 @@ Turning it on or off is in the audit trail with who did it, and so is every read
 `PATCH /api/v1/model-endpoints/{id}` with `readModelList` set to `true` or `false`, on its own.
 
 This has been tested with test doubles. No list has been read from Anthropic or OpenAI.
+
+### Read AWS's model list
+
+For an AWS Bedrock endpoint, MOSAIC can show which Anthropic models AWS lists in its region, the day each one
+stops working, and which model an inference profile you declared reaches. It signs in to the AWS role that
+[renews the endpoint's key](#renew-a-bedrock-key-automatically), and never sends the API key for this.
+
+1. **Have a role.** Turn on **Renew automatically** for the endpoint's API key, if it isn't on. An endpoint whose
+   key MOSAIC can't renew stays declared-only, and the page says so.
+2. **Turn it on.** Choose **Model discovery**, then **Let MOSAIC read AWS's model list**. MOSAIC names the role
+   and says what is kept, and asks you to confirm.
+3. **Add two permissions to the role** in AWS. The page has the statement to copy:
+
+   ```json
+   {
+     "Effect": "Allow",
+     "Action": ["bedrock:ListFoundationModels", "bedrock:ListInferenceProfiles"],
+     "Resource": "*"
+   }
+   ```
+
+4. Choose **Discover changes**. If AWS refuses, MOSAIC says which permission is missing.
+
+| | |
+| --- | --- |
+| **What is sent** | Two kinds of signed request to `bedrock.<region>.amazonaws.com`, in the endpoint's own region. No API key, and no model runs |
+| **When** | Only when an administrator chooses **Discover changes**. Never on a schedule |
+| **What MOSAIC keeps** | Each Anthropic model's ID, name and status, the day it stops working, and the IDs of AWS's inference profiles that route to it |
+| **What it doesn't keep** | Anything else in the answers, every response header, the AWS session, and your own application inference profiles |
+
+- **Keys made from the role could read the list too,** because a short-term key gets its role's permissions. On a
+  `bedrock-mantle` endpoint, these two are the role's first permissions on AWS's main Bedrock service.
+- **It's turned on for one role.** If another role starts renewing the key, reading is off until someone turns it
+  on again. The new role's first list is a new baseline, because it may belong to another AWS account.
+- **A model has one row,** with its inference profiles inside. A profile you declared is shown on the model AWS says
+  it reaches, not matched by name.
+- **Not on the list as written** can also mean that a `bedrock-mantle` host names a model differently from AWS's list.
+  AWS doesn't say whether the two agree.
+- **A listed model isn't proof that this account can call it.** The rest works as it does
+  [for Anthropic and OpenAI](#read-a-providers-model-list): nothing follows from a read, an incomplete list changes
+  nothing, turning it off keeps the last list, and removing the endpoint deletes it.
+
+To stop, turn it off here, and remove the two permissions from the role in AWS.
+
+This was built from AWS's documentation and tested with doubles. It hasn't run against AWS.
 
 ### What each version shows
 

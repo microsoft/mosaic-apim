@@ -1204,6 +1204,40 @@ def read_model_list(page: Page) -> None:
     wait_for_text("Retirement date added")(page)
 
 
+def open_aws_list(page: Page) -> None:
+    """Open the fictional Bedrock endpoint's Model discovery page, where a role renews its key."""
+
+    open_bedrock_key(page)
+    click_button("Model discovery")(page)
+    wait_for_text("Discover model changes")(page)
+
+
+def confirm_aws_list(page: Page) -> None:
+    """Ask to turn on reading AWS's list, and stop at what it says."""
+
+    open_aws_list(page)
+    page.get_by_role("switch", name=re.compile(r"^Let MOSAIC read AWS")).click()
+    page.get_by_role("dialog").get_by_role("button", name="Turn on").wait_for()
+
+
+def read_aws_list(page: Page) -> None:
+    """Read the invented AWS list twice, and open the declared model to show its profiles."""
+
+    open_aws_list(page)
+    switch = page.get_by_role("switch", name=re.compile(r"^Let MOSAIC read AWS"))
+    switch.wait_for()
+    if not switch.is_checked():
+        switch.click()
+        page.get_by_role("dialog").get_by_role("button", name="Turn on").click()
+    discover = page.get_by_role("button", name="Discover changes", exact=True)
+    discover.click()
+    wait_for_text("First read")(page)
+    discover.click()
+    wait_for_text("End date added")(page)
+    page.get_by_role("button", name=re.compile(r"^Claude Sonnet 5")).click()
+    wait_for_text("Inference profiles for this model")(page)
+
+
 def open_anthropic_endpoint(page: Page) -> None:
     """Register a fictional Anthropic endpoint through the normal API. Never choose Check key."""
 
@@ -2900,6 +2934,14 @@ SHOTS: list[Shot] = [
     Shot(
         "console-model-list", "console", "/models?tab=endpoints", "light",
         "Model endpoints", actions=(read_model_list,), height=1240,
+    ),
+    Shot(
+        "console-bedrock-model-list-turn-on", "console", "/models?tab=endpoints", "light",
+        "Model endpoints", actions=(confirm_aws_list,), height=1100,
+    ),
+    Shot(
+        "console-bedrock-model-list", "console", "/models?tab=endpoints", "light",
+        "Model endpoints", actions=(read_aws_list,), height=1500,
     ),
     # Keep the unapplied key-setting change last, after provider reviews and connection shots.
     Shot(

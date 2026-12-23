@@ -259,6 +259,18 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
+      <img src="images/screenshots/console-bedrock-model-list-turn-on.png" alt="A dialog asking whether to let MOSAIC read AWS's model list, naming the AWS role, what is kept, and the two read-only permissions to add in AWS">
+      <p><b>Read AWS's model list.</b> For Bedrock, MOSAIC signs in to the AWS role that renews the
+      endpoint's key, and sends no API key. The page has the permissions to add.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-bedrock-model-list.png" alt="Table of Anthropic models that AWS lists, one open to show its inference profiles, with one new model and one that stops working on a set day">
+      <p><b>Models AWS lists.</b> See which models AWS offers in the endpoint's region, when each stops
+      working, and which one a declared inference profile reaches.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
       <img src="images/screenshots/console-register-vertex.png" alt="The Google Vertex AI registration form, with a warning that data leaves Azure">
       <p><b>Register Google Vertex AI.</b> Enter the Google project and sign-in
       settings for Gemini. Registering saves them without contacting Google or giving anyone access.</p>

@@ -11,6 +11,7 @@ import random
 import sys
 import uuid
 from collections import OrderedDict, defaultdict
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from itertools import accumulate
@@ -29,6 +30,7 @@ from mosaic_api.integrations.apim.diagnostics import (
     azure_monitor_logger_payload,
 )
 from mosaic_api.integrations.aws_federation import AwsRole, AwsRoleSession, MosaicIdentity
+from mosaic_api.integrations.bedrock_model_list import AwsModel, AwsModelList
 from mosaic_api.integrations.billing_aws import AwsSessionCredentials
 from mosaic_api.integrations.loganalytics import Row
 from mosaic_api.integrations.teams import BOT_ISSUER, BOT_KEYS_URL, BOT_METADATA_URL
@@ -1286,8 +1288,41 @@ def build_key_vault() -> FakeKeyVaultArm:
 class DemoAws:
     """AWS as the demo sees it: one role that lets MOSAIC in, and a check that takes any key.
 
-    No request leaves the process, and the session it gives out signs in nowhere.
+    No request leaves the process, and the session it gives out signs in nowhere. The first read of
+    a region's models is the earlier list. Later ones have a new model and an end date, both on
+    plainly invented models.
     """
+
+    def __init__(self) -> None:
+        self._read: set[str] = set()
+
+    async def read_catalog(
+        self,
+        region: str,
+        credentials: AwsSessionCredentials,
+        allow: Callable[[], Awaitable[None]],
+    ) -> AwsModelList:
+        del credentials
+        await allow()
+        first = region not in self._read
+        self._read.add(region)
+
+        def listed(model_id: str, name: str, ends_on: date | None = None) -> AwsModel:
+            return AwsModel(
+                model_id, name, "LEGACY" if ends_on else "ACTIVE", ends_on,
+                (f"global.{model_id}", f"us.{model_id}"),
+            )
+
+        models = [
+            listed("anthropic.claude-sonnet-5", "Claude Sonnet 5"),
+            listed(
+                "anthropic.claude-example-3", "Claude Example 3",
+                None if first else date(2027, 2, 14),
+            ),
+        ]
+        if not first:
+            models.append(listed("anthropic.claude-example-4", "Claude Example 4"))
+        return AwsModelList(models)
 
     async def identity(self) -> MosaicIdentity:
         return MosaicIdentity(

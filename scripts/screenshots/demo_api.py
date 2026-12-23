@@ -148,6 +148,7 @@ from mosaic_api.integrations.aoai.writer import ModelDeploymentWriter
 from mosaic_api.integrations.apim import ApimClient, ApimWriter, ArmClient
 from mosaic_api.integrations.apim.credentials import ApimCredentialClient, ApimKeyManager
 from mosaic_api.integrations.apim.model_apis import CURATED_SHAPE_VERSION, default_names
+from mosaic_api.integrations.bedrock_list_source import BedrockListSource
 from mosaic_api.integrations.email import EmailAccessResult, EmailMessage, EmailSendResult
 from mosaic_api.integrations.graph import DirectoryPhoto, FakeGroupManagement
 from mosaic_api.integrations.graph.fake import FakeDirectoryLookup
@@ -1080,6 +1081,12 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
                 DemoModelLists().read,
                 endpoints.provider_key,
                 endpoints.provider_secret,
+                state.model_endpoint_repository.get_endpoint,
+            ),
+            BedrockListSource(
+                demo_aws.session,
+                demo_aws.read_catalog,
+                endpoints.renewal_role,
                 state.model_endpoint_repository.get_endpoint,
             ),
         ],
@@ -4381,10 +4388,11 @@ def build_settings(cors_origins: list[str]) -> Settings:
 
 
 class DemoModelLists:
-    """Stands in for a provider's model list. It sends nothing, and every date is invented.
+    """Stands in for a provider's model list. It sends nothing.
 
     The first read of an address is the earlier list. Later ones have a new model, and a
-    retirement date that wasn't there before.
+    retirement date that wasn't there before. Both are on plainly invented models, so a picture
+    never says something about a real one that isn't so.
     """
 
     def __init__(self) -> None:
@@ -4401,22 +4409,20 @@ class DemoModelLists:
         first = origin not in self._read
         self._read.add(origin)
         if listing.model_format != "Anthropic":
-            return ModelList([ListedModel("gpt-4.1", released_on=date(2026, 1, 15))])
+            return ModelList([ListedModel("gpt-4.1")])
         models = [
-            ListedModel("claude-opus-5-6", "Claude Opus 5.6", "active", date(2026, 10, 6)),
-            ListedModel("claude-sonnet-5-6", "Claude Sonnet 5.6", "active", date(2026, 10, 6)),
-            ListedModel("claude-haiku-5-5", "Claude Haiku 5.5", "active", date(2026, 8, 4)),
-            ListedModel("claude-sonnet-4-5", "Claude Sonnet 4.5", "active", date(2025, 9, 29))
+            ListedModel("claude-opus-5-6", "Claude Opus 5.6", "active"),
+            ListedModel("claude-sonnet-5-6", "Claude Sonnet 5.6", "active"),
+            ListedModel("claude-haiku-5-5", "Claude Haiku 5.5", "active"),
+            ListedModel("claude-example-3", "Claude Example 3", "active")
             if first
             else ListedModel(
-                "claude-sonnet-4-5", "Claude Sonnet 4.5", "deprecated", date(2025, 9, 29),
+                "claude-example-3", "Claude Example 3", "deprecated", None,
                 date(2026, 12, 1), date(2027, 2, 14),
             ),
         ]
         if not first:
-            models.insert(
-                0, ListedModel("claude-fable-5-2", "Claude Fable 5.2", "active", date(2026, 12, 15))
-            )
+            models.insert(0, ListedModel("claude-example-4", "Claude Example 4", "active"))
         return ModelList(models)
 
 

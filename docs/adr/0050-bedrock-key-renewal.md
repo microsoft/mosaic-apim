@@ -110,6 +110,10 @@ the key itself with renewal on. It never sends one to a `bedrock-runtime` host f
 
 ### One role for one endpoint
 
+**Amended by [ADR 0052](0052-bedrock-model-lists.md) on 23 December 2026.** The role was to do one thing, make
+one endpoint's keys. It may now also read AWS's model list for that same endpoint, once an administrator turns
+that on. The refusals below haven't changed.
+
 AWS sees the same MOSAIC identity for every endpoint, so it can't keep them apart. MOSAIC refuses a
 role that another endpoint or a billing connection already uses, and refuses a billing connection a role
 that makes keys. Both sides ask under one lease, so neither can slip past the other.
@@ -123,7 +127,7 @@ renewal takes the role in between, both have it until someone changes one of the
 
 The console writes both policies to paste in AWS. The trust policy names this tenant's sign-in address,
 the audience and MOSAIC's identity by ID. The permissions policy allows short-term keys, for the declared
-models, in one region.
+models, in one region. While reading AWS's model list is on, it also has the two read-only actions for that.
 
 ### When two things happen at once
 
