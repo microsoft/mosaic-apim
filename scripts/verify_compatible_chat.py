@@ -92,6 +92,11 @@ CALLER_HEADERS = {
     "OpenAI-Organization": "caller-organization",
     "OpenAI-Project": "caller-project",
 }
+# One grey pixel, for a call with an image in it.
+PICTURE = (
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklE"
+    "QVR42mNgAAAAAgAB5Sfe/AAAAABJRU5ErkJggg=="
+)
 FORBIDDEN = {name.lower() for name in CALLER_HEADERS} | {
     "ocp-apim-subscription-key",
     "api-key",
@@ -398,12 +403,27 @@ class Proof:
     async def refused_before_forwarding(self) -> str:
         await self.stub.seen()
         image = {"type": "image_url", "image_url": {"url": "https://example.com/image.png"}}
+        text = {"type": "text", "text": "hello"}
+
+        def message(**fields: Any) -> tuple[set[int], dict[str, Any]]:
+            return {400}, {"messages": [{"role": "user", **fields}]}
+
         cases: dict[str, tuple[set[int], dict[str, Any]]] = {
             "no key": ({401, 403}, {"key": None}),
             "another model": ({403}, {"model": "pretend/model-1"}),
             "an unknown field": ({400}, {"web_search_options": {}}),
-            "a remote image": ({400}, {"messages": [{"role": "user", "content": [image]}]}),
+            "a remote image": message(content=[image]),
             "a tool the provider runs": ({400}, {"tools": [{"type": "web_search"}]}),
+            # A server that ignores case in names could use the second of each pair.
+            "a second content": message(content="hello", Content=[image]),
+            "a second type on a part": message(content=[{**text, "Type": "image_url"}]),
+            "a second address on an image": message(
+                content=[{**image, "image_url": {"url": PICTURE, "URL": "https://example.com/a"}}]
+            ),
+            "a second type on a tool": (
+                {400},
+                {"tools": [{"type": "function", "function": {"name": "a"}, "Type": "web_search"}]},
+            ),
             "another operation": ({404}, {"path": "/v1/embeddings"}),
         }
         for label, (statuses, call) in cases.items():
@@ -411,6 +431,45 @@ class Proof:
             require(status in statuses, f"A call with {label} got {status}.")
         require(not await self.stub.seen(), "A refused call reached the backend.")
         return f"{len(cases)} kinds of call were refused, and none reached the backend."
+
+    async def ordinary_fields_arrive(self) -> str:
+        """The fields ordinary clients send, to notice a check that refuses too much."""
+
+        call = {"id": "call", "type": "function", "function": {"name": "look", "arguments": "{}"}}
+        schema = {"type": "object", "properties": {"id": {}, "ID": {}}}
+        text = json.dumps(
+            {
+                "model": MODEL,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "hello"},
+                            {"type": "image_url", "image_url": {"url": PICTURE, "detail": "low"}},
+                        ],
+                    },
+                    # Sent back as a server gave it, with its unused fields.
+                    {
+                        "role": "assistant",
+                        "content": None,
+                        "refusal": None,
+                        "audio": None,
+                        "reasoning": "Because.",
+                        "tool_calls": [call],
+                    },
+                    {"role": "tool", "tool_call_id": "call", "content": "done"},
+                ],
+                "tools": [
+                    {"type": "function", "function": {"name": "look", "parameters": schema}}
+                ],
+                "tool_choice": {"type": "function", "function": {"name": "look"}},
+            }
+        )
+        response, arrived = await self.raw(text)
+        require(response.status_code == 200, f"An ordinary call got {response.status_code}.")
+        require(len(arrived) == 1, f"One call arrived at the backend {len(arrived)} times.")
+        require(arrived[0]["restOfBody"] == digest(text), "Something in the call changed.")
+        return "A call with an image, a tool and a replayed answer arrived as it was sent."
 
     async def streams_in_pieces(self) -> str:
         started, arrivals = time.monotonic(), []
@@ -768,6 +827,7 @@ async def run(args: argparse.Namespace) -> int:
             log = GatewayLog(http, credential, resource.canonical)
             await step(CHECKS[0], "Only the gateway's key arrives", proof.only_the_gateways_key)
             await step(CHECKS[0], "Bad calls stop at the gateway", proof.refused_before_forwarding)
+            await step(CHECKS[0], "Ordinary calls get through", proof.ordinary_fields_arrive)
             await step(CHECKS[0], "Streams aren't buffered", proof.streams_in_pieces)
             await step(CHECKS[1], "Redirects aren't followed", proof.redirect_is_not_followed)
             await certificate_step(report, proof, fixture, args.mismatched_host, log)

@@ -5,6 +5,7 @@
 - [Verifying a real gateway](#verifying-a-real-gateway)
 - [Models outside Azure](#models-outside-azure)
 - [Pools and US-only models that set a field](#pools-and-us-only-models-that-set-a-field)
+- [Putting a policy back](#putting-a-policy-back)
 - [Verifying a promotion](#verifying-a-promotion)
 - [Verifying a self-hosted runtime](#verifying-a-self-hosted-runtime)
 - [Entra-backed center evidence](#entra-backed-center-evidence)
@@ -265,7 +266,7 @@ field to or that names a field twice.
 
 | Format | Check | Result |
 | --- | --- | --- |
-| OpenAI-compatible | Calls reach only the approved host | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
+| OpenAI-compatible | Calls reach only the approved host | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22). The request check changed later, and [ran on 23 December](#chat-request-check-proof-2026-12-23) |
 | OpenAI-compatible | The key can't be sent anywhere else | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
 | OpenAI-compatible | Token limits and usage | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
 | OpenAI API | The three checks above, which it shares | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22), with the OpenAI-compatible policy |
@@ -336,6 +337,32 @@ before, and none had changed.
 documentation. Other tiers weren't tried, and the gateway held the key for the run instead of reading it
 from Key Vault.
 
+<a id="chat-request-check-proof-2026-12-23"></a>
+
+### The OpenAI-compatible request check, 23 December 2026
+
+After the two runs above, MOSAIC began to refuse
+[field names written in another case](model-endpoints.md#openai-compatible-endpoints), such as a second
+`Content`. `scripts\verify_compatible_chat.py --provider openAi`, at commit `9b05cf3`, then ran against the
+same Developer-tier gateway from 15:19 to 15:24 UTC, with the pretend model behind it. API Management
+accepted the policy with the new check:
+
+| What was sent | What the gateway did |
+| --- | --- |
+| A message with a second `Content`, a text part with a second `Type`, an image with a second `URL`, and a tool with a second `Type` | Each got a `400`, and none reached the model |
+| The six kinds of bad call from [22 December](#compatible-chat-proof-2026-12-22) | It refused each again, and none reached the model |
+| An ordinary call with an image, a tool, and an earlier answer sent back with its unused fields | It arrived unchanged as text |
+
+The streaming, redirect, token and streamed-usage steps passed again. The certificate step was skipped.
+The run used the policy for the OpenAI API. OpenAI-compatible endpoints get the same request check.
+
+Afterward, everything it added was gone. The gateway and its resource group held the same 60 items as
+before, and none had changed.
+
+**What this doesn't show.** No server that ignores case was called, so what one would do with a second
+field comes from its code and documentation. The run sent four of the shapes the new check refuses, and
+offline tests cover the rest. Other tiers weren't tried.
+
 ## Pools and US-only models that set a field
 
 A pool can set `model` in a request, and US-only processing sets `inference_geo`
@@ -390,6 +417,57 @@ none had changed.
 
 **What this doesn't show.** No provider or model was called, and other tiers weren't tried. US-only
 processing on a published model outside a pool uses the same code, but wasn't run on its own.
+
+## Putting a policy back
+
+**[Confirmed on one gateway, 23 December 2026](#policy-round-trip-proof-2026-12-23).** If an apply fails,
+MOSAIC could put back the policy that was live by writing the text it read before it started. That works
+only if API Management accepts the text it returned and then returns the same text again.
+`scripts\verify_policy_round_trip.py` checks that on a real gateway:
+
+| Check | What has to happen |
+| --- | --- |
+| `modelRoundTrip`, `poolRoundTrip` | A governed model's policy, and a governed pool's, are saved and read. A policy that refuses every call replaces each one, then the text that was read goes back. API Management accepts it, and a second read equals the first, character for character |
+| `refusal` | API Management refuses a fragment that can't compile. Under a new name it keeps nothing, and as an update it leaves the previous fragment as it was |
+
+It calls no model and no API. It writes two APIs, three backends and two policy fragments, tries a third
+fragment that should be refused, and deletes them all. Every name starts with `mosaic-proof-recovery`, and
+it refuses to start if one exists. The APIs have no operations and no subscription, so nobody can call
+them, and the backends' address can't exist. If the gateway has MOSAIC's budget lists, the temporary
+policies refer to them, and the script never changes them.
+
+Use a non-production gateway. Sign in with `az login` as someone who can write to it. Without `--run`, the
+script only reads:
+
+```powershell
+python scripts\verify_policy_round_trip.py --gateway <api-management-resource-id>
+python scripts\verify_policy_round_trip.py --gateway <api-management-resource-id> --run --report result.json
+```
+
+If it's killed before it finishes, run it with `--remove` in place of `--run`. The report has no policy
+text and no identifiers, but what it prints can contain them. Record each result here with its date.
+
+<a id="policy-round-trip-proof-2026-12-23"></a>
+
+### Putting a policy back, 23 December 2026
+
+`scripts\verify_policy_round_trip.py`, at commit `097c0d3`, ran against one non-production API Management
+gateway on the Developer tier, from 15:28 to 15:33 UTC. All three checks passed:
+
+| Check | What the gateway did |
+| --- | --- |
+| `modelRoundTrip` | It returned the governed model's policy laid out differently, but otherwise the same. It accepted that text back, and a second read equalled the first, character for character. That took 10 seconds from the policy that refuses every call |
+| `poolRoundTrip` | The same for a governed pool's policy, in 16 seconds |
+| `refusal` | It refused a fragment that can't compile, with the code `ValidationError`. Under a new name that took 15 seconds, and nothing was kept. As an update to a live fragment, it left the previous one unchanged |
+
+- **Removal took more than one try.** Some sign-in requests timed out, and API Management briefly refused to
+  delete two backends because a deleted API's policy still used them. The script's later tries removed
+  everything it had written.
+- **The gateway had only some of MOSAIC's budget lists.** The policies referred to those, and held an empty
+  list in place of each of the others.
+
+**What this doesn't show.** It was one gateway on one tier. No call went through a policy that was put back,
+so this shows that API Management saves and returns the text, not how soon or how well it serves it.
 
 ## Verifying a promotion
 
