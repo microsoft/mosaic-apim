@@ -49,8 +49,11 @@ export interface BedrockKeyFailure {
 
 export interface BedrockKey {
   endpointId: string
-  /** When the endpoint was registered. One that's removed and registered again has the same ID. */
-  registeredAt: string
+  /**
+   * When the endpoint was registered. One that's removed and registered again has the same ID.
+   * Missing in an answer from the API release before this one.
+   */
+  registeredAt?: string
   /** When the key's record was made. Null until the first save. */
   recordedSince: string | null
   /** Which save of that record this shows. It only goes up. */
