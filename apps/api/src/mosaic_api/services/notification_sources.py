@@ -241,7 +241,11 @@ class NotificationSourceService:
                 "rolledBack",
                 "rollbackFailed",
                 "interrupted",
-            } and current.runtime.status in {"failed", "unknown"}
+            } and (
+                current.runtime.status in {"failed", "unknown"}
+                # The earlier access is back, so only what this run was to add or change is missing.
+                or (run.status == "rolledBack" and current.runtime.status == "pending")
+            )
             if not ready and not failed:
                 continue
             await self._repository.append_event(
