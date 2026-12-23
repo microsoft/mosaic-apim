@@ -26,6 +26,7 @@ describe('tagNamed', () => {
     const others = [tag({}), tag({ key: 'team', label: 'Équipe' })]
     for (const label of ['Department', ' DEPARTMENT ', 'department']) expect(tagNamed(label, others)?.key).toBe('department')
     expect(tagNamed('E\u0301quipe', others)?.key).toBe('team')
+    expect(tagNamed('STRASSE', [tag({ key: 'street', label: 'Straße' })])?.key).toBe('street')
     for (const label of ['', ' ', 'Departments', 'Equipe']) expect(tagNamed(label, others)).toBeUndefined()
   })
 })

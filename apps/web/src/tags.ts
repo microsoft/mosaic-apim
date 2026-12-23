@@ -52,7 +52,8 @@ export function cleanTag(tag: TagDefinition): TagDefinition {
   }
 }
 
-const sameName = (label: string) => label.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
+// Upper case first, so that "straße" and "STRASSE" match here as they do in the API.
+const sameName = (label: string) => label.normalize('NFKC').trim().replace(/\s+/g, ' ').toUpperCase().toLowerCase()
 
 /** The other tag with this name, if there is one. Reports, filters and exports show only the name. */
 export function tagNamed(label: string, others: TagDefinition[]) {
