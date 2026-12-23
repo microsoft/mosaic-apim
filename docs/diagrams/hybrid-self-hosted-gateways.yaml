@@ -9,7 +9,7 @@ canvas: {width: 2000, height: 1330, icon_size: 88}
 
 groups:
   - {x: 30, y: 40, w: 1940, h: 500, title: Azure, subtitle: "Management, and the default gateway"}
-  - {x: 30, y: 660, w: 620, h: 460, title: Private Azure network, subtitle: "AKS; live proof pending"}
+  - {x: 30, y: 660, w: 620, h: 460, title: Private Azure network, subtitle: "AKS; proven live"}
   - {x: 690, y: 660, w: 620, h: 460, style: gray, title: On-premises, subtitle: "Same pattern; not proven yet"}
   - {x: 1350, y: 660, w: 620, h: 460, style: gray, title: Another cloud, subtitle: "Same pattern; not proven yet"}
 
