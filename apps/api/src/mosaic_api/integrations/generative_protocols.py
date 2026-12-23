@@ -127,6 +127,7 @@ STREAM_USAGE_PROVIDERS: frozenset[str] = frozenset({"openAi"})
 
 TOKEN_POLICIES_PROOF = "tokenPolicies"
 _CHAT_PROOF = "compatible-chat-proof-2026-12-22"
+_STREAM_USAGE_PROOF = "openai-stream-usage-proof-2026-12-23"
 RUNTIME_PROOFS: tuple[RuntimeProof, ...] = (
     RuntimeProof(
         "forwarding",
@@ -150,13 +151,14 @@ RUNTIME_PROOFS: tuple[RuntimeProof, ...] = (
         "The gateway counts tokens, streamed and not, so limits and cost reports work.",
         record=_CHAT_PROOF,
     ),
-    # The recorded run forwarded every request body as it was sent, so it doesn't cover this edit.
+    # The run above forwarded every request body as it was sent, so this edit has a run of its own.
     RuntimeProof(
         "streamUsage",
         "openAiChat",
         "Streamed calls report their tokens",
         "The gateway asks for token counts on a streamed call, and changes nothing else the "
         "caller sent.",
+        record=_STREAM_USAGE_PROOF,
         providers=STREAM_USAGE_PROVIDERS,
     ),
     RuntimeProof(

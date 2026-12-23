@@ -19,7 +19,7 @@ providers are built. [ADR 0034](adr/0034-next-model-providers.md) records which 
 | Microsoft Foundry | Yes | Yes | Yes | Yes |
 | AWS Bedrock, Claude only | Yes | [Two exact routes](model-publishing.md#standalone-bedrock) | Yes | No |
 | Anthropic API, Claude only | Yes | [Yes](model-publishing.md#claude-from-the-anthropic-api) | Yes | No |
-| OpenAI API | Yes | [Reviewed; Apply waits for one check](model-publishing.md#models-from-the-openai-api) | No | No |
+| OpenAI API | Yes | [Yes](model-publishing.md#models-from-the-openai-api) | No | No |
 | Google Vertex AI, Gemini 3.8 Flash | Yes | Built, waiting for proof | No | No |
 | OpenAI-compatible endpoint | Yes | Yes | No | No |
 
@@ -79,8 +79,10 @@ more than any other choice, so reuse one if you can.
   `vertexGemini` has a policy that waits for its proofs. The parts particular to the last two are in
   `integrations/chat_policy.py` and `integrations/vertex_policy.py`.
 - **A provider that leaves token counts out of a stream needs:** a place in `STREAM_USAGE_PROVIDERS`.
-  The gateway then asks for them, as `integrations/stream_usage.py` does for the OpenAI API, and Apply
-  waits for the `streamUsage` proof ([ADR 0045](adr/0045-openai-api.md)).
+  The gateway then asks for them, as `integrations/stream_usage.py` does for the OpenAI API. The
+  [recorded gateway run](verification.md#openai-stream-usage-proof-2026-12-23) covers what the gateway
+  does, so check first that the provider accepts the field and ends its streams the same way
+  ([ADR 0045](adr/0045-openai-api.md)).
 - **A new shape needs:** a fixed list of operations
   ([ADR 0010](adr/0010-publishing-models-into-apim.md)), the backend address, the headers it takes,
   and where a response reports tokens. MOSAIC doesn't translate between shapes

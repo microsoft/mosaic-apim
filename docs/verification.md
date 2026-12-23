@@ -220,8 +220,8 @@ hold access through a group. No live result is recorded for this yet.
 
 ## Models outside Azure
 
-Apply opens for an OpenAI-compatible endpoint or Vertex AI only when each check below has evidence
-from a real gateway ([ADR 0037](adr/0037-forwarding-to-openai-compatible-endpoints.md)). Offline
+Apply opens for the OpenAI API, an OpenAI-compatible endpoint or Vertex AI only when each check below has
+evidence from a real gateway ([ADR 0037](adr/0037-forwarding-to-openai-compatible-endpoints.md)). Offline
 tests don't count. To confirm a check, add its dated result here with an anchor, and name that
 anchor in `RUNTIME_PROOFS`.
 
@@ -253,7 +253,7 @@ field to or that names a field twice.
 | OpenAI-compatible | The key can't be sent anywhere else | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
 | OpenAI-compatible | Token limits and usage | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
 | OpenAI API | The three checks above, which it shares | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
-| OpenAI API | Streamed calls report their tokens | Not run |
+| OpenAI API | Streamed calls report their tokens | [Confirmed, 23 December 2026](#openai-stream-usage-proof-2026-12-23) |
 | Vertex AI | Calls reach only Google | Not run |
 | Vertex AI | Keyless sign-in to Google | Not run |
 | Vertex AI | Token limits and usage | Not run |
@@ -282,6 +282,35 @@ Afterward, everything it added was gone, and nothing else on the gateway had cha
 tried; Microsoft documents the token policies for them. The key was held by the gateway for the run
 and not read from Key Vault, which is how other key-based publications already work. The gateway
 didn't have MOSAIC's budget lists, so the policy ran with empty ones.
+
+<a id="openai-stream-usage-proof-2026-12-23"></a>
+
+### Streamed calls to the OpenAI API, 23 December 2026
+
+`scripts\verify_compatible_chat.py --provider openAi`, at commit `1ca3c81`, ran against the same
+Developer-tier gateway from 02:36 to 02:43 UTC. It used the policy MOSAIC writes for the OpenAI API at
+`74edc20`, with the pretend model behind it. **Streamed calls report their tokens** passed every step:
+
+| What was sent | What the gateway did |
+| --- | --- |
+| A streamed call that didn't ask for token counts | It added `stream_options.include_usage`. The rest arrived unchanged as text, including a message that is only a timestamp, an escaped letter, `1.0` and unusual spacing. The stream ended with the counts and an empty `choices` list |
+| Streamed calls with other stream options, with counts turned off, or with `null` options | The other options arrived, and the counts were turned on. Nothing else changed |
+| An ordinary call, one with streaming off, and one that already asked | Each arrived character for character |
+| Streamed calls whose `stream_options` isn't an object, and calls that named `stream` twice, in either order | Each got a `400`, and none reached the model |
+
+The forwarding and token steps from the run above passed again with this policy. Streamed calls were
+logged with their exact token counts.
+
+**The certificate step was skipped**, so this run doesn't confirm **The key can't be sent anywhere else**.
+Its redirect step passed. That check rests on the run of 22 December, whose certificate settings the
+OpenAI API shares.
+
+Afterward, everything it added was gone. The gateway and its resource group held the same 60 items as
+before, and none had changed.
+
+**What this doesn't show.** Nothing was sent to OpenAI, so how it answers the added field comes from its
+documentation. Other tiers weren't tried, and the gateway held the key for the run instead of reading it
+from Key Vault.
 
 ## Pools and US-only models that set a field
 

@@ -323,9 +323,9 @@ own, with governed access. Callers send Chat Completions requests to `/v1/chat/c
 gateway, with the same [limits on what they can send](model-endpoints.md#openai-compatible-endpoints) as
 for any OpenAI-compatible provider.
 
-**You can review a publication today, but not apply it.** Three of its four gateway checks are confirmed.
-The fourth, **Streamed calls report their tokens**, [hasn't been run](verification.md#models-outside-azure)
-on a real gateway, so the review says **Not proven** and Apply stays off.
+**The gateway's part is proven with a pretend model.** All four of its
+[gateway checks](verification.md#models-outside-azure) are confirmed, so you can apply a reviewed
+publication. No check has called OpenAI itself, so try the first one outside production.
 
 **Streamed calls are counted.** OpenAI leaves token counts out of a stream unless the caller asks. When
 a caller streams and hasn't asked, the gateway sets `stream_options.include_usage` for them. Everything

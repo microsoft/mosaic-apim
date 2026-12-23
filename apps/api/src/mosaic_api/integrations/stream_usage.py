@@ -17,8 +17,9 @@ and hasn't already. It's a named exception to MOSAIC's rule that a request body 
 The new text is worked out once, before the limits, and set after them. So nothing in between may
 change the body.
 
-To use it for another provider, add the provider to ``STREAM_USAGE_PROVIDERS``. That also makes the
-provider need the ``streamUsage`` proof before Apply opens.
+To use it for another provider, add the provider to ``STREAM_USAGE_PROVIDERS``. That also lists the
+``streamUsage`` proof for it. The recorded run covers what the gateway does to the call, with a
+pretend model, so check first that the provider accepts the field and ends its streams the same way.
 """
 
 import xml.etree.ElementTree as ET

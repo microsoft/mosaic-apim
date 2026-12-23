@@ -2,7 +2,7 @@
 
 These run the rendered policy in ``policy_double``, which copies how JSON.NET rewrites a timestamp.
 The same expression was also compiled as C# and run against JSON.NET 13 on a workstation. Neither is
-a gateway, so a real one still has to show it: that's the ``streamUsage`` proof.
+a gateway. What a real one did is recorded in docs/verification.md, as the ``streamUsage`` proof.
 """
 
 import html
@@ -324,7 +324,7 @@ def test_the_generic_provider_still_forwards_the_body_as_it_was_sent() -> None:
 
 
 def test_a_provider_that_uses_it_needs_its_own_proof() -> None:
-    """The recorded gateway run forwarded every body unchanged, so it doesn't cover the edit."""
+    """The compatible provider's run forwarded every body unchanged, so it can't cover this."""
 
     generic = {proof.key for proof in runtime_proofs("openAiCompatible")}
     for provider in STREAM_USAGE_PROVIDERS:

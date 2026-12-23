@@ -1,8 +1,8 @@
 # ADR 0045: GPT models from the OpenAI API
 
-**Status:** Accepted. Tested offline against doubles of Key Vault and API Management. No call has been
-made to OpenAI. Apply stays off until a real gateway has
-[passed one more check](../verification.md#models-outside-azure).
+**Status:** Accepted. Tested offline against doubles of Key Vault and API Management. The gateway's part is
+[proven on a real gateway](../verification.md#openai-stream-usage-proof-2026-12-23) with a pretend model, so
+Apply is open. No call has been made to OpenAI.
 
 **Builds on:** [ADR 0034](0034-next-model-providers.md), which chose this provider,
 [ADR 0037](0037-forwarding-to-openai-compatible-endpoints.md) for forwarding Chat Completions,
@@ -73,8 +73,8 @@ The check is the one pools and US-only processing use. It's described in
 
 **Apply waits for proof of that step.** The [recorded gateway run](../verification.md#compatible-chat-proof-2026-12-22)
 confirmed forwarding, key safety and token counting, with bodies forwarded unchanged. It didn't cover
-an edited one. So `openAi` needs a fourth check, `streamUsage`, and Apply stays off until a real gateway
-passes it.
+an edited one. So `openAi` needs a fourth check, `streamUsage`. A real gateway
+[passed it](../verification.md#openai-stream-usage-proof-2026-12-23) on 23 December 2026, which opened Apply.
 
 **Administrators enter the prices**, under the `openai` cloud. MOSAIC recognizes the hosts but ships no
 prices for them.
