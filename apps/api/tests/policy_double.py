@@ -13,7 +13,7 @@ import hashlib
 import json
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from functools import lru_cache
@@ -24,6 +24,7 @@ from apim_double import _csharp_tokens, expression_error
 Scope = dict[str, Any]
 Node = Callable[[Scope], Any]
 _TYPES = {"string", "bool", "int", "Jwt"}
+_JSON_TYPES: dict[str, type] = {"JObject": dict, "JArray": list}
 _IGNORE_CASE = "OrdinalIgnoreCase"
 
 
@@ -134,6 +135,11 @@ class _Json:
             raise TypeError(f"{self.kind} has no member {name!r}")
         return _Json(self.value[name]) if name in self.value else None
 
+    def __iter__(self) -> "Iterator[_Json]":
+        if not isinstance(self.value, list):
+            raise TypeError(f"Only an array's items are modelled, not those of {self.kind}")
+        return (_Json(item) for item in self.value)
+
     def properties(self) -> list[_Named]:
         return [_Named({"Name": name}) for name in self.value]
 
@@ -179,7 +185,10 @@ _STRING: dict[str, Callable[..., Any]] = {
     "ToLowerInvariant": lambda text: text.lower(),
     "Replace": lambda text, old, new: text.replace(old, new),
 }
-_LIST: dict[str, Callable[..., Any]] = {"Contains": lambda items, wanted: wanted in items}
+_LIST: dict[str, Callable[..., Any]] = {
+    "Contains": lambda items, wanted: wanted in items,
+    "Any": lambda items, test: any(_truth(test(item)) for item in items),
+}
 _DICT: dict[str, Callable[..., Any]] = {
     "ContainsKey": lambda items, key: key in items,
     "GetValueOrDefault": lambda items, key, default="": _first(items, key, default),
@@ -256,6 +265,7 @@ def _member(target: Any, name: str) -> Any:
             "HasValues": bool(target.value),
             "ToString": target.written,
             "Properties": target.properties,
+            "Any": lambda test: _LIST["Any"](target, test),
         }[name]
     if name == "Length":
         return len(target)
@@ -295,6 +305,20 @@ def _added(left: Any, right: Any) -> Any:
 
 def _cast(value: Any) -> Any:
     return value.value if isinstance(value, _Json) else value
+
+
+def _is(value: Any, kind: str) -> bool:
+    """Whether a value is a ``Jwt``, or JSON that JSON.NET holds as a ``JObject`` or ``JArray``."""
+
+    if kind == "Jwt":
+        return isinstance(value, Jwt)
+    return isinstance(value, _Json) and isinstance(value.value, _JSON_TYPES[kind])
+
+
+def _json_cast(value: Any, kind: str) -> Any:
+    if value is not None and not _is(value, kind):
+        raise TypeError(f"{value!r} isn't a {kind}")
+    return value
 
 
 def _joined(left: Node, right: Node, do: Callable[..., Any]) -> Node:
@@ -485,6 +509,12 @@ class _Parser:
     # -- expressions, loosest first --
 
     def expression(self) -> Node:
+        if self._peek(1) == "=" and self._peek(2) == ">":
+            given = self._next()
+            self._need("=")
+            self._need(">")
+            body = self.expression()
+            return lambda scope: lambda item: body({**scope, given: item})
         test = self._either()
         if not self._take("?"):
             return test
@@ -518,8 +548,11 @@ class _Parser:
     def _compare(self) -> Node:
         left = self._sum()
         if self._take("as"):
-            self._next()
-            return left
+            wanted = self._next()
+            return lambda scope: value if _is(value := left(scope), wanted) else None
+        if self._take("is"):
+            kind = self._next()
+            return lambda scope: _is(left(scope), kind)
         for symbol, compare in _COMPARISONS:
             if self._take(*symbol):
                 return _joined(left, self._sum(), compare)
@@ -544,6 +577,11 @@ class _Parser:
             self._at += 3
             operand = self._unary()
             return lambda scope: _cast(operand(scope))
+        if self._peek() == "(" and self._peek(1) in _JSON_TYPES and self._peek(2) == ")":
+            kind = self._peek(1)
+            self._at += 3
+            json_operand = self._unary()
+            return lambda scope: _json_cast(json_operand(scope), kind)
         return self._postfix(self._primary())
 
     def _arguments(self, end: str) -> list[Node]:
@@ -573,7 +611,8 @@ class _Parser:
             return value
         token = self._next()
         if token == "new":
-            self._next()
+            if self._peek() != "[":
+                self._next()
             self._need("[")
             self._need("]")
             self._need("{")
