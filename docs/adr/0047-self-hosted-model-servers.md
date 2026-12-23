@@ -1,4 +1,4 @@
-# ADR (next number): Approve one private model server for one self-hosted gateway
+# ADR 0047: Approve one private model server for one self-hosted gateway
 
 **Status:** Accepted
 

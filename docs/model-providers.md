@@ -116,7 +116,7 @@ themselves to the gateway, and a caller's credential must never reach the provid
 - **No key:** NVIDIA NIM doesn't check one. MOSAIC accepts that only for a self-hosted server, and only
   with something else that keeps callers out: a client certificate the gateway presents, or a network
   boundary that a proof run measures
-  ([decision record](adr/next-self-hosted-model-servers.md)).
+  ([decision record](adr/0047-self-hosted-model-servers.md)).
 - **A new provider needs:** one of those, or a new mode. Google, OpenAI and Anthropic each document
   swapping an Entra token for a short-lived token of their own, so no key has to be stored. To add one,
   describe its calls as a `TokenExchange` in `integrations/token_exchange.py`. Google's is in

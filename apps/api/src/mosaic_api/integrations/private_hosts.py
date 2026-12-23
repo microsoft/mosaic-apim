@@ -3,7 +3,7 @@
 :func:`mosaic_api.integrations.generative_protocols.admit_custom_chat_url` accepts only public
 hosts, and nothing here loosens it. This is a second, separate rule for a server an administrator
 approves for one self-hosted gateway: an exact host and port, never a pattern or a range. The
-decision record is ``docs/adr/next-self-hosted-model-servers.md``.
+decision record is ``docs/adr/0047-self-hosted-model-servers.md``.
 
 An address is read as text and accepted only in its one plain spelling, because URL parsers
 disagree about the others: some read ``0x7f.1`` or ``2130706433`` as loopback. Names are never

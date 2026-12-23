@@ -261,4 +261,4 @@ The gateway never follows a redirect, so an approved server can't send a call on
 > MOSAIC can't tell those from a model server's, or see that a name leads to one. Let the gateway reach
 > only the approved address.
 
-[The decision record](adr/next-self-hosted-model-servers.md) explains why it works this way.
+[The decision record](adr/0047-self-hosted-model-servers.md) explains why it works this way.
