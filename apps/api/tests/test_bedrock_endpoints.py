@@ -103,9 +103,9 @@ BEDROCK_DECL = DeclaredDeploymentCreate(
 )
 LABEL = f"{BEDROCK_ID} on bedrock-east"
 NOT_CONFIRMED = (
-    "The gateway can read this endpoint's API key from Key Vault, but MOSAIC doesn't send keys to "
-    "AWS, so it can't confirm that AWS accepts it. The first request through the pool shows "
-    "whether it does."
+    "The gateway can read this endpoint's API key from Key Vault. That doesn't show that AWS "
+    "accepts the key: the first request through the pool does, and the endpoint's page says "
+    "whether MOSAIC has asked AWS."
 )
 OUTSIDE_AZURE = "outside Azure, so AWS processes the requests it serves, prompts included."
 CROSS_REGION = (
@@ -413,8 +413,8 @@ class TestRegistration:
         assert endpoint.access.can_read is False
         assert endpoint.access.evaluation == AccessEvaluation.NOT_EVALUATED
         assert endpoint.access.message == (
-            "MOSAIC read the Bedrock API key from Key Vault. It doesn't send keys to AWS to check "
-            "them, so an authorized gateway request is what tells whether AWS accepts it."
+            "MOSAIC read the Bedrock API key from Key Vault. What AWS and each gateway did with it "
+            "is under API key."
         )
 
     async def test_a_host_is_registered_once(self, world: KeyWorld) -> None:
