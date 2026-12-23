@@ -304,9 +304,33 @@ def test_what_a_deeply_nested_body_got_is_only_reported() -> None:
     for reply, said in (
         (httpx.Response(200, text=body), "got 200 and arrived as sent."),
         (httpx.Response(200, text="{}"), "got 200 and arrived changed."),
-        (httpx.Response(500), "got 500."),
+        (httpx.Response(500), "got 500 from something other than a check of the body."),
     ):
         assert proof_module.outcome(reply, body).endswith(said)
+
+
+async def test_a_nested_body_that_is_refused_names_the_check_that_did_it() -> None:
+    """Otherwise a limit of the JSON reader could be taken for the check for a repeated name."""
+
+    reads = ("Request.Body.As", SCAN_VARIABLE, "mosaic-body-rest", "stream-body", "pool-model")
+    answers = {
+        body.text or ""
+        for written in (
+            proof_module.policies(NAMES),
+            *(proof_module.model_policies(NAMES, model) for model in proof_module.MODELS),
+        )
+        for xml in written
+        for choose in ET.fromstring(xml).iter("choose")
+        if any(name in when.get("condition", "") for when in choose for name in reads)
+        for path in ("when/return-response/set-body", "otherwise/return-response/set-body")
+        for body in choose.findall(path)
+    }
+    named = {proof_module.outcome(httpx.Response(400, text=text), "") for text in answers}
+
+    # Every answer a check of the body can give has a name, and only those do.
+    assert {said.split(" from ")[1].rstrip(".") for said in named} == {
+        *proof_module.ANSWERS.values()
+    }
 
 
 def test_a_digest_is_the_same_in_every_run_and_changes_with_the_policy() -> None:

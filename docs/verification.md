@@ -616,7 +616,7 @@ every check MOSAIC makes of a body it changes. Record each result here with its 
 | A governed model | API Management saves the policy. A request with tools arrives exactly as sent, except for the field MOSAIC sets. A tool that has `type` twice gets a `400` and never reaches the backend | Merging the change |
 | A pool | The same three things. The check is the same text, but the policy around it differs | Merging the change |
 | A large body | The time and gateway memory for a request of about 10 MB, with and without the check | Promotion to `staging` |
-| Deep nesting | What a request nested 100 levels deep gets, because the gateway's own reader may stop at 64. If it's a `500`, the script also reports what the check wrote to the gateway's log when it stopped | Promotion to `staging` |
+| Deep nesting | What a request nested 100 levels deep gets, and which check answered, because the gateway's own reader may stop at 64. If it's a `500`, the script also reports what the check wrote to the gateway's log when it stopped | Promotion to `staging` |
 | A self-hosted gateway | The first two checks, on a gateway in a cluster | Promotion to `staging` |
 
 If API Management refused the policy, an Apply to a governed model or pool that's already live would block its

@@ -62,10 +62,13 @@ from mosaic_api.integrations.apim.credentials import ApimCredentialClient
 from mosaic_api.integrations.apim.diagnostics import AZURE_MONITOR, api_diagnostic_payload
 from mosaic_api.integrations.apim.model_apis import operations_for
 from mosaic_api.integrations.body_fields import (
+    AMBIGUOUS_BODY,
     REPEATED_NAMES,
     SCAN_VARIABLE,
+    UNFINISHED_BODY,
     UNFINISHED_TRACE_PREFIX,
 )
+from mosaic_api.integrations.chat_policy import CHAT_REQUEST_REFUSED
 from mosaic_api.integrations.policy import PublicationPolicy
 from mosaic_api.integrations.pool_policy import (
     BODY_VARIABLE,
@@ -75,6 +78,7 @@ from mosaic_api.integrations.pool_policy import (
     pool_operations,
     render_pool_policy,
 )
+from mosaic_api.integrations.stream_usage import STREAM_USAGE_REFUSED
 from mosaic_api.model_pools import BreakerPreset
 from mosaic_api.services.budget_gate import GATE_NAMED_VALUES
 
@@ -137,6 +141,17 @@ RENAMED, RETRIED = "proof-renamed", "proof-retried"
 _SCHEMA = '{"type":"object","properties":{"id":{"type":"string"},"ID":{"type":"number"}}}'
 CHAT_TOOL = f'{{"type":"function" , "function":{{"name":"look","parameters":{_SCHEMA}}}}}'
 CLAUDE_TOOL = f'{{"type":"custom" , "name":"look","input_schema":{_SCHEMA}}}'
+# Which check gave each of MOSAIC's own answers to a body. The first two also give theirs when the
+# gateway can't read the body as JSON, so a body that names its model can still get one.
+ANSWERS = {
+    "This API has no such model.": "the check for a model the pool has",
+    "The request must name this publication's model deployment.": "the check for the model's name",
+    REPEATED_NAMES: "the check for a repeated name",
+    AMBIGUOUS_BODY: "the check that sets a field",
+    STREAM_USAGE_REFUSED: "the check that asks for token counts",
+    CHAT_REQUEST_REFUSED: "the check of a chat request's fields",
+    UNFINISHED_BODY: "a check that couldn't finish",
+}
 # A version the marker never had, in the form API Management writes one.
 OTHER_VERSION = '"AAAAAAAAAAA="'
 
@@ -970,7 +985,8 @@ def outcome(reply: httpx.Response, expected: str) -> str:
 
     said = f"A body nested {LEVELS} levels deep got {reply.status_code}"
     if reply.status_code != 200:
-        return f"{said}."
+        by = [check for text, check in ANSWERS.items() if text in reply.text]
+        return f"{said} from {by[0] if by else 'something other than a check of the body'}."
     same = reply.content == expected.encode()
     return f"{said} and arrived {'as sent' if same else 'changed'}."
 
