@@ -7,12 +7,16 @@ needed it: it is not persisted, not cached, not logged, and not returned to an A
 ADR 0006 described this path and did not implement it. This is the first place it runs.
 """
 
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
 from azure.core.credentials_async import AsyncTokenCredential
 from azure.core.exceptions import ClientAuthenticationError
+from pydantic import SecretStr
 
 from mosaic_api.errors import UpstreamAuthorizationError, UpstreamError, ValidationError
 
@@ -57,6 +61,25 @@ class EntraTokenProvider:
                 details={"audience": audience, "reason": str(error)},
             ) from error
         return token.token
+
+
+@dataclass(frozen=True)
+class SecretVersion:
+    """A secret's newest version. The value is masked; the rest describes it."""
+
+    value: SecretStr
+    version: str | None = None
+    created_at: datetime | None = None
+    expires_at: datetime | None = None
+    tags: Mapping[str, str] = field(default_factory=dict)
+
+
+def vault_time(value: object) -> datetime | None:
+    """A Key Vault date, which is a count of seconds."""
+
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 < value < 2**33:
+        return None
+    return datetime.fromtimestamp(value, UTC)
 
 
 class KeyVaultSecretReader:
@@ -105,6 +128,35 @@ class KeyVaultSecretReader:
         return f"https://{host}{parts.path}"
 
     async def read(self, secret_uri: str) -> str:
+        return self._value(await self._payload(secret_uri))
+
+    async def read_version(self, secret_uri: str) -> SecretVersion:
+        """The secret with its version, dates and tags, for a caller that tracks its age."""
+
+        payload = await self._payload(secret_uri)
+        attributes = payload.get("attributes")
+        attributes = attributes if isinstance(attributes, dict) else {}
+        tags = payload.get("tags")
+        identifier = payload.get("id")
+        return SecretVersion(
+            value=SecretStr(self._value(payload)),
+            version=identifier.rsplit("/", 1)[-1] if isinstance(identifier, str) else None,
+            created_at=vault_time(attributes.get("created")),
+            expires_at=vault_time(attributes.get("exp")),
+            tags={
+                str(name): text for name, text in (tags if isinstance(tags, dict) else {}).items()
+                if isinstance(text, str)
+            },
+        )
+
+    @staticmethod
+    def _value(payload: Mapping[str, Any]) -> str:
+        value = payload.get("value")
+        if not isinstance(value, str) or not value:
+            raise ValidationError("That Key Vault secret has no value.")
+        return value
+
+    async def _payload(self, secret_uri: str) -> Mapping[str, Any]:
         url = self._validate_secret_uri(secret_uri)
         try:
             token = await self._credential.get_token(KEY_VAULT_SCOPE)
@@ -142,7 +194,4 @@ class KeyVaultSecretReader:
                 details={"status": response.status_code},
             )
         payload: Any = response.json()
-        value = payload.get("value") if isinstance(payload, dict) else None
-        if not isinstance(value, str) or not value:
-            raise ValidationError("That Key Vault secret has no value.")
-        return value
+        return payload if isinstance(payload, dict) else {}

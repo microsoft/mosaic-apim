@@ -802,11 +802,12 @@ So a Claude pool can take Bedrock members, like this:
   - anything else has an unknown scope.
 - **The key stays in Key Vault**, behind a named value the pool owns, exactly as for an Azure key
   member. The gateway's system-assigned identity needs Key Vault Secrets User on the vault.
-  - MOSAIC reads the secret only to check that it's there and has no stray whitespace. It never
+  - MOSAIC reads the secret only to check that it's there and has no stray whitespace. That check never
     sends the key to AWS, so a Bedrock member's readiness stays *not confirmed*. The first request
     through the pool tells whether AWS accepts the key.
   - Key expiry and rotation are operator-managed. AWS recommends short-term keys for production;
-    long-term keys are for exploration. MOSAIC does not renew them.
+    long-term keys are for exploration. Since [ADR 0050](0050-bedrock-key-renewal.md), MOSAIC can
+    renew the ones it keeps.
   - Replacing a key MOSAIC stores writes a new version of the same secret. MOSAIC reads it at
     once, and API Management within four hours.
 - **Standalone amendment (#131).** The existing pool route remains unchanged. A separately
@@ -1135,8 +1136,9 @@ Known limitations:
   then each is a target on its own, tried in order after the balanced targets.
 - **Users can't be told a model may be served outside Azure.** A pool hides its members, so the
   portal can't say that AWS may process a request. Only the administrator sees the plan's warning.
-- **A Bedrock key isn't checked until it's used.** MOSAIC never sends it to AWS, so a wrong or
-  expired key shows only as failed calls.
+- **A Bedrock key isn't checked until it's used.** Registering or publishing never sends it to AWS.
+  [ADR 0050](0050-bedrock-key-renewal.md) adds a check on `bedrock-mantle` hosts. On other hosts a
+  wrong key shows only as failed calls.
 - **Health lags and estimates.** Logs take a few minutes to arrive, so the newest calls are
   missing. Breaker trips are counted in fixed minutes, not API Management's rolling window.
 - **Some attempts can't be placed.** An attempt through a backend pool is placed by the host it

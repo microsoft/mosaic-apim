@@ -1,0 +1,32 @@
+# Sequence: MOSAIC renews a Bedrock API key and follows it to the gateway.
+# Rendered with the local architecture-diagrams kit:
+#   python <kit>/render.py docs/diagrams/sequence-bedrock-key-renewal.yaml --out docs/images/diagrams --theme both
+name: sequence-bedrock-key-renewal
+title: >-
+  Renew a Bedrock API key: MOSAIC signs in to one AWS role with its own Azure identity, makes and checks a key, stores
+  it in Key Vault, and asks the gateway to read it. Each step has its own proof.
+canvas: {width: 2000}
+
+sequence:
+  x: 170
+  x_end: 1830
+  numbered: true
+  participants:
+    - {id: api, icon: container-app, title: MOSAIC API}
+    - {id: entra, icon: entra-id, title: Microsoft Entra ID}
+    - {id: aws, icon: "text:AWS", title: Amazon Web Services}
+    - {id: vault, icon: key-vault, title: Key Vault}
+    - {id: apim, icon: apim, title: APIM gateway}
+  messages:
+    - {note: "Starts when 6 h 05 min are left on the key in use, if an administrator turned renewal on", over: [api, aws]}
+    - {from: api, to: entra, text: "Ask for a token of\nMOSAIC's own identity", align: start}
+    - {from: api, to: aws, text: "Swap it for a 12-hour\nsession of one role", align: start}
+    - {from: api, to: api, text: "Make the key from the session,\nthen drop the session"}
+    - {from: api, to: aws, text: "Count tokens with the new key\n(bedrock-mantle hosts only)", align: start}
+    - {note: "A key AWS refuses is never stored. The key in use stays.", over: [api, aws]}
+    - {from: api, to: vault, text: "Store it as the secret's next version,\nwith its end date", align: start}
+    - {from: api, to: apim, text: "Ask the gateway to read the secret again", align: start}
+    - {from: apim, to: vault, text: "Read the secret, now or\nwithin four hours", side: left}
+    - {from: api, to: apim, text: "Ask when it last read Key Vault", align: start}
+    - {from: apim, to: api, reply: true, text: "The time, never which version", align: start}
+    - {from: apim, to: aws, text: "Send calls with the key", align: start}
