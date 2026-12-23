@@ -2,6 +2,7 @@ import hashlib
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from mosaic_api.clouds import AzureCloud, azure_ai_cloud, cloud_profile
 from mosaic_api.domain import (
@@ -100,8 +101,8 @@ def managed_identity_resource(
 
     if backend_url is not None:
         detected = azure_ai_cloud(backend_url)
-        if detected is None:
-            raise ValueError("Backend managed identity requires a verified Azure AI host")
+        if detected is None or urlsplit(backend_url).scheme != "https":
+            raise ValueError("Backend managed identity requires a verified https Azure AI host")
         if azure_cloud is not None and azure_cloud != detected:
             raise ValueError("Backend URL and Azure cloud do not match")
         azure_cloud = detected
@@ -164,7 +165,7 @@ def append_azure_identity(
         except ValueError as error:
             raise ValidationError(
                 f"MOSAIC never sends the gateway's Azure identity to {backend.name}: its address "
-                "isn't an Azure AI address in the gateway's cloud.",
+                "isn't an https Azure AI address in the gateway's cloud.",
                 details={"endpoint": backend.name},
             ) from error
     attributes = {"resource": managed_identity_resource(shape, azure_cloud=azure_cloud)}

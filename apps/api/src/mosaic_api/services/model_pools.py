@@ -3203,6 +3203,7 @@ class ModelPoolService:
                 )
             )
         facets = []
+        problems = assessment.problems
         if assessment.shape is not None:
             try:
                 facets = _render(
@@ -3212,7 +3213,11 @@ class ModelPoolService:
                     assessment.anthropic(),
                     assessment.identities(),
                 ).facets
-            except (ValidationError, ValueError):
+            except ValidationError as error:
+                # Planning is refused too, so the page has to say why. The pool's own problems
+                # come first, and usually are why.
+                problems = problems or [error.message]
+            except ValueError:
                 facets = []
         return ModelPoolDetail(
             pool=pool,
@@ -3221,7 +3226,7 @@ class ModelPoolService:
             gateway_environment=gateway.environment,
             base_url=_base_url(gateway, pool),
             models=models,
-            problems=assessment.problems,
+            problems=problems,
             warnings=assessment.warnings,
             facets=facets,
             unapplied_changes=has_unapplied_changes(pool),

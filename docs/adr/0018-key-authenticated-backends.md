@@ -217,8 +217,8 @@ publications, governed publications and pools all go through it.
 
 - It writes the sign-in only for endpoints recorded as Azure OpenAI or Foundry. Any other provider,
   one MOSAIC doesn't know, and one added later without a sign-in of its own all get a refusal.
-- It also checks the backend's address, which has to be an Azure AI address in the gateway's cloud.
-  So a record that says Azure and points elsewhere is refused.
+- It also checks the backend's address, which has to be an `https` Azure AI address in the gateway's
+  cloud. So a record that says Azure and points elsewhere is refused.
 - The refusal names the endpoint, and nothing is written to API Management. For a pool, one such
   member refuses the whole plan.
 

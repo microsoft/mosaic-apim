@@ -99,6 +99,8 @@ def test_no_endpoint_at_all_is_refused() -> None:
         "https://aoai-east.openai.azure.com.attacker.invalid",
         # Azure, but not the cloud this gateway is in.
         "https://aoai-east.openai.azure.us",
+        # The token would be sent in the clear.
+        "http://aoai-east.openai.azure.com",
     ],
 )
 def test_an_azure_record_with_an_address_elsewhere_is_refused(url: str) -> None:
@@ -285,6 +287,8 @@ async def test_a_pool_signs_in_only_at_azure_addresses(pool_type: ModelPoolType)
     # The pool can still be opened, to see what's wrong and remove the member.
     detail = await estate.service.detail(POOL_ACTOR, pool.id)
     assert detail.facets == []
+    [problem] = detail.problems
+    assert problem.startswith("MOSAIC never sends the gateway's Azure identity to aoai-sweden:")
 
 
 async def test_a_government_pools_page_shows_the_government_sign_in() -> None:
