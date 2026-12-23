@@ -367,6 +367,15 @@ Azure OpenAI pools take the model from the address, so they never changed the re
 After you apply one, it refuses a request that names a field twice, or whose JSON has comments or single
 quotes. [What changes in a request](model-pools.md#runtime-request-handling) has the details.
 
+Checking a request takes the gateway time, and more for a larger one. An earlier version of the check, which
+read every character, took about 7 seconds for 10 MB on a Developer-tier gateway.
+[The measurements](verification.md#how-large-a-request-the-check-can-read) are recorded. The check now skips
+most of a request, but that hasn't been timed on a gateway yet. If the gateway can't finish checking a
+request, the caller gets a `500` and the gateway's log says where it stopped.
+
+If you run MOSAIC from `development` and applied one of these since 22 December 2026, apply it again after
+you update. Until then the gateway keeps the slower check.
+
 ### Publish pools that have no second deployment
 
 In v0.1.0, v0.2.0 and v0.3.0, API Management refuses the policy of a pool in which no model can be

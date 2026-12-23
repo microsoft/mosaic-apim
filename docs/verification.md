@@ -367,7 +367,7 @@ policy MOSAIC writes at `8dfdfd0`:
 | The policy is accepted | **Confirmed.** API Management saved the fragment and the API policy, and the loops ran |
 | The fix | **Confirmed.** The same message, `1.10`, `1.0`, escapes and unusual spacing arrived as sent, with `model` first and last in the body |
 | A retry | **Confirmed.** After a `429`, the second member got its own model and the same text. A member that requires US processing got `us`, and the next one got the caller's own `inference_geo`, or none |
-| A refused body | **Confirmed.** A body that named `model` twice got a `400`, in either order. The gateway's log shows that neither reached the backend |
+| A refused body | **Confirmed.** A body that named `model` twice got a `400`, in either order. The gateway's log has a record of each, and neither reached the backend |
 | A large body | **Failed.** A valid 10 MB request got a `400` after 10.6 seconds and never reached the backend |
 
 **The large body.** The gateway's log has no error for that call, and the answer was as long as the one
@@ -376,6 +376,11 @@ neither is the size at which it starts. The check went through the body a charac
 quarter of a second on a workstation. Streamed calls to the OpenAI API go through the body the same way and
 haven't been tried with a large one. The gateway's capacity metric read 0% throughout, so it says nothing
 about the cost. The next section measures it.
+
+**The two refused bodies.** The script only counts refusals, and the large body was refused too, so its own
+check couldn't show this. Each call's record was read from the log after the run. Three calls got a `400`, and
+none has a backend status. Two of them took 0 ms and came just before the one that took 10.6 seconds, which is
+the order the script sends them in. The log keeps no body or label, so the match is by order and time.
 
 **A pool with one deployment for each model.** An earlier run, at 14:38 UTC, stopped before any call.
 API Management refused to save a pool policy in which no model could be retried: `backend section allows
@@ -408,11 +413,11 @@ of the gateway's own work, without sending or receiving, for one call each:
 | Image, 10 MB | 0.42 | 6.83 | 1.03 |
 | Source code, 4 MB | 0.08 | 1.86 | 1.69 |
 
-**Every request arrived, so the refusal didn't happen again, and no check gave a reason.** The 10 MB image that was refused after 10.6
-seconds earlier in the day took 9.4 seconds from end to end this time. Why the first one was refused is
-still not known. A limit near 10 seconds would fit both, but that's a guess from two calls. One call for
-each body also says nothing about how steady the times are: the variant's 2 MB call took longer from end to
-end than its 4 MB one.
+**Every request arrived, so the refusal didn't happen again, and no check gave a reason.** The 10 MB image
+that was refused after 10.6 seconds earlier in the day took 9.4 seconds from end to end this time. Why the
+first one was refused is still not known. A limit near 10 seconds would fit both, but that's a guess from
+two calls. One call for each body also says nothing about how steady the times are: the variant's 2 MB call
+took longer from end to end than its 4 MB one.
 
 The check now searches for the next character that matters, inside strings and between them. The variant did
 that only inside strings, so what the check costs today hasn't been measured on a gateway. If it stops
