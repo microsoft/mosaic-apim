@@ -496,7 +496,8 @@ class AnalyticsDeploymentRow(AnalyticsUsage):
     # providers' models are held to a regional rate limit rather than their deployment's capacity.
     capacity_tokens_per_minute: int | None
     backend_throttled: int
-    # None when a tag from the token narrows the figures: no peak is kept for its values.
+    # None when a tag from the token narrows the figures, or when a filter by cost center or tag
+    # leaves calls a model pool sent here: a grant's peak covers its whole pool.
     peak_minute_tokens: int | None
     peak_minute_requests: int | None
     utilization: float | None
