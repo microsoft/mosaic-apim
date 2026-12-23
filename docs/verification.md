@@ -245,7 +245,7 @@ Add `--provider openAi` to run them for the OpenAI API, along with the check onl
 calls report their tokens**. It still calls the pretend model, and nothing reaches OpenAI. It confirms
 that the gateway asks for token counts on a streamed call and changes nothing else in it, keeps the
 caller's other stream options, leaves other calls as they were sent, and refuses a call it can't add the
-field to.
+field to or that names a field twice.
 
 | Format | Check | Result |
 | --- | --- | --- |

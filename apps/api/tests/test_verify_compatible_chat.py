@@ -78,6 +78,8 @@ class FakeGateway(httpx.AsyncBaseTransport):
             )
         except ValueError:
             return httpx.Response(400)
+        if self.asks and text.count('"stream":') > 1 and self.broken != "doubled":
+            return httpx.Response(400)
         if self.asks and body.get("stream"):
             options = body.get("stream_options")
             if not isinstance(options, dict | None) and self.broken != "uncounted":
@@ -214,6 +216,8 @@ async def test_the_streamed_usage_steps_pass_against_a_gateway_that_asks(
         ("rewrites", True, "keeps_other_options", "something else in the call changed"),
         ("drops", True, "keeps_other_options", "include_obfuscation"),
         ("always", True, "leaves_other_calls_alone", "didn't arrive as it was sent"),
+        ("uncounted", True, "refuses_unusable_options", "A bad option got 200"),
+        ("doubled", True, "refuses_unusable_options", "A doubled field got 200"),
     ],
 )
 async def test_a_gateway_that_edits_a_call_wrongly_fails(

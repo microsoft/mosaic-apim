@@ -523,7 +523,15 @@ class Proof:
             )
             require(response.status_code == 400, f"A bad option got {response.status_code}.")
             require(not arrived, "A streamed call that couldn't be counted reached the backend.")
-        return "A stream the field can't be added to got a 400, and never reached the backend."
+        # Servers can keep different ones, so one could stream a call another took as ordinary.
+        for twice in ('"stream": true, "stream": false, ', '"stream": false, "stream": true, '):
+            response, arrived = await self.raw(_body(twice))
+            require(response.status_code == 400, f"A doubled field got {response.status_code}.")
+            require(not arrived, "A call that names a field twice reached the backend.")
+        return (
+            "A stream the field can't be added to got a 400, and so did a call that names a field "
+            "twice. Neither reached the backend."
+        )
 
     # -- egress -------------------------------------------------------------------------------
 
