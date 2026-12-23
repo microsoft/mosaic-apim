@@ -49,6 +49,8 @@ class CatalogListing(MosaicModel):
     released_on: date | None = None
     deprecated_on: date | None = None
     retires_on: date | None = None
+    # Other IDs that reach the same model, such as AWS inference profiles.
+    profiles: list[str] = Field(default_factory=list)
 
 
 class ObservedDeployment(MosaicModel):
@@ -169,6 +171,7 @@ class DiscoveryRow(Entity):
     retires_on: date | None = Field(default=None, exclude_if=_unset)
     # Whether it gained a retirement date since the first read. Like ``new``, it stays on.
     retirement_added: bool = Field(default=False, exclude_if=_unset)
+    profiles: list[str] = Field(default_factory=list, exclude_if=_unset)
 
 
 class ProposalContext(MosaicModel):
@@ -240,6 +243,7 @@ class ProposalSummary(MosaicModel):
     deprecated_on: date | None = None
     retires_on: date | None = None
     retirement_added: bool = False
+    profiles: list[str] = Field(default_factory=list)
 
 
 class ProposalList(MosaicModel):

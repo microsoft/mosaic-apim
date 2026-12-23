@@ -56,6 +56,8 @@ from mosaic_api.integrations.apim.credentials import ApimCredentialClient, ApimK
 from mosaic_api.integrations.aws_federation import AwsRoleSignIn
 from mosaic_api.integrations.azure_connections import AzureClientRegistry
 from mosaic_api.integrations.bedrock_key_check import BedrockKeyCheck
+from mosaic_api.integrations.bedrock_list_source import BedrockListSource
+from mosaic_api.integrations.bedrock_model_list import BedrockCatalogReader
 from mosaic_api.integrations.billing_aws import AwsBillingConnector
 from mosaic_api.integrations.billing_azure import AzureBillingConnector
 from mosaic_api.integrations.billing_gcp import GcpBillingConnector
@@ -584,6 +586,7 @@ def create_app(
             credential, audience=app_settings.aws_federation_audience
         )
         bedrock_key_check = BedrockKeyCheck()
+        bedrock_catalog_reader = BedrockCatalogReader()
 
         async def billing_role_arns(tenant_id: str) -> set[str]:
             return {
@@ -756,6 +759,12 @@ def create_app(
                     model_list_reader.read,
                     model_endpoint_service.provider_key,
                     model_endpoint_service.provider_secret,
+                    endpoint_repository.get_endpoint,
+                ),
+                BedrockListSource(
+                    aws_role_sign_in.session,
+                    bedrock_catalog_reader.read,
+                    model_endpoint_service.renewal_role,
                     endpoint_repository.get_endpoint,
                 ),
             ],
@@ -1524,6 +1533,7 @@ def create_app(
                 await key_vault_writer.close()
             await endpoint_key_probe.close()
             await aws_role_sign_in.close()
+            await bedrock_catalog_reader.close()
             await bedrock_key_check.close()
             await provider_key_probe.close()
             await model_list_reader.close()

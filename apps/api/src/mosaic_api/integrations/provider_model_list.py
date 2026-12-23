@@ -84,21 +84,35 @@ class ProviderModelList:
     says_if_more: bool = True
 
     def can_declare(self, model_id: str) -> bool:
-        """Whether an administrator could declare this ID, by the rules that declaring applies."""
+        return can_declare(self.provider, self.api_shape, model_id)
 
-        try:
-            [declaration] = validate_declarations(
-                [
-                    DeclaredDeploymentCreate(
-                        deployment_name=model_id, model_name=model_id, api_shape=self.api_shape
-                    )
-                ],
-                self.provider,
-            )
-        except ValueError:
-            return False
-        # Declaring trims spaces, so an ID that has them would become another one.
-        return declaration.deployment_name == model_id
+
+def can_declare(provider: ModelProvider, api_shape: ApiShape, model_id: str) -> bool:
+    """Whether an administrator could declare this ID, by the rules that declaring applies."""
+
+    try:
+        [declaration] = validate_declarations(
+            [
+                DeclaredDeploymentCreate(
+                    deployment_name=model_id, model_name=model_id, api_shape=api_shape
+                )
+            ],
+            provider,
+        )
+    except ValueError:
+        return False
+    # Declaring trims spaces, so an ID that has them would become another one.
+    return declaration.deployment_name == model_id
+
+
+def left_out_note(unusable: int) -> list[str]:
+    if not unusable:
+        return []
+    one = unusable == 1
+    return [
+        f"{unusable} listed model{'' if one else 's'} {'has an ID' if one else 'have IDs'} MOSAIC "
+        f"can't use, so {'it isn' if one else 'they aren'}'t shown."
+    ]
 
 
 def listed_day(value: object) -> date | None:
@@ -109,7 +123,7 @@ def listed_day(value: object) -> date | None:
     try:
         if isinstance(value, bool):
             raise ValueError
-        if isinstance(value, int):
+        if isinstance(value, int | float):
             return datetime.fromtimestamp(value, UTC).date()
         if isinstance(value, str):
             return datetime.fromisoformat(value).date()
@@ -189,46 +203,62 @@ class ModelListReader:
     async def _page(
         self, listing: ProviderModelList, url: str, params: Mapping[str, str], key: str
     ) -> dict[str, Any]:
-        provider = listing.check.provider
-        body = bytearray()
-        try:
-            async with self._client.stream(
-                "GET",
-                url,
-                params=params,
-                headers={**listing.check.headers(key), "Accept": "application/json"},
-                follow_redirects=False,
-            ) as response:
-                status = response.status_code
-                if 200 <= status < 300:
-                    async for chunk in response.aiter_bytes():
-                        body += chunk
-                        if len(body) > MAX_PAGE_BYTES:
-                            raise IncompleteModelList("The list is larger than MOSAIC reads.")
-        except httpx.HTTPError as error:
-            logger.warning(
-                "provider_model_list_unreachable",
-                provider=provider,
-                error_type=type(error).__name__,
-            )
-            # Not chained: a transport's own error can quote what was sent.
-            raise UpstreamError(
-                f"MOSAIC couldn't reach {provider} to read its model list. Try again shortly."
-            ) from None
-        if not 200 <= status < 300:
-            logger.warning(
-                "provider_model_list_refused", provider=provider, status_code=status
-            )
-            hint = listing.check.hints.get(status)
-            raise UpstreamError(
-                f"{provider} didn't return its model list (HTTP {status})."
-                + (f" {hint}" if hint else "")
-            )
-        try:
-            page = json.loads(bytes(body))
-        except (ValueError, RecursionError):
-            # Not JSON, or nested too deeply to be a list of models.
-            page = None
-        if not isinstance(page, dict):
-            raise IncompleteModelList(f"{provider}'s answer wasn't a list of models.")
-        return page
+        return await read_json_page(
+            self._client,
+            provider=listing.check.provider,
+            url=url,
+            params=params,
+            headers=listing.check.headers(key),
+            hints=listing.check.hints,
+        )
+
+
+async def read_json_page(
+    client: httpx.AsyncClient,
+    *,
+    provider: str,
+    url: str,
+    params: Mapping[str, str],
+    headers: Mapping[str, str],
+    hints: Mapping[int, str],
+) -> dict[str, Any]:
+    """One page of a provider's list. No log or error repeats what was sent or answered."""
+
+    body = bytearray()
+    try:
+        async with client.stream(
+            "GET",
+            url,
+            params=params,
+            headers={**headers, "Accept": "application/json"},
+            follow_redirects=False,
+        ) as response:
+            status = response.status_code
+            if 200 <= status < 300:
+                async for chunk in response.aiter_bytes():
+                    body += chunk
+                    if len(body) > MAX_PAGE_BYTES:
+                        raise IncompleteModelList("The list is larger than MOSAIC reads.")
+    except httpx.HTTPError as error:
+        logger.warning(
+            "provider_model_list_unreachable", provider=provider, error_type=type(error).__name__
+        )
+        # Not chained: a transport's own error can quote what was sent.
+        raise UpstreamError(
+            f"MOSAIC couldn't reach {provider} to read its model list. Try again shortly."
+        ) from None
+    if not 200 <= status < 300:
+        logger.warning("provider_model_list_refused", provider=provider, status_code=status)
+        hint = hints.get(status)
+        raise UpstreamError(
+            f"{provider} didn't return its model list (HTTP {status})."
+            + (f" {hint}" if hint else "")
+        )
+    try:
+        page = json.loads(bytes(body))
+    except (ValueError, RecursionError):
+        # Not JSON, or nested too deeply to be a list of models.
+        page = None
+    if not isinstance(page, dict):
+        raise IncompleteModelList(f"{provider}'s answer wasn't a list of models.")
+    return page

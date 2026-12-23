@@ -92,6 +92,7 @@ from mosaic_api.integrations.aws_federation import (
 from mosaic_api.integrations.backend_keys import backend_key_name
 from mosaic_api.integrations.bedrock_key_check import can_check_host
 from mosaic_api.integrations.bedrock_keys import make_short_term_key, read_key_dates
+from mosaic_api.integrations.bedrock_model_list import LIST_STATEMENT
 from mosaic_api.integrations.key_vault import (
     MANAGED_BY,
     MANAGED_BY_TAG,
@@ -1575,12 +1576,16 @@ def permissions_policy(
 ) -> dict[str, object]:
     """The least the role needs: short-term keys, for the declared models, in one region.
 
+    With reading AWS's model list turned on, also the two read-only actions for that. A key gets its
+    role's permissions, so a key made from the role could read the list too.
+
     From AWS's service authorization reference, read 22 December 2026. AWS publishes no worked
     example for ``bedrock-mantle``, so this hasn't been proven against a live account.
     """
 
     partition = _partition(region)
     models = _messages_models(endpoint)
+    reads_list = [LIST_STATEMENT] if endpoint.reads_model_list() else []
     if can_check_host(str(endpoint.endpoint)):
         return {
             "Version": "2012-10-17",
@@ -1599,6 +1604,7 @@ def permissions_policy(
                     "Resource": f"arn:{partition}:bedrock-mantle:{region}:{account}:project/*",
                     "Condition": {"StringEquals": {"bedrock-mantle:Model": models}},
                 },
+                *reads_list,
             ],
         }
     resources: list[str] = []
@@ -1626,6 +1632,7 @@ def permissions_policy(
                 "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
                 "Resource": resources,
             },
+            *reads_list,
         ],
     }
 

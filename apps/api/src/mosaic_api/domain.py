@@ -1676,11 +1676,13 @@ class SelfHostedProtectionUpdate(MosaicModel):
 
 
 class ModelListSettings(MosaicModel):
-    """Whether MOSAIC may read a keyed provider's model list, and who last decided it."""
+    """Whether MOSAIC may read a provider's model list, and who last decided it."""
 
     enabled: bool = False
     changed_by: str
     changed_at: datetime
+    # On AWS Bedrock, the role it was turned on for. Another role has to be agreed to again.
+    role_arn: str | None = Field(default=None, exclude_if=_unset)
 
 
 class ModelEndpoint(Entity):
@@ -1821,6 +1823,13 @@ class ModelEndpoint(Entity):
 
     def is_bedrock(self) -> bool:
         return self.provider == ModelProvider.AWS_BEDROCK
+
+    def can_have_aws_role(self) -> bool:
+        """Whether MOSAIC could renew this Bedrock endpoint's key, which is what a role is for."""
+
+        return (
+            self.is_bedrock() and self.key_stored_by_mosaic and self.azure_cloud != "government"
+        )
 
     def is_anthropic_api(self) -> bool:
         return self.provider == ModelProvider.ANTHROPIC
@@ -4983,8 +4992,9 @@ class ModelEndpointUpdate(MosaicModel):
         default=None,
         exclude_if=_unset,
         description=(
-            "Whether an administrator may have MOSAIC read this provider's model list with the "
-            "endpoint's API key. Send it on its own. Anthropic API and OpenAI API endpoints only."
+            "Whether an administrator may have MOSAIC read this provider's model list. Send it on "
+            "its own. Anthropic API and OpenAI API endpoints are read with their API key, and AWS "
+            "Bedrock endpoints with the AWS role that renews their key."
         ),
     )
     name: str | None = Field(default=None, min_length=1, max_length=120)

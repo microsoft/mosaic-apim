@@ -1657,38 +1657,66 @@ class ModelEndpointService:
     async def _set_model_list_reading(
         self, actor: Actor, endpoint: ModelEndpoint, enabled: bool
     ) -> ModelEndpoint:
-        """Let administrators have a keyed provider's model list read, or stop it. Reads nothing."""
+        """Let administrators have a provider's model list read, or stop it. Reads nothing."""
 
-        if endpoint.provider not in PROVIDER_KEY_CHECKS or not endpoint.uses_backend_key():
+        keyed = endpoint.provider in PROVIDER_KEY_CHECKS and endpoint.uses_backend_key()
+        if not keyed and not endpoint.can_have_aws_role():
             raise ValidationError(
-                "Only an Anthropic API or OpenAI API endpoint with a key has a model list MOSAIC "
-                "can read.",
+                "Only an Anthropic API or OpenAI API endpoint with a key, or an AWS Bedrock "
+                "endpoint whose key MOSAIC can renew, has a model list MOSAIC can read.",
                 details={"id": endpoint.id, "provider": str(endpoint.provider)},
             )
-        if endpoint.reads_model_list() == enabled:
+        # Kept when it's turned off, because it's also which role the last list was read with.
+        role = endpoint.model_list.role_arn if endpoint.model_list else None
+        if enabled and not keyed:
+            role = await self.renewal_role(endpoint)
+            if role is None:
+                raise ConflictError(
+                    "MOSAIC reads AWS's model list with the AWS role that renews this endpoint's "
+                    "key, and it has none. Turn on Renew automatically first.",
+                    details={"id": endpoint.id, "reason": "awsRoleMissing"},
+                )
+        before = endpoint.model_list
+        if endpoint.reads_model_list() == enabled and (before is None or before.role_arn == role):
             return endpoint
         now = utc_now()
-        settings = ModelListSettings(enabled=enabled, changed_by=actor.object_id, changed_at=now)
+        settings = ModelListSettings(
+            enabled=enabled, changed_by=actor.object_id, changed_at=now, role_arn=role
+        )
         action = f"modelEndpoint.modelListReadingTurned{'On' if enabled else 'Off'}"
-        return await self._apart_from_list_saves(
+        details = {"roleArn": role} if role is not None else None
+        return await self._under_list_lease(
             endpoint,
             lambda: self._repository.save_endpoint(
                 endpoint.model_copy(update={"model_list": settings, "updated_at": now}),
-                self._audit(actor, action, endpoint.id),
+                self._audit(actor, action, endpoint.id, details),
             ),
         )
+
+    async def renewal_role(self, endpoint: ModelEndpoint) -> str | None:
+        """The AWS role that renews a Bedrock endpoint's key now, or None if none does."""
+
+        record = await self._repository.get_bedrock_key(endpoint.tenant_id, endpoint.id)
+        return record.role_arn if record is not None and record.renews else None
 
     async def _apart_from_list_saves[T](
         self, endpoint: ModelEndpoint, write: Callable[[], Awaitable[T]]
     ) -> T:
-        """Change the switch, the secret or the key of an endpoint whose model list can be read.
-
-        A read holds the same lease while it checks all three and saves. So once this returns, a
-        list read before the change can't be put in place.
-        """
+        """Change the secret or the key of an endpoint whose model list is read with it."""
 
         if endpoint.provider not in PROVIDER_KEY_CHECKS:
             return await write()
+        return await self._under_list_lease(endpoint, write)
+
+    async def _under_list_lease[T](
+        self, endpoint: ModelEndpoint, write: Callable[[], Awaitable[T]]
+    ) -> T:
+        """Change something a read of the model list checks: its switch, its secret or its key.
+
+        A read holds the same lease while it checks them and saves. So once this returns, a list
+        read before the change can't be put in place.
+        """
+
         scope = model_list_scope(endpoint.id)
         async with scope_lease(
             self._gateways,

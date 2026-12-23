@@ -18,6 +18,7 @@ from mosaic_api.integrations.provider_model_list import (
     ListedModel,
     ModelList,
     ProviderModelList,
+    left_out_note,
 )
 from mosaic_api.model_deployments import DeploymentModelRef
 from mosaic_api.model_lifecycle import (
@@ -158,13 +159,7 @@ class ProviderListSource:
             error = str(incomplete)
         else:
             catalog = [_catalog_listing(listing, model) for model in found.models]
-            if found.unusable:
-                one = found.unusable == 1
-                notes.append(
-                    f"{found.unusable} listed model{'' if one else 's'} "
-                    f"{'has an ID' if one else 'have IDs'} MOSAIC can't use, so "
-                    f"{'it isn' if one else 'they aren'}'t shown."
-                )
+            notes = left_out_note(found.unusable)
         return SourceReading(
             source=self.describe(endpoint),
             observed_at=utc_now(),
