@@ -311,6 +311,20 @@ def applied_tags(
     return sorted(tags, key=lambda tag: tag.key)
 
 
+def static_value(
+    tag: TagDefinition, *, cost_center_id: str | None, resource: Place | None
+) -> str | None:
+    """The value a static tag gives calls through one grant, or None where it isn't set.
+
+    When both the cost center and what was called have one, the cost center's counts, because it
+    pays.
+    """
+
+    values = {use.place: use.value for use in tag.uses}
+    charged = values.get(cost_center_place(cost_center_id)) if cost_center_id else None
+    return charged or (values.get(resource) if resource is not None else None)
+
+
 # -- what the gateway records --------------------------------------------------------------------
 
 

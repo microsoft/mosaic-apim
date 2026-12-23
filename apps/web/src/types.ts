@@ -3358,6 +3358,8 @@ export type ExportView =
   | 'costDeployments'
   | 'chargeback'
   | 'costCenters'
+  | 'tags'
+  | 'tagCostCenters'
 
 export interface AnalyticsFilters {
   azureCloud?: AzureCloud
@@ -3369,6 +3371,10 @@ export interface AnalyticsFilters {
   resourceId?: string
   subjectKind?: EntitlementSubjectKind
   costCenterId?: string
+  /** One value of a tag, as `key:value`. */
+  tag?: string
+  /** The tag the Tags report splits by. */
+  splitBy?: string
 }
 
 export interface UsageFreshness {
@@ -3585,6 +3591,33 @@ export interface AnalyticsClientAppRow extends AnalyticsUsage {
   label: string
   principalId?: string | null
   apis: number
+}
+
+export interface AnalyticsTagRow extends AnalyticsUsage {
+  /** The value, or empty for calls without one. */
+  key: string
+  label: string
+  kind: 'value' | 'fallback' | 'other' | 'notRecorded' | 'notSet'
+  costShare: number | null
+  grants: number
+  costCenters: Array<{ key: string; label: string; code: string } & AnalyticsUsage>
+}
+
+export interface AnalyticsTagChoice {
+  key: string
+  label: string
+  source: 'static' | 'claim'
+}
+
+export interface AnalyticsTags extends AnalyticsReport {
+  tags: AnalyticsTagChoice[]
+  tag: AnalyticsTagChoice | null
+  linkedRequests: number
+  linkedTokens: number
+  recordedShare: number | null
+  rows: AnalyticsTagRow[]
+  truncated: boolean
+  cost?: AnalyticsCostSummary | null
 }
 
 export interface AnalyticsConsumers extends AnalyticsReport {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cleanTag, newTag, placeKey, publicationLink, tagKey, tagProblem, tagStatus, tagsOn } from './tags'
+import { cleanTag, newTag, placeKey, publicationLink, tagFilterGroups, tagFilterLabel, tagKey, tagProblem, tagStatus, tagsOn } from './tags'
 import type { TagDefinition, TagSettings } from './types'
 
 const tag = (value: Partial<TagDefinition>): TagDefinition => ({ ...newTag(), key: 'department', label: 'Department', claim: 'department', ...value })
@@ -49,7 +49,9 @@ describe('tagStatus and tagsOn', () => {
     expect(tagStatus(settings({ publications: [publication([], ['department'])] }), department)).toBe('waiting')
     expect(tagStatus(settings({ publications: [publication(['department'], ['other'])] }), department)).toBe('recording')
     expect(tagStatus(settings({ enabled: false }), department)).toBe('off')
-    expect(tagStatus(settings({}), tag({ source: 'static', uses: [{ costCenterId: 'cc', value: 'x' }] }))).toBe('reports')
+    const byHand = tag({ source: 'static', uses: [{ costCenterId: 'cc', value: 'x' }] })
+    expect(tagStatus(settings({}), byHand)).toBe('reports')
+    expect(tagStatus(settings({ enabled: false }), byHand)).toBe('reports')
   })
 
   it('lists a place’s own tags and those on every call', () => {
@@ -63,7 +65,7 @@ describe('tagStatus and tagsOn', () => {
     expect(tagsOn(value, { resource: model }).map((item) => [item.key, item.value])).toEqual([['department', null], ['tier', 'premium']])
     expect(tagsOn(value, { resource: model }, false).map((item) => item.key)).toEqual(['tier'])
     expect(tagsOn(value, { costCenterId: 'cc' }).map((item) => item.key)).toEqual(['department'])
-    expect(tagsOn({ ...value, enabled: false }, { resource: model })).toEqual([])
+    expect(tagsOn({ ...value, enabled: false }, { resource: model }).map((item) => item.key)).toEqual(['tier'])
   })
 
   it('tells one model ID in two pools apart, and links each kind to its own page', () => {
@@ -72,5 +74,28 @@ describe('tagStatus and tagsOn', () => {
     expect(publicationLink({ kind: 'model', id: 'a/b' })).toBe('/models?tab=published&selected=a%2Fb')
     expect(publicationLink({ kind: 'mcp', id: 'x' })).toBe('/mcps?tab=published&selected=x')
     expect(publicationLink({ kind: 'pool', id: 'x' })).toBe('/pools/x')
+  })
+})
+
+describe('tagFilterGroups', () => {
+  const tags = [
+    tag({}),
+    tag({ key: 'app', label: 'Application', claim: 'azp', values: [{ match: 'id', value: 'cli' }] }),
+    tag({ key: 'program', label: 'Program', source: 'static', uses: [{ costCenterId: 'a', value: 'helios' }, { costCenterId: 'b', value: 'apollo' }, { costCenterId: 'c', value: 'apollo' }] }),
+  ]
+
+  it('offers known values, and keeps the chosen one', () => {
+    expect(tagFilterGroups(tags)).toEqual([
+      { label: 'Department', values: ['department:unknown'] },
+      { label: 'Application', values: ['app:cli', 'app:other', 'app:unknown'] },
+      { label: 'Program', values: ['program:apollo', 'program:helios'] },
+    ])
+    expect(tagFilterGroups(tags, 'department:finance')[0].values).toEqual(['department:finance', 'department:unknown'])
+    expect(tagFilterGroups(undefined, 'department:finance')).toEqual([])
+  })
+
+  it('names the filter as people know the tag', () => {
+    expect(tagFilterLabel(tags, 'department:finance')).toBe('Department: finance')
+    expect(tagFilterLabel(undefined, 'department:finance')).toBe('department: finance')
   })
 })

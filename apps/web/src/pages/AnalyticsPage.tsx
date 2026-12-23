@@ -26,6 +26,7 @@ import {
   QuestionCircleRegular,
   ShieldCheckmarkRegular,
   ShieldKeyholeRegular,
+  TagMultipleRegular,
 } from '@fluentui/react-icons'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
@@ -34,6 +35,7 @@ import { SectionLayout } from '../components/SectionLayout'
 import { ApiError, useMosaicApi } from '../api'
 import { EmptyState, ErrorState, Loading } from '../components/AsyncState'
 import { atLeast, CAN_LOSE_CALLS } from '../at-least'
+import { AnalyticsTagsReport } from '../components/AnalyticsTagsReport'
 import { BarList, type BarListItem } from '../components/charts/BarList'
 import { Histogram } from '../components/charts/Histogram'
 import { TrendChart } from '../components/charts/TrendChart'
@@ -43,6 +45,7 @@ import { formatCost, formatCostCompact, formatRate, formatShare } from '../cost-
 import { environmentLabel, useEnvironmentCatalog } from '../environments'
 import { BACKFILL_STATUS_LABELS, ENTITLEMENT_SUBJECT_KIND_LABELS, FRESHNESS_STATUS_LABELS, PRINCIPAL_KIND_LABELS, plural } from '../labels'
 import { holdsApi } from '../publication-state'
+import { tagFilterGroups, tagFilterLabel } from '../tags'
 import type {
   AnalyticsApiRow,
   AnalyticsConsumerRow,
@@ -67,6 +70,7 @@ import type {
   AnalyticsRankRow,
   AnalyticsReliability,
   AnalyticsReport,
+  AnalyticsTags,
   AnalyticsUnattributed,
   EntitlementSubjectKind,
   ExportView,
@@ -79,12 +83,13 @@ import type {
 } from '../types'
 import styles from './AnalyticsPage.module.css'
 
-type TabKey = 'overview' | 'cost' | 'consumers' | 'models' | 'reliability' | 'limits' | 'hygiene' | 'unattributed'
+type TabKey = 'overview' | 'cost' | 'consumers' | 'tags' | 'models' | 'reliability' | 'limits' | 'hygiene' | 'unattributed'
 
 const tabs: Array<{ key: TabKey; label: string; icon: ReactNode; exports: ExportView[] }> = [
   { key: 'overview', label: 'Overview', icon: <ChartMultipleRegular />, exports: ['trend'] },
   { key: 'cost', label: 'Cost', icon: <MoneyRegular />, exports: ['chargeback', 'costDeployments', 'costCenters'] },
   { key: 'consumers', label: 'Consumers', icon: <PersonAccountsRegular />, exports: ['people', 'applications', 'groups', 'costCenters', 'grants', 'clientApps', 'onBehalf'] },
+  { key: 'tags', label: 'Tags', icon: <TagMultipleRegular />, exports: ['tags', 'tagCostCenters'] },
   { key: 'models', label: 'Models', icon: <CloudDatabaseRegular />, exports: ['apis', 'models', 'deployments'] },
   { key: 'reliability', label: 'Reliability', icon: <ShieldCheckmarkRegular />, exports: ['denials', 'apis'] },
   { key: 'limits', label: 'Limits', icon: <GaugeRegular />, exports: ['limits'] },
@@ -102,7 +107,7 @@ const rangeLabels: Record<AnalyticsRange, string> = {
 }
 
 const filterKeys: Array<keyof AnalyticsFilters> = [
-  'range', 'start', 'end', 'gatewayId', 'environment', 'resourceId', 'costCenterId', 'subjectKind', 'azureCloud',
+  'range', 'start', 'end', 'gatewayId', 'environment', 'resourceId', 'costCenterId', 'tag', 'subjectKind', 'azureCloud',
 ]
 
 const exportLabels: Record<ExportView, string> = {
@@ -125,6 +130,8 @@ const exportLabels: Record<ExportView, string> = {
   chargeback: 'Chargeback by month',
   costDeployments: 'Cost by deployment',
   costCenters: 'Cost centers',
+  tags: 'Tag values',
+  tagCostCenters: 'Tag values by cost center',
 }
 
 const apiKindLabels: Record<NonNullable<AnalyticsApiRow['kind']>, string> = {
@@ -245,6 +252,8 @@ function filtersFromSearch(params: URLSearchParams): AnalyticsFilters {
     resourceId: params.get('resourceId') ?? undefined,
     subjectKind: (params.get('subjectKind') as EntitlementSubjectKind | null) ?? undefined,
     costCenterId: params.get('costCenterId') ?? undefined,
+    tag: params.get('tag') ?? undefined,
+    splitBy: tabFromSearch(params) === 'tags' ? params.get('splitBy') ?? undefined : undefined,
   }
 }
 
@@ -895,12 +904,14 @@ export function AnalyticsPage() {
   const mcpServers = useQuery({ queryKey: ['mcp-servers'], queryFn: () => api.listMcpServers() })
   const modelPools = useQuery({ queryKey: ['model-pools', 'list'], queryFn: () => api.listModelPools() })
   const costCenters = useQuery({ queryKey: ['cost-centers'], queryFn: api.listCostCenters })
+  const tagSettings = useQuery({ queryKey: ['tags'], queryFn: () => api.getTags() })
 
   const reportQuery = useQuery<AnalyticsReport>({
     queryKey: ['analytics', tab, filters],
     queryFn: () => {
       if (tab === 'cost') return api.getAnalyticsCost(filters)
       if (tab === 'consumers') return api.getAnalyticsConsumers(filters)
+      if (tab === 'tags') return api.getAnalyticsTags(filters)
       if (tab === 'models') return api.getAnalyticsModels(filters)
       if (tab === 'reliability') return api.getAnalyticsReliability(filters)
       if (tab === 'limits') return api.getAnalyticsLimits(filters)
@@ -937,6 +948,14 @@ export function AnalyticsPage() {
     },
     onError: (error) => setExportStatus(error instanceof Error ? error.message : 'Export failed.'),
   })
+
+  function changeSearch(values: Record<string, string>) {
+    setParams((current) => {
+      const next = new URLSearchParams(current)
+      for (const [key, value] of Object.entries(values)) next.set(key, value)
+      return next
+    })
+  }
 
   function selectTab(value: string) {
     setParams((current) => {
@@ -993,7 +1012,7 @@ export function AnalyticsPage() {
   const activeExports = activeTab.exports
   const exportView = exportChoice && activeExports.includes(exportChoice) ? exportChoice : activeExports[0]
   const activeFilterCount = Number((filters.range ?? '30d') !== '30d')
-    + [filters.gatewayId, filters.environment, filters.resourceId, filters.costCenterId, filters.subjectKind, filters.azureCloud].filter(Boolean).length
+    + [filters.gatewayId, filters.environment, filters.resourceId, filters.costCenterId, filters.tag, filters.subjectKind, filters.azureCloud].filter(Boolean).length
   const resource = [...(modelApis.data ?? []), ...(modelPools.data ?? []), ...(mcpServers.data ?? [])]
     .find((item) => item.id === filters.resourceId)
   const scopeSummary = [
@@ -1005,6 +1024,7 @@ export function AnalyticsPage() {
     filters.gatewayId ? gateways.data?.find((gateway) => gateway.id === filters.gatewayId)?.name ?? 'Selected gateway' : 'All gateways',
     filters.resourceId ? resource?.displayName ?? 'Selected resource' : null,
     filters.costCenterId ? costCenters.data?.find((center) => center.id === filters.costCenterId)?.name ?? 'Selected cost center' : null,
+    filters.tag ? tagFilterLabel(tagSettings.data?.definitions, filters.tag) : null,
     filters.subjectKind ? subjectLabels[filters.subjectKind] ?? 'Selected subject kind' : null,
   ].filter(Boolean).join(' · ')
 
@@ -1102,6 +1122,15 @@ export function AnalyticsPage() {
                     </Select>
                   </label>
                   <label className={styles.filterControl}>
+                    <span>Tag</span>
+                    <Select value={draftFilters.tag ?? ''} onChange={(event) => updateDraftFilter('tag', event.target.value)}>
+                      <option value="">All tags</option>
+                      {tagFilterGroups(tagSettings.data?.definitions, draftFilters.tag).map((group) => <optgroup key={group.label} label={group.label}>
+                        {group.values.map((value) => <option key={value} value={value}>{value.slice(value.indexOf(':') + 1)}</option>)}
+                      </optgroup>)}
+                    </Select>
+                  </label>
+                  <label className={styles.filterControl}>
                     <span>Subject kind</span>
                     <Select value={draftFilters.subjectKind ?? ''} onChange={(event) => updateDraftFilter('subjectKind', event.target.value as EntitlementSubjectKind)}>
                       <option value="">All subjects</option>
@@ -1146,6 +1175,8 @@ export function AnalyticsPage() {
           )}
           {tab === 'cost' && <CostTab report={report as AnalyticsCost} />}
           {tab === 'consumers' && <ConsumersTab report={report as AnalyticsConsumers} />}
+          {tab === 'tags' && <AnalyticsTagsReport report={report as AnalyticsTags}
+            onSplit={(key) => changeSearch({ splitBy: key })} onFilter={(value) => changeSearch({ tag: value, tab: 'overview' })} />}
           {tab === 'models' && <ModelsTab report={report as AnalyticsModels} />}
           {tab === 'reliability' && <ReliabilityTab report={report as AnalyticsReliability} />}
           {tab === 'limits' && <LimitsTab report={report as AnalyticsLimits} />}

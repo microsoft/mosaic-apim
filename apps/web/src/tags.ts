@@ -78,8 +78,9 @@ export function tagsUpdate(settings: TagSettings, change: Partial<TagSettingsUpd
 export type TagStatus = 'off' | 'waiting' | 'recording' | 'reports' | 'unused'
 
 export function tagStatus(settings: TagSettings, tag: TagDefinition): TagStatus {
-  if (!settings.enabled) return 'off'
+  // The gateway never sees a tag set by hand, so turning recording off doesn't change it.
   if (tag.source === 'static') return tag.uses.length > 0 ? 'reports' : 'unused'
+  if (!settings.enabled) return 'off'
   if (settings.publications.some((item) => item.waitingKeys.includes(tag.key))) return 'waiting'
   return settings.publications.some((item) => item.appliedKeys.includes(tag.key)) ? 'recording' : 'unused'
 }
@@ -96,11 +97,31 @@ export function publicationLink(publication: Pick<TagPublication, 'kind' | 'id'>
  * on a place whose gateway policy MOSAIC doesn't write, because nothing there reads the token.
  */
 export function tagsOn(settings: TagSettings, place: TagPlace, governed = true) {
-  if (!settings.enabled) return []
   const key = placeKey(place)
   return settings.definitions.flatMap((tag) => {
+    if (tag.source === 'claim' && !settings.enabled) return []
     const use = tag.uses.find((item) => placeKey(item) === key)
     if ((!use && !tag.everywhere) || (tag.source === 'claim' && !governed)) return []
     return [{ key: tag.key, label: tag.label, value: tag.source === 'static' ? use?.value ?? null : null }]
   })
+}
+
+/**
+ * The values Analytics can be filtered to: those set by hand, and those a tag from the token lists. A
+ * value nobody listed is chosen from the Tags report, and stays here while it's the filter.
+ */
+export function tagFilterGroups(tags: TagDefinition[] | undefined, chosen?: string) {
+  return (tags ?? []).flatMap((tag) => {
+    const known = tag.source === 'static'
+      ? tag.uses.map((use) => use.value ?? '')
+      : tag.values.length > 0 ? [...tag.values.map((item) => item.value), 'other', tag.fallback] : [tag.fallback]
+    const values = new Set(known.filter(Boolean).map((value) => `${tag.key}:${value}`))
+    if (chosen?.startsWith(`${tag.key}:`)) values.add(chosen)
+    return values.size > 0 ? [{ label: tag.label, values: [...values].sort() }] : []
+  })
+}
+
+export function tagFilterLabel(tags: TagDefinition[] | undefined, chosen: string) {
+  const key = chosen.slice(0, chosen.indexOf(':'))
+  return `${tags?.find((tag) => tag.key === key)?.label ?? key}: ${chosen.slice(key.length + 1)}`
 }

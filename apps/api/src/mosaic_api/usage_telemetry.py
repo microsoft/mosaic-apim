@@ -81,7 +81,10 @@ SummaryPeriod = Literal["day", "month"]
 # - `onBehalf`: `{link}:{linkKey}|{caller}|{person}|{mcpApi}`, a grant's calls that an MCP
 #   server's application, its caller, made for the person who called that MCP server;
 # - `onBehalfUnresolved`: `{link}:{linkKey}|{reason}`, a grant's calls that named an MCP call
-#   MOSAIC couldn't attribute them through. See ADR 0025.
+#   MOSAIC couldn't attribute them through. See ADR 0025;
+# - `tag`: `{link}:{linkKey}|{tag}|{value}`, a grant's calls whose trace recorded that value of a
+#   tag read from the caller's token. It names no caller, so a rollup never ties a value to a
+#   person. A call with several tags counts once under each. See ADR 0099.
 SummaryDimension = Literal[
     "total",
     "caller",
@@ -95,6 +98,7 @@ SummaryDimension = Literal[
     "unattributed",
     "onBehalf",
     "onBehalfUnresolved",
+    "tag",
 ]
 SUMMARY_DIMENSIONS: tuple[SummaryDimension, ...] = (
     "total",
@@ -109,6 +113,7 @@ SUMMARY_DIMENSIONS: tuple[SummaryDimension, ...] = (
     "unattributed",
     "onBehalf",
     "onBehalfUnresolved",
+    "tag",
 )
 # Why a model call that named an MCP call wasn't attributed to that call's caller:
 #
@@ -122,6 +127,9 @@ OnBehalfUnresolvedReason = Literal["malformed", "missing", "late", "caller", "un
 # document nears Cosmos' 2 MB item limit. An entry that splits a pool's calls by member counts as
 # more than one; see `summary_entry_weight`.
 SUMMARY_SHARD_SIZE = 1000
+# The most values of one tag kept for a gateway's day or month. The least used of any more count as
+# ``other``, so a claim that differs on every call can't fill the rollups.
+TAG_VALUES_KEPT = 200
 # How many member splits weigh as much as one entry's own figures.
 MEMBERS_PER_ENTRY = 4
 

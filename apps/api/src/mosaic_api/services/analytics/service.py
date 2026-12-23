@@ -10,7 +10,7 @@ from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from mosaic_api.domain import EntitlementSubjectKind, utc_now
 from mosaic_api.errors import ConflictError, NotFoundError
@@ -30,7 +30,7 @@ from mosaic_api.role_budgets import BudgetPeriod, PeriodUse, PersonUse, period_s
 from mosaic_api.services.analytics.consumers import consumers_report
 from mosaic_api.services.analytics.cost import CostBook, CostTally, changed_months
 from mosaic_api.services.analytics.cost_report import (
-    CHARGEBACK_COLUMNS,
+    chargeback_columns,
     chargeback_rows,
     cost_report,
     spend_report,
@@ -59,6 +59,7 @@ from mosaic_api.services.analytics.models import (
     AnalyticsReport,
     AnalyticsSpend,
     AnalyticsStatus,
+    AnalyticsTags,
     AnalyticsUnattributed,
     BudgetSpend,
     ExportView,
@@ -72,6 +73,7 @@ from mosaic_api.services.analytics.scope import (
     resolve_gateways,
     resolve_resource,
 )
+from mosaic_api.services.analytics.tags import tags_report
 from mosaic_api.services.analytics.views import (
     DENIAL_ROWS,
     ROW_LIMIT,
@@ -99,6 +101,7 @@ from mosaic_api.services.directory import Actor
 from mosaic_api.services.environments import load_environment_catalog
 from mosaic_api.services.model_access import with_inherited_limits
 from mosaic_api.services.pricing import PricingService
+from mosaic_api.services.tags import load_tags
 from mosaic_api.services.telemetry import PublishedApis, published_apis, rollup_failing
 from mosaic_api.services.usage import (
     UsageFreshness,
@@ -107,6 +110,7 @@ from mosaic_api.services.usage import (
     usage_freshness,
 )
 from mosaic_api.services.usage_rollup import UsageRollupService
+from mosaic_api.tags import TagDefinition
 from mosaic_api.usage_telemetry import (
     RolledUpApi,
     SummaryDimension,
@@ -163,6 +167,20 @@ _GRANT_LINKED: frozenset[SummaryDimension] = frozenset(
 )
 # Figures kept per API, which a cost-center filter rebuilds from its grants' figures.
 _FROM_GRANTS: frozenset[SummaryDimension] = frozenset({"total", "api", "model", "deployment"})
+TAG_NOTE = (
+    "The tag filter counts only calls through grants the tag has that value on, with each grant's "
+    "calls counted against the API it grants. Refusals, unattributed calls, client applications, "
+    "reserved capacity nobody called, and figures by the hour carry no tag, so they're left out."
+)
+CLAIM_TAG_NOTE = (
+    "The tag filter counts only calls that recorded that value. MOSAIC keeps it for each grant, "
+    "never for a person, so members of a security group aren't named here. Refusals, unattributed "
+    "calls, client applications, reserved capacity nobody called, and figures by the hour carry no "
+    "tag, so they're left out."
+)
+TAG_FILTER_IGNORED_NOTE = (
+    "A tag read from the token belongs to calls, not to grants, so this page isn't filtered by it."
+)
 HOURS_NOTE = (
     "Breakdowns cover the whole UTC days the last 24 hours touch, because MOSAIC keeps only totals "
     "by the hour."
@@ -240,6 +258,40 @@ def _best_effort_apis(
     for state, api, _ in served_since(states, since):
         found.setdefault((state.gateway_id, api.api_name), state)
     return found
+
+
+def _tag_named(scope: Scope, key: str) -> TagDefinition:
+    found = next((tag for tag in scope.tags if tag.key == key), None)
+    if found is None:
+        raise NotFoundError("No tag has that name", details={"tag": key})
+    return found
+
+
+# The dimensions a tag's figures stand in for, which keep a grant's figures without its callers.
+_TAGGED_AS: tuple[Literal["grant", "grantCaller"], ...] = ("grant", "grantCaller")
+
+
+def _with_tag(
+    summary: UsageSummary, dimension: Literal["grant", "grantCaller"], key: str, value: str
+) -> UsageSummary:
+    """A ``tag`` summary's figures for one value, as the same grants' own figures would be kept."""
+
+    ending = f"|{key}|{value}"
+    return summary.model_copy(
+        update={
+            "dimension": dimension,
+            "entries": [
+                entry.model_copy(
+                    update={
+                        "key": entry.key.removesuffix(ending)
+                        + ("|" if dimension == "grantCaller" else "")
+                    }
+                )
+                for entry in summary.entries
+                if entry.key.endswith(ending)
+            ],
+        }
+    )
 
 
 def _day(value: date) -> str:
@@ -366,20 +418,25 @@ class AnalyticsService:
             groups={},
             subject_names={},
         )
-        # A cost center's figures are its grants' figures, so the filter needs them.
-        if grants or filters.cost_center_id is not None:
+        # A cost center's or a tag's figures are its grants' figures, so either filter needs them.
+        if grants or filters.cost_center_id is not None or filters.tag is not None:
             await self._add_grants(scope)
+        if filters.tag is not None:
+            key, _, scope.tag_value = filters.tag.partition(":")
+            scope.tag = _tag_named(scope, key)
         return scope
 
     async def _add_grants(self, scope: Scope) -> None:
         tenant = scope.tenant_id
-        records, entitlements, principals, groups, book = await asyncio.gather(
+        records, entitlements, principals, groups, book, tags = await asyncio.gather(
             self._repository.list_attribution_records(tenant),
             self._entitlements.list_entitlements(tenant),
             self._directory.list_principals(tenant),
             self._directory.list_groups(tenant),
             load_book(self._cost_centers, tenant),
+            load_tags(self._cost_centers, tenant),
         )
+        scope.tags = tags.definitions if tags is not None else []
         scope.cost_centers = {key: value.ref() for key, value in book.by_id.items()}
         wanted = scope.filters.cost_center_id
         if (
@@ -503,8 +560,8 @@ class AnalyticsService:
     ) -> list[UsageSummary]:
         if first > last or (scope.gateway_ids is not None and not scope.gateway_ids):
             return []
-        if scope.filters.cost_center_id is not None:
-            return await self._read_for_cost_center(scope, period, first, last, dimensions)
+        if scope.by_grant:
+            return await self._read_by_grant(scope, period, first, last, dimensions)
         return await self._repository.list_summaries(
             scope.tenant_id,
             period=period,
@@ -514,7 +571,7 @@ class AnalyticsService:
             gateway_ids=scope.gateway_ids,
         )
 
-    async def _read_for_cost_center(
+    async def _read_by_grant(
         self,
         scope: Scope,
         period: SummaryPeriod,
@@ -522,12 +579,14 @@ class AnalyticsService:
         last: date,
         dimensions: Sequence[SummaryDimension],
     ) -> list[UsageSummary]:
-        """One cost center's figures: only what the grants charged to it carried.
+        """One cost center's or tag value's figures: only what the grants in scope carried.
 
         The rollups keep totals, APIs, models and deployments by API rather than by grant, so
-        those are rebuilt from the cost center's grant figures, each grant counted against the API
-        it grants. Refusals, unattributed calls and client applications belong to no grant, so a
-        cost center has none.
+        those are rebuilt from the grants' figures, each grant counted against the API it grants.
+        Refusals, unattributed calls and client applications belong to no grant, so there are none.
+
+        A tag from the token is kept for each grant without its callers, so its figures name only
+        the subjects of direct grants, and no person an MCP server called models for.
         """
 
         kept = [dimension for dimension in dimensions if dimension in _GRANT_LINKED]
@@ -537,6 +596,8 @@ class AnalyticsService:
             read.append("grant")
         if not read:
             return []
+        if (claim := scope.claim_tag) is not None:
+            read = ["tag"]
         summaries = await self._repository.list_summaries(
             scope.tenant_id,
             period=period,
@@ -545,6 +606,12 @@ class AnalyticsService:
             dimensions=read,
             gateway_ids=scope.gateway_ids,
         )
+        if claim is not None:
+            summaries = [
+                _with_tag(summary, dimension, claim.key, scope.tag_value)
+                for summary in summaries
+                for dimension in _TAGGED_AS
+            ]
         found = [summary for summary in summaries if summary.dimension in kept]
         if rebuilt:
             # A pool's API calls several models, so its grants are named from what MOSAIC
@@ -1004,6 +1071,8 @@ class AnalyticsService:
             notes.append(SUBJECT_NOTE)
         if scope.filters.cost_center_id is not None:
             notes.append(COST_CENTER_NOTE)
+        if scope.tag is not None:
+            notes.append(CLAIM_TAG_NOTE if scope.claim_tag is not None else TAG_NOTE)
         if window.granularity == "hour":
             notes.append(HOURS_NOTE)
         elif window.range == "custom" and window.granularity == "month":
@@ -1042,13 +1111,22 @@ class AnalyticsService:
         limit: int,
         grants: bool = True,
         since: date | None = None,
+        by_claim: bool = True,
     ) -> tuple[Context, datetime]:
+        """What a report is built from. ``by_claim`` is false for one a claim tag can't narrow."""
+
         now = self._clock()
         window = resolve_window(filters, now)
         # A cost report's month to date can start before the range chosen.
         first = min(window.first_day, month_first(window.today), since or window.first_day)
         scope = await self._scope(actor, filters, grants=grants, since=first)
-        return self._context(scope, window, now, limit=limit), now
+        ignored = not by_claim and scope.claim_tag is not None
+        if ignored:
+            scope.tag = None
+        context = self._context(scope, window, now, limit=limit)
+        if ignored:
+            context.notes.append(TAG_FILTER_IGNORED_NOTE)
+        return context, now
 
     # -- reports ----------------------------------------------------------------------------
 
@@ -1128,6 +1206,26 @@ class AnalyticsService:
             spend=spend,
         )
 
+    async def tags(
+        self, actor: Actor, filters: AnalyticsFilters, *, limit: int = ROW_LIMIT
+    ) -> AnalyticsTags:
+        """The window's linked calls by each value of one tag: the one asked for, or the first."""
+
+        context, _ = await self._prepare(actor, filters, limit=limit, by_claim=False)
+        scope = context.scope
+        tag = (
+            _tag_named(scope, filters.split_by)
+            if filters.split_by is not None
+            else next(iter(scope.tags), None)
+        )
+        costs = await self._costs(scope, context.window)
+        summaries = (
+            await self._breakdown(scope, context.window, ["grant", "tag"], costs)
+            if tag is not None
+            else []
+        )
+        return tags_report(context, tag=tag, tags=scope.tags, summaries=summaries, costs=costs)
+
     async def consumers(
         self, actor: Actor, filters: AnalyticsFilters, *, limit: int = ROW_LIMIT
     ) -> AnalyticsConsumers:
@@ -1206,21 +1304,26 @@ class AnalyticsService:
 
     async def chargeback(
         self, actor: Actor, filters: AnalyticsFilters
-    ) -> tuple[AnalyticsReport, list[dict[str, Any]]]:
-        """Each month's cost by who it's charged to and the model that served it."""
+    ) -> tuple[AnalyticsReport, list[tuple[str, str]], list[dict[str, Any]]]:
+        """Each month's cost by who it's charged to and the model that served it, with its columns.
+
+        Each tag set by hand has a column of its own.
+        """
 
         context, _ = await self._prepare(actor, filters, limit=EXPORT_LIMIT)
         costs = await self._costs(context.scope, context.window)
         report = AnalyticsReport(**context.report())
+        columns = chargeback_columns(context.scope.tags)
         if costs is None:
-            return report, []
+            return report, columns, []
         summaries = await self._breakdown(
             context.scope, context.window, ["grant", "unattributed", "onBehalf"], costs
         )
         await self._name(context.scope, summaries)
-        return report, chargeback_rows(
+        rows = chargeback_rows(
             context, grants=summaries, unattributed=summaries, costs=costs, on_behalf=summaries
-        )[:EXPORT_LIMIT]
+        )
+        return report, columns, rows[:EXPORT_LIMIT]
 
     async def reliability(
         self, actor: Actor, filters: AnalyticsFilters, *, limit: int = ROW_LIMIT
@@ -1240,7 +1343,11 @@ class AnalyticsService:
     ) -> AnalyticsLimits:
         # A quota can run for a year, whatever range is chosen.
         context, now = await self._prepare(
-            actor, filters, limit=limit, since=date(self._clock().astimezone(UTC).year, 1, 1)
+            actor,
+            filters,
+            limit=limit,
+            since=date(self._clock().astimezone(UTC).year, 1, 1),
+            by_claim=False,
         )
         scope, window = context.scope, context.window
         today = window.today
@@ -1265,7 +1372,7 @@ class AnalyticsService:
         """Unused grants and keys over the last 30 days, whatever range the request chose."""
 
         fixed = replace(filters, range="30d", start=None, end=None)
-        context, now = await self._prepare(actor, fixed, limit=limit)
+        context, now = await self._prepare(actor, fixed, limit=limit, by_claim=False)
         if filters.range != "30d":
             context.notes.append(HYGIENE_NOTE)
         scope, window = context.scope, context.window
@@ -1295,12 +1402,12 @@ class AnalyticsService:
         """One view's rows as CSV, with the file name to save it under."""
 
         if view == "chargeback":
-            report, rows = await self.chargeback(actor, filters)
+            report, columns, rows = await self.chargeback(actor, filters)
             window = report.window
             return (
                 filename(view, window.breakdown_start, window.breakdown_end),
                 to_csv(
-                    [*CHARGEBACK_COLUMNS, ("Cloud scope", "cloud_scope")],
+                    [*columns, ("Cloud scope", "cloud_scope")],
                     ({**row, "cloud_scope": filters.azure_cloud or "all"} for row in rows),
                 ),
             )
@@ -1313,6 +1420,7 @@ class AnalyticsService:
             "hygiene": self.hygiene,
             "unattributed": self.unattributed,
             "cost": self.cost,
+            "tags": self.tags,
         }
         report = await readers[REPORT_FOR[view]](actor, filters, limit=EXPORT_LIMIT)
         window = report.window

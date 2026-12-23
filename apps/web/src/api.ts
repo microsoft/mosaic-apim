@@ -26,6 +26,7 @@ import type {
   AnalyticsOverview,
   AnalyticsReliability,
   AnalyticsStatus,
+  AnalyticsTags,
   AnalyticsUnattributed,
   ApiErrorBody,
   BillingConnectionCheckResult,
@@ -271,6 +272,7 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
   refreshAnalytics(): Promise<AnalyticsStatus>
   getAnalyticsOverview(filters?: AnalyticsFilters): Promise<AnalyticsOverview>
   getAnalyticsConsumers(filters?: AnalyticsFilters): Promise<AnalyticsConsumers>
+  getAnalyticsTags(filters?: AnalyticsFilters): Promise<AnalyticsTags>
   getAnalyticsModels(filters?: AnalyticsFilters): Promise<AnalyticsModels>
   getAnalyticsReliability(filters?: AnalyticsFilters): Promise<AnalyticsReliability>
   getAnalyticsLimits(filters?: AnalyticsFilters): Promise<AnalyticsLimits>
@@ -788,6 +790,8 @@ export function useMosaicApi(): MosaicApi {
       if (filters?.resourceId) params.set('resourceId', filters.resourceId)
       if (filters?.subjectKind) params.set('subjectKind', filters.subjectKind)
       if (filters?.costCenterId) params.set('costCenterId', filters.costCenterId)
+      if (filters?.tag) params.set('tag', filters.tag)
+      if (filters?.splitBy) params.set('splitBy', filters.splitBy)
       for (const [key, value] of Object.entries(extra ?? {})) {
         if (value) params.set(key, value)
       }
@@ -812,6 +816,8 @@ export function useMosaicApi(): MosaicApi {
         request<AnalyticsOverview>(`/api/v1/analytics/overview${analyticsQuery(filters)}`),
       getAnalyticsConsumers: (filters) =>
         request<AnalyticsConsumers>(`/api/v1/analytics/consumers${analyticsQuery(filters)}`),
+      getAnalyticsTags: (filters) =>
+        request<AnalyticsTags>(`/api/v1/analytics/tags${analyticsQuery(filters)}`),
       getAnalyticsModels: (filters) =>
         request<AnalyticsModels>(`/api/v1/analytics/models${analyticsQuery(filters)}`),
       getAnalyticsReliability: (filters) =>
