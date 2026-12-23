@@ -1225,6 +1225,8 @@ async def test_a_stalled_removal_never_deletes_a_new_registrations_key(world: Li
         await world.keys.service.delete(ACTOR, endpoint.id)
     assert new and new != old
     assert store.current(new) == KEY and store.current(old) is None
+    # The other removal deleted the old one. This one stopped before it tried to delete any.
+    assert [call for call, _ in store.calls].count("delete") == 1
 
 
 async def test_the_key_deleted_is_the_one_the_removal_began_with(world: ListWorld) -> None:

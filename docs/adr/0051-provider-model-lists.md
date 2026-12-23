@@ -41,9 +41,11 @@ read is recorded as failed and the last complete list stays in place. MOSAIC can
 directly in a customer's own Key Vault. If that happens in the instant after the check, the list the old key
 returned is saved, and the next read replaces it.
 
-**A read that has started waits for the lease as long as anyone can hold it.** A change to the switch, secret or
-key, or a draft, gives up after about a second and says to try again. A read can't do that: its run would stay
-unfinished and block the next one.
+**A read that has started waits for the lease longer than one can last.** A change to the switch, secret or key,
+or a draft, gives up after about a second and says to try again. Holders can renew, so no wait is always enough.
+If a read still can't get the lease, its run is ended as interrupted, with the reason. That only replaces the
+record the read saved when it started, and is refused if the record changed or is gone, so it needs no lease.
+Whether a read is complete or too late is decided once it can be saved.
 
 **A stalled step gives up before its lease can end.** The lease lasts 60 seconds. Under it, a check has 20 and
 a write has 30, and the lease is renewed just before each write and before the endpoint is deleted. That goes
@@ -91,8 +93,9 @@ applies, is counted and left out.
   endpoint gone and saves nothing. A list never outlives its endpoint.
 - Another API instance may have saved records that this one's queries can't see yet. So before it looks for
   them, a removal writes a marker beside them, which brings its view up to date.
-- An endpoint registered again gets the same ID. So a removal checks that it still has the registration it
-  started with before it deletes lists, and again once it holds the lease. If not, it stops.
+- An endpoint registered again gets the same ID. So a removal deletes only the stored key the endpoint had when
+  the removal began, and checks that the registration is still the same before it deletes that key, and again
+  once it has found the lists and before it deletes any. If it isn't, the removal stops.
 - The removal's audit entry says how many reads and drafts were deleted, and never what was in them.
 - **Azure endpoints differ.** Removing one still only hides its discovery records, which stay in the
   database. That is unchanged here, and changing it is a separate decision.
