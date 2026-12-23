@@ -74,10 +74,17 @@ whose session is 6 h 05 min or shorter.
 | AWS accepted the key | AWS counted tokens for a request made with it |
 
 The fourth is never worded as "the gateway is using the new key", because API Management doesn't say
-so. A read counts only if the gateway's named value names this endpoint's secret, without a version.
-After an endpoint moves to another secret, what's published still names the old one, and the page asks for
-it to be applied again. It asks the same when a named value was fixed to one version by hand: MOSAIC asks
-the gateway to read it once, and if it still names an older version, no refresh can help. A gateway that never read an earlier key is late from that key on: making
+so. A read counts only while the gateway's named value names this endpoint's secret, without a version or
+with the current one. Any other answer clears what was proven before. No answer at all changes nothing.
+
+Some gateways can't get a key by reading again, so the page asks for what's published to be applied again:
+
+- the named value names another secret, which happens after an endpoint moves to a new one;
+- it was deleted, or holds a plain value now;
+- it still names an older version after a later read that worked. Someone fixed it by hand. Until such a
+  read, the gateway is only waited for, because the version may just be the one it read last.
+
+"Later" always means the next second or after, because these times are whole seconds. A gateway that never read an earlier key is late from that key on: making
 another doesn't start its four hours over. The fifth shows that AWS takes the key, not that the gateway is sending it.
 
 ### Asking AWS about a key
@@ -90,9 +97,12 @@ the key itself with renewal on. It never sends one to a `bedrock-runtime` host f
 ### One role for one endpoint
 
 AWS sees the same MOSAIC identity for every endpoint, so it can't keep them apart. MOSAIC refuses a
-role that another endpoint or a billing connection already uses. The console writes both policies to
-paste in AWS. The trust policy names this tenant's sign-in address, the audience and MOSAIC's identity
-by ID. The permissions policy allows short-term keys, for the declared models, in one region.
+role that another endpoint or a billing connection already uses, and refuses a billing connection a role
+that makes keys. Both sides ask under one lease, so neither can slip past the other.
+
+The console writes both policies to paste in AWS. The trust policy names this tenant's sign-in address,
+the audience and MOSAIC's identity by ID. The permissions policy allows short-term keys, for the declared
+models, in one region.
 
 ### When two things happen at once
 
@@ -103,7 +113,8 @@ Making a key takes a few seconds at AWS, and someone can act meanwhile. Their ch
 - **The lease lasts a minute, and a write gets half of it.** Key Vault can't be told to write only while a
   lease holds. So MOSAIC renews the lease right before writing, which fails if anyone else could have
   taken it. Nothing slow lies between that and the write. It gives up on Key Vault after 30 seconds, and
-  checks the lease again before it records anything. Reading a key is given up after 20 seconds. If the lease was lost, MOSAIC records what Key Vault holds then, and turns nothing on.
+  checks the lease again before it records anything. Reading a key is given up after 20 seconds. If the
+  lease was lost, MOSAIC records what Key Vault holds then, and turns nothing on.
   What's left is a request that Key Vault carries out more than 30 seconds after MOSAIC gave up on it.
 - **An attempt counts only while what it began from still holds.** Under the lease, MOSAIC checks that
   the renewal setting is the same one and that Key Vault still holds the version it saw. If not, it
@@ -122,6 +133,9 @@ Making a key takes a few seconds at AWS, and someone can act meanwhile. Their ch
   says it can't tell.
 - **A read in the same second isn't proof.** Key Vault gives whole seconds, so a gateway's read counts
   only from the next one. MOSAIC asks that gateway again.
+- **A message says only what's known.** Once a key is stored and renewal is on, a look at a gateway that
+  fails doesn't turn that into an error. If an answer is lost, the page says it couldn't confirm the
+  change, and loads the key's status again.
 
 ### What survives a restart
 

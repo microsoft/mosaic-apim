@@ -4,7 +4,8 @@ import asyncio
 import hashlib
 import re
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -95,6 +96,7 @@ from mosaic_api.repositories import (
     PricingRepository,
     UsageRollupRepository,
 )
+from mosaic_api.services.aws_roles import ROLE_SCOPE, makes_bedrock_keys, same_role
 from mosaic_api.services.billing_ingestion import (
     DEFAULT_MAX_DECOMPRESSED_BYTES,
     DEFAULT_MAX_ROWS,
@@ -111,6 +113,7 @@ from mosaic_api.services.billing_leases import (
     with_billing_lease_heartbeat,
 )
 from mosaic_api.services.directory import Actor
+from mosaic_api.services.model_access import SCOPE_LEASE_SECONDS, scope_lease
 from mosaic_api.services.pricing_catalog import PublicCatalogService, catalog_book
 from mosaic_api.services.telemetry import published_apis
 from mosaic_api.signed_prices import TrustedKeys
@@ -1463,6 +1466,36 @@ class PricingService:
             )
         return billing_connection_view(connection)
 
+    @asynccontextmanager
+    async def _taking_aws_role(
+        self, connection: BillingConnection, *, before: BillingConnection | None = None
+    ) -> AsyncIterator[None]:
+        """Around the save that gives a connection an AWS role, so nothing else has that role.
+
+        A role that makes a Bedrock key can call models, and one role does one thing (ADR 0050).
+        A change that keeps the role waits for nobody.
+        """
+
+        role = connection.aws_role_arn
+        if not role or (before is not None and same_role(role, before.aws_role_arn)):
+            yield
+            return
+        async with scope_lease(
+            self._gateways, connection.tenant_id, ROLE_SCOPE,
+            busy_message="MOSAIC is setting up another AWS role. Try again in a moment.",
+        ) as owner:
+            if await makes_bedrock_keys(self._endpoints, connection.tenant_id, role):
+                raise ConflictError(
+                    "MOSAIC makes a Bedrock endpoint's keys with this AWS role. Create one for "
+                    "billing, so what each can do stays separate.",
+                    details={"field": "awsRoleArn", "reason": "roleInUse"},
+                )
+            # A full minute for the save, however long the look took.
+            await self._gateways.renew_scope_lease(
+                connection.tenant_id, ROLE_SCOPE, owner, lease_seconds=SCOPE_LEASE_SECONDS
+            )
+            yield
+
     async def create_billing_connection(
         self, actor: Actor, request: BillingConnectionCreate
     ) -> BillingConnectionView:
@@ -1538,23 +1571,24 @@ class PricingService:
             )
 
         try:
-            saved = await self._repository.create_billing_connection(
-                connection,
-                AuditEvent(
-                    id=new_id("audit"),
-                    tenant_id=actor.tenant_id,
-                    action="pricing.billingConnectionCreated",
-                    resource_type="billingConnection",
-                    resource_id=connection_id,
-                    actor_object_id=actor.object_id,
-                    details={
-                        "name": connection.name,
-                        "provider": connection.provider,
-                        "pricingCloud": connection.pricing_cloud,
-                        "hasStoredSecret": bool(connection.credential_secret_uri),
-                    },
-                ),
-            )
+            async with self._taking_aws_role(connection):
+                saved = await self._repository.create_billing_connection(
+                    connection,
+                    AuditEvent(
+                        id=new_id("audit"),
+                        tenant_id=actor.tenant_id,
+                        action="pricing.billingConnectionCreated",
+                        resource_type="billingConnection",
+                        resource_id=connection_id,
+                        actor_object_id=actor.object_id,
+                        details={
+                            "name": connection.name,
+                            "provider": connection.provider,
+                            "pricingCloud": connection.pricing_cloud,
+                            "hasStoredSecret": bool(connection.credential_secret_uri),
+                        },
+                    ),
+                )
         except Exception:
             if secret_id is not None:
                 await self._secret_store.delete(secret_id)
@@ -1699,24 +1733,25 @@ class PricingService:
             )
 
         try:
-            saved = await self._repository.save_billing_connection(
-                updated_conn,
-                AuditEvent(
-                    id=new_id("audit"),
-                    tenant_id=actor.tenant_id,
-                    action="pricing.billingConnectionUpdated",
-                    resource_type="billingConnection",
-                    resource_id=connection_id,
-                    actor_object_id=actor.object_id,
-                    details={
-                        "name": updated_conn.name,
-                        "provider": updated_conn.provider,
-                        "pricingCloud": updated_conn.pricing_cloud,
-                        "revision": updated_conn.revision,
-                        "hasStoredSecret": bool(updated_conn.credential_secret_uri),
-                    },
-                ),
-            )
+            async with self._taking_aws_role(updated_conn, before=current):
+                saved = await self._repository.save_billing_connection(
+                    updated_conn,
+                    AuditEvent(
+                        id=new_id("audit"),
+                        tenant_id=actor.tenant_id,
+                        action="pricing.billingConnectionUpdated",
+                        resource_type="billingConnection",
+                        resource_id=connection_id,
+                        actor_object_id=actor.object_id,
+                        details={
+                            "name": updated_conn.name,
+                            "provider": updated_conn.provider,
+                            "pricingCloud": updated_conn.pricing_cloud,
+                            "revision": updated_conn.revision,
+                            "hasStoredSecret": bool(updated_conn.credential_secret_uri),
+                        },
+                    ),
+                )
         except Exception:
             if new_secret_id is not None:
                 await self._secret_store.delete(new_secret_id)

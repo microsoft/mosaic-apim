@@ -13,8 +13,8 @@ import asyncio
 import json
 import re
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Coroutine
-from contextlib import suppress
+from collections.abc import Awaitable, Callable, Coroutine, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
@@ -47,6 +47,7 @@ from mosaic_api.bedrock_key_lifecycle import (
     key_status,
     passed_on,
     pending_gateways,
+    read_after,
     refresh_deadline,
     renew_at,
     retry_delay,
@@ -96,6 +97,7 @@ from mosaic_api.integrations.key_vault import (
 )
 from mosaic_api.integrations.mcp.credentials import SecretVersion
 from mosaic_api.repositories import GatewayRepository, ModelEndpointRepository
+from mosaic_api.services.aws_roles import ROLE_SCOPE, makes_bedrock_keys, same_role
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.model_access import (
     SCOPE_LEASE_SECONDS,
@@ -110,7 +112,6 @@ RENEWAL_TAG = "mosaicRenewal"
 # When the key the tag above names was made, which the key itself says too. A tag copied to another
 # key doesn't match it.
 RENEWAL_MADE_TAG = "mosaicRenewalMade"
-ROLE_SCOPE = "bedrock-key-roles"
 # How often a key nothing is happening to is looked at again, which finds a version an
 # administrator stored in Key Vault, and how often a gateway that hasn't read it is asked again.
 OBSERVE_INTERVAL = timedelta(minutes=15)
@@ -279,15 +280,9 @@ class BedrockKeyService:
     async def key_changed(self, endpoint: ModelEndpoint) -> None:
         """An administrator just stored a key. Never raises: the key is stored either way."""
 
-        try:
+        with _no_harm(endpoint):
             await self._observe_key(endpoint)
             await self._observe_gateways(endpoint, ask=True)
-        except Exception as error:
-            logger.warning(
-                "bedrock_key_not_observed",
-                endpoint_id=endpoint.id,
-                error_type=type(error).__name__,
-            )
 
     async def check_key(self, actor: Actor, endpoint_id: str) -> BedrockKeyView:
         """Send the key to AWS once, because an administrator asked."""
@@ -393,7 +388,9 @@ class BedrockKeyService:
             ) from None
         except KeyStepError as error:
             raise _as_upstream(error) from None
-        await self._observe_gateways(endpoint, ask=True)
+        # The key is stored and renewal is on, whatever the gateways say.
+        with _no_harm(endpoint):
+            await self._observe_gateways(endpoint, ask=True)
         return await self._current_view(endpoint)
 
     async def turn_off(self, actor: Actor, endpoint_id: str) -> BedrockKeyView:
@@ -431,7 +428,8 @@ class BedrockKeyService:
                 details={"id": endpoint.id, "reason": "renewalOff"},
             )
         outcome = await self._renew(actor, endpoint, record)
-        await self._observe_gateways(endpoint, ask=True)
+        with _no_harm(endpoint):
+            await self._observe_gateways(endpoint, ask=True)
         view = await self._current_view(endpoint)
         return RenewedKeyView(**view.model_dump(by_alias=False), outcome=outcome)
 
@@ -1063,7 +1061,7 @@ class BedrockKeyService:
         if gateway is None:
             return item
         client = self._client_factory(gateway.arm_resource())
-        item = await self._read_named_value(client, item, secret, key.version)
+        item = await self._read_named_value(client, item, secret, key.version, key.stored_at)
         now = self._clock()
         if item.waiting_since is not None and item.read_since(item.waiting_since):
             # It read a key stored before this one, so the wait for this one starts with it. It
@@ -1101,7 +1099,7 @@ class BedrockKeyService:
                 "request_error": "This gateway's management API didn't accept the request."
             })
         asked = item.model_copy(update={"requested_at": now, "request_error": None})
-        asked = await self._read_named_value(client, asked, secret, key.version)
+        asked = await self._read_named_value(client, asked, secret, key.version, key.stored_at)
         return (
             asked.model_copy(update={"waiting_since": None, "old_key_ends": None})
             if asked.read_since(key.stored_at) else asked
@@ -1113,6 +1111,7 @@ class BedrockKeyService:
         item: GatewayKeyEvidence,
         secret: KeyVaultSecretId | None,
         version: str | None,
+        stored_at: datetime | None,
     ) -> GatewayKeyEvidence:
         now = self._clock()
         try:
@@ -1124,48 +1123,45 @@ class BedrockKeyService:
             })
         properties = (found or {}).get("properties")
         vault = properties.get("keyVault") if isinstance(properties, dict) else None
-        named = _secret_named(vault.get("secretIdentifier") if isinstance(vault, dict) else None)
+        # A read counts only while what's published names this very secret. So every answer starts
+        # from nothing proven, and only one that names it gives a read or keeps an earlier one.
+        unproven = item.model_copy(update={
+            "observed_at": now, "observe_error": None,
+            "other_secret": False, "fixed_version": False,
+            "last_read_at": None, "read_error": None,
+        })
+        if not isinstance(vault, dict):
+            # Deleted, or a plain value now. It reads no secret at all.
+            return unproven.model_copy(update={"other_secret": True})
+        named = _secret_named(vault.get("secretIdentifier"))
         if named is None or secret is None:
-            return item.model_copy(update={
-                "observed_at": now,
+            return unproven.model_copy(update={
                 "observe_error": "This gateway didn't say which Key Vault secret it reads.",
             })
         # Key Vault doesn't tell upper case from lower in a secret's name.
-        other_secret = named.versionless.casefold() != secret.versionless.casefold()
-        last = vault.get("lastStatus") if isinstance(vault, dict) else None
-        last = last if isinstance(last, dict) else {}
-        code = last.get("code")
-        when = _azure_time(last.get("timeStampUtc"))
-        if other_secret or named.version not in {None, version}:
-            # Its reads are of another secret, or of another version of this one. A version may be
-            # only what it read last, so it's asked once. If it still names that version once it
-            # has read again, or can't be asked, the version is fixed.
-            asked = item.requested_at
-            fixed = not other_secret and (
-                item.fixed_version
-                or item.request_error is not None
-                or (asked is not None and (
-                    (when is not None and when >= asked.replace(microsecond=0))
-                    or now - asked >= RETRY_INTERVAL
-                ))
-            )
-            return item.model_copy(update={
-                "observed_at": now, "observe_error": None,
-                "other_secret": other_secret, "fixed_version": fixed,
-                "last_read_at": None, "read_error": None,
+        if named.versionless.casefold() != secret.versionless.casefold():
+            return unproven.model_copy(update={"other_secret": True})
+        status = vault.get("lastStatus")
+        status = status if isinstance(status, dict) else {}
+        code = status.get("code")
+        code = code.strip() if isinstance(code, str) else ""
+        worked = code.casefold() == "success"
+        read_at = _azure_time(status.get("timeStampUtc")) if worked else None
+        # The code alone. The message beside it can name the secret.
+        error = "".join(ch for ch in code if ch.isprintable())[:80] if not worked else ""
+        if named.version not in {None, version}:
+            # The version may be only what it read last, or fixed by hand. It's fixed if it's still
+            # named after a later read, either the one MOSAIC asked for or, where MOSAIC can't ask,
+            # the gateway's own.
+            since = item.requested_at or (stored_at if item.request_error else None)
+            return unproven.model_copy(update={
+                "fixed_version": version is not None and read_after(read_at, since),
+                "read_error": error or None,
             })
-        update: dict[str, object] = {
-            "observed_at": now, "observe_error": None,
-            "other_secret": False, "fixed_version": False,
-        }
-        if isinstance(code, str) and code.strip().casefold() == "success":
-            update["read_error"] = None
-            if when is not None:
-                update["last_read_at"] = when
-        elif isinstance(code, str) and code.strip():
-            # The code alone. The message beside it can name the secret.
-            update["read_error"] = "".join(ch for ch in code if ch.isprintable()).strip()[:80]
-        return item.model_copy(update=update)
+        return unproven.model_copy(update={
+            "last_read_at": read_at or item.last_read_at,
+            "read_error": error or (None if worked else item.read_error),
+        })
 
     async def _bindings(self, tenant_id: str) -> "_Bindings":
         """Which gateways read which endpoint's key, from what MOSAIC has applied to them.
@@ -1278,17 +1274,18 @@ class BedrockKeyService:
             raise ValidationError(f"{error}.") from None
 
     async def _require_free(self, endpoint: ModelEndpoint, role: AwsRole) -> None:
-        """One role for one endpoint. AWS sees the same MOSAIC identity for all of them."""
+        """One role for one endpoint. ``PricingService`` asks the same before it takes one."""
 
-        for record in await self._endpoints.list_bedrock_keys(endpoint.tenant_id):
-            taken = {record.role_arn, record.turning_on.role_arn if record.turning_on else None}
-            if record.endpoint_id != endpoint.id and role.arn in taken:
-                raise ConflictError(
-                    "Another endpoint already uses this AWS role. Create one for this endpoint, "
-                    "so what each can call stays separate.",
-                    details={"id": endpoint.id, "reason": "roleInUse"},
-                )
-        if self._billing_roles and role.arn in await self._billing_roles(endpoint.tenant_id):
+        if await makes_bedrock_keys(
+            self._endpoints, endpoint.tenant_id, role.arn, other_than=endpoint.id
+        ):
+            raise ConflictError(
+                "Another endpoint already uses this AWS role. Create one for this endpoint, "
+                "so what each can call stays separate.",
+                details={"id": endpoint.id, "reason": "roleInUse"},
+            )
+        billing = await self._billing_roles(endpoint.tenant_id) if self._billing_roles else set()
+        if any(same_role(role.arn, used) for used in billing):
             raise ConflictError(
                 "A billing connection already uses this AWS role. Create one for this endpoint.",
                 details={"id": endpoint.id, "reason": "roleInUse"},
@@ -1391,6 +1388,18 @@ class BedrockKeyService:
             check=record.check,
             failure=record.failure,
             observe_error=record.observe_error,
+        )
+
+
+@contextmanager
+def _no_harm(endpoint: ModelEndpoint) -> Iterator[None]:
+    """For a look after a key was stored, which is done whether or not the look works."""
+
+    try:
+        yield
+    except Exception as error:
+        logger.warning(
+            "bedrock_key_not_observed", endpoint_id=endpoint.id, error_type=type(error).__name__
         )
 
 

@@ -92,13 +92,18 @@ function outcome(view: BedrockKey | RenewedBedrockKey, action: CardAction): stri
   }
   if ('outcome' in view) {
     return view.outcome === 'stored' ? 'MOSAIC made and stored a new key.'
-      : view.outcome === 'failed' ? "MOSAIC couldn't make a new key."
-        : 'Someone changed this key or its renewal meanwhile, so MOSAIC left theirs in place.'
+      : view.outcome === 'failed' ? 'No new key is in place yet. What went wrong is above.'
+        : 'MOSAIC stopped, because someone may have changed this key or its renewal meanwhile. Check the status above.'
   }
-  return view.observeError ? "MOSAIC couldn't see the key in Key Vault."
-    : view.gateways.some((gateway) => !gateway.readSinceStored)
-      ? "MOSAIC looked at the key and asked the gateway. It hasn't read Key Vault yet."
-      : 'MOSAIC looked at the key. There is nothing newer to pass on.'
+  if (view.observeError) return "MOSAIC couldn't see the key in Key Vault."
+  const unread = view.gateways.filter((gateway) => !gateway.readSinceStored)
+  if (unread.length === 0) return 'MOSAIC looked at the key. There is nothing newer to pass on.'
+  if (unread.some((gateway) => gateway.otherSecret || gateway.fixedVersion)) {
+    return "MOSAIC looked at the key. It can't reach a gateway until what's published there is applied again."
+  }
+  return unread.every((gateway) => gateway.requestedAt && !gateway.requestError)
+    ? 'MOSAIC looked at the key and asked the gateway to read it. No read is confirmed yet.'
+    : "MOSAIC looked at the key, but couldn't ask every gateway to read it."
 }
 
 /** One Bedrock endpoint's API key: when it ends, what happens next, and how MOSAIC knows. */
@@ -145,6 +150,8 @@ export function BedrockKeyCard({
       show(updated)
       say(outcome(updated, action), action === 'check' ? updated.check?.checkedAt ?? null : undefined)
     },
+    // An answer can be lost after the change was made, so the card looks instead of assuming.
+    onError: () => { void queryClient.invalidateQueries({ queryKey: BEDROCK_KEYS }) },
   })
 
   const said = view ? describeKey(view) : null
@@ -207,7 +214,7 @@ export function BedrockKeyCard({
         })}
       </div>
       {view && <Text role="status" size={200} block>{stillTrue ? result.text : ''}</Text>}
-      {act.isError && <ErrorState context="action" title="MOSAIC couldn't do that" error={act.error} announcementKey={act.submittedAt} />}
+      {act.isError && <ErrorState context="action" title="MOSAIC couldn't confirm that this worked" error={act.error} announcementKey={act.submittedAt} />}
       {/* Opened again whenever something starts to need attention. */}
       {said && <Accordion key={said.tone === 'success' ? 'fine' : 'attention'} collapsible
         defaultOpenItems={said.tone === 'success' ? [] : ['proofs']}>
@@ -244,6 +251,7 @@ function TurnOnDialog({ endpoint, view, open, onClose, onTurnedOn }: {
   onTurnedOn: (view: BedrockKey) => void
 }) {
   const api = useMosaicApi()
+  const queryClient = useQueryClient()
   const surfaceRef = useRef<HTMLDivElement>(null)
   const motion = useDialogFocusReturn({ open, surfaceRef })
   const [role, setRole] = useState('')
@@ -260,6 +268,9 @@ function TurnOnDialog({ endpoint, view, open, onClose, onTurnedOn }: {
   const turnOn = useMutation({
     mutationFn: (value: string) => api.turnOnBedrockKeyRenewal(endpoint.id, value),
     onSuccess: (updated) => { onTurnedOn(updated); close() },
+    // The first key may have been stored, or still may be. The message says what's known, and the
+    // switch behind this shows what is.
+    onError: () => { void queryClient.invalidateQueries({ queryKey: BEDROCK_KEYS }) },
   })
 
   function close() {
@@ -284,7 +295,7 @@ function TurnOnDialog({ endpoint, view, open, onClose, onTurnedOn }: {
           <DialogBody>
             <DialogTitle>Renew the key for {endpoint.name} automatically</DialogTitle>
             <DialogContent className={styles.form}>
-              {turnOn.isError && <ErrorState context="action" title="Automatic renewal is still off" error={turnOn.error} announcementKey={turnOn.submittedAt} />}
+              {turnOn.isError && <ErrorState context="action" title="MOSAIC couldn't confirm that renewal is on" error={turnOn.error} announcementKey={turnOn.submittedAt} />}
               <Field label="AWS role" required
                 hint="The ARN of a role you create in AWS for this endpoint only. It needs 12-hour sessions."
                 validationMessage={touched && !account ? 'Enter a role ARN, such as arn:aws:iam::111122223333:role/mosaic-bedrock-keys.' : undefined}>

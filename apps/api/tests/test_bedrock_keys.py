@@ -157,16 +157,22 @@ class Apim:
         self.code = "Success"
         # The secret the published route names.
         self.secret = SECRET_URI
+        # Someone deleted the named value, or typed a plain value into it.
+        self.deleted = self.plain = False
         # Whether a requested refresh happens at once. Microsoft gives no figure for it.
         self.prompt = True
         self.asked: list[datetime] = []
         self.refresh_error: DomainError | None = None
         self.read_error: DomainError | None = None
 
-    async def get_named_value(self, name: str) -> dict[str, Any]:
+    async def get_named_value(self, name: str) -> dict[str, Any] | None:
         assert name == NAMED_VALUE
         if self.read_error is not None:
             raise self.read_error
+        if self.deleted:
+            return None
+        if self.plain:
+            return {"properties": {"displayName": name, "secret": True}}
         status: dict[str, Any] = {"code": self.code, "message": f"about {SECRET_URI}"}
         if self.last_read is not None:
             status["timeStampUtc"] = self.last_read.strftime("%Y-%m-%dT%H:%M:%SZ")

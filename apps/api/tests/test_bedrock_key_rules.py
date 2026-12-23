@@ -10,6 +10,9 @@ out under whoever holds it. The rules are checked after every action, and again 
 3. Nothing says "Nothing was changed" about an action whose key reached Key Vault.
 4. While leases hold, MOSAIC never stores a key over any but the one it set out to replace.
 5. In the end the record names the newest key in Key Vault, and no plan is left over.
+6. A gateway is told to apply again only if what's published there can't bring it the newest key,
+   and is believed only if it can.
+7. No AWS role both makes keys and reads billing data.
 
 A failure prints its seed and what happened, in order. Run that seed alone with
 ``-k "seed_1234"`` after adding it to ``SEEDS``.
@@ -27,11 +30,14 @@ import httpx
 import mosaic_api.services.model_access as model_access
 import pytest
 from mosaic_api.bedrock_key_lifecycle import RenewalOutcome
+from mosaic_api.billing_pricing import BillingConnectionCreate
 from mosaic_api.domain import KeyVaultSecretId, utc_now
 from mosaic_api.errors import DomainError, UpstreamError
 from mosaic_api.integrations.key_vault import SecretMaybeStoredError
 from mosaic_api.integrations.mcp.credentials import SecretVersion
+from mosaic_api.repositories.memory_pricing import InMemoryPricingRepository
 from mosaic_api.services.model_access import endpoint_mutation_scope, scope_lease
+from mosaic_api.services.pricing import PricingService
 from pydantic import SecretStr
 from structlog.testing import capture_logs
 from test_bedrock_keys import ACTOR, NAMED_VALUE, ROLE, SECRET_URI, TENANT, World
@@ -73,6 +79,10 @@ class Chaos(World):
         self.asked_about: set[str] = set()
         # The newest version the gateway ever read, by its place in the vault.
         self.gateway_read = -1
+        # The version someone fixed the gateway to, by its place. API Management may name the version
+        # it read last instead of what was written, and nothing says which, so each gets its runs.
+        self.fixed: int | None = None
+        self.names_what_it_read = self.random.random() < 0.4
         super().__init__()
         answer = self.aws.handler
 
@@ -116,8 +126,23 @@ class Chaos(World):
         self.vault.read_version = self.read  # type: ignore[method-assign]
         self.vault.put = self.put  # type: ignore[method-assign]
         self.apim.get_named_value = self.slowly(self.apim.get_named_value)  # type: ignore[method-assign]
+        prices = InMemoryPricingRepository()
+        self.connections = prices.billing_connections
+        for name in ("list_billing_connections", "create_billing_connection"):
+            setattr(prices, name, self.slowly(getattr(prices, name)))
+        self.pricing = PricingService(
+            prices, endpoint_repository=self.endpoints, gateway_repository=self.gateways,
+            clock=self.clock,
+        )
         self.apim.refresh_named_value = self.gateway_asked  # type: ignore[method-assign]
         self.service = self.start()
+
+        async def billing_roles(tenant_id: str) -> set[str]:
+            return {
+                str(item.aws_role_arn) for item in await prices.list_billing_connections(tenant_id)
+            }
+
+        self.service._billing_roles = billing_roles
 
     def tell(self, what: str) -> None:
         self.story.append(f"{len(self.story):3} {self.clock():%H:%M:%S} {what}")
@@ -193,9 +218,12 @@ class Chaos(World):
     def gateway_reads(self) -> None:
         """Reads the newest version, or the one it's fixed to."""
 
-        fixed = self.index(self.apim.secret.removeprefix(f"{SECRET_URI}/"))
-        read = len(self.vault.versions) - 1 if fixed is None else fixed
+        if self.apim.plain:
+            return
+        read = len(self.vault.versions) - 1 if self.fixed is None else self.fixed
         self.gateway_read = max(self.gateway_read, read)
+        if self.fixed is not None or self.names_what_it_read:
+            self.apim.secret = f"{SECRET_URI}/{self.vault.versions[read].version}"
         self.apim.last_read = self.clock()
         self.tell(f"   the gateway reads version {read + 1}")
 
@@ -251,16 +279,33 @@ class Chaos(World):
         self.gateway_reads()
 
     async def do_gateway_changes(self) -> None:
-        """Someone fixes the gateway to today's version, or lets it follow the newest again."""
+        """Someone fixes the gateway to today's version or to no secret, or applies again."""
 
         await self.pause()
-        newest = f"{SECRET_URI}/{self.vault.versions[-1].version}"
-        self.apim.secret = newest if self.apim.secret == SECRET_URI else SECRET_URI
+        now = self.random.choice(("applied", "fixed", "plain"))
+        self.tell(f"   the gateway is {now}")
+        self.apim.plain, self.apim.secret = now == "plain", SECRET_URI
+        self.fixed = len(self.vault.versions) - 1 if now == "fixed" else None
         self.gateway_reads()
+
+    async def do_billing(self) -> None:
+        """Someone gives a billing connection a role, or removes the connections there are."""
+
+        if self.connections and self.random.random() < 0.6:
+            self.connections.clear()
+            return
+        role = self.random.choice((ROLE, OTHER_ROLE))
+        await self.pricing.create_billing_connection(ACTOR, BillingConnectionCreate.model_validate({
+            "name": "AWS costs", "provider": "aws", "pricingCloud": "aws", "awsRoleArn": role,
+            "awsAudience": "api://AzureADTokenExchange", "awsRegion": "us-east-1",
+            "awsCurBucket": "contoso-cur", "awsCurPrefix": "cur", "awsExportName": "mosaic",
+            "costNoticeAcknowledged": True,
+        }))
 
     KINDS: ClassVar = {
         "worker": 4, "renew": 2, "turn_on": 3, "turn_off": 3, "paste": 3, "check": 2,
-        "refresh": 2, "lease_runs_out": 2, "gateway_reads": 1, "gateway_changes": 1,
+        "refresh": 2, "lease_runs_out": 2, "gateway_reads": 1, "gateway_changes": 2,
+        "billing": 1,
     }
 
     async def act(self, kind: str) -> None:
@@ -301,6 +346,10 @@ class Chaos(World):
                 for item in self.actions
             ), "rule 1: renewal is on after it was turned off"
         assert record.failure is None or record.renews, "rule 2: a failure of nothing"
+        making = {record.role_arn, record.turning_on.role_arn if record.turning_on else None}
+        assert not making & {item.aws_role_arn for item in self.connections.values()} - {None}, (
+            "rule 7: one role, two uses"
+        )
         at = self.index(record.key.version) if record.key else None
         if record.key is None or at is None:
             return
@@ -333,6 +382,11 @@ class Chaos(World):
         assert record.key.version == self.vault.versions[-1].version, "rule 5: another key"
         assert record.turning_on is None, "rule 5: a plan is left"
         assert record.observe_error is None
+        newest = len(self.vault.versions) - 1
+        never = self.apim.plain or (self.fixed is not None and self.fixed != newest)
+        for item in record.gateways:
+            assert never or not item.needs_apply, "rule 6: apply again for nothing"
+            assert not never or not item.read_since(record.key.stored_at), "rule 6: believed"
 
 
 @pytest.mark.parametrize("seed", SEEDS, ids=lambda seed: f"seed_{seed}")

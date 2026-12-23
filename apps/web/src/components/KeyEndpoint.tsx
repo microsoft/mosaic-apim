@@ -462,8 +462,8 @@ function ReplaceKeyDialog({
           ? keyReplacedMessage(updated, company)
           : bedrock
           ? updated.status === 'pending' && updated.access.evaluation === 'notEvaluated'
-            ? `Stored the new key for ${endpoint.name}, and asked each gateway to read it. The API ` +
-              'key section says what each gateway and AWS did with it.'
+            ? `Stored the new key for ${endpoint.name}. The API key section shows what's known about ` +
+              'each gateway and AWS.'
             : `Stored the new key for ${endpoint.name}, but MOSAIC found a problem with it. Its ` +
               'Access card says what.'
           : updated.access.canRead

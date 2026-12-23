@@ -3821,8 +3821,8 @@ describe('ModelsPage model endpoints', () => {
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
       expect(
         await screen.findByText(
-          'Stored the new key for Bedrock us-east-1, and asked each gateway to read it. The API ' +
-            'key section says what each gateway and AWS did with it.',
+          "Stored the new key for Bedrock us-east-1. The API key section shows what's known about " +
+            'each gateway and AWS.',
         ),
       ).toBeVisible()
     })

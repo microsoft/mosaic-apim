@@ -92,6 +92,20 @@ class BedrockKeyFacts(MosaicModel):
     expiry_source: ExpirySource | None = None
 
 
+def read_after(read_at: datetime | None, moment: datetime | None) -> bool:
+    """Whether a read of Key Vault is known to have come after a moment.
+
+    The only place that decides it. Key Vault and API Management give whole seconds, so a read in
+    that same second may have come first. Without both times there is nothing to compare.
+    """
+
+    return (
+        read_at is not None
+        and moment is not None
+        and read_at >= moment.replace(microsecond=0) + VAULT_CLOCK_STEP
+    )
+
+
 class GatewayKeyEvidence(MosaicModel):
     """What one gateway has done about the current key."""
 
@@ -106,10 +120,11 @@ class GatewayKeyEvidence(MosaicModel):
     observed_at: datetime | None = None
     # Why MOSAIC couldn't ask API Management, when it couldn't.
     observe_error: str | None = None
-    # What's published there names another Key Vault secret, so its reads say nothing of this key.
+    # What's published there names another Key Vault secret, or none, so nothing it reads is this
+    # key.
     other_secret: bool = False
     # What's published there names one version of this secret that isn't the current key's, and
-    # reading it again didn't change that. No refresh can bring it the key.
+    # still did after it read Key Vault again. No refresh can bring it the key.
     fixed_version: bool = False
     # When the oldest key it hasn't been seen to read was stored. A later key doesn't reset it.
     waiting_since: datetime | None = None
@@ -123,18 +138,12 @@ class GatewayKeyEvidence(MosaicModel):
         return self.other_secret or self.fixed_version
 
     def read_since(self, stored_at: datetime | None) -> bool:
-        """Whether its last read is known to be after the key was stored.
-
-        Key Vault gives the time in whole seconds, so a read in that same second may have come
-        first. Without a time there is nothing to compare with, and no read is proof.
-        """
+        """Whether its last read is known to be after the key was stored."""
 
         return (
-            self.last_read_at is not None
-            and self.read_error is None
+            self.read_error is None
             and not self.needs_apply
-            and stored_at is not None
-            and self.last_read_at >= stored_at.replace(microsecond=0) + VAULT_CLOCK_STEP
+            and read_after(self.last_read_at, stored_at)
         )
 
 

@@ -639,7 +639,8 @@ and never holds a key kept in Azure Government.
    shown. Then create a role with the trust policy and permissions policy shown. Set its maximum
    session duration to **12 hours**. Use a role for this endpoint only.
 3. **Paste the role's ARN** and choose **Turn on and make a key**. MOSAIC makes, checks and stores a first
-   key. If any of that fails, renewal stays off and your current key is untouched.
+   key. If that doesn't finish, the message says why, and whether anything may have changed. The switch
+   shows whether renewal is on.
 
 After that MOSAIC makes a new key when 6 h 05 min are left, about four times a day.
 
@@ -650,11 +651,13 @@ If a renewal fails, the page says why and when it tries again. You can:
 - paste a key you made yourself with **Replace API key**. MOSAIC carries on from that key when it's due;
 - turn **Renew automatically** off. The current key works until it ends.
 
-If the page says **Apply again**, a gateway still reads the Key Vault secret the endpoint used before.
-Review and apply each published model or pool that uses the endpoint.
+If the page says **Apply again**, what's published on a gateway names another Key Vault secret, one older
+version of this one, or none. Asking it to read again can't help. Review and apply each published model or
+pool that uses the endpoint.
 
 If a gateway is late, check that its managed identity still has Key Vault Secrets User on the vault and
-that the vault's firewall lets API Management in. Then choose **Ask the gateway again**.
+that the vault's firewall lets API Management in. Then choose **Ask the gateway again**. If it still doesn't
+read the key, apply what's published there again.
 
 MOSAIC never unpublishes a model or removes access because of a key.
 

@@ -110,8 +110,41 @@ describe('BedrockKeyCard', () => {
     const dialog = await screen.findByRole('dialog')
     await user.type(within(dialog).getByLabelText(/^AWS role/), ROLE)
     await user.click(within(dialog).getByRole('button', { name: 'Turn on and make a key' }))
-    expect(await within(dialog).findByText('Automatic renewal is still off')).toBeVisible()
+    expect(await within(dialog).findByText("MOSAIC couldn't confirm that renewal is on")).toBeVisible()
     expect(within(dialog).getByText('AWS refused. Nothing was changed.')).toBeVisible()
+  })
+
+  it('never says renewal is off when the answer was lost and it is on', async () => {
+    const user = userEvent.setup()
+    api.listBedrockKeys.mockResolvedValueOnce([bedrockKey({ renewal: 'off', roleArn: null })])
+    api.listBedrockKeys.mockResolvedValue([bedrockKey()])
+    api.turnOnBedrockKeyRenewal.mockRejectedValue(new Error('The connection was lost.'))
+    show()
+    await user.click(await screen.findByRole('switch', { name: 'Renew automatically' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByLabelText(/^AWS role/), ROLE)
+    await user.click(within(dialog).getByRole('button', { name: 'Turn on and make a key' }))
+    expect(await within(dialog).findByText('The connection was lost.')).toBeVisible()
+    expect(within(dialog).queryByText(/still off/)).not.toBeInTheDocument()
+    // The card behind it looks again, and shows what is.
+    await waitFor(() =>
+      expect(screen.getByRole('switch', { name: 'Renew automatically', hidden: true })).toBeChecked())
+  })
+
+  it.each([
+    ['asked', { requestedAt: '2026-12-22T11:40:00Z' }, 'MOSAIC looked at the key and asked the gateway to read it. No read is confirmed yet.'],
+    ['not asked', { requestedAt: null, requestError: 'no' }, "MOSAIC looked at the key, but couldn't ask every gateway to read it."],
+    ['fixed to a version', { fixedVersion: true }, "MOSAIC looked at the key. It can't reach a gateway until what's published there is applied again."],
+  ])('says only what happened when a gateway was %s', async (_, gateway, said) => {
+    const waiting = bedrockKey({
+      status: 'waitingForGateway',
+      gateways: [{ ...bedrockKey().gateways[0], readSinceStored: false, lastReadAt: null, ...gateway }],
+    })
+    api.listBedrockKeys.mockResolvedValue([waiting])
+    api.refreshBedrockKey.mockResolvedValue(waiting)
+    show()
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Ask the gateway again' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(said))
   })
 
   it('turns renewal off from the same switch', async () => {
@@ -164,8 +197,8 @@ describe('BedrockKeyCard', () => {
 
   it.each([
     ['stored', 'MOSAIC made and stored a new key.'],
-    ['failed', "MOSAIC couldn't make a new key."],
-    ['overtaken', 'Someone changed this key or its renewal meanwhile, so MOSAIC left theirs in place.'],
+    ['failed', 'No new key is in place yet. What went wrong is above.'],
+    ['overtaken', 'MOSAIC stopped, because someone may have changed this key or its renewal meanwhile. Check the status above.'],
   ] as const)('says what came of asking for a new key when it was %s', async (outcome, said) => {
     const undated = { ...bedrockKey().key!, origin: 'pasted' as const, expiresAt: null, expirySource: null }
     api.listBedrockKeys.mockResolvedValue([bedrockKey({ status: 'expiryUnknown', key: undated })])

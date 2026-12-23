@@ -24,9 +24,9 @@ export interface BedrockKeyGateway {
   readSinceStored: boolean
   readError: string | null
   observeError: string | null
-  /** What's published there names another Key Vault secret. */
+  /** What's published there names another Key Vault secret, or none. */
   otherSecret: boolean
-  /** What's published there names one older version of this secret, so no refresh brings a new key. */
+  /** What's published there still named one older version after another read, so no refresh brings a new key. */
   fixedVersion: boolean
   /** While it owes a read: when its own refresh should have come, and when its old key ends. */
   refreshBy: string | null
@@ -192,18 +192,18 @@ function proofs(view: BedrockKey): Proof[] {
   } else {
     rows.push(combined(asked, gateways.map((gateway) =>
       gateway.otherSecret
-        ? { status: 'notYet', detail: `${gateway.gatewayName} wasn't asked, because it reads a different secret.` }
+        ? { status: 'notYet', detail: `${gateway.gatewayName} wasn't asked, because it doesn't read this endpoint's Key Vault secret.` }
       : gateway.fixedVersion
-        ? { status: 'notYet', detail: `Asking ${gateway.gatewayName} doesn't help, because it always reads one older version.` }
+        ? { status: 'notYet', detail: `Asking ${gateway.gatewayName} doesn't help, because what's published there names one older version.` }
       : gateway.requestError ? { status: 'failed', detail: `${gateway.gatewayName}: ${gateway.requestError}` }
         : gateway.requestedAt ? { status: 'done', detail: `${gateway.gatewayName}, ${at(gateway.requestedAt)}.` }
           : gateway.readSinceStored ? { status: 'done', detail: `${gateway.gatewayName} read it without being asked.` }
             : { status: 'notYet', detail: `${gateway.gatewayName} hasn't been asked yet.` })))
     rows.push(combined(read, gateways.map((gateway) =>
       gateway.otherSecret
-        ? { status: 'failed', detail: `${gateway.gatewayName} reads a different Key Vault secret. Apply what's published there again.` }
+        ? { status: 'failed', detail: `${gateway.gatewayName} doesn't read this endpoint's Key Vault secret. Apply what's published there again.` }
       : gateway.fixedVersion
-        ? { status: 'failed', detail: `${gateway.gatewayName} always reads one older version of the secret. Apply what's published there again.` }
+        ? { status: 'failed', detail: `What's published on ${gateway.gatewayName} still names one older version of the secret after another read. Apply it again.` }
       : gateway.readError
         ? { status: 'failed', detail: `${gateway.gatewayName} couldn't read Key Vault (${gateway.readError}).` }
         : gateway.readSinceStored
@@ -292,16 +292,16 @@ export function describeKey(view: BedrockKey): KeyDescription {
     case 'gatewayElsewhere': {
       const elsewhere = view.gateways.filter((gateway) => gateway.otherSecret)
       const fixed = view.gateways.filter((gateway) => gateway.fixedVersion)
-      const read = (gateways: BedrockKeyGateway[]) => `${names(gateways)} ${gateways.length > 1 ? 'read' : 'reads'}`
-      headline = elsewhere.length ? `${read(elsewhere)} a different Key Vault secret.`
-        : `${read(fixed)} only an older version of this key.`
+      headline = elsewhere.length
+        ? `${names(elsewhere)} ${elsewhere.length > 1 ? "don't" : "doesn't"} read this endpoint's Key Vault secret.`
+        : `${names(fixed)} ${fixed.length > 1 ? 'read' : 'reads'} only an older version of this key.`
       detail = [
-        elsewhere.length ? "What's published there still names the secret this endpoint used before." : '',
+        elsewhere.length ? "What's published there names another secret, or none." : '',
         fixed.length ? `For ${names(fixed)}, what's published names one fixed version, so a new key never reaches it.` : '',
       ].filter(Boolean).join(' ')
       alert = {
         title: 'This key is not used until you apply again',
-        body: 'Calls go on with the key that gateway reads now.',
+        body: "Until then, this key can't reach that gateway.",
         steps: ['Open each published model or pool that uses this endpoint, review it and apply it.', 'Then choose Look again.'],
       }
       break
@@ -315,6 +315,7 @@ export function describeKey(view: BedrockKey): KeyDescription {
         steps: [
           "Check that the gateway's managed identity still has Key Vault Secrets User on the vault, and that the vault's firewall lets API Management in.",
           'Then choose Ask the gateway again.',
+          "If it still doesn't read the key, apply what's published there again.",
         ],
       }
       break
@@ -327,12 +328,12 @@ export function describeKey(view: BedrockKey): KeyDescription {
       detail = `This one works until ${at(key?.expiresAt)}.`
       break
     case 'retrying':
-      headline = `MOSAIC couldn't make a new key yet. This one works until ${at(key?.expiresAt)}.`
+      headline = `No new key is in place yet. This one works until ${at(key?.expiresAt)}.`
       detail = tries
       if (failure) alert = { title: failure.message, body: `There is no risk to calls until ${at(view.safeUntil)}.`, steps: recover }
       break
     case 'atRisk':
-      headline = failure ? `MOSAIC couldn't make a new key. This one ${stops}.` : `This key ${stops} (${left}).`
+      headline = failure ? `No new key is in place yet. This one ${stops}.` : `This key ${stops} (${left}).`
       detail = tries
       alert = {
         title: `Calls to AWS will fail after ${at(key?.expiresAt)} unless a new key is stored`,
@@ -360,8 +361,8 @@ export function describeKey(view: BedrockKey): KeyDescription {
         steps: recover,
       }
   }
-  // Someone asked for a new key and it didn't work. The key in use isn't at risk because of that.
-  if (failure && !alert) alert = { title: failure.message, body: `${tries} The key in use is untouched.`, steps: recover }
+  // Someone asked for a new key and none is in place. The key in use isn't at risk because of that.
+  if (failure && !alert) alert = { title: failure.message, body: `${tries} The key in use stays until another one is stored.`, steps: recover }
   if (view.observeError && key) detail = `${detail} ${view.observeError} This is what MOSAIC last saw.`.trim()
 
   const waiting = ['waitingForGateway', 'gatewayLate', 'gatewayElsewhere'].includes(status)

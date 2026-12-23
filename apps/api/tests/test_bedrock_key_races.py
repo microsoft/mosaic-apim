@@ -10,6 +10,7 @@ from datetime import timedelta
 from typing import Any
 
 import httpx
+import mosaic_api.services.model_access as model_access
 import pytest
 from mosaic_api.bedrock_key_lifecycle import (
     BedrockKeyFacts,
@@ -19,6 +20,7 @@ from mosaic_api.bedrock_key_lifecycle import (
     RenewalSwitch,
     same_key,
 )
+from mosaic_api.billing_pricing import BillingConnectionCreate, BillingConnectionUpdate
 from mosaic_api.domain import (
     AuditEvent,
     ModelEndpoint,
@@ -31,9 +33,12 @@ from mosaic_api.integrations.backend_keys import NAMED_VALUE_SUFFIX
 from mosaic_api.integrations.key_vault import SecretMaybeStoredError
 from mosaic_api.integrations.mcp.credentials import SecretVersion
 from mosaic_api.model_pools import ModelPool, PoolMember, PoolModel
+from mosaic_api.repositories.memory_pricing import InMemoryPricingRepository
 from mosaic_api.services import bedrock_keys
+from mosaic_api.services.aws_roles import ROLE_SCOPE
 from mosaic_api.services.change_review import review_snapshot
 from mosaic_api.services.model_access import SCOPE_LEASE_SECONDS, endpoint_mutation_scope
+from mosaic_api.services.pricing import PricingService
 from test_bedrock_keys import (
     ACTOR,
     LONG_TERM_KEY,
@@ -49,6 +54,7 @@ from test_bedrock_keys import (
 )
 
 EAST = "endpoint-east"
+SECOND_ROLE = ROLE.replace("mosaic-bedrock-keys", "billing-reader")
 
 
 class Held:
@@ -553,10 +559,15 @@ async def test_a_gateway_on_another_version_is_asked_and_not_believed(
     assert view.gateways[0].read_since_stored is False
     assert view.status == BedrockKeyStatus.WAITING_FOR_GATEWAY
     assert len(world.apim.asked) == 1
-    # Without a sign that the refresh happened, it isn't waited for longer than one more try.
+    # No sign that it read again, so nothing shows that the version is fixed. It's asked again, and
+    # called late once its own refresh is.
     world.clock.forward(minutes=15)
     await world.service.run_once()
-    assert await world.status() == BedrockKeyStatus.GATEWAY_ELSEWHERE
+    assert await world.status() == BedrockKeyStatus.WAITING_FOR_GATEWAY
+    assert len(world.apim.asked) == 2
+    world.clock.forward(hours=4)
+    await world.service.run_once()
+    assert await world.status() == BedrockKeyStatus.GATEWAY_LATE
 
 
 async def test_a_gateway_fixed_to_an_old_version_is_told_to_apply_again(
@@ -607,7 +618,7 @@ async def test_a_version_that_was_current_counts_only_until_the_next_key(
     assert view.gateways[0].read_since_stored is False
 
 
-async def test_a_fixed_version_on_a_gateway_mosaic_cant_ask_isnt_waited_for(
+async def test_a_gateway_mosaic_cant_ask_shows_a_fixed_version_when_it_reads_by_itself(
     world: World  # noqa: F811
 ) -> None:
     await world.add()
@@ -615,6 +626,10 @@ async def test_a_fixed_version_on_a_gateway_mosaic_cant_ask_isnt_waited_for(
     world.apim.secret = SECRET_URI + "/" + "b" * 32
     world.apim.refresh_error = UpstreamError("no")
     await world.service.run_once()
+    await world.service.run_once()
+    assert await world.status() == BedrockKeyStatus.WAITING_FOR_GATEWAY
+    world.apim.last_read = START + timedelta(hours=2)
+    world.clock.forward(hours=2, minutes=1)
     await world.service.run_once()
     assert await world.status() == BedrockKeyStatus.GATEWAY_ELSEWHERE
 
@@ -885,6 +900,69 @@ class TestWhichKeyItIs:
 
 
 class TestWhatCountsAsARead:
+    @pytest.mark.parametrize("gone", ["deleted", "plain"])
+    async def test_a_named_value_that_names_no_secret_any_more_proves_nothing(
+        self, world: World, gone: str  # noqa: F811
+    ) -> None:
+        await world.renewing()
+        assert await world.status() == BedrockKeyStatus.CURRENT
+        asked = len(world.apim.asked)
+        setattr(world.apim, gone, True)
+        view = await world.service.refresh(ACTOR, EAST)
+        assert (view.gateways[0].read_since_stored, view.gateways[0].last_read_at) == (False, None)
+        # Only applying again brings it the key, and reading nothing again wouldn't.
+        assert view.status == BedrockKeyStatus.GATEWAY_ELSEWHERE
+        assert len(world.apim.asked) == asked
+
+    async def test_an_answer_that_doesnt_say_which_secret_proves_nothing(
+        self, world: World  # noqa: F811
+    ) -> None:
+        await world.renewing()
+        world.apim.secret = ""
+        view = await world.service.refresh(ACTOR, EAST)
+        assert view.gateways[0].read_since_stored is False
+        assert view.status != BedrockKeyStatus.CURRENT
+
+    async def test_no_answer_at_all_leaves_what_was_proven(self, world: World) -> None:  # noqa: F811
+        await world.renewing()
+        world.apim.read_error = UpstreamError("no")
+        view = await world.service.refresh(ACTOR, EAST)
+        assert view.gateways[0].read_since_stored is True
+        assert view.gateways[0].observe_error is not None
+
+    async def test_a_read_from_the_second_it_was_asked_doesnt_show_a_fixed_version(
+        self, world: World  # noqa: F811
+    ) -> None:
+        await world.add()
+        world.vault.paste(short_term(world.clock))
+        newest = world.vault.versions[-1]
+        world.vault.versions[-1] = SecretVersion(newest.value, "a" * 32, newest.created_at)
+        # It names the version it read last, and it did that just before it was asked.
+        world.clock.forward(minutes=1, seconds=0.6)
+        world.apim.prompt = False
+        world.apim.secret = SECRET_URI + "/" + "b" * 32
+        world.apim.last_read = world.clock()
+        view = await world.service.refresh(ACTOR, EAST)
+        assert view.gateways[0].fixed_version is False
+        assert view.status == BedrockKeyStatus.WAITING_FOR_GATEWAY
+        # So it's still asked, and seen when it does read the key.
+        world.clock.forward(minutes=16)
+        await world.service.run_once()
+        assert len(world.apim.asked) == 2
+        world.apim.secret = SECRET_URI + "/" + "a" * 32
+        world.apim.last_read = world.clock() + timedelta(seconds=2)
+        await world.service.refresh(ACTOR, EAST)
+        assert await world.status() == BedrockKeyStatus.CURRENT
+
+    async def test_a_failed_read_doesnt_show_a_fixed_version(self, world: World) -> None:  # noqa: F811
+        await world.add()
+        world.vault.paste(short_term(world.clock))
+        world.apim.secret = SECRET_URI + "/" + "b" * 32
+        world.apim.code = "AccessDenied"
+        view = await world.service.refresh(ACTOR, EAST)
+        assert view.gateways[0].fixed_version is False
+        assert view.gateways[0].read_error == "AccessDenied"
+
     async def test_a_read_in_the_same_second_proves_nothing(self, world: World) -> None:  # noqa: F811
         # Key Vault gives whole seconds, so this read may have come just before the write.
         await world.add()
@@ -922,6 +1000,124 @@ class TestWhatCountsAsARead:
         view = await world.view()
         assert (view.key.expires_at, view.key.expiry_source) == (None, None)
         assert view.status == BedrockKeyStatus.EXPIRY_UNKNOWN
+
+
+async def test_renewal_that_is_on_is_never_reported_as_failed(
+    world: World, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    await world.add()
+    world.vault.paste(LONG_TERM_KEY)
+
+    async def fails(*_: Any, **__: Any) -> None:
+        raise ConflictError("Someone else saved this first.")
+
+    # The key is stored and renewal is on by the time gateways are looked at.
+    monkeypatch.setattr(world.service, "_observe_gateways", fails)
+    assert (await world.service.turn_on(ACTOR, EAST, ROLE)).renewal == RenewalSwitch.ON
+    world.clock.forward(minutes=1)
+    assert (await world.service.renew_now(ACTOR, EAST)).outcome == "stored"
+
+
+class TestOneRoleForOneUse:
+    @pytest.fixture
+    def billing(self, world: World) -> PricingService:  # noqa: F811
+        prices = InMemoryPricingRepository()
+        service = PricingService(
+            prices, endpoint_repository=world.endpoints, gateway_repository=world.gateways,
+            clock=world.clock,
+        )
+
+        async def roles(tenant_id: str) -> set[str]:
+            return {
+                str(item.aws_role_arn) for item in await prices.list_billing_connections(tenant_id)
+            }
+
+        world.service._billing_roles = roles
+        return service
+
+    def request(self, role: str = ROLE) -> BillingConnectionCreate:
+        return BillingConnectionCreate.model_validate({
+            "name": "AWS costs", "provider": "aws", "pricingCloud": "aws",
+            "awsAccountId": "111122223333", "awsRoleArn": role,
+            "awsAudience": "api://AzureADTokenExchange", "awsRegion": "us-east-1",
+            "awsCurBucket": "contoso-cur", "awsCurPrefix": "cur", "awsExportName": "mosaic",
+            "costNoticeAcknowledged": True,
+        })
+
+    @pytest.mark.parametrize("written", [ROLE, ROLE.replace("mosaic", "Mosaic")])
+    async def test_a_connection_cant_take_a_role_that_makes_keys(
+        self, world: World, billing: PricingService, written: str  # noqa: F811
+    ) -> None:
+        await world.renewing()
+        with pytest.raises(ConflictError, match="Bedrock") as refused:
+            await billing.create_billing_connection(ACTOR, self.request(written))
+        assert refused.value.details["reason"] == "roleInUse"
+        assert await billing._repository.list_billing_connections(TENANT) == []
+
+        other = await billing.create_billing_connection(ACTOR, self.request(SECOND_ROLE))
+        with pytest.raises(ConflictError, match="Bedrock"):
+            await billing.update_billing_connection(
+                ACTOR, other.id, BillingConnectionUpdate.model_validate({"awsRoleArn": written})
+            )
+        [kept] = await billing._repository.list_billing_connections(TENANT)
+        assert kept.aws_role_arn == SECOND_ROLE
+
+        await world.service.turn_off(ACTOR, EAST)
+        await billing.create_billing_connection(ACTOR, self.request(written))
+
+    async def test_a_connection_cant_take_a_role_while_its_first_key_is_stored(
+        self, world: World, billing: PricingService, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        monkeypatch.setattr(model_access, "SCOPE_LEASE_BACKOFF_SECONDS", 0)
+        await world.add()
+        world.vault.paste(LONG_TERM_KEY)
+        held, put = Held(), world.vault.put
+
+        async def slow(*args: Any, **kwargs: Any) -> None:
+            await held.wait()
+            await put(*args, **kwargs)
+
+        monkeypatch.setattr(world.vault, "put", slow)
+
+        async def connect() -> None:
+            with pytest.raises(ConflictError):
+                await billing.create_billing_connection(ACTOR, self.request())
+
+        await during(held, world.service.turn_on(ACTOR, EAST, ROLE), connect)
+        assert (await world.view()).renewal == RenewalSwitch.ON
+        assert await billing._repository.list_billing_connections(TENANT) == []
+
+    async def test_renewal_cant_take_a_role_while_a_connection_is_saved(
+        self, world: World, billing: PricingService, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        monkeypatch.setattr(model_access, "SCOPE_LEASE_BACKOFF_SECONDS", 0)
+        await world.add()
+        world.vault.paste(LONG_TERM_KEY)
+        held, create = Held(), billing._repository.create_billing_connection
+
+        async def slow(*args: Any, **kwargs: Any) -> Any:
+            await held.wait()
+            return await create(*args, **kwargs)
+
+        monkeypatch.setattr(billing._repository, "create_billing_connection", slow)
+
+        async def turn_on() -> None:
+            with pytest.raises(ConflictError):
+                await world.service.turn_on(ACTOR, EAST, ROLE)
+
+        await during(held, billing.create_billing_connection(ACTOR, self.request()), turn_on)
+        assert world.vault.made_by_mosaic == 0
+        assert (await world.view()).renewal == RenewalSwitch.OFF
+
+    async def test_a_change_to_anything_else_waits_for_nobody(
+        self, world: World, billing: PricingService  # noqa: F811
+    ) -> None:
+        saved = await billing.create_billing_connection(ACTOR, self.request(SECOND_ROLE))
+        await world.gateways.acquire_scope_lease(TENANT, ROLE_SCOPE, "a-key", lease_seconds=60)
+        renamed = await billing.update_billing_connection(
+            ACTOR, saved.id, BillingConnectionUpdate.model_validate({"name": "Costs"})
+        )
+        assert renamed.name == "Costs"
 
 
 async def test_a_pass_lists_what_is_published_once(

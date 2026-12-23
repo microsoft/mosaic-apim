@@ -102,7 +102,7 @@ describe('describeKey', () => {
     const said = describeKey(view)
     expect(said.tone).toBe('informative')
     expect(said.alert?.title).toBe(failure.message)
-    expect(said.alert?.body).toMatch(/^1 try since .* MOSAIC doesn't try again on its own\. The key in use is untouched\.$/)
+    expect(said.alert?.body).toMatch(/^1 try since .* MOSAIC doesn't try again on its own\. The key in use stays until another one is stored\.$/)
   })
 
   it("doesn't call a read old when nobody knows when the key was stored", () => {
@@ -113,6 +113,15 @@ describe('describeKey', () => {
     expect(proof(view, 'Gateway read Key Vault')).toMatchObject({
       status: 'unknown', detail: expect.stringMatching(/doesn't know when this key was stored/),
     })
+  })
+
+  it("never says a key couldn't be made when Key Vault may have stored it", () => {
+    const unsure = { ...failure, step: 'store' as const, message: "MOSAIC couldn't tell whether Key Vault stored the new key." }
+    for (const status of ['retrying', 'atRisk'] as const) {
+      const said = describeKey(bedrockKey({ status, failure: unsure }))
+      expect(said.headline).toMatch(/^No new key is in place yet\. This one /)
+      expect(said.headline).not.toMatch(/couldn't make/)
+    }
   })
 
   it('names the oldest key a late gateway may still be sending', () => {
@@ -127,13 +136,15 @@ describe('describeKey', () => {
     expect(describeKey(view).detail).toMatch(/The last key it read has stopped working/)
   })
 
-  it('says to apply again when a gateway reads another secret, and claims no read', () => {
+  it('says to apply again when a gateway reads another secret or none, and claims no read', () => {
     const view = bedrockKey({
       status: 'gatewayElsewhere',
       gateways: [{ ...bedrockKey().gateways[0], readSinceStored: false, lastReadAt: null, otherSecret: true }],
     })
-    expect(describeKey(view).headline).toBe('Contoso AI Gateway reads a different Key Vault secret.')
+    expect(describeKey(view).headline).toBe("Contoso AI Gateway doesn't read this endpoint's Key Vault secret.")
     expect(describeKey(view).alert?.steps[0]).toMatch(/review it and apply it/)
+    // It may name no secret at all, and then it sends no key.
+    expect(text(view)).not.toMatch(/different|Calls go on/)
     expect(proof(view, 'Gateway read Key Vault')?.status).toBe('failed')
     expect(labels(view)[0]).toBe('Look again')
   })
