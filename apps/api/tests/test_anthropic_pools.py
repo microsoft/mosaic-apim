@@ -351,12 +351,11 @@ async def test_a_failed_governed_apply_restores_the_route_and_the_us_requirement
     await governed.grant(pool, await governed.principal("Grace"))
     governed.apim.fail_write(f"products/{pool.product_name}")
 
-    run = await _apply_failing(governed, pool)
+    await _apply_failing(governed, pool, PublishRunStatus.ROLLED_BACK)
 
-    assert run.status == PublishRunStatus.FAILED
     restored = _policy(governed.apim, api_policy)
     assert restored != DENY_ALL_POLICY
-    # The members keep the addresses the apply wrote, so the restored policy has to match them.
+    # The members have the addresses they had, so the policy that went back has to match them.
     assert US_FIELD in html.unescape(restored)
     fragment = _xml(_fragment(governed, pool))
     assert reached(fragment, _urls(governed, pool)["anthropic-us"])["messages"] == (
