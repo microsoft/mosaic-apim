@@ -359,6 +359,14 @@ async def test_capability_reports_every_reason_and_happy_path(harness: Harness) 
         ({"auth_mode": McpAuthMode.API_KEY}, "API key"),
         ({"auth_mode": McpAuthMode.MANAGED_IDENTITY, "resource_audience": None}, "audience"),
         (
+            {
+                "auth_mode": McpAuthMode.MANAGED_IDENTITY,
+                "resource_audience": "https://cognitiveservices.azure.com",
+            },
+            "own audience",
+        ),
+        ({"endpoint": "https://management.azure.com/mcp"}, "service endpoints"),
+        (
             {"capabilities": {"transport_type": "sse"}},
             "streamable",
         ),
@@ -1030,6 +1038,47 @@ async def test_unpublish_needs_no_backend_url(harness: Harness) -> None:
         PublishRunStatus.SUCCEEDED
     )
     assert BACKEND not in harness.apim.written
+
+
+@pytest.mark.parametrize(
+    ("updates", "message"),
+    [
+        (
+            {
+                "auth_mode": McpAuthMode.MANAGED_IDENTITY,
+                "resource_audience": "https://cognitiveservices.azure.com",
+            },
+            "own audience",
+        ),
+        ({"endpoint": "https://management.azure.com/mcp"}, "service endpoints"),
+        ({"endpoint": "https://contoso.documents.azure.com/mcp"}, "service endpoints"),
+    ],
+)
+async def test_a_server_mosaic_no_longer_publishes_can_only_be_unpublished(
+    harness: Harness, updates: dict[str, object], message: str
+) -> None:
+    """Saved and published before the rule: nothing more is written for it, but it comes down."""
+
+    publication_id = await harness.create()
+    plan = await harness.service.plan(ACTOR, publication_id)
+    await harness.service.apply(ACTOR, publication_id, plan.id)
+    await harness.service.wait_for_idle()
+    reviewed = await harness.service.plan(ACTOR, publication_id)
+    await harness.set_endpoint(**updates)
+    writes = len(harness.apim.writes)
+
+    with pytest.raises(ValidationError, match=message):
+        await harness.service.plan(ACTOR, publication_id)
+    with pytest.raises(ValidationError, match=message):
+        await harness.service.apply(ACTOR, publication_id, reviewed.id)
+    assert len(harness.apim.writes) == writes
+
+    unpublished = await reviewed_unpublish(harness.service, ACTOR, publication_id)
+    await harness.service.wait_for_idle()
+
+    assert (await harness.service.get_run(ACTOR, publication_id, unpublished.id)).status == (
+        PublishRunStatus.SUCCEEDED
+    )
 
 
 async def test_apply_writes_mcp_api_policy_and_records_publication(harness: Harness) -> None:
