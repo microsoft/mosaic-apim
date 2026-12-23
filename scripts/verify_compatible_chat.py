@@ -424,6 +424,7 @@ class Proof:
                 {400},
                 {"tools": [{"type": "function", "function": {"name": "a"}, "Type": "web_search"}]},
             ),
+            "content that is a number": message(content=42),
             "another operation": ({404}, {"path": "/v1/embeddings"}),
         }
         for label, (statuses, call) in cases.items():
