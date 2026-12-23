@@ -10,7 +10,7 @@ import json
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from itertools import batched
 from uuid import UUID
 
@@ -293,12 +293,14 @@ class ModelLifecycleService:
         environments: EnvironmentRepository,
         cost_centers: CostCenterRepository,
         sources: Sequence[LifecycleSource],
+        clock: Callable[[], datetime] = utc_now,
     ) -> None:
         self._repository = repository
         self._gateways = gateways
         self._environments = environments
         self._cost_centers = cost_centers
         self._sources = tuple(sources)
+        self._clock = clock
         self._listeners: list[DiscoveryListener] = []
 
     def add_listener(self, listener: DiscoveryListener) -> None:
@@ -375,9 +377,8 @@ class ModelLifecycleService:
             return None
         return run
 
-    @staticmethod
-    def _run_view(run: DiscoveryRun | None) -> DiscoveryRun | None:
-        if run and run.status == "running" and utc_now() - run.started_at >= _TIMEOUT:
+    def _run_view(self, run: DiscoveryRun | None) -> DiscoveryRun | None:
+        if run and run.status == "running" and self._clock() - run.started_at >= _TIMEOUT:
             return run.model_copy(
                 update={
                     "status": "interrupted",
@@ -432,7 +433,7 @@ class ModelLifecycleService:
             request_id=request_id,
             actor_object_id=actor.object_id,
             source=source,
-            started_at=utc_now(),
+            started_at=self._clock(),
         )
         next_head = DiscoveryHead(
             id=head_id,
@@ -477,7 +478,7 @@ class ModelLifecycleService:
             or _head_id(current, self._described(current)) != head_id
         ):
             raise ConflictError("The endpoint registration or connection changed during discovery")
-        if utc_now() - run.started_at >= _TIMEOUT and run.status == "complete":
+        if self._clock() - run.started_at >= _TIMEOUT and run.status == "complete":
             run = run.model_copy(
                 update={
                     "status": "interrupted",
@@ -486,10 +487,10 @@ class ModelLifecycleService:
                     ],
                 }
             )
-        run = run.model_copy(update={"completed_at": utc_now(), "updated_at": utc_now()})
+        run = run.model_copy(update={"completed_at": self._clock(), "updated_at": self._clock()})
         if run.status == "complete":
             claimed_head.complete_run_id = run.id
-        claimed_head.updated_at = utc_now()
+        claimed_head.updated_at = self._clock()
         await self._repository.save_lifecycle(
             [run, claimed_head],
             self._audit(actor, f"modelDiscovery.{run.status}", endpoint_id, run.id),
