@@ -423,5 +423,3 @@ async def test_the_rules_hold_whatever_overlaps(
         for task in chaos.late:
             task.cancel()
         raise AssertionError("\n".join([f"seed {seed}: {error!r}", *chaos.story])) from error
-
-
