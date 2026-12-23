@@ -7,6 +7,7 @@ import importlib
 import json
 import re
 import sys
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -18,7 +19,7 @@ import httpx
 import pytest
 from apim_double import CONTRIBUTOR_PERMISSIONS, RESOURCE_ID, FakeApim, FakeCredential
 from conftest import build_arm_client
-from test_verify_pool_body import ORIGIN, FakeGateway, FakeKeys
+from test_verify_pool_body import NAMES, ORIGIN, FakeGateway, FakeKeys
 
 sys.path.append(str(Path(__file__).parents[3]))
 measure = importlib.import_module("scripts.measure_body_size")
@@ -26,8 +27,8 @@ KB = measure.KB
 
 
 def test_only_a_label_differs_from_what_mosaic_publishes() -> None:
-    fragment, api_policy = measure.policies()[measure.TODAY]
-    published_fragment, published = measure.proof.policies()
+    fragment, api_policy = measure.policies(NAMES)[measure.TODAY]
+    published_fragment, published = measure.proof.policies(NAMES)
     changed = ET.fromstring(api_policy)
     outbound = changed.find("outbound")
     assert outbound is not None and outbound[-1].get("name") == measure.POLICY_HEADER
@@ -47,14 +48,14 @@ class SizedGateway(FakeGateway):
         self.answered: list[int] = []
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        if request.url.path.split("/")[1] == measure.proof.ECHO:
+        if request.url.path.split("/")[1] == NAMES.echo:
             return await super().handle_async_request(request)
         reply = self._pool((await request.aread()).decode())
         self.answered.append(reply.status_code)
         return reply
 
     def _pool(self, body: str) -> httpx.Response:
-        policy = self._written(f"apis/{measure.proof.NAME}/policies/policy")
+        policy = self._written(f"apis/{NAMES.pool}/policies/policy")
         label = policy.findtext("outbound/set-header[last()]/value", "")
         if label == measure.TODAY and len(body) > 1300:
             return httpx.Response(500, text=f"See {ORIGIN}/x")
@@ -99,8 +100,13 @@ async def test_a_run_keeps_every_answer_and_leaves_nothing(
     monkeypatch.setattr(measure, "TIMES", {measure.BEFORE: 1, measure.TODAY: 2})
     monkeypatch.setattr(measure, "log_rows", rows)
     monkeypatch.setattr(measure.proof, "SETTLE_SECONDS", 30)
-    monkeypatch.setattr(measure.time, "monotonic", lambda: next(ticks))
-    monkeypatch.setattr(measure.asyncio, "sleep", no_wait)
+    # The scripts' own references, so nothing else in this process loses its clock.
+    clock = SimpleNamespace(monotonic=lambda: next(ticks), time=time.time)
+    waits = SimpleNamespace(sleep=no_wait)
+    for script in (measure, measure.proof):
+        monkeypatch.setattr(script, "time", clock)
+        monkeypatch.setattr(script, "asyncio", waits)
+    monkeypatch.setattr(measure.proof.Names, "new", lambda: NAMES)
     monkeypatch.setattr(measure.proof, "HeldCredential", credential)
     monkeypatch.setattr(measure, "ArmClient", lambda _credential: build_arm_client(apim))
     monkeypatch.setattr(measure, "ApimCredentialClient", FakeKeys)
@@ -111,7 +117,7 @@ async def test_a_run_keeps_every_answer_and_leaves_nothing(
     monkeypatch.setattr(measure, "httpx", calls)
     if broken == "unsaved":
         # The first policy goes on with the pool, and then again as the one before 274.
-        apim.fail_write_after(f"apis/{measure.proof.NAME}/policies/policy", 2, 400)
+        apim.fail_write_after(f"apis/{NAMES.pool}/policies/policy", 2, 400)
     path = tmp_path / "report.json"
 
     code = await measure.run(
@@ -119,7 +125,7 @@ async def test_a_run_keeps_every_answer_and_leaves_nothing(
     )
 
     report = json.loads(path.read_text(encoding="utf-8"))
-    assert (report["removed"], report["otherItemsUnchanged"]) == (True, True)
+    assert (report["removed"], report["otherListedItemsUnchanged"]) == (True, True)
     assert "Everything it wrote is gone." in capsys.readouterr().out
     sent = [call for call in report["calls"] if call["body"] != "settling"]
     found = [(call["policy"], call["body"], call["status"], call["arrived"]) for call in sent]

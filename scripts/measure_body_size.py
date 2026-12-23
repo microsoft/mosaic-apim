@@ -8,9 +8,9 @@ sends bodies of several sizes through two policies and keeps every answer:
 
 If the check stops partway, the gateway's log says where and why, and that's kept too.
 
-This only measures. It uses the temporary items of ``verify_pool_body.py`` and removes them, and
-that script's ``--cleanup`` removes what a run that was cut off left behind. No model is called.
-Without ``--run`` it only reads.
+This only measures. It uses the temporary items of ``verify_pool_body.py``, named for this run, and
+removes them. That script's ``--cleanup`` removes what a run that was cut off left behind. No model
+is called. Without ``--run`` it only reads.
 """
 
 from __future__ import annotations
@@ -70,10 +70,10 @@ def named(written: tuple[str, str], label: str) -> tuple[str, str]:
     return fragment, ET.tostring(root, encoding="unicode")
 
 
-def policies() -> dict[str, tuple[str, str]]:
+def policies(names: proof.Names) -> dict[str, tuple[str, str]]:
     return {
-        BEFORE: named(proof.old_policies(), BEFORE),
-        TODAY: named(proof.policies(), TODAY),
+        BEFORE: named(proof.old_policies(names), BEFORE),
+        TODAY: named(proof.policies(names), TODAY),
     }
 
 
@@ -182,7 +182,7 @@ def show(result: Measured) -> None:
 
 
 LOG_QUERY = f"""ApiManagementGatewayLogs
-| where TimeGenerated >= datetime({{started}}) and ApiId == "{proof.NAME}"
+| where TimeGenerated >= datetime({{started}}) and ApiId == "{{api}}"
 | order by TimeGenerated asc
 | project code = toint(ResponseCode), total = tolong(TotalTime),
     own = tolong(TotalTime - BackendTime - ClientTime),
@@ -190,12 +190,12 @@ LOG_QUERY = f"""ApiManagementGatewayLogs
 
 
 async def log_rows(
-    http: httpx.AsyncClient, credential: Any, resource: str, started: datetime
+    http: httpx.AsyncClient, credential: Any, resource: str, api: str, started: datetime
 ) -> list[list[Any]] | None:
     token = await credential.get_token("https://api.loganalytics.io/.default")
     response = await http.post(
         f"https://api.loganalytics.io/v1{resource}/query",
-        json={"query": LOG_QUERY.format(started=started.isoformat())},
+        json={"query": LOG_QUERY.format(started=started.isoformat(), api=api)},
         headers={"Authorization": f"Bearer {token.token}"},
     )
     if response.status_code != 200:
@@ -221,26 +221,29 @@ async def run(args: argparse.Namespace) -> int:
         ArmClient(credential) as arm,
         httpx.AsyncClient(timeout=180) as http,
     ):
-        fixture = proof.Fixture(arm, resource)
+        names = proof.Names.new()
+        fixture = proof.Fixture(arm, resource, names)
         service = await fixture.client.get_service() or {}
         origin = str((service.get("properties") or {}).get("gatewayUrl") or "").rstrip("/")
         proof.require(origin.startswith("https://"), "The gateway's address couldn't be read.")
         await fixture.require_untouched_gateway()
         if not args.run:
-            readable = await log_rows(http, credential, resource.canonical, started) is not None
+            rows = await log_rows(http, credential, resource.canonical, names.pool, started)
+            readable = rows is not None
             print("The gateway's log can be read." if readable else "Its log can't be read.")
             print("Ready. The gateway has none of the temporary items. Nothing was changed.")
             return 0
         key, measurement = secrets.token_urlsafe(32), None
         before, notes = await fixture.inventory(), []
+        print(f"This run's items are named {names.pool}.", flush=True)
         try:
             await fixture.create(origin, key)
             reader = ApimCredentialClient(arm, resource)
-            subscription = await reader.read_key(proof.NAME, proof.NAME, "primary")
-            calls = proof.Proof(http, origin, subscription.get_secret_value(), key)
+            subscription = await reader.read_key(names.pool, names.pool, "primary")
+            calls = proof.Proof(http, origin, subscription.get_secret_value(), key, names)
             await calls.echo_is_exact()
             measurement = Measurement(calls)
-            for label, written in policies().items():
+            for label, written in policies(names).items():
                 try:
                     await fixture.use(written)
                 except proof.ProofFailed as error:
@@ -263,13 +266,17 @@ async def run(args: argparse.Namespace) -> int:
                 else "Everything it wrote is gone.",
                 flush=True,
             )
-        others = proof.compared(before, await fixture.inventory())
-        print(f"Afterward the gateway held {others}.", flush=True)
+        try:
+            unchanged, others = proof.compared(before, await fixture.inventory())
+        except DomainError as error:
+            unchanged = False
+            others = f"items that couldn't be compared: {type(error).__name__}"
+        print(f"The gateway's other items, as Azure lists them: {others}.", flush=True)
         made = measurement.made if measurement else []
         matched, deadline = False, time.monotonic() + LOG_WAIT_SECONDS
         while made and not matched and time.monotonic() < deadline:
             await asyncio.sleep(LOG_PAUSE_SECONDS)
-            rows = await log_rows(http, credential, resource.canonical, started)
+            rows = await log_rows(http, credential, resource.canonical, names.pool, started)
             matched = add_gateway_times(made, rows or [])
     print("The gateway's own times:" if matched else "The log never held exactly these calls.")
     for result in made:
@@ -286,10 +293,10 @@ async def run(args: argparse.Namespace) -> int:
                 "calls": [asdict(result) for result in made],
                 "notes": notes,
                 "removed": not left,
-                "otherItemsUnchanged": others.startswith("the same"),
+                "otherListedItemsUnchanged": unchanged,
             },
         )
-    return 1 if left or notes else 0
+    return 0 if unchanged and not left and not notes else 1
 
 
 def parse(argv: list[str] | None = None) -> argparse.Namespace:
