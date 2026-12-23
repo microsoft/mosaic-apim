@@ -36,6 +36,7 @@ from mosaic_api.services.publishing import (
     DENY_ALL_FRAGMENT,
     DENY_ALL_POLICY,
 )
+from mosaic_api.services.self_hosted import refuses_every_call
 from test_governed_lifecycle import ACTOR, APPLICATION, NEW_USER, TENANT, USER, Harness
 
 # In every policy a changed renderer writes, so in none that was live before the change.
@@ -522,8 +523,12 @@ BY_HAND = "<return-response><set-status code='503' reason='Closed for now'/></re
         ("policy", f"<policies><inbound><base/>{BY_HAND}</inbound><backend><base/></backend>"
          "<outbound><base/></outbound><on-error><base/></on-error></policies>"),
         ("fragment", f"<fragment>{BY_HAND}</fragment>"),
+        ("policy", f"<policies><inbound><base/></inbound><backend>{BY_HAND}</backend>"
+         "<outbound><base/></outbound><on-error><base/></on-error></policies>"),
+        ("policy", "<policies><inbound><base/></inbound><backend><base/></backend>"
+         f"<outbound><base/>{BY_HAND}</outbound><on-error><base/></on-error></policies>"),
     ],
-    ids=["as MOSAIC does", "in other words", "in the fragment"],
+    ids=["as MOSAIC does", "in other words", "in the fragment", "in backend", "in outbound"],
 )
 async def test_a_model_an_administrator_shut_by_hand_is_never_reopened(
     model: Model, path: str, shut: str
@@ -922,3 +927,20 @@ def test_the_old_policy_has_no_text_form() -> None:
     live = publishing._LiveModel("<policies/>", "<fragment/>", {}, None, None, None, {})
     assert "<policies" not in repr(live) and "<fragment" not in str(live)
 
+
+
+@pytest.mark.parametrize(
+    ("document", "refuses"),
+    [
+        (f"<policies><on-error>{BY_HAND}</on-error></policies>", False),
+        (f"<policies><inbound><choose><when condition='@(true)'>{BY_HAND}</when></choose>"
+         "</inbound></policies>", False),
+        ("not a policy", False),
+        (None, False),
+        (f"<policies><backend>{BY_HAND}</backend></policies>", True),
+    ],
+)
+def test_only_a_refusal_nothing_guards_counts_as_shut(
+    document: str | None, refuses: bool
+) -> None:
+    assert refuses_every_call(document) is refuses

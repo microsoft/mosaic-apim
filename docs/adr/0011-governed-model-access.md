@@ -297,8 +297,8 @@ above, for the one case where the gateway accepts no policy that leaves the pers
   call then costs nobody access they were meant to keep. A person who can still create a key counts as able to call,
   because that needs no other apply.
 - **If nothing was serving callers before the apply,** recovery writes no policy. MOSAIC's record alone never reopens
-  a model whose gateway refused every call, in whatever words, or whose policy MOSAIC couldn't read. A refusal that
-  depends on a condition doesn't count: MOSAIC can't tell whom it stops.
+  a model whose gateway refused every call, in whatever words and wherever in the policy they are, or whose policy
+  MOSAIC couldn't read. A refusal that depends on a condition doesn't count: MOSAIC can't tell whom it stops.
 - **Every key goes back to the state it had,** except those of removed people. One that won't is counted wherever the
   outcome is shown, and named in the run.
 - **If MOSAIC's Azure Government check fails,** the old policy doesn't go back. That check looks for an operation

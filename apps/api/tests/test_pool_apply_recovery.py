@@ -492,14 +492,22 @@ async def test_a_cost_center_that_turns_keys_off_leaves_nobody_to_put_back(pool:
     assert pool.key(key) == "suspended"
 
 
-BY_HAND = (
-    "<policies><inbound><base/><return-response><set-status code='503' reason='Closed for now'/>"
-    "</return-response></inbound><backend><base/></backend><outbound><base/></outbound>"
-    "<on-error><base/></on-error></policies>"
+def _by_hand(section: str) -> str:
+    """A policy an administrator wrote to shut the pool, with the refusal in one section."""
+
+    refusal = "<return-response><set-status code='503' reason='Closed'/></return-response>"
+    sections = "".join(
+        f"<{name}><base/>{refusal if name == section else ''}</{name}>"
+        for name in ("inbound", "backend", "outbound", "on-error")
+    )
+    return f"<policies>{sections}</policies>"
+
+
+@pytest.mark.parametrize(
+    "shut",
+    [DENY_ALL_POLICY, _by_hand("inbound"), _by_hand("backend"), _by_hand("outbound")],
+    ids=["as MOSAIC does", "inbound", "backend", "outbound"],
 )
-
-
-@pytest.mark.parametrize("shut", [DENY_ALL_POLICY, BY_HAND], ids=["as MOSAIC does", "other words"])
 async def test_a_pool_an_administrator_shut_by_hand_is_never_reopened(
     pool: Pool, shut: str
 ) -> None:
