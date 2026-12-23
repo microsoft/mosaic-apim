@@ -150,7 +150,7 @@ async def test_a_lost_answer_is_settled_by_whose_marker_is_there(apim: FakeApim)
     assert apim.writes == [("PUT", PATH)]
 
 
-async def test_a_delete_sent_again_never_removes_the_next_runs_marker(apim: FakeApim) -> None:
+async def test_a_delete_whose_answer_was_lost_is_not_a_lost_gateway(apim: FakeApim) -> None:
     """The delete landed, its answer was lost, and another run took the gateway in between."""
 
     run = guard(apim)
@@ -171,6 +171,51 @@ async def test_a_delete_sent_again_never_removes_the_next_runs_marker(apim: Fake
     assert apim.written[PATH] == theirs
     # It held the gateway until it let go.
     assert not run.lost
+
+
+@pytest.mark.parametrize("theirs", [{"properties": {"value": f"{SECOND} another now"}}, None])
+async def test_a_marker_that_changes_before_the_delete_lands_is_a_lost_gateway(
+    apim: FakeApim, theirs: dict[str, Any] | None
+) -> None:
+    """It was this run's when it was read, and another's or gone when the delete arrived."""
+
+    run = guard(apim)
+    await run.start(nothing)
+
+    def changed_first(request: httpx.Request) -> httpx.Response:
+        if request.method == "DELETE":
+            apim.written.pop(PATH, None)
+            if theirs:
+                apim.seed(PATH, theirs)
+        return apim.handler(request)
+
+    run._arm._client = httpx.AsyncClient(transport=httpx.MockTransport(changed_first))
+
+    assert await run.finish(removed, own_names=True) == []
+
+    assert run.lost and apim.written.get(PATH) == theirs
+
+
+async def test_a_refused_create_is_another_run_even_with_the_same_id(apim: FakeApim) -> None:
+    await guard(apim).take()
+
+    with pytest.raises(guard_module.GatewayBusy, match=f"in use by run {FIRST}"):
+        await guard(apim).take()
+
+
+@pytest.mark.parametrize("what", sorted(guard_module.CLEANUPS))
+async def test_a_busy_gateway_says_how_to_clean_up(apim: FakeApim, what: str) -> None:
+    await guard(apim, what=what).take()
+
+    with pytest.raises(guard_module.GatewayBusy) as busy:
+        await guard(apim, SECOND).require_free()
+
+    command = str(busy.value).rsplit("with ", 1)[1].rstrip(".")
+    script, *options = command.split()
+    module = importlib.import_module(f"scripts.{script.removesuffix('.py')}")
+    # The advice is a command that script takes, with this run's ID.
+    args = module.parse(["--gateway", RESOURCE_ID, *options])
+    assert FIRST in vars(args).values()
 
 
 async def test_a_marker_that_goes_during_the_removal_is_a_lost_gateway(apim: FakeApim) -> None:
@@ -234,7 +279,7 @@ async def test_a_marker_that_was_written_over_stops_the_run(apim: FakeApim) -> N
 async def test_a_marker_nobody_can_read_still_holds_the_gateway(apim: FakeApim) -> None:
     apim.seed(PATH, {"properties": {"displayName": guard_module.MARKER, "value": "by hand"}})
 
-    with pytest.raises(guard_module.GatewayBusy, match="in use by run unknown"):
+    with pytest.raises(guard_module.GatewayBusy, match="doesn't say which run"):
         await guard(apim).require_free()
     with pytest.raises(guard_module.GatewayBusy):
         await guard(apim).take_over()

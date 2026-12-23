@@ -905,6 +905,7 @@ async def run(args: argparse.Namespace) -> int:
                 print("Reading the gateway's load, which can take five minutes.", flush=True)
                 said = await gateway_load(arm, resource.canonical, at, guard.taken)
                 if not await guard.is_held_after_all():
+                    guard.lost = True
                     raise NotMeasured(LOST)
                 return said
 

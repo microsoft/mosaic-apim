@@ -794,15 +794,19 @@ class ArmClient:
         *,
         params: dict[str, str] | None = None,
         if_match: str | None = None,
+        retry: bool = True,
     ) -> bool:
         """Remove a resource. Returns whether it was there to remove.
 
         A 404 is success, not an error: rollback and unpublish both need deleting something already
         gone to be a no-op rather than a failure that masks the real one.
+
+        Without ``retry`` it's sent once, for a caller that must tell a refused delete from one
+        whose answer was lost.
         """
 
         response = await self._send(
-            "DELETE", url, params=params, if_match=if_match, allow_not_found=True
+            "DELETE", url, params=params, if_match=if_match, allow_not_found=True, retry=retry
         )
         if response is None:
             return False

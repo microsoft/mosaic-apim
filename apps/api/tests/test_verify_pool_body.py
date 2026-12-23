@@ -393,6 +393,33 @@ async def test_a_cleanup_doesnt_need_every_list(
     assert not [path for path in apim.written if NAMES.pool in path and path.count("/") == 1]
 
 
+async def test_a_cleanup_removes_a_size_measurements_run_and_no_other_scripts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    apim = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)
+    held = f"namedValues/{guard_module.MARKER}"
+
+    @asynccontextmanager
+    async def credential() -> AsyncIterator[FakeCredential]:
+        yield FakeCredential()
+
+    monkeypatch.setattr(proof_module, "HeldCredential", credential)
+    monkeypatch.setattr(proof_module, "ArmClient", lambda _credential: build_arm_client(apim))
+    cleanup = proof_module.parse(["--gateway", RESOURCE_ID, "--cleanup", NAMES.run])
+    await _fixture(apim).create(ORIGIN, KEY)
+    for holder in ("ffffffff measure_body_size", f"{NAMES.run} verify_compatible_chat"):
+        apim.seed(held, {"properties": {"value": f"{holder} now"}})
+        with pytest.raises(guard_module.GatewayBusy, match=holder.replace(" ", " of ")):
+            await proof_module.run(cleanup)
+    assert apim.write_paths("DELETE") == [] and held in apim.written
+
+    apim.seed(held, {"properties": {"value": f"{NAMES.run} measure_body_size now"}})
+    assert await proof_module.run(cleanup) == 0
+    assert apim.writes[-1] == ("DELETE", held) and held not in apim.written
+    # The fake keeps an API's operations when the API goes. API Management doesn't.
+    assert not [path for path in apim.written if NAMES.pool in path and path.count("/") == 1]
+
+
 @pytest.mark.parametrize("given", [[], [""], ["mosaic"], ["0A1B2C3D"], ["0a1b2c3d-echo"]])
 def test_a_cleanup_has_to_say_which_run(given: list[str]) -> None:
     with pytest.raises(SystemExit):
@@ -647,7 +674,9 @@ class FakeCallLog(proof_module.CallLog):  # type: ignore[misc,name-defined]
         return [proof_module.Logged(code, code == 200, 900, 200) for code in answers]
 
 
-@pytest.mark.parametrize("broken", ["", "respaces", "echo", "neighbor", "lost", "lost late"])
+@pytest.mark.parametrize(
+    "broken", ["", "respaces", "echo", "neighbor", "lost", "lost late", "lost unread"]
+)
 async def test_a_whole_run_reports_each_check_and_leaves_nothing(
     broken: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -665,10 +694,16 @@ async def test_a_whole_run_reports_each_check_and_leaves_nothing(
     async def no_wait(taken: datetime) -> None:
         waited.append(taken)
 
+    async def unread(_self: Any) -> bool:
+        return False
+
     async def load(*args: Any) -> str:
         assert args[-1] == waited[0]
         if broken == "lost late":
             apim.written[held]["properties"]["value"] = "ffffffff other now"
+            return "Capacity was at most 1% before and 2% during."
+        if broken == "lost unread":
+            monkeypatch.setattr(guard_module.RunGuard, "is_held_after_all", unread)
             return "Capacity was at most 1% before and 2% during."
         # By now its items are gone, but another run would still add to the load it's reading.
         assert ("DELETE", f"apis/{NAMES.pool}") in apim.writes
@@ -729,9 +764,9 @@ async def test_a_whole_run_reports_each_check_and_leaves_nothing(
     assert apim.writes[0] == ("PUT", held)
     assert report["heldTheGateway"] is not broken.startswith("lost")
     if broken.startswith("lost"):
-        # Its own items are gone, but it can't vouch for the load, and the marker isn't its own.
+        # Its own items are gone, but it can't vouch for the load. Another's marker stays.
         assert code == 1 and report["checks"][proof_module.LARGE] == "notRun"
-        assert held in apim.written
+        assert (held in apim.written) is (broken != "lost unread")
         return
     assert apim.writes[-1] == ("DELETE", held)
     assert "Everything it wrote is gone." in capsys.readouterr().out
