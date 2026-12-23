@@ -4032,7 +4032,13 @@ describe('ModelsPage model endpoints', () => {
       const access = within(details).getByRole('heading', { name: 'Access' }).closest('section')!
       expect(within(access).queryByRole('heading', { name: 'Ready to publish?' })).not.toBeInTheDocument()
       expect(within(details).getByText('Key not checked yet')).toBeVisible()
-      expect(within(details).getByRole('table', { name: 'Declared OpenAI models' })).toBeVisible()
+      const table = within(details).getByRole('table', { name: 'Declared OpenAI models' })
+      expect(table).toBeVisible()
+      // Written out, because the stacked layout can take away the ones these elements come with.
+      expect(table).toHaveAttribute('role', 'table')
+      for (const [parts, role] of [['thead, tbody', 'rowgroup'], ['tr', 'row'], ['th', 'columnheader'], ['td', 'cell']]) {
+        for (const part of table.querySelectorAll(parts)) expect(part).toHaveAttribute('role', role)
+      }
       expect(within(details).getByText(/Model pools can't use them yet/)).toBeVisible()
 
       await user.click(within(details).getByRole('button', { name: 'Check key' }))

@@ -695,38 +695,40 @@ export function DeclaredDeploymentsCard({
         )
       ) : (
         <div className={styles.declaredTable}>
-          <Table aria-label={bedrock ? 'Declared Bedrock models' : family ? `Declared ${family} models` : 'Declared model deployments'}>
-            <TableHeader>
-              <TableRow>
-                <TableHeaderCell>{idLabel}</TableHeaderCell>
-                <TableHeaderCell>Model</TableHeaderCell>
-                <TableHeaderCell>API</TableHeaderCell>
-                <TableHeaderCell>Source</TableHeaderCell>
-                {showPools && <TableHeaderCell>Pools</TableHeaderCell>}
-                <TableHeaderCell>Actions</TableHeaderCell>
+          {/* Stacking the rows changes how each element displays, and a browser can then stop treating
+              them as a table. The roles keep it one for a screen reader. */}
+          <Table role="table" aria-label={bedrock ? 'Declared Bedrock models' : family ? `Declared ${family} models` : 'Declared model deployments'}>
+            <TableHeader role="rowgroup">
+              <TableRow role="row">
+                <TableHeaderCell role="columnheader">{idLabel}</TableHeaderCell>
+                <TableHeaderCell role="columnheader">Model</TableHeaderCell>
+                <TableHeaderCell role="columnheader">API</TableHeaderCell>
+                <TableHeaderCell role="columnheader">Source</TableHeaderCell>
+                {showPools && <TableHeaderCell role="columnheader">Pools</TableHeaderCell>}
+                <TableHeaderCell role="columnheader">Actions</TableHeaderCell>
               </TableRow>
             </TableHeader>
-            <TableBody>
+            <TableBody role="rowgroup">
               {declared.map((deployment) => {
                 const removing = remove.isPending && remove.variables === deployment.deploymentName
                 return (
-                  <TableRow key={deployment.deploymentName}>
-                    <TableCell data-label={idLabel}>{deployment.deploymentName}</TableCell>
-                    <TableCell data-label="Model">
+                  <TableRow role="row" key={deployment.deploymentName}>
+                    <TableCell role="cell" data-label={idLabel}>{deployment.deploymentName}</TableCell>
+                    <TableCell role="cell" data-label="Model">
                       {deployment.modelName}
                       {deployment.modelVersion ? ` · ${deployment.modelVersion}` : ''}
                     </TableCell>
-                    <TableCell data-label="API">{API_SHAPE_LABELS[deployment.apiShape]}</TableCell>
-                    <TableCell data-label="Source">Declared, not discovered</TableCell>
+                    <TableCell role="cell" data-label="API">{API_SHAPE_LABELS[deployment.apiShape]}</TableCell>
+                    <TableCell role="cell" data-label="Source">Declared, not discovered</TableCell>
                     {showPools && (
-                      <TableCell data-label="Pools">
+                      <TableCell role="cell" data-label="Pools">
                         <DeploymentPoolsCell
                           deploymentName={deployment.deploymentName}
                           pools={deploymentPools}
                         />
                       </TableCell>
                     )}
-                    <TableCell>
+                    <TableCell role="cell">
                       <Button
                         appearance="subtle"
                         aria-label={`Remove ${deployment.deploymentName}`}
