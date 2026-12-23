@@ -1744,6 +1744,28 @@ export type ModelProvider = 'azureOpenAi' | 'azureAiFoundry' | 'openAiCompatible
 export interface AnthropicSettings {
   /** Every message must be processed in the United States, which costs 10% more. */
   usProcessingOnly: boolean
+  /** Present only on an endpoint the gateway signs in to without a key. */
+  federation?: AnthropicFederation | null
+}
+/** A gateway whose identity an administrator says their sign-in rule at Anthropic matches. */
+export interface CoveredGateway {
+  gatewayId: string
+  /** The identity they were shown when they said so. */
+  objectId: string
+}
+/** How gateways sign in to the Anthropic API without a key. None of it is secret. */
+export interface AnthropicFederation {
+  organizationId: string
+  ruleId: string
+  /** Needed only when the rule covers more than one workspace. */
+  workspaceId?: string | null
+  entraAudience: string
+  gateways: CoveredGateway[]
+}
+/** What can change on a registered endpoint. A value that's left out stays as it is. */
+export interface AnthropicSettingsUpdate {
+  usProcessingOnly?: boolean
+  gateways?: CoveredGateway[]
 }
 export type EndpointAuthMode = 'managedIdentity' | 'apiKey' | 'none'
 export interface VertexConfiguration {

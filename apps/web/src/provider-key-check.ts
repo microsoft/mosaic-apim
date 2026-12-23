@@ -1,3 +1,4 @@
+import { isKeylessAnthropic } from './key-endpoint'
 import type { ModelEndpoint, ModelProvider } from './types'
 
 /**
@@ -13,6 +14,11 @@ const COMPANIES: Partial<Record<ModelProvider, string>> = {
 /** The company **Check key** asks about this provider's key, or null where there's no such check. */
 export function keyCheckCompany(provider: ModelProvider): string | null {
   return COMPANIES[provider] ?? null
+}
+
+/** The company **Check key** asks about this endpoint, or null when it has no key to check. */
+export function endpointKeyCompany(endpoint: ModelEndpoint): string | null {
+  return isKeylessAnthropic(endpoint) ? null : keyCheckCompany(endpoint.provider)
 }
 
 /** Whether the key was stored and read, and nobody has asked the provider about it yet. */

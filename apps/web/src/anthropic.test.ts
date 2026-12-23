@@ -1,8 +1,24 @@
 import { describe, expect, it } from 'vitest'
-import { anthropicModelName, blankAnthropicDraft, isAnthropicHost } from './anthropic'
-import { shapesFor, suggestedShape, toDeclarations } from './key-endpoint'
+import {
+  anthropicModelName,
+  blankAnthropicDraft,
+  currentTicks,
+  isAnthropicHost,
+  signInProblems,
+  toFederation,
+} from './anthropic'
+import {
+  awaitsGatewayProof,
+  isKeylessAnthropic,
+  shapesFor,
+  suggestedShape,
+  toDeclarations,
+  usesBackendKey,
+  usesDeclaredModels,
+} from './key-endpoint'
 import { outsideAzureLabel } from './labels'
-import { keyCheckCompany } from './provider-key-check'
+import { endpointKeyCompany, keyCheckCompany } from './provider-key-check'
+import type { Gateway, ModelEndpoint } from './types'
 
 describe('the Anthropic API', () => {
   it('is only its own host', () => {
@@ -32,5 +48,83 @@ describe('the Anthropic API', () => {
     expect(outsideAzureLabel(null)).toBeNull()
     expect(keyCheckCompany('anthropic')).toBe('Anthropic')
     expect(keyCheckCompany('awsBedrock')).toBeNull()
+  })
+})
+
+describe('signing in to Anthropic without a key', () => {
+  const ORGANIZATION = '00000000-1111-2222-3333-444444444444'
+  const IDENTITY = '11111111-aaaa-bbbb-cccc-111111111111'
+  const signIn = {
+    organizationId: ` ${ORGANIZATION} `,
+    ruleId: ' fdrl_01Fictional ',
+    workspaceId: ' ',
+    entraAudience: ' api://fictional-anthropic ',
+    gateways: [{ gatewayId: 'gateway_1', objectId: IDENTITY }],
+    azureCloud: 'commercial' as const,
+  }
+
+  it('sends the trimmed settings, and a workspace only when there is one', () => {
+    expect(signInProblems(signIn)).toEqual({})
+    expect(toFederation(signIn)).toEqual({
+      organizationId: ORGANIZATION,
+      ruleId: 'fdrl_01Fictional',
+      entraAudience: 'api://fictional-anthropic',
+      gateways: [{ gatewayId: 'gateway_1', objectId: IDENTITY }],
+    })
+    expect(toFederation({ ...signIn, workspaceId: 'wrkspc_01' }).workspaceId).toBe('wrkspc_01')
+  })
+
+  it.each([
+    ['organizationId', 'contoso'],
+    ['ruleId', 'rule_01'],
+    ['workspaceId', 'default'],
+    ['entraAudience', 'https://management.azure.com'],
+  ] as const)('says how a right %s looks', (field, value) => {
+    expect(Object.keys(signInProblems({ ...signIn, [field]: value }))).toEqual([field])
+  })
+
+  it('asks for everything but the workspace', () => {
+    expect(Object.keys(signInProblems(blankAnthropicDraft().signIn))).toEqual([
+      'organizationId',
+      'ruleId',
+      'entraAudience',
+    ])
+  })
+
+  it('keeps a tick only while the gateway has the identity it was ticked with', () => {
+    const gateway = (id: string, principalId: string | null) =>
+      ({ id, capabilities: { principalId } }) as unknown as Gateway
+    const ticked = ['same', 'changed', 'unread', 'removed'].map((gatewayId) => ({
+      gatewayId,
+      objectId: IDENTITY,
+    }))
+    const gateways = [
+      gateway('same', IDENTITY.toUpperCase()),
+      gateway('changed', ORGANIZATION),
+      gateway('unread', null),
+    ]
+    expect(currentTicks(ticked, gateways).map((item) => item.gatewayId)).toEqual(['same'])
+  })
+
+  it('is no endpoint with a key: there is none to check, and it waits for its proof', () => {
+    const endpoint = {
+      provider: 'anthropic',
+      authMode: 'managedIdentity',
+      anthropic: { usProcessingOnly: false, federation: toFederation(signIn) },
+      access: { unprovenChecks: ['Keyless sign-in to Anthropic'] },
+    } as unknown as ModelEndpoint
+    expect(isKeylessAnthropic(endpoint)).toBe(true)
+    expect(usesBackendKey(endpoint)).toBe(false)
+    expect(usesDeclaredModels(endpoint)).toBe(true)
+    expect(endpointKeyCompany(endpoint)).toBeNull()
+    expect(awaitsGatewayProof(endpoint)).toBe(true)
+    const proven = { ...endpoint, access: { unprovenChecks: [] } } as unknown as ModelEndpoint
+    expect(awaitsGatewayProof(proven)).toBe(false)
+    expect(awaitsGatewayProof({ ...proven, anthropic: null })).toBe(true)
+
+    const keyed = { ...endpoint, authMode: 'apiKey', anthropic: null } as ModelEndpoint
+    expect(isKeylessAnthropic(keyed)).toBe(false)
+    expect(endpointKeyCompany(keyed)).toBe('Anthropic')
+    expect(awaitsGatewayProof(keyed)).toBe(false)
   })
 })

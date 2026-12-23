@@ -636,7 +636,7 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
       /** A new key for an endpoint whose key MOSAIC keeps. Never returned. */
       apiKey?: string
       managementMode?: ManagementMode
-      anthropic?: import('./types').AnthropicSettings
+      anthropic?: import('./types').AnthropicSettingsUpdate
       selfHosted?: import('./types').SelfHostedProtectionUpdate
     },
   ): Promise<ModelEndpoint>

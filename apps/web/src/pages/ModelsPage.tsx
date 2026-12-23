@@ -39,6 +39,7 @@ import { BedrockGatewayChoice, BedrockNotice, LeavesGovernmentNotice } from '../
 import { EnvironmentPicker } from '../components/EnvironmentPicker'
 import { ImportFromGatewayDialog } from '../components/ImportFromGatewayDialog'
 import { AnthropicEndpointFields, UsProcessingControl } from '../components/AnthropicEndpoint'
+import { AnthropicSignInSection } from '../components/AnthropicSignIn'
 import { OpenAiEndpointFields } from '../components/OpenAiEndpoint'
 import type { KeySource } from '../components/ProviderFields'
 import { DeclarationFields, DeclaredDeploymentsCard, StoredKeyActions } from '../components/KeyEndpoint'
@@ -60,13 +61,21 @@ import {
   isExternalModelProvider,
   keyedProvider,
   toDeclarations,
+  isKeylessAnthropic,
+  signsInWithoutKey,
   usesBackendKey,
   usesDeclaredModels,
   type DeclarationDraft,
 } from '../key-endpoint'
-import { blankAnthropicDraft, isAnthropicHost, type AnthropicDraft } from '../anthropic'
+import {
+  blankAnthropicDraft,
+  isAnthropicHost,
+  signInProblems,
+  toFederation,
+  type AnthropicDraft,
+} from '../anthropic'
 import { blankOpenAiDraft, isOpenAiHost, type OpenAiDraft } from '../openai'
-import { keyCheckCompany, keyCheckResult, keyHandling } from '../provider-key-check'
+import { endpointKeyCompany, keyCheckCompany, keyCheckResult, keyHandling } from '../provider-key-check'
 import { PublishModelDialog } from '../components/PublishModelDialog'
 import { PageHeader } from '../components/PageHeader'
 import { PlaceTags } from '../components/PlaceTags'
@@ -832,7 +841,7 @@ function AccessPanel({
   const bedrock = endpoint.provider === 'awsBedrock'
   const keptByMosaic = keyed && endpoint.keyStoredByMosaic === true
   const governmentBedrock = isGovernmentBedrock(endpoint)
-  const company = keyCheckCompany(endpoint.provider)
+  const company = endpointKeyCompany(endpoint)
   const keyCheck = company ? keyCheckResult(endpoint, company) : null
   const catalog = useEnvironmentCatalog()
   const gateways = useQuery({ queryKey: ['gateways'], queryFn: () => api.listGateways() })
@@ -842,7 +851,8 @@ function AccessPanel({
     return map
   }, [gateways.data])
   const compatible = endpoint.compatibleChat === true
-  const federated = endpoint.provider === 'googleVertex'
+  const federated = signsInWithoutKey(endpoint)
+  const signsInTo = isKeylessAnthropic(endpoint) ? 'Anthropic' : 'Google'
   // MOSAIC never sends these keys to the provider, so a key it read is as far as it can check.
   const providerUnchecked = (bedrock || compatible) && endpoint.status === 'pending' && access.evaluation === 'notEvaluated'
   // A key check MOSAIC couldn't finish is not a denial, so it isn't shown as one.
@@ -854,7 +864,7 @@ function AccessPanel({
         ? 'warning'
         : 'error'
   const accessTitle = keyCheck ? keyCheck.title
-    : federated ? 'Only the gateway can sign in to Google' : bedrock || compatible
+    : federated ? `Only the gateway can sign in to ${signsInTo}` : bedrock || compatible
     ? providerUnchecked
       ? governmentBedrock
         ? "MOSAIC doesn't read keys kept in Azure Government"
@@ -917,7 +927,7 @@ function AccessPanel({
                 ? 'Authentication: API key from Key Vault. MOSAIC reads the key only to check it ' +
                   'and never keeps it. API Management reads it from Key Vault itself.'
                 : federated
-                  ? 'Authentication: the gateway swaps its Azure identity for a short-lived Google token. No Google key is stored.'
+                  ? `Authentication: the gateway swaps its Azure identity for a short-lived ${signsInTo} token. No ${signsInTo} key is stored.`
                   : 'This is what lets MOSAIC list the models deployed here. It grants no ability to call them.'}
         </Text>
         {access.remediation && (
@@ -1221,6 +1231,7 @@ function ModelEndpoints({ onMessage, onReview }: {
     blankDeclaration('awsBedrock'),
   ])
   const [anthropic, setAnthropic] = useState<AnthropicDraft>(blankAnthropicDraft)
+  const [signInChecked, setSignInChecked] = useState(false)
   const [openAi, setOpenAi] = useState<OpenAiDraft>(blankOpenAiDraft)
   const [selfHosted, setSelfHosted] = useState<SelfHostedDraft>(blankSelfHostedDraft)
   const [selfHostedModels, setSelfHostedModels] = useState<DeclarationDraft[]>(() => [
@@ -1313,7 +1324,7 @@ function ModelEndpoints({ onMessage, onReview }: {
       setDeployAfterRegistration(false)
       if (endpoint.selfHosted) {
         onMessage(`Registered ${endpoint.name}, and approved ${endpoint.selfHosted.runtimeName} to call ${endpoint.selfHosted.approval.address}. Nothing was called and nobody has access yet.`)
-      } else if (endpoint.provider === 'googleVertex' || endpoint.compatibleChat) {
+      } else if (signsInWithoutKey(endpoint) || endpoint.compatibleChat) {
         onMessage(`Saved ${endpoint.name}. Configuration only: no provider calls, gateway changes or access grants. Review publication eligibility before continuing.`)
       }
       await refresh()
@@ -1345,9 +1356,9 @@ function ModelEndpoints({ onMessage, onReview }: {
       queryClient.setQueryData<ModelEndpoint[]>(['model-endpoints'], current =>
         current?.map(endpoint => endpoint.id === checked.id ? checked : endpoint))
       announce(
-        keyCheckCompany(checked.provider)
+        endpointKeyCompany(checked)
           ? `Key check completed for ${checked.name}. ${checked.access.message ?? ''} Inspect the separate gateway results.`
-          : isExternalModelProvider(checked.provider)
+          : isExternalModelProvider(checked.provider) || isKeylessAnthropic(checked)
           ? `Offline configuration checked for ${checked.name}. No provider, credential or gateway execution was verified.`
           : `Access check completed for ${checked.name}. ` +
         `${checked.access.canRead ? 'MOSAIC access was observed.' : 'MOSAIC access is not confirmed or was refused.'} ` +
@@ -1465,6 +1476,23 @@ function ModelEndpoints({ onMessage, onReview }: {
         name: name.trim() || undefined,
         environment,
         deployments: toDeclarations(bedrockDeclarations, 'awsBedrock'),
+      })
+      return
+    }
+    if (mode === 'anthropic' && anthropic.keyless) {
+      const { signIn } = anthropic
+      setSignInChecked(true)
+      if (Object.keys(signInProblems(signIn)).length > 0) return
+      register.mutate({
+        provider: 'anthropic',
+        ...(signIn.azureCloud !== 'commercial' ? { azureCloud: signIn.azureCloud } : {}),
+        anthropic: {
+          usProcessingOnly: anthropic.usProcessingOnly,
+          federation: toFederation(signIn),
+        },
+        name: name.trim() || undefined,
+        environment,
+        deployments: toDeclarations(anthropic.models, 'anthropic'),
       })
       return
     }
@@ -1621,6 +1649,7 @@ function ModelEndpoints({ onMessage, onReview }: {
       setDeclarations([blankDeclaration(null)])
       setBedrockDeclarations([blankDeclaration('awsBedrock')])
       setAnthropic(blankAnthropicDraft())
+      setSignInChecked(false)
       setOpenAi(blankOpenAiDraft())
       setSelfHosted(blankSelfHostedDraft())
       setSelfHostedModels([blankDeclaration('openAiCompatible')])
@@ -1697,6 +1726,7 @@ function ModelEndpoints({ onMessage, onReview }: {
               <div><dt>Authentication configuration</dt><dd>{endpoint.selfHosted ? protectionSummary(endpoint.selfHosted) : endpoint.vertex
                 ? endpoint.vertex.authMode === 'workloadIdentityFederation'
                   ? 'Keyless sign-in to Google' : 'Stored Google credential (not supported)'
+                : isKeylessAnthropic(endpoint) ? 'Keyless sign-in to Anthropic'
                 : usesBackendKey(endpoint) ? 'API key from Key Vault' : endpoint.azureConnectionId ? 'Selected Azure connection' : 'Host managed identity'}</dd></div>
               {supportsModelDeployment(endpoint) && <div><dt>Deployment management</dt><dd>{endpoint.managementMode === 'manage' ? 'Manage deployments' : 'Read-only'}</dd></div>}
               <div><dt>Last synced</dt><dd>{usesDeclaredModels(endpoint) ? 'Not applicable — declared models' : formatTimestamp(endpoint.lastSyncedAt)}</dd></div>
@@ -1707,15 +1737,15 @@ function ModelEndpoints({ onMessage, onReview }: {
                 {supportsModelDeployment(endpoint) && <Button appearance="primary" onClick={() => setDeploying(endpoint)}>Deploy model</Button>}
                 {supportsModelDeployment(endpoint) && <Button id="open-model-discovery"
                   onClick={() => showDiscovery(endpoint.id)}>Model discovery</Button>}
-                {(endpoint.vertex || endpoint.compatibleChat || endpoint.provider === 'openAi') && <Button appearance="primary"
+                {(signsInWithoutKey(endpoint) || endpoint.compatibleChat || endpoint.provider === 'openAi') && <Button appearance="primary"
                   onClick={onReview}>Review publication eligibility</Button>}
                 <Button
                   onClick={() => { if (!recheck.isPending) recheck.mutate(endpoint.id) }}
                   disabledFocusable={recheck.isPending}
                   aria-busy={recheck.isPending && recheck.variables === endpoint.id}
-                >{keyCheckCompany(endpoint.provider)
+                >{endpointKeyCompany(endpoint)
                   ? recheck.isPending && recheck.variables === endpoint.id ? 'Checking key…' : 'Check key'
-                  : recheck.isPending && recheck.variables === endpoint.id ? 'Checking access…' : awaitsGatewayProof(endpoint) || endpoint.selfHosted ? 'Check configuration' : 'Check access'}</Button>
+                  : recheck.isPending && recheck.variables === endpoint.id ? 'Checking access…' : awaitsGatewayProof(endpoint) || isKeylessAnthropic(endpoint) || endpoint.selfHosted ? 'Check configuration' : 'Check access'}</Button>
               </>}
               actions={[
                 { label: 'Edit endpoint', onClick: () => openEndpointEditor(endpoint) },
@@ -1733,16 +1763,17 @@ function ModelEndpoints({ onMessage, onReview }: {
             {recheck.variables === endpoint.id && recheck.isSuccess && awaitsGatewayProof(recheck.data) && <Text block>
               The saved settings are complete. MOSAIC didn’t read a key, or contact the provider or a gateway.
             </Text>}
-            {recheck.variables === endpoint.id && recheck.isSuccess && keyCheckCompany(endpoint.provider) && <Text block>
+            {recheck.variables === endpoint.id && recheck.isSuccess && endpointKeyCompany(endpoint) && <Text block>
               Key check completed at {formatTimestamp(recheck.data.access.checkedAt)}. {recheck.data.access.message}
               {' '}Inspect the separate gateway results below.
             </Text>}
-            {recheck.variables === endpoint.id && recheck.isSuccess && !awaitsGatewayProof(recheck.data) && !keyCheckCompany(endpoint.provider) && <Text block>
+            {recheck.variables === endpoint.id && recheck.isSuccess && !awaitsGatewayProof(recheck.data) && !isKeylessAnthropic(endpoint) && !keyCheckCompany(endpoint.provider) && <Text block>
               Access check completed at {formatTimestamp(recheck.data.access.checkedAt)}.
               {' '}{recheck.data.access.canRead ? 'MOSAIC access was observed.' : 'MOSAIC access is not confirmed or was refused.'}
               {' '}Inspect the separate gateway results below.
             </Text>}
             <Text size={200}>Removing an endpoint deletes only what MOSAIC stored about it. Nothing changes at the provider. MOSAIC refuses while a model from it is still published, on its own or in a model pool.</Text>
+            {isKeylessAnthropic(endpoint) && <AnthropicSignInSection key={`sign-in-${endpoint.id}`} endpoint={endpoint} />}
             {endpoint.provider === 'anthropic' && <UsProcessingControl key={endpoint.id} endpoint={endpoint} />}
             <AccessPanel endpoint={endpoint} onMessage={onMessage} />
             {usesDeclaredModels(endpoint) ? <DeclaredDeploymentsCard endpoint={endpoint} className={styles.detailSection} /> : (
@@ -1926,6 +1957,7 @@ function ModelEndpoints({ onMessage, onReview }: {
                     setSecretUri('')
                     setEndpointUrl('')
                     setSelfHostedChecked(false)
+                    setSignInChecked(false)
                   }}
                 >
                   <Tab value="azure">Azure AI</Tab>
@@ -2122,7 +2154,16 @@ function ModelEndpoints({ onMessage, onReview }: {
                 {mode === 'anthropic' && (
                   <AnthropicEndpointFields
                     draft={anthropic}
-                    onChange={setAnthropic}
+                    signInChecked={signInChecked}
+                    onChange={(draft) => {
+                      // A pasted key isn't kept once the gateway is to sign in without one.
+                      if (draft.keyless && !anthropic.keyless) {
+                        setApiKey('')
+                        setApiKeyTouched(false)
+                        setSecretUri('')
+                      }
+                      setAnthropic(draft)
+                    }}
                     keySource={keySource}
                     onKeySource={setKeySource}
                     apiKey={apiKey}
@@ -2258,7 +2299,9 @@ function ModelEndpoints({ onMessage, onReview }: {
               {removing.keyStoredByMosaic
                 ? ', and the Key Vault secret it keeps the API key in'
                 : ''}
-              . Nothing changes at {keyCheckCompany(removing.provider)}: the key keeps working there until you delete it.
+              . Nothing changes at {keyCheckCompany(removing.provider)}: {isKeylessAnthropic(removing)
+                ? 'your sign-in rule stays there until you remove it.'
+                : 'the key keeps working there until you delete it.'}
             </Text>
             <Text block>
               {isExternalModelProvider(removing.provider)
