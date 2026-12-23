@@ -5,6 +5,7 @@
 - [Verifying a real gateway](#verifying-a-real-gateway)
 - [Models outside Azure](#models-outside-azure)
 - [Pools and US-only models that set a field](#pools-and-us-only-models-that-set-a-field)
+- [Putting a policy back](#putting-a-policy-back)
 - [Verifying a promotion](#verifying-a-promotion)
 - [Verifying a self-hosted runtime](#verifying-a-self-hosted-runtime)
 - [Entra-backed center evidence](#entra-backed-center-evidence)
@@ -363,6 +364,34 @@ That run didn't use it, so every check below still has to be run for them:
 | A retry | When the first member answers `429`, the second gets its own model and the same text. After a member that requires US processing, the next one gets the caller's own `inference_geo`, or none |
 | A refused body | A request that names `model` twice gets a `400` and never reaches the backend |
 | A large body | The time and gateway memory for a request of about 10 MB, such as one with an image in it |
+
+## Putting a policy back
+
+**Not run.** If an apply fails, MOSAIC could put back the policy that was live by writing the text it
+read before it started. That works only if API Management accepts the text it returned and then returns
+the same text again. `scripts\verify_policy_round_trip.py` checks that on a real gateway:
+
+| Check | What has to happen |
+| --- | --- |
+| `modelRoundTrip`, `poolRoundTrip` | A governed model's policy, and a governed pool's, are saved and read. A policy that refuses every call replaces each one, then the text that was read goes back. API Management accepts it, and a second read equals the first, character for character |
+| `refusal` | API Management refuses a fragment that can't compile. Under a new name it keeps nothing, and as an update it leaves the previous fragment as it was |
+
+It calls no model and no API. It writes two APIs, three backends and two policy fragments, tries a third
+fragment that should be refused, and deletes them all. Every name starts with `mosaic-proof-recovery`, and
+it refuses to start if one exists. The APIs have no operations and no subscription, so nobody can call
+them, and the backends' address can't exist. If the gateway has MOSAIC's budget lists, the temporary
+policies refer to them, and the script never changes them.
+
+Use a non-production gateway. Sign in with `az login` as someone who can write to it. Without `--run`, the
+script only reads:
+
+```powershell
+python scripts\verify_policy_round_trip.py --gateway <api-management-resource-id>
+python scripts\verify_policy_round_trip.py --gateway <api-management-resource-id> --run --report result.json
+```
+
+If it's killed before it finishes, run it with `--remove` in place of `--run`. The report has no policy
+text and no identifiers, but what it prints can contain them. Record each result here with its date.
 
 ## Verifying a promotion
 
