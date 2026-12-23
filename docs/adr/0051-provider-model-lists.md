@@ -95,7 +95,10 @@ applies, is counted and left out.
   them, a removal writes a marker beside them, which brings its view up to date.
 - An endpoint registered again gets the same ID. So a removal deletes only the stored key the endpoint had when
   the removal began, and checks that the registration is still the same before it deletes that key, and again
-  once it has found the lists and before it deletes any. If it isn't, the removal stops.
+  once it has found the lists and before it deletes any. If it isn't, the removal stops. Its other steps, such
+  as forgetting pool members and drafts nobody published, still go by the endpoint's ID. They follow the check
+  before the key. So harm there takes a stall of more than a minute between the two, and the endpoint removed
+  and registered again meanwhile.
 - The removal's audit entry says how many reads and drafts were deleted, and never what was in them.
 - **Azure endpoints differ.** Removing one still only hides its discovery records, which stay in the
   database. That is unchanged here, and changing it is a separate decision.

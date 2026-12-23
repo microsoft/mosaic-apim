@@ -11,6 +11,7 @@ from collections import defaultdict
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import partial
 from itertools import batched
 from uuid import UUID
 
@@ -127,6 +128,10 @@ _TIMED_OUT = {
 
 class _ReadOutdated(ConflictError):
     """What was read may no longer be used, because the endpoint changed since."""
+
+
+def _unaudited(rows: Sequence[DiscoveryRow]) -> tuple[list[LifecycleRecord], None]:
+    return list(rows), None
 
 
 def _not_used(run: DiscoveryRun, outdated: _ReadOutdated) -> DiscoveryRun:
@@ -583,9 +588,8 @@ class ModelLifecycleService:
                     actor, reader, endpoint, run, claimed_head.complete_run_id
                 )
                 for chunk in batched(rows, 40):
-                    batch: list[LifecycleRecord] = list(chunk)
                     await self._save(
-                        endpoint, lambda batch=batch: (batch, None), confirm=confirm, started=True
+                        endpoint, partial(_unaudited, chunk), confirm=confirm, started=True
                     )
         except _ReadOutdated as outdated:
             run = _not_used(run, outdated)
