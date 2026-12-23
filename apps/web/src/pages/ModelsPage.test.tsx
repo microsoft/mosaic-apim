@@ -3935,6 +3935,26 @@ describe('ModelsPage model endpoints', () => {
       return dialog
     }
 
+    it('scrolls the row of providers to the chosen tab, not the one chosen before it', { timeout: 10_000 }, async () => {
+      // jsdom has no layout, so this lays the tabs out 100 pixels wide in a row that shows three.
+      const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        const row = this.closest('[role="tablist"]')
+        const place = row ? [...row.querySelectorAll('[role="tab"]')].indexOf(this) : -1
+        return new DOMRect(row && place >= 0 ? place * 100 - row.scrollLeft : 0, 0, 100, 44)
+      })
+      const visible = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(300)
+      const wide = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(100)
+      try {
+        const dialog = await openTab(userEvent.setup())
+        const chosen = within(dialog).getByRole('tab', { name: 'OpenAI API' })
+        expect(chosen).toHaveAttribute('aria-selected', 'true')
+        // The fifth tab starts 400 pixels in. With 300 left of it, it sits in the middle.
+        expect(chosen.closest('[role="tablist"]')).toHaveProperty('scrollLeft', 300)
+      } finally {
+        for (const spy of [rect, visible, wide]) spy.mockRestore()
+      }
+    })
+
     it('registers a region, a pasted key and model IDs without asking for an address', { timeout: 10_000 }, async () => {
       const user = userEvent.setup()
       api.registerModelEndpoint.mockResolvedValue(openAiEndpoint())
@@ -4008,8 +4028,17 @@ describe('ModelsPage model endpoints', () => {
       const details = await screen.findByRole('region', { name: 'Model endpoint details' })
       expect(within(details).getByText('OpenAI API')).toBeVisible()
       expect(within(details).getByText('1 gateway check not proven')).toBeVisible()
+      // Each section draws a line above itself, so one inside the other would draw two.
+      const access = within(details).getByRole('heading', { name: 'Access' }).closest('section')!
+      expect(within(access).queryByRole('heading', { name: 'Ready to publish?' })).not.toBeInTheDocument()
       expect(within(details).getByText('Key not checked yet')).toBeVisible()
-      expect(within(details).getByRole('table', { name: 'Declared OpenAI models' })).toBeVisible()
+      const table = within(details).getByRole('table', { name: 'Declared OpenAI models' })
+      expect(table).toBeVisible()
+      // Written out, because the stacked layout can take away the ones these elements come with.
+      expect(table).toHaveAttribute('role', 'table')
+      for (const [parts, role] of [['thead, tbody', 'rowgroup'], ['tr', 'row'], ['th', 'columnheader'], ['td', 'cell']]) {
+        for (const part of table.querySelectorAll(parts)) expect(part).toHaveAttribute('role', role)
+      }
       expect(within(details).getByText(/Model pools can't use them yet/)).toBeVisible()
 
       await user.click(within(details).getByRole('button', { name: 'Check key' }))
