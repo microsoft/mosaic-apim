@@ -69,6 +69,7 @@ except ModuleNotFoundError:  # Run as a file, the scripts folder itself is on th
     )
 
 PREFIX = "mosaic-proof-body"
+_RUN_ITEM = re.compile(rf"{PREFIX}-[0-9a-f]{{8}}(-|$)")
 # The pool's members: two that answer with the body they got, and one that is always too busy.
 MEMBERS = ("a", "b", "busy")
 SHAPE = ApiShape.ANTHROPIC_MESSAGES
@@ -306,11 +307,24 @@ class Fixture:
 
         items = await self.inventory()
         found = sorted(item for item in items if item.split(" ")[-1].startswith(PREFIX))
+        # Before 23 December 2026 every run used the same names, with no characters of its own.
+        unnamed = [item for item in found if not _RUN_ITEM.match(item.split(" ")[-1])]
+        named = [item for item in found if item not in unnamed]
+        steps = []
+        if named:
+            steps.append(
+                f"If the run that wrote {', '.join(named)} is over, remove them with --cleanup and "
+                f"the eight characters after {PREFIX}-."
+            )
+        if unnamed:
+            steps.append(
+                f"No run of this version wrote {', '.join(unnamed)}, so --cleanup can't remove "
+                "them. If nobody uses them, delete them in the Azure portal: APIs and "
+                "subscriptions first, then policy fragments and backends, and named values last."
+            )
         require(
             not found,
-            f"Another run's items are on this gateway: {', '.join(found)}. Nothing was changed. "
-            "If that run is over, remove them with --cleanup and the eight characters after "
-            f"{PREFIX}-.",
+            f"Another run's items are on this gateway. Nothing was changed. {' '.join(steps)}",
         )
 
     async def create(self, origin: str, key: str) -> None:

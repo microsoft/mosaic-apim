@@ -381,7 +381,8 @@ Azure lists them. It doesn't look inside an API or a product, at its operations 
 
 Each run names its items `mosaic-proof-body-` and eight characters of its own, so two runs can't write over or
 remove each other's. A run doesn't start while another's items are there. If one was cut off, give its eight
-characters to `--cleanup`, which removes only that run's items:
+characters to `--cleanup`, which removes only that run's items. Earlier versions wrote items without those
+characters. If any of those are left, the script names them, and you delete them in the Azure portal:
 
 ```powershell
 python scripts\verify_pool_body.py --gateway <api-management-resource-id>

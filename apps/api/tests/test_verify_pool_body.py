@@ -242,6 +242,24 @@ async def test_one_run_never_touches_the_items_of_another() -> None:
     assert await first.remove() == []
 
 
+async def test_items_from_before_runs_had_names_are_never_blamed_on_cleanup() -> None:
+    apim = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)
+    fixture = _fixture(apim)
+    old = [proof_module.PREFIX, *(f"{proof_module.PREFIX}-{end}" for end in ("a", "echo", "key"))]
+
+    async def inventory() -> dict[str, str]:
+        return {f"backend {name}": "" for name in (*old, NAMES.backend("a"))}
+
+    fixture.inventory = inventory  # type: ignore[method-assign]
+    with pytest.raises(proof_module.ProofFailed) as refused:
+        await fixture.require_untouched_gateway()
+
+    by_run, by_hand = str(refused.value).split("No run of this version wrote ")
+    assert NAMES.backend("a") in by_run and "--cleanup and the eight characters" in by_run
+    assert [f"backend {name}" for name in old] == by_hand.split(", so ")[0].split(", ")
+    assert "--cleanup can't remove them" in by_hand and "Azure portal" in by_hand
+
+
 async def test_it_writes_only_its_own_items_and_removes_all_of_them() -> None:
     apim = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)
     fixture = _fixture(apim)
