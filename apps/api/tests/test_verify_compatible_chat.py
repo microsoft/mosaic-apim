@@ -300,6 +300,27 @@ async def test_the_certificate_step_trusts_only_the_other_servers_own_reply(
         assert gateway.detour is None
 
 
+async def test_without_another_server_the_certificate_step_is_not_a_pass(
+    stub: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args = proof_module.parse(["--gateway", RESOURCE_ID, "--stub-origin", "https://stub.example"])
+    assert args.mismatched_host is None
+
+    async def called(*_args: object) -> str:
+        raise AssertionError("Nothing may be pointed at another server.")
+
+    async for proof in _proof(stub):
+        monkeypatch.setattr(proof, "wrong_certificate_fails", called)
+        await proof.report.step("egress", "redirect", proof.redirect_is_not_followed)
+        assert proof.report.result("egress") == "confirmed"
+        await proof_module.certificate_step(
+            proof.report, proof, object(), args.mismatched_host, object()
+        )
+        assert proof.report.steps[-1]["result"] == "notRun"
+        # One step that passed doesn't confirm a check whose other step was skipped.
+        assert proof.report.result("egress") == "notRun"
+
+
 @pytest.mark.parametrize("secret", [None, SECRET])
 async def test_the_fixture_writes_one_publication_and_removes_all_of_it(secret: Any) -> None:
     apim = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)

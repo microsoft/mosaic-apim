@@ -235,7 +235,8 @@ and removes it at the end. It needs:
 - a random key for the pretend model. The gateway holds it for the length of the run, or reads it
   from Key Vault if you give a secret URI;
 - a host you own that answers HTTPS with a certificate for another name. The script reads its reply
-  first, so it can tell that server's answer from the gateway's.
+  first, so it can tell that server's answer from the gateway's. If you leave it out, the script skips
+  that step, calls no other server, and reports the check that contains it as not run.
 
 Without `--run` it only reads, and says whether the gateway is ready. Remove the pretend model
 afterward.
