@@ -37,7 +37,8 @@ You need:
   query string, as [The backend URL](#the-backend-url) explains;
 - a gateway and MCP server whose environments the [environment rules](#environment-rules) allow
   together;
-- an upstream authentication mode of **None**, or **Managed identity** with a configured audience;
+- an upstream authentication mode of **None**, or **Managed identity** with
+  [the server's own audience](gateways.md#a-servers-own-audience);
 - API Management diagnostics configured so response-body logging is 0 bytes for MCP traffic.
 
 MOSAIC does not publish SSE-only MCP servers or upstream MCP servers that require an API key in this
