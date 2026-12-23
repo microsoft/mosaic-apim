@@ -64,16 +64,27 @@ describe('signing in to Anthropic without a key', () => {
     gateways: [{ gatewayId: 'gateway_1', objectId: IDENTITY }],
     azureCloud: 'commercial' as const,
   }
+  const covered = {
+    id: 'gateway_1',
+    capabilities: { principalId: IDENTITY, principalSystemAssigned: true, identityObserved: true },
+  } as unknown as Gateway
 
   it('sends the trimmed settings, and a workspace only when there is one', () => {
     expect(signInProblems(signIn)).toEqual({})
-    expect(toFederation(signIn)).toEqual({
+    expect(toFederation(signIn, [covered])).toEqual({
       organizationId: ORGANIZATION,
       ruleId: 'fdrl_01Fictional',
       entraAudience: 'api://fictional-anthropic',
       gateways: [{ gatewayId: 'gateway_1', objectId: IDENTITY }],
     })
-    expect(toFederation({ ...signIn, workspaceId: 'wrkspc_01' }).workspaceId).toBe('wrkspc_01')
+    expect(toFederation({ ...signIn, workspaceId: 'wrkspc_01' }, [covered]).workspaceId).toBe('wrkspc_01')
+  })
+
+  it('sends no tick that the form stopped showing after the gateways were read again', () => {
+    const changed = { ...covered, capabilities: { ...covered.capabilities, principalId: ORGANIZATION } }
+    for (const gateways of [[changed], []]) {
+      expect(toFederation(signIn, gateways).gateways).toEqual([])
+    }
   })
 
   it.each([
@@ -131,7 +142,7 @@ describe('signing in to Anthropic without a key', () => {
     const endpoint = {
       provider: 'anthropic',
       authMode: 'managedIdentity',
-      anthropic: { usProcessingOnly: false, federation: toFederation(signIn) },
+      anthropic: { usProcessingOnly: false, federation: toFederation(signIn, [covered]) },
       access: { unprovenChecks: ['Keyless sign-in to Anthropic'] },
     } as unknown as ModelEndpoint
     expect(isKeylessAnthropic(endpoint)).toBe(true)

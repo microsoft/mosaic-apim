@@ -1492,7 +1492,7 @@ function ModelEndpoints({ onMessage, onReview }: {
         ...(signIn.azureCloud !== 'commercial' ? { azureCloud: signIn.azureCloud } : {}),
         anthropic: {
           usProcessingOnly: anthropic.usProcessingOnly,
-          federation: toFederation(signIn),
+          federation: toFederation(signIn, queryClient.getQueryData<Gateway[]>(['gateways']) ?? []),
         },
         name: name.trim() || undefined,
         environment,

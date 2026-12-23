@@ -853,6 +853,8 @@ class GatewayCapabilities(MosaicModel):
     )
     principal_system_assigned: bool | None = Field(
         default=None,
+        # Left out while unknown, so an older reader still loads a gateway that is saved again.
+        exclude_if=lambda value: value is None,
         description=(
             "Whether ``principal_id`` is the system-assigned identity, the one a policy signs in "
             "as when it names none. A missing value beside a ``principal_id`` means the gateway "

@@ -72,14 +72,15 @@ export function signInProblems(draft: AnthropicSignInDraft): Partial<Record<Sign
 }
 
 /** The draft as the API takes it. */
-export function toFederation(draft: AnthropicSignInDraft): AnthropicFederation {
+export function toFederation(draft: AnthropicSignInDraft, gateways: Gateway[]): AnthropicFederation {
   const workspaceId = draft.workspaceId.trim()
   return {
     organizationId: draft.organizationId.trim(),
     ruleId: draft.ruleId.trim(),
     ...(workspaceId ? { workspaceId } : {}),
     entraAudience: draft.entraAudience.trim(),
-    gateways: draft.gateways,
+    // The list can be read again while the form is open, so only ticks that still show are sent.
+    gateways: currentTicks(draft.gateways, gateways),
   }
 }
 

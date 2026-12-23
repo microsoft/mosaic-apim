@@ -56,6 +56,8 @@ async def test_user_assigned_identity_is_captured(
     assert gateway.capabilities.identity_observed is True
     # A policy that names no identity can't sign in as this one.
     assert gateway.capabilities.principal_system_assigned is False
+    stored = gateway.model_dump(mode="json", by_alias=True)["capabilities"]
+    assert stored["principalSystemAssigned"] is False
     assert not any("no managed identity" in note for note in gateway.capabilities.notes)
 
 
@@ -89,6 +91,9 @@ async def test_absent_identity_is_recorded_as_observed_and_empty(
 
     assert gateway.capabilities.principal_id is None
     assert gateway.capabilities.principal_system_assigned is None
+    # An older reader refuses a field it doesn't know, so it isn't stored while it says nothing.
+    stored = gateway.model_dump(mode="json", by_alias=True)["capabilities"]
+    assert "principalSystemAssigned" not in stored
     # Observed and genuinely absent, which is different from never having been read.
     assert gateway.capabilities.identity_observed is True
     assert any("no managed identity" in note for note in gateway.capabilities.notes)
