@@ -15,6 +15,8 @@ from mosaic_api.domain import (
     ModelEndpoint,
     ModelEndpointCapabilities,
     ModelProvider,
+    PrivateHostApproval,
+    SelfHostedModelSettings,
     new_id,
 )
 from mosaic_api.errors import ConflictError
@@ -468,6 +470,59 @@ async def test_azure_reported_types_cant_be_overridden(admin: TestClient) -> Non
     )
     assert unknown.status_code == 422
     assert admin.patch("/api/v1/pricing/endpoints/missing", json={}).status_code == 404
+
+
+async def test_a_self_hosted_model_takes_only_a_monthly_amount(admin: TestClient) -> None:
+    await admin.app.state.model_endpoint_repository.save_endpoint(  # type: ignore[attr-defined]
+        ModelEndpoint(
+            id="endpoint-plant",
+            tenant_id=TENANT,
+            name="Plant models",
+            provider=ModelProvider.OPENAI_COMPATIBLE,
+            endpoint="https://vllm.plant.internal:8443/v1",
+            declared_deployments=[
+                DeclaredDeployment(
+                    deployment_name="chat", model_name="chat", api_shape=ApiShape.OPENAI_CHAT
+                )
+            ],
+            self_hosted=SelfHostedModelSettings(
+                gateway_id="gateway-1",
+                runtime_id="runtime-1",
+                runtime_name="plant-edge",
+                server="vllm",
+                protection="apiKey",
+                approval=PrivateHostApproval(
+                    runtime_id="runtime-1", address="vllm.plant.internal:8443"
+                ),
+            ),
+        ),
+        _audit(),
+    )
+    typed = admin.patch(
+        "/api/v1/pricing/endpoints/endpoint-plant",
+        json={"deployments": [{"deploymentName": "chat", "deploymentType": "Standard"}]},
+    )
+    assert typed.status_code == 422
+    assert "Enter a monthly amount" in typed.text
+
+    price = _price(cloud="self-hosted", deployment="endpoint-plant/chat", deploymentType=None)
+    per_token = admin.post("/api/v1/pricing/prices", json=price)
+    assert per_token.status_code == 422
+    price |= dict.fromkeys(
+        ("inputPerMillion", "cachedInputPerMillion", "outputPerMillion"), None
+    )
+    monthly = admin.post(
+        "/api/v1/pricing/prices",
+        json=price | {"monthlyAmount": 3_000.0, "effectiveFrom": "2026-01-01"},
+    )
+    assert monthly.status_code == 201, monthly.text
+    view = next(
+        item
+        for item in admin.get("/api/v1/pricing/endpoints").json()
+        if item["endpointId"] == "endpoint-plant"
+    )
+    assert (view["cloudLabel"], view["cloudSource"]) == ("Self-hosted", "detected")
+    assert view["deployments"][0]["priced"] is True
 
 
 async def test_memory_endpoint_pricing_saves_only_over_what_was_read() -> None:

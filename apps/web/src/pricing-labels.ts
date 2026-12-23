@@ -10,6 +10,7 @@ const DEPLOYMENT_TYPES: Record<string, string> = {
   DataZoneProvisionedManaged: 'Data Zone Provisioned',
   ProvisionedManaged: 'Regional Provisioned',
   DeveloperTier: 'Developer',
+  SelfHosted: 'Self-hosted',
 }
 
 export function typeLabel(value: string | null | undefined, empty = 'Any type') {

@@ -314,6 +314,13 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td colspan="2" valign="top">
+      <img src="images/screenshots/console-model-discovery-government.png" alt="Model versions from an Azure Government account, with a new version open and its evidence naming the region and Azure Government">
+      <p><b>Discover changes in Azure Government.</b> Read an Azure Government account's catalog
+      through its own connection, and see which cloud each version was read from.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
       <img src="images/screenshots/console-model-discovery-draft.png" alt="An expanded model version with its onboarding draft: environment, gateway, ticked cost centers including General, and a bar saying the draft is saved">
       <p><b>Draft a rollout.</b> Record the environment, gateway and any number of cost centers
       meant for a version. Saving a draft doesn't deploy, publish, or grant access.</p>

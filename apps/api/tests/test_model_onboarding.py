@@ -1,11 +1,26 @@
 """Onboarding end to end: found, matched, planned, approved or automatic, deployed, published."""
 
 from collections.abc import AsyncIterator
+from itertools import product
+from typing import cast
 
+import httpx
 import pytest
-from mosaic_api.domain import PublicationStatus, publication_id
+from azure.core.credentials_async import AsyncTokenCredential
+from conftest import FakeCredential
+from mosaic_api.clouds import AzureCloud, cloud_profile
+from mosaic_api.domain import (
+    EndpointAuthMode,
+    ModelEndpoint,
+    ModelProvider,
+    PublicationStatus,
+    publication_id,
+)
 from mosaic_api.errors import ConflictError, ValidationError
-from mosaic_api.model_onboarding import ONBOARDING_SYSTEM_ACTOR
+from mosaic_api.integrations.aoai.client import CognitiveServicesClient
+from mosaic_api.integrations.aoai.lifecycle_source import AzureAccountLifecycleSource
+from mosaic_api.integrations.apim.client import ArmClient
+from mosaic_api.model_onboarding import ONBOARDING_SYSTEM_ACTOR, WATCHED_PATHS
 from onboarding_estate import ADMIN, NEW, TENANT, OnboardingEstate, catalog_model
 
 NAME = "gpt-4.1-2025-04-14"
@@ -491,6 +506,103 @@ async def test_automation_needs_an_always_running_host() -> None:
         await estate.aclose()
 
 
+# -- which endpoints this covers ------------------------------------------------------------------
+
+
+class UnnamedSource(AzureAccountLifecycleSource):
+    """What another provider adds: it reads the same endpoints, under a name nobody listed."""
+
+    kind = "somethingNew"
+
+
+@pytest.mark.parametrize("path", ["government", "somethingNew"])
+async def test_an_unnamed_path_is_read_by_hand_and_nothing_follows(
+    estate: OnboardingEstate, path: str
+) -> None:
+    """A new source or cloud must be added to ``WATCHED_PATHS`` before anything uses it."""
+
+    cloud: AzureCloud = "government" if path == "government" else "commercial"
+    endpoint = await estate.endpoints.get_endpoint(TENANT, estate.endpoint_id)
+    assert endpoint is not None
+    policy = await estate.save_policy()
+    estate.endpoints.endpoints[endpoint.id] = endpoint.model_copy(
+        update={
+            "azure_cloud": cloud,
+            "azure_connection_id": "connection-one" if cloud == "government" else None,
+        }
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(estate.azure.handler)) as http:
+        arm = ArmClient(
+            cast(AsyncTokenCredential, FakeCredential()),
+            client=http,
+            base_url=cloud_profile(cloud).arm_endpoint,
+        )
+        source = AzureAccountLifecycleSource if path == "government" else UnnamedSource
+
+        async def connected(*_: object) -> None:
+            return None
+
+        estate.lifecycle._sources = (
+            source(lambda item: CognitiveServicesClient(arm, item), connected),
+        )
+        # An administrator's read works, and finds a new model that the policy matches.
+        await estate.discover()
+        await estate.release(catalog_model(**NEW))
+        proposals = await estate.lifecycle.list_proposals(ADMIN, estate.endpoint_id)
+        assert "new" in {item.change for item in proposals.items}
+
+        await estate.automate(watch=True)
+        estate.clock.move(days=2)
+        estate.azure.requests.clear()
+        await estate.run_pass()
+        assert estate.azure.requests == []
+        assert estate.azure.writes == []
+        assert await estate.views() == []
+        assert estate.notified() == []
+        assert (await estate.onboarding.status(ADMIN)).supported_endpoints == 0
+        assert (await estate.onboarding.choices(ADMIN)).endpoints == []
+        with pytest.raises(ValidationError, match="covers only endpoints"):
+            await estate.onboarding.save_policy(
+                ADMIN, estate.policy(expectedRevision=policy.revision), policy.id
+            )
+
+
+async def test_only_commercial_accounts_with_a_resource_id_are_watched(
+    estate: OnboardingEstate,
+) -> None:
+    """Widening a source that is already named must not widen what is watched either."""
+
+    account = await estate.endpoints.get_endpoint(TENANT, estate.endpoint_id)
+    assert account is not None
+
+    def watched(endpoint: ModelEndpoint) -> bool:
+        return estate.lifecycle.path(endpoint) in WATCHED_PATHS
+
+    found = {
+        (provider, cloud, auth, bool(resource))
+        for provider, cloud, auth, resource in product(
+            ModelProvider,
+            ("commercial", "government"),
+            EndpointAuthMode,
+            (account.azure_resource_id, None),
+        )
+        if watched(
+            account.model_copy(
+                update={
+                    "provider": provider,
+                    "azure_cloud": cloud,
+                    "auth_mode": auth,
+                    "azure_resource_id": resource,
+                }
+            )
+        )
+    }
+    assert found == {
+        (provider, "commercial", EndpointAuthMode.MANAGED_IDENTITY, True)
+        for provider in (ModelProvider.AZURE_OPENAI, ModelProvider.AZURE_AI_FOUNDRY)
+    }
+
+
 # -- policies -------------------------------------------------------------------------------------
 
 
@@ -499,7 +611,7 @@ async def test_policies_need_confirmation_current_revisions_and_known_endpoints(
 ) -> None:
     with pytest.raises(ValidationError, match="Confirm"):
         await estate.save_policy(enableConfirmed=False)
-    with pytest.raises(ValidationError, match="Choose endpoints"):
+    with pytest.raises(ValidationError, match="covers only endpoints"):
         await estate.save_policy(endpointIds=["missing"])
     policy = await estate.save_policy()
     with pytest.raises(ConflictError):
