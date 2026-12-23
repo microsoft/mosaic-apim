@@ -476,9 +476,19 @@ models needs this, every call to the pool is checked. A pool that sets no field 
 **Cost.** The body is read as JSON twice, and its text is kept until the call ends. A pool with a member
 that requires US processing does both twice. Attempts no longer read or write JSON. On a workstation, a
 10 MB body took about a quarter of a second and 270 MB of short-lived memory, once per call, or twice
-with such a member. Writing it back took about 0.15 seconds and 125 MB for every attempt. A gateway is
-much slower: on 23 December 2026 a valid 10 MB body took 10.6 seconds on a Developer-tier one, 0.9 of them
-to receive it, and the check then refused it ([results](../verification.md#results-23-december-2026)). That's still to be fixed.
+with such a member. Writing it back took about 0.15 seconds and 125 MB for every attempt.
+
+A gateway is much slower. At first the check read every character. On 23 December 2026, on a
+Developer-tier gateway, a 10 MB image then cost 6.8 seconds of the gateway's own work, against 0.4
+without the check. Another 10 MB request was refused after 10.6 seconds, as if its JSON were ambiguous
+([results](../verification.md#how-large-a-request-the-check-can-read)). The check now searches for the
+next character that matters, and the same image costs 1.1 to 1.7 seconds. Why that one request was refused
+isn't known.
+
+**A check that stops.** Any exception used to count as an ambiguous body. Now only a body that can't be
+read as JSON does. If the check stops after that, the caller gets a `500` that says it isn't their JSON,
+and a `mosaic-unfinished` trace says where it stopped and after how long. The trace has the exception's
+message only for the walk, because JSON.NET's own messages can quote the body.
 
 **Not covered.** A policy that sets no field still decides from API Management's reading, which keeps
 the last of two fields with one name, and forwards both.
@@ -1014,8 +1024,8 @@ Phase 1:
 - How an exhausted backend pool's 503 can be told apart from a member's 503.
 - Whether `retry` sees connection failures and timeouts, or only responses.
 - `set-body` and `set-header` for each attempt, inside `retry` in the backend section.
-- Setting a field in the caller's own text: that a body of about 10 MB arrives, and what it costs in time
-  and memory. The rest was
+- Setting a field in the caller's own text: what the caller and the log get when a check stops partway, and
+  why one 10 MB request was refused. The rest was
   [confirmed on 23 December 2026](../verification.md#pools-and-us-only-models-that-set-a-field).
 - `rewrite-uri` with deployment-path backend URLs for the Azure OpenAI shape, including the query
   string.

@@ -70,7 +70,9 @@ def test_the_managed_gateways_traces_use_listed_keys_once() -> None:
         ET.fromstring(openai.api_policy_xml),
     )
     _assert_listed_once(traces)
-    assert {kind for kind, _ in traces} == {"attribution", "deny", "attempt", "exchange"}
+    assert {kind for kind, _ in traces} == {
+        "attribution", "deny", "attempt", "exchange", "unfinished"
+    }
     # The longest attribution message, which an MCP server's model caller makes.
     assert any({"s", "w", "r", "i"} <= set(keys) for _, keys in traces)
 
@@ -96,8 +98,11 @@ def test_a_self_hosted_gateways_traces_use_listed_keys_once(render: type) -> Non
     policies = render()
     traces = _written(policies.fragment, policies.api)
     _assert_listed_once(traces)
-    assert {kind for kind, _ in traces} == {"attribution", "deny", "outcome"}
+    assert {kind for kind, _ in traces} - {"unfinished"} == {"attribution", "deny", "outcome"}
     for kind, keys in traces:
+        if kind == "unfinished":
+            # The denial written beside it names the call.
+            continue
         assert set(PLACED_KEYS) <= set(keys), kind
         if kind == "outcome":
             assert set(keys) == set(TRACE_KEYS["outcome"])

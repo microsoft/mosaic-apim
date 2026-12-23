@@ -16,7 +16,7 @@ back only the access both the last applied and the reviewed snapshot allow.
 import asyncio
 import hashlib
 import json
-from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, Literal
@@ -4978,7 +4978,8 @@ class ModelPoolService:
         that share calls between them. What the run created and the old policy doesn't use stays,
         recorded as the pool's, for the next apply to use or remove.
 
-        A key is suspended before the policy lets calls in if the plan ends every grant it serves.
+        A key is suspended before the policy lets calls in if the plan ends every grant it serves,
+        or if it was suspended before the apply.
         One that also serves a model its holder keeps comes back, or they'd lose that model too.
         """
 
@@ -5049,9 +5050,11 @@ class ModelPoolService:
             and all(grant.entitlement_id in ended for grant in enabled)
         }
         keys = Keys()
-        for name in key_states:
-            if name in ending:
-                await self._settle_key(pool, client, writer, name, "suspended", keys, journal)
+        for name, state in key_states.items():
+            if name in ending or state != "active":
+                await self._settle_key(
+                    pool, client, writer, name, "suspended", keys, journal, ending
+                )
         # Last but for the keys, because it's what lets calls in again.
         await writer.put_api_policy(pool.api_name, live.api_policy)
         await journal(PublishedResourceKind.API_POLICY, "policy", False, "policy")
@@ -5069,6 +5072,7 @@ class ModelPoolService:
         wanted: Literal["active", "suspended"],
         keys: Keys,
         journal: RecoveryJournal,
+        ending: Collection[str] = (),
     ) -> None:
         """Give one key its state. One that fails is reported, and never stops the others."""
 
@@ -5101,7 +5105,12 @@ class ModelPoolService:
         except Exception as error:
             keys.problems.append(f"Subscription {name} couldn't be made {wanted}: {error}")
             whose = grants[0].display_name if grants else "the pool's own key"
-            (keys.not_back if wanted == "active" else keys.still_work).append(whose)
+            if wanted == "active":
+                keys.not_back.append(whose)
+            elif name in ending:
+                keys.still_work.append(whose)
+            else:
+                keys.not_off.append(whose)
             return
         await journal(
             PublishedResourceKind.SUBSCRIPTION, name, False,
@@ -5151,10 +5160,13 @@ class ModelPoolService:
             return keys
         for name, grants in sorted(candidate.key_grants().items()):
             # Only a key that worked before this run comes back. Recovery never creates one.
-            if key_states.get(name) == "active" and any(
+            if (state := key_states.get(name)) and any(
                 grant.enabled and grant.keys_allowed for grant in grants
             ):
-                await self._settle_key(pool, client, writer, name, "active", keys, journal)
+                await self._settle_key(
+                    pool, client, writer, name, "active" if state == "active" else "suspended",
+                    keys, journal,
+                )
         return keys
 
     @staticmethod

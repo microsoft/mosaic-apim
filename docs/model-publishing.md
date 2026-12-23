@@ -381,7 +381,8 @@ A streamed call whose body the gateway can't add the field to, such as one whose
 an object, is refused with a `400`. It's never sent on uncounted. So is any call that names a field twice,
 writes `stream` or `stream_options` in another case, or whose JSON has comments, single quotes or names
 without quotes, because OpenAI could read it differently from the gateway. Bodies written by an SDK or a
-JSON library aren't affected.
+JSON library aren't affected. If the gateway can't finish checking a call, it answers `500` and logs where
+it stopped.
 
 The review also says where requests go: outside Azure, to OpenAI, and what the chosen
 [region](model-endpoints.md#regions) promises. Until **Check key** shows that OpenAI accepts the key, it

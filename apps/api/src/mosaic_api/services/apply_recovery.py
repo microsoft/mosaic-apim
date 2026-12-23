@@ -33,6 +33,8 @@ class Keys:
     still_work: list[str] = field(default_factory=list)
     # Keys that worked before the apply and couldn't be turned back on.
     not_back: list[str] = field(default_factory=list)
+    # Keys that were suspended before the apply, and couldn't be suspended again after it.
+    not_off: list[str] = field(default_factory=list)
 
 
 def ways_back(
@@ -51,15 +53,18 @@ def ways_back(
     gateway that refused the new policy may refuse it too. So a plan that removes someone tries
     ``restrict`` first, and any other plan tries ``putBack`` first.
 
-    What was live never goes back if the plan leaves nobody able to call (``callers_left``),
-    however it does that, or keeps none of the applied grants (``others``): refusing every call
-    then costs nobody access they were meant to keep. If the plan also changes how people sign
-    in, what was live goes back first, because what both plans allow could be nothing.
+    If the plan also changes how people sign in, what was live goes back first, because what both
+    plans allow could be nothing.
+
+    Neither is tried, and every call stays refused, if nothing was serving callers before the
+    apply: MOSAIC's record alone never reopens anything. The same goes for a plan that leaves
+    nobody able to call (``callers_left``), however it does that, or keeps none of the applied
+    grants (``others``): refusing every call then costs nobody access they were meant to keep.
     """
 
     ways: list[WayBack]
     if not live or not callers_left or (ended and not others):
-        ways = ["restrict"]
+        ways = []
     elif ended and same_sign_in:
         ways = ["restrict", "putBack"]
     else:
@@ -71,10 +76,22 @@ def _count(number: int, noun: str) -> str:
     return f"{number} {noun}{'' if number == 1 else 's'}"
 
 
-def _not_back(keys: Keys) -> str:
-    if not keys.not_back:
-        return ""
-    return f" {_count(len(keys.not_back), 'key')} that worked before couldn't be turned back on."
+def _unsettled(keys: Keys) -> tuple[str, list[str]]:
+    """The keys of grants the plan keeps that aren't as they were: a count, and whose they are."""
+
+    text, names = "", []
+    if keys.not_back:
+        count = _count(len(keys.not_back), "key")
+        text += f" {count} that worked before couldn't be turned back on."
+        names.append(f"Keys that couldn't be turned back on: {', '.join(keys.not_back)}.")
+    if keys.not_off:
+        one = len(keys.not_off) == 1
+        text += (
+            f" {len(keys.not_off)} key{' that was' if one else 's that were'} suspended before "
+            "couldn't be suspended again and may work."
+        )
+        names.append(f"Keys that couldn't be suspended again: {', '.join(keys.not_off)}.")
+    return text, names
 
 
 def earlier_access(
@@ -134,14 +151,11 @@ def earlier_access(
             names.append(f"Keys kept suspended: {', '.join(removed)}.")
         if working and tokens:
             names.append(f"Keys that couldn't be suspended: {', '.join(keys.still_work)}.")
-    if keys is not None and keys.not_back:
-        text += _not_back(keys)
-        names.append(_names_not_back(keys))
+    if keys is not None:
+        unsettled, whose = _unsettled(keys)
+        text += unsettled
+        names.extend(whose)
     return text, names
-
-
-def _names_not_back(keys: Keys) -> str:
-    return f"Keys that couldn't be turned back on: {', '.join(keys.not_back)}."
 
 
 def restricted_access(keys: Keys) -> tuple[str, list[str]]:
@@ -151,7 +165,8 @@ def restricted_access(keys: Keys) -> tuple[str, list[str]]:
         f"{APPLY_FAILED}, and only the grants this plan keeps have access. The ones it adds or "
         "removes are refused until an apply succeeds. No keys were rotated."
     )
-    return text + _not_back(keys), [_names_not_back(keys)] if keys.not_back else []
+    unsettled, names = _unsettled(keys)
+    return text + unsettled, names
 
 
 def refused_access(noun: str) -> str:

@@ -770,7 +770,7 @@ async def test_standalone_review_retries_owned_deny_all_after_failed_recovery() 
     harness.apim.refuse_policy_containing(policy_path, "include-fragment")
     failed = await harness.apply(publication_id)
     assert failed.status == PublishRunStatus.FAILED
-    assert any("Restoring the last safe access snapshot failed" in error for error in failed.errors)
+    assert "every call to this model is refused" in failed.errors[-1]
     denied = await harness.service.get_publication(ACTOR, publication_id)
     assert denied.access_state == "failed"
     assert denied.applied_access is not None

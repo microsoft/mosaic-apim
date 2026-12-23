@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
+from mosaic_api.cost_centers import CostCenterUpdate
 from mosaic_api.domain import (
     Entitlement,
     EntitlementResource,
@@ -27,6 +28,8 @@ from mosaic_api.model_pools import ModelPool
 from mosaic_api.services import model_pools
 from mosaic_api.services.apply_recovery import EARLIER_ACCESS_IN_FORCE
 from mosaic_api.services.budget_gate import GATE_NAMED_VALUES
+from mosaic_api.services.cost_centers import CostCenterService
+from mosaic_api.services.entitlements import EntitlementService
 from mosaic_api.services.operational_notification_events import publish_run_event
 from mosaic_api.services.pool_access import entitlement_key_name
 from mosaic_api.services.publishing import DENY_ALL_FRAGMENT, DENY_ALL_POLICY
@@ -418,6 +421,69 @@ async def test_a_plan_that_turns_off_every_way_to_sign_in_never_puts_access_back
     assert pool.apim.written[path]["properties"]["value"] == DENY_ALL_POLICY
     assert "every call to this pool is refused" in run.errors[-1]
     assert pool.key(kept_key) == "suspended"
+
+
+async def test_a_cost_center_that_turns_keys_off_leaves_nobody_to_put_back(pool: Pool) -> None:
+    await pool.create("aoai-east", settings=KEYS_ONLY)
+    _, _, key = await pool.grant("Ada")
+    await pool.publish(key)
+    record = await pool.record()
+    estate = pool.estate
+    book = CostCenterService(
+        estate.cost_centers,
+        directory_repository=estate.directory,
+        entitlement_repository=estate.entitlements,
+        gateway_repository=estate.gateway_repository,
+        entitlements=EntitlementService(
+            estate.entitlements,
+            directory_repository=estate.directory,
+            gateway_repository=estate.gateway_repository,
+            endpoint_repository=estate.endpoint_repository,
+            cost_center_repository=estate.cost_centers,
+        ),
+    )
+    await book.update_cost_center(ACTOR, GENERAL, CostCenterUpdate(keys_allowed=False))
+    pool.apim.fail_write(f"products/{record.product_name}")
+
+    run = await pool.apply()
+
+    path = f"apis/{record.api_name}/policies/policy"
+    assert pool.apim.written[path]["properties"]["value"] == DENY_ALL_POLICY
+    assert "every call to this pool is refused" in run.errors[-1]
+    assert pool.key(key) == "suspended"
+
+
+async def test_a_pool_an_administrator_shut_by_hand_is_never_reopened(pool: Pool) -> None:
+    _, _, _, before = await _two(pool)
+    path = f"apis/{before.record.api_name}/policies/policy"
+    # MOSAIC's record still says that people have access.
+    pool.apim.written[path]["properties"]["value"] = DENY_ALL_POLICY
+    pool.apim.fail_write(f"products/{before.record.product_name}")
+
+    run = await pool.apply()
+
+    assert pool.apim.written[path]["properties"]["value"] == DENY_ALL_POLICY
+    assert "every call to this pool is refused" in run.errors[-1]
+
+
+async def test_a_key_the_run_turned_on_goes_back_to_suspended(pool: Pool) -> None:
+    _, first, second, _ = await _two(pool)
+    # Keys are turned on in order, so the first is on when the second fails.
+    was_off, fails = sorted((first, second))
+    pool.apim.written[f"subscriptions/{was_off}"]["properties"]["state"] = "suspended"
+    before = await pool.before()
+    pool.apim.fail_write_after(f"subscriptions/{fails}", 1, 500)
+
+    run = await pool.apply()
+
+    await pool.put_back(before, run)
+    states = [
+        call["body"]["properties"]["state"]
+        for call in pool.apim.http_calls
+        if call["method"] == "PUT" and call["path"] == f"subscriptions/{was_off}"
+    ]
+    assert states[-2:] == ["active", "suspended"]
+    assert "1 key that worked before couldn't be turned back on." in run.errors[-1]
 
 
 async def test_the_only_guard_is_never_removed_while_going_back(pool: Pool) -> None:

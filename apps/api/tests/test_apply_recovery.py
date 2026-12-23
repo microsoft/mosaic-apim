@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from conftest import reviewed_unpublish
+from mosaic_api.cost_centers import CostCenterUpdate
 from mosaic_api.domain import (
     Entitlement,
     EntitlementEnforcement,
@@ -22,6 +23,7 @@ from mosaic_api.domain import (
     PublishRunStatus,
     RequestEnforcement,
     TokenEnforcement,
+    general_cost_center_id,
 )
 from mosaic_api.integrations import access_policy
 from mosaic_api.integrations.apim.client import MAX_ATTEMPTS
@@ -468,6 +470,64 @@ async def test_a_plan_that_turns_off_every_way_to_sign_in_never_puts_access_back
 
     await model.refused(run)
     assert model.key(model.harness.subscription(grant)) == "suspended"
+
+
+async def test_a_cost_center_that_turns_keys_off_leaves_nobody_to_put_back(
+    model: Model,
+) -> None:
+    grant = await model.harness.grant(USER)
+    await model.harness.govern(entra_enabled=False)
+    assert (await model.harness.apply()).status == PublishRunStatus.SUCCEEDED
+    await model.harness.key(grant)
+    record = await model.record()
+    await model.harness.cost_centers.update_cost_center(
+        ACTOR, general_cost_center_id(TENANT), CostCenterUpdate(keys_allowed=False)
+    )
+    model.apim.fail_write_after(f"products/{record.product_name}", 0, 500)
+
+    run = await model.harness.apply()
+
+    await model.refused(run)
+    assert model.key(model.harness.subscription(grant)) == "suspended"
+
+
+async def test_a_model_an_administrator_shut_by_hand_is_never_reopened(model: Model) -> None:
+    [grant] = await _governed(model, USER)
+    record = await model.record()
+    path = f"apis/{record.api_name}/policies/policy"
+    # MOSAIC's record still says that people have access.
+    model.apim.written[path]["properties"]["value"] = DENY_ALL_POLICY
+    model.apim.fail_activation = f"subscriptions/{model.harness.subscription(grant)}"
+    model.apim.activation_failures = MAX_ATTEMPTS
+
+    run = await model.harness.apply()
+
+    await model.refused(run)
+
+
+@pytest.mark.parametrize("stuck", [False, True])
+async def test_a_key_the_run_turned_on_goes_back_to_suspended(
+    model: Model, monkeypatch: pytest.MonkeyPatch, stuck: bool
+) -> None:
+    [grant] = await _governed(model, USER)
+    name = model.harness.subscription(grant)
+    model.apim.written[f"subscriptions/{name}"]["properties"]["state"] = "suspended"
+    before = await model.before()
+
+    async def unavailable(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("desired state storage unavailable")
+
+    monkeypatch.setattr(model.harness.service, "_materialize_model_api", unavailable)
+    if stuck:
+        # The run suspends it and turns it on. It can't be suspended after that.
+        model.apim.fail_write_after(f"subscriptions/{name}", 2, 403)
+
+    run = await model.harness.apply()
+
+    await model.put_back(before, run)
+    assert model.key(name) == ("active" if stuck else "suspended")
+    said = "1 key that was suspended before couldn't be suspended again and may work."
+    assert (said in run.errors[-1]) is stuck
 
 
 async def test_the_only_guard_is_never_removed_while_going_back(

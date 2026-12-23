@@ -3576,9 +3576,10 @@ class PublishingService:
         refuses every call. The text is what API Management returned, which it accepts again
         unchanged (docs/verification.md).
 
-        The keys of grants the plan ends are suspended before the policy lets calls in, and the
-        others are turned on after it. Keys don't depend on the policy, so that affects nobody
-        else. One that can't be suspended doesn't keep everyone else out, but it's reported.
+        The keys of grants the plan ends are suspended before the policy lets calls in, with any
+        that were suspended before the apply. The others are turned on after it. Keys don't depend
+        on the policy, so that affects nobody else. One that can't be suspended doesn't keep
+        everyone else out, but it's reported.
         """
 
         await require_api_deny(client, writer, publication.api_name, DENY_ALL_POLICY)
@@ -3638,10 +3639,10 @@ class PublishingService:
             if grant.entitlement_id in ended and grant.subscription_name is not None
         }
         keys = Keys()
-        for name in key_states:
-            if name in ending:
+        for name, state in key_states.items():
+            if name in ending or state != "active":
                 await self._settle_key(
-                    publication, client, writer, name, "suspended", keys, journal
+                    publication, client, writer, name, "suspended", keys, journal, ended
                 )
         # Last but for the keys, because it's what lets calls in again.
         await writer.put_api_policy(publication.api_name, live.api_policy)
@@ -3660,6 +3661,7 @@ class PublishingService:
         wanted: Literal["active", "suspended"],
         keys: Keys,
         journal: RecoveryJournal,
+        ended: frozenset[str] = frozenset(),
     ) -> None:
         """Give one key its state. One that fails is reported, and never stops the others."""
 
@@ -3700,7 +3702,12 @@ class PublishingService:
         except Exception as error:
             keys.problems.append(f"Subscription {name} couldn't be made {wanted}: {error}")
             whose = grant.display_name if grant else "the model's own key"
-            (keys.not_back if wanted == "active" else keys.still_work).append(whose)
+            if wanted == "active":
+                keys.not_back.append(whose)
+            elif grant is not None and grant.entitlement_id in ended:
+                keys.still_work.append(whose)
+            else:
+                keys.not_off.append(whose)
             return
         await journal(
             PublishedResourceKind.SUBSCRIPTION, name, False,
@@ -3764,9 +3771,10 @@ class PublishingService:
             ):
                 continue
             # Only a key that worked before this run comes back. Recovery never creates one.
-            if key_states.get(grant.subscription_name) == "active":
+            if state := key_states.get(grant.subscription_name):
                 await self._settle_key(
-                    publication, client, writer, grant.subscription_name, "active", keys, journal
+                    publication, client, writer, grant.subscription_name,
+                    "active" if state == "active" else "suspended", keys, journal,
                 )
         return keys
 
