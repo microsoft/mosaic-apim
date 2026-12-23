@@ -780,16 +780,21 @@ def safe_access_snapshot(
     """What was applied, less the grants the reviewed plan ends. It never introduces access.
 
     A grant the plan only changes keeps what it had, such as its old limits, so a failed apply
-    doesn't cost anyone access they were meant to keep.
+    doesn't cost anyone access they were meant to keep. Ways to sign in are the exception: a
+    method, or one grant's key, is on only if both snapshots allow it.
     """
 
     previous = publication.applied_access
     if previous is None or publication.access_state == "unknown":
         return denied_access_snapshot(target)
     ended = ended_grants(previous, target)
+    keys_off = {grant.entitlement_id for grant in target.grants if not grant.keys_allowed}
     grants = [
         grant.model_copy(
-            update={"enabled": grant.enabled and grant.entitlement_id not in ended}
+            update={
+                "enabled": grant.enabled and grant.entitlement_id not in ended,
+                "keys_allowed": grant.keys_allowed and grant.entitlement_id not in keys_off,
+            }
         )
         for grant in previous.grants
     ]

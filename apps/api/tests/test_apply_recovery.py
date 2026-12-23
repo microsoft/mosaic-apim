@@ -491,6 +491,27 @@ async def test_a_cost_center_that_turns_keys_off_leaves_nobody_to_put_back(
     assert model.key(model.harness.subscription(grant)) == "suspended"
 
 
+async def test_a_kept_persons_key_that_the_plan_turns_off_stays_off(model: Model) -> None:
+    [removed, kept] = await _governed(model, USER, APPLICATION)
+    record = await model.record()
+    await _remove(model, removed)
+    await model.harness.cost_centers.update_cost_center(
+        ACTOR, general_cost_center_id(TENANT), CostCenterUpdate(keys_allowed=False)
+    )
+    await model.harness.grant(NEW_USER)
+    model.refuse(record, NEW_USER)
+
+    run = await model.harness.apply()
+
+    # The policy without the removed person allows only what both plans do: a token.
+    assert "only the grants this plan keeps have access" in run.errors[-1]
+    now = await model.record()
+    assert now.applied_access
+    [grant] = [g for g in now.applied_access.grants if g.enabled]
+    assert (grant.entitlement_id, grant.keys_allowed) == (kept.id, False)
+    assert model.key(model.harness.subscription(kept)) == "suspended"
+
+
 BY_HAND = "<return-response><set-status code='503' reason='Closed for now'/></return-response>"
 
 
