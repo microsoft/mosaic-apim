@@ -134,6 +134,9 @@ class _Json:
             raise TypeError(f"{self.kind} has no member {name!r}")
         return _Json(self.value[name]) if name in self.value else None
 
+    def properties(self) -> list[_Named]:
+        return [_Named({"Name": name}) for name in self.value]
+
     def written(self) -> str:
         def changed(value: Any) -> Any:
             if isinstance(value, dict):
@@ -183,14 +186,15 @@ _DICT: dict[str, Callable[..., Any]] = {
 }
 
 
-def _first(items: Mapping[str, Any], key: str, default: str) -> Any:
+def _first(items: Mapping[str, Any], key: str, default: str | int) -> Any:
     value = items[key] if key in items else default
-    return value if isinstance(value, str) else ",".join(value)
+    return value if isinstance(value, str | int) else ",".join(value)
 
 
 # The generic calls the policies make, written without their type arguments.
 _GENERIC = {
     "GetValueOrDefault<string>": "GetValueOrDefault",
+    "GetValueOrDefault<int>": "GetValueOrDefault",
     "As<JObject>(preserveContent: true)": "AsJObject()",
     "As<string>(preserveContent: true)": "AsText()",
 }
@@ -245,9 +249,14 @@ def _member(target: Any, name: str) -> Any:
             "AsText": lambda: target.text,
         }[name]
     if isinstance(target, _Json):
-        return {"Type": target.kind, "HasValues": bool(target.value), "ToString": target.written}[
-            name
-        ]
+        if name == "Count":
+            return len(target.value)
+        return {
+            "Type": target.kind,
+            "HasValues": bool(target.value),
+            "ToString": target.written,
+            "Properties": target.properties,
+        }[name]
     if name == "Length":
         return len(target)
     if name == "ToString":
@@ -766,7 +775,9 @@ def run_policy(
                 variables[element.attrib["output-token-variable-name"]] = Jwt(
                     {name: list(items) for name, items in call.claims.items()}
                 )
-            case "set-header" | "set-query-parameter" | "include-fragment":
+            case (
+                "set-header" | "set-query-parameter" | "include-fragment" | "set-backend-service"
+            ):
                 pass
             case _:
                 raise NotImplementedError(f"policy_double doesn't run <{element.tag}>")

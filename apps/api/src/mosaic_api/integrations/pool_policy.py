@@ -29,6 +29,7 @@ hands its remaining attempts on as soon as it has no member left.
 """
 
 import hashlib
+import json
 import re
 import xml.etree.ElementTree as ET
 from collections import defaultdict
@@ -101,11 +102,14 @@ from mosaic_api.integrations.access_policy import (
 )
 from mosaic_api.integrations.access_policy import _literal as _safe_literal
 from mosaic_api.integrations.anthropic import (
+    US_BODY_VARIABLE,
+    US_PROCESSING_FIELDS,
     AnthropicTarget,
-    append_attempt_processing,
     append_pool_route,
+    on_messages,
     pool_facets,
     pool_response_headers,
+    requires_us,
 )
 from mosaic_api.integrations.apim.model_apis import OperationSpec, shape_operations
 from mosaic_api.integrations.apim.policy_semantics import analyze_policy
@@ -117,6 +121,13 @@ from mosaic_api.integrations.backend_keys import (
     strip_caller_credentials,
 )
 from mosaic_api.integrations.bedrock_govcloud import pool_keys_refused
+from mosaic_api.integrations.body_fields import (
+    AMBIGUOUS_BODY,
+    BODY_DETAILS,
+    append_body,
+    append_refusal,
+    append_rest_of_body,
+)
 from mosaic_api.integrations.policy import (
     METRIC_NAMESPACE,
     PublicationPolicy,
@@ -143,6 +154,8 @@ ATTEMPT_VARIABLE = "mosaic-pool-attempt"
 BALANCED_VARIABLE = "mosaic-pool-balanced-attempts"
 # The gateway's managed identity token, in a pool whose attempts set their own credentials.
 TOKEN_VARIABLE = "mosaic-pool-identity-token"
+# The caller's body after its model, for the attempts that set their own.
+BODY_VARIABLE = "mosaic-body-rest"
 # The backend an attempt is sent to, which its attempt trace records.
 BACKEND_VARIABLE = "mosaic-pool-backend"
 # Fallback pools: the model and tier an attempt is sent to, which the response names.
@@ -191,6 +204,9 @@ MEMBER_RESPONSE_HEADERS: tuple[str, ...] = (
     "x-amzn-bedrock-cache-write-input-token-count",
 )
 NOT_FOUND_BODY = '{"error":{"code":"ModelNotFound","message":"This API has no such model."}}'
+AMBIGUOUS_REQUEST_BODY = json.dumps(
+    {"error": {"code": "InvalidRequest", "message": AMBIGUOUS_BODY}}, separators=(",", ":")
+)
 UNAVAILABLE_BODY = (
     '{"error":{"code":"ModelUnavailable","message":"The model is busy or unavailable. '
     'Retry after the time in the Retry-After header, if there is one."}}'
@@ -395,13 +411,6 @@ def _requested_model(shape: str) -> str:
     )
 
 
-def _rewrite_model(deployment_name: str) -> str:
-    return (
-        "@{ var body = context.Request.Body.As<JObject>(preserveContent: true); "
-        f'body["model"] = {_literal(deployment_name)}; return body.ToString(); }}'
-    )
-
-
 def _json_response(parent: ET.Element, body: str) -> None:
     header = ET.SubElement(
         parent, "set-header", {"name": "Content-Type", "exists-action": "override"}
@@ -538,7 +547,7 @@ def _append_rewrites(
         )
 
 
-def _target(parent: ET.Element, target: PoolTarget, *, rewrite: bool) -> None:
+def _target(parent: ET.Element, target: PoolTarget) -> None:
     ET.SubElement(parent, "set-backend-service", {"backend-id": target.backend_name})
     ET.SubElement(parent, "set-variable", {"name": BACKEND_VARIABLE, "value": target.backend_name})
     if target.served_model is not None:
@@ -548,8 +557,69 @@ def _target(parent: ET.Element, target: PoolTarget, *, rewrite: bool) -> None:
             {"name": SERVED_MODEL_VARIABLE, "value": f"@({_literal(target.served_model)})"},
         )
         ET.SubElement(parent, "set-variable", {"name": TIER_VARIABLE, "value": f"@({target.tier})"})
-    if rewrite:
-        ET.SubElement(parent, "set-body").text = _rewrite_model(target.deployment_name)
+
+
+def _check_body(inbound: ET.Element, shape: str, routes: Sequence[PoolRoute]) -> None:
+    """Prepare the caller's body for the attempts that set a field in it, and refuse one that can't.
+
+    It's done once, before the first attempt, because an attempt can't refuse a call. If any of the
+    pool's models needs it, every call is checked, so what's refused doesn't depend on the model.
+    """
+
+    edited = [
+        route.targets[0].deployment_name
+        for route in routes
+        if any(_edits_body(shape, route, index) for index in range(len(route.targets)))
+    ]
+    if not edited:
+        return
+    # What's checked with one deployment's name holds for the others, which are MOSAIC's text too.
+    model = {"model": edited[0]}
+    variables = {BODY_VARIABLE: model}
+    if requires_us(_anthropic(routes)):
+        variables[US_BODY_VARIABLE] = {**model, **US_PROCESSING_FIELDS}
+    for name, fields in variables.items():
+        append_rest_of_body(inbound, name, fields)
+    append_refusal(inbound, list(variables), AMBIGUOUS_REQUEST_BODY)
+
+
+def _attempt_body(parent: ET.Element, target: PoolTarget) -> None:
+    """Send the caller's body with the member's own model.
+
+    A member that requires US processing also asks for it, whatever the caller asked for. Every
+    attempt starts from the caller's own text, so that never follows a retry to another member.
+    """
+
+    model = {"model": target.deployment_name}
+    if target.anthropic is not None and target.anthropic.us_processing:
+        choose = ET.SubElement(parent, "choose")
+        append_body(on_messages(choose), US_BODY_VARIABLE, {**model, **US_PROCESSING_FIELDS})
+        parent = ET.SubElement(choose, "otherwise")
+    append_body(parent, BODY_VARIABLE, model)
+
+
+def _describe_body_check(facets: Sequence[PolicyFacet]) -> list[PolicyFacet]:
+    """An API policy's facets, with the steps of its body check as one rule in plain words.
+
+    They're all that its inbound section holds besides the fragment it includes.
+    """
+
+    kept = [
+        facet
+        for facet in facets
+        if facet.section != PolicySection.INBOUND or facet.element == "include-fragment"
+    ]
+    if len(kept) == len(facets):
+        return kept
+    check = PolicyFacet(
+        kind=PolicyFacetKind.TRANSFORMATION,
+        element="set-body",
+        section=PolicySection.INBOUND,
+        summary="Prepares the request's body, so each attempt can name its member's own model.",
+        details=list(BODY_DETAILS),
+        managed_by_mosaic=True,
+    )
+    return [check, *kept]
 
 
 def _chained(routes: Sequence[PoolRoute]) -> bool:
@@ -678,15 +748,17 @@ def _describe_credentials(facets: Sequence[PolicyFacet], shape: str) -> None:
             ]
 
 
-def _rewrites_model(shape: str, route: PoolRoute) -> bool:
-    """Whether the request body's model must name each target's deployment.
+def _edits_body(shape: str, route: PoolRoute, index: int) -> bool:
+    """Whether the attempt on a route's target sends a body other than the caller's.
 
-    Once one attempt rewrites it, every later attempt must too, so a route rewrites for every
-    target or for none.
+    Once one attempt sets a field, every later attempt has to set the body too. So a route that
+    renames its model for any target sets it for all of them, and a route with a target that
+    requires US processing does from that target on.
     """
 
-    return body_routed(shape) and any(
-        target.deployment_name != route.public_name for target in route.targets
+    return body_routed(shape) and (
+        any(target.deployment_name != route.public_name for target in route.targets)
+        or requires_us(target.anthropic for target in route.targets[: index + 1])
     )
 
 
@@ -702,6 +774,7 @@ def _api_policy(
     inbound = ET.SubElement(policies, "inbound")
     ET.SubElement(inbound, "base")
     ET.SubElement(inbound, "include-fragment", {"fragment-id": fragment_name})
+    _check_body(inbound, shape, routes)
 
     # No <base/> here: an inherited forward-request would send each request a second time.
     backend = ET.SubElement(policies, "backend")
@@ -765,7 +838,6 @@ def _api_policy(
             "when",
             {"condition": f"@({chosen} == {_literal(route.model_id)})"},
         )
-        rewrite = _rewrites_model(shape, route)
         route_keyed = _keyed([route])
         placements: list[tuple[ET.Element, PoolTarget]] = []
         if len(route.targets) == 1:
@@ -783,10 +855,9 @@ def _api_policy(
                 )
                 start = end + 1
         for index, (parent, target) in enumerate(placements):
-            _target(parent, target, rewrite=rewrite)
-            append_attempt_processing(
-                parent, target.anthropic, [item.anthropic for item in route.targets[:index]]
-            )
+            _target(parent, target)
+            if _edits_body(shape, route, index):
+                _attempt_body(parent, target)
             if keyed:
                 _credential(parent, target, shape, drop_token=identity, drop_key=route_keyed)
     ET.SubElement(
@@ -833,7 +904,11 @@ def render_pool_policy(
     fragment_analysis = analyze_policy(fragment_xml)
     api_analysis = analyze_policy(api_policy_xml)
     _describe_attempt_traces(api_analysis.facets)
-    facets = [*fragment_analysis.facets, *api_analysis.facets, *pool_facets(_anthropic(routes))]
+    facets = [
+        *fragment_analysis.facets,
+        *_describe_body_check(api_analysis.facets),
+        *pool_facets(_anthropic(routes)),
+    ]
     _describe_credentials(facets, shape)
     return PublicationPolicy(
         fragment_xml=fragment_xml,
@@ -1466,8 +1541,9 @@ def _governed_facets(
         tags=snapshot.tags,
     )
     _describe_attempt_traces(api_analysis.facets)
-    _describe_credentials([*fragment_facets, *api_analysis.facets], shape)
-    for facet in [*fragment_facets, *api_analysis.facets]:
+    api_facets = _describe_body_check(api_analysis.facets)
+    _describe_credentials([*fragment_facets, *api_facets], shape)
+    for facet in [*fragment_facets, *api_facets]:
         facet.managed_by_mosaic = True
         if facet.section == PolicySection.UNKNOWN:
             facet.section = PolicySection.INBOUND
