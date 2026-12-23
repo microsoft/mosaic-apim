@@ -214,8 +214,11 @@ def chat_request_guard() -> list[str]:
         f"read.Contains(field.Name{folded}.ToLowerInvariant())) {{ return true; }} }}",
         "if (media.Any(name => message[name] != null && "
         "message[name].Type != JTokenType.Null)) { return true; }",
-        'if (message["content"] is JObject) { return true; }',
-        'var parts = message["content"] as JArray;',
+        # JSON.NET reads text that is only a time as a date.
+        'var content = message["content"];',
+        "if (content != null && !(content is JArray) && content.Type != JTokenType.String && "
+        "content.Type != JTokenType.Date && content.Type != JTokenType.Null) { return true; }",
+        "var parts = content as JArray;",
         "if (parts == null) { continue; }",
         "foreach (var part in parts) {",
         f"if (!(part is JObject) || {others('part', 'partFields')}) {{ return true; }}",

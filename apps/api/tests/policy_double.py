@@ -64,6 +64,21 @@ _TIMESTAMP = re.compile(
 )
 
 
+def _moment(text: str) -> tuple[datetime, str | None, str | None] | None:
+    """The time, fraction and zone of a string JSON.NET reads as a date, or nothing."""
+
+    found = _TIMESTAMP.fullmatch(text)
+    if found is None:
+        return None
+    day, hour, rest, fraction, zone = found.groups()
+    try:
+        # Midnight can be written as hour 24 of the day before.
+        moment = datetime.fromisoformat(day + ("00" if hour == "24" else hour) + rest)
+    except ValueError:
+        return None
+    return moment + timedelta(days=hour == "24"), fraction, zone
+
+
 def json_net_text(text: str) -> str:
     """What a string is once JSON.NET has read it and written it back, on a gateway set to UTC.
 
@@ -72,16 +87,10 @@ def json_net_text(text: str) -> str:
     22 December 2026. Its older ``/Date(0)/`` form isn't modelled.
     """
 
-    found = _TIMESTAMP.fullmatch(text)
+    found = _moment(text)
     if found is None:
         return text
-    day, hour, rest, fraction, zone = found.groups()
-    try:
-        # Midnight can be written as hour 24 of the day before.
-        moment = datetime.fromisoformat(day + ("00" if hour == "24" else hour) + rest)
-    except ValueError:
-        return text
-    moment += timedelta(days=hour == "24")
+    moment, fraction, zone = found
     if zone not in {None, "Z"}:
         minutes = int(zone[1:3]) * 60 + int(zone[3:].lstrip(":") or 0)
         offset = timedelta(minutes=-minutes if zone[0] == "-" else minutes)
@@ -127,6 +136,8 @@ class _Json:
 
     @property
     def kind(self) -> str:
+        if isinstance(self.value, str) and _moment(self.value):
+            return "Date"
         kinds = {type(None): "Null", bool: "Boolean", dict: "Object", list: "Array", str: "String"}
         return kinds.get(type(self.value), "Number")
 
@@ -169,6 +180,13 @@ def _index_of(text: str, wanted: str, how: str = "Ordinal") -> int:
     return text.casefold().find(wanted.casefold()) if how == _IGNORE_CASE else text.find(wanted)
 
 
+def _index_of_any(text: str, wanted: Sequence[str], start: int = 0) -> int:
+    if start > len(text):
+        raise ValueError("Specified argument was out of the range of valid values.")
+    found = re.compile(f"[{re.escape(''.join(wanted))}]").search(text, start)
+    return -1 if found is None else found.start()
+
+
 def _starts(text: str, wanted: str, how: str = "Ordinal") -> bool:
     return _index_of(text, wanted, how) == 0
 
@@ -178,6 +196,7 @@ _STRING: dict[str, Callable[..., Any]] = {
     "Contains": lambda text, wanted: wanted in text,
     "StartsWith": _starts,
     "IndexOf": _index_of,
+    "IndexOfAny": _index_of_any,
     "Substring": lambda text, start, size=None: (
         text[start:] if size is None else text[start : start + size]
     ),
@@ -222,7 +241,9 @@ _STATICS: Scope = {
     "StringComparison": _Named({"Ordinal": "Ordinal", _IGNORE_CASE: _IGNORE_CASE}),
     "Char": _Named({"IsWhiteSpace": str.isspace}),
     "JObject": _Named({"Parse": _Json.parse_object}),
-    "JTokenType": _Named({kind: kind for kind in ("Null", "Boolean", "Object", "Array", "String")}),
+    "JTokenType": _Named(
+        {kind: kind for kind in ("Null", "Boolean", "Object", "Array", "String", "Date")}
+    ),
     "BitConverter": _Named({"ToString": lambda data: data.hex("-").upper()}),
     "System": _Named(
         {
@@ -300,6 +321,9 @@ def _truth(value: Any) -> bool:
 
 
 def _added(left: Any, right: Any) -> Any:
+    if isinstance(left, str) and type(right) is int:
+        # C# writes a number after text as text.
+        right = str(right)
     return ("" if left is None else left) + ("" if right is None else right)
 
 
@@ -439,6 +463,11 @@ class _Parser:
         if self._take("try"):
             attempt = self.block()
             self._need("catch")
+            error: str | None = None
+            if self._take("("):
+                self._need("Exception")
+                error = self._next()
+                self._need(")")
             recover = self.block()
 
             def guarded(scope: Scope) -> None:
@@ -446,7 +475,9 @@ class _Parser:
                     attempt(scope)
                 except (_Return, _Break, _Continue):
                     raise
-                except Exception:
+                except Exception as raised:
+                    if error is not None:
+                        scope[error] = _Named({"Message": str(raised)})
                     recover(scope)
 
             return guarded
@@ -573,6 +604,9 @@ class _Parser:
             self._next()
             operand = self._unary()
             return lambda scope: not _truth(operand(scope))
+        if self._take("-"):
+            operand = self._unary()
+            return lambda scope: -operand(scope)
         if self._peek() == "(" and self._peek(1) in _TYPES and self._peek(2) == ")":
             self._at += 3
             operand = self._unary()
@@ -733,6 +767,7 @@ def run_policy(
             "Variables": variables,
             # Only a self-hosted gateway's traces name the call and the gateway.
             "RequestId": "call-1",
+            "Elapsed": _Named({"TotalMilliseconds": 0}),
             "Deployment": _Named({"Gateway": _Named({"Id": call.gateway})}),
             "Operation": _Named({"Id": call.operation}),
             "Subscription": (
