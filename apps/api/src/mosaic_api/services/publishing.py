@@ -197,6 +197,7 @@ from mosaic_api.services.self_hosted import (
     missing_evidence,
     policy_limits,
     qualify,
+    refuses_every_call,
     require_chat_profile,
     require_fenced_ingress,
     require_private_chat_profile,
@@ -3600,10 +3601,7 @@ class PublishingService:
             return None, "unpublished"
         policy = await client.get_api_policy(publication.api_name, strict=True)
         fragment = await client.get_policy_fragment(publication.fragment_name, strict=True)
-        if any(
-            document is not None and same_policy(document, denied)
-            for document, denied in ((policy, DENY_ALL_POLICY), (fragment, DENY_ALL_FRAGMENT))
-        ):
+        if refuses_every_call(policy) or refuses_every_call(fragment):
             return None, "refusing"
         if policy is None or fragment is None or not all(
             self._owns(publication, kind, name)
@@ -4065,7 +4063,14 @@ class PublishingService:
             put_back=put_back,
         )
         if put_back:
-            await self._audit_put_back(publication, run, ended, keys)
+            try:
+                await self._audit_put_back(publication, run, ended, keys)
+            except Exception as error:
+                # The run keeps the same facts. Losing access over a missing event helps nobody.
+                logger.exception("put_back_not_audited", publication_id=publication.id)
+                recovery_errors.append(
+                    f"The audit log has no record of this: {type(error).__name__}."
+                )
         errors = [failure, *recovery_errors, *names, summary]
         await self._finish_run(
             run,
