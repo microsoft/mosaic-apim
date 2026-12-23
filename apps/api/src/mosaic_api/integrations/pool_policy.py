@@ -124,6 +124,7 @@ from mosaic_api.integrations.bedrock_govcloud import pool_keys_refused
 from mosaic_api.integrations.body_fields import (
     AMBIGUOUS_BODY,
     BODY_DETAILS,
+    UNFINISHED_BODY,
     append_body,
     append_refusal,
     append_rest_of_body,
@@ -207,6 +208,9 @@ MEMBER_RESPONSE_HEADERS: tuple[str, ...] = (
 NOT_FOUND_BODY = '{"error":{"code":"ModelNotFound","message":"This API has no such model."}}'
 AMBIGUOUS_REQUEST_BODY = json.dumps(
     {"error": {"code": "InvalidRequest", "message": AMBIGUOUS_BODY}}, separators=(",", ":")
+)
+UNFINISHED_REQUEST_BODY = json.dumps(
+    {"error": {"code": "GatewayError", "message": UNFINISHED_BODY}}, separators=(",", ":")
 )
 UNAVAILABLE_BODY = (
     '{"error":{"code":"ModelUnavailable","message":"The model is busy or unavailable. '
@@ -594,7 +598,12 @@ def _check_body(inbound: ET.Element, shape: str, routes: Sequence[PoolRoute]) ->
         variables[US_BODY_VARIABLE] = {**model, **US_PROCESSING_FIELDS}
     for name, fields in variables.items():
         append_rest_of_body(inbound, name, fields)
-    append_refusal(inbound, list(variables), AMBIGUOUS_REQUEST_BODY)
+    append_refusal(
+        inbound,
+        list(variables),
+        ambiguous=AMBIGUOUS_REQUEST_BODY,
+        unfinished=UNFINISHED_REQUEST_BODY,
+    )
 
 
 def _attempt_body(parent: ET.Element, target: PoolTarget) -> None:
