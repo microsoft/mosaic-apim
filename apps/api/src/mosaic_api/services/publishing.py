@@ -501,6 +501,28 @@ def _merge_resources(
     return list(merged.values())
 
 
+def issued_keys(
+    owned: list[PublishedResource],
+    before: list[PublishedResource],
+    recorded: list[PublishedResource],
+) -> list[PublishedResource]:
+    """The keys recorded during a run that it doesn't know it owns.
+
+    In Azure Government, keys are issued after an apply records its success. If the run then
+    fails, recovery has to turn them off, and the next apply has to find them its own.
+    """
+
+    # A key that was there before and isn't owned now is one this run deleted.
+    known = {_resource_key(item) for item in [*owned, *before]}
+    return [
+        item
+        for item in recorded
+        if item.kind == PublishedResourceKind.SUBSCRIPTION
+        and item.created_by_mosaic
+        and _resource_key(item) not in known
+    ]
+
+
 def publication_digest(
     publication: Publication,
     policy: PublicationPolicy,
@@ -3241,6 +3263,13 @@ class PublishingService:
                     publication, run, results, owned, started, failure, live_model, standing
                 )
             elif failure is not None:
+                recorded = await self._repository.get_publication(
+                    publication.tenant_id, publication.id
+                )
+                if recorded is not None:
+                    issued = issued_keys(owned, publication.resources, recorded.resources)
+                    owned = [*owned, *issued]
+                    key_states |= {item.name: "suspended" for item in issued}
                 await self._governed_failure(
                     publication, client, writer, run, results, owned, started, failure, backend,
                     live_model, key_states,
