@@ -4318,6 +4318,29 @@ describe('ModelsPage model endpoints', () => {
       expect(screen.queryByText('MOSAIC access was observed.')).not.toBeInTheDocument()
     })
 
+    it('offers no key check for Azure Government, where its key is never read', async () => {
+      const user = userEvent.setup()
+      const message = "The secret is in Key Vault kv-contoso-gov. MOSAIC doesn't read it."
+      const government = anthropicEndpoint({
+        azureCloud: 'government', azureConnectionId: 'gov-connection', keyStoredByMosaic: false,
+        access: access({ message }),
+      })
+      api.listModelEndpoints.mockResolvedValue([government])
+      api.preflightModelEndpoint.mockResolvedValue(government)
+
+      renderPage()
+
+      const details = await screen.findByRole('region', { name: 'Model endpoint details' })
+      expect(within(details).getByText("MOSAIC doesn't read keys kept in Azure Government")).toBeVisible()
+      expect(within(details).getByText(/checks that the secret exists and never reads it/)).toBeVisible()
+      expect(within(details).queryByText(/Check key/)).not.toBeInTheDocument()
+
+      await user.click(within(details).getByRole('button', { name: 'Check access' }))
+
+      expect(await screen.findByText(/^Access check completed at /)).toBeVisible()
+      expect(screen.queryByText(/^Key check completed/)).not.toBeInTheDocument()
+    })
+
     it.each([
       ['a refusal', 'unauthorized', 'probe', 'Anthropic refused the key'],
       ['an answer that settles nothing', 'degraded', 'notEvaluated', "MOSAIC couldn't check the key"],

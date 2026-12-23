@@ -122,7 +122,13 @@ from mosaic_api.integrations.bedrock import (
     standalone_notes,
     standalone_reason,
 )
-from mosaic_api.integrations.bedrock_govcloud import government_key_refused, require_vault_cloud
+from mosaic_api.integrations.bedrock_govcloud import (
+    CALL_LIMITS_ONLY,
+    checks_vault_cloud,
+    government_key_refused,
+    provider_leaves_government_notice,
+    require_vault_cloud,
+)
 from mosaic_api.integrations.chat_policy import chat_plan_notes, is_external_chat
 from mosaic_api.integrations.generative_protocols import (
     CHAT_PATH,
@@ -311,6 +317,14 @@ def _external_blockers(endpoint: ModelEndpoint) -> tuple[str, ...]:
         endpoint.vertex.sign_in() if endpoint.vertex else None,
         endpoint.backend_protection(),
     )
+
+
+def _leaves_azure_notice(endpoint: ModelEndpoint) -> str:
+    """Where an external endpoint's calls go, named against the Azure cloud they'd be leaving."""
+
+    if endpoint.azure_cloud == "government":
+        return provider_leaves_government_notice(endpoint)
+    return boundary_notice(endpoint.provider, str(endpoint.endpoint))
 
 
 def _with_endpoint_settings(publication: Publication, endpoint: ModelEndpoint) -> Publication:
@@ -1556,7 +1570,7 @@ class PublishingService:
             actor_object_id=actor.object_id,
             warnings=[
                 *(
-                    [boundary_notice(endpoint.provider, str(endpoint.endpoint))]
+                    [_leaves_azure_notice(endpoint)]
                     if runtime is None or private is None
                     else self._private_warnings(publication, runtime)
                 ),
@@ -1896,7 +1910,7 @@ class PublishingService:
                 "again, then plan again.",
                 details={"publicationId": publication.id, "modelEndpointId": endpoint.id},
             ) from None
-        if endpoint.is_bedrock():
+        if checks_vault_cloud(endpoint):
             require_vault_cloud(secret, endpoint.azure_cloud)
         return _Backend(origin, endpoint.name, secret.versionless)
 
@@ -2431,9 +2445,11 @@ class PublishingService:
         if endpoint.is_bedrock():
             warnings.extend(standalone_notes(publication))
         if endpoint.is_anthropic_api():
+            if endpoint.azure_cloud == "government":
+                warnings.extend([provider_leaves_government_notice(endpoint), CALL_LIMITS_ONLY])
             warnings.extend(publication_notices(endpoint))
         if endpoint.is_governed_external():
-            warnings.append(boundary_notice(endpoint.provider, str(endpoint.endpoint)))
+            warnings.append(_leaves_azure_notice(endpoint))
             if endpoint.is_openai_api():
                 warnings.extend(openai_notices(endpoint))
             warnings.extend(

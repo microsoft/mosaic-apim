@@ -776,6 +776,9 @@ What MOSAIC does with it:
   gateway sends that address a key.
 - **It leaves the price to an administrator**, under the `anthropic` cloud. See
   [prices for the Anthropic API](pricing.md#the-anthropic-api).
+- **Gateways in Azure Government need their own registration**, with the key in an Azure Government vault
+  that MOSAIC never reads. **Check key** can't work there. See
+  [Models outside Azure](azure-government.md#models-outside-azure).
 
 ### Check key
 
@@ -858,8 +861,9 @@ What MOSAIC does with the endpoint:
 - **It explains a refusal, and doesn't stop you from publishing.** With HTTP 401, the key may be wrong,
   turned off, or from a project in another region. With HTTP 403, the key may not be allowed to list
   models, and could still be able to call one.
-- **It doesn't work with gateways in Azure Government.** There, MOSAIC uses a backend key only for
-  [AWS Bedrock](#for-azure-government-gateways).
+- **Gateways in Azure Government need their own registration**, with the key in an Azure Government vault
+  that MOSAIC never reads. **Check key** can't work there. See
+  [Models outside Azure](azure-government.md#models-outside-azure).
 - **It leaves the price to an administrator**, under the `openai` cloud. See
   [prices for the OpenAI API](pricing.md#the-openai-api).
 

@@ -123,9 +123,12 @@ from mosaic_api.integrations.bedrock_govcloud import (
     KEY_CHECK_REASON,
     REPLACE_KEY_REASON,
     SecretPresence,
-    endpoint_region,
+    checks_vault_cloud,
     government_endpoint_notes,
     government_key_access,
+    government_provider_notes,
+    key_holder,
+    outside_azure,
     require_government_registration,
     require_vault_cloud,
 )
@@ -538,7 +541,8 @@ class ModelEndpointService:
     async def _register(self, actor: Actor, request: ModelEndpointCreate) -> ModelEndpoint:
         if request.self_hosted is not None:
             return await self._register_self_hosted(actor, request, request.self_hosted)
-        if request.provider == ModelProvider.GOOGLE_VERTEX or request.compatible_chat:
+        external = request.provider == ModelProvider.GOOGLE_VERTEX or request.compatible_chat
+        if external and request.azure_cloud == "commercial":
             return await self._register_external(actor, request)
         await validate_resource_connection(
             self._connection_validator, actor.tenant_id,
@@ -550,6 +554,8 @@ class ModelEndpointService:
                 raise ValidationError("The endpoint hostname belongs to a different Azure cloud.")
         if request.azure_cloud == "government" and not request.azure_resource_id:
             require_government_registration(request)
+        if external:
+            return await self._register_external(actor, request)
         if request.azure_resource_id:
             return await self._register_azure(actor, request)
         if request.provider == ModelProvider.AWS_BEDROCK:
@@ -652,7 +658,10 @@ class ModelEndpointService:
             if request.compatible_chat else str(request.endpoint).rstrip("/")
         )
         project = request.vertex.project_id if request.vertex else ""
-        identity = f"{request.provider}:{url}:{project}:{request.environment}"
+        # Each Azure cloud's gateways need the key in a vault of their own, so each registers it.
+        identity = cloud_qualified_key(
+            f"{request.provider}:{url}:{project}:{request.environment}", request.azure_cloud
+        )
         if requested is not None:
             # One server can be approved for several gateways, each on its own.
             identity = f"selfHosted:{requested.runtime_id}:{identity}"
@@ -676,6 +685,7 @@ class ModelEndpointService:
             for existing in await self._repository.list_endpoints(actor.tenant_id):
                 if (
                     _external_url(existing) == url
+                    and existing.azure_cloud == request.azure_cloud
                     and existing.environment == request.environment
                     and (
                         existing.vertex.project_id if existing.vertex else ""
@@ -719,6 +729,8 @@ class ModelEndpointService:
                 vertex=request.vertex,
                 compatible_chat=request.compatible_chat,
                 self_hosted=private,
+                azure_cloud=request.azure_cloud,
+                azure_connection_id=request.azure_connection_id,
                 environment=request.environment,
                 auth_mode=(
                     EndpointAuthMode.API_KEY if credential
@@ -784,7 +796,8 @@ class ModelEndpointService:
             "runtime_access": [],
             "capabilities": ModelEndpointCapabilities(notes=[
                 *(
-                    PRIVATE_ENDPOINT_NOTES if endpoint.self_hosted is not None
+                    government_provider_notes(endpoint) if endpoint.azure_cloud == "government"
+                    else PRIVATE_ENDPOINT_NOTES if endpoint.self_hosted is not None
                     else (
                         "MOSAIC saved these settings without reading a key or contacting the "
                         "provider.",
@@ -1455,6 +1468,7 @@ class ModelEndpointService:
             for other in await self._repository.list_endpoints(actor.tenant_id):
                 if (
                     other.id != endpoint.id and other.compatible_chat
+                    and other.azure_cloud == endpoint.azure_cloud
                     and other.environment == endpoint.environment
                     and other.self_hosted is None
                     and _external_url(other) == effective_route
@@ -1507,7 +1521,7 @@ class ModelEndpointService:
                     secret = KeyVaultSecretId.parse(str(secret_uri))
                 except ValueError as error:
                     raise ValidationError(str(error)) from None
-                if endpoint.is_bedrock():
+                if checks_vault_cloud(endpoint):
                     require_vault_cloud(secret, endpoint.azure_cloud)
                 secret_uri = AnyHttpUrl(secret.versionless)
             credential_id = endpoint.credential_reference_id or deterministic_id(
@@ -2314,14 +2328,14 @@ class ModelEndpointService:
     async def _apply_government_key_preflight(
         self, endpoint: ModelEndpoint, secret: KeyVaultSecretId | None = None
     ) -> ModelEndpoint:
-        """Check a Government Bedrock endpoint's key without reading it (ADR 0041).
+        """Check the key of a provider outside Azure without reading it (ADR 0041).
 
         Azure Resource Manager, through the endpoint's Azure Government connection, says whether
         the vault and the secret exist and who can read them, and never the secret's value. MOSAIC
         needs no data-plane role on the vault, and holds no Government key at any point.
         """
 
-        if not endpoint.is_bedrock():
+        if not outside_azure(endpoint):
             raise ValidationError(KEY_CHECK_REASON)
         secret = await self._key_secret(endpoint, secret)
         checked_at = utc_now()
@@ -2341,12 +2355,15 @@ class ModelEndpointService:
         if secret is not None and locator is not None and vault_id is not None:
             presence = await locator.client(vault_id).secret_presence(secret.secret_name)
         access, status = government_key_access(
-            secret, vault_found=vault_id is not None, presence=presence
+            secret,
+            vault_found=vault_id is not None,
+            presence=presence,
+            provider=key_holder(endpoint),
         )
         runtime = await self._key_runtime_access(
             endpoint.tenant_id, secret, vault_id, locator=locator, azure_cloud="government"
         )
-        notes = government_endpoint_notes(endpoint_region(endpoint))
+        notes = government_provider_notes(endpoint)
         return self._with_key_checks(endpoint, access, status, runtime, notes, checked_at)
 
     @classmethod

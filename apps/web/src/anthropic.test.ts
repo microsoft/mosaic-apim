@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { anthropicModelName, blankAnthropicDraft, isAnthropicHost } from './anthropic'
 import { shapesFor, suggestedShape, toDeclarations } from './key-endpoint'
 import { outsideAzureLabel } from './labels'
-import { keyCheckCompany } from './provider-key-check'
+import { endpointKeyCheckCompany, keyCheckCompany } from './provider-key-check'
+import type { ModelEndpoint } from './types'
 
 describe('the Anthropic API', () => {
   it('is only its own host', () => {
@@ -32,5 +33,11 @@ describe('the Anthropic API', () => {
     expect(outsideAzureLabel(null)).toBeNull()
     expect(keyCheckCompany('anthropic')).toBe('Anthropic')
     expect(keyCheckCompany('awsBedrock')).toBeNull()
+  })
+
+  it('answers no key check for Azure Government, where MOSAIC never reads the key', () => {
+    const endpoint = { provider: 'anthropic', azureCloud: 'commercial' } as ModelEndpoint
+    expect(endpointKeyCheckCompany(endpoint)).toBe('Anthropic')
+    expect(endpointKeyCheckCompany({ ...endpoint, azureCloud: 'government' })).toBeNull()
   })
 })

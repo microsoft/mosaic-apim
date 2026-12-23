@@ -15,6 +15,14 @@ export function keyCheckCompany(provider: ModelProvider): string | null {
   return COMPANIES[provider] ?? null
 }
 
+/**
+ * The company **Check key** asks about this endpoint's key, or null where it can't run. MOSAIC never
+ * reads a key kept in Azure Government, so it has none to send.
+ */
+export function endpointKeyCheckCompany(endpoint: ModelEndpoint): string | null {
+  return endpoint.azureCloud === 'government' ? null : keyCheckCompany(endpoint.provider)
+}
+
 /** Whether the key was stored and read, and nobody has asked the provider about it yet. */
 export function keyIsUnchecked(endpoint: ModelEndpoint): boolean {
   return endpoint.status === 'pending' && endpoint.access.evaluation === 'notEvaluated'

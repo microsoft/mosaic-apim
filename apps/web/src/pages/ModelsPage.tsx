@@ -67,7 +67,7 @@ import {
 } from '../key-endpoint'
 import { blankAnthropicDraft, isAnthropicHost, type AnthropicDraft } from '../anthropic'
 import { blankOpenAiDraft, isOpenAiHost, type OpenAiDraft } from '../openai'
-import { keyCheckCompany, keyCheckResult, keyHandling } from '../provider-key-check'
+import { endpointKeyCheckCompany, keyCheckCompany, keyCheckResult, keyHandling } from '../provider-key-check'
 import { PublishModelDialog } from '../components/PublishModelDialog'
 import { PageHeader } from '../components/PageHeader'
 import { PlaceTags } from '../components/PlaceTags'
@@ -833,7 +833,9 @@ function AccessPanel({
   const bedrock = endpoint.provider === 'awsBedrock'
   const keptByMosaic = keyed && endpoint.keyStoredByMosaic === true
   const governmentBedrock = isGovernmentBedrock(endpoint)
-  const company = keyCheckCompany(endpoint.provider)
+  // Only a provider outside Azure is reached with a key from Azure Government.
+  const governmentKey = keyed && endpoint.azureCloud === 'government'
+  const company = endpointKeyCheckCompany(endpoint)
   const keyCheck = company ? keyCheckResult(endpoint, company) : null
   const catalog = useEnvironmentCatalog()
   const gateways = useQuery({ queryKey: ['gateways'], queryFn: () => api.listGateways() })
@@ -845,7 +847,7 @@ function AccessPanel({
   const compatible = endpoint.compatibleChat === true
   const federated = endpoint.provider === 'googleVertex'
   // MOSAIC never sends these keys to the provider, so a key it read is as far as it can check.
-  const providerUnchecked = (bedrock || compatible) && endpoint.status === 'pending' && access.evaluation === 'notEvaluated'
+  const providerUnchecked = (bedrock || compatible || governmentKey) && endpoint.status === 'pending' && access.evaluation === 'notEvaluated'
   // A key check MOSAIC couldn't finish is not a denial, so it isn't shown as one.
   const accessIntent = keyCheck ? keyCheck.intent : access.canRead
     ? 'success'
@@ -855,9 +857,9 @@ function AccessPanel({
         ? 'warning'
         : 'error'
   const accessTitle = keyCheck ? keyCheck.title
-    : federated ? 'Only the gateway can sign in to Google' : bedrock || compatible
+    : federated ? 'Only the gateway can sign in to Google' : bedrock || compatible || governmentKey
     ? providerUnchecked
-      ? governmentBedrock
+      ? governmentKey
         ? "MOSAIC doesn't read keys kept in Azure Government"
         : bedrock ? 'MOSAIC can read the key in Key Vault' : "MOSAIC doesn't check this key with the provider"
       : access.evaluation === 'notEvaluated'
@@ -906,6 +908,10 @@ function AccessPanel({
               : 'Authentication: Bedrock API key from Key Vault. MOSAIC reads it to follow its ' +
                 'expiry, never keeps it, and sends it to AWS only when you choose Check key. API ' +
                 'Management reads it from Key Vault and sends it to AWS.'
+            : governmentKey
+              ? 'Authentication: API key from an Azure Government Key Vault. MOSAIC checks that ' +
+                'the secret exists and never reads it. API Management reads it from Key Vault ' +
+                'and sends it to the registered address.'
             : compatible
               ? 'Authentication: API key from Key Vault. MOSAIC reads it only to confirm it’s ' +
                 'there, never keeps it and never sends it to the provider. API Management reads ' +
@@ -1349,7 +1355,7 @@ function ModelEndpoints({ onMessage, onReview }: {
       queryClient.setQueryData<ModelEndpoint[]>(['model-endpoints'], current =>
         current?.map(endpoint => endpoint.id === checked.id ? checked : endpoint))
       announce(
-        keyCheckCompany(checked.provider)
+        endpointKeyCheckCompany(checked)
           ? `Key check completed for ${checked.name}. ${checked.access.message ?? ''} Inspect the separate gateway results.`
           : isExternalModelProvider(checked.provider)
           ? `Offline configuration checked for ${checked.name}. No provider, credential or gateway execution was verified.`
@@ -1719,7 +1725,7 @@ function ModelEndpoints({ onMessage, onReview }: {
                   onClick={() => { if (!recheck.isPending) recheck.mutate(endpoint.id) }}
                   disabledFocusable={recheck.isPending}
                   aria-busy={recheck.isPending && recheck.variables === endpoint.id}
-                >{keyCheckCompany(endpoint.provider)
+                >{endpointKeyCheckCompany(endpoint)
                   ? recheck.isPending && recheck.variables === endpoint.id ? 'Checking key…' : 'Check key'
                   : recheck.isPending && recheck.variables === endpoint.id ? 'Checking access…' : awaitsGatewayProof(endpoint) || endpoint.selfHosted ? 'Check configuration' : 'Check access'}</Button>
               </>}
@@ -1739,11 +1745,11 @@ function ModelEndpoints({ onMessage, onReview }: {
             {recheck.variables === endpoint.id && recheck.isSuccess && awaitsGatewayProof(recheck.data) && <Text block>
               The saved settings are complete. MOSAIC didn’t read a key, or contact the provider or a gateway.
             </Text>}
-            {recheck.variables === endpoint.id && recheck.isSuccess && keyCheckCompany(endpoint.provider) && <Text block>
+            {recheck.variables === endpoint.id && recheck.isSuccess && endpointKeyCheckCompany(endpoint) && <Text block>
               Key check completed at {formatTimestamp(recheck.data.access.checkedAt)}. {recheck.data.access.message}
               {' '}Inspect the separate gateway results below.
             </Text>}
-            {recheck.variables === endpoint.id && recheck.isSuccess && !awaitsGatewayProof(recheck.data) && !keyCheckCompany(endpoint.provider) && <Text block>
+            {recheck.variables === endpoint.id && recheck.isSuccess && !awaitsGatewayProof(recheck.data) && !endpointKeyCheckCompany(endpoint) && <Text block>
               Access check completed at {formatTimestamp(recheck.data.access.checkedAt)}.
               {' '}{recheck.data.access.canRead ? 'MOSAIC access was observed.' : 'MOSAIC access is not confirmed or was refused.'}
               {' '}Inspect the separate gateway results below.

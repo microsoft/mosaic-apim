@@ -2,9 +2,11 @@
 
 A Government gateway reaches an Azure backend with its own managed identity, never with a key.
 Seven separate checks say so: two when a model is published, two when a pool is assessed, one in
-each policy renderer, and the endpoint service's own key checks. AWS Bedrock is the one exception
-(ADR 0041), and ``test_bedrock_govcloud.py`` covers it. These tests hold every other case at the
-check that refuses it, so letting Bedrock through can't let anything else through with it.
+each policy renderer, and the endpoint service's own key checks. Providers outside Azure are the
+exception (ADR 0041): ``test_bedrock_govcloud.py`` covers AWS Bedrock, and
+``test_government_providers.py`` the Anthropic API, the OpenAI API and OpenAI-compatible hosts.
+These tests hold every other case at the check that refuses it, so letting those through can't let
+anything else through with them.
 
 Registration refuses these endpoints too, so each test writes the record straight to the
 repository. That is the point: every later check has to hold on its own.
@@ -29,7 +31,6 @@ from mosaic_api.domain import (
 )
 from mosaic_api.errors import ValidationError
 from mosaic_api.integrations.access_policy import render_governed_policy
-from mosaic_api.integrations.anthropic import ANTHROPIC_ORIGIN
 from mosaic_api.integrations.apim import ApimClient, ApimWriter
 from mosaic_api.integrations.backend_keys import backend_key_name
 from mosaic_api.integrations.pool_policy import PoolRoute, PoolTarget
@@ -51,8 +52,7 @@ from test_pool_policy_governed import _pool
 from test_pool_policy_governed import _render as _render_pool
 from test_pool_policy_governed import _snapshot as _pool_snapshot
 
-OPENAI_ORIGIN = "https://api.openai.com"
-
+AZURE_ADDRESS = "https://fabrikam-foundry.cognitiveservices.azure.us"
 CONNECTION = "government-connection"
 GOVERNMENT: dict[str, Any] = {"azure_cloud": "government", "azure_connection_id": CONNECTION}
 GOVERNMENT_SECRET_URI = "https://kv-contoso-gov.vault.usgovcloudapi.net/secrets/fabrikam-key"
@@ -152,33 +152,36 @@ class TestPublishing:
         with pytest.raises(ValidationError, match=SAME_CLOUD):
             await harness.publish()
 
-    async def test_the_anthropic_api_cant_be_published(self) -> None:
-        # It has Bedrock's API shape and a key, but no Azure Government exception.
+    async def test_an_azure_address_recorded_as_the_anthropic_api_cant_be_published(self) -> None:
+        # The Anthropic API is an exception only at Anthropic's own address.
         harness = await _harness(
-            provider=ModelProvider.ANTHROPIC, endpoint=ANTHROPIC_ORIGIN, **GOVERNMENT
+            provider=ModelProvider.ANTHROPIC, endpoint=AZURE_ADDRESS, **GOVERNMENT
         )
         with pytest.raises(ValidationError, match=IDENTITY_REQUIRED):
             await harness.publish(governed_access=KEYS_ONLY)
 
-    async def test_an_openai_compatible_endpoint_cant_be_published(self) -> None:
+    @pytest.mark.parametrize(
+        "endpoint",
+        [
+            pytest.param({"endpoint": AZURE_ADDRESS}, id="compatible-at-an-azure-address"),
+            pytest.param({"compatible_chat": False}, id="compatible-never-opted-into-chat"),
+            pytest.param(
+                {
+                    "provider": ModelProvider.OPENAI,
+                    "compatible_chat": False,
+                    "endpoint": AZURE_ADDRESS,
+                },
+                id="openai-at-an-azure-address",
+            ),
+        ],
+    )
+    async def test_an_endpoint_that_isnt_outside_azure_cant_be_published(
+        self, endpoint: dict[str, Any]
+    ) -> None:
         harness = await _chat_harness()
         gateways = harness.world.gateway_repository.gateways
         gateways[harness.gateway_id] = gateways[harness.gateway_id].model_copy(update=GOVERNMENT)
-        _change_endpoint(harness, **GOVERNMENT)
-        with pytest.raises(ValidationError, match=IDENTITY_REQUIRED):
-            await harness.publish(CHAT_MODEL, governed_access=KEYS_ONLY)
-
-    async def test_the_openai_api_cant_be_published(self) -> None:
-        harness = await _chat_harness()
-        gateways = harness.world.gateway_repository.gateways
-        gateways[harness.gateway_id] = gateways[harness.gateway_id].model_copy(update=GOVERNMENT)
-        _change_endpoint(
-            harness,
-            provider=ModelProvider.OPENAI,
-            compatible_chat=False,
-            endpoint=OPENAI_ORIGIN,
-            **GOVERNMENT,
-        )
+        _change_endpoint(harness, **endpoint, **GOVERNMENT)
         with pytest.raises(ValidationError, match=IDENTITY_REQUIRED):
             await harness.publish(CHAT_MODEL, governed_access=KEYS_ONLY)
 
@@ -222,12 +225,14 @@ class TestPools:
         with pytest.raises(ValidationError, match=IDENTITY_REQUIRED):
             await estate.create("Keyed", _model(_member("aoai-key", CLAUDE.deployment_name)))
 
-    async def test_an_anthropic_api_member_cant_be_added(self, estate: Estate) -> None:
+    async def test_an_azure_address_recorded_as_the_anthropic_api_cant_be_added(
+        self, estate: Estate
+    ) -> None:
         await estate.update_gateway(**GOVERNMENT)
         await estate.update_endpoint(
             "aoai-key",
             provider=ModelProvider.ANTHROPIC,
-            endpoint=ANTHROPIC_ORIGIN,
+            endpoint=AZURE_ADDRESS,
             declared_deployments=[DeclaredDeployment(**CLAUDE.model_dump(by_alias=False))],
             **GOVERNMENT,
         )
@@ -274,23 +279,31 @@ class TestPolicies:
             ModelProvider.AZURE_OPENAI,
             ModelProvider.OPENAI_COMPATIBLE,
             ModelProvider.GOOGLE_VERTEX,
-            ModelProvider.ANTHROPIC,
             ModelProvider.OPENAI,
         ],
     )
     def test_a_publication_policy_never_sends_an_azure_backend_a_key(
         self, provider: ModelProvider
     ) -> None:
+        # The OpenAI ones are outside Azure, but neither serves this API.
         publication = _anthropic(
             azure_cloud="government", provider=provider, backend_key_name="fictional-key"
         )
         with pytest.raises(ValidationError, match=IDENTITY_REQUIRED):
             render_governed_policy(publication, _government_snapshot(publication))
 
-    def test_an_openai_compatible_policy_never_sends_a_key(self) -> None:
-        publication = _chat_publication(azure_cloud="government")
+    def test_a_self_hosted_servers_policy_never_sends_a_key(self) -> None:
+        publication = _chat_publication(
+            azure_cloud="government",
+            private_backend={
+                "server": "nim", "address": "nim.plant.internal:8443", "protection": "apiKey",
+            },
+            runtime_target={"kind": "selfHosted", "runtime_id": "runtime-plant"},
+        )
         with pytest.raises(ValidationError, match=IDENTITY_REQUIRED):
-            render_governed_policy(publication, _government_snapshot(publication))
+            render_governed_policy(
+                publication, _government_snapshot(publication), self_hosted_gateway="plant-edge"
+            )
 
     def test_a_pool_policy_never_sends_an_azure_backend_a_key(self) -> None:
         backend = "mosaic-pool-openai-claude-aaaa1111"
@@ -395,46 +408,17 @@ class TestEndpoints:
             )
         _nothing_happened(world)
 
-    @pytest.mark.parametrize("cloud", [GOVERNMENT, {"azure_cloud": "government"}])
-    async def test_the_anthropic_api_cant_be_registered(
-        self, world: KeyWorld, cloud: dict[str, Any]
-    ) -> None:
-        # The request schema refuses its connection, and the service refuses it without one.
-        with pytest.raises((ValidationError, SchemaError), match=r"connection|Government"):
-            await world.service.register(
-                ACTOR,
-                ModelEndpointCreate.model_validate(
-                    {
-                        "endpoint": ANTHROPIC_ORIGIN,
-                        "provider": ModelProvider.ANTHROPIC,
-                        "name": "Fictional Claude",
-                        "credential_secret_uri": GOVERNMENT_SECRET_URI,
-                        "deployments": [CLAUDE],
-                        **cloud,
-                    }
-                ),
+    def test_google_vertex_cant_be_registered(self) -> None:
+        # Google is reached with a token the gateway exchanges, which has no Government path yet.
+        with pytest.raises(SchemaError, match="no Azure resource or connection"):
+            ModelEndpointCreate.model_validate(
+                {
+                    "endpoint": "https://aiplatform.us.rep.googleapis.com",
+                    "provider": ModelProvider.GOOGLE_VERTEX,
+                    "environment": "development",
+                    **GOVERNMENT,
+                }
             )
-        _nothing_happened(world)
-
-    @pytest.mark.parametrize("cloud", [GOVERNMENT, {"azure_cloud": "government"}])
-    async def test_the_openai_api_cant_be_registered(
-        self, world: KeyWorld, cloud: dict[str, Any]
-    ) -> None:
-        with pytest.raises((ValidationError, SchemaError), match=r"connection|Government"):
-            await world.service.register(
-                ACTOR,
-                ModelEndpointCreate.model_validate(
-                    {
-                        "endpoint": OPENAI_ORIGIN,
-                        "provider": ModelProvider.OPENAI,
-                        "name": "Fictional assistant",
-                        "environment": "development",
-                        "credential_secret_uri": GOVERNMENT_SECRET_URI,
-                        **cloud,
-                    }
-                ),
-            )
-        _nothing_happened(world)
 
     @pytest.mark.parametrize("cloud", ["commercial", "government"])
     @pytest.mark.parametrize(

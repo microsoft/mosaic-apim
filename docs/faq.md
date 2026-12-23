@@ -419,6 +419,9 @@ region in every review. If you choose a commercial AWS region, MOSAIC warns you 
 you. Grants can limit calls, not tokens. See
 [For Azure Government gateways](model-endpoints.md#for-azure-government-gateways).
 
+You can also use the Anthropic API directly, or OpenAI's models. Their prompts leave Azure Government
+too. See [Models outside Azure](azure-government.md#models-outside-azure).
+
 ## Why does MOSAIC refuse Bedrock's FIPS hosts?
 
 AWS documents the Messages API on its regular Bedrock hosts, and doesn't say whether a FIPS host

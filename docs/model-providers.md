@@ -24,9 +24,9 @@ providers are built. [ADR 0034](adr/0034-next-model-providers.md) records which 
 | OpenAI-compatible endpoint | Yes | Yes | No | No |
 | [Self-hosted vLLM or NVIDIA NIM](self-hosted-models.md) | Yes | [Reviewed; Apply waits for a live proof](self-hosted-models.md#publish-and-prove-it) | No | No |
 
-From an Azure Government gateway, Azure OpenAI and [Claude on AWS
-Bedrock](model-endpoints.md#for-azure-government-gateways) work. Bedrock is the only backend such a
-gateway reaches with a key.
+From an Azure Government gateway, Azure OpenAI works with the gateway's managed identity. AWS Bedrock,
+the Anthropic API, the OpenAI API and OpenAI-compatible endpoints work with a key. See
+[Models outside Azure](azure-government.md#models-outside-azure).
 
 "Built, waiting for proof" means MOSAIC can write the policy that forwards calls. Apply opens for a
 format outside Azure only when a real gateway has
@@ -113,8 +113,9 @@ themselves to the gateway, and a caller's credential must never reach the provid
   ([ADR 0043](adr/0043-token-exchange-for-other-clouds.md)), or an API key it reads from Key Vault
   ([ADR 0018](adr/0018-key-authenticated-backends.md)). `BACKEND_KEY_HEADERS` names the header for
   each shape, and `BACKEND_KEY_PREFIXES` what comes before the key, such as `Bearer`. A gateway in
-  Azure Government takes a key only for Bedrock, from a vault in Azure Government. That rule is in
-  `integrations/bedrock_govcloud.py` ([ADR 0041](adr/0041-bedrock-from-azure-government.md)).
+  Azure Government takes a key only for the providers listed in `integrations/bedrock_govcloud.py`, from
+  a vault in Azure Government ([ADR 0041](adr/0041-bedrock-from-azure-government.md)). Add a new provider
+  there too, or such a gateway refuses it.
 - **No key:** NVIDIA NIM doesn't check one. MOSAIC accepts that only for a self-hosted server, and only
   with something else that keeps callers out: a client certificate the gateway presents, or a network
   boundary that a proof run measures
