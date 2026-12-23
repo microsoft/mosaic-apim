@@ -1,6 +1,7 @@
 # ADR 0044: Count self-hosted gateways' calls from Application Insights
 
-**Status:** Accepted. Tested with fictional gateways only. No live self-hosted gateway has been read.
+**Status:** Accepted. Its counts [matched Azure's on a live gateway](../e2e/self-hosted-proof.md#usage) on
+23 December 2026.
 
 ## Context
 

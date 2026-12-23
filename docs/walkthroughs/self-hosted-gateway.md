@@ -8,8 +8,8 @@ open it to a colleague.
 
 It takes about an hour, most of it spent running the verifier.
 
-> The console steps work today. The live path hasn't been proven on a real runtime yet, so use a
-> non-production service and read the [proof record](../e2e/self-hosted-proof.md) first.
+> The live path has been proven once, on a test cluster. Use a non-production service first, and read
+> the [proof record](../e2e/self-hosted-proof.md) for what was and wasn't covered.
 
 ## Before you start
 

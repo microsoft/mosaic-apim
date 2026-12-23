@@ -211,13 +211,29 @@ async def test_qualified_apply_orders_the_guard_binding_and_association_then_det
         if call["path"] == association
     )
     harness.apim.seed("gateways/other-edge/apis/sibling")
+    applied = len(harness.apim.write_paths("DELETE"))
     removal = await harness.service.plan_unpublish(ACTOR, publication.id)
     removing = await harness.service.unpublish(ACTOR, publication.id, removal.id)
     await harness.service.wait_for_idle()
     assert (await harness.service.get_run(ACTOR, removing.id)).status == PublishRunStatus.SUCCEEDED
-    assert harness.apim.write_paths("DELETE")[0] == association
+    assert harness.apim.write_paths("DELETE")[applied] == association
     assert "gateways/other-edge/apis/sibling" in harness.apim.written
     assert marker not in harness.apim.written
+
+
+async def test_the_gateway_follows_an_api_published_again_after_unpublishing() -> None:
+    harness, _gateway, _runtime, publication = await prepare()
+    for remove in (False, True, False):
+        if remove:
+            plan = await harness.service.plan_unpublish(ACTOR, publication.id)
+            run = await harness.service.unpublish(ACTOR, publication.id, plan.id)
+        else:
+            plan = await harness.service.plan(ACTOR, publication.id)
+            run = await harness.service.apply(ACTOR, publication.id, plan.id)
+        await harness.service.wait_for_idle()
+        finished = await harness.service.get_run(ACTOR, run.id)
+        assert finished.status == PublishRunStatus.SUCCEEDED, finished.errors
+        assert harness.apim.gateway_follows("plant-edge", publication.api_name) is not remove
 
 
 @pytest.mark.parametrize("uncertain", [False, True])
@@ -316,13 +332,14 @@ async def test_incomplete_child_inventory_blocks_unpublish_without_deleting() ->
     plan = await harness.service.plan(ACTOR, publication.id)
     await harness.service.apply(ACTOR, publication.id, plan.id)
     await harness.service.wait_for_idle()
+    applied = harness.apim.write_paths("DELETE")
     removal = await harness.service.plan_unpublish(ACTOR, publication.id)
     harness.apim.seed("gateways", {"partial": True})
     run = await harness.service.unpublish(ACTOR, publication.id, removal.id)
     with pytest.raises(UpstreamError, match="invalid collection"):
         await harness.service.wait_for_idle()
     assert (await harness.service.get_run(ACTOR, run.id)).status == PublishRunStatus.INTERRUPTED
-    assert not harness.apim.write_paths("DELETE")
+    assert harness.apim.write_paths("DELETE") == applied
 
 
 async def test_exact_direct_grant_uses_applied_local_url_and_never_falls_back() -> None:
