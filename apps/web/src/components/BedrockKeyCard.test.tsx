@@ -221,7 +221,7 @@ describe('BedrockKeyCard', () => {
     const client = show()
     expect(await screen.findByRole('switch', { name: 'Renew automatically' })).toBeChecked()
     const again = bedrockKey({
-      recordedSince, revision, renewal: 'off', roleArn: null, checkedAt: '2026-12-22T11:41:00Z',
+      registeredAt: '2026-12-22T11:25:00Z', recordedSince, revision, renewal: 'off', roleArn: null, checkedAt: '2026-12-22T11:41:00Z',
     })
     api.listBedrockKeys.mockResolvedValue([again])
     await client.refetchQueries({ queryKey: ['bedrock-keys'] })
@@ -230,7 +230,9 @@ describe('BedrockKeyCard', () => {
   })
 
   it('never goes back to the record of an endpoint that was removed', async () => {
-    const again = bedrockKey({ recordedSince: '2026-12-22T11:30:00Z', renewal: 'off', roleArn: null })
+    const again = bedrockKey({
+      registeredAt: '2026-12-22T11:25:00Z', recordedSince: '2026-12-22T11:30:00Z', renewal: 'off', roleArn: null,
+    })
     api.listBedrockKeys.mockResolvedValueOnce([again])
     const client = show()
     await screen.findByRole('switch', { name: 'Renew automatically' })
@@ -238,6 +240,108 @@ describe('BedrockKeyCard', () => {
     api.listBedrockKeys.mockResolvedValue([bedrockKey({ revision: 9, checkedAt: '2026-12-22T11:41:00Z' })])
     await client.refetchQueries({ queryKey: ['bedrock-keys'] })
     expect(client.getQueryData(['bedrock-keys'])).toEqual([again])
+  })
+
+  it('keeps the first look when an answer from before it arrives after it', async () => {
+    const unseen = bedrockKey({
+      status: 'notRead', recordedSince: null, revision: 0, renewal: 'off', roleArn: null, key: null, gateways: [], check: null,
+    })
+    const seen = bedrockKey({ checkedAt: '2026-12-22T11:40:01Z' })
+    api.listBedrockKeys.mockResolvedValueOnce([unseen])
+    api.lookAtBedrockKey.mockResolvedValue(seen)
+    const client = show()
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Renew automatically' })).toBeChecked())
+    api.listBedrockKeys.mockResolvedValue([{ ...unseen, checkedAt: '2026-12-22T11:40:09Z' }])
+    await client.refetchQueries({ queryKey: ['bedrock-keys'] })
+    expect(client.getQueryData(['bedrock-keys'])).toEqual([seen])
+  })
+
+  it('never says that renewal is off beside a newer view where it is on', async () => {
+    const on = bedrockKey({ revision: 4 })
+    api.listBedrockKeys.mockResolvedValueOnce([on])
+    let answer: (key: unknown) => void = () => {}
+    api.turnOffBedrockKeyRenewal.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    const client = show()
+    await userEvent.setup().click(await screen.findByRole('switch', { name: 'Renew automatically' }))
+    // Someone turned it on again before this answer arrived.
+    api.listBedrockKeys.mockResolvedValue([{ ...on, revision: 6 }])
+    await client.refetchQueries({ queryKey: ['bedrock-keys'] })
+    answer(bedrockKey({ revision: 5, renewal: 'off', roleArn: null }))
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Renew automatically' })).toBeEnabled())
+    expect(screen.getByRole('switch', { name: 'Renew automatically' })).toBeChecked()
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
+  })
+
+  it('stops saying that renewal is off once someone turns it on', async () => {
+    api.listBedrockKeys.mockResolvedValueOnce([bedrockKey({ revision: 4 })])
+    api.turnOffBedrockKeyRenewal.mockResolvedValue(bedrockKey({ revision: 5, renewal: 'off', roleArn: null }))
+    const client = show()
+    await userEvent.setup().click(await screen.findByRole('switch', { name: 'Renew automatically' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/^Automatic renewal is off/))
+    api.listBedrockKeys.mockResolvedValue([bedrockKey({ revision: 6 })])
+    await client.refetchQueries({ queryKey: ['bedrock-keys'] })
+    await waitFor(() => expect(screen.getByRole('status')).toBeEmptyDOMElement())
+  })
+
+  it('stops saying that no read is confirmed once one is', async () => {
+    const waiting = bedrockKey({
+      status: 'waitingForGateway',
+      gateways: [{ ...bedrockKey().gateways[0], readSinceStored: false, lastReadAt: null }],
+    })
+    api.listBedrockKeys.mockResolvedValueOnce([waiting])
+    api.refreshBedrockKey.mockResolvedValue({ ...waiting, revision: 2 })
+    const client = show()
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Ask the gateway again' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/No read is confirmed yet\.$/))
+    api.listBedrockKeys.mockResolvedValue([bedrockKey({ revision: 3 })])
+    await client.refetchQueries({ queryKey: ['bedrock-keys'] })
+    await waitFor(() => expect(screen.getByRole('status')).toBeEmptyDOMElement())
+  })
+
+  it.each([
+    ['one of two gateways has read it', { gateways: 'one read' }],
+    ['Key Vault can no longer be seen', { observeError: "MOSAIC couldn't reach Key Vault." }],
+  ] as const)('stops saying what a refresh came to once %s', async (_, change) => {
+    const owing = { ...bedrockKey().gateways[0], readSinceStored: false, lastReadAt: null }
+    const other = { ...owing, gatewayId: 'gateway_2', gatewayName: 'Fabrikam AI Gateway' }
+    const waiting = bedrockKey({ status: 'waitingForGateway', gateways: [owing, other] })
+    api.listBedrockKeys.mockResolvedValueOnce([waiting])
+    api.refreshBedrockKey.mockResolvedValue({ ...waiting, revision: 2 })
+    const client = show()
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Ask the gateway again' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/No read is confirmed yet\.$/))
+    api.listBedrockKeys.mockResolvedValue([{
+      ...waiting, revision: 3,
+      ...('gateways' in change ? { gateways: [bedrockKey().gateways[0], other] } : change),
+    }])
+    await client.refetchQueries({ queryKey: ['bedrock-keys'] })
+    await waitFor(() => expect(screen.getByRole('status')).toBeEmptyDOMElement())
+  })
+
+  it('forgets that it made a key when another one stored in the same second takes its place', async () => {
+    const undated = { ...bedrockKey().key!, expiresAt: null, expirySource: null }
+    const made = bedrockKey({ status: 'expiryUnknown', key: undated, keySerial: 2, revision: 2 })
+    api.listBedrockKeys.mockResolvedValue([bedrockKey({ status: 'expiryUnknown', key: undated })])
+    api.renewBedrockKey.mockResolvedValue({ ...made, outcome: 'stored' })
+    const client = show()
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Make a new key' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('MOSAIC made and stored a new key.'))
+    api.listBedrockKeys.mockResolvedValue([{ ...made, keySerial: 3, revision: 3 }])
+    await client.refetchQueries({ queryKey: ['bedrock-keys'] })
+    await waitFor(() => expect(screen.getByRole('status')).toBeEmptyDOMElement())
+  })
+
+  it('still says what AWS answered when a newer view has the same answer', async () => {
+    const check = { answer: 'accepted' as const, checkedAt: '2026-12-22T11:40:00Z', statusCode: 200 }
+    api.listBedrockKeys.mockResolvedValueOnce([bedrockKey({ revision: 4 })])
+    let answer: (key: unknown) => void = () => {}
+    api.checkBedrockKey.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    const client = show()
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Check key' }))
+    api.listBedrockKeys.mockResolvedValue([bedrockKey({ revision: 6, check })])
+    await client.refetchQueries({ queryKey: ['bedrock-keys'] })
+    answer(bedrockKey({ revision: 5, check }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('AWS accepted the key.'))
   })
 
   it('turns renewal off from the same switch', async () => {
@@ -307,7 +411,7 @@ describe('BedrockKeyCard', () => {
   it('forgets what AWS said about a key once another one replaces it', async () => {
     const user = userEvent.setup()
     const newer = bedrockKey({
-      check: null, key: { ...bedrockKey().key!, origin: 'pasted', storedAt: '2026-12-22T11:39:00Z' },
+      keySerial: 2, check: null, key: { ...bedrockKey().key!, origin: 'pasted', storedAt: '2026-12-22T11:39:00Z' },
     })
     api.listBedrockKeys.mockResolvedValue([bedrockKey()])
     api.checkBedrockKey.mockResolvedValue(bedrockKey())

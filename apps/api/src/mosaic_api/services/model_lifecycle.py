@@ -11,6 +11,7 @@ from collections import defaultdict
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import partial
 from itertools import batched
 from uuid import UUID
 
@@ -72,6 +73,9 @@ from mosaic_api.services.environments import load_environment_catalog
 from mosaic_api.services.model_access import (
     LEASED_CHECK_SECONDS,
     LEASED_WRITE_SECONDS,
+    OUTLAST_LEASE_ATTEMPTS,
+    SCOPE_LEASE_ATTEMPTS,
+    ScopeBusyError,
     keep_lease,
     model_list_scope,
     scope_lease,
@@ -116,8 +120,18 @@ def unsupported_reason(endpoint: ModelEndpoint) -> str:
 Confirm = Callable[[], Awaitable[None]]
 
 
+_TIMED_OUT = {
+    "status": "interrupted",
+    "findings": ["The read timed out. Start a new discovery."],
+}
+
+
 class _ReadOutdated(ConflictError):
     """What was read may no longer be used, because the endpoint changed since."""
+
+
+def _unaudited(rows: Sequence[DiscoveryRow]) -> tuple[list[LifecycleRecord], None]:
+    return list(rows), None
 
 
 def _not_used(run: DiscoveryRun, outdated: _ReadOutdated) -> DiscoveryRun:
@@ -498,7 +512,7 @@ class ModelLifecycleService:
             complete_run_id=head.complete_run_id if head else None,
         )
         try:
-            await self._save(endpoint, [run, next_head])
+            await self._save(endpoint, lambda: ([run, next_head], None))
         except ConflictError:
             if await self._repository.get_lifecycle(DiscoveryRun, actor.tenant_id, run_id):
                 return await self._retry(endpoint, run_id)
@@ -510,7 +524,62 @@ class ModelLifecycleService:
         claimed_run = await self._run(endpoint, run_id)
         if not claimed_head or claimed_head.latest_run_id != run_id or not claimed_run:
             raise ConflictError("Discovery was superseded; reload the endpoint")
-        run = claimed_run
+        try:
+            return await self._read_claimed(
+                actor, endpoint, reader, claimed_run.model_copy(), claimed_head
+            )
+        except DomainError as error:
+            closed = (
+                await self._close(actor, claimed_run, error)
+                if endpoint.uses_backend_key()
+                else None
+            )
+            if closed is not None and isinstance(error, ScopeBusyError):
+                return closed
+            raise
+
+    async def _close(
+        self, actor: Actor, claimed: DiscoveryRun, error: DomainError
+    ) -> DiscoveryRun | None:
+        """End a run that couldn't be finished, so it doesn't block the next one until its deadline.
+
+        This takes no lease, because it may be the lease that couldn't be had. It only replaces the
+        run saved when the read started, and is refused if that changed or is gone. So it can't
+        overtake a finished read, or leave anything behind for a removed endpoint.
+        """
+
+        now = self._clock()
+        run = claimed.model_copy(
+            update={
+                "status": "interrupted",
+                "findings": [
+                    "Someone else was changing this endpoint for too long, so MOSAIC saved nothing "
+                    "from this read. Start a new discovery."
+                    if isinstance(error, ScopeBusyError)
+                    else error.message
+                ],
+                "completed_at": now,
+                "updated_at": now,
+            }
+        )
+        audit = self._audit(actor, "modelDiscovery.interrupted", run.endpoint_id, run.id)
+        try:
+            await self._repository.save_lifecycle([run], audit)
+        except DomainError:
+            return None
+        return run
+
+    async def _read_claimed(
+        self,
+        actor: Actor,
+        endpoint: ModelEndpoint,
+        reader: LifecycleSource,
+        run: DiscoveryRun,
+        claimed_head: DiscoveryHead,
+    ) -> DiscoveryRun:
+        """Read the provider for a run that has been claimed, and save how it went."""
+
+        endpoint_id = endpoint.id
         rows: list[DiscoveryRow] = []
         confirm: Confirm | None = None
         try:
@@ -519,47 +588,45 @@ class ModelLifecycleService:
                     actor, reader, endpoint, run, claimed_head.complete_run_id
                 )
                 for chunk in batched(rows, 40):
-                    await self._save(endpoint, list(chunk), confirm=confirm)
+                    await self._save(
+                        endpoint, partial(_unaudited, chunk), confirm=confirm, started=True
+                    )
         except _ReadOutdated as outdated:
             run = _not_used(run, outdated)
         except TimeoutError:
-            run = run.model_copy(
-                update={
-                    "status": "interrupted",
-                    "findings": ["The read timed out. Start a new discovery."],
-                }
-            )
+            run = run.model_copy(update=_TIMED_OUT)
         current = await self._endpoint(actor, endpoint_id)
         if (
             self._source(current) is None
-            or _head_id(current, self._described(current)) != head_id
+            or _head_id(current, self._described(current)) != claimed_head.id
         ):
             raise ConflictError("The endpoint registration or connection changed during discovery")
-        if self._clock() - run.started_at >= _TIMEOUT and run.status == "complete":
-            run = run.model_copy(
-                update={
-                    "status": "interrupted",
-                    "findings": [
-                        "The read timed out. Start a new discovery.",
-                    ],
-                }
-            )
-        run = run.model_copy(update={"completed_at": self._clock(), "updated_at": self._clock()})
-        claimed_head.updated_at = self._clock()
 
-        async def finish(run: DiscoveryRun, confirm: Confirm | None = None) -> None:
-            head = claimed_head
-            if run.status == "complete":
-                head = claimed_head.model_copy(update={"complete_run_id": run.id})
-            audit = self._audit(actor, f"modelDiscovery.{run.status}", endpoint_id, run.id)
-            await self._save(endpoint, [run, head], audit, confirm=confirm)
+        async def finish(run: DiscoveryRun, confirm: Confirm | None = None) -> DiscoveryRun:
+            finished = run
+
+            def as_of_now() -> tuple[list[LifecycleRecord], AuditEvent]:
+                # Decided once it can be saved: waiting for that can take a read past its deadline.
+                nonlocal finished
+                now = self._clock()
+                changes: dict[str, object] = {"completed_at": now, "updated_at": now}
+                if run.status == "complete" and now - run.started_at >= _TIMEOUT:
+                    changes |= _TIMED_OUT
+                finished = run.model_copy(update=changes)
+                promoted = {"complete_run_id": run.id} if finished.status == "complete" else {}
+                return (
+                    [finished, claimed_head.model_copy(update={"updated_at": now, **promoted})],
+                    self._audit(actor, f"modelDiscovery.{finished.status}", endpoint_id, run.id),
+                )
+
+            await self._save(endpoint, as_of_now, confirm=confirm, started=True)
+            return finished
 
         try:
-            await finish(run, confirm if run.status == "complete" else None)
+            run = await finish(run, confirm if run.status == "complete" else None)
         except _ReadOutdated as outdated:
             # The last complete read stays the one that's shown.
-            run = _not_used(run, outdated)
-            await finish(run)
+            run = await finish(_not_used(run, outdated))
         if run.status == "complete":
             for listener in self._listeners:
                 try:
@@ -627,10 +694,10 @@ class ModelLifecycleService:
     async def _save(
         self,
         endpoint: ModelEndpoint,
-        records: list[LifecycleRecord],
-        audit: AuditEvent | None = None,
+        records: Callable[[], tuple[list[LifecycleRecord], AuditEvent | None]],
         *,
         confirm: Confirm | None = None,
+        started: bool = False,
     ) -> None:
         """Save discovery records, unless they'd outlive an endpoint reached with a key.
 
@@ -638,10 +705,13 @@ class ModelLifecycleService:
         that and is deleted, or finds the endpoint gone and saves nothing. Turning its list reading
         on or off holds the lease too, so ``confirm`` can't be overtaken by that before the save.
         Each step has a limit, and the lease is renewed just before the write.
+
+        ``records`` is called once they can be saved. A read that has ``started`` waits longer than
+        one lease can last, so it's rarely lost to someone else's change.
         """
 
         if not endpoint.uses_backend_key():
-            await self._repository.save_lifecycle(records, audit)
+            await self._repository.save_lifecycle(*records())
             return
         tenant_id, scope = endpoint.tenant_id, model_list_scope(endpoint.id)
         async with scope_lease(
@@ -649,6 +719,7 @@ class ModelLifecycleService:
             tenant_id,
             scope,
             busy_message="Someone is removing this endpoint or saving its model list. Try again.",
+            attempts=OUTLAST_LEASE_ATTEMPTS if started else SCOPE_LEASE_ATTEMPTS,
         ) as owner:
             try:
                 async with asyncio.timeout(LEASED_CHECK_SECONDS):
@@ -671,7 +742,7 @@ class ModelLifecycleService:
                 raise NotFoundError("The endpoint was removed, so MOSAIC saved nothing more for it")
             try:
                 async with asyncio.timeout(LEASED_WRITE_SECONDS):
-                    await self._repository.save_lifecycle(records, audit)
+                    await self._repository.save_lifecycle(*records())
             except TimeoutError:
                 raise UpstreamError(
                     "MOSAIC couldn't tell whether this was saved in time. Reload the page."
@@ -999,11 +1070,11 @@ class ModelLifecycleService:
             evidence_run_id=evidence.id,
             evidence_digest=digest,
         )
+        audit = self._audit(
+            actor, "modelProposal.contextSaved", saved.id, f"{saved.id}:{saved.revision}"
+        )
         await self._save(
             endpoint,
-            [saved, head],
-            self._audit(
-                actor, "modelProposal.contextSaved", saved.id, f"{saved.id}:{saved.revision}"
-            ),
+            lambda: ([saved, head], audit),
         )
         return await self.get_proposal(actor, endpoint_id, proposal_id)
