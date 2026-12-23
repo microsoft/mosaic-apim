@@ -57,6 +57,7 @@ from mosaic_api.integrations.bedrock_keys import (
     read_key_dates,
 )
 from mosaic_api.integrations.billing_aws import AwsSessionCredentials
+from mosaic_api.integrations.key_vault import SecretMaybeStoredError
 from mosaic_api.integrations.mcp.credentials import SecretVersion
 from mosaic_api.repositories import InMemoryGatewayRepository, InMemoryModelEndpointRepository
 from mosaic_api.services.bedrock_keys import RENEWAL_TAG, BedrockKeyService
@@ -140,7 +141,7 @@ class Vault:
             raise self.put_error
         self.paste(value.get_secret_value(), tags=dict(tags), expires_at=expires_at)
         if self.answer_lost:
-            raise UpstreamError("MOSAIC couldn't reach Key Vault.")
+            raise SecretMaybeStoredError("MOSAIC lost touch with Key Vault.")
 
     @property
     def made_by_mosaic(self) -> int:

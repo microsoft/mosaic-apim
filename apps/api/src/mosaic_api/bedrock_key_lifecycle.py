@@ -184,6 +184,9 @@ class BedrockKeyRecord(Entity):
     setting_id: str | None = None
     turning_on: PendingTurnOn | None = None
     key: BedrockKeyFacts | None = None
+    # Goes up each time another key takes this one's place. What's gathered about a key while
+    # something else is awaited is saved only if this hasn't moved.
+    key_serial: int = 0
     gateways: list[GatewayKeyEvidence] = Field(default_factory=list)
     check: KeyCheckEvidence | None = None
     failure: RenewalFailure | None = None
@@ -205,6 +208,20 @@ class BedrockKeyStatus(StrEnum):
     AT_RISK = "atRisk"
     REFUSED = "refused"
     EXPIRED = "expired"
+
+
+def same_key(one: BedrockKeyFacts | None, other: BedrockKeyFacts) -> bool:
+    """Whether two looks were at the same key. The only place that decides it.
+
+    A Key Vault version is one key. MOSAIC's own name for a key stands in only until MOSAIC has
+    seen its version: a tag can be copied to another version, and a time can be shared by two.
+    """
+
+    if one is None:
+        return False
+    if one.version is not None and other.version is not None:
+        return one.version == other.version
+    return one.renewal_id is not None and one.renewal_id == other.renewal_id
 
 
 def renew_at(facts: BedrockKeyFacts | None) -> datetime | None:
@@ -235,7 +252,8 @@ def passed_on(
 ) -> GatewayKeyEvidence:
     """A gateway's evidence once a newer key replaces ``before``.
 
-    One that never read ``before`` has been waiting since then, and still sends an older key.
+    One that never read ``before`` has been waiting since then, and still sends an older key. When
+    it last read is dropped: that may have been another secret, so it has to be seen again.
     """
 
     if before is None or item.read_since(before.stored_at):
@@ -243,7 +261,8 @@ def passed_on(
     else:
         waiting_since, ends = item.waiting_since or before.stored_at, item.old_key_ends
     return item.model_copy(update={
-        "requested_at": None, "request_error": None, "fixed_version": False,
+        "requested_at": None, "request_error": None, "last_read_at": None, "read_error": None,
+        "other_secret": False, "fixed_version": False,
         "waiting_since": waiting_since, "old_key_ends": ends,
     })
 

@@ -12,10 +12,12 @@ from typing import Any
 import httpx
 import pytest
 from mosaic_api.bedrock_key_lifecycle import (
+    BedrockKeyFacts,
     BedrockKeyRecord,
     BedrockKeyStatus,
     KeyOrigin,
     RenewalSwitch,
+    same_key,
 )
 from mosaic_api.domain import (
     AuditEvent,
@@ -26,6 +28,7 @@ from mosaic_api.domain import (
 )
 from mosaic_api.errors import ConflictError, DomainError, UpstreamError
 from mosaic_api.integrations.backend_keys import NAMED_VALUE_SUFFIX
+from mosaic_api.integrations.key_vault import SecretMaybeStoredError
 from mosaic_api.integrations.mcp.credentials import SecretVersion
 from mosaic_api.model_pools import ModelPool, PoolMember, PoolModel
 from mosaic_api.services import bedrock_keys
@@ -744,6 +747,141 @@ class TestAPoolThatChangedButWasntApplied:
         world.clock.forward(minutes=20)
         await world.service.run_once()
         assert (await world.view()).gateways == []
+
+
+class TestWhichKeyItIs:
+    @pytest.mark.parametrize(("one", "other", "same"), [
+        (("v1", "r1"), ("v1", "r1"), True),
+        (("v1", None), ("v1", None), True),
+        # MOSAIC's own name stands in only while a version isn't known.
+        ((None, "r1"), ("v1", "r1"), True),
+        (("v1", "r1"), ("v2", "r1"), False),
+        ((None, "r1"), ("v1", None), False),
+        ((None, None), ("v1", None), False),
+    ])
+    def test_a_version_decides_and_a_name_only_stands_in(
+        self, one: tuple[str | None, str | None], other: tuple[str | None, str | None], same: bool
+    ) -> None:
+        def key(version: str | None, renewal_id: str | None) -> BedrockKeyFacts:
+            return BedrockKeyFacts(
+                version=version, renewal_id=renewal_id, origin=KeyOrigin.VAULT
+            )
+
+        assert same_key(key(*one), key(*other)) is same
+        assert same_key(None, key(*other)) is False
+
+    async def test_a_slow_save_of_the_plan_never_leads_to_a_write(
+        self, world: World, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        await world.add()
+        world.vault.paste(LONG_TERM_KEY)
+        save = world.endpoints.save_bedrock_key
+
+        async def slow(record: BedrockKeyRecord, audit: AuditEvent | None = None) -> Any:
+            saved = await save(record, audit)
+            if record.turning_on is not None and not world.vault.made_by_mosaic:
+                let_the_lease_run_out(world)
+            return saved
+
+        monkeypatch.setattr(world.endpoints, "save_bedrock_key", slow)
+        with pytest.raises(ConflictError, match="Nothing was changed"):
+            await world.service.turn_on(ACTOR, EAST, ROLE)
+        assert world.vault.made_by_mosaic == 0
+        assert (await world.record()).turning_on is None
+
+    async def test_a_gateways_answer_about_one_key_is_never_saved_for_the_next(
+        self, world: World, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        await world.add()
+        endpoint = await endpoint_of(world)
+        first = "a" * 32
+        world.vault.paste(short_term(world.clock))
+        newest = world.vault.versions[-1]
+        world.vault.versions[-1] = SecretVersion(newest.value, first, newest.created_at)
+        # Someone pinned the gateway to the first key, and it did read that one.
+        world.apim.secret = f"{SECRET_URI}/{first}"
+        world.apim.last_read = START + timedelta(seconds=5)
+        held, read = Held(), world.apim.get_named_value
+
+        async def slow(name: str) -> dict[str, Any]:
+            found = await read(name)
+            await held.wait()
+            return found
+
+        monkeypatch.setattr(world.apim, "get_named_value", slow)
+
+        async def paste() -> None:
+            # In the same second, as far as Key Vault's dates can say.
+            world.vault.paste(short_term(world.clock))
+            await world.service.key_changed(endpoint)
+
+        await during(held, world.service.refresh(ACTOR, EAST), paste)
+        view = await world.view()
+        assert view.gateways[0].read_since_stored is False
+
+    async def test_a_read_of_the_secret_before_proves_nothing_about_another(
+        self, world: World  # noqa: F811
+    ) -> None:
+        await world.add(key_stored_by_mosaic=False)
+        endpoint = await endpoint_of(world)
+        # The other secret's key was stored long before, so any read looks later than it.
+        world.vault.paste(LONG_TERM_KEY)
+        other = world.vault.versions.pop()
+        world.clock.forward(hours=1)
+        world.vault.paste(short_term(world.clock))
+        world.apim.last_read = world.clock() + timedelta(seconds=5)
+        await world.service.refresh(ACTOR, EAST)
+        assert (await world.view()).gateways[0].read_since_stored is True
+
+        world.vault.versions.append(SecretVersion(other.value, "another", other.created_at))
+        world.apim.secret = ""  # The gateway doesn't say which secret it reads.
+        await world.service.key_changed(endpoint)
+        view = await world.view()
+        assert view.gateways[0].read_since_stored is False
+        assert view.gateways[0].last_read_at is None
+
+    async def test_a_late_write_is_never_called_no_change(self, world: World) -> None:  # noqa: F811
+        await world.add()
+        world.vault.paste(LONG_TERM_KEY)
+        put, late = world.vault.put, []
+
+        async def slow(*args: Any, **kwargs: Any) -> None:
+            late.append((args, kwargs))
+            raise SecretMaybeStoredError("MOSAIC lost touch with Key Vault.")
+
+        world.vault.put = slow  # type: ignore[method-assign]
+        world.service = world.start()
+        with pytest.raises(UpstreamError) as unsure:
+            await world.service.turn_on(ACTOR, EAST, ROLE)
+        assert "Nothing was changed" not in str(unsure.value)
+
+        # It arrives after all, and what was asked for is finished.
+        [(args, kwargs)] = late
+        await put(*args, **kwargs)
+        world.clock.forward(minutes=3)
+        await world.service.run_once()
+        assert (await world.view()).renewal == RenewalSwitch.ON
+
+    async def test_a_refused_write_is_called_no_change(self, world: World) -> None:  # noqa: F811
+        await world.add()
+        world.vault.paste(LONG_TERM_KEY)
+        world.vault.put_error = UpstreamError("Key Vault refused.")
+        with pytest.raises(UpstreamError, match="Nothing was changed"):
+            await world.service.turn_on(ACTOR, EAST, ROLE)
+        assert (await world.record()).turning_on is None
+
+    async def test_a_rotation_that_copies_the_tags_is_another_key(
+        self, world: World  # noqa: F811
+    ) -> None:
+        await world.renewing()
+        assert (await world.view()).check is not None
+        made = world.vault.versions[-1]
+        world.clock.forward(minutes=1)
+        world.vault.paste(short_term(world.clock), tags=made.tags, expires_at=made.expires_at)
+        view = await world.service.refresh(ACTOR, EAST)
+        # AWS never answered about this one, and MOSAIC didn't make it.
+        assert (view.check, view.failure) == (None, None)
+        assert view.key.origin == KeyOrigin.PASTED
 
 
 class TestWhatCountsAsARead:

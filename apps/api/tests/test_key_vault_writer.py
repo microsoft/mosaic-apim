@@ -10,8 +10,8 @@ from typing import Any
 import httpx
 import pytest
 from apim_double import FakeCredential
-from mosaic_api.errors import UpstreamError
-from mosaic_api.integrations.key_vault import KeyVaultSecretWriter
+from mosaic_api.errors import DomainError, UpstreamError
+from mosaic_api.integrations.key_vault import KeyVaultSecretWriter, SecretMaybeStoredError
 from pydantic import SecretStr
 
 KEY = "fictional-key-VALUE-never-logged-1234"
@@ -55,6 +55,24 @@ class TestWriter:
             await writer.put(writer.new_secret("mosaic-apikey-x-0a1b2c3d"), SecretStr(KEY), tags={})
         assert "Nothing was stored" not in str(failed.value)
         assert KEY not in f"{failed.value} {failed.value.details}"
+
+    @pytest.mark.parametrize(("answer", "unsure"), [
+        # The request never left, or Key Vault turned it down.
+        (httpx.ConnectError, False), (httpx.ConnectTimeout, False), (httpx.PoolTimeout, False),
+        (400, False), (401, False), (403, False), (404, False), (409, False), (429, False),
+        # It may have stored the secret first, or still may.
+        (httpx.ReadTimeout, True), (httpx.ReadError, True), (httpx.WriteError, True),
+        (302, True), (408, True), (500, True), (502, True), (503, True), (504, True),
+    ])
+    async def test_the_type_says_whether_the_secret_may_be_there(
+        self, answer: int | type[httpx.TransportError], unsure: bool
+    ) -> None:
+        writer = self.writer(
+            (lambda _: httpx.Response(answer)) if isinstance(answer, int) else _fails_with(answer)
+        )
+        with pytest.raises(DomainError) as failed:
+            await writer.put(writer.new_secret("mosaic-apikey-x-0a1b2c3d"), SecretStr(KEY), tags={})
+        assert isinstance(failed.value, SecretMaybeStoredError) is unsure
 
     @pytest.mark.parametrize("status", [301, 302, 307])
     async def test_a_redirect_never_counts_as_a_stored_key(self, status: int) -> None:

@@ -102,8 +102,8 @@ Making a key takes a few seconds at AWS, and someone can act meanwhile. Their ch
   renewal off all take it. Nothing is held while MOSAIC waits on AWS.
 - **The lease lasts a minute, and a write gets half of it.** Key Vault can't be told to write only while a
   lease holds. So MOSAIC renews the lease right before writing, which fails if anyone else could have
-  taken it. It gives up on Key Vault after 30 seconds, and checks the lease again before it records
-  anything. Reading a key is given up after 20 seconds. If the lease was lost, MOSAIC records what Key Vault holds then, and turns nothing on.
+  taken it. Nothing slow lies between that and the write. It gives up on Key Vault after 30 seconds, and
+  checks the lease again before it records anything. Reading a key is given up after 20 seconds. If the lease was lost, MOSAIC records what Key Vault holds then, and turns nothing on.
   What's left is a request that Key Vault carries out more than 30 seconds after MOSAIC gave up on it.
 - **An attempt counts only while what it began from still holds.** Under the lease, MOSAIC checks that
   the renewal setting is the same one and that Key Vault still holds the version it saw. If not, it
@@ -112,6 +112,14 @@ Making a key takes a few seconds at AWS, and someone can act meanwhile. Their ch
   back on, even after a lease ran out.
 - **A slow look can't bring an old key back.** MOSAIC reads its record before Key Vault, and saves what
   it saw only if the record hasn't changed. Otherwise it reads both again.
+- **A key is one Key Vault version.** What MOSAIC gathered about a key, such as AWS's answer or a
+  gateway's read, is saved only if that key is still the one on record, and is dropped when another takes
+  its place. The time it was stored doesn't decide that, because two keys can share a second. MOSAIC's
+  own name for a key, which is a tag, stands in only until its version is known. A rotation outside MOSAIC
+  can copy tags, so they count only if they name the time the key itself says it was made.
+- **"Nothing was changed" is said only when that's certain.** It is when the request never left, or Key
+  Vault refused it. After a lost answer or a fault inside Key Vault the write may still arrive, so MOSAIC
+  says it can't tell.
 - **A read in the same second isn't proof.** Key Vault gives whole seconds, so a gateway's read counts
   only from the next one. MOSAIC asks that gateway again.
 
@@ -122,7 +130,18 @@ crash between storing a key and recording it, MOSAIC reads what's there instead 
 
 Turning renewal on is saved as a plan before the first key is written. If MOSAIC stops in between, it
 looks for that key by name two minutes later. It finishes turning renewal on if the key is there, and
-drops the plan if it isn't. The same settles a write whose answer was lost.
+drops the plan if it isn't. The same settles a write whose answer was lost. A key that arrives after the
+plan was dropped is followed like any other, and renewal stays off.
+
+Every key MOSAIC stores leaves an audit event, including one it found only later and one that someone
+else's key replaced at once.
+
+### How the rules are tested
+
+Single cases kept turning up one at a time in review, so `tests/test_bedrock_key_rules.py` checks the
+rules themselves. It runs 150 seeded mixes of renewing, turning on and off, replacing, checking and
+refreshing, with random delays, lost and late Key Vault answers, and leases that run out. It checks the
+rules after every action. A failure prints its seed and the order of events.
 
 ## If something goes wrong
 

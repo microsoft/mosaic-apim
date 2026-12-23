@@ -51,6 +51,7 @@ from mosaic_api.bedrock_key_lifecycle import (
     renew_at,
     retry_delay,
     safe_until,
+    same_key,
 )
 from mosaic_api.clouds import AzureResourceContext
 from mosaic_api.domain import (
@@ -91,6 +92,7 @@ from mosaic_api.integrations.key_vault import (
     MANAGED_BY_TAG,
     MODEL_ENDPOINT_TAG,
     DatedKeyStore,
+    SecretMaybeStoredError,
 )
 from mosaic_api.integrations.mcp.credentials import SecretVersion
 from mosaic_api.repositories import GatewayRepository, ModelEndpointRepository
@@ -105,6 +107,9 @@ logger = structlog.get_logger()
 
 KEY_SYSTEM_ACTOR = "system:bedrock-key-renewal"
 RENEWAL_TAG = "mosaicRenewal"
+# When the key the tag above names was made, which the key itself says too. A tag copied to another
+# key doesn't match it.
+RENEWAL_MADE_TAG = "mosaicRenewalMade"
 ROLE_SCOPE = "bedrock-key-roles"
 # How often a key nothing is happening to is looked at again, which finds a version an
 # administrator stored in Key Vault, and how often a gateway that hasn't read it is asked again.
@@ -321,7 +326,7 @@ class BedrockKeyService:
 
         def checked(current: BedrockKeyRecord) -> BedrockKeyRecord:
             # A key stored since then hasn't been checked, so the answer isn't about it.
-            if current.key is None or current.key.version != version:
+            if current.key is None or version is None or current.key.version != version:
                 return current
             return current.model_copy(update={"check": answer})
 
@@ -577,7 +582,7 @@ class BedrockKeyService:
             BedrockKeyFacts(
                 renewal_id=new_id("renewal"),
                 origin=KeyOrigin.MOSAIC,
-                made_at=now,
+                made_at=now.replace(microsecond=0),
                 expires_at=expires_at,
                 expiry_source=ExpirySource.AWS_SESSION,
             ),
@@ -639,12 +644,22 @@ class BedrockKeyService:
                     started_at=self._clock(),
                 )
                 await self._change(
-                    endpoint, lambda now: now.model_copy(update={"turning_on": pending})
+                    endpoint,
+                    lambda now: now.model_copy(update={"turning_on": pending})
+                    if now.setting_id == attempt.setting_id else None,
                 )
+                try:
+                    # And after it, so nothing slow lies between this and the write.
+                    await self._keep(endpoint.tenant_id, leases, written=False)
+                except _Overtaken:
+                    await self._drop_plan(endpoint, made)
+                    raise
+            assert made.facts.made_at is not None
             tags = {
                 MANAGED_BY_TAG: MANAGED_BY,
                 MODEL_ENDPOINT_TAG: endpoint.id,
                 RENEWAL_TAG: str(made.facts.renewal_id),
+                RENEWAL_MADE_TAG: made.facts.made_at.isoformat(),
             }
             failed: DomainError | None = None
             try:
@@ -653,28 +668,27 @@ class BedrockKeyService:
                 )
             except DomainError as error:
                 failed = error
-            stored_at = self._clock()
-            facts = made.facts.model_copy(update={"stored_at": stored_at})
-
-            def stored(record: BedrockKeyRecord) -> BedrockKeyRecord | None:
-                # A look at the vault may have recorded this very key already. Anything else that
-                # moved is someone's choice, made after the lease could no longer keep it out.
-                known = record.key
-                already = known is not None and known.renewal_id == made.facts.renewal_id
-                if record.setting_id != attempt.setting_id or not (
-                    already or (known.version if known else None) == attempt.version
-                ):
-                    return None
-                changed = self._merged(record, facts).model_copy(
-                    update={"check": made.check, "failure": None, "observed_at": stored_at}
-                )
-                return changed if turn_on is None else _turned_on(changed, turn_on.arn, stored_at)
-
             try:
                 await self._keep(endpoint.tenant_id, leases, written=True)
-                if failed is not None:
-                    await self._unless_written(current, made, failed)
-                    await self._keep(endpoint.tenant_id, leases, written=True)
+                facts = await self._landed(current, made, attempt, failed)
+                await self._keep(endpoint.tenant_id, leases, written=True)
+
+                def stored(record: BedrockKeyRecord) -> BedrockKeyRecord | None:
+                    # A look at the vault may have recorded this very key already. Anything else
+                    # that moved is someone's choice, made after the lease could no longer keep it
+                    # out.
+                    known = record.key
+                    if record.setting_id != attempt.setting_id or not (
+                        same_key(known, facts)
+                        or (known.version if known else None) == attempt.version
+                    ):
+                        return None
+                    now = self._clock()
+                    changed = self._merged(record, facts).model_copy(
+                        update={"check": made.check, "failure": None, "observed_at": now}
+                    )
+                    return changed if turn_on is None else _turned_on(changed, turn_on.arn, now)
+
                 recorded = await self._change(
                     endpoint, stored,
                     self._audit(
@@ -684,7 +698,7 @@ class BedrockKeyService:
                         _ends(facts),
                     ),
                 )
-                if recorded.key is None or recorded.key.renewal_id != made.facts.renewal_id or (
+                if not same_key(recorded.key, facts) or (
                     turn_on is not None and recorded.role_arn != turn_on.arn
                 ):
                     raise _Overtaken(
@@ -694,9 +708,8 @@ class BedrockKeyService:
             except _Overtaken:
                 with suppress(ConflictError):
                     seen = await self._observe_key(endpoint)
-                    if failed is None and (
-                        seen.key is None or seen.key.renewal_id != made.facts.renewal_id
-                    ):
+                    ours = seen.key is not None and seen.key.renewal_id == made.facts.renewal_id
+                    if failed is None and not ours:
                         # Someone's newer key is on top of it, and MOSAIC's version is still there.
                         await self._change(
                             endpoint, lambda record: record,
@@ -706,10 +719,6 @@ class BedrockKeyService:
                             ),
                         )
                 raise
-        # Reads back Key Vault's own version and time, which gateways' reads are compared with. The
-        # key is stored and recorded either way, and the next look fills them in.
-        with suppress(ConflictError):
-            await self._observe_key(endpoint)
 
     async def _keep(
         self, tenant_id: str, leases: tuple[tuple[str, str], ...], *, written: bool
@@ -729,36 +738,60 @@ class BedrockKeyService:
                 written=written,
             ) from None
 
-    async def _unless_written(
-        self, endpoint: ModelEndpoint, made: _MadeKey, error: DomainError
-    ) -> None:
-        """Raise the failure of a write, unless Key Vault shows that it got there after all.
+    async def _landed(
+        self,
+        endpoint: ModelEndpoint,
+        made: _MadeKey,
+        attempt: "_Attempt",
+        failed: DomainError | None,
+    ) -> BedrockKeyFacts:
+        """What Key Vault holds after a write: this key, with the version and time it gave it.
 
-        An answer can be lost after Key Vault stored the key. If Key Vault can't say either, a
-        turning-on stays pending, and is settled once it can.
+        Raises when it holds another one instead. A write whose answer was lost may still arrive,
+        so that failure never claims that nothing changed, and a plan to turn renewal on is kept.
+        ``_settle`` finishes it if the key turns up, or drops it.
         """
 
-        failure = KeyStepError(
-            KeyFailureStep.STORE, str(error), code=type(error).__name__
-        )
+        unsure = isinstance(failed, SecretMaybeStoredError)
+        unseen = made.facts.model_copy(update={"stored_at": self._clock()})
         try:
             newest = await self._facts(endpoint)
         except _Unreadable:
+            if failed is None:
+                # It's there. The next look fills in its version and Key Vault's own time.
+                return unseen
+        else:
+            if newest.renewal_id == made.facts.renewal_id:
+                return newest
+            if newest.version != attempt.version:
+                raise _Overtaken(
+                    "key", "Someone replaced this key while MOSAIC was storing one.", written=True
+                )
+            if failed is None:
+                return unseen
+        if not unsure:
+            await self._drop_plan(endpoint, made)
             raise KeyStepError(
-                KeyFailureStep.STORE,
-                "MOSAIC couldn't tell whether Key Vault stored the new key.",
-                code=failure.code,
-                remedy="If it did, MOSAIC finishes this by itself once it can read Key Vault.",
-                certain=False,
+                KeyFailureStep.STORE, str(failed), code=type(failed).__name__
             ) from None
-        if newest.renewal_id != made.facts.renewal_id:
-            await self._change(
-                endpoint,
-                lambda record: record.model_copy(update={"turning_on": None})
-                if record.turning_on is not None
-                and record.turning_on.renewal_id == made.facts.renewal_id else None,
-            )
-            raise failure from None
+        raise KeyStepError(
+            KeyFailureStep.STORE,
+            "MOSAIC couldn't tell whether Key Vault stored the new key.",
+            code=type(failed).__name__,
+            remedy="If it did, MOSAIC finishes this by itself within a few minutes.",
+            certain=False,
+        ) from None
+
+    async def _drop_plan(self, endpoint: ModelEndpoint, made: _MadeKey) -> None:
+        """Forget that this attempt was turning renewal on. Never someone else's plan."""
+
+        def dropped(record: BedrockKeyRecord) -> BedrockKeyRecord | None:
+            plan = record.turning_on
+            if plan is None or plan.renewal_id != made.facts.renewal_id:
+                return None
+            return record.model_copy(update={"turning_on": None})
+
+        await self._change(endpoint, dropped)
 
     async def _failed(
         self, actor: Actor, endpoint: ModelEndpoint, error: KeyStepError, attempt: "_Attempt"
@@ -868,10 +901,7 @@ class BedrockKeyService:
 
         seen: dict[str, object] = {"observed_at": self._clock(), "observe_error": None}
         known = record.key
-        if known is not None and (
-            (known.renewal_id is not None and known.renewal_id == facts.renewal_id)
-            or (known.version is not None and known.version == facts.version)
-        ):
+        if known is not None and same_key(known, facts):
             # What MOSAIC knew stays where the vault says nothing. The end date doesn't: someone
             # can take it off the secret, and then nobody knows it.
             kept = {
@@ -888,6 +918,7 @@ class BedrockKeyService:
         return record.model_copy(update={
             **seen,
             "key": facts,
+            "key_serial": record.key_serial + 1,
             "check": None,
             # It was about the key before.
             "failure": None,
@@ -923,6 +954,9 @@ class BedrockKeyService:
             ) from None
         dates = read_key_dates(found.value.get_secret_value())
         renewal_id = found.tags.get(RENEWAL_TAG)
+        if dates is None or found.tags.get(RENEWAL_MADE_TAG) != dates.made_at.isoformat():
+            # The tags came from another version, so they don't describe this key.
+            renewal_id = None
         if renewal_id is not None:
             ends = [
                 (found.expires_at, ExpirySource.AWS_SESSION),
@@ -1005,10 +1039,14 @@ class BedrockKeyService:
             for binding in sorted(live)
         ))
 
-        def observed(current: BedrockKeyRecord) -> BedrockKeyRecord:
-            if current.key is None or current.key.stored_at != key.stored_at:
-                return current
-            return current.model_copy(update={"gateways": list(found)})
+        def observed(current: BedrockKeyRecord) -> BedrockKeyRecord | None:
+            if current.key_serial != record.key_serial:
+                # About the key before. The one there now is looked at on its own.
+                return None
+            later = {(item.gateway_id, item.named_value): item for item in current.gateways}
+            return current.model_copy(update={"gateways": [
+                _newer(later.get((item.gateway_id, item.named_value)), item) for item in found
+            ]})
 
         await self._change(endpoint, observed)
 
@@ -1354,6 +1392,14 @@ class BedrockKeyService:
             failure=record.failure,
             observe_error=record.observe_error,
         )
+
+
+def _newer(saved: GatewayKeyEvidence | None, found: GatewayKeyEvidence) -> GatewayKeyEvidence:
+    """Of two looks at one gateway about the same key, the later one."""
+
+    if saved is None or saved.observed_at is None or found.observed_at is None:
+        return found
+    return saved if saved.observed_at > found.observed_at else found
 
 
 def _ends(facts: BedrockKeyFacts) -> dict[str, object]:

@@ -33,6 +33,10 @@ STORED_KEY_PREFIX = "mosaic-apikey-"
 STORE_LIMIT_SECONDS = 30.0
 
 
+class SecretMaybeStoredError(UpstreamError):
+    """A write whose outcome isn't known. Key Vault may have stored the secret, or still may."""
+
+
 def stored_key_name(subdomain: str) -> str:
     """A new secret name for a resource's key, never one used before.
 
@@ -138,7 +142,7 @@ class KeyVaultSecretWriter:
                 details={"vault": secret.vault_name},
             ) from None
         except (TimeoutError, httpx.HTTPError):
-            raise UpstreamError(
+            raise SecretMaybeStoredError(
                 f"MOSAIC lost touch with Key Vault {secret.vault_name} while storing the API key, "
                 "so it can't tell whether it stored it. Check the key before trying again.",
                 details={"vault": secret.vault_name},
@@ -184,7 +188,7 @@ def _raise_for_status(status: int, secret: KeyVaultSecretId, *, storing: bool) -
     details = {"status": status, "vault": vault}
     if 300 <= status < 400:
         action = "stored" if storing else "deleted"
-        raise UpstreamError(
+        raise (SecretMaybeStoredError if storing else UpstreamError)(
             f"Key Vault {vault} answered with a redirect (HTTP {status}), and MOSAIC follows "
             f"none, so it couldn't confirm the API key was {action}.",
             details=details,
@@ -204,6 +208,8 @@ def _raise_for_status(status: int, secret: KeyVaultSecretId, *, storing: bool) -
             details=details,
         )
     action = "store" if storing else "delete"
-    raise UpstreamError(
+    # Key Vault can fail after it stored the secret. Any other refusal means it didn't.
+    unsure = storing and (status >= 500 or status == 408)
+    raise (SecretMaybeStoredError if unsure else UpstreamError)(
         f"Key Vault {vault} refused to {action} the API key (HTTP {status}).", details=details
     )
