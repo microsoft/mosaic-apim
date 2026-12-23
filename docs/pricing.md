@@ -470,6 +470,10 @@ A provisioned deployment costs its capacity whether or not anyone calls it:
   cost. Choose the deployment and **Monthly amount** when adding the price. It's spread evenly over
   the days of each month.
 
+A model on a [self-hosted vLLM or NVIDIA NIM server](self-hosted-models.md) is priced the same way, and
+only by the month: enter what its GPU servers cost. It has no public price, no PTUs and no hourly rate. If
+one server runs several models, split its cost between them.
+
 MOSAIC charges a deployment from the day Azure created it. When it can't read that, it charges from
 the day it first saw a governed API that fronts the deployment.
 

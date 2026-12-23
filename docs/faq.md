@@ -327,6 +327,20 @@ runtime on private AKS. On-premises and other-cloud clusters follow the same pat
 proven them yet. MOSAIC and API Management's management service stay in Azure. See
 [Self-hosted gateways](self-hosted-gateways.md).
 
+## Can I publish a model I run myself, on vLLM or NVIDIA NIM?
+
+You can register one and review its publication. Apply stays off until a live self-hosted gateway has
+proven that path. An administrator approves the server's exact address for one self-hosted gateway, and
+no other gateway may call it. See [Self-hosted vLLM and NVIDIA NIM](self-hosted-models.md).
+
+## Why does MOSAIC refuse my model server's address?
+
+MOSAIC accepts one exact HTTPS address on your network: a full DNS name, or a private IP address in its
+usual form. It always refuses plain HTTP, names and addresses such as `localhost` that mean the gateway's
+own machine, cloud metadata addresses, public IP addresses and one-word names. Approval can't override
+those. See
+[Addresses MOSAIC never allows](self-hosted-models.md#addresses-mosaic-never-allows).
+
 ## Why can't I open a self-hosted gateway to callers yet?
 
 Its evidence isn't complete. MOSAIC can't see inside your cluster, so it opens the API only after a

@@ -1013,6 +1013,9 @@ def default_api_shape(provider: str) -> ApiShape | None:
 class EndpointAuthMode(StrEnum):
     MANAGED_IDENTITY = "managedIdentity"
     API_KEY = "apiKey"
+    # A self-hosted model server that takes no key. Something else has to keep callers away from
+    # it, which its ``self_hosted.protection`` names.
+    NONE = "none"
 
 
 class ModelEndpointStatus(StrEnum):
@@ -1464,6 +1467,97 @@ class AnthropicSettings(MosaicModel):
     us_processing_only: bool = False
 
 
+SelfHostedServer = Literal["vllm", "nim"]
+# What stops someone calling the server without the gateway: the key the gateway sends, the client
+# certificate it presents, or a network nobody else can reach the server through.
+BackendProtection = Literal["apiKey", "mutualTls", "networkBoundary"]
+CERTIFICATE_ID_PATTERN = r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,78}[A-Za-z0-9])?$"
+
+
+class PrivateHostApproval(MosaicModel):
+    """An administrator's approval of one exact address for one self-hosted gateway."""
+
+    runtime_id: str
+    # Host and port together, always with the port.
+    address: str
+    approved_by: str | None = None
+    approved_at: datetime = Field(default_factory=utc_now)
+
+
+class PrivateBackend(MosaicModel):
+    """How a gateway reaches a self-hosted model server, as plans and policies read it."""
+
+    server: SelfHostedServer
+    address: str
+    protection: BackendProtection
+    client_certificate_id: str | None = Field(default=None, exclude_if=_unset)
+
+
+class SelfHostedModelSettings(MosaicModel):
+    """A model server in the customer's network, reached only through one self-hosted gateway."""
+
+    gateway_id: str
+    runtime_id: str
+    runtime_name: str
+    server: SelfHostedServer
+    protection: BackendProtection
+    client_certificate_id: str | None = Field(default=None, exclude_if=_unset)
+    approval: PrivateHostApproval
+
+    def backend(self) -> PrivateBackend:
+        return PrivateBackend(
+            server=self.server,
+            address=self.approval.address,
+            protection=self.protection,
+            client_certificate_id=self.client_certificate_id,
+        )
+
+
+def validate_protection(protection: str, client_certificate_id: str | None) -> None:
+    if (protection == "mutualTls") != (client_certificate_id is not None):
+        raise ValueError(
+            "Name the client certificate the gateway presents when the server requires one, and "
+            "leave it out otherwise"
+        )
+
+
+class SelfHostedModelCreate(MosaicModel):
+    """Where a self-hosted model server is, who may call it, and the address being approved."""
+
+    runtime_id: str = Field(min_length=1, max_length=128)
+    server: SelfHostedServer
+    protection: BackendProtection
+    client_certificate_id: str | None = Field(default=None, pattern=CERTIFICATE_ID_PATTERN)
+    approved_address: str | None = Field(
+        default=None,
+        max_length=300,
+        description=(
+            "The exact host and port the administrator approves for this gateway, such as "
+            "vllm.plant.internal:8443. It must match the endpoint's own address, so an approval "
+            "is never implied."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def validate_server(self) -> Self:
+        validate_protection(self.protection, self.client_certificate_id)
+        if self.server == "vllm" and self.protection != "apiKey":
+            raise ValueError("vLLM checks an API key, so give the Key Vault secret that holds it")
+        return self
+
+
+class SelfHostedProtectionUpdate(MosaicModel):
+    """A new way to keep other callers away from a server that takes no key."""
+
+    protection: Literal["mutualTls", "networkBoundary"]
+    client_certificate_id: str | None = Field(default=None, pattern=CERTIFICATE_ID_PATTERN)
+
+    @model_validator(mode="after")
+    def validate_certificate(self) -> Self:
+        validate_protection(self.protection, self.client_certificate_id)
+        return self
+
+
 class ModelEndpoint(Entity):
     """A registered provider endpoint MOSAIC reads models from.
 
@@ -1487,6 +1581,7 @@ class ModelEndpoint(Entity):
     vertex: VertexConfiguration | None = Field(default=None, exclude_if=_unset)
     compatible_chat: bool = Field(default=False, exclude_if=_unset)
     anthropic: AnthropicSettings | None = Field(default=None, exclude_if=_unset)
+    self_hosted: SelfHostedModelSettings | None = Field(default=None, exclude_if=_unset)
     detail_evidence: EndpointDetailEvidence | None = Field(default=None, exclude_if=_unset)
     azure_resource_id: str | None = None
     azure_cloud: Literal["commercial", "government"] = "commercial"
@@ -1545,6 +1640,11 @@ class ModelEndpoint(Entity):
         return self.provider in {ModelProvider.GOOGLE_VERTEX, ModelProvider.OPENAI} or (
             self.provider == ModelProvider.OPENAI_COMPATIBLE and self.compatible_chat
         )
+
+    def backend_protection(self) -> BackendProtection | None:
+        """How a self-hosted model server is protected, or None for every other endpoint."""
+
+        return self.self_hosted.protection if self.self_hosted is not None else None
 
     def key_is_unverified(self) -> bool:
         """Whether MOSAIC has no free request that tells if the provider accepts the key."""
@@ -3286,7 +3386,7 @@ class SelfHostedGatewayCandidate(MosaicModel):
 
 
 SelfHostedCheckName = Literal[
-    "ingress", "topology", "backend", "policy", "telemetry", "discovery"
+    "ingress", "topology", "backend", "policy", "telemetry", "discovery", "boundary"
 ]
 SelfHostedOutcome = Literal["confirmed", "failed", "notRun"]
 # How far a plan opens a self-hosted publication: to nobody, to the administrator proving it, or
@@ -3295,6 +3395,17 @@ SelfHostedStage = Literal["closed", "qualifying", "open"]
 # A kind of limit a policy enforces. A runtime skips a policy it doesn't support without an error,
 # so each kind has to be seen refusing a call before a publication that relies on it opens.
 SelfHostedLimitKind = Literal["callLimit", "callQuota", "tokenLimit", "tokenQuota"]
+
+
+SELF_HOSTED_RULES_PATTERN = r"^self-hosted-(chat|mcp|openai-chat|openai-chat-boundary)/\d+$"
+
+
+class ClientCertificateState(MosaicModel):
+    """A client certificate in API Management, as read for a review. Never its private key."""
+
+    certificate_id: str
+    expires_on: datetime | None = None
+    problem: str | None = None
 
 
 class SelfHostedCheckState(MosaicModel):
@@ -3311,7 +3422,7 @@ class SelfHostedEvidenceCreate(MosaicModel):
     """A proof run's results. Fixed codes only, so a report can't carry a token or an output."""
 
     publication_id: str = Field(min_length=1, max_length=128)
-    rules_revision: str = Field(max_length=40, pattern=r"^self-hosted-(chat|mcp)/\d+$")
+    rules_revision: str = Field(max_length=40, pattern=SELF_HOSTED_RULES_PATTERN)
     evidence_scope: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     checked_at: AwareDatetime
     results: dict[SelfHostedCheckName, SelfHostedOutcome] = Field(default_factory=dict)
@@ -3396,6 +3507,9 @@ class SelfHostedRuntimeReview(MosaicModel):
     checks: list[SelfHostedCheckState] = Field(default_factory=list)
     limits: list[SelfHostedLimitKind] = Field(default_factory=list)
     observed_limits: list[SelfHostedLimitKind] = Field(default_factory=list)
+    # A self-hosted model server's address and protection, and the certificate if it needs one.
+    private_backend: PrivateBackend | None = Field(default=None, exclude_if=_unset)
+    client_certificate: ClientCertificateState | None = Field(default=None, exclude_if=_unset)
 
 
 class AppliedSelfHostedRuntime(MosaicModel):
@@ -3409,6 +3523,9 @@ class AppliedSelfHostedRuntime(MosaicModel):
     limits: list[SelfHostedLimitKind] = Field(default_factory=list)
     # What this apply needed, which activation checks again before it opens the API.
     required_checks: list[SelfHostedCheckName] = Field(default_factory=list)
+    # How the self-hosted model server behind this API was protected when it was applied. It says
+    # which checks the applied policy needs, whatever its endpoint says since.
+    protection: BackendProtection | None = Field(default=None, exclude_if=_unset)
 
 
 class AppliedCostCenterPool(MosaicModel):
@@ -3765,6 +3882,9 @@ class Publication(Entity):
     # Whether the policy last planned or applied asks Anthropic for US-only processing. Its
     # endpoint decides, and every plan and apply reads it from there.
     us_processing_only: bool = Field(default=False, exclude_if=_unset)
+    # The self-hosted model server behind this publication. Its endpoint decides, and every plan
+    # and apply reads it from there.
+    private_backend: PrivateBackend | None = Field(default=None, exclude_if=_unset)
     subscription_required: bool = True
     # None only when the API shape can't be token-metered on the gateway's tier (Anthropic Messages
     # on a classic tier). Publishing validates that rule; renderers simply omit token policies.
@@ -4274,6 +4394,7 @@ class ModelEndpointCreate(MosaicModel):
     vertex: VertexConfiguration | None = Field(default=None, exclude_if=_unset)
     compatible_chat: bool = Field(default=False, exclude_if=_unset)
     anthropic: AnthropicSettings | None = Field(default=None, exclude_if=_unset)
+    self_hosted: SelfHostedModelCreate | None = Field(default=None, exclude_if=_unset)
     credential_secret_uri: AnyHttpUrl | None = None
     api_key: SecretStr | None = Field(
         default=None,
@@ -4300,8 +4421,27 @@ class ModelEndpointCreate(MosaicModel):
     def validate_api_key(cls, value: SecretStr | None) -> SecretStr | None:
         return None if value is None else normalized_api_key(value)
 
+    @model_validator(mode="before")
+    @classmethod
+    def read_private_address_as_written(cls, value: Any) -> Any:
+        """Check a self-hosted server's address before a URL parser rewrites its spelling.
+
+        ``AnyHttpUrl`` turns forms such as ``0x7f.1`` into the address they mean, so afterwards
+        nothing would show that the administrator didn't type what they approved.
+        """
+
+        if not isinstance(value, dict) or not value.get("self_hosted", value.get("selfHosted")):
+            return value
+        if value.get("endpoint") is None:
+            return value
+        from mosaic_api.integrations.private_hosts import admit_private_chat_url
+
+        return {**value, "endpoint": admit_private_chat_url(str(value["endpoint"])).base_url}
+
     @model_validator(mode="after")
     def validate_identification(self) -> Self:
+        if self.self_hosted is not None:
+            return self._validate_self_hosted(self.self_hosted)
         if self.provider == ModelProvider.GOOGLE_VERTEX or self.compatible_chat:
             from mosaic_api.integrations.generative_protocols import (
                 VERTEX_ORIGIN,
@@ -4444,6 +4584,45 @@ class ModelEndpointCreate(MosaicModel):
             )
         return self
 
+    def _validate_self_hosted(self, settings: SelfHostedModelCreate) -> Self:
+        from mosaic_api.integrations.private_hosts import admit_private_chat_url
+
+        if (
+            self.azure_resource_id or self.azure_connection_id or self.azure_cloud != "commercial"
+            or self.vertex is not None or self.anthropic is not None
+            or self.provider not in {None, ModelProvider.OPENAI_COMPATIBLE}
+        ):
+            raise ValueError(
+                "A self-hosted model server takes only its address, gateway and sign-in"
+            )
+        if self.endpoint is None:
+            raise ValueError("Give the model server's HTTPS address")
+        if not self.environment:
+            raise ValueError("Choose the environment the self-hosted gateway is in")
+        address = admit_private_chat_url(str(self.endpoint))
+        if settings.approved_address is None:
+            raise ValueError(
+                f"Approve {address.authority} for this gateway. MOSAIC never lets a gateway call "
+                "a private address nobody approved"
+            )
+        if settings.approved_address != address.authority:
+            raise ValueError(
+                f"The approval is for a different address. This server is at {address.authority}"
+            )
+        if self.api_key is not None:
+            raise ValueError("Give the Key Vault secret URI that holds the key, not the key itself")
+        if (settings.protection == "apiKey") != (self.credential_secret_uri is not None):
+            raise ValueError(
+                "Give the Key Vault secret URI that holds the server's API key, or choose how a "
+                "server without one is protected, not both"
+            )
+        if self.credential_secret_uri is not None:
+            KeyVaultSecretId.parse(str(self.credential_secret_uri))
+        self.provider = ModelProvider.OPENAI_COMPATIBLE
+        self.compatible_chat = True
+        validate_declarations(self.deployments or [], self.provider)
+        return self
+
     def _names_anthropic_api(self) -> bool:
         """Whether this registers the Anthropic API.
 
@@ -4552,6 +4731,7 @@ class ModelEndpointUpdate(MosaicModel):
 
     compatible_chat: bool | None = Field(default=None, exclude_if=_unset)
     anthropic: AnthropicSettings | None = Field(default=None, exclude_if=_unset)
+    self_hosted: SelfHostedProtectionUpdate | None = Field(default=None, exclude_if=_unset)
     name: str | None = Field(default=None, min_length=1, max_length=120)
     management_mode: ManagementMode | None = None
     environment_label: str | None = Field(
@@ -5438,3 +5618,5 @@ class PublishableModel(MosaicModel):
     environment_verdict: EnvironmentVerdict
     # True when an administrator declared this deployment rather than MOSAIC reading it from Azure.
     declared: bool = False
+    # The only self-hosted gateway that may call this model's server, when it's a private one.
+    self_hosted_runtime_id: str | None = Field(default=None, exclude_if=_unset)

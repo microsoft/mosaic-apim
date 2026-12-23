@@ -154,7 +154,7 @@ REDACTION_PATTERNS = [
     r"azure-api\.us|openai\.azure\.us|cognitiveservices\.azure\.us|"
     r"vault\.usgovcloudapi\.net|"
     r"logic\.azure\.com|api\.powerplatform\.com|graph\.microsoft\.com|"
-    r"graph\.microsoft\.us|trafficmanager\.net)\b",
+    r"graph\.microsoft\.us|trafficmanager\.net)\b(?::\d{2,5})?",
     r"\b(?:graph\.microsoft\.(?:com|us)|dod-graph\.microsoft\.us|"
     r"microsoftgraph\.chinacloudapi\.cn)\b",
     r"\bapi\.anthropic\.com\b",
@@ -500,6 +500,65 @@ def _review_fictional_edge_mcp(page: Page) -> None:
     _assert_fictional_local_review(page)
     if not page.get_by_text("Attach shared OAuth discovery", exact=True).is_visible():
         raise CaptureError("The MCP review must show both APIM attachments.")
+
+
+PRIVATE_SERVER = "vllm.models.contoso.com:8443"
+PRIVATE_SECRET = "https://kv-contoso-ai.vault.azure.net/secrets/demo-vllm-key"
+PRIVATE_MODEL = "fictional/Plant-Chat"
+
+
+def _register_private_server(page: Page) -> None:
+    """Fill the Self-hosted tab for the fictional edge gateway. Never submitted."""
+
+    _fictional_edge(page)
+    click_tab("Self-hosted")(page)
+    gateway = page.get_by_role("combobox", name="Self-hosted gateway")
+    choice = gateway.locator("option", has_text="plant-edge")
+    choice.wait_for(state="attached")
+    # The label of a required field ends in an asterisk, so select_option can't find it by name.
+    gateway.select_option(value=choice.get_attribute("value"))
+    fill_textbox("Server address", f"https://{PRIVATE_SERVER}")(page)
+    page.get_by_role("checkbox", name=re.compile(r"^I approve plant-edge to call")).check()
+    fill_textbox("Key Vault secret URI", PRIVATE_SECRET)(page)
+    fill_text("Model 1 ID", PRIVATE_MODEL)(page)
+
+
+def _review_private_server(page: Page) -> None:
+    """Register the fictional vLLM server through MOSAIC's API, then review a draft for it."""
+
+    _fictional_edge(page)
+    api = page.evaluate("window.__MOSAIC_CONFIG__.apiBaseUrl")
+    parent_id = page.request.post(f"{api}/_demo/self-hosted-parent").json()["id"]
+    runtime = page.request.get(f"{api}/api/v1/gateways/{parent_id}/self-hosted").json()[0]
+    registered = page.request.post(f"{api}/api/v1/model-endpoints", data={
+        "name": "Plant vLLM",
+        "provider": "openAiCompatible",
+        "compatibleChat": True,
+        "endpoint": f"https://{PRIVATE_SERVER}",
+        "environment": "production",
+        "credentialSecretUri": PRIVATE_SECRET,
+        "deployments": [{
+            "deploymentName": PRIVATE_MODEL, "modelName": PRIVATE_MODEL, "apiShape": "openAiChat",
+        }],
+        "selfHosted": {
+            "runtimeId": runtime["id"], "server": "vllm", "protection": "apiKey",
+            "approvedAddress": PRIVATE_SERVER,
+        },
+    })
+    if not registered.ok:
+        raise CaptureError(f"The fictional model server was refused: {registered.text()[:300]}")
+    page.reload()
+    _settle(page)
+    click_button("Publish a model")(page)
+    page.get_by_role("combobox", name="Gateway", exact=True).select_option(label="Field Lab APIM")
+    page.get_by_role("checkbox", name=f"Publish {PRIVATE_MODEL}", exact=True).check()
+    click_button(re.compile(r"^Configure$"))(page)
+    click_button("Save publication draft")(page)
+    click_button("Review publication")(page)
+    review = page.get_by_role("region", name="Offline publication review", exact=True)
+    review.get_by_text("Approved address", exact=True).wait_for()
+    review.get_by_text(PRIVATE_SERVER, exact=True).wait_for()
+    page.evaluate("window.scrollTo(0, 0)")
 
 
 def self_hosted_stage(stage: str) -> Action:
@@ -2591,6 +2650,15 @@ SHOTS: list[Shot] = [
         "console-self-hosted-verified", "console", "/models?tab=published", "dark",
         "Published models",
         actions=(_review_self_hosted_stage("opening", "Every check is confirmed"),), height=1500,
+    ),
+    # A model server on the same network. The gateway's page, below, lists the approval.
+    Shot(
+        "console-register-self-hosted", "console", "/models?register=1", "light",
+        "Register model endpoint", actions=(_register_private_server,), height=1900,
+    ),
+    Shot(
+        "console-self-hosted-model-review", "console", "/models?tab=published", "light",
+        "Published models", actions=(_review_private_server,), height=2100,
     ),
     # It reports its calls before MOSAIC counts them, so the setup shot comes first.
     Shot(
