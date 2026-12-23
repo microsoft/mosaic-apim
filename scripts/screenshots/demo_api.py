@@ -895,6 +895,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
             ]
         }
     gov_ai_arm, gov_ai_http = _arm(cognitive_handler(gov_accounts), "government")
+    state.demo_government_account = gov_accounts[0]
     vault_arm, vault_http = _arm(build_key_vault().handler)
     mcp_http = httpx.AsyncClient(transport=httpx.MockTransport(mcp_handler(build_mcp_servers())))
     management_store = FakeKeyStore(vault_name="kv-contoso-management")
@@ -1039,7 +1040,9 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         cost_centers=state.cost_center_repository,
         sources=[
             AzureAccountLifecycleSource(
-                lambda resource: CognitiveServicesClient(ai_arm, resource),
+                lambda resource: CognitiveServicesClient(
+                    gov_ai_arm if resource.azure_cloud == "government" else ai_arm, resource
+                ),
                 connections.validate_resource,
             )
         ],
@@ -1587,6 +1590,7 @@ class Estate:
     dev_gateway_id: str = ""
     partner_gateway_id: str = ""
     gov_gateway_id: str = ""
+    gov_endpoint_id: str = ""
     gov_model_api_id: str = ""
     gov_mcp_server_id: str = ""
     gov_mcp_api_name: str = ""
@@ -2902,6 +2906,7 @@ async def seed_estate(services: DemoServices, tenant_id: str) -> Estate:
         ),
     )
     _require_synced(await services.endpoints.sync_now(admin, gov_endpoint.id), gov_endpoint.name)
+    estate.gov_endpoint_id = gov_endpoint.id
     gov_model_name = "GPT-4o mini (Government)"
     gov_publication = await services.publishing.create(
         admin,
@@ -4307,6 +4312,27 @@ async def seed_model_discovery(app: FastAPI, estate: Estate) -> None:
     )
 
 
+async def seed_government_discovery(app: FastAPI, estate: Estate) -> None:
+    """Read the fictional Government account twice, by hand, so one version arrives.
+
+    Its catalog is invented. It doesn't say which models Azure Government offers.
+    """
+
+    actor = Actor(ADMIN.object_id, TENANT_ID)
+    lifecycle: ModelLifecycleService = app.state.model_lifecycle_service
+    account = app.state.demo_government_account
+    offered = [
+        item for item in account.models if item["model"]["name"] in {"gpt-4o", "gpt-4o-mini"}
+    ]
+    arriving = next(item for item in account.models if item["model"]["name"] == "gpt-4.1")
+    runs = []
+    for models in (offered, [*offered, arriving]):
+        account.models = models
+        runs.append(await lifecycle.discover(actor, estate.gov_endpoint_id, uuid4()))
+    if any(run.status != "complete" for run in runs):
+        raise SeedError(f"Fictional Government discovery failed: {[run.findings for run in runs]}")
+
+
 async def seed_contact_center(services: DemoServices, app: FastAPI) -> dict[str, str]:
     """Make the fictional reviewer Customer Insights' contact, with one change made and one asked.
 
@@ -4469,6 +4495,7 @@ def build_demo_app(console_port: int, portal_port: int) -> FastAPI:
             try:
                 estate = await seed_estate(services, TENANT_ID)
                 await seed_model_discovery(demo_app, estate)
+                await seed_government_discovery(demo_app, estate)
                 admin = Actor(ADMIN.object_id, TENANT_ID)
                 support = await services.cost_centers.get_cost_center(
                     admin, estate.cost_centers["CS-110"],
