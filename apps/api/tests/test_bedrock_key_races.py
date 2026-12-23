@@ -343,6 +343,32 @@ class TestALeaseThatRunsOut:
         view = await world.view()
         assert (view.renewal, view.failure) == (RenewalSwitch.OFF, None)
 
+    async def test_a_turning_on_that_lost_it_leaves_no_plan_behind(
+        self, world: World, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        await world.add()
+        await world.add("endpoint-west", published=False)
+        world.vault.paste(LONG_TERM_KEY)
+        read = world.vault.read_version
+
+        async def slow(uri: str) -> SecretVersion:
+            found = await read(uri)
+            if (TENANT, endpoint_mutation_scope(EAST)) in world.gateways.scope_leases:
+                let_the_lease_run_out(world)
+            return found
+
+        monkeypatch.setattr(world.vault, "read_version", slow)
+        world.service = world.start()
+        with pytest.raises(ConflictError, match="Nothing was changed"):
+            await world.service.turn_on(ACTOR, EAST, ROLE)
+        assert (await world.record()).turning_on is None
+        assert world.vault.made_by_mosaic == 0
+        # So its role is free for another endpoint at once.
+        monkeypatch.setattr(world.vault, "read_version", read)
+        world.service = world.start()
+        view = await world.service.turn_on(ACTOR, "endpoint-west", ROLE)
+        assert view.renewal == RenewalSwitch.ON
+
     async def test_a_slow_write_never_turns_on_what_someone_turned_off(
         self, world: World, monkeypatch: pytest.MonkeyPatch  # noqa: F811
     ) -> None:
@@ -465,6 +491,36 @@ async def test_a_gateway_reading_another_secret_proves_nothing(
     # Reading that secret again wouldn't help, so it isn't asked to.
     assert world.apim.asked == []
     assert "the-old-one" not in view.model_dump_json()
+
+
+async def test_the_same_secret_counts_however_its_name_is_written(
+    world: World  # noqa: F811
+) -> None:
+    await world.add()
+    world.vault.paste(short_term(world.clock))
+    # Not something API Management is known to do. If it ever names the version it read, that's
+    # better proof, and never a reason to think that it reads something else.
+    world.apim.secret = SECRET_URI.replace("mosaic-", "MOSAIC-") + "/" + "a" * 32
+    newest = world.vault.versions[-1]
+    world.vault.versions[-1] = SecretVersion(newest.value, "a" * 32, newest.created_at)
+    world.apim.last_read = START + timedelta(seconds=5)
+    await world.service.run_once()
+    assert await world.status() == BedrockKeyStatus.CURRENT
+
+
+async def test_a_gateway_on_another_version_is_asked_and_not_believed(
+    world: World  # noqa: F811
+) -> None:
+    await world.add()
+    world.vault.paste(short_term(world.clock))
+    world.apim.prompt = False
+    world.apim.secret = SECRET_URI + "/" + "b" * 32
+    world.apim.last_read = START + timedelta(seconds=5)
+    await world.service.run_once()
+    view = await world.view()
+    assert view.gateways[0].read_since_stored is False
+    assert view.status == BedrockKeyStatus.WAITING_FOR_GATEWAY
+    assert len(world.apim.asked) == 1
 
 
 async def test_a_renewal_someone_overtook_isnt_reported_as_done(world: World) -> None:  # noqa: F811

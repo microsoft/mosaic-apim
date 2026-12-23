@@ -130,16 +130,17 @@ class KeyVaultSecretWriter:
                     headers={"Authorization": f"Bearer {token}"},
                     json=body,
                 )
-        except TimeoutError:
-            raise UpstreamError(
-                f"Key Vault {secret.vault_name} took too long to answer, so MOSAIC can't tell "
-                "whether it stored the API key. Check the key before trying again.",
-                details={"vault": secret.vault_name},
-            ) from None
-        except httpx.HTTPError:
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            # The request never left, which is the only time this is certain.
             raise UpstreamError(
                 f"MOSAIC couldn't reach Key Vault {secret.vault_name} to store the API key. "
                 "Nothing was stored. Try again.",
+                details={"vault": secret.vault_name},
+            ) from None
+        except (TimeoutError, httpx.HTTPError):
+            raise UpstreamError(
+                f"MOSAIC lost touch with Key Vault {secret.vault_name} while storing the API key, "
+                "so it can't tell whether it stored it. Check the key before trying again.",
                 details={"vault": secret.vault_name},
             ) from None
         # The response repeats the value, so nothing is read from it but its status.

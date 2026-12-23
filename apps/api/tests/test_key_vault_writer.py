@@ -18,6 +18,13 @@ KEY = "fictional-key-VALUE-never-logged-1234"
 VAULT_URI = "https://kv-contoso-ai.vault.azure.net"
 
 
+def _fails_with(error: type[httpx.TransportError]) -> Any:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise error(f"about {KEY}", request=request)
+
+    return handler
+
+
 class TestWriter:
     def writer(self, handler: Any) -> KeyVaultSecretWriter:
         return KeyVaultSecretWriter(
@@ -25,6 +32,29 @@ class TestWriter:
             f"{VAULT_URI}/",
             client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
         )
+
+    @pytest.mark.parametrize("error", [
+        httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout,
+    ])
+    async def test_a_request_that_never_left_stored_nothing(
+        self, error: type[httpx.TransportError]
+    ) -> None:
+        writer = self.writer(_fails_with(error))
+        with pytest.raises(UpstreamError, match="Nothing was stored") as failed:
+            await writer.put(writer.new_secret("mosaic-apikey-x-0a1b2c3d"), SecretStr(KEY), tags={})
+        assert KEY not in str(failed.value)
+
+    @pytest.mark.parametrize("error", [
+        httpx.ReadTimeout, httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError,
+    ])
+    async def test_a_lost_answer_is_never_called_nothing_stored(
+        self, error: type[httpx.TransportError]
+    ) -> None:
+        writer = self.writer(_fails_with(error))
+        with pytest.raises(UpstreamError, match="can't tell whether it stored") as failed:
+            await writer.put(writer.new_secret("mosaic-apikey-x-0a1b2c3d"), SecretStr(KEY), tags={})
+        assert "Nothing was stored" not in str(failed.value)
+        assert KEY not in f"{failed.value} {failed.value.details}"
 
     @pytest.mark.parametrize("status", [301, 302, 307])
     async def test_a_redirect_never_counts_as_a_stored_key(self, status: int) -> None:

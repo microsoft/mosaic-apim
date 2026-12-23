@@ -611,6 +611,9 @@ class BedrockKeyService:
                 raise _Overtaken(
                     "key", "Someone replaced this key while MOSAIC was making one."
                 )
+            # Before the plan is saved too: once the lease may be someone else's, saving one could
+            # replace theirs, or keep a role taken for nothing.
+            await self._keep(endpoint.tenant_id, leases, written=False)
             if turn_on is not None:
                 pending = PendingTurnOn(
                     renewal_id=str(made.facts.renewal_id),
@@ -626,7 +629,6 @@ class BedrockKeyService:
                 MODEL_ENDPOINT_TAG: endpoint.id,
                 RENEWAL_TAG: str(made.facts.renewal_id),
             }
-            await self._keep(endpoint.tenant_id, leases, written=False)
             failed: DomainError | None = None
             try:
                 await self._key_store.put(
@@ -961,7 +963,7 @@ class BedrockKeyService:
         if gateway is None:
             return item
         client = self._client_factory(gateway.arm_resource())
-        item = await self._read_named_value(client, item, secret)
+        item = await self._read_named_value(client, item, secret, key.version)
         now = self._clock()
         if item.waiting_since is not None and item.read_since(item.waiting_since):
             # It read a key stored before this one, so the wait for this one starts with it.
@@ -998,14 +1000,18 @@ class BedrockKeyService:
                 "request_error": "This gateway's management API didn't accept the request."
             })
         asked = item.model_copy(update={"requested_at": now, "request_error": None})
-        asked = await self._read_named_value(client, asked, secret)
+        asked = await self._read_named_value(client, asked, secret, key.version)
         return (
             asked.model_copy(update={"waiting_since": None, "old_key_ends": None})
             if asked.read_since(key.stored_at) else asked
         )
 
     async def _read_named_value(
-        self, client: ApimClient, item: GatewayKeyEvidence, secret: KeyVaultSecretId | None
+        self,
+        client: ApimClient,
+        item: GatewayKeyEvidence,
+        secret: KeyVaultSecretId | None,
+        version: str | None,
     ) -> GatewayKeyEvidence:
         now = self._clock()
         try:
@@ -1023,10 +1029,13 @@ class BedrockKeyService:
                 "observed_at": now,
                 "observe_error": "This gateway didn't say which Key Vault secret it reads.",
             })
-        if named != secret:
-            # Its reads are of another secret, or of one fixed version of this one.
+        # Key Vault doesn't tell upper case from lower in a secret's name.
+        other_secret = named.versionless.casefold() != secret.versionless.casefold()
+        if other_secret or named.version not in {None, version}:
+            # Its reads are of another secret, or of another version of this one, which asking it
+            # to read again may still change.
             return item.model_copy(update={
-                "observed_at": now, "observe_error": None, "other_secret": True,
+                "observed_at": now, "observe_error": None, "other_secret": other_secret,
                 "last_read_at": None, "read_error": None,
             })
         last = vault.get("lastStatus") if isinstance(vault, dict) else None

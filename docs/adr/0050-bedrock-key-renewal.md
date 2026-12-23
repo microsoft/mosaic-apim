@@ -150,6 +150,9 @@ These need an approved test with a non-production AWS account and gateway:
 - that the permissions policy for `bedrock-mantle` is right, because AWS publishes no example;
 - that API Management takes a key of about 2,000 characters from Key Vault;
 - how soon a requested refresh lands;
+- what API Management reports as a named value's secret identifier. MOSAIC expects the one it wrote. It
+  accepts other upper and lower case, and the version it knows. Any other name would make every gateway
+  show **Apply again**;
 - whether counting tokens on `bedrock-mantle` is charged.
 
 ## Alternatives considered
