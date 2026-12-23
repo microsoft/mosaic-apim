@@ -516,6 +516,69 @@ class TestSignIn:
             await sign_in.session(AwsRole.parse(ROLE, region="us-east-1"), region="us-east-1",
                                   name="x")
 
+    async def test_renewal_sends_one_request_as_soon_as_it_has_the_token(
+        self, world: World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only reading a model list has something to check in between."""
+
+        await world.add()
+        world.vault.paste(LONG_TERM_KEY)
+        world.clock.forward(minutes=1)
+        steps: list[Any] = []
+        answer, handle = Entra.get_token, world.aws.handler
+
+        async def token(self: Entra, *scopes: str, **options: Any) -> AccessToken:
+            steps.append("token")
+            return await answer(self, *scopes, **options)
+
+        def aws(request: httpx.Request) -> httpx.Response:
+            if request.url.host.startswith("sts."):
+                steps.append((
+                    request.method, str(request.url), request.headers["accept"],
+                    dict(httpx.QueryParams(request.content.decode())),
+                ))
+            return handle(request)
+
+        monkeypatch.setattr(Entra, "get_token", token)
+        world.http = httpx.AsyncClient(transport=httpx.MockTransport(aws))
+        world.service = world.start()
+        await world.service.turn_on(ACTOR, "endpoint-east", ROLE)
+        assert steps == ["token", (
+            "POST", "https://sts.us-east-1.amazonaws.com/", "application/xml", {
+                "Action": "AssumeRoleWithWebIdentity",
+                "Version": "2011-06-15",
+                "RoleArn": ROLE,
+                "RoleSessionName": "mosaic-bedrock-ndpoint-east",
+                "WebIdentityToken": ENTRA_TOKEN,
+                "DurationSeconds": "43200",
+            },
+        )]
+
+    async def test_a_check_that_refuses_stops_the_request_to_aws(self) -> None:
+        steps: list[str] = []
+
+        class Credential(Entra):
+            async def get_token(self, *scopes: str, **options: Any) -> AccessToken:
+                steps.append("token")
+                return await super().get_token(*scopes, **options)
+
+        def aws(_request: httpx.Request) -> httpx.Response:
+            steps.append("aws")
+            return httpx.Response(500)
+
+        async def refuse() -> None:
+            steps.append("check")
+            raise ConflictError("Turned off meanwhile.")
+
+        sign_in = AwsRoleSignIn(
+            cast(AsyncTokenCredential, Credential()), audience="api://AzureADTokenExchange",
+            client=httpx.AsyncClient(transport=httpx.MockTransport(aws)),
+        )
+        with pytest.raises(ConflictError, match="Turned off meanwhile"):
+            await sign_in.session(AwsRole.parse(ROLE, region="us-east-1"), region="us-east-1",
+                                  name="x", allow=refuse)
+        assert steps == ["token", "check"]
+
 
 class TestTurningOn:
     async def test_the_first_key_goes_through_all_five_steps(self, world: World) -> None:

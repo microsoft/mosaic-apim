@@ -1330,8 +1330,17 @@ class DemoAws:
             "api://AzureADTokenExchange", "6e3f8d2a-9b4c-4d0e-a1f2-a3b4c5d6e7f8",
         )
 
-    async def session(self, role: AwsRole, *, region: str, name: str) -> AwsRoleSession:
+    async def session(
+        self,
+        role: AwsRole,
+        *,
+        region: str,
+        name: str,
+        allow: Callable[[], Awaitable[None]] | None = None,
+    ) -> AwsRoleSession:
         del region, name
+        if allow is not None:
+            await allow()
         return AwsRoleSession(
             AwsSessionCredentials(
                 "DEMOACCESSKEYNOTREAL", "demo-secret-not-real", "demo-session-not-real",
