@@ -102,10 +102,11 @@ inventory. For the job step by step, see
 | Azure OpenAI or Foundry in commercial Azure, registered by resource ID | On request, and [on a schedule](model-onboarding.md) if you turn that on | The account, its models and its deployments, from Azure Resource Manager. **Reader** on the account for MOSAIC's identity or the chosen connection |
 | The same in Azure Government | On request only | The same three reads, from Azure Government's own Resource Manager. **Reader** on the account for the [Government connection](azure-government.md#configure-a-management-connection)'s service principal |
 | Azure OpenAI or Foundry reached with an API key | No | You declare its deployments. The key can't list them |
-| Anthropic API, OpenAI API, AWS Bedrock, Google Vertex AI | No | You declare the model IDs |
+| Anthropic API, OpenAI API | On request only, once you [turn it on](#read-a-providers-model-list) for the endpoint | The provider's model list, with the endpoint's own API key. No other permission |
+| AWS Bedrock, Google Vertex AI | No | You declare the model IDs |
 | OpenAI-compatible | No | You declare the model IDs. MOSAIC never contacts the endpoint |
 
-**Reader** is the role syncing the endpoint already needs, so discovery asks for nothing more. A
+**Reader** is the role syncing the endpoint already needs, so Azure discovery asks for nothing more. A
 Foundry project uses its parent account. An endpoint MOSAIC can't read doesn't show **Model
 discovery**, and the API says why. [#188](https://github.com/microsoft/mosaic-apim/issues/188) tracks
 the others, and [this ADR](adr/0049-discovery-sources.md) has the reasons.
@@ -113,6 +114,42 @@ the others, and [this ADR](adr/0049-discovery-sources.md) has the reasons.
 Azure Government discovery has been tested with test doubles, not against a live account. What an
 account lists there can differ from commercial Azure. MOSAIC shows what the account returns and never
 fills in a version from another cloud.
+
+### Read a provider's model list
+
+An Anthropic API or OpenAI API endpoint serves the models you declare. MOSAIC can also show what the
+provider lists, so you can see a new model, a retirement date, or an ID you mistyped. It's off until an
+administrator turns it on for the endpoint.
+
+1. Open the endpoint, choose **Model discovery**, and turn on **Let MOSAIC read Anthropic's model list**,
+   or OpenAI's. MOSAIC says what is sent and kept, and asks you to confirm.
+2. Choose **Discover changes**. Each model says whether it's **Listed by** the provider, **Declared by
+   you**, or both.
+3. Open a model to [save a draft](#onboarding-drafts). To serve it, declare it on the endpoint.
+
+| | |
+| --- | --- |
+| **What is sent** | The endpoint's API key, to the provider's own address, in the request [Check key](#check-key) sends. It lists models and runs none. A long list takes more than one request |
+| **When** | Only when an administrator chooses **Discover changes**. Never on a schedule |
+| **What MOSAIC keeps from Anthropic** | Each model's ID, name and status, and its release, deprecation and retirement dates |
+| **What MOSAIC keeps from OpenAI** | Each model's ID, and its release and shutdown dates. A fine-tuned model's ID can include your organization's name |
+| **What it doesn't keep** | Anything else in the answer, and every response header |
+
+- **A listed model isn't proof that this key can call it.** Neither provider says its list is limited to
+  what one key may use.
+- **Nothing follows from a read.** It doesn't declare, publish or remove a model, and a model that leaves
+  the list changes nothing you declared. What it finds isn't under **New models**, sends no notification,
+  and can't be used by a [policy](model-onboarding.md).
+- **Not on the list as written** means only that. The ID may be an alias the provider accepts, or a
+  mistake. IDs match exactly, capitals included.
+- **An incomplete list changes nothing.** The page keeps the last complete one, with its time.
+- **Turning it off** stops reads and keeps the last list, with its time. **Removing the endpoint** deletes
+  its lists and drafts, and the audit entry says how many.
+
+Turning it on or off is in the audit trail with who did it, and so is every read. Through the API, send
+`PATCH /api/v1/model-endpoints/{id}` with `readModelList` set to `true` or `false`, on its own.
+
+This has been tested with test doubles. No list has been read from Anthropic or OpenAI.
 
 ### What each version shows
 
@@ -170,8 +207,8 @@ The routes are under `/api/v1/model-endpoints/{id}/model-lifecycle` and need the
 A save names the read it was based on (`evidenceRunId`, `evidenceDigest`) and the draft revision it
 replaces (`expectedRevision`). It's refused if either has moved on.
 
-Removing a registration hides its discovery records, and registering the account again starts a new
-baseline.
+Removing an Azure registration hides its discovery records, and registering the account again starts a
+new baseline. Removing an endpoint reached with an API key deletes them.
 
 To have MOSAIC read the catalog on a schedule, tell administrators what is new, and prepare the
 deployment, see [Onboard new models](model-onboarding.md). A read here and a scheduled one save the
@@ -730,7 +767,8 @@ What MOSAIC does with it:
 - **It tells endpoints apart by name.** Every Anthropic customer shares one host, and a key belongs to
   one workspace. Register one endpoint for each workspace, such as production and development, and
   give each its own name.
-- **It sends the key to Anthropic only when you choose Check key.** See [Check key](#check-key).
+- **It sends the key to Anthropic only when you ask.** That's [Check key](#check-key) and, where you turn
+  it on, [reading Anthropic's model list](#read-a-providers-model-list).
 - **It keeps callers in your workspace.** The gateway removes any key and any `anthropic-workspace-id`
   header a caller sends.
 - **It accepts only Anthropic's host.** Any other address, port or path is refused, because the
@@ -810,10 +848,11 @@ What MOSAIC does with the endpoint:
 
 - **It tells endpoints apart by name.** Projects share an address. Register one endpoint for each
   project, such as production and development, and give each its own name.
-- **It sends the key to OpenAI only when you choose Check key.** It works
+- **It sends the key to OpenAI only when you ask.** **Check key** works
   [as it does for Anthropic](#check-key): one request that lists models and runs none, sent by MOSAIC and
   not your gateway. A good answer means that OpenAI accepts the key. It isn't proof that the key may
-  call a particular model.
+  call a particular model. Where you turn it on, MOSAIC can also
+  [read OpenAI's model list](#read-a-providers-model-list).
 - **It explains a refusal, and doesn't stop you from publishing.** With HTTP 401, the key may be wrong,
   turned off, or from a project in another region. With HTTP 403, the key may not be allowed to list
   models, and could still be able to call one.

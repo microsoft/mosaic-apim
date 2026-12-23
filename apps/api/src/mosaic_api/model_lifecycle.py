@@ -5,8 +5,9 @@ A :class:`LifecycleSource` reads one kind of provider account and returns a
 every provider.
 """
 
-from datetime import datetime
-from typing import Literal, NamedTuple, Protocol, Self
+from collections.abc import Awaitable, Callable
+from datetime import date, datetime
+from typing import TYPE_CHECKING, Literal, NamedTuple, Protocol, Self
 from uuid import UUID
 
 from pydantic import Field, model_validator
@@ -14,6 +15,9 @@ from pydantic import Field, model_validator
 from mosaic_api.clouds import AzureCloud
 from mosaic_api.domain import Entity, ModelEndpoint, ModelProvider, MosaicModel, _unset
 from mosaic_api.model_deployments import DeploymentModelRef
+
+if TYPE_CHECKING:
+    from mosaic_api.services.directory import Actor
 
 DISCOVERY_RULES_REVISION = "model-lifecycle/1"
 DiscoveryStatus = Literal["running", "complete", "partial", "failed", "interrupted"]
@@ -40,6 +44,11 @@ class CatalogListing(MosaicModel):
     capabilities: list[str] = Field(default_factory=list)
     sku_names: list[str] | None = None
     is_default_version: bool = False
+    # What a keyed provider's list says about a model. Unset where it doesn't say.
+    display_name: str | None = None
+    released_on: date | None = None
+    deprecated_on: date | None = None
+    retires_on: date | None = None
 
 
 class ObservedDeployment(MosaicModel):
@@ -59,6 +68,17 @@ class SourceReading(MosaicModel):
     catalog_error: str | None = None
     deployments: list[ObservedDeployment] | None = None
     deployment_error: str | None = None
+    # What the reader should know about a complete read.
+    notes: list[str] = Field(default_factory=list)
+    # Raises ``DomainError`` if the read may no longer be used. Awaited while it's being saved.
+    confirm: Callable[[], Awaitable[None]] | None = Field(default=None, exclude=True, repr=False)
+
+
+class DeletedLists(NamedTuple):
+    """How much a removal deleted. Never what it was."""
+
+    reads: int = 0
+    drafts: int = 0
 
 
 class DiscoveryPath(NamedTuple):
@@ -84,7 +104,11 @@ class LifecycleSource(Protocol):
         """The account a supported endpoint points at, without reading the provider."""
         ...
 
-    async def read(self, endpoint: ModelEndpoint) -> SourceReading:
+    def admit(self, actor: "Actor", endpoint: ModelEndpoint) -> None:
+        """Raise ``DomainError`` if this actor may not have this endpoint read now."""
+        ...
+
+    async def read(self, actor: "Actor", endpoint: ModelEndpoint) -> SourceReading:
         """Read the catalog and deployments. Raise ``DomainError`` if the account is unusable."""
         ...
 
@@ -139,6 +163,12 @@ class DiscoveryRow(Entity):
     introduces: Literal["model", "version"] | None = Field(default=None, exclude_if=_unset)
     # Deployment types a version gained since the baseline. Like ``new``, they stay on.
     added_sku_names: list[str] = Field(default_factory=list, exclude_if=_unset)
+    display_name: str | None = Field(default=None, exclude_if=_unset)
+    released_on: date | None = Field(default=None, exclude_if=_unset)
+    deprecated_on: date | None = Field(default=None, exclude_if=_unset)
+    retires_on: date | None = Field(default=None, exclude_if=_unset)
+    # Whether it gained a retirement date since the first read. Like ``new``, it stays on.
+    retirement_added: bool = Field(default=False, exclude_if=_unset)
 
 
 class ProposalContext(MosaicModel):
@@ -205,6 +235,11 @@ class ProposalSummary(MosaicModel):
     pools: list[LifecyclePool] = Field(default_factory=list)
     context_revision: int = 0
     context_status: ContextStatus = "notSaved"
+    display_name: str | None = None
+    released_on: date | None = None
+    deprecated_on: date | None = None
+    retires_on: date | None = None
+    retirement_added: bool = False
 
 
 class ProposalList(MosaicModel):
@@ -229,3 +264,10 @@ class ProposalDetail(ProposalSummary):
 
 
 LifecycleRecord = DiscoveryHead | DiscoveryRun | DiscoveryRow | SavedProposalContext
+LIFECYCLE_ENTITY_TYPES = (
+    "modelDiscoveryHead",
+    "modelDiscoveryRun",
+    "modelDiscoveryRow",
+    "modelProposalContext",
+)
+

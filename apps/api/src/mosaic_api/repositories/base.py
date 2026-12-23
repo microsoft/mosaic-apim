@@ -49,7 +49,12 @@ from mosaic_api.domain import (
 )
 from mosaic_api.environments import EnvironmentCatalog, EnvironmentUsage
 from mosaic_api.model_deployments import ModelDeploymentPlan, ModelDeploymentRun
-from mosaic_api.model_lifecycle import DiscoveryRow, LifecycleRecord, SavedProposalContext
+from mosaic_api.model_lifecycle import (
+    DeletedLists,
+    DiscoveryRow,
+    LifecycleRecord,
+    SavedProposalContext,
+)
 from mosaic_api.model_pools import ModelPool
 from mosaic_api.notifications import NotificationEvent
 from mosaic_api.observed import ObservedEndpointEntity, ObservedEntity
@@ -446,6 +451,13 @@ class ModelLifecycleRepository(Protocol):
     async def list_proposal_contexts(
         self, tenant_id: str, endpoint_id: str
     ) -> list[SavedProposalContext]: ...
+
+    async def delete_lifecycle(self, tenant_id: str, endpoint_id: str) -> DeletedLists:
+        """Delete every read, version and draft recorded for one endpoint.
+
+        Safe to repeat: after an interruption, it deletes and counts what is left.
+        """
+        ...
 
     async def save_lifecycle(
         self, records: list[LifecycleRecord], audit: AuditEvent | None = None
