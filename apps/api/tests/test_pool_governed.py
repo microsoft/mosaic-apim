@@ -5,6 +5,7 @@ first, installs the reviewed policy, and only then turns on what that policy all
 leaves the pool with no more access than its last applied snapshot allowed (ADR 0024).
 """
 
+import xml.etree.ElementTree as ET
 from typing import Any
 from uuid import uuid4
 
@@ -60,6 +61,8 @@ from test_model_pools import (
     _edit,
     _gpt4o,
     _interrupt,
+    _member,
+    _model,
     _policy,
 )
 
@@ -658,6 +661,32 @@ async def test_a_failed_later_apply_restores_the_last_safe_snapshot(
     assert (await governed.entitlement(first.id)).binding is not None
     assert (await governed.entitlement(second.id)).binding is None
     assert await governed.service.get_lock_owner(ACTOR, pool.id) is None
+
+
+async def test_a_live_pool_drained_to_one_deployment_keeps_its_callers(
+    governed: GovernedEstate,
+) -> None:
+    """A gateway refused this policy, and the restore after it, so every call was refused."""
+
+    pool = await governed.create("OpenAI", _gpt4o("aoai-east", "aoai-sweden"))
+    pool = await governed.update(pool.id, governed_access=ModelAccessSettings())
+    grant = await governed.grant(pool, await governed.principal("Ada"))
+    await governed.publish(pool.id)
+    key = entitlement_key_name(pool, grant)
+    await governed.issue_key(pool.id, key)
+
+    drained = _member("aoai-sweden", "gpt-4o", drained=True)
+    await governed.update(pool.id, models=[_model(_member("aoai-east", "gpt-4o"), drained)])
+    run = await governed.publish(pool.id)
+
+    assert (run.status, run.errors) == (PublishRunStatus.SUCCEEDED, [])
+    applied = await governed.pool(pool.id)
+    assert (applied.status, applied.access_state) == (PublicationStatus.PUBLISHED, "applied")
+    live = ET.fromstring(_policy(governed.apim, _api_policy(pool)))
+    assert [step.tag for step in live.findall("backend/*")] == ["retry"]
+    assert live.find("inbound/return-response") is None
+    assert governed.apim.written[f"subscriptions/{key}"]["properties"]["state"] == "active"
+    assert (await governed.entitlement(grant.id)).binding is not None
 
 
 async def test_a_restore_that_fails_leaves_the_pool_denied(governed: GovernedEstate) -> None:

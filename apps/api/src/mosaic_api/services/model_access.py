@@ -58,6 +58,10 @@ logger = structlog.get_logger()
 # minute is generous; a holder that stalls past it can't overwrite newer state, because its
 # writes carry etags and apply re-checks the environment verdict under its own publication lock.
 SCOPE_LEASE_SECONDS = 60.0
+# How long one check (or renewal) and one write may take while a lease guards them. Together they
+# end before the lease can, so a stalled one gives up while nobody else can have taken over.
+LEASED_CHECK_SECONDS = 20.0
+LEASED_WRITE_SECONDS = 30.0
 SCOPE_LEASE_ATTEMPTS = 5
 SCOPE_LEASE_BACKOFF_SECONDS = 0.1
 
@@ -72,6 +76,12 @@ def gateway_mutation_scope(gateway_id: str) -> str:
 
 def endpoint_mutation_scope(endpoint_id: str) -> str:
     return f"endpoint:{endpoint_id}"
+
+
+def model_list_scope(endpoint_id: str) -> str:
+    """Held to save what a provider listed for an endpoint, and to remove the endpoint."""
+
+    return f"modelList:{endpoint_id}"
 
 
 @dataclass(frozen=True)
@@ -329,6 +339,26 @@ async def scope_lease(
             logger.warning(
                 "scope_lease_not_released", scope=scope, error_type=type(error).__name__
             )
+
+
+async def keep_lease(
+    repository: GatewayRepository, tenant_id: str, scope: str, owner: str
+) -> None:
+    """Renew a lease just before a write it guards. Raises if it ran out, so nothing is written.
+
+    An expired lease can't be renewed, so success also means nobody else has held it since.
+    """
+
+    try:
+        async with asyncio.timeout(LEASED_CHECK_SECONDS):
+            await repository.renew_scope_lease(
+                tenant_id, scope, owner, lease_seconds=SCOPE_LEASE_SECONDS
+            )
+    except (ConflictError, TimeoutError) as error:
+        raise ConflictError(
+            "This took too long, so MOSAIC stopped before changing anything more. Try again.",
+            details={"scope": scope},
+        ) from error
 
 
 @asynccontextmanager
