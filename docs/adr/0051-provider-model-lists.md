@@ -1,4 +1,4 @@
-# ADR: Reading a provider's model list with the endpoint's API key
+# ADR 0051: Reading a provider's model list with the endpoint's API key
 
 **Status:** Accepted. Tested offline against test doubles written from the providers' documentation. No
 list has been read from Anthropic or OpenAI.

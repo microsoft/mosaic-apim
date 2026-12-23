@@ -582,6 +582,7 @@ async def test_automation_is_refused_twice(world: ListWorld) -> None:
     [
         (b"not json", "wasn't a list"),
         (b"[]", "wasn't a list"),
+        (b'{"data":' + b"[" * 200_000, "wasn't a list"),
         (b'{"data": {}}', "wasn't a list"),
         (b'{"data": [{"display_name": "No ID"}]}', "without an ID"),
         (b'{"data": [], "has_more": true}', "next page"),
@@ -592,7 +593,7 @@ async def test_automation_is_refused_twice(world: ListWorld) -> None:
         (b'{"data": [], "has_more": true, "last_id": "a"}', "next page"),
     ],
     ids=[
-        "notJson", "notAnObject", "noList", "noId", "noCursor", "oddFlag", "badDate", "tooLarge",
+        "notJson", "notAnObject", "tooDeep", "noList", "noId", "noCursor", "oddFlag", "badDate", "tooLarge",
         "loop",
     ],
 )

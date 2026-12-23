@@ -199,7 +199,8 @@ class ModelListReader:
             )
         try:
             page = json.loads(bytes(body))
-        except ValueError:
+        except (ValueError, RecursionError):
+            # Not JSON, or nested too deeply to be a list of models.
             page = None
         if not isinstance(page, dict):
             raise IncompleteModelList(f"{provider}'s answer wasn't a list of models.")

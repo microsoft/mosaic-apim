@@ -172,7 +172,7 @@ A self-hosted model costs GPU time, not tokens, so MOSAIC takes only a
 - **If it lists models to an API key,** it needs no source of its own. Describe the list beside its key
   check, as `integrations/openai_key_check.py` does, and add it to `MODEL_LISTS` in
   `integrations/provider_list_source.py`. Parse only what MOSAIC may keep
-  ([ADR](adr/next-provider-model-lists.md)).
+  ([ADR](adr/0051-provider-model-lists.md)).
 - **To read it on a schedule and report new models,** also add its `kind` and cloud to `WATCHED_PATHS`
   in `model_onboarding.py`. That turns on [new-model events, notifications and
   policies](model-onboarding.md) for it, so it's a decision of its own

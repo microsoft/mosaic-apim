@@ -47,7 +47,7 @@ catalog from public prices, from another cloud, or from a gateway that already w
 
 | Path | Now | What it's waiting for |
 | --- | --- | --- |
-| Anthropic API, OpenAI API | Read when an administrator asks, on endpoints where that is turned on. Not watched | Nothing. See [Reading a provider's model list](next-provider-model-lists.md) |
+| Anthropic API, OpenAI API | Read when an administrator asks, on endpoints where that is turned on. Not watched | Nothing. See [Reading a provider's model list](0051-provider-model-lists.md) |
 | Azure reached with an API key | Declared | The same rule, in a slice of its own. A key lists the models a resource offers, not its deployments ([ADR 0018](0018-key-authenticated-backends.md)) |
 | AWS Bedrock | Declared | A source that uses AWS permissions. MOSAIC holds a key for calling models, which doesn't list them |
 | Google Vertex AI | Declared | The live proof its publishing waits for ([#130](https://github.com/microsoft/mosaic-apim/issues/130)) |

@@ -3,7 +3,7 @@
 **Status:** Accepted. Tested offline against doubles of Key Vault and API Management. No call has been
 made to Anthropic.
 
-**Changed by:** [Reading a provider's model list](next-provider-model-lists.md). Where an administrator
+**Changed by:** [Reading a provider's model list](0051-provider-model-lists.md). Where an administrator
 turns it on, MOSAIC may also read and keep part of Anthropic's list. **Check key** still doesn't.
 
 **Builds on:** [ADR 0034](0034-next-model-providers.md), which chose this provider,
