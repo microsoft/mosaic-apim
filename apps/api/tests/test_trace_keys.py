@@ -25,7 +25,7 @@ from test_access_policy import _publication as _model_publication
 from test_access_policy import _snapshot as _model_snapshot
 from test_attribution_policy import KINDS, POLICIES, Kind, _everything
 from test_external_chat_publishing import _publication, _snapshot
-from test_runtime_usage_policy import _model, _server
+from test_runtime_usage_policy import _model, _private, _server
 from test_vertex_publishing import _vertex_publication
 
 
@@ -91,7 +91,7 @@ def test_every_kind_of_grant_is_traced_with_listed_keys_once(kind: Kind) -> None
     assert {"attribution", "deny"} <= {found for found, _ in traces}
 
 
-@pytest.mark.parametrize("render", [_model, _server])
+@pytest.mark.parametrize("render", [_model, _private, _server])
 def test_a_self_hosted_gateways_traces_use_listed_keys_once(render: type) -> None:
     policies = render()
     traces = _written(policies.fragment, policies.api)

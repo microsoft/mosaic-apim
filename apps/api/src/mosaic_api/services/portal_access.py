@@ -599,7 +599,10 @@ class PortalAccessService:
             gateway_id=publication.gateway_id,
             endpoint=f"{str(url).rstrip('/')}/{publication.api_path.strip('/')}",
             self_hosted=True if publication.is_self_hosted() else None,
-            api_version=SELF_HOSTED_CHAT_API_VERSION if publication.is_self_hosted() else None,
+            api_version=(
+                SELF_HOSTED_CHAT_API_VERSION
+                if publication.is_self_hosted() and publication.private_backend is None else None
+            ),
             deployment_name=publication.deployment_name,
             tenant_id=actor.tenant_id,
             # The route decides, not the caller's role: an administrator reading their own grant

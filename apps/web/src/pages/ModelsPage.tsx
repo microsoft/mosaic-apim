@@ -45,6 +45,10 @@ import { DeclarationFields, DeclaredDeploymentsCard, StoredKeyActions } from '..
 import { DeploymentPoolsCell, EndpointPoolsCard } from '../components/EndpointPools'
 import { poolsByDeployment, useEndpointPools } from '../endpoint-pools'
 import { GuidedRelease, GuidedReleaseProgress } from '../components/GuidedRelease'
+import { ApprovedServerPanel, SelfHostedModelFields } from '../components/SelfHostedModels'
+import {
+  blankSelfHostedDraft, protectionSummary, selfHostedRegistration, SERVER_LABELS, type SelfHostedDraft,
+} from '../self-hosted-model'
 import {
   BoundaryNotice, ExternalEndpointGuidance, ExternalEndpointReadiness, VertexEndpointFields,
 } from '../components/ExternalEndpointFields'
@@ -147,6 +151,10 @@ function providerLabel(provider: string): string {
   return Object.hasOwn(providerLabels, provider) ? providerLabels[provider as ModelProvider] : provider
 }
 
+function endpointProviderLabel(endpoint: ModelEndpoint): string {
+  return endpoint.selfHosted ? `${SERVER_LABELS[endpoint.selfHosted.server]}, self-hosted` : providerLabels[endpoint.provider]
+}
+
 function supportsModelDeployment(endpoint: ModelEndpoint): boolean {
   return Boolean(endpoint.azureResourceId && endpoint.authMode === 'managedIdentity'
     && ['azureOpenAi', 'azureAiFoundry'].includes(endpoint.provider))
@@ -163,7 +171,10 @@ const REGISTRATION_REFUSED = "MOSAIC didn't register this endpoint"
 // Registering by resource ID is the default. The key path is the explicit alternative for a
 // resource MOSAIC's managed identity can't reach, such as one in another Microsoft Entra tenant.
 // AWS Bedrock is reached with a Bedrock API key the same way, and served only through model pools.
+// A self-hosted server is on the customer's own network, so it's registered with the one gateway
+// approved to call it.
 type RegistrationMode = 'azure' | 'key' | 'bedrock' | 'compatible' | 'vertex' | 'anthropic' | 'openai'
+  | 'selfHosted'
 
 const BEDROCK_HOSTS =
   'https://bedrock-runtime.<region>.amazonaws.com or https://bedrock-mantle.<region>.api.aws'
@@ -859,6 +870,7 @@ function AccessPanel({
         ? 'MOSAIC can read this endpoint'
         : 'MOSAIC cannot read this endpoint'
 
+  if (endpoint.selfHosted) return <ApprovedServerPanel endpoint={endpoint} />
   if (awaitsGatewayProof(endpoint)) return <ExternalEndpointReadiness endpoint={endpoint} />
 
   return (
@@ -1210,6 +1222,11 @@ function ModelEndpoints({ onMessage, onReview }: {
   ])
   const [anthropic, setAnthropic] = useState<AnthropicDraft>(blankAnthropicDraft)
   const [openAi, setOpenAi] = useState<OpenAiDraft>(blankOpenAiDraft)
+  const [selfHosted, setSelfHosted] = useState<SelfHostedDraft>(blankSelfHostedDraft)
+  const [selfHostedModels, setSelfHostedModels] = useState<DeclarationDraft[]>(() => [
+    blankDeclaration('openAiCompatible'),
+  ])
+  const [selfHostedChecked, setSelfHostedChecked] = useState(false)
   // On a phone the providers' tabs scroll sideways, so the chosen one is kept in view. It's found by
   // its value, because the tabs don't mark the new one as selected until after this has run.
   const providerTabs = useRef<HTMLDivElement>(null)
@@ -1294,7 +1311,9 @@ function ModelEndpoints({ onMessage, onReview }: {
       completeWorkspaceNavigation(() => workspace.close(endpoint.id))
       if (deployAfterRegistration && supportsModelDeployment(endpoint)) setDeploying(endpoint)
       setDeployAfterRegistration(false)
-      if (endpoint.provider === 'googleVertex' || endpoint.compatibleChat) {
+      if (endpoint.selfHosted) {
+        onMessage(`Registered ${endpoint.name}, and approved ${endpoint.selfHosted.runtimeName} to call ${endpoint.selfHosted.approval.address}. Nothing was called and nobody has access yet.`)
+      } else if (endpoint.provider === 'googleVertex' || endpoint.compatibleChat) {
         onMessage(`Saved ${endpoint.name}. Configuration only: no provider calls, gateway changes or access grants. Review publication eligibility before continuing.`)
       }
       await refresh()
@@ -1388,6 +1407,13 @@ function ModelEndpoints({ onMessage, onReview }: {
     event.preventDefault()
     if (register.isPending) return
     setRegisterOrigin('dialog')
+    if (mode === 'selfHosted') {
+      // Its environment is the gateway's, so there is none to choose.
+      setSelfHostedChecked(true)
+      const registration = selfHostedRegistration(selfHosted, name, selfHostedModels)
+      if (registration) register.mutate(registration)
+      return
+    }
     setEnvironmentTouched(true)
     if (!environment) return
     if (mode === 'azure') {
@@ -1596,6 +1622,9 @@ function ModelEndpoints({ onMessage, onReview }: {
       setBedrockDeclarations([blankDeclaration('awsBedrock')])
       setAnthropic(blankAnthropicDraft())
       setOpenAi(blankOpenAiDraft())
+      setSelfHosted(blankSelfHostedDraft())
+      setSelfHostedModels([blankDeclaration('openAiCompatible')])
+      setSelfHostedChecked(false)
     }
   }, [dialogOpen])
 
@@ -1652,7 +1681,7 @@ function ModelEndpoints({ onMessage, onReview }: {
             <span className={styles.primaryCell}>{endpoint.name}</span>
             <span className={styles.secondaryCell}>{endpoint.azureResourceId && !endpoint.detailEvidence?.providerConfirmedAt
               ? endpoint.detailEvidence ? 'Provider unconfirmed' : 'Provider confirmation not recorded'
-              : providerLabels[endpoint.provider]} · {usesDeclaredModels(endpoint) ? `${endpoint.declaredDeployments?.length ?? 0} declared models` : endpoint.lastSyncedAt ? `${endpoint.inventory.deployments} models` : 'Not synced'}</span>
+              : endpointProviderLabel(endpoint)} · {usesDeclaredModels(endpoint) ? `${endpoint.declaredDeployments?.length ?? 0} declared models` : endpoint.lastSyncedAt ? `${endpoint.inventory.deployments} models` : 'Not synced'}</span>
             <div className={styles.resourceBadges}><EndpointAccessBadge endpoint={endpoint} /><EnvironmentBadge azureCloud={endpoint.azureCloud ?? 'commercial'} environment={endpoint.environment} catalog={catalog.data} /></div>
           </div>}
           renderDetail={(endpoint) => <div key={endpoint.id} className={styles.selectedDetail}>
@@ -1661,11 +1690,11 @@ function ModelEndpoints({ onMessage, onReview }: {
             <dl className={styles.detailList}>
               <div><dt>Endpoint URL</dt><dd>{endpoint.endpoint}<EndpointFactEvidence endpoint={endpoint} field="endpoint" /></dd></div>
               {endpoint.azureResourceId && <div><dt>Azure resource ID</dt><dd>{endpoint.azureResourceId}</dd></div>}
-              <div><dt>Provider</dt><dd>{providerLabels[endpoint.provider]}<EndpointFactEvidence endpoint={endpoint} field="provider" /></dd></div>
+              <div><dt>Provider</dt><dd>{endpointProviderLabel(endpoint)}{!endpoint.selfHosted && <EndpointFactEvidence endpoint={endpoint} field="provider" />}</dd></div>
               <div><dt>Environment</dt><dd><EnvironmentBadge azureCloud={endpoint.azureCloud ?? 'commercial'} environment={endpoint.environment} catalog={catalog.data} /></dd></div>
               <div><dt>Recorded status</dt><dd><EndpointStatusBadge status={endpoint.status} /><Text block size={200}>Inventory/registration status, not proof of current gateway access.</Text></dd></div>
               <div><dt>Models</dt><dd>{usesDeclaredModels(endpoint) ? `${endpoint.declaredDeployments?.length ?? 0} declared` : endpoint.lastSyncedAt ? endpoint.inventory.deployments : 'Not synced'}</dd></div>
-              <div><dt>Authentication configuration</dt><dd>{endpoint.vertex
+              <div><dt>Authentication configuration</dt><dd>{endpoint.selfHosted ? protectionSummary(endpoint.selfHosted) : endpoint.vertex
                 ? endpoint.vertex.authMode === 'workloadIdentityFederation'
                   ? 'Keyless sign-in to Google' : 'Stored Google credential (not supported)'
                 : usesBackendKey(endpoint) ? 'API key from Key Vault' : endpoint.azureConnectionId ? 'Selected Azure connection' : 'Host managed identity'}</dd></div>
@@ -1686,7 +1715,7 @@ function ModelEndpoints({ onMessage, onReview }: {
                   aria-busy={recheck.isPending && recheck.variables === endpoint.id}
                 >{keyCheckCompany(endpoint.provider)
                   ? recheck.isPending && recheck.variables === endpoint.id ? 'Checking key…' : 'Check key'
-                  : recheck.isPending && recheck.variables === endpoint.id ? 'Checking access…' : awaitsGatewayProof(endpoint) ? 'Check configuration' : 'Check access'}</Button>
+                  : recheck.isPending && recheck.variables === endpoint.id ? 'Checking access…' : awaitsGatewayProof(endpoint) || endpoint.selfHosted ? 'Check configuration' : 'Check access'}</Button>
               </>}
               actions={[
                 { label: 'Edit endpoint', onClick: () => openEndpointEditor(endpoint) },
@@ -1870,6 +1899,8 @@ function ModelEndpoints({ onMessage, onReview }: {
           ? 'Registration saves the endpoint and its models without calling OpenAI. It does not publish a model, change API Management or grant access.'
           : mode === 'bedrock'
           ? 'Registration saves the endpoint and declared models without calling AWS. It does not publish a model, change API Management or grant access.'
+          : mode === 'selfHosted'
+          ? 'Register a model server you run on your own network, and approve the one gateway that may call it. Nothing is called, published or granted.'
           : mode === 'vertex' || mode === 'compatible'
           ? 'Save endpoint configuration and exact declarations only. No provider calls, deployment, gateway changes or access grants.'
           : 'Registration records and discovers the endpoint. It does not publish a model or change API Management.'}
@@ -1894,6 +1925,7 @@ function ModelEndpoints({ onMessage, onReview }: {
                     setEndpointUrlChecked(false)
                     setSecretUri('')
                     setEndpointUrl('')
+                    setSelfHostedChecked(false)
                   }}
                 >
                   <Tab value="azure">Azure AI</Tab>
@@ -1903,6 +1935,7 @@ function ModelEndpoints({ onMessage, onReview }: {
                   <Tab value="openai">OpenAI API</Tab>
                   <Tab value="vertex">Google Vertex AI</Tab>
                   <Tab value="compatible">OpenAI compatible</Tab>
+                  <Tab value="selfHosted">Self-hosted</Tab>
                 </TabList>
 
                 {mode === 'azure' && (
@@ -2145,6 +2178,13 @@ function ModelEndpoints({ onMessage, onReview }: {
                   </>
                 )}
 
+                {mode === 'selfHosted' && <>
+                  <SelfHostedModelFields draft={selfHosted} checked={selfHostedChecked} onChange={setSelfHosted} />
+                  <DeclarationFields drafts={selfHostedModels} provider="openAiCompatible"
+                    note="Enter each model’s exact ID, as the server lists it. You can declare more later."
+                    onChange={setSelfHostedModels} />
+                </>}
+
                 <Field label="Display name" hint={mode === 'anthropic'
                   ? 'Tells this workspace apart from others you register, because every one has the same address.'
                   : mode === 'openai'
@@ -2152,7 +2192,7 @@ function ModelEndpoints({ onMessage, onReview }: {
                     : undefined}>
                   <Input value={name} onChange={(_, data) => setName(data.value)} />
                 </Field>
-                <EnvironmentPicker
+                {mode !== 'selfHosted' && <EnvironmentPicker
                   catalog={catalog.data}
                   value={environment}
                   onChange={(value) => { setEnvironment(value); setEnvironmentTouched(true) }}
@@ -2160,7 +2200,7 @@ function ModelEndpoints({ onMessage, onReview }: {
                   label="Environment"
                   suggestion={suggestionEnvironment}
                   validationMessage={environmentTouched && !environment ? 'Choose an environment.' : undefined}
-                />
+                />}
 
                 {registerOrigin === 'dialog' && register.isError && (
                   <div ref={registerErrorRef} tabIndex={-1}>
@@ -2201,7 +2241,16 @@ function ModelEndpoints({ onMessage, onReview }: {
         onConfirm={() => removing && remove.mutate(removing)}
         onCancel={() => setRemoving(null)}
       >
-        {removing && keyCheckCompany(removing.provider) ? (
+        {removing?.selfHosted ? (
+          <>
+            <Text block>
+              MOSAIC deletes its record of this server, the{' '}
+              {plural(removing.declaredDeployments?.length ?? 0, 'model')} declared on it and its
+              approval for {removing.selfHosted.runtimeName}. Nothing changes on the server.
+            </Text>
+            <Text block>MOSAIC refuses while a model from it is still published.</Text>
+          </>
+        ) : removing && keyCheckCompany(removing.provider) ? (
           <>
             <Text block>
               MOSAIC deletes its record of this endpoint and the{' '}

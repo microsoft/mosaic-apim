@@ -57,7 +57,7 @@ export function GatewayRuntimePicker({ gateway, choice, onChange, runtimes, path
       Tools inherit their server’s gateway. You can attach it closed first; opening it to callers needs proof of local MCP traffic and OAuth discovery.
     </Text>}
     {path === 'model' && selected && !missing && <Text block size={200}>
-      Self-hosted publishing supports governed Azure OpenAI Chat Completions with Entra. You can attach the API closed first; opening it to callers needs proof from this runtime.
+      Self-hosted publishing supports governed Azure OpenAI Chat Completions, and model servers approved for this gateway, with Entra. You can attach the API closed first; opening it to callers needs proof from this runtime.
     </Text>}
   </>
 }

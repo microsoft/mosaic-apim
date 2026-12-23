@@ -81,6 +81,7 @@ function run(overrides: Partial<PublishRun> = {}): PublishRun {
 const api = {
   getEnvironmentCatalog: vi.fn(),
   listGateways: vi.fn(),
+  listSelfHostedGateways: vi.fn(),
   listPublishableModels: vi.fn(),
   createPublication: vi.fn(),
   createPublishPlan: vi.fn(),
@@ -206,6 +207,7 @@ describe('PublishModelDialog', () => {
       updatedAt: null,
     })
     api.listGateways.mockResolvedValue([gateway(), gateway({ id: 'gateway_2', name: 'Observe gateway', managementMode: 'observe' })])
+    api.listSelfHostedGateways.mockResolvedValue([])
     api.listPublishableModels.mockResolvedValue([publishableModel])
     api.createPublication.mockResolvedValue(publication)
     api.createPublishPlan.mockResolvedValue(plan)
@@ -257,6 +259,43 @@ describe('PublishModelDialog', () => {
     await user.click(screen.getByRole('button', { name: 'Apply reviewed plan' }))
     await screen.findByText('Unable to apply publication')
     expect(focused()).toHaveTextContent('Unable to apply publication')
+  })
+
+  it('publishes a private server’s model only through the gateway approved for it', async () => {
+    const user = userEvent.setup()
+    const developer = gateway({ azureCloud: 'commercial' })
+    developer.capabilities.skuName = 'Developer'
+    api.listGateways.mockResolvedValue([developer])
+    api.listSelfHostedGateways.mockResolvedValue(['plant-edge', 'other-edge'].map((gatewayName) => ({
+      id: `runtime_${gatewayName}`, parentGatewayId: 'gateway_1', gatewayName, imageVersion: '2.13.2',
+    })))
+    api.listPublishableModels.mockResolvedValue([publishableModel, {
+      ...publishableModel, modelEndpointId: 'endpoint_nim', provider: 'openAiCompatible', deploymentName: 'fictional/Chat',
+      apiShape: 'openAiChat', declared: true, publishable: false, reviewable: true, tokenLimitsSupported: false,
+      policyCapabilities: null, runtimeAccess: null, selfHostedRuntimeId: 'runtime_plant-edge',
+      unpublishableReason: 'Not proven on a real gateway.',
+    }])
+    api.createPublication.mockResolvedValue({ ...modelPublication, provider: 'openAiCompatible', apiShape: 'openAiChat' })
+    renderDialog()
+    expect(await screen.findByText(/Only plant-edge may call it/)).toBeVisible()
+    // Choosing a guided model redraws the form inside its steps, so each field is looked up again.
+    const runtimes = () => screen.getByRole('combobox', { name: 'Gateway runtime' })
+    const model = () => screen.getByRole('checkbox', { name: 'Publish fictional/Chat' })
+    await user.click(model())
+    expect(runtimes()).toHaveValue('runtime_plant-edge')
+    // Another gateway isn't approved to call it, so choosing one drops the model.
+    await user.selectOptions(runtimes(), 'runtime_other-edge')
+    expect(model()).not.toBeChecked()
+    expect(screen.getByRole('button', { name: 'Configure' })).toBeDisabled()
+    await user.click(model())
+    await user.click(screen.getByRole('button', { name: 'Configure' }))
+    await user.click(screen.getByRole('button', { name: 'Save publication draft' }))
+    await screen.findByText('Publication draft saved')
+    expect(api.createPublication.mock.calls[0][0]).toMatchObject({
+      modelEndpointId: 'endpoint_nim', subscriptionRequired: false,
+      runtimeTarget: { kind: 'selfHosted', runtimeId: 'runtime_plant-edge' },
+      governedAccess: { keysEnabled: false, entraEnabled: true },
+    })
   })
 
   it('publishes Bedrock on an Azure Government gateway with keys only', async () => {

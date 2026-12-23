@@ -115,7 +115,7 @@ and capability ([ADR 0012](adr/0012-format-aware-model-publishing.md)):
 | Azure OpenAI | Azure OpenAI chat, responses, completion, embeddings, image and transcription models | Chat completions, completions, embeddings, image generations, audio transcriptions and translations, and responses |
 | Foundry Models | Foundry (AI Services) chat and embeddings models | The Foundry Models inference routes under `/models` |
 | Anthropic Messages | Claude models on Foundry or the Anthropic API; the bounded standalone Bedrock routes below | `/anthropic/v1/messages` and `/anthropic/v1/messages/count_tokens`; governed access exposes Messages only |
-| OpenAI-compatible chat | Declared models on the OpenAI API or an OpenAI-compatible endpoint | `/v1/chat/completions`, with governed access only |
+| OpenAI-compatible chat | Declared models on the OpenAI API or an OpenAI-compatible endpoint, and models on a [self-hosted server](self-hosted-models.md) | `/v1/chat/completions`, with governed access only |
 | Vertex Gemini | Gemini 3.8 Flash on Google Vertex AI | `generateContent` and `streamGenerateContent`, with governed access only |
 
 Deployments no shape can serve, such as realtime, video and text-to-speech models, are listed as not
@@ -167,7 +167,9 @@ The first profile is offline-verified only: one existing single-replica Linux x6
 private AKS, a Commercial Developer parent, and governed Azure OpenAI Chat Completions
 (`2024-10-21`) with JSON or streaming, direct delegated Entra access, and workload identity to
 the backend. Custom inherited APIM policies, caller or backend keys, other operations, and
-multi-runtime delivery are outside this profile. Required policy, ingress, identity, topology,
+multi-runtime delivery are outside this profile. A [self-hosted vLLM or NVIDIA NIM
+server](self-hosted-models.md) has its own rules on keys and API format, and can be reviewed but not
+applied yet. Required policy, ingress, identity, topology,
 and grant/budget attribution evidence is not inferred from ARM writes or parent logs. Streaming
 token counts are estimates, and limits are not shared across gateways. Outside the fictional
 fixtures, no runtime has been proven yet.
@@ -323,9 +325,11 @@ own, with governed access. Callers send Chat Completions requests to `/v1/chat/c
 gateway, with the same [limits on what they can send](model-endpoints.md#openai-compatible-endpoints) as
 for any OpenAI-compatible provider.
 
-**You can review a publication today, but not apply it.** Three of its four gateway checks are confirmed.
-The fourth, **Streamed calls report their tokens**, [hasn't been run](verification.md#models-outside-azure)
-on a real gateway, so the review says **Not proven** and Apply stays off.
+**The gateway's part is proven with a pretend model.** All four of its
+[gateway checks](verification.md#models-outside-azure) are confirmed, so you can apply a reviewed
+publication. No check has called OpenAI itself, so try the first one outside production. Three of the four
+were recorded with the policy for OpenAI-compatible endpoints. Of those, only the step where a wrong
+certificate stops the call hasn't been repeated with the policy for the OpenAI API.
 
 **Streamed calls are counted.** OpenAI leaves token counts out of a stream unless the caller asks. When
 a caller streams and hasn't asked, the gateway sets `stream_options.include_usage` for them. Everything

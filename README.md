@@ -99,8 +99,8 @@ registration, publication and usable caller access kept separate.
 <img src="docs/images/screenshots/console-register-vertex.png" width="720" alt="The Google Vertex AI registration form, with a warning that data leaves Azure">
 
 **Models outside Azure.** Register the OpenAI API, Gemini on Google Vertex AI, or any OpenAI-compatible
-provider, with a clear warning that data leaves Azure. OpenAI-compatible models can be published. The
-OpenAI API and Gemini wait until the gateway's part has been proven.
+provider, with a clear warning that data leaves Azure. OpenAI and OpenAI-compatible models can be
+published. Gemini waits until the gateway's part has been proven.
 
 <a id="light-and-dark"></a>
 <a id="administrator-console"></a>
@@ -111,7 +111,8 @@ OpenAI API and Gemini wait until the gateway's part has been proven.
 while it refuses everyone, and opens it once recorded proof runs confirm the runtime. The
 [gallery](docs/gallery.md#estate-administration) shows each stage with fictional evidence, and the
 [hybrid architecture](docs/architecture.md#gateways-outside-azure) shows where everything runs. No
-live runtime has been proven yet.
+live runtime has been proven yet. Models you run yourself on
+[vLLM or NVIDIA NIM](docs/self-hosted-models.md) can be registered and reviewed the same way.
 
 <table>
   <tr>

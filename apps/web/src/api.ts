@@ -616,6 +616,8 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
     vertex?: import('./types').VertexConfiguration
     compatibleChat?: boolean
     anthropic?: import('./types').AnthropicSettings
+    /** A server on the customer's network, and the approval of its exact address. */
+    selfHosted?: import('./types').SelfHostedModelCreate
     name?: string
     environmentLabel?: string
     credentialSecretUri?: string
@@ -635,6 +637,7 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
       apiKey?: string
       managementMode?: ManagementMode
       anthropic?: import('./types').AnthropicSettings
+      selfHosted?: import('./types').SelfHostedProtectionUpdate
     },
   ): Promise<ModelEndpoint>
   deleteModelEndpoint(endpointId: string): Promise<void>

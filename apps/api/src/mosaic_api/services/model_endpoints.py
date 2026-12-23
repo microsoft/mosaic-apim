@@ -61,8 +61,11 @@ from mosaic_api.domain import (
     ModelEndpointUpdate,
     ModelInventorySummary,
     ModelProvider,
+    PrivateHostApproval,
     Publication,
     RuntimeAccessEvaluation,
+    SelfHostedModelCreate,
+    SelfHostedModelSettings,
     SubscriptionScanIssue,
     SubscriptionScanStatus,
     SuggestionSource,
@@ -136,6 +139,7 @@ from mosaic_api.integrations.key_vault import (
     stored_key_name,
 )
 from mosaic_api.integrations.openai_key_check import OPENAI_KEY_CHECK
+from mosaic_api.integrations.private_hosts import PrivateAddress, admit_private_chat_url
 from mosaic_api.integrations.provider_key_check import ProviderKeyCheck, key_check_verdict
 from mosaic_api.integrations.rbac import permits
 from mosaic_api.model_deployments import deployment_lock_scope
@@ -157,9 +161,11 @@ from mosaic_api.services.environments import load_environment_catalog
 from mosaic_api.services.model_access import (
     ENVIRONMENTS_SCOPE,
     endpoint_mutation_scope,
+    environment_guard,
     publication_lock,
     scope_lease,
 )
+from mosaic_api.services.self_hosted import refuse_gateway_address
 
 logger = structlog.get_logger()
 
@@ -336,6 +342,13 @@ def _bedrock_notes(azure_cloud: AzureCloud, region: str | None) -> tuple[str, ..
     return BEDROCK_ENDPOINT_NOTES
 
 
+PRIVATE_ENDPOINT_NOTES: tuple[str, ...] = (
+    "MOSAIC can't reach this server, because it's on your network. A proof run on the self-hosted "
+    "gateway is what shows it works.",
+    "Models are declared by their exact ID. Declaring one doesn't prove it's available.",
+)
+
+
 @dataclass(frozen=True)
 class _KeyedTarget:
     """Where an endpoint registered with an API key points, whichever provider serves it."""
@@ -354,11 +367,25 @@ class _KeyedTarget:
     credential_seed: tuple[str, ...] = ()
 
 
+def _approval_details(private: SelfHostedModelSettings | None) -> dict[str, Any] | None:
+    """What the audit log says about an approved private address, and how it's protected."""
+
+    if private is None:
+        return None
+    return {
+        "approvedAddress": private.approval.address,
+        "gatewayId": private.gateway_id,
+        "selfHostedGateway": private.runtime_name,
+        "protection": private.protection,
+        "clientCertificateId": private.client_certificate_id,
+    }
+
+
 def _external_url(endpoint: ModelEndpoint) -> str:
     """An endpoint's address in the form :meth:`_register_external` compares and stores."""
 
     url = str(endpoint.endpoint).rstrip("/")
-    if endpoint.provider != ModelProvider.OPENAI_COMPATIBLE:
+    if endpoint.provider != ModelProvider.OPENAI_COMPATIBLE or endpoint.self_hosted is not None:
         return url
     try:
         return custom_base_url(url)
@@ -501,6 +528,8 @@ class ModelEndpointService:
         return await self._register(actor, request)
 
     async def _register(self, actor: Actor, request: ModelEndpointCreate) -> ModelEndpoint:
+        if request.self_hosted is not None:
+            return await self._register_self_hosted(actor, request, request.self_hosted)
         if request.provider == ModelProvider.GOOGLE_VERTEX or request.compatible_chat:
             return await self._register_external(actor, request)
         await validate_resource_connection(
@@ -525,22 +554,113 @@ class ModelEndpointService:
             return await self._register_keyed(actor, request)
         return await self._register_compatible(actor, request)
 
-    async def _register_external(
-        self, actor: Actor, request: ModelEndpointCreate
+    async def _register_self_hosted(
+        self, actor: Actor, request: ModelEndpointCreate, requested: SelfHostedModelCreate
     ) -> ModelEndpoint:
-        """Store declarations and references only; no key reads, probes or gateway changes."""
+        """Record an administrator's approval of one private address for one self-hosted gateway.
+
+        The approval is part of registering, so there is never an endpoint nobody approved. It's
+        saved under the gateway's lock, which forgetting the gateway takes too.
+        """
+
+        runtime = await self._gateways.get_self_hosted_gateway(
+            actor.tenant_id, requested.runtime_id
+        )
+        if runtime is None:
+            raise NotFoundError(
+                "The self-hosted gateway was not found", details={"id": requested.runtime_id}
+            )
+        return await self._register_external(
+            actor, request, requested, gateway_id=runtime.parent_gateway_id
+        )
+
+    async def _approve_private_host(
+        self,
+        actor: Actor,
+        request: ModelEndpointCreate,
+        requested: SelfHostedModelCreate,
+        address: PrivateAddress,
+    ) -> SelfHostedModelSettings:
+        runtime = await self._gateways.get_self_hosted_gateway(
+            actor.tenant_id, requested.runtime_id
+        )
+        gateway = (
+            await self._gateways.get_gateway(actor.tenant_id, runtime.parent_gateway_id)
+            if runtime is not None else None
+        )
+        if runtime is None or gateway is None:
+            raise NotFoundError(
+                "The self-hosted gateway was not found", details={"id": requested.runtime_id}
+            )
+        if gateway.environment != request.environment:
+            raise ValidationError(
+                f"{runtime.gateway_name} isn't in that environment. A model server is registered "
+                "in the same environment as the gateway that calls it.",
+                details={"reason": "externalEnvironmentMismatch"},
+            )
+        if azure_ai_cloud(address.base_url) is not None:
+            raise ValidationError(
+                "This is an Azure AI address, not a server you run. Register it as an Azure "
+                "endpoint."
+            )
+        await refuse_gateway_address(self._gateways, actor.tenant_id, address)
+        return SelfHostedModelSettings(
+            gateway_id=gateway.id,
+            runtime_id=runtime.id,
+            runtime_name=runtime.gateway_name,
+            server=requested.server,
+            protection=requested.protection,
+            client_certificate_id=requested.client_certificate_id,
+            approval=PrivateHostApproval(
+                runtime_id=runtime.id,
+                address=address.authority,
+                approved_by=actor.object_id,
+            ),
+        )
+
+    async def _register_external(
+        self,
+        actor: Actor,
+        request: ModelEndpointCreate,
+        requested: SelfHostedModelCreate | None = None,
+        *,
+        gateway_id: str | None = None,
+    ) -> ModelEndpoint:
+        """Store declarations and references only; no key reads, probes or gateway changes.
+
+        ``requested`` and ``gateway_id`` are for a self-hosted server: what it was registered with,
+        and the gateway service whose lock its approval needs.
+        """
         assert request.endpoint is not None
         assert request.provider is not None
         assert request.environment is not None
+        address = (
+            admit_private_chat_url(str(request.endpoint)) if requested is not None else None
+        )
         url = (
-            custom_base_url(str(request.endpoint))
+            address.base_url
+            if address is not None
+            else custom_base_url(str(request.endpoint))
             if request.compatible_chat else str(request.endpoint).rstrip("/")
         )
         project = request.vertex.project_id if request.vertex else ""
         identity = f"{request.provider}:{url}:{project}:{request.environment}"
+        if requested is not None:
+            # One server can be approved for several gateways, each on its own.
+            identity = f"selfHosted:{requested.runtime_id}:{identity}"
         endpoint_id = deterministic_id("endpoint", actor.tenant_id, identity)
         credential_id = deterministic_id("credential", actor.tenant_id, identity)
-        async with scope_lease(self._gateways, actor.tenant_id, ENVIRONMENTS_SCOPE):
+        if requested is not None:
+            # A reference outlives its endpoint. Changing an approved address or gateway means
+            # registering the server again, which mustn't find the last registration's in its way.
+            credential_id = new_id("credential")
+        async with environment_guard(
+            self._gateways, actor.tenant_id, gateway_ids=[gateway_id] if gateway_id else []
+        ):
+            private = (
+                await self._approve_private_host(actor, request, requested, address)
+                if requested is not None and address is not None else None
+            )
             catalog = await load_environment_catalog(self._environments, actor.tenant_id)
             _validate_environment_key(
                 {environment.key for environment in catalog.environments}, request.environment
@@ -552,6 +672,9 @@ class ModelEndpointService:
                     and (
                         existing.vertex.project_id if existing.vertex else ""
                     ) == project
+                    and (
+                        existing.self_hosted.runtime_id if existing.self_hosted else None
+                    ) == (private.runtime_id if private else None)
                 ):
                     raise ConflictError(
                         "This endpoint URL is already registered in this exact environment",
@@ -587,9 +710,12 @@ class ModelEndpointService:
                 endpoint=AnyHttpUrl(url),
                 vertex=request.vertex,
                 compatible_chat=request.compatible_chat,
+                self_hosted=private,
                 environment=request.environment,
                 auth_mode=(
-                    EndpointAuthMode.API_KEY if credential else EndpointAuthMode.MANAGED_IDENTITY
+                    EndpointAuthMode.API_KEY if credential
+                    else EndpointAuthMode.NONE if private is not None
+                    else EndpointAuthMode.MANAGED_IDENTITY
                 ),
                 credential_reference_id=credential.id if credential else None,
                 declared_deployments=[
@@ -599,12 +725,8 @@ class ModelEndpointService:
                 ],
             )
             endpoint = self._external_registered(endpoint)
-            if credential is not None:
-                await self._repository.save_credential(
-                    credential, self._audit(actor, "credentialReference.recorded", credential.id)
-                )
-            return await self._repository.create_endpoint(
-                endpoint, self._audit(actor, "modelEndpoint.registered", endpoint.id)
+            return await self._save_keyed(
+                actor, endpoint, credential, details=_approval_details(private)
             )
 
     @staticmethod
@@ -612,7 +734,9 @@ class ModelEndpointService:
         if not endpoint.is_governed_external():
             return ()
         return publication_blockers(
-            endpoint.provider, endpoint.vertex.sign_in() if endpoint.vertex else None
+            endpoint.provider,
+            endpoint.vertex.sign_in() if endpoint.vertex else None,
+            endpoint.backend_protection(),
         )
 
     @classmethod
@@ -620,16 +744,22 @@ class ModelEndpointService:
         """Whether nothing is read or checked for this endpoint until its format is proven.
 
         A provider with a Check key of its own isn't held back: whether its key works is worth
-        knowing before a gateway may use it.
+        knowing before a gateway may use it. A self-hosted server with no key has nothing to read.
         """
 
+        if endpoint.auth_mode == EndpointAuthMode.NONE:
+            return True
         return endpoint.provider not in PROVIDER_KEY_CHECKS and bool(
             cls._external_blockers(endpoint)
         )
 
     @staticmethod
     def _unproven(endpoint: ModelEndpoint) -> list[str]:
-        return [proof.label for proof in runtime_proofs(endpoint.provider) if not proof.confirmed]
+        return [
+            proof.label
+            for proof in runtime_proofs(endpoint.provider, endpoint.backend_protection())
+            if not proof.confirmed
+        ]
 
     @classmethod
     def _external_registered(cls, endpoint: ModelEndpoint) -> ModelEndpoint:
@@ -645,7 +775,13 @@ class ModelEndpointService:
             ),
             "runtime_access": [],
             "capabilities": ModelEndpointCapabilities(notes=[
-                "MOSAIC saved these settings without reading a key or contacting the provider.",
+                *(
+                    PRIVATE_ENDPOINT_NOTES if endpoint.self_hosted is not None
+                    else (
+                        "MOSAIC saved these settings without reading a key or contacting the "
+                        "provider.",
+                    )
+                ),
                 *blockers,
             ]),
         })
@@ -1129,7 +1265,12 @@ class ModelEndpointService:
             )
 
     async def _save_keyed(
-        self, actor: Actor, endpoint: ModelEndpoint, credential: CredentialReference
+        self,
+        actor: Actor,
+        endpoint: ModelEndpoint,
+        credential: CredentialReference | None,
+        *,
+        details: dict[str, Any] | None = None,
     ) -> ModelEndpoint:
         """Record a registration, unless another one took its place since it was checked.
 
@@ -1147,11 +1288,12 @@ class ModelEndpointService:
                     f"This model endpoint is already registered, as {existing.name}.",
                     details={"id": existing.id, "name": existing.name},
                 )
-            await self._repository.save_credential(
-                credential, self._audit(actor, "credentialReference.recorded", credential.id)
-            )
+            if credential is not None:
+                await self._repository.save_credential(
+                    credential, self._audit(actor, "credentialReference.recorded", credential.id)
+                )
             return await self._repository.create_endpoint(
-                endpoint, self._audit(actor, "modelEndpoint.registered", endpoint.id)
+                endpoint, self._audit(actor, "modelEndpoint.registered", endpoint.id, details)
             )
 
     async def _register_compatible(
@@ -1272,6 +1414,11 @@ class ModelEndpointService:
         ):
             raise ValidationError("compatibleChat is an explicit opt-in, not a downgrade")
         changes = request.model_dump(exclude_unset=True, by_alias=False)
+        details: dict[str, Any] | None = None
+        if "self_hosted" in request.model_fields_set:
+            protected = self._protection_change(endpoint, request)
+            changes["self_hosted"] = protected.model_dump(by_alias=False)
+            details = _approval_details(protected)
         if "anthropic" in request.model_fields_set:
             if not endpoint.is_anthropic_api():
                 raise ValidationError(
@@ -1280,6 +1427,8 @@ class ModelEndpointService:
                 )
             changes["anthropic"] = stored_settings(request.anthropic)
         if "compatible_chat" in changes:
+            if endpoint.self_hosted is not None:
+                raise ValidationError("A self-hosted model server already uses this format")
             if endpoint.provider != ModelProvider.OPENAI_COMPATIBLE:
                 raise ValidationError("compatibleChat applies only to OpenAI-compatible endpoints")
             if endpoint.auth_mode != EndpointAuthMode.API_KEY:
@@ -1297,7 +1446,8 @@ class ModelEndpointService:
                 if (
                     other.id != endpoint.id and other.compatible_chat
                     and other.environment == endpoint.environment
-                    and custom_base_url(str(other.endpoint)) == effective_route
+                    and other.self_hosted is None
+                    and _external_url(other) == effective_route
                 ):
                     raise ConflictError(
                         "This effective chat route is already registered in the exact environment",
@@ -1329,7 +1479,10 @@ class ModelEndpointService:
         if secret_uri is not None:
             if endpoint.auth_mode != EndpointAuthMode.API_KEY:
                 raise ValidationError(
-                    "This endpoint authenticates with managed identity, so it has no API key.",
+                    "This model server takes no key. To give it one, remove this endpoint and "
+                    "register the server again."
+                    if endpoint.auth_mode == EndpointAuthMode.NONE
+                    else "This endpoint authenticates with managed identity, so it has no API key.",
                     details={"authMode": str(endpoint.auth_mode)},
                 )
             if endpoint.key_stored_by_mosaic:
@@ -1372,7 +1525,7 @@ class ModelEndpointService:
         if updated.is_governed_external() and not updated.is_openai_api():
             updated = self._external_registered(updated)
         saved = await self._repository.save_endpoint(
-            updated, self._audit(actor, "modelEndpoint.updated", updated.id)
+            updated, self._audit(actor, "modelEndpoint.updated", updated.id, details)
         )
         if (
             secret_uri is not None
@@ -1385,6 +1538,24 @@ class ModelEndpointService:
             )
             return recorded or saved
         return saved
+
+    @staticmethod
+    def _protection_change(
+        endpoint: ModelEndpoint, request: ModelEndpointUpdate
+    ) -> SelfHostedModelSettings:
+        """New protection for a server without a key. The approved address never changes here."""
+
+        settings = endpoint.self_hosted
+        if settings is None or request.self_hosted is None or settings.protection == "apiKey":
+            raise ValidationError(
+                "Only a self-hosted model server without a key can change how it's protected. To "
+                "change its address or gateway, remove the endpoint and register the server again.",
+                details={"id": endpoint.id},
+            )
+        return settings.model_copy(update={
+            "protection": request.self_hosted.protection,
+            "client_certificate_id": request.self_hosted.client_certificate_id,
+        })
 
     async def _record_stored_key_replacement(
         self, actor: Actor, endpoint: ModelEndpoint
@@ -1996,10 +2167,17 @@ class ModelEndpointService:
             endpoint, secret, principal_id, vault_id, check_provider_key=check_provider_key
         )
         runtime = await self._key_runtime_access(endpoint.tenant_id, secret, vault_id)
+        if endpoint.self_hosted is not None:
+            # No other gateway may call this server, whatever it can read from Key Vault.
+            runtime = [
+                item for item in runtime if item.gateway_id == endpoint.self_hosted.gateway_id
+            ]
         notes = (
             BEDROCK_ENDPOINT_NOTES if endpoint.is_bedrock()
             else ANTHROPIC_ENDPOINT_NOTES if endpoint.is_anthropic_api()
             else openai_api.OPENAI_ENDPOINT_NOTES if endpoint.is_openai_api()
+            else (COMPATIBLE_ENDPOINT_NOTES[0], *PRIVATE_ENDPOINT_NOTES)
+            if endpoint.self_hosted is not None
             else COMPATIBLE_ENDPOINT_NOTES if endpoint.is_governed_external()
             else KEYED_ENDPOINT_NOTES
         )

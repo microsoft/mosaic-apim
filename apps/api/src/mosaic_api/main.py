@@ -517,6 +517,7 @@ def create_app(
             identity_resolver=arm_client.caller_object_id,
             bootstrap_resource_id=app_settings.apim_bootstrap_resource_id,
             environment_repository=environment_repository,
+            endpoint_repository=endpoint_repository,
         )
         key_vault_reader = KeyVaultSecretReader(credential)
         # Where MOSAIC keeps an API key an administrator gives it (ADR 0021). Without a vault of

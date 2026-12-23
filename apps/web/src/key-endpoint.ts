@@ -32,7 +32,7 @@ export function usesBackendKey(endpoint: ModelEndpoint): boolean {
 }
 
 export function usesDeclaredModels(endpoint: ModelEndpoint): boolean {
-  return usesBackendKey(endpoint) || endpoint.provider === 'googleVertex'
+  return usesBackendKey(endpoint) || endpoint.provider === 'googleVertex' || Boolean(endpoint.selfHosted)
 }
 
 /** Whether nothing from this endpoint can be applied yet, because no real gateway has shown it works. */
