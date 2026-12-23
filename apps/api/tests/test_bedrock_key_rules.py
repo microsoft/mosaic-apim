@@ -13,6 +13,7 @@ out under whoever holds it. The rules are checked after every action, and again 
 6. A gateway is told to apply again only if what's published there can't bring it the newest key,
    and is believed only if it can.
 7. No AWS role both makes keys and reads billing data.
+8. Each save of the record has a higher revision than the one before, so an older view is known.
 
 A failure prints its seed and what happened, in order. Run that seed alone with
 ``-k "seed_1234"`` after adding it to ``SEEDS``.
@@ -104,6 +105,7 @@ class Chaos(World):
             for name in names:
                 setattr(owner, name, self.slowly(getattr(owner, name)))
         get, save = self.endpoints.get_bedrock_key, self.endpoints.save_bedrock_key
+        self.revision, self.looks_older = 0, False
 
         async def read_record(*args: Any) -> Any:
             await self.pause()
@@ -116,6 +118,9 @@ class Chaos(World):
         async def save_record(*args: Any) -> Any:
             await self.pause()
             record = await save(*args)
+            # Not asserted here, where whatever is saving could swallow it.
+            self.looks_older |= record.revision <= self.revision
+            self.revision = record.revision
             if self.actions:
                 self.actions[_action.get()].saved = self.tick()
             await self.pause()
@@ -364,8 +369,10 @@ class Chaos(World):
                 assert self.gateway_read >= at, "rule 2: the gateway never read this key"
 
     def check_claims(self) -> None:
+        assert not self.looks_older, "rule 8: a later save looks older"
         stored = set(self.stored_by.values())
         for item in self.actions:
+            assert "works" not in str(item.error), "rule 3: nobody knows that the key works"
             if item.error is not None and "Nothing was changed" in str(item.error):
                 assert item.number not in stored, f"rule 3: #{item.number} did change something"
             if item.kind == "renew" and item.error is None:

@@ -652,7 +652,7 @@ If a renewal fails, the page says why and when it tries again. You can:
 - fix what it names, usually the role's trust policy, permissions or session duration, then choose **Try
   again now**;
 - paste a key you made yourself with **Replace API key**. MOSAIC carries on from that key when it's due;
-- turn **Renew automatically** off. The current key works until it ends.
+- turn **Renew automatically** off. The current key stays.
 
 If the page says **Apply again**, what's published on a gateway names another Key Vault secret, one older
 version of this one, or none. Asking it to read again can't help. Review and apply each published model or

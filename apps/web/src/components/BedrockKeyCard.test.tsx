@@ -191,6 +191,28 @@ describe('BedrockKeyCard', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(said))
   })
 
+  it('keeps a confirmed change when an answer read before it arrives after it', async () => {
+    const on = bedrockKey({ revision: 4 })
+    api.listBedrockKeys.mockResolvedValueOnce([on])
+    api.turnOffBedrockKeyRenewal.mockResolvedValue(
+      bedrockKey({ revision: 5, renewal: 'off', roleArn: null, checkedAt: '2026-12-22T11:40:01Z' }),
+    )
+    const client = show()
+    const renews = await screen.findByRole('switch', { name: 'Renew automatically' })
+    let arrive: (keys: unknown[]) => void = () => {}
+    api.listBedrockKeys.mockReturnValue(new Promise((resolve) => { arrive = resolve }))
+    const loading = client.refetchQueries({ queryKey: ['bedrock-keys'] })
+    await userEvent.setup().click(renews)
+    await waitFor(() => expect(renews).not.toBeChecked())
+    // It read the record before the change, and was put together after it.
+    arrive([{ ...on, checkedAt: '2026-12-22T11:40:09Z' }])
+    await loading
+    // What the page is drawn from next, so this doesn't pass by looking too early.
+    expect(client.getQueryData(['bedrock-keys'])).toMatchObject([{ renewal: 'off', revision: 5 }])
+    await waitFor(() => expect(screen.getByText(/^Nobody renews it automatically/)).toBeVisible())
+    expect(renews).not.toBeChecked()
+  })
+
   it('turns renewal off from the same switch', async () => {
     api.listBedrockKeys.mockResolvedValue([bedrockKey()])
     api.turnOffBedrockKeyRenewal.mockResolvedValue(bedrockKey({ renewal: 'off', roleArn: null }))
@@ -198,6 +220,8 @@ describe('BedrockKeyCard', () => {
     await userEvent.setup().click(await screen.findByRole('switch', { name: 'Renew automatically' }))
     expect(api.turnOffBedrockKeyRenewal).toHaveBeenCalledWith('endpoint_bedrock')
     expect(await screen.findByText(/^Nobody renews it automatically\. Paste a new key between/)).toBeVisible()
+    // About the setting only. How the key is stays with the status above.
+    expect(screen.getByRole('status')).toHaveTextContent(/^Automatic renewal is off\. The key in use stays\.$/)
   })
 
   it.each([

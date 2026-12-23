@@ -890,6 +890,35 @@ class TestWhichKeyItIs:
             await world.service.turn_on(ACTOR, EAST, ROLE)
         assert (await world.record()).turning_on is None
 
+    @pytest.mark.parametrize("wrong", ["expired", "refused"])
+    async def test_a_failed_rescue_never_says_that_the_key_works(
+        self, world: World, wrong: str  # noqa: F811
+    ) -> None:
+        await world.add()
+        world.vault.paste(short_term(world.clock))
+        if wrong == "expired":
+            world.clock.forward(hours=13)
+        world.aws.count_status = 401
+        if wrong == "refused":
+            await world.service.check_key(ACTOR, EAST)
+        with pytest.raises(UpstreamError) as failed:
+            await world.service.turn_on(ACTOR, EAST, ROLE)
+        assert "Nothing was changed." in str(failed.value)
+        assert "works" not in str(failed.value)
+        assert await world.status() == wrong
+
+    async def test_a_view_says_which_save_of_the_record_it_shows(
+        self, world: World  # noqa: F811
+    ) -> None:
+        await world.renewing()
+        before = await world.view()
+        # Put together before the setting changed, and answered long after: the clock can't tell.
+        after = await world.service.turn_off(ACTOR, EAST)
+        assert after.checked_at == before.checked_at
+        assert after.revision > before.revision
+        assert (await world.view()).revision == after.revision
+        assert (await world.service.look(ACTOR, EAST)).revision > after.revision
+
     async def test_a_rotation_that_copies_the_tags_is_another_key(
         self, world: World  # noqa: F811
     ) -> None:

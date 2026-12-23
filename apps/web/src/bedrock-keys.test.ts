@@ -71,7 +71,7 @@ describe('describeKey', () => {
     expect(describeKey(view).headline).toBe(
       "A new key is stored. Contoso AI Gateway hasn't read Key Vault since.",
     )
-    expect(describeKey(view).detail).toMatch(/The last key it read still works until/)
+    expect(describeKey(view).detail).toMatch(/The last key it read ends at/)
     expect(proof(view, 'Gateway read Key Vault')?.status).toBe('waiting')
     expect(proof(view, 'AWS accepted the key')).toMatchObject({
       status: 'done', detail: expect.stringMatching(/not that the gateway is sending it/),

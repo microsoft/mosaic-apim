@@ -8,6 +8,7 @@ export function bedrockKey(changes: Partial<BedrockKey> = {}): BedrockKey {
   return {
     endpointId: 'endpoint_bedrock',
     status: 'current',
+    revision: 1,
     checkedAt: KEY_NOW,
     renewal: 'on',
     roleArn: 'arn:aws:iam::111122223333:role/mosaic-bedrock-keys',

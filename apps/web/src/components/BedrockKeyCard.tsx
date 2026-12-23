@@ -41,9 +41,15 @@ import { useDialogFocusReturn } from './useDialogFocusReturn'
 
 const BEDROCK_KEYS = ['bedrock-keys'] as const
 
-/** Answers can arrive in another order than they were given. The API's clock says which is newer. */
+/**
+ * Answers can arrive in another order than they were given. The record's revision says which is
+ * newer, because an answer can be put together long after its record was read. The API's clock only
+ * says which of two looks at the same revision to count times from.
+ */
 function newer(had: BedrockKey | undefined, found: BedrockKey): BedrockKey {
-  return had && Date.parse(had.checkedAt) > Date.parse(found.checkedAt) ? had : found
+  if (!had) return found
+  if (had.revision !== found.revision) return had.revision > found.revision ? had : found
+  return Date.parse(had.checkedAt) > Date.parse(found.checkedAt) ? had : found
 }
 
 /** Every Bedrock key's status, as MOSAIC last saw it. Asked for only where a Bedrock endpoint is shown. */
@@ -94,7 +100,7 @@ type CardAction = Exclude<KeyAction, 'replace'> | 'turnOff'
 
 /** What an action came to, shown and announced beside the button that started it. */
 function outcome(view: BedrockKey | RenewedBedrockKey, action: CardAction): string {
-  if (action === 'turnOff') return 'Automatic renewal is off. The key in use works until it ends.'
+  if (action === 'turnOff') return 'Automatic renewal is off. The key in use stays.'
   if (action === 'check') {
     return view.check?.answer === 'accepted' ? 'AWS accepted the key.'
       : view.check?.answer === 'refused' ? 'AWS refused the key.'

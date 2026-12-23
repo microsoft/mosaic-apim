@@ -47,6 +47,8 @@ export interface BedrockKeyFailure {
 
 export interface BedrockKey {
   endpointId: string
+  /** Which save of the key's record this shows. It only goes up. */
+  revision: number
   status: BedrockKeyStatus
   /** The API's clock when it answered, which every "in 3 h" here is counted from. */
   checkedAt: string
@@ -257,7 +259,7 @@ export function describeKey(view: BedrockKey): KeyDescription {
   const oldEnds = soonest(late.map((gateway) => gateway.oldKeyEnds))
   const before = oldEnds
     ? new Date(oldEnds) > new Date(now)
-      ? ` The last key it read still works until ${at(oldEnds)}.`
+      ? ` The last key it read ends at ${at(oldEnds)}.`
       : ' The last key it read has stopped working, so calls through this gateway fail until it reads this one.'
     : ''
   const recover = [

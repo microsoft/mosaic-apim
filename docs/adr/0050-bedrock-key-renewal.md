@@ -136,6 +136,8 @@ Making a key takes a few seconds at AWS, and someone can act meanwhile. Their ch
   back on, even after a lease ran out.
 - **A slow look can't bring an old key back.** MOSAIC reads its record before Key Vault, and saves what
   it saw only if the record hasn't changed. Otherwise it reads both again.
+- **Each save of the record has a higher revision.** An answer can be put together long after its record
+  was read, so its time doesn't say how new it is. The page keeps the answer with the higher revision.
 - **A key is one Key Vault version.** What MOSAIC gathered about a key, such as AWS's answer or a
   gateway's read, is saved only if that key is still the one on record, and is dropped when another takes
   its place. The time it was stored doesn't decide that, because two keys can share a second. MOSAIC's
@@ -149,7 +151,8 @@ Making a key takes a few seconds at AWS, and someone can act meanwhile. Their ch
   key, it asks only once that second is over, because nobody would ask again.
 - **A message says only what's known.** Once a key is stored and renewal is on, a look at a gateway that
   fails doesn't turn that into an error. If an answer is lost, the page says it couldn't confirm the
-  change, and loads the key's status again.
+  change, and loads the key's status again. When an attempt fails, MOSAIC says whether anything changed,
+  and never that the key in use works. The key's status says how the key is.
 
 ### What survives a restart
 

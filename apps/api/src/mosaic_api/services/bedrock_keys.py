@@ -416,7 +416,7 @@ class BedrockKeyService:
         return await self._current_view(endpoint)
 
     async def turn_off(self, actor: Actor, endpoint_id: str) -> BedrockKeyView:
-        """Stop renewing. The current key keeps working until it ends.
+        """Stop renewing. The current key stays.
 
         Under the lease a key is stored with, so once this answers, no attempt that had already
         begun can store one.
@@ -899,9 +899,7 @@ class BedrockKeyService:
             ):
                 return seen
             try:
-                return await self._endpoints.save_bedrock_key(
-                    seen.model_copy(update={"updated_at": self._clock()}), audit
-                )
+                return await self._save(seen, audit)
             except ConflictError:
                 if attempt + 1 == _SAVE_ATTEMPTS:
                     raise
@@ -1264,14 +1262,24 @@ class BedrockKeyService:
             if stored is not None and changed == stored and event is None:
                 return stored
             try:
-                return await self._endpoints.save_bedrock_key(
-                    changed.model_copy(update={"updated_at": self._clock()}), event
-                )
+                return await self._save(changed, event)
             except ConflictError:
                 if attempt + 1 == _SAVE_ATTEMPTS:
                     raise
                 await asyncio.sleep(0)
         raise AssertionError("unreachable")
+
+    async def _save(
+        self, record: BedrockKeyRecord, audit: AuditEvent | None
+    ) -> BedrockKeyRecord:
+        """The only way a record is saved. It replaces the very one it came from, or conflicts."""
+
+        return await self._endpoints.save_bedrock_key(
+            record.model_copy(update={
+                "updated_at": self._clock(), "revision": record.revision + 1,
+            }),
+            audit,
+        )
 
     def _blank(self, endpoint: ModelEndpoint) -> BedrockKeyRecord:
         return BedrockKeyRecord(
@@ -1390,6 +1398,7 @@ class BedrockKeyService:
         others_write = switch in {RenewalSwitch.GOVERNMENT, RenewalSwitch.OWN_SECRET}
         return BedrockKeyView(
             endpoint_id=endpoint.id,
+            revision=record.revision,
             status=key_status(record, now, others_write=others_write),
             checked_at=now,
             renewal=switch,
@@ -1499,7 +1508,8 @@ def _as_upstream(error: KeyStepError) -> UpstreamError:
             part for part in (
                 error.message,
                 error.remedy,
-                "Nothing was changed, and the key in use still works." if error.certain else None,
+                # Not that the key in use works. It may have ended, which is why someone tried.
+                "Nothing was changed." if error.certain else None,
             ) if part
         ),
         details={"step": str(error.step), "code": error.code},
