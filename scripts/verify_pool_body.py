@@ -1037,8 +1037,9 @@ class ModelCalls:
         return "A tool that named its type twice was refused, in either order."
 
     async def nesting(self) -> str:
-        body = self.model.body(nested(self.model.tool))
-        return outcome(await self.send(body), body)
+        tool = nested(self.model.tool)
+        expected = self.model.body(tool, '"inference_geo":"us",' if self.model.us else "")
+        return outcome(await self.send(self.model.body(tool)), expected)
 
 
 class MarkerArm:

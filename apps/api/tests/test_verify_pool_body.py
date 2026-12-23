@@ -201,6 +201,7 @@ async def test_every_step_passes_against_a_gateway_that_runs_the_policies() -> N
         assert gateway.arrived == []
         assert len(set(proof.refused + proof.repeated)) == 4
         assert "with a tool arrived as sent" in await proof.tools_arrive()
+        assert (await proof.nesting()).endswith("got 200 and arrived as sent.")
         assert "arrived as sent" in await proof.a_large_body_arrives()
 
 
@@ -259,6 +260,8 @@ async def test_every_step_passes_for_each_governed_model() -> None:
         gateway.arrived.clear()
         assert "either order" in await calls.a_doubled_type_is_refused()
         assert gateway.arrived == []
+        # The fake has no limit of its own on depth.
+        assert (await calls.nesting()).endswith("got 200 and arrived as sent.")
         assert [calls.answers[index] for index in calls.refused] == [400, 400]
     assert kinds == ["chat", "claude"]
 
