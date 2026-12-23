@@ -1159,33 +1159,6 @@ REGISTER_OPENAI: tuple[Action, ...] = (
 )
 
 
-def open_anthropic_endpoint(page: Page) -> None:
-    """Register a fictional Anthropic endpoint through the normal API. Never choose Check key."""
-
-    api = page.evaluate("window.__MOSAIC_CONFIG__.apiBaseUrl")
-    if not isinstance(api, str) or not re.fullmatch(r"http://127\.0\.0\.1:\d+", api):
-        raise CaptureError("The Anthropic fixture requires the injected loopback demo API")
-    name = "Claude research"
-    endpoints = page.request.get(f"{api}/api/v1/model-endpoints")
-    if not endpoints.ok:
-        raise CaptureError(f"Fictional Anthropic fixture read failed: {endpoints.status}")
-    if not any(item["name"] == name for item in endpoints.json()):
-        saved = page.request.post(f"{api}/api/v1/model-endpoints", data={
-            "provider": "anthropic", "apiKey": ANTHROPIC_DEMO_KEY,
-            "name": name, "environment": "production",
-            "anthropic": {"usProcessingOnly": True},
-            "deployments": [
-                {"deploymentName": model, "modelName": model, "apiShape": "anthropicMessages"}
-                for model in ("claude-opus-5-6", "claude-sonnet-5-6")
-            ],
-        })
-        if not saved.ok:
-            raise CaptureError(f"Fictional Anthropic fixture save failed: {saved.status}")
-    page.reload()
-    click_button(name)(page)
-    wait_for_text("Key not checked yet")(page)
-
-
 def open_anthropic_list(page: Page) -> None:
     """Open the fictional Claude endpoint's Model discovery page, where reading is still off."""
 
@@ -1215,6 +1188,33 @@ def read_model_list(page: Page) -> None:
     wait_for_text("First read")(page)
     discover.click()
     wait_for_text("Retirement date added")(page)
+
+
+def open_anthropic_endpoint(page: Page) -> None:
+    """Register a fictional Anthropic endpoint through the normal API. Never choose Check key."""
+
+    api = page.evaluate("window.__MOSAIC_CONFIG__.apiBaseUrl")
+    if not isinstance(api, str) or not re.fullmatch(r"http://127\.0\.0\.1:\d+", api):
+        raise CaptureError("The Anthropic fixture requires the injected loopback demo API")
+    name = "Claude research"
+    endpoints = page.request.get(f"{api}/api/v1/model-endpoints")
+    if not endpoints.ok:
+        raise CaptureError(f"Fictional Anthropic fixture read failed: {endpoints.status}")
+    if not any(item["name"] == name for item in endpoints.json()):
+        saved = page.request.post(f"{api}/api/v1/model-endpoints", data={
+            "provider": "anthropic", "apiKey": ANTHROPIC_DEMO_KEY,
+            "name": name, "environment": "production",
+            "anthropic": {"usProcessingOnly": True},
+            "deployments": [
+                {"deploymentName": model, "modelName": model, "apiShape": "anthropicMessages"}
+                for model in ("claude-opus-5-6", "claude-sonnet-5-6")
+            ],
+        })
+        if not saved.ok:
+            raise CaptureError(f"Fictional Anthropic fixture save failed: {saved.status}")
+    page.reload()
+    click_button(name)(page)
+    wait_for_text("Key not checked yet")(page)
 
 
 SHOTS: list[Shot] = [
