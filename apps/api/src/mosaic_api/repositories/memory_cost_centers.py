@@ -26,8 +26,10 @@ from mosaic_api.repositories.cost_center_writes import (
     validated_operation,
 )
 from mosaic_api.repositories.memory import InMemoryDirectoryRepository
+from mosaic_api.tags import TagSettings
 
 SETTINGS_CHANGED = "The cost center settings changed; reload them and try again"
+TAGS_CHANGED = "The tags changed; reload them and try again"
 
 
 class InMemoryCostCenterRepository:
@@ -42,6 +44,7 @@ class InMemoryCostCenterRepository:
         self.group_reservations: dict[tuple[str, str], CostCenterGroupReservation] = {}
         self.directory_operations: dict[tuple[str, str], CostCenterDirectoryOperation] = {}
         self.settings: dict[str, CostCenterSettings] = {}
+        self.tag_settings: dict[str, TagSettings] = {}
         self.audit_events: dict[str, AuditEvent] = {}
 
     async def ready(self) -> bool:
@@ -281,5 +284,20 @@ class InMemoryCostCenterRepository:
             raise ConflictError(SETTINGS_CHANGED)
         stored = settings.model_copy(update={"etag": uuid4().hex}, deep=True)
         self.settings[settings.tenant_id] = stored
+        self.audit_events[audit_event.id] = audit_event
+        return stored.model_copy(deep=True)
+
+    async def get_tag_settings(self, tenant_id: str) -> TagSettings | None:
+        item = self.tag_settings.get(tenant_id)
+        return None if item is None else item.model_copy(deep=True)
+
+    async def save_tag_settings(
+        self, settings: TagSettings, audit_event: AuditEvent
+    ) -> TagSettings:
+        current = self.tag_settings.get(settings.tenant_id)
+        if (current.etag if current else None) != settings.etag:
+            raise ConflictError(TAGS_CHANGED)
+        stored = settings.model_copy(update={"etag": uuid4().hex}, deep=True)
+        self.tag_settings[settings.tenant_id] = stored
         self.audit_events[audit_event.id] = audit_event
         return stored.model_copy(deep=True)

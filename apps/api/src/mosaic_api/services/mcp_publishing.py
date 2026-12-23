@@ -22,6 +22,7 @@ from mosaic_api.domain import (
     BindingSource,
     CapabilitySupport,
     EntitlementBinding,
+    EntitlementResource,
     EntitlementSubjectKind,
     Gateway,
     GatewayTier,
@@ -152,6 +153,8 @@ from mosaic_api.services.self_hosted import (
     same_policy,
     simple_service_policy,
 )
+from mosaic_api.services.tags import load_tags
+from mosaic_api.tags import applied_tags
 
 logger = structlog.get_logger()
 
@@ -313,7 +316,9 @@ def _backend_url(endpoint: McpEndpoint) -> str:
 def _disabled_snapshot(snapshot: McpAccessSnapshot) -> McpAccessSnapshot:
     return snapshot.model_copy(
         update={
-            "grants": [grant.model_copy(update={"enabled": False}) for grant in snapshot.grants]
+            "grants": [grant.model_copy(update={"enabled": False}) for grant in snapshot.grants],
+            # As ``denied_access_snapshot`` does, and why.
+            "tags": [],
         }
     )
 
@@ -2088,6 +2093,12 @@ class McpPublishingService:
                 grants=grants,
                 pools=sorted(pools.values(), key=lambda pool: pool.cost_center_id),
                 model_caller=model_caller,
+                tags=applied_tags(
+                    await load_tags(self._cost_centers, publication.tenant_id),
+                    grants,
+                    tokens=not government,
+                    resource=EntitlementResource(kind="mcpServer", id=publication.mcp_server_id),
+                ),
             ),
             warnings,
         )

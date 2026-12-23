@@ -464,11 +464,11 @@ class CostBook:
     def idle_keys(self) -> list[str]:
         """Provisioned deployments that a current governed API or pool in scope fronts.
 
-        None under a cost-center filter: reserved capacity nobody called belongs to no grant, so
-        to no cost center.
+        None under a cost-center or tag filter: reserved capacity nobody called belongs to no grant,
+        so to no cost center, and carries no tag.
         """
 
-        if self.scope.filters.cost_center_id is not None:
+        if self.scope.by_grant:
             return []
         keys: set[str] = set()
         for gateway_id, apis in self.scope.governed.items():

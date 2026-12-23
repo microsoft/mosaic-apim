@@ -42,6 +42,7 @@ from mosaic_api.domain import (
     SELF_HOSTED_CHAT_API_VERSION,
     ApiShape,
     AppliedCostCenterPool,
+    AppliedTag,
     EntitlementSubjectKind,
     McpAccessGrant,
     McpAccessSnapshot,
@@ -102,6 +103,15 @@ from mosaic_api.integrations.policy import (
     publication_backend,
     shape_removed_headers,
 )
+from mosaic_api.integrations.policy_text import (
+    _expression as _expression,
+)
+from mosaic_api.integrations.policy_text import (
+    _literal as _literal,
+)
+from mosaic_api.integrations.policy_text import (
+    _variable as _variable,
+)
 from mosaic_api.integrations.runtime_usage_policy import (
     add_outcome_traces,
     add_token_dimensions,
@@ -116,6 +126,7 @@ from mosaic_api.integrations.stream_usage import (
     stream_usage_facet,
     stream_usage_refused,
 )
+from mosaic_api.integrations.tag_policy import append_tags, describe_tags
 from mosaic_api.integrations.token_exchange import EXCHANGE_TRACE_PREFIX, append_token_exchange
 from mosaic_api.integrations.trace_keys import trace_pairs
 from mosaic_api.integrations.vertex_policy import (
@@ -294,22 +305,6 @@ class AccessPolicyPublication(Protocol):
 
 class AccessPolicyGrant(AttributionGrant, Protocol):
     enabled: bool
-
-
-def _literal(value: str) -> str:
-    # C# and JSON share these string escapes. Escape braces as well so APIM cannot expand a
-    # named-value reference inside an otherwise correctly quoted C# string.
-    return json.dumps(value, ensure_ascii=True).replace("{", r"\u007b").replace("}", r"\u007d")
-
-
-def _expression(lines: list[str]) -> str:
-    # APIM parses multi-statement expressions with Razor, which refuses the whole policy unless
-    # every if, else and loop body is a braced block, even a single return.
-    return "@{\n" + "\n".join(lines) + "\n}"
-
-
-def _variable(parent: ET.Element, name: str, value: str) -> None:
-    ET.SubElement(parent, "set-variable", {"name": name, "value": value})
 
 
 def trace_metadata_value(expression: str) -> str:
@@ -652,12 +647,16 @@ def append_grant_attribution_trace(
     grants: Sequence[AccessPolicyGrant],
     *,
     keys: Sequence[tuple[str, str, str]] = (),
+    tags: Sequence[AppliedTag] = (),
 ) -> None:
     """Tag an authorized call with its grant, member and client, and any further ``keys``.
 
     Each of ``keys`` is a message key, the C# expression for its value, and the name of the
-    Application Insights property that repeats it.
+    Application Insights property that repeats it. ``tags`` are read from the caller's token here,
+    once nothing about the call is left to decide.
     """
+
+    keys = [*keys, *append_tags(fragment, tags)]
 
     # Resource logs keep the message. APIM documents metadata only as Application Insights
     # properties, so the message carries every value and the metadata repeats them there. The
@@ -688,7 +687,11 @@ def append_grant_attribution_trace(
 
 
 def describe_grant_attribution_trace(
-    facet: PolicyFacet, *, has_group_grants: bool, message: str = ""
+    facet: PolicyFacet,
+    *,
+    has_group_grants: bool,
+    message: str = "",
+    tags: Sequence[AppliedTag] = (),
 ) -> None:
     facet.summary = "Tags each authorized call with its MOSAIC grant so usage can be attributed."
     facet.details = [
@@ -703,6 +706,9 @@ def describe_grant_attribution_trace(
     ]
     if has_group_grants:
         facet.details.append("Security-group grants also record the caller's validated object ID.")
+    if tags:
+        facet.details += describe_tags(tags)
+        facet.details.append("Tags describe a call. They never decide access, a grant or a limit.")
     if '" i=" + ' in message:
         facet.details.append(
             "Records this call's request ID, which the server receives as its reference, and the "
@@ -772,7 +778,11 @@ def describe_exchange_trace(facet: PolicyFacet) -> None:
 
 
 def classify_traces(
-    fragment: ET.Element, facets: Sequence[PolicyFacet], *, has_group_grants: bool
+    fragment: ET.Element,
+    facets: Sequence[PolicyFacet],
+    *,
+    has_group_grants: bool,
+    tags: Sequence[AppliedTag] = (),
 ) -> list[PolicyFacet]:
     """Describe a document's trace facets: one for its refusals, one for attribution, and on a
     self-hosted gateway one for how calls ended.
@@ -807,7 +817,7 @@ def classify_traces(
             describe_exchange_trace(facet)
         else:
             describe_grant_attribution_trace(
-                facet, has_group_grants=has_group_grants, message=message
+                facet, has_group_grants=has_group_grants, message=message, tags=tags
             )
         kept.append(facet)
     return kept
@@ -2423,7 +2433,10 @@ def _facets(
         if element.tag in {"llm-token-limit", "rate-limit-by-key", "quota-by-key"}
     )
     fragment_facets = classify_traces(
-        fragment, fragment_analysis.facets, has_group_grants=enabled_group_grants > 0
+        fragment,
+        fragment_analysis.facets,
+        has_group_grants=enabled_group_grants > 0,
+        tags=snapshot.tags,
     )
     api_facets = classify_traces(api, api_analysis.facets, has_group_grants=False)
     for facet in [*fragment_facets, *api_facets]:
@@ -2615,7 +2628,12 @@ def render_governed_policy(
                 else ""
             ),
         )
-        append_grant_attribution_trace(fragment, grants, keys=[("r", MCP_CALL, "mosaic-mcp-call")])
+        append_grant_attribution_trace(
+            fragment,
+            grants,
+            keys=[("r", MCP_CALL, "mosaic-mcp-call")],
+            tags=snapshot.tags,
+        )
         _limits(fragment, publication, snapshot, grants)
         removed_headers = (
             "Ocp-Apim-Subscription-Key",

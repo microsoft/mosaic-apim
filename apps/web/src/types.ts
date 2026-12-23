@@ -331,6 +331,65 @@ export interface AttributionPolicy {
   headerConflict: boolean
 }
 
+/** One cost center, model or MCP server a tag is on, with the value a static tag has there. */
+export interface TagUse {
+  costCenterId?: string | null
+  resource?: EntitlementResource | null
+  value?: string | null
+}
+
+export interface TagAllowedValue {
+  /** The text the claim must hold, compared without case. */
+  match: string
+  value: string
+}
+
+export interface TagDefinition {
+  key: string
+  label: string
+  source: 'static' | 'claim'
+  /** On every governed call, not only the uses below. Claim tags only. */
+  everywhere: boolean
+  uses: TagUse[]
+  claim?: string | null
+  fallback: string
+  maxLength: number
+  /** Empty when any value is allowed, once cleaned. */
+  values: TagAllowedValue[]
+}
+
+export interface TagPreview {
+  value: string
+  /** The claim is one known to identify a person. */
+  personal: boolean
+}
+
+/** A published model, pool or MCP server that records a tag, or will once it's applied. */
+export interface TagPublication {
+  kind: 'model' | 'pool' | 'mcp'
+  id: string
+  name: string
+  gatewayId: string
+  appliedKeys: string[]
+  /** Tags an apply would add, change or stop recording. */
+  waitingKeys: string[]
+}
+
+export interface TagSettingsUpdate {
+  revision: string | null
+  enabled: boolean
+  personalClaimsAllowed: boolean
+  definitions: TagDefinition[]
+}
+
+export interface TagSettings extends TagSettingsUpdate {
+  /** Tags whose claim is known to identify a person. */
+  personalKeys: string[]
+  policyBytes: number
+  policyLimitBytes: number
+  publications: TagPublication[]
+}
+
 export interface AttributionPolicyUpdate {
   revision: string | null
   mode: AttributionMode
@@ -3360,6 +3419,8 @@ export type ExportView =
   | 'costDeployments'
   | 'chargeback'
   | 'costCenters'
+  | 'tags'
+  | 'tagCostCenters'
 
 export interface AnalyticsFilters {
   azureCloud?: AzureCloud
@@ -3371,6 +3432,10 @@ export interface AnalyticsFilters {
   resourceId?: string
   subjectKind?: EntitlementSubjectKind
   costCenterId?: string
+  /** One value of a tag, as `key:value`. */
+  tag?: string
+  /** The tag the Tags report splits by. */
+  splitBy?: string
 }
 
 export interface UsageFreshness {
@@ -3587,6 +3652,33 @@ export interface AnalyticsClientAppRow extends AnalyticsUsage {
   label: string
   principalId?: string | null
   apis: number
+}
+
+export interface AnalyticsTagRow extends AnalyticsUsage {
+  /** The value, or empty for calls without one. */
+  key: string
+  label: string
+  kind: 'value' | 'fallback' | 'other' | 'notRecorded' | 'notSet'
+  costShare: number | null
+  grants: number
+  costCenters: Array<{ key: string; label: string; code: string } & AnalyticsUsage>
+}
+
+export interface AnalyticsTagChoice {
+  key: string
+  label: string
+  source: 'static' | 'claim'
+}
+
+export interface AnalyticsTags extends AnalyticsReport {
+  tags: AnalyticsTagChoice[]
+  tag: AnalyticsTagChoice | null
+  linkedRequests: number
+  linkedTokens: number
+  recordedShare: number | null
+  rows: AnalyticsTagRow[]
+  truncated: boolean
+  cost?: AnalyticsCostSummary | null
 }
 
 export interface AnalyticsConsumers extends AnalyticsReport {

@@ -224,6 +224,8 @@ from mosaic_api.services.publishing import (
     RecoveryJournal,
 )
 from mosaic_api.services.publishing import _merge_resources as _merge_resources
+from mosaic_api.services.tags import load_tags
+from mosaic_api.tags import applied_tags
 
 logger = structlog.get_logger()
 
@@ -2171,6 +2173,12 @@ class ModelPoolService:
                 grants=grants,
                 quotas=sorted(
                     quotas.values(), key=lambda quota: (quota.pool_model_id, quota.cost_center_id)
+                ),
+                tags=applied_tags(
+                    await load_tags(self._cost_centers, pool.tenant_id),
+                    grants,
+                    tokens=settings.entra_enabled,
+                    pool_id=pool.id,
                 ),
             ),
             warnings,

@@ -28,8 +28,10 @@ from mosaic_api.repositories.cost_center_writes import (
     validated_cost_center,
     validated_operation,
 )
+from mosaic_api.tags import TagSettings, tag_settings_id
 
 SETTINGS_CHANGED = "The cost center settings changed; reload them and try again"
+TAGS_CHANGED = "The tags changed; reload them and try again"
 
 
 class CosmosCostCenterRepository(CosmosRepositoryBase):
@@ -339,4 +341,22 @@ class CosmosCostCenterRepository(CosmosRepositoryBase):
             )
         except exceptions.CosmosResourceExistsError as exc:
             raise ConflictError(SETTINGS_CHANGED) from exc
+        return settings
+
+    async def get_tag_settings(self, tenant_id: str) -> TagSettings | None:
+        return await self._read(TagSettings, tenant_id, tag_settings_id(tenant_id))
+
+    async def save_tag_settings(
+        self, settings: TagSettings, audit_event: AuditEvent
+    ) -> TagSettings:
+        try:
+            await self._mutate(
+                settings,
+                None,
+                audit_event,
+                "replace" if settings.etag else "create",
+                conflict_message=TAGS_CHANGED,
+            )
+        except exceptions.CosmosResourceExistsError as exc:
+            raise ConflictError(TAGS_CHANGED) from exc
         return settings

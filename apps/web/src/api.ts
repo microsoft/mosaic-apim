@@ -26,6 +26,7 @@ import type {
   AnalyticsOverview,
   AnalyticsReliability,
   AnalyticsStatus,
+  AnalyticsTags,
   AnalyticsUnattributed,
   ApiErrorBody,
   BillingConnectionCheckResult,
@@ -60,6 +61,10 @@ import type {
   AttributionCheckResult,
   AttributionPolicy,
   AttributionPolicyUpdate,
+  TagDefinition,
+  TagPreview,
+  TagSettings,
+  TagSettingsUpdate,
   CostCenterSettings,
   CostCenterSettingsUpdate,
   AdminCostCenterMembershipRequest,
@@ -267,6 +272,7 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
   refreshAnalytics(): Promise<AnalyticsStatus>
   getAnalyticsOverview(filters?: AnalyticsFilters): Promise<AnalyticsOverview>
   getAnalyticsConsumers(filters?: AnalyticsFilters): Promise<AnalyticsConsumers>
+  getAnalyticsTags(filters?: AnalyticsFilters): Promise<AnalyticsTags>
   getAnalyticsModels(filters?: AnalyticsFilters): Promise<AnalyticsModels>
   getAnalyticsReliability(filters?: AnalyticsFilters): Promise<AnalyticsReliability>
   getAnalyticsLimits(filters?: AnalyticsFilters): Promise<AnalyticsLimits>
@@ -350,6 +356,10 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
   getAttributionPolicy(): Promise<AttributionPolicy>
   updateAttributionPolicy(payload: AttributionPolicyUpdate): Promise<AttributionPolicy>
   checkAttribution(payload: { principalId: string; resource: EntitlementResource }): Promise<AttributionCheckResult>
+  getTags(): Promise<TagSettings>
+  updateTags(payload: TagSettingsUpdate): Promise<TagSettings>
+  /** What a claim's text would be recorded as. Nothing is stored. */
+  previewTag(payload: { definition: TagDefinition; text: string }): Promise<TagPreview>
   listCostCenterMembershipRequests(state?: string): Promise<AdminCostCenterMembershipRequest[]>
   getCostCenterMembershipRequest(id: string): Promise<AdminCostCenterMembershipRequest>
   approveCostCenterMembershipRequest(id: string, payload: { note?: string; acknowledgeMembershipChanges: true }): Promise<AdminCostCenterMembershipRequest>
@@ -785,6 +795,8 @@ export function useMosaicApi(): MosaicApi {
       if (filters?.resourceId) params.set('resourceId', filters.resourceId)
       if (filters?.subjectKind) params.set('subjectKind', filters.subjectKind)
       if (filters?.costCenterId) params.set('costCenterId', filters.costCenterId)
+      if (filters?.tag) params.set('tag', filters.tag)
+      if (filters?.splitBy) params.set('splitBy', filters.splitBy)
       for (const [key, value] of Object.entries(extra ?? {})) {
         if (value) params.set(key, value)
       }
@@ -809,6 +821,8 @@ export function useMosaicApi(): MosaicApi {
         request<AnalyticsOverview>(`/api/v1/analytics/overview${analyticsQuery(filters)}`),
       getAnalyticsConsumers: (filters) =>
         request<AnalyticsConsumers>(`/api/v1/analytics/consumers${analyticsQuery(filters)}`),
+      getAnalyticsTags: (filters) =>
+        request<AnalyticsTags>(`/api/v1/analytics/tags${analyticsQuery(filters)}`),
       getAnalyticsModels: (filters) =>
         request<AnalyticsModels>(`/api/v1/analytics/models${analyticsQuery(filters)}`),
       getAnalyticsReliability: (filters) =>
@@ -1061,6 +1075,9 @@ export function useMosaicApi(): MosaicApi {
         request<AttributionPolicy>('/api/v1/cost-center-attribution', { method: 'PUT', body: payload }),
       checkAttribution: (payload) =>
         request<AttributionCheckResult>('/api/v1/cost-center-attribution/check', { method: 'POST', body: payload }),
+      getTags: () => request<TagSettings>('/api/v1/tags'),
+      updateTags: (payload) => request<TagSettings>('/api/v1/tags', { method: 'PUT', body: payload }),
+      previewTag: (payload) => request<TagPreview>('/api/v1/tags/preview', { method: 'POST', body: payload }),
       getBudgets: () => request<BudgetOverview>('/api/v1/budgets'),
       checkBudgets: () => request<BudgetOverview>('/api/v1/budgets/check', { method: 'POST' }),
       getCostCenterBudget: (id) =>

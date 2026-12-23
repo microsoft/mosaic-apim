@@ -81,11 +81,13 @@ from mosaic_api.services.telemetry import (
     diagnostics_error,
     published_apis,
 )
+from mosaic_api.tags import OTHER_VALUE, read_tags
 from mosaic_api.usage_telemetry import (
     KEEP_FOREVER,
     LATENCY_BUCKET_COUNT,
     SUMMARY_DIMENSIONS,
     SUMMARY_SHARD_SIZE,
+    TAG_VALUES_KEPT,
     AttributionRecord,
     MemberUsage,
     OnBehalfUnresolvedReason,
@@ -410,6 +412,8 @@ class DayFold:
                 _add_hour(fact.hours, hour, metrics)
                 breakdown_key = (api, deployment, model, client_app or None)
                 fact.breakdown.setdefault(breakdown_key, UsageMetrics()).add(plain)
+                for tag, value in read_tags(_text(row.get("t"))).items():
+                    self._entry("tag", f"{link}:{link_key}|{tag}|{value}").metrics.add(metrics)
                 behalf = self._on_behalf(row, caller)
                 if isinstance(behalf, tuple):
                     # A person's share keeps which pool member served it, so it's priced there.
@@ -601,6 +605,8 @@ class DayFold:
             ]
         for api, hours in self.api_hours.items():
             self._entry("api", api).hours = [hours[hour] for hour in sorted(hours)]
+        if "tag" in self.entries:
+            self.entries["tag"] = bounded_tags(self.entries["tag"])
         items: list[RollupItem] = []
         for fact in self.facts.values():
             record = fact.record
@@ -724,6 +730,29 @@ def summary_items(
     return items
 
 
+def bounded_tags(entries: Mapping[str, UsageSummaryEntry]) -> dict[str, UsageSummaryEntry]:
+    """Tag entries with at most ``TAG_VALUES_KEPT`` values of each tag; the rest are ``other``.
+
+    The most used are kept, then the first by name, so reading the same calls again keeps the same.
+    """
+
+    calls: dict[str, dict[str, int]] = {}
+    for key, entry in entries.items():
+        _, tag, value = key.rsplit("|", 2)
+        values = calls.setdefault(tag, {})
+        values[value] = values.get(value, 0) + entry.metrics.requests
+    kept = {
+        tag: set(sorted(values, key=lambda value: (-values[value], value))[:TAG_VALUES_KEPT])
+        for tag, values in calls.items()
+    }
+    bounded: dict[str, UsageSummaryEntry] = {}
+    for key, entry in entries.items():
+        grant, tag, value = key.rsplit("|", 2)
+        name = key if value in kept[tag] else f"{grant}|{tag}|{OTHER_VALUE}"
+        bounded.setdefault(name, UsageSummaryEntry(key=name)).metrics.add(entry.metrics)
+    return bounded
+
+
 def fold_month(
     dailies: Iterable[UsageSummary],
 ) -> dict[SummaryDimension, dict[str, UsageSummaryEntry]]:
@@ -737,6 +766,8 @@ def fold_month(
             month.metrics.add(entry.metrics)
             if entry.application_object_id:
                 month.application_object_id = entry.application_object_id
+    if "tag" in folded:
+        folded["tag"] = bounded_tags(folded["tag"])
     return folded
 
 

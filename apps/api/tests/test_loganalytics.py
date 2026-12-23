@@ -137,7 +137,7 @@ def test_calls_query_contains_gateway_filters_trace_extraction_and_summaries() -
     assert 'extract(@"mosaic-attribution ([^""\\\\]*)"' in query
     assert "ResponseCode == 429, \"throttled\"" in query
     assert "countif(BackendResponseCode == 429)" in query
-    assert "by hour = hourofday(TimeGenerated), v, g, m, a, api, subscription" in query
+    assert "by hour = hourofday(TimeGenerated), v, g, m, a, t, api, subscription" in query
 
 
 def test_calls_query_counts_calls_whose_cost_center_the_gateway_chose() -> None:
