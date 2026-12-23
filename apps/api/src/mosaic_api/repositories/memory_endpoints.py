@@ -4,7 +4,12 @@ from mosaic_api.bedrock_key_lifecycle import BedrockKeyRecord
 from mosaic_api.domain import AuditEvent, ModelEndpoint, ModelEndpointSyncRun
 from mosaic_api.errors import ConflictError
 from mosaic_api.model_deployments import ModelDeploymentPlan, ModelDeploymentRun
-from mosaic_api.model_lifecycle import DiscoveryRow, LifecycleRecord, SavedProposalContext
+from mosaic_api.model_lifecycle import (
+    DeletedLists,
+    DiscoveryRow,
+    LifecycleRecord,
+    SavedProposalContext,
+)
 from mosaic_api.repositories.memory_endpoint_state import InMemoryEndpointStateBase
 from mosaic_api.repositories.observation_writes import (
     MODEL_ENDPOINT_AUTHORED_FIELDS,
@@ -223,6 +228,14 @@ class InMemoryModelEndpointRepository(InMemoryEndpointStateBase):
             if isinstance(row, SavedProposalContext)
             and row.tenant_id == tenant_id and row.endpoint_id == endpoint_id
         ]
+
+    async def delete_lifecycle(self, tenant_id: str, endpoint_id: str) -> DeletedLists:
+        kinds = [
+            self._lifecycle.pop(key).entity_type
+            for key, record in list(self._lifecycle.items())
+            if record.tenant_id == tenant_id and record.endpoint_id == endpoint_id
+        ]
+        return DeletedLists(kinds.count("modelDiscoveryRun"), kinds.count("modelProposalContext"))
 
     async def save_lifecycle(
         self, records: list[LifecycleRecord], audit: AuditEvent | None = None

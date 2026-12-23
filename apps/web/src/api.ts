@@ -639,6 +639,8 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
       managementMode?: ManagementMode
       anthropic?: import('./types').AnthropicSettings
       selfHosted?: import('./types').SelfHostedProtectionUpdate
+      /** Whether MOSAIC may read the provider's model list. Sent on its own. */
+      readModelList?: boolean
     },
   ): Promise<ModelEndpoint>
   deleteModelEndpoint(endpointId: string): Promise<void>

@@ -49,13 +49,14 @@ OPENAI_HOSTS: dict[str, OpenAiRegion | None] = {
 OPENAI_ENDPOINT_NOTES: tuple[str, ...] = (
     "MOSAIC reaches the OpenAI API with a project key from Key Vault. It stores only the secret's "
     "identifier, and API Management reads the key from Key Vault itself.",
-    "MOSAIC sends the key to OpenAI only when an administrator chooses Check key, in one request "
-    "that lists models and runs none. That shows whether OpenAI accepts the key, not which models "
-    "it can call.",
+    "MOSAIC sends the key to OpenAI only when an administrator asks: Check key, or, where it's "
+    "turned on, reading OpenAI's model list. Both list models and run none. Neither shows which "
+    "models the key can call.",
     "Models are declared by their OpenAI model ID.",
 )
 NO_DISCOVERY_MESSAGE = (
-    "MOSAIC doesn't read OpenAI's model list. Declare the model IDs to serve instead."
+    "MOSAIC doesn't add models from OpenAI's list, because a listed model isn't proof that the key "
+    "can call it. Declare the model IDs to serve instead. Model discovery can show the list."
 )
 KEY_NOT_CHECKED_MESSAGE = (
     "This endpoint's API key hasn't been checked with OpenAI yet. Choose Check key on the "
