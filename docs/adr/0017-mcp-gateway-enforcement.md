@@ -285,3 +285,17 @@ control-plane operations, never APIM Graph permissions or inference-time callbac
 
 Government's pre-existing key-only behavior is outside this redesign. No group key, immediate
 JWT revocation, CAE, or directory-watched key revocation is introduced.
+
+## Amendment 2026-12-22: The gateway signs in only with the server's own audience
+
+The gateway attached its managed-identity token for whatever audience the endpoint named. That
+audience must now be the MCP server's own, by the rule in
+[ADR 0007](0007-mcp-server-registration.md#amendment-2026-12-22-sign-in-only-with-the-servers-own-audience).
+MOSAIC checks it when a publication is created, planned and applied.
+
+MOSAIC also doesn't register or publish Azure's own service endpoints as MCP servers, whichever way it or
+the gateway would sign in. None of them is an MCP server, and an identity may hold a role there for
+another purpose.
+
+A policy that's already on a gateway doesn't change until the next apply. Unpublishing doesn't check
+the audience, so a server MOSAIC would no longer publish can still be taken down.

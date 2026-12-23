@@ -10,6 +10,7 @@ records registered before they existed.
 import ipaddress
 from urllib.parse import urlsplit
 
+from mosaic_api.clouds import is_azure_service_host
 from mosaic_api.errors import ValidationError
 
 # The instance metadata service. Blocked explicitly as well as by the link-local range below,
@@ -33,6 +34,17 @@ def _is_blocked_address(host: str) -> bool:
         or address.is_multicast
         or address.is_unspecified
     )
+
+
+def refuse_azure_service(url: str) -> None:
+    """Azure's own services accept the identities MOSAIC and its gateways use, and none is an MCP
+    server."""
+
+    if is_azure_service_host(url):
+        raise ValidationError(
+            "MOSAIC doesn't register Azure's own service endpoints as MCP servers.",
+            details={"host": urlsplit(url).hostname},
+        )
 
 
 def admit_mcp_url(url: str, *, require_https: bool = True, allow_private: bool = False) -> str:
@@ -61,6 +73,7 @@ def admit_mcp_url(url: str, *, require_https: bool = True, allow_private: bool =
             "secret or a managed-identity audience instead.",
             details={"host": host},
         )
+    refuse_azure_service(url)
     if allow_private:
         return url
     if host.casefold() in {"localhost", IMDS_ADDRESS} or _is_blocked_address(host):

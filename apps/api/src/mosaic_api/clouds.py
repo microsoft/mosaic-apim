@@ -95,6 +95,47 @@ def known_azure_host_cloud(url: str | None) -> AzureCloud | None:
     return None
 
 
+# Azure Commercial answers Log Analytics queries at both, and takes the same audience on each.
+COMMERCIAL_LOG_ANALYTICS_HOSTS = frozenset({"api.loganalytics.azure.com", "api.loganalytics.io"})
+LOG_ANALYTICS_HOSTS = COMMERCIAL_LOG_ANALYTICS_HOSTS | {
+    "api.loganalytics.us", "api.loganalytics.azure.cn",
+}
+GRAPH_HOSTS = frozenset({
+    "graph.microsoft.com", "graph.microsoft.us", "dod-graph.microsoft.us",
+    "microsoftgraph.chinacloudapi.cn",
+})
+# Every host of Azure's management and directory APIs. The last three came before Azure Resource
+# Manager and Microsoft Graph.
+_MANAGEMENT_HOSTS = LOG_ANALYTICS_HOSTS | GRAPH_HOSTS | {
+    "management.azure.com", "management.usgovcloudapi.net", "management.chinacloudapi.cn",
+    "management.core.windows.net", "management.core.usgovcloudapi.net", "graph.windows.net",
+}
+# With the services where MOSAIC or a gateway could hold a role. A customer's server can't be on any
+# of these domains. Service Bus isn't here, because Azure Relay puts customers' own servers on the
+# domain they share.
+_SERVICE_DOMAINS = _MANAGEMENT_HOSTS | {
+    # Key Vault, and its managed HSMs.
+    _COMMERCIAL.key_vault_suffix.removeprefix("."), _GOVERNMENT.key_vault_suffix.removeprefix("."),
+    "vault.azure.cn", "vault.microsoftazure.de", "managedhsm.azure.net",
+    "managedhsm.usgovcloudapi.net",
+    # Storage.
+    "core.windows.net", "core.usgovcloudapi.net", "core.chinacloudapi.cn", "storage.azure.net",
+    # Cosmos DB.
+    "documents.azure.com", "documents.azure.us", "documents.azure.cn", "cosmos.azure.com",
+    "cosmos.azure.us",
+}
+
+
+def is_azure_service_host(url: str | None) -> bool:
+    """Whether a URL is one of Azure's own service endpoints, in any cloud or region."""
+
+    try:
+        host = (urlsplit(url or "").hostname or "").casefold().rstrip(".")
+    except ValueError:
+        return False
+    return any(host == item or host.endswith(f".{item}") for item in _SERVICE_DOMAINS)
+
+
 def cloud_qualified_key(value: str, cloud: AzureCloud) -> str:
     """Preserve existing commercial IDs while isolating otherwise identical sovereign targets."""
 

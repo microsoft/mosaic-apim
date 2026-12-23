@@ -3635,8 +3635,9 @@ export interface AnalyticsGrantRow extends AnalyticsUsage {
   keyRequests: number
   /** Calls charged here because the gateway chose the cost center. */
   inferredRequests?: number
-  peakMinuteTokens: number
-  peakMinuteRequests: number
+  /** Null when a tag from the token narrows the figures. */
+  peakMinuteTokens: number | null
+  peakMinuteRequests: number | null
 }
 
 export interface AnalyticsClientAppRow extends AnalyticsUsage {
@@ -3731,8 +3732,9 @@ export interface AnalyticsDeploymentRow extends AnalyticsUsage {
   skuName: string | null
   capacityTokensPerMinute: number | null
   backendThrottled: number
-  peakMinuteTokens: number
-  peakMinuteRequests: number
+  /** Null when a tag from the token narrows the figures. */
+  peakMinuteTokens: number | null
+  peakMinuteRequests: number | null
   utilization: number | null
   gateways: number
   hourlyPeakTokens: number[] | null
