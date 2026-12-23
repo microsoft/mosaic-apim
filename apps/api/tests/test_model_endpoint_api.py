@@ -21,6 +21,23 @@ from mosaic_api.domain import (
 )
 from mosaic_api.repositories import InMemoryGatewayRepository, InMemoryModelEndpointRepository
 
+VERTEX = {
+    "azureResourceId": None,
+    "provider": "googleVertex",
+    "endpoint": "https://aiplatform.us.rep.googleapis.com",
+    "environment": "development",
+    "vertex": {
+        "projectId": "fictional-vertex-project",
+        "location": "us",
+        "apiVersion": "v1",
+        "authMode": "workloadIdentityFederation",
+        "serviceAccount": "fictional@fictional-vertex-project.iam.gserviceaccount.com",
+        "workloadIdentityAudience": "//iam.googleapis.com/projects/000000000000/locations/global/"
+        "workloadIdentityPools/fictional/providers/fictional",
+        "entraAudience": "api://00000000-1111-2222-3333-444444444444",
+    },
+}
+
 
 def _register(client: TestClient, **overrides: object) -> dict:
     payload: dict[str, object] = {"azureResourceId": AI_RESOURCE_ID}
@@ -111,6 +128,25 @@ class TestModelEndpointApi:
         ).status_code == 404
         assert fake_aoai.requests == []
         assert endpoint_repository.endpoints[stored.id].model_dump_json() == before
+
+    def test_reasons_publishing_is_blocked_are_not_an_old_check(
+        self, endpoint_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Blocked whatever a real gateway has proven by the time this runs.
+        monkeypatch.setattr(
+            "mosaic_api.services.model_endpoints.publication_blockers",
+            lambda *_: ("Not proven on a real gateway: a fictional check.",),
+        )
+        created = _register(endpoint_client, **VERTEX)
+        path = f"/api/v1/model-endpoints/{created['id']}"
+        [listed] = endpoint_client.get("/api/v1/model-endpoints").json()
+        checked = endpoint_client.post(f"{path}/preflight").json()
+
+        # Checking it again only repeats why it's blocked: nothing is read or called.
+        for shown in (created, listed, endpoint_client.get(path).json(), checked):
+            assert shown["access"]["message"]
+            assert shown["access"]["checkedAt"] is None
+            assert shown["access"]["freshness"] == "neverChecked"
 
     def test_registers_and_lists(self, endpoint_client: TestClient) -> None:
         created = _register(endpoint_client, name="Contoso models")

@@ -3194,6 +3194,17 @@ describe('ModelsPage model endpoints', () => {
       expect(screen.queryByRole('heading', { name: 'Access' })).not.toBeInTheDocument()
     })
 
+    it.each([['neverChecked', 0], ['stale', 1]] as const)(
+      'follows the API when it calls a blocked endpoint %s', async (freshness, outOfDate) => {
+        const endpoint = chatEndpoint(['Calls reach only the approved host'])
+        api.listModelEndpoints.mockResolvedValue([{ ...endpoint, access: { ...endpoint.access, freshness } }])
+        renderPage('/models?tab=endpoints')
+        // Its recorded status is always "Not checked"; the badge by its name says it too, or not.
+        expect(await screen.findAllByText('Not checked')).toHaveLength(2 - outOfDate)
+        expect(screen.queryAllByText('Check out of date')).toHaveLength(outOfDate)
+      },
+    )
+
     it('shows ordinary key and gateway access once every check is proven', async () => {
       const user = userEvent.setup()
       const endpoint = chatEndpoint()
