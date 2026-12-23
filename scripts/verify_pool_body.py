@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import secrets
 import sys
@@ -177,6 +178,20 @@ def echo_policy() -> str:
     return ET.tostring(policies, encoding="unicode")
 
 
+def compared(before: dict[str, str], after: dict[str, str]) -> str:
+    """What a run changed among the gateway's other items, in words."""
+
+    changes = {
+        "added": sorted(after.keys() - before.keys()),
+        "removed": sorted(before.keys() - after.keys()),
+        "changed": sorted(
+            name for name in before.keys() & after.keys() if before[name] != after[name]
+        ),
+    }
+    found = [f"{kind}: {', '.join(names)}" for kind, names in changes.items() if names]
+    return "; ".join(found) or f"the same {len(before)} items as before, and none had changed"
+
+
 class Fixture:
     """The echo API and the one pool this script writes, and their removal."""
 
@@ -184,20 +199,30 @@ class Fixture:
         self.arm = arm
         self.client, self.writer = ApimClient(arm, resource), ApimWriter(arm, resource)
 
+    async def inventory(self) -> dict[str, str]:
+        """Everything a run could touch, each with a digest of how Azure describes it."""
+
+        client = self.client
+        return {
+            f"{kind} {item.get('name')}": hashlib.sha256(
+                json.dumps(item, sort_keys=True).encode()
+            ).hexdigest()
+            for kind, listed in (
+                ("API", client.list_apis),
+                ("backend", client.list_backends),
+                ("policy fragment", client.list_policy_fragments),
+                ("named value", client.list_named_values),
+                ("subscription", client.list_subscriptions),
+                ("product", client.list_products),
+            )
+            for item in await listed()
+        }
+
     async def existing(self) -> list[str]:
         """Everything on the gateway whose name starts with this script's."""
 
         client = self.client
-        found: set[str] = set()
-        for kind, listed in (
-            ("API", client.list_apis),
-            ("backend", client.list_backends),
-            ("policy fragment", client.list_policy_fragments),
-            ("named value", client.list_named_values),
-            ("subscription", client.list_subscriptions),
-        ):
-            names = [str(item.get("name") or "") for item in await listed()]
-            found |= {f"{kind} {name}" for name in names if name.startswith(NAME)}
+        found = {item for item in await self.inventory() if item.split(" ")[-1].startswith(NAME)}
         # Asked for by name as well, in case a list hasn't caught up with a change.
         for kind, name, read in (
             ("API", NAME, client.get_api),
@@ -577,6 +602,7 @@ async def run(args: argparse.Namespace) -> int:
             )
             return 0
         key, proof = secrets.token_urlsafe(32), None
+        before = await fixture.inventory()
         step = report.step
         try:
             await fixture.create(origin, key)
@@ -604,6 +630,11 @@ async def run(args: argparse.Namespace) -> int:
                 else "Everything it wrote is gone.",
                 flush=True,
             )
+        try:
+            others = compared(before, await fixture.inventory())
+        except DomainError as error:
+            others = f"items that couldn't be compared: {type(error).__name__}"
+        print(f"Afterward the gateway held {others}.", flush=True)
         # The log and the metrics outlive what they describe, so they're read after the removal.
         if proof is not None and proof.large_at is not None:
             log, sent, large_at = (
@@ -626,6 +657,7 @@ async def run(args: argparse.Namespace) -> int:
                 "checks": results,
                 "steps": report.steps,
                 "removed": not left,
+                "otherItemsUnchanged": others.startswith("the same"),
             },
         )
     print(json.dumps(results))

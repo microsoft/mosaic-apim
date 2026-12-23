@@ -236,6 +236,16 @@ async def test_what_is_left_behind_is_named() -> None:
     assert await fixture.remove() == [f"backend {proof_module.NAME}-b"]
 
 
+def test_a_change_to_anything_else_is_named() -> None:
+    before = {"API one": "1", "API two": "1", "product p": "1"}
+    after = {"API one": "2", "product p": "1", "backend new": "1"}
+
+    assert proof_module.compared(before, before).startswith("the same 3 items")
+    assert proof_module.compared(before, after) == (
+        "added: backend new; removed: API two; changed: API one"
+    )
+
+
 def test_only_a_run_writes_and_cleanup_is_separate() -> None:
     assert not proof_module.parse(["--gateway", RESOURCE_ID]).run
     with pytest.raises(SystemExit):
@@ -297,7 +307,7 @@ async def test_a_whole_run_reports_each_check_and_leaves_nothing(
     )
 
     report = json.loads(path.read_text(encoding="utf-8"))
-    assert report["removed"] is True
+    assert (report["removed"], report["otherItemsUnchanged"]) == (True, True)
     # The fake keeps a deleted API's operations, which API Management deletes with it.
     assert not [
         path for path in apim.written if proof_module.NAME in path and "/operations/" not in path
