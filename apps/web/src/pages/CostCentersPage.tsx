@@ -19,7 +19,7 @@ import {
   useAnnounce,
   useRestoreFocusTarget,
 } from '@fluentui/react-components'
-import { AddRegular, ArrowRoutingRegular, BuildingRegular, MoneyRegular, PeopleRegular, SettingsRegular, GaugeRegular } from '@fluentui/react-icons'
+import { AddRegular, ArrowRoutingRegular, BuildingRegular, MoneyRegular, PeopleRegular, SettingsRegular, GaugeRegular, TagMultipleRegular } from '@fluentui/react-icons'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link as RouterLink, useLocation, useNavigate, useParams } from 'react-router-dom'
@@ -28,6 +28,8 @@ import { ATTRIBUTION_MODES } from '../attribution'
 import { BUDGET_LEVEL_LABELS, budgetBadgeColor } from '../budgets'
 import { EmptyState, ErrorState, Loading } from '../components/AsyncState'
 import { AttributionPolicy } from '../components/AttributionPolicy'
+import { PlaceTags } from '../components/PlaceTags'
+import { Tags } from '../components/Tags'
 import { PolicyCapabilityError } from '../components/PolicyCapabilityFeedback'
 import { BudgetDetails, BudgetForm, BudgetMeter } from '../components/BudgetEditor'
 import { RoleBudgets } from '../components/RoleBudgets'
@@ -153,6 +155,7 @@ export function CostCentersPage() {
     { value: 'centers', label: 'Cost centers', icon: <BuildingRegular /> },
     { value: 'organization', label: 'Organization-wide budget', icon: <MoneyRegular />, description: 'Aggregate monthly spending across all cost centers and gateways. Warn-only: this budget never blocks calls.' },
     { value: 'attribution', label: 'Attribution', icon: <ArrowRoutingRegular />, description: 'Which cost center a call is charged to when it names none, and who decides.' },
+    { value: 'tags', label: 'Tags', icon: <TagMultipleRegular />, description: 'Labels on calls, so reports can split usage and cost by department, project or program.' },
   ]
   const [section, selectSection] = usePageSection(sections)
   const workbench = useWorkbenchLocation({ section })
@@ -268,6 +271,9 @@ export function CostCentersPage() {
       {section === 'attribution' && costCenters.isPending && <Loading label="Loading cost centers" />}
       {section === 'attribution' && costCenters.isError && <ErrorState error={costCenters.error} />}
       {section === 'attribution' && costCenters.data && <AttributionPolicy costCenters={costCenters.data} />}
+      {section === 'tags' && costCenters.isPending && <Loading label="Loading cost centers" />}
+      {section === 'tags' && costCenters.isError && <ErrorState error={costCenters.error} />}
+      {section === 'tags' && costCenters.data && <Tags costCenters={costCenters.data} />}
       {section === 'organization' && <div className={styles.card}>
         <div className={styles.cardHeader}>
           <Title3 as="h2">Organization-wide budget</Title3>
@@ -573,6 +579,7 @@ function CostCenterWorkspace({ costCenterId, embedded = false, fallbackFocusRef 
             <div><dt>Status</dt><dd><CostCenterBadges costCenter={data} /></dd></div>
             <div><dt>Grants</dt><dd>{data.enabledGrantCount} enabled of {data.grantCount}</dd></div>
             <div><dt>Cost center header</dt><dd><CenterHeaderMode costCenterId={data.id} /></dd></div>
+            <div><dt>Tags</dt><dd><PlaceTags place={{ costCenterId: data.id }} /></dd></div>
             <div><dt>Contact owners</dt><dd>{ownerText(data)} · Does not assign group ownership or membership</dd></div>
             {!data.builtIn && (Object.entries(pocRoles) as [keyof typeof pocRoles, string][]).map(([role, label]) => (
               <div key={role}><dt>{label}</dt><dd>{data.pocs?.filter(p => p.role === role).map(p => p.displayName).join(', ') || 'Not assigned'}</dd></div>

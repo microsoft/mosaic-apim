@@ -185,7 +185,7 @@ def runtime_calls_query(window: QueryWindow, apis: Iterable[str], runtime: str) 
     backendTime = sum(BackendTime),
     {_latency_counts()},
     lastSeen = max(TimeGenerated)
-    by hour = hourofday(TimeGenerated), v, g, m, a, api
+    by hour = hourofday(TimeGenerated), v, g, m, a, t, api
 """
     )
 

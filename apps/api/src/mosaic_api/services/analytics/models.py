@@ -44,6 +44,8 @@ ExportView = Literal[
     "costCenters",
     "chargeback",
     "onBehalf",
+    "tags",
+    "tagCostCenters",
 ]
 ConsumerKind = Literal["person", "application", "group"]
 GrantState = Literal["active", "disabled", "removed"]
@@ -71,6 +73,10 @@ class AnalyticsFilters:
     # Narrows callers, grants, limits, cost by consumer and the chargeback to the grants charged
     # to one cost center, as the subject filter does. See ADR 0022.
     cost_center_id: str | None = None
+    # Narrows them to calls with one value of a tag, as ``key:value``. See ADR 0048.
+    tag: str | None = None
+    # The tag the Tags report splits by. No other report reads it.
+    split_by: str | None = None
     azure_cloud: Literal["commercial", "government"] | None = None
 
 
@@ -403,6 +409,50 @@ class AnalyticsConsumers(AnalyticsReport):
     on_behalf_unresolved: list[AnalyticsOnBehalfUnresolved] = Field(default_factory=list)
     truncated: bool
     # The linked calls' cost. None when this deployment has no price list.
+    cost: AnalyticsCostSummary | None = None
+
+
+# ``fallback``: the token had no one value for the claim, or a key was used. ``other``: a value the
+# tag doesn't list, or one of too many. ``notRecorded``: the gateway recorded nothing for the call.
+# ``notSet``: a tag set by hand has no value there.
+TagRowKind = Literal["value", "fallback", "other", "notRecorded", "notSet"]
+
+
+class AnalyticsTagChoice(MosaicModel):
+    key: str
+    label: str
+    source: Literal["static", "claim"]
+
+
+class AnalyticsTagCenterRow(AnalyticsUsage):
+    """One cost center's part of a tag value's calls, with its shares of that value."""
+
+    key: str
+    label: str
+    code: str
+
+
+class AnalyticsTagRow(AnalyticsUsage):
+    # The value, or empty for calls without one.
+    key: str
+    label: str
+    kind: TagRowKind
+    cost_share: float | None = None
+    grants: int = 0
+    cost_centers: list[AnalyticsTagCenterRow] = Field(default_factory=list)
+
+
+class AnalyticsTags(AnalyticsReport):
+    # Every tag usage can be split by, and the one it's split by here. None when there are none.
+    tags: list[AnalyticsTagChoice]
+    tag: AnalyticsTagChoice | None = None
+    # Admitted calls MOSAIC linked to a grant, which every share is a share of.
+    linked_requests: int = 0
+    linked_tokens: int = 0
+    # The part of them that has a value.
+    recorded_share: float | None = None
+    rows: list[AnalyticsTagRow]
+    truncated: bool
     cost: AnalyticsCostSummary | None = None
 
 

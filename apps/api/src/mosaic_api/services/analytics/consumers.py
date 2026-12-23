@@ -300,7 +300,9 @@ def consumers_report(
 
     for entitlement in scope.entitlements.values():
         if (
-            not entitlement.enabled
+            # Filtered to a value from the token, a grant with no such call has nothing to say.
+            scope.claim_tag is not None
+            or not entitlement.enabled
             or entitlement.subject.kind == EntitlementSubjectKind.GROUP
             or not scope.entitlement_allowed(entitlement)
             or entitlement.id in grants

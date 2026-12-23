@@ -13,8 +13,8 @@ import json
 import os
 import shutil
 import subprocess
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
@@ -28,7 +28,7 @@ if ($PSVersionTable.PSVersion.Major -lt 7 -or $json.GetName().Version.Major -ne 
 }
 $needed = @(
     'System.Runtime', 'System.Collections', 'System.Linq', 'System.Linq.Expressions',
-    'System.ObjectModel', 'System.ComponentModel', 'netstandard'
+    'System.ObjectModel', 'System.ComponentModel', 'System.Text.RegularExpressions', 'netstandard'
 )
 Add-Type -Path (Join-Path $PSScriptRoot 'Policy.cs') `
     -ReferencedAssemblies ($needed + $json.Location) `
@@ -51,6 +51,14 @@ public sealed class MosaicBody {
     }
 }
 public sealed class MosaicRequest { public MosaicBody Body = new MosaicBody(); }
+public sealed class Jwt { public IReadOnlyDictionary<string, string[]> Claims; }
+public static class MosaicVariables {
+    public static T GetValueOrDefault<T>(
+        this Dictionary<string, object> variables, string name, T otherwise
+    ) {
+        return variables.ContainsKey(name) ? (T)variables[name] : otherwise;
+    }
+}
 public sealed class MosaicContext {
     public MosaicRequest Request = new MosaicRequest();
     public Dictionary<string, object> Variables = new Dictionary<string, object>();
@@ -64,6 +72,16 @@ public static class MosaicPolicy {
         foreach (var call in JArray.Parse(File.ReadAllText(from))) {
             var context = new MosaicContext();
             context.Request.Body.Text = Read(call["body"]);
+            foreach (var item in (JObject)call["given"]) {
+                context.Variables[item.Key] = Read(item.Value);
+            }
+            if (call["claims"].Type != JTokenType.Null) {
+                context.Variables["mosaic-validated-token"] = new Jwt {
+                    Claims = ((JObject)call["claims"]).Properties().ToDictionary(
+                        claim => claim.Name, claim => claim.Value.Select(Read).ToArray()
+                    )
+                };
+            }
             var values = new JArray();
             foreach (var step in call["steps"]) {
                 var value = (string)Evaluate((int)step["expression"], context);
@@ -87,16 +105,26 @@ public static class MosaicPolicy {
 
 @dataclass(frozen=True)
 class Steps:
-    """A request body, and the expressions to run on it, each kept in the variable it names."""
+    """A request body, and the expressions to run on it, each kept in the variable it names.
+
+    ``claims`` are the validated token's, for a call that brought one, and ``given`` is what other
+    variables already hold.
+    """
 
     body: str
     expressions: Sequence[tuple[str, str]]
+    claims: Mapping[str, Sequence[str]] | None = None
+    given: Mapping[str, str] = field(default_factory=dict)
 
 
 def _method(index: int, expression: str) -> str:
     code = expression.strip().removeprefix("@")
     block = code if code.startswith("{") else f"{{ return {code}; }}"
     return f"    static object E{index}(MosaicContext context) {block}"
+
+
+def _encoded(text: str) -> str:
+    return base64.b64encode(text.encode()).decode()
 
 
 def _unavailable(reason: str) -> None:
@@ -126,7 +154,12 @@ def run_expressions(folder: Path, calls: Sequence[Steps]) -> list[list[str]]:
         json.dumps(
             [
                 {
-                    "body": base64.b64encode(call.body.encode()).decode(),
+                    "body": _encoded(call.body),
+                    "given": {name: _encoded(value) for name, value in call.given.items()},
+                    "claims": None if call.claims is None else {
+                        name: [_encoded(value) for value in values]
+                        for name, values in call.claims.items()
+                    },
                     "steps": [
                         {"name": name, "expression": texts.index(text)}
                         for name, text in call.expressions

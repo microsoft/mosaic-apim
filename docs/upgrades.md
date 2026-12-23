@@ -367,6 +367,21 @@ Azure OpenAI pools take the model from the address, so they never changed the re
 After you apply one, it refuses a request that names a field twice, or whose JSON has comments or single
 quotes. [What changes in a request](model-pools.md#runtime-request-handling) has the details.
 
+### Review MCP servers that sign in with managed identity
+
+Since December 2026, MOSAIC signs in to an MCP server only with
+[that server's own audience](gateways.md#a-servers-own-audience). A server registered earlier with
+another audience stays registered, but its next check or tool sync fails with the reason. Its recorded
+tools stay.
+
+Open each MCP server that uses managed identity and compare its **Token audience** with the server's
+own app registration. To correct one, change its audience with
+`PATCH /api/v1/mcp-endpoints/<id>` and `resourceAudience`, then check the connection again. If you
+don't recognize an audience or a server's address, find out who registered it.
+
+MOSAIC also doesn't register Azure's management APIs as MCP servers, and no longer connects to one that
+was registered earlier. Remove any you find.
+
 ### After the checks
 
 Resume only the intended controls once the corresponding checks pass. Verify renewed successful
@@ -500,6 +515,31 @@ That isn't enough once usage has been rolled up. A gateway applied with this ver
 named no cost center, and the rollup stores that count in `usage-rollups` for every tenant, whether or not
 a policy was ever saved. An older image refuses those records too, and clearing the policy doesn't remove
 them. So after the first rollup, go back only to an image that includes ADR 0038, or follow the
+[recovery procedure](#restore-state-only-through-a-separate-recovery-procedure).
+
+An image from before [ADR 0048](adr/0048-tags-from-token-claims.md) refuses to load any record that holds a
+tag from the sign-in token. One such model, pool or MCP server fails the whole list it's in. Before going
+back to an older image:
+
+1. Turn off **Record tags on calls** in **Cost centers > Tags**.
+2. Apply, or unpublish, every model, pool and MCP server that page lists. Either one clears the tags from
+   its record.
+3. Wait for every Apply and unpublish to finish, and
+   [recover any that was interrupted](access.md#recovering-an-interrupted-operation). An older image reads
+   every unfinished run when it starts, and one that holds a tag stops it closing the others.
+
+Your tag definitions can stay: an older image never reads them, and they work again after the next upgrade.
+Usage already rolled up is unaffected.
+
+**Those steps don't clear the history.** Each review saved and each run made while tags were on keeps the
+tags it had, even a review nobody applied. MOSAIC has no step that removes them. On the older image:
+
+- The run history of a model, pool or MCP server with such a run doesn't load at all, not even its other
+  runs. Neither does that run or review on its own.
+- A review saved while tags were on can't be applied. Review the item again on the older image first.
+
+Calls, publications and usage don't depend on that history, and it loads again after the next upgrade. If
+you need it in the meantime, go back only to an image that includes ADR 0048, or follow the
 [recovery procedure](#restore-state-only-through-a-separate-recovery-procedure).
 
 Earlier internal-managed-group cost centers have an explicit

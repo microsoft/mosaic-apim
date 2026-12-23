@@ -27,6 +27,7 @@ from mosaic_api.environments import EnvironmentCatalog
 from mosaic_api.errors import DirectoryForbiddenError, NotFoundError, ValidationError
 from mosaic_api.integrations.graph import DirectoryLookup
 from mosaic_api.services.analytics.models import AnalyticsFilters, ConsumerKind
+from mosaic_api.tags import Place, TagDefinition, resource_place, static_value
 from mosaic_api.usage_telemetry import (
     AttributionRecord,
     RolledUpApi,
@@ -66,7 +67,7 @@ UNCLASSIFIED = "Unclassified"
 # Dimensions keyed first by a grant link, `{link}:{linkKey}|...`, which the grant filters narrow.
 # The on-behalf dimensions are keyed by the application's model grant, not the MCP server's.
 _GRANT_KEYED: frozenset[SummaryDimension] = frozenset(
-    {"grant", "grantCaller", "onBehalf", "onBehalfUnresolved"}
+    {"grant", "grantCaller", "onBehalf", "onBehalfUnresolved", "tag"}
 )
 
 
@@ -101,6 +102,15 @@ class GrantInfo:
         if self.resource_kind == EntitlementResourceKind.POOL_MODEL:
             return self.publication_id
         return self.resource_id
+
+    @property
+    def place(self) -> Place | None:
+        """What the grant is on, as a tag names it. A pool model is named with its pool."""
+
+        if self.resource_kind is None or self.resource_id is None:
+            return None
+        pooled = self.resource_kind == EntitlementResourceKind.POOL_MODEL
+        return str(self.resource_kind), self.publication_id if pooled else None, self.resource_id
 
 
 def api_resource_id(resource: EntitlementResource) -> str:
@@ -267,6 +277,37 @@ class Scope:
     best_effort_apis: dict[tuple[str, str], UsageRollupState | None] = field(default_factory=dict)
     # Those a self-hosted gateway serves now.
     self_hosted: frozenset[tuple[str, str]] = frozenset()
+    # Every tag, and the one the request is narrowed to a value of. See ADR 0048.
+    tags: list[TagDefinition] = field(default_factory=list)
+    tag: TagDefinition | None = None
+    tag_value: str = ""
+
+    # -- tags -------------------------------------------------------------------------------
+
+    @property
+    def by_grant(self) -> bool:
+        """Whether only some grants' calls count, so every figure is rebuilt from grants'."""
+
+        return self.filters.cost_center_id is not None or self.tag is not None
+
+    @property
+    def claim_tag(self) -> TagDefinition | None:
+        """The tag from the token the request is narrowed to, which the rollup keeps apart."""
+
+        return self.tag if self.tag is not None and self.tag.source == "claim" else None
+
+    def static_value(self, tag: TagDefinition, grant: GrantInfo | None) -> str | None:
+        if grant is None:
+            return None
+        return static_value(tag, cost_center_id=grant.cost_center_id, resource=grant.place)
+
+    def _tag_allows(self, cost_center_id: str | None, place: Place | None) -> bool:
+        """Whether a grant's calls can have the value. A claim tag's are told apart by the call."""
+
+        if self.tag is None or self.tag.source == "claim":
+            return True
+        value = static_value(self.tag, cost_center_id=cost_center_id, resource=place)
+        return value == self.tag_value
 
     # -- which gateways count ---------------------------------------------------------------
 
@@ -320,10 +361,11 @@ class Scope:
             self.resource_ids is None
             and self.filters.subject_kind is None
             and self.filters.cost_center_id is None
+            and (self.tag is None or self.tag.source == "claim")
         ):
             return True
         grant = self.grants.get(grant_key)
-        if grant is None:
+        if grant is None or not self._tag_allows(grant.cost_center_id, grant.place):
             return False
         if self.resource_ids is not None and not (
             grant.resource_id in self.resource_ids or grant.publication_id in self.resource_ids
@@ -344,7 +386,7 @@ class Scope:
         Without a source for the gateway, none of its calls are counted.
         """
 
-        if self.filters.subject_kind is None and self.filters.cost_center_id is None:
+        if self.filters.subject_kind is None and not self.by_grant:
             return bool(self._best_effort_in_scope())
         return bool(self.best_effort_grants())
 
@@ -427,6 +469,8 @@ class Scope:
             self.filters.cost_center_id is not None
             and entitlement.cost_center_id != self.filters.cost_center_id
         ):
+            return False
+        if not self._tag_allows(entitlement.cost_center_id, resource_place(entitlement.resource)):
             return False
         return (
             self.filters.subject_kind is None

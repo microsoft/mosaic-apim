@@ -21,6 +21,9 @@ from mosaic_api.integrations.trace_keys import (
     _placed,
     trace_pairs,
 )
+from test_access_policy import _publication as _model_publication
+from test_access_policy import _snapshot as _model_snapshot
+from test_attribution_policy import KINDS, POLICIES, Kind, _everything
 from test_external_chat_publishing import _publication, _snapshot
 from test_runtime_usage_policy import _model, _private, _server
 from test_vertex_publishing import _vertex_publication
@@ -70,6 +73,22 @@ def test_the_managed_gateways_traces_use_listed_keys_once() -> None:
     assert {kind for kind, _ in traces} == {"attribution", "deny", "attempt", "exchange"}
     # The longest attribution message, which an MCP server's model caller makes.
     assert any({"s", "w", "r", "i"} <= set(keys) for _, keys in traces)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_every_kind_of_grant_is_traced_with_listed_keys_once(kind: Kind) -> None:
+    grants = _everything(kind, POLICIES["refuse"]).grants
+    if kind == "model":
+        documents = render_governed_policy(_model_publication(), _model_snapshot(grants=grants))
+    elif kind == "pool":
+        documents = pools._render(pools._snapshot(*grants))
+    else:
+        documents = servers._render(snapshot=servers._snapshot(grants=grants))
+    traces = _written(
+        ET.fromstring(documents.fragment_xml), ET.fromstring(documents.api_policy_xml)
+    )
+    _assert_listed_once(traces)
+    assert {"attribution", "deny"} <= {found for found, _ in traces}
 
 
 @pytest.mark.parametrize("render", [_model, _private, _server])

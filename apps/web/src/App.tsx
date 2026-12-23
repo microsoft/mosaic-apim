@@ -146,6 +146,8 @@ function AdminShell() {
     { label: 'Entitlements · Model access settings', to: '/entitlements?tab=settings' },
     { label: 'Entitlements · Approval policies', to: '/entitlements?tab=approvalPolicies' },
     { label: 'Entitlements · Request form', to: '/entitlements?tab=requestForm' },
+    { label: 'Cost centers · Tags', to: '/cost-centers?tab=tags' },
+    { label: 'Analytics · Usage by tag', to: '/analytics?tab=tags' },
     { label: 'Settings · AI approval assistance', to: '/settings?tab=approvalAi' },
     { label: 'Settings · Notifications', to: '/settings?tab=notifications' },
     { label: 'Settings · Cost centers', to: '/settings?tab=costCenters' },
