@@ -12,7 +12,13 @@ from mosaic_api.domain import (
 )
 from mosaic_api.errors import ConflictError
 from mosaic_api.model_deployments import ModelDeploymentPlan, ModelDeploymentRun
-from mosaic_api.model_lifecycle import DiscoveryRow, LifecycleRecord, SavedProposalContext
+from mosaic_api.model_lifecycle import (
+    LIFECYCLE_ENTITY_TYPES,
+    DeletedLists,
+    DiscoveryRow,
+    LifecycleRecord,
+    SavedProposalContext,
+)
 from mosaic_api.repositories.cosmos import BatchOperation
 from mosaic_api.repositories.cosmos_endpoint_state import CosmosEndpointStateBase
 from mosaic_api.repositories.observation_writes import MODEL_ENDPOINT_AUTHORED_FIELDS
@@ -279,6 +285,28 @@ class CosmosModelEndpointRepository(CosmosEndpointStateBase):
             SavedProposalContext, "modelProposalContext", tenant_id, " AND c.endpointId = @id",
             [{"name": "@id", "value": endpoint_id}],
         )
+
+    async def delete_lifecycle(self, tenant_id: str, endpoint_id: str) -> DeletedLists:
+        items = self._sync.query_items(
+            query=(
+                "SELECT c.id, c.entityType FROM c WHERE c.tenantId = @tenantId "
+                "AND c.endpointId = @id AND ARRAY_CONTAINS(@types, c.entityType)"
+            ),
+            parameters=[
+                {"name": "@tenantId", "value": tenant_id},
+                {"name": "@id", "value": endpoint_id},
+                {"name": "@types", "value": list(LIFECYCLE_ENTITY_TYPES)},
+            ],
+            partition_key=tenant_id,
+        )
+        kinds: list[str] = []
+        for record in [item async for item in items]:
+            try:
+                await self._sync.delete_item(item=record["id"], partition_key=tenant_id)
+            except exceptions.CosmosResourceNotFoundError:
+                continue
+            kinds.append(record["entityType"])
+        return DeletedLists(kinds.count("modelDiscoveryRun"), kinds.count("modelProposalContext"))
 
     async def save_lifecycle(
         self, records: list[LifecycleRecord], audit: AuditEvent | None = None

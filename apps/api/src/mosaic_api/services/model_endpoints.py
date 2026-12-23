@@ -61,6 +61,7 @@ from mosaic_api.domain import (
     ModelEndpointSyncRun,
     ModelEndpointUpdate,
     ModelInventorySummary,
+    ModelListSettings,
     ModelProvider,
     PrivateHostApproval,
     Publication,
@@ -86,6 +87,7 @@ from mosaic_api.errors import (
     DomainError,
     NotFoundError,
     UpstreamAuthorizationError,
+    UpstreamError,
     ValidationError,
 )
 from mosaic_api.integrations import openai_api
@@ -143,6 +145,7 @@ from mosaic_api.integrations.key_vault import (
 from mosaic_api.integrations.openai_key_check import OPENAI_KEY_CHECK
 from mosaic_api.integrations.private_hosts import PrivateAddress, admit_private_chat_url
 from mosaic_api.integrations.provider_key_check import ProviderKeyCheck, key_check_verdict
+from mosaic_api.integrations.provider_list_source import ProviderKey
 from mosaic_api.integrations.rbac import permits
 from mosaic_api.model_deployments import deployment_lock_scope
 from mosaic_api.model_pools import ModelPool
@@ -162,8 +165,11 @@ from mosaic_api.services.directory import Actor
 from mosaic_api.services.environments import load_environment_catalog
 from mosaic_api.services.model_access import (
     ENVIRONMENTS_SCOPE,
+    LEASED_WRITE_SECONDS,
     endpoint_mutation_scope,
     environment_guard,
+    keep_lease,
+    model_list_scope,
     publication_lock,
     scope_lease,
 )
@@ -1415,6 +1421,8 @@ class ModelEndpointService:
             and request.compatible_chat is not True
         ):
             raise ValidationError("compatibleChat is an explicit opt-in, not a downgrade")
+        if request.read_model_list is not None:
+            return await self._set_model_list_reading(actor, endpoint, request.read_model_list)
         changes = request.model_dump(exclude_unset=True, by_alias=False)
         details: dict[str, Any] | None = None
         if "self_hosted" in request.model_fields_set:
@@ -1506,14 +1514,17 @@ class ModelEndpointService:
                 "credential", actor.tenant_id, str(endpoint.endpoint).rstrip("/")
             )
             host = urlparse(str(endpoint.endpoint)).hostname or str(endpoint.endpoint)
-            await self._repository.save_credential(
-                CredentialReference(
-                    id=credential_id,
-                    tenant_id=actor.tenant_id,
-                    name=f"{host} API key",
-                    secret_uri=secret_uri,
+            credential = CredentialReference(
+                id=credential_id,
+                tenant_id=actor.tenant_id,
+                name=f"{host} API key",
+                secret_uri=secret_uri,
+            )
+            await self._apart_from_list_saves(
+                endpoint,
+                lambda: self._repository.save_credential(
+                    credential, self._audit(actor, "credentialReference.recorded", credential_id)
                 ),
-                self._audit(actor, "credentialReference.recorded", credential_id),
             )
             changes["credential_reference_id"] = credential_id
         updated = ModelEndpoint.model_validate(
@@ -1540,6 +1551,85 @@ class ModelEndpointService:
             )
             return recorded or saved
         return saved
+
+    async def _set_model_list_reading(
+        self, actor: Actor, endpoint: ModelEndpoint, enabled: bool
+    ) -> ModelEndpoint:
+        """Let administrators have a keyed provider's model list read, or stop it. Reads nothing."""
+
+        if endpoint.provider not in PROVIDER_KEY_CHECKS or not endpoint.uses_backend_key():
+            raise ValidationError(
+                "Only an Anthropic API or OpenAI API endpoint has a model list MOSAIC can read "
+                "with its key.",
+                details={"id": endpoint.id, "provider": str(endpoint.provider)},
+            )
+        if endpoint.reads_model_list() == enabled:
+            return endpoint
+        now = utc_now()
+        settings = ModelListSettings(enabled=enabled, changed_by=actor.object_id, changed_at=now)
+        action = f"modelEndpoint.modelListReadingTurned{'On' if enabled else 'Off'}"
+        return await self._apart_from_list_saves(
+            endpoint,
+            lambda: self._repository.save_endpoint(
+                endpoint.model_copy(update={"model_list": settings, "updated_at": now}),
+                self._audit(actor, action, endpoint.id),
+            ),
+        )
+
+    async def _apart_from_list_saves[T](
+        self, endpoint: ModelEndpoint, write: Callable[[], Awaitable[T]]
+    ) -> T:
+        """Change the switch, the secret or the key of an endpoint whose model list can be read.
+
+        A read holds the same lease while it checks all three and saves. So once this returns, a
+        list read before the change can't be put in place.
+        """
+
+        if endpoint.provider not in PROVIDER_KEY_CHECKS:
+            return await write()
+        scope = model_list_scope(endpoint.id)
+        async with scope_lease(
+            self._gateways,
+            endpoint.tenant_id,
+            scope,
+            busy_message="A model list is being saved for this endpoint. Try again.",
+        ) as owner:
+            await keep_lease(self._gateways, endpoint.tenant_id, scope, owner)
+            try:
+                async with asyncio.timeout(LEASED_WRITE_SECONDS):
+                    return await write()
+            except TimeoutError:
+                raise UpstreamError(
+                    "MOSAIC couldn't tell whether this change was saved in time. Reload the page, "
+                    "and make it again if it wasn't."
+                ) from None
+
+    async def provider_secret(self, endpoint: ModelEndpoint) -> str | None:
+        """Which Key Vault secret holds an endpoint's key now, without reading it."""
+
+        secret = await self._key_secret(endpoint)
+        return secret.versionless if secret is not None else None
+
+    async def provider_key(self, endpoint: ModelEndpoint) -> ProviderKey:
+        """A named provider's stored key, for a request to that provider. No error quotes it."""
+
+        secret = await self._key_secret(endpoint)
+        if (
+            endpoint.provider not in PROVIDER_KEY_CHECKS
+            or self._secret_resolver is None
+            or secret is None
+        ):
+            raise ValidationError("MOSAIC can't read this endpoint's API key from Key Vault.")
+        try:
+            key = await self._secret_resolver(secret.versionless)
+        except DomainError as error:
+            raise type(error)(
+                f"MOSAIC couldn't read the API key from Key Vault {secret.vault_name}. Check key "
+                "says why."
+            ) from None
+        if (refused := _admin_key_message(endpoint, key)) is not None:
+            raise ValidationError(refused)
+        return ProviderKey(secret.versionless, key)
 
     @staticmethod
     def _protection_change(
@@ -1637,7 +1727,8 @@ class ModelEndpointService:
                 "didn't replace the key.",
                 details={"id": endpoint.id, "reason": "keyStoreUnavailable"},
             )
-        await self._key_store.put(secret, key, tags=self._stored_key_tags(endpoint.id))
+        store, tags = self._key_store, self._stored_key_tags(endpoint.id)
+        await self._apart_from_list_saves(endpoint, lambda: store.put(secret, key, tags=tags))
 
     async def _delete_stored_key(self, endpoint: ModelEndpoint) -> None:
         """Delete the secret MOSAIC keeps an endpoint's key in, as the endpoint is removed.
@@ -1731,9 +1822,42 @@ class ModelEndpointService:
                         details={"reason": "modelEndpoint.removed", "modelEndpointId": endpoint.id},
                     ),
                 )
-            await self._repository.delete_endpoint(
-                endpoint, self._audit(actor, "modelEndpoint.removed", endpoint.id)
-            )
+            if not endpoint.uses_backend_key():
+                await self._repository.delete_endpoint(
+                    endpoint, self._audit(actor, "modelEndpoint.removed", endpoint.id)
+                )
+            else:
+                # Before the endpoint, so once it's gone nothing read with its key is left. If this
+                # fails, the endpoint stays and removing it can be tried again. Most of it goes
+                # first, however long that takes. The rest goes while nothing can be saved, from
+                # here until the endpoint is gone.
+                first = await self._repository.delete_lifecycle(actor.tenant_id, endpoint.id)
+                scope = model_list_scope(endpoint.id)
+                owner = await stack.enter_async_context(
+                    scope_lease(self._gateways, actor.tenant_id, scope)
+                )
+                try:
+                    async with asyncio.timeout(LEASED_WRITE_SECONDS):
+                        rest = await self._repository.delete_lifecycle(actor.tenant_id, endpoint.id)
+                    await keep_lease(self._gateways, actor.tenant_id, scope, owner)
+                    async with asyncio.timeout(LEASED_WRITE_SECONDS):
+                        await self._repository.delete_endpoint(
+                            endpoint,
+                            self._audit(
+                                actor,
+                                "modelEndpoint.removed",
+                                endpoint.id,
+                                {
+                                    "modelListReadsDeleted": first.reads + rest.reads,
+                                    "onboardingDraftsDeleted": first.drafts + rest.drafts,
+                                },
+                            ),
+                        )
+                except TimeoutError:
+                    raise UpstreamError(
+                        f"MOSAIC couldn't finish removing {endpoint.name} in time. Reload the "
+                        "page, and remove it again if it's still there."
+                    ) from None
 
     @staticmethod
     def _refuse_while_published(endpoint: ModelEndpoint, blocking: list[Publication]) -> None:

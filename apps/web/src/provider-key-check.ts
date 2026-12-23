@@ -43,10 +43,11 @@ export function keyHandling(endpoint: ModelEndpoint, company: string): string {
   const kept = endpoint.keyStoredByMosaic
     ? "MOSAIC keeps this endpoint's API key in its own Key Vault, and nobody can read it back."
     : "This endpoint's API key stays in your Key Vault, and MOSAIC never keeps a copy."
-  return (
-    `${kept} MOSAIC sends it to ${company} only when you choose Check key, in one request that ` +
-    'runs no model.'
-  )
+  return endpoint.modelList?.enabled
+    ? `${kept} MOSAIC sends it to ${company} only when you choose Check key or, in Model discovery, ` +
+        'Discover changes. Neither runs a model.'
+    : `${kept} MOSAIC sends it to ${company} only when you choose Check key, in one request that ` +
+        'runs no model.'
 }
 
 /** What to say once a new key is stored, which is before anyone has checked it. */
