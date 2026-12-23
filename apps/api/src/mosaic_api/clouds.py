@@ -95,12 +95,21 @@ def known_azure_host_cloud(url: str | None) -> AzureCloud | None:
     return None
 
 
-# Azure's management and directory APIs that no profile names: Microsoft Graph, its predecessor, and
-# the management API that came before Azure Resource Manager.
-_OTHER_MANAGEMENT_HOSTS = (
-    "graph.microsoft.com", "graph.microsoft.us", "dod-graph.microsoft.us", "graph.windows.net",
-    "management.core.windows.net", "management.core.usgovcloudapi.net",
-)
+# Azure Commercial answers Log Analytics queries at both, and takes the same audience on each.
+COMMERCIAL_LOG_ANALYTICS_HOSTS = frozenset({"api.loganalytics.azure.com", "api.loganalytics.io"})
+LOG_ANALYTICS_HOSTS = COMMERCIAL_LOG_ANALYTICS_HOSTS | {
+    "api.loganalytics.us", "api.loganalytics.azure.cn",
+}
+GRAPH_HOSTS = frozenset({
+    "graph.microsoft.com", "graph.microsoft.us", "dod-graph.microsoft.us",
+    "microsoftgraph.chinacloudapi.cn",
+})
+# Every host of Azure's management and directory APIs. The last three came before Azure Resource
+# Manager and Microsoft Graph.
+_MANAGEMENT_HOSTS = LOG_ANALYTICS_HOSTS | GRAPH_HOSTS | {
+    "management.azure.com", "management.usgovcloudapi.net", "management.chinacloudapi.cn",
+    "management.core.windows.net", "management.core.usgovcloudapi.net", "graph.windows.net",
+}
 
 
 def is_azure_management_host(url: str | None) -> bool:
@@ -110,12 +119,7 @@ def is_azure_management_host(url: str | None) -> bool:
         host = (urlsplit(url or "").hostname or "").casefold().rstrip(".")
     except ValueError:
         return False
-    managed = {*_OTHER_MANAGEMENT_HOSTS}
-    for cloud in ("commercial", "government"):
-        profile = cloud_profile(cloud)
-        for endpoint in (profile.arm_endpoint, profile.log_analytics_endpoint):
-            managed.add(urlsplit(endpoint).hostname or "")
-    return any(host == item or host.endswith(f".{item}") for item in managed)
+    return any(host == item or host.endswith(f".{item}") for item in _MANAGEMENT_HOSTS)
 
 
 def cloud_qualified_key(value: str, cloud: AzureCloud) -> str:

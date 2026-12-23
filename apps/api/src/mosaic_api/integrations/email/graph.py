@@ -13,16 +13,10 @@ from azure.core.credentials_async import AsyncTokenCredential
 from azure.core.exceptions import AzureError
 from opentelemetry.instrumentation.utils import suppress_http_instrumentation
 
+from mosaic_api.clouds import GRAPH_HOSTS
+
 from .contracts import EmailAccessResult, EmailMessage, EmailSendResult
 
-GRAPH_HOSTS = frozenset(
-    {
-        "graph.microsoft.com",
-        "graph.microsoft.us",
-        "dod-graph.microsoft.us",
-        "microsoftgraph.chinacloudapi.cn",
-    }
-)
 _GRAPH_APP_ID = "00000003-0000-0000-c000-000000000000"
 _SAFE_CODE = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,99}")
 

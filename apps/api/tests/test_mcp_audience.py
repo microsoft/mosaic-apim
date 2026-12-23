@@ -5,6 +5,13 @@ from unittest.mock import AsyncMock
 import pytest
 from conftest import build_mcp_service
 from mcp_double import FakeMcpServer, build_http_client
+from mosaic_api.clouds import (
+    GRAPH_HOSTS,
+    LOG_ANALYTICS_HOSTS,
+    cloud_profile,
+    is_azure_management_host,
+)
+from mosaic_api.config import Settings
 from mosaic_api.domain import McpAuthMode, McpEndpointCreate, McpEndpointUpdate
 from mosaic_api.errors import ValidationError
 from mosaic_api.integrations.mcp import admit_mcp_url
@@ -219,6 +226,7 @@ MANAGEMENT = [
     "https://Management.Azure.com.",
     "https://management.usgovcloudapi.net",
     "https://management.core.windows.net",
+    "https://api.loganalytics.azure.com",
     "https://api.loganalytics.io",
     "https://api.loganalytics.us",
     "https://graph.microsoft.com",
@@ -232,6 +240,17 @@ def test_azures_management_apis_are_never_mcp_servers(address: str) -> None:
     for allow_private in (False, True):
         with pytest.raises(ValidationError, match="management APIs"):
             admit_mcp_url(f"{address}/mcp", allow_private=allow_private)
+
+
+def test_every_management_api_mosaic_calls_is_refused() -> None:
+    fields = Settings.model_fields
+    called = [str(fields[name].default) for name in ("log_analytics_endpoint", "graph_endpoint")]
+    for cloud in ("commercial", "government"):
+        profile = cloud_profile(cloud)
+        called += [profile.arm_endpoint, profile.log_analytics_endpoint]
+    called += [f"https://{host}" for host in LOG_ANALYTICS_HOSTS | GRAPH_HOSTS]
+
+    assert [url for url in called if not is_azure_management_host(url)] == []
 
 
 @pytest.mark.parametrize(
