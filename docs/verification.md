@@ -338,22 +338,14 @@ from Key Vault.
 
 ## Pools and US-only models that set a field
 
-**Not run.** A pool can set `model` in a request, and US-only processing sets `inference_geo`
-([ADR 0024](adr/0024-model-pools.md#setting-a-field-in-a-request-body)). Offline tests run the same
-expressions as C# with the real JSON library, but no gateway has run them yet. Use a non-production
-gateway and a backend that returns the body it received. No model has to run, so nothing is billed for
-tokens. Record each result here with its date.
+A pool can set `model` in a request, and US-only processing sets `inference_geo`
+([ADR 0024](adr/0024-model-pools.md#setting-a-field-in-a-request-body)). **Five of the six checks below
+passed on a real gateway on 23 December 2026, and the last one failed:** a valid 10 MB request was refused.
 
-**A related expression has run.** Streamed calls to the OpenAI API find their field with the same code,
-`walk_fields`, and a gateway [ran that on 23 December 2026](#openai-stream-usage-proof-2026-12-23). It
-bears on two of the checks below, for that expression only:
-
-- **The policy is accepted:** API Management saved the policy, and its `for` and `while` loops ran.
-- **A refused body:** a call that named `stream` twice, in either order, got a `400` and never reached the
-  backend.
-
-Pools and US-only processing also cut the field out and put the body back together, in `rest_of_body`.
-That run didn't use it, so every check below still has to be run for them:
+`scripts\verify_pool_body.py` runs them. It needs a non-production gateway, and puts a pool in front of
+an API that returns the body it received. No model runs, so nothing is billed for tokens. Without `--run`
+it only reads. With it, it adds items named `mosaic-proof-body`, removes them, and compares everything
+else on the gateway before and after.
 
 | Check | What to look for |
 | --- | --- |
@@ -362,7 +354,42 @@ That run didn't use it, so every check below still has to be run for them:
 | The policy is accepted | API Management saves the policy, and its `for` and `while` loops run |
 | A retry | When the first member answers `429`, the second gets its own model and the same text. After a member that requires US processing, the next one gets the caller's own `inference_geo`, or none |
 | A refused body | A request that names `model` twice gets a `400` and never reaches the backend |
-| A large body | The time and gateway memory for a request of about 10 MB, such as one with an image in it |
+| A large body | A request of about 10 MB, such as one with an image in it, arrives as sent, with its time and the gateway's load |
+
+### Results, 23 December 2026
+
+The script, at commit `139346c2`, ran against a Developer-tier gateway from 14:44 to 14:46 UTC, with the
+policy MOSAIC writes at `8dfdfd0`:
+
+| Check | Result |
+| --- | --- |
+| The old behavior | **Confirmed.** The timestamp message arrived rewritten |
+| The policy is accepted | **Confirmed.** API Management saved the fragment and the API policy, and the loops ran |
+| The fix | **Confirmed.** The same message, `1.10`, `1.0`, escapes and unusual spacing arrived as sent, with `model` first and last in the body |
+| A retry | **Confirmed.** After a `429`, the second member got its own model and the same text. A member that requires US processing got `us`, and the next one got the caller's own `inference_geo`, or none |
+| A refused body | **Confirmed.** A body that named `model` twice got a `400`, in either order. The gateway's log shows that neither reached the backend |
+| A large body | **Failed.** A valid 10 MB request got a `400` after 10.6 seconds and never reached the backend |
+
+**The large body.** The gateway's log has no error for that call, and the answer was as long as the one
+MOSAIC's own check gives. So the check refused a body it should have let through. Why isn't known yet, and
+neither is the size at which it starts. The check goes through the body a character at a time, which took a
+quarter of a second on a workstation. Until it's fixed, a pool that sets `model`, and a model with US-only
+processing, can refuse a valid large request. Streamed calls to the OpenAI API go through the body the same
+way and haven't been tried with a large one. The gateway's capacity metric read 0% throughout, so it says
+nothing about the cost.
+
+**A pool with one deployment for each model.** An earlier run, at 14:38 UTC, stopped before any call.
+API Management refused to save a pool policy in which no model could be retried: `backend section allows
+only one policy to be specified`. MOSAIC wrote that policy for a pool whose models have one active
+deployment each, so such a pool couldn't be published. MOSAIC now always puts those steps inside one
+`retry`. The gateway accepted that form for a pool that can retry. A pool that can't hasn't been tried on
+a real gateway since the fix.
+
+After both runs, everything the script added was gone. The gateway held the same 32 items as before, and
+none had changed.
+
+**What this doesn't show.** No provider or model was called, and other tiers weren't tried. US-only
+processing on a published model outside a pool uses the same code, but wasn't run on its own.
 
 ## Verifying a promotion
 
