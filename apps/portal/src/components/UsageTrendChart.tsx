@@ -130,6 +130,7 @@ function pointString(values: number[], max: number) {
 }
 
 const maxAxisLabels = 7
+const maxNarrowAxisLabels = 4
 
 // Label every nth day, counting back from the latest, so labels never crowd or wrap.
 function axisTicks(dates: string[]) {
@@ -142,10 +143,13 @@ function axisTicks(dates: string[]) {
   return ticks
 }
 
-function axisClass(position: number) {
-  if (position === 0) return 'axis-start'
-  if (position === 100) return 'axis-end'
-  return undefined
+function axisClass(position: number, fromLatest: number, count: number) {
+  const names = []
+  if (position === 0) names.push('axis-start')
+  if (position === 100) names.push('axis-end')
+  // A narrow chart hides every other label, counting back from the latest so that one always stays.
+  if (count > maxNarrowAxisLabels && fromLatest % 2 === 1) names.push('axis-spare')
+  return names.join(' ') || undefined
 }
 
 export function UsageTrendChart({
@@ -252,10 +256,10 @@ export function UsageTrendChart({
             </svg>
           </div>
           <div className="chart-axis" aria-hidden="true">
-            {axisTicks(dates).map((tick) => (
+            {axisTicks(dates).map((tick, index, ticks) => (
               <span
                 key={tick.date}
-                className={axisClass(tick.position)}
+                className={axisClass(tick.position, ticks.length - 1 - index, ticks.length)}
                 style={{ left: `${tick.position}%` }}
               >
                 {formatUtcDate(tick.date)}

@@ -380,14 +380,16 @@ export function ApprovalPolicyEditor({ value, resources, onBack, onSaved }: {
           {part === 'timing' && <TimingPart {...partProps} />}
           {part === 'preview' && <div className={styles.stack}>
             <div className={styles.big}>{previewText}.</div>
-            <div className={styles.scroll}><table className={styles.table}>
-              <thead><tr><th scope="col">Person</th><th scope="col">Asked for</th><th scope="col">Result</th><th scope="col">Why</th></tr></thead>
-              <tbody>{[...(preview.data ?? [])].sort((a, b) => ORDER[a.outcome] - ORDER[b.outcome]).map(item => {
+            {/* Stacking the rows on a phone changes how each element displays, and a browser can then stop
+                treating them as a table. The roles keep it one for a screen reader. */}
+            <div className={styles.scroll}><table role="table" className={styles.table}>
+              <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Person</th><th role="columnheader" scope="col">Asked for</th><th role="columnheader" scope="col">Result</th><th role="columnheader" scope="col">Why</th></tr></thead>
+              <tbody role="rowgroup">{[...(preview.data ?? [])].sort((a, b) => ORDER[a.outcome] - ORDER[b.outcome]).map(item => {
                 const request = pending.data?.find(entry => entry.id === item.requestId)
                 const result = previewResult(item)
-                return <tr key={item.requestId}><th scope="row">{(request && requesterDisplay(request, principals.data).displayName) ?? 'Name unavailable'}</th>
-                  <td>{request?.resourceSummary?.displayName ?? request?.resourceSnapshot?.displayName ?? 'Unavailable'}</td>
-                  <td><Badge appearance="tint" color={result.color}>{result.label}</Badge></td><td>{previewReason(item, form?.definition.questions)}</td></tr>
+                return <tr role="row" key={item.requestId}><th role="rowheader" scope="row">{(request && requesterDisplay(request, principals.data).displayName) ?? 'Name unavailable'}</th>
+                  <td role="cell">{request?.resourceSummary?.displayName ?? request?.resourceSnapshot?.displayName ?? 'Unavailable'}</td>
+                  <td role="cell"><Badge appearance="tint" color={result.color}>{result.label}</Badge></td><td role="cell">{previewReason(item, form?.definition.questions)}</td></tr>
               })}</tbody></table></div>
             <Text className={styles.muted}>This is only a preview. Nothing is approved here.{(pending.data?.length ?? 0) > 100 && ' It covers the first 100 requests.'}</Text>
           </div>}
