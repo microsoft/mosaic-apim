@@ -788,7 +788,9 @@ class PublishingService:
             raise ConflictError("Choose a runtime explicitly before replacing the draft.")
         if choice is not None and choice.kind == "selfHosted":
             runtime = await require_runtime(self._repository, gateway, choice)
-            self._require_runtime_profile(gateway, runtime, endpoint, fit, request.governed_access)
+            await self._require_runtime_profile(
+                gateway, runtime, endpoint, fit, request.governed_access
+            )
         else:
             self._refuse_managed_private(endpoint)
         publication = Publication(
@@ -845,13 +847,14 @@ class PublishingService:
                 details={"modelEndpointId": endpoint.id, "reason": "privateHostNotApproved"},
             )
 
-    @staticmethod
-    def _require_runtime_profile(
-        gateway: Gateway, runtime: SelfHostedGateway, endpoint: ModelEndpoint,
+    async def _require_runtime_profile(
+        self, gateway: Gateway, runtime: SelfHostedGateway, endpoint: ModelEndpoint,
         fit: DeploymentFit, access: ModelAccessSettings | None,
     ) -> None:
         if endpoint.self_hosted is not None:
-            require_private_chat_profile(gateway, runtime, endpoint, fit.api_shape, access)
+            await require_private_chat_profile(
+                self._repository, gateway, runtime, endpoint, fit.api_shape, access
+            )
             return
         require_chat_profile(
             gateway, runtime, endpoint.provider, fit.api_shape,
@@ -1608,7 +1611,7 @@ class PublishingService:
             await self._require_known_deployment(actor, endpoint, publication.deployment_name),
             gateway,
         )
-        self._require_runtime_profile(
+        await self._require_runtime_profile(
             gateway, runtime, endpoint, replace(fit, api_shape=publication.api_shape),
             publication.governed_access,
         )

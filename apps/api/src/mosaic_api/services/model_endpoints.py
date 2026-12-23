@@ -603,12 +603,7 @@ class ModelEndpointService:
                 "This is an Azure AI address, not a server you run. Register it as an Azure "
                 "endpoint."
             )
-        # A gateway with its own domain can be recognised only if it's registered here.
-        for known in await self._gateways.list_gateways(actor.tenant_id):
-            refuse_gateway_address(
-                address, known,
-                await self._gateways.list_self_hosted_gateways(actor.tenant_id, known.id),
-            )
+        await refuse_gateway_address(self._gateways, actor.tenant_id, address)
         return SelfHostedModelSettings(
             gateway_id=gateway.id,
             runtime_id=runtime.id,

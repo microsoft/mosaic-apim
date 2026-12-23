@@ -1,6 +1,7 @@
 """The self-hosted verifier against a fictional runtime, Azure gateway and MOSAIC API."""
 
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -358,7 +359,7 @@ class SelfHostedVerifierTests(VerifierCase):
             return httpx.Response(200)
 
         transport = verifier.LocalIngress(
-            httpx.MockTransport(answer), "plant.edge.example.test", ("127.0.0.1", 8443))
+            httpx.MockTransport(answer), ("plant.edge.example.test", 443), ("127.0.0.1", 8443))
         with httpx.Client(transport=transport) as client:
             client.get(f"{LOCAL}/chat")
             client.get(f"{MANAGED}/chat")
@@ -366,6 +367,36 @@ class SelfHostedVerifierTests(VerifierCase):
         self.assertEqual(seen[0].headers["Host"], "plant.edge.example.test")
         self.assertEqual(seen[0].extensions["sni_hostname"], "plant.edge.example.test")
         self.assertNotIn("sni_hostname", seen[1].extensions)
+
+    def test_an_override_never_applies_to_a_call_meant_for_mosaic(self) -> None:
+        # MOSAIC, the ingress and the model server share one name, each on a port of its own.
+        name = "plant.example.test"
+        args = verifier.parse_arguments([
+            "--api-base-url", f"https://{name}", "--gateway-id", "g", "--runtime", "runtime_1",
+            "--publication", "publication_1", "--stage", "closed",
+            "--ingress-origin", f"https://{name}:9443", "--connect-to", "127.0.0.1:19443",
+            "--model-server", f"{name}:8443", "--model-server-connect-to", "10.20.0.9:18443",
+        ])
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, headers={
+                "Set-Cookie": "session=administrator", "X-Reached": str(request.url),
+            })
+
+        def reached(client: httpx.Client) -> list[str]:
+            return [
+                client.get(f"https://{name}{port}/").headers["X-Reached"]
+                for port in ("", ":9443", ":8443")
+            ]
+
+        own = [f"https://{name}/", f"https://{name}:9443/", f"https://{name}:8443/"]
+        with verifier.open_clients(args, httpx.MockTransport(answer)) as clients:
+            self.assertEqual(reached(clients.control), own)
+            self.assertEqual(
+                reached(clients.gateway), [own[0], "https://127.0.0.1:19443/", own[2]])
+            self.assertEqual(clients.server.cookies, httpx.Cookies())
+            self.assertEqual(
+                reached(clients.server), [*own[:2], "https://10.20.0.9:18443/"])
 
 
 SERVER = "vllm.plant.internal:8443"
@@ -551,6 +582,75 @@ class PrivateServerVerifierTests(VerifierCase):
                 code, report, output = self.private(PrivateEstate(direct=error))
                 self.assertEqual((code, report["results"]["backend"]), (1, "notRun"))
                 self.assertIn("didn't answer", output)
+
+    def test_a_connection_that_only_times_out_measures_nothing(self) -> None:
+        # A rule that drops the connection looks like a slow network, and a fault here is no rule.
+        for error, said in (
+            (TimeoutError(), "timed out"),
+            (OSError(errno.ENETDOWN, "the network is down"), "couldn't try the connection"),
+        ):
+            def fails(
+                _address: tuple[str, int], _timeout: float, error: OSError = error
+            ) -> socket.socket:
+                raise error
+
+            for rules, check, direct in (
+                (BOUNDARY, "boundary", None),
+                ("self-hosted-openai-chat/1", "backend", httpx.ConnectTimeout("timed out")),
+            ):
+                with self.subTest(error=type(error).__name__, check=check):
+                    estate = PrivateEstate(rules, **({"direct": direct} if direct else {}))
+                    code, report, output = self.private(estate, connect=fails)
+                    self.assertEqual((code, report["results"][check]), (1, "notRun"), output)
+                    self.assertIn(said, output)
+
+    def test_no_route_to_the_server_keeps_this_machine_out(self) -> None:
+        def no_route(_address: tuple[str, int], _timeout: float) -> socket.socket:
+            raise OSError(errno.EHOSTUNREACH, "no route to host")
+
+        code, report, output = self.private(PrivateEstate(BOUNDARY), connect=no_route)
+        self.assertEqual((code, report["results"]["boundary"]), (0, "confirmed"), output)
+
+    def test_every_address_a_name_has_must_say_no(self) -> None:
+        # Tried in order. Python's own default would raise only the last failure.
+        slow, refused = TimeoutError(), ConnectionRefusedError()
+        nowhere = OSError(errno.ENETUNREACH, "no such network here")
+        for failures, result in (
+            ([slow, nowhere], "notRun"), ([slow, refused], "notRun"),
+            ([refused, nowhere], "confirmed"),
+        ):
+            with self.subTest(failures=failures), patch.object(
+                socket, "create_connection", side_effect=ExceptionGroup("failed", failures)
+            ) as tried:
+                _, report, output = self.private(PrivateEstate(BOUNDARY), connect=verifier.dial)
+                self.assertEqual(report["results"]["boundary"], result, output)
+                self.assertTrue(tried.call_args.kwargs["all_errors"])
+        self.assertIs(verifier.main.__kwdefaults__["connect"], verifier.dial)
+
+    def test_a_server_that_shares_mosaics_name_never_gets_its_token_or_session(self) -> None:
+        shared = f"{MOSAIC.removeprefix('https://')}:8443"
+        direct: list[httpx.Request] = []
+
+        class Shared(PrivateEstate):
+            def __call__(self, request: httpx.Request) -> httpx.Response:
+                if request.url.host == "10.20.0.9":
+                    direct.append(request)
+                    return httpx.Response(401)
+                response = super().__call__(request)
+                response.headers["Set-Cookie"] = "session=administrator"
+                return response
+
+        estate = Shared(address=shared)
+        code, report, output = self.traffic(
+            estate, "--model-server", shared, "--model-server-connect-to", "10.20.0.9:8443",
+            "--record")
+        self.assertEqual((code, report["results"]["backend"]), (0, "confirmed"), output)
+        self.assertEqual(len(estate.recorded), 1)
+        # One call, to the server, with nothing on it that says who is asking.
+        [asked] = direct
+        self.assertEqual(asked.url.path, "/v1/chat/completions")
+        self.assertEqual(asked.headers["Host"], shared)
+        self.assertFalse({"authorization", "cookie", "traceparent"} & set(asked.headers))
 
     def test_an_untrusted_server_certificate_measures_nothing(self) -> None:
         error = httpx.ConnectError("certificate")

@@ -143,7 +143,8 @@ python scripts\verify_self_hosted_runtime.py --stage traffic `
 - `--tool` and `--tool-arguments` name a safe, read-only tool to call on your MCP server. Without
   them, the verifier calls the test fixture's `echo` and `add`, which a real server won't have.
 - `--connect-to 127.0.0.1:8443` reaches a private address through a port-forward. The certificate is
-  still checked against the real name.
+  still checked against the real name. Only calls to the ingress go there, even if MOSAIC shares its
+  name on another port.
 - `--ca-bundle` adds the certificate authority that signed the local certificate.
 - `--model-server vllm.models.plant.internal:8443` is needed when the API calls a
   [self-hosted model server](self-hosted-models.md#publish-and-prove-it). It must be the address

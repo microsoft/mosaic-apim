@@ -750,6 +750,47 @@ async def test_an_address_that_no_longer_matches_its_approval_is_never_called(
     assert plant.harness.apim.write_paths("PUT") == []
 
 
+@pytest.mark.parametrize("kind", ["runtime", "service"])
+async def test_a_gateway_registered_later_at_an_approved_address_stops_the_next_call(
+    plant: Plant, confirmed: None, kind: str
+) -> None:
+    runtime = await plant.publish(await plant.register(VLLM))
+    plan = await plant.harness.service.plan(ACTOR, runtime.publication_id)
+    assert not plan.execution_blocked_reasons
+    # Another service's gateway, so checking only the selected one and its parent would miss it.
+    capabilities = plant.gateway.capabilities.model_copy(update={
+        "gateway_url": f"https://{HOST}" if kind == "service" else "https://ai.contoso.com",
+    })
+    elsewhere = plant.gateway.model_copy(
+        update={"id": "gateway-elsewhere", "capabilities": capabilities}
+    )
+    plant.harness.gateways.gateways[elsewhere.id] = elsewhere
+    if kind == "runtime":
+        later = plant.other.model_copy(update={
+            "id": "runtime-elsewhere", "parent_gateway_id": elsewhere.id,
+            "gateway_name": "later-edge", "ingress_origin": f"https://{HOST.split(':')[0]}",
+        })
+        plant.harness.gateways.self_hosted_gateways[later.id] = later
+
+    with pytest.raises(ValidationError, match="gateway's own address"):
+        await plant.harness.service.apply(ACTOR, runtime.publication_id, plan.id)
+    with pytest.raises(ValidationError, match="gateway's own address"):
+        await plant.harness.service.plan(ACTOR, runtime.publication_id)
+    assert plant.harness.apim.write_paths("PUT") == []
+
+
+async def test_an_offline_review_checks_every_gateway_too(plant: Plant) -> None:
+    runtime = await plant.publish(await plant.register(VLLM))
+    blocked = await plant.harness.service.plan(ACTOR, runtime.publication_id)
+    assert blocked.execution_blocked_reasons
+    capabilities = plant.gateway.capabilities.model_copy(update={"gateway_url": f"https://{HOST}"})
+    plant.harness.gateways.gateways["gateway-elsewhere"] = plant.gateway.model_copy(
+        update={"id": "gateway-elsewhere", "capabilities": capabilities}
+    )
+    with pytest.raises(ValidationError, match="gateway's own address"):
+        await plant.harness.service.plan(ACTOR, runtime.publication_id)
+
+
 async def test_a_sign_in_changed_after_review_needs_a_new_review(
     plant: Plant, confirmed: None
 ) -> None:

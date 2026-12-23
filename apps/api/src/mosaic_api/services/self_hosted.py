@@ -216,7 +216,8 @@ def require_chat_profile(
         )
 
 
-def require_private_chat_profile(
+async def require_private_chat_profile(
+    repository: GatewayRepository,
     gateway: Gateway,
     runtime: SelfHostedGateway,
     endpoint: ModelEndpoint,
@@ -231,16 +232,19 @@ def require_private_chat_profile(
             "A self-hosted model server is published as governed chat, and its callers sign in "
             "with Microsoft Entra only. Turn off caller keys."
         )
-    approved_address(gateway, runtime, endpoint)
+    await approved_address(repository, gateway, runtime, endpoint)
 
 
-def approved_address(
-    gateway: Gateway, runtime: SelfHostedGateway, endpoint: ModelEndpoint
+async def approved_address(
+    repository: GatewayRepository,
+    gateway: Gateway,
+    runtime: SelfHostedGateway,
+    endpoint: ModelEndpoint,
 ) -> PrivateAddress:
     """The address a gateway may call, checked again each time rather than trusted as stored.
 
-    Every plan and apply comes through here, so a rule that gets stricter, or a record that no
-    longer says what was approved, stops the next one.
+    Every plan and apply comes through here, so a rule that gets stricter, a record that no longer
+    says what was approved, or a gateway registered at that address since, stops the next one.
     """
 
     settings = endpoint.self_hosted
@@ -265,22 +269,28 @@ def approved_address(
             "gateway.",
             details={"modelEndpointId": endpoint.id, "reason": "privateHostNotApproved"},
         )
-    refuse_gateway_address(address, gateway, [runtime])
+    await refuse_gateway_address(repository, gateway.tenant_id, address)
     return address
 
 
-def refuse_gateway_address(
-    address: PrivateAddress, gateway: Gateway, runtimes: Iterable[SelfHostedGateway]
+async def refuse_gateway_address(
+    repository: GatewayRepository, tenant_id: str, address: PrivateAddress
 ) -> None:
-    """Refuse a gateway's own address, which would have it call itself until it ran out."""
+    """Refuse the address of any gateway MOSAIC knows, which could have it call itself forever.
 
-    own = {urlsplit(runtime.ingress_origin).hostname for runtime in runtimes}
-    if gateway.capabilities.gateway_url is not None:
-        own.add(urlsplit(str(gateway.capabilities.gateway_url)).hostname)
+    A gateway with a domain of its own can be recognized only once it's registered here.
+    """
+
+    own: set[str | None] = set()
+    for gateway in await repository.list_gateways(tenant_id):
+        if gateway.capabilities.gateway_url is not None:
+            own.add(urlsplit(str(gateway.capabilities.gateway_url)).hostname)
+        for runtime in await repository.list_self_hosted_gateways(tenant_id, gateway.id):
+            own.add(urlsplit(runtime.ingress_origin).hostname)
     if address.host in {name.lower() for name in own if name}:
         raise ValidationError(
-            f"{address.host} is a gateway's own address, not a model server's. Give the model "
-            "server's address."
+            f"{address.host} is a gateway's own address, not a model server's. Register the model "
+            "server at its own address."
         )
 
 

@@ -28,7 +28,8 @@ written to the audit log.
 
 - **The request repeats the address being approved**, and MOSAIC refuses it if it differs from the
   endpoint's own. An approval is never implied.
-- **It's checked at every review and every Apply**, not only when it's given.
+- **It's checked at every review and every Apply**, not only when it's given. That includes checking
+  the address against every gateway registered by then.
 - **It can't be edited.** Another address or gateway means removing the endpoint and registering it
   again. A gateway's record can't be forgotten while a server is approved for it, because registering
   that gateway again would bring the approval back.
@@ -51,7 +52,7 @@ guide tells administrators to let the gateway's outbound rules reach only the ap
 | --- | --- | --- |
 | API key from Key Vault | vLLM, or NIM behind a proxy that checks one | The server refuses a direct call without the key |
 | Client certificate | NIM | The server refuses a direct call without the certificate |
-| Network only | NIM | A caller's machine can't open a connection to the server, right after the gateway could |
+| Network only | NIM | A caller's machine is refused a connection to the server, right after the gateway reached it |
 
 There's no mode that means only "no key". A server that checks nothing needs its network boundary
 **measured**, as a check of its own that expires after 30 days. An administrator's written statement
@@ -94,6 +95,8 @@ No public price describes a customer's own GPUs. These models take a monthly amo
 - Anyone who controls DNS on that network can move an approved name to another machine. The
   certificate check limits what that achieves, and outbound rules limit it further.
 - The boundary check covers the machine the verifier ran on, not every machine on the network.
+- A connection that times out doesn't confirm the boundary, because a slow network looks the same. A
+  firewall that drops connections without answering has to reject them before the check can pass.
 - MOSAIC relies on API Management running `authentication-certificate`, `llm-token-limit` and the
   certificate checks on a self-hosted gateway. Microsoft documents the first two. Nobody has measured
   any of them for MOSAIC yet.

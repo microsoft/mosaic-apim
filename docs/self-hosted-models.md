@@ -167,7 +167,8 @@ Registering the server is also how you approve its address. You need the MOSAIC 
 6. Enter each model's exact ID, and select **Register**.
 
 MOSAIC records your name, the time, the gateway and the address, in the endpoint and in the audit
-log. It contacts nothing. It checks the approval again in every review and every Apply.
+log. It contacts nothing. It checks the approval again in every review and every Apply. If someone has
+since registered a gateway at that address, both are refused.
 
 The approval covers one address for one gateway. The endpoint's page shows it, and so does the
 gateway's page under **Gateways** > **Self-hosted gateways**.
@@ -195,22 +196,26 @@ key or a certificate:
 
 | Protection | What has to happen |
 | --- | --- |
-| API key, or client certificate | The server refuses the call, or the verifier can't open a connection at all |
-| Network only | The verifier can't open a connection at all |
+| API key, or client certificate | The server refuses the call, or the connection is refused |
+| Network only | The connection is refused |
+
+A network that answers "no route to host" counts as a refused connection.
 
 **Run the verifier where your callers are**, not in the gateway's cluster and not through a
 port-forward to the server. From anywhere else, this check says nothing about your callers. If the
 server's name isn't in DNS there, add `--model-server-connect-to <IP address>:<port>`.
 
-A call that fails any other way, such as one that times out, shows nothing. The verifier reports the
-check as not run.
+A call that fails any other way shows nothing, and the verifier reports the check as not run. That
+includes a connection that times out, because a slow network looks the same. Many firewalls and
+Kubernetes network policies drop a connection without answering, which also ends in a timeout. For the
+check to pass there, have the firewall reject connections from the verifier's machine instead.
 
 ### The network boundary check
 
 A server protected only by its network has one more check, **Network boundary**. It's confirmed only
-when a caller's machine couldn't reach the server at a moment when the gateway could. Like the other
-checks it lasts 30 days, and a failed one withdraws the last confirmation. It covers the machine the
-verifier ran on, so run it from each network your callers use.
+when a caller's machine was refused a connection at a moment when the gateway could reach the server.
+Like the other checks it lasts 30 days, and a failed one withdraws the last confirmation. It covers
+the machine the verifier ran on, so run it from each network your callers use.
 
 ## Price it
 
