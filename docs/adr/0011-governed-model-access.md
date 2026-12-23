@@ -307,8 +307,9 @@ above, for the one case where the gateway accepts no policy that leaves the pers
   outcome is shown, and named in the run.
 - **A key issued just before the failure is turned off.** In Azure Government, MOSAIC issues keys after it records an
   apply's success. If saving the run then fails, those keys are suspended and stay MOSAIC's, so the next apply can
-  use them. Until then they don't show as ready. A key counts as new if it wasn't on the gateway when the run started,
-  even if MOSAIC had already recorded its name. One that MOSAIC can't confirm as suspended is counted and named as not
+  use them. Until then they don't show as ready. A key that someone deleted in API Management before the run isn't
+  one of these: the next successful apply records it as deleted and doesn't make it again. A key counts as new if it
+  wasn't on the gateway when the run started, even if MOSAIC had already recorded its name. One that MOSAIC can't confirm as suspended is counted and named as not
   there before the apply. If storage also fails while MOSAIC looks for them, the old policy still goes back, and the
   run, the model and the notification say that one may still be active. The run says so even if recovery is then cut
   off. MOSAIC then has no record of that key, even if storage is back before recovery ends, so a later plan can refuse
