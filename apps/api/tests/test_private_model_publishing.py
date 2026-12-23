@@ -408,11 +408,14 @@ async def test_checking_access_never_contacts_the_server(
 def test_public_evidence_opens_nothing_private() -> None:
     """The gate as shipped, with no fixture. It opens only when a live proof is recorded."""
 
-    assert publication_blockers("openAiCompatible") == ()
+    # Every check for these two is recorded, including the one for streamed calls to the OpenAI API.
+    assert publication_blockers("openAiCompatible") == publication_blockers("openAi") == ()
     for protection, expected in (("apiKey", 4), ("mutualTls", 4), ("networkBoundary", 3)):
         blockers = publication_blockers("openAiCompatible", None, protection)
         assert len(blockers) == expected
         assert all("Not proven on a self-hosted gateway" in reason for reason in blockers)
+        # The same step has to be shown again here, whatever a gateway in Azure did.
+        assert any("streamed calls report their tokens" in reason for reason in blockers)
 
 
 @pytest.mark.parametrize("server", [VLLM, NIM_MTLS, NIM_NETWORK])
