@@ -135,12 +135,15 @@ function outcome(view: BedrockKey | RenewedBedrockKey, action: CardAction): stri
 
 /** Whether what the card shows now still bears out what was said about an action's answer. */
 function bearsOut(now: BedrockKey, answer: BedrockKey, action: CardAction): boolean {
-  const allRead = (key: BedrockKey) => key.gateways.every((gateway) => gateway.readSinceStored)
+  // What a refresh is judged by. Not when a gateway was asked, because MOSAIC may ask again.
+  const seen = (key: BedrockKey) => JSON.stringify([key.observeError, key.gateways.map((gateway) => [
+    gateway.gatewayId, gateway.readSinceStored, gateway.otherSecret, gateway.fixedVersion,
+    gateway.requestedAt !== null, gateway.requestError,
+  ])])
   switch (action) {
     case 'turnOff': return now.renewal !== 'on'
-    // Key Vault's times are whole seconds, so the key's time alone can't tell two keys apart.
     case 'check': return now.check?.checkedAt === answer.check?.checkedAt
-    case 'refresh': return allRead(now) === allRead(answer)
+    case 'refresh': return seen(now) === seen(answer)
     case 'renew': return now.failure?.since === answer.failure?.since
   }
 }
@@ -188,8 +191,8 @@ export function BedrockKeyCard({
   function say(text: string, about: BedrockKey | undefined, stands: (now: BedrockKey) => boolean = () => true) {
     setResult({
       text,
-      holds: (now) => now.registeredAt === about?.registeredAt
-        && now.key?.storedAt === about.key?.storedAt && stands(now),
+      holds: (now) => now.registeredAt === about?.registeredAt && now.recordedSince === about.recordedSince
+        && now.keySerial === about.keySerial && stands(now),
     })
   }
 

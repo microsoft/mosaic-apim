@@ -117,8 +117,8 @@ that makes keys. Both sides ask under one lease, so neither can slip past the ot
 The save that gives a billing connection a role has to end before the lease does. MOSAIC renews the
 lease right before it, which fails if anyone else could have taken it, and gives up on the save after
 30 seconds. It then says that it can't tell whether the connection was saved. A credential stored for the
-connection is deleted only when the save was refused, because after any other failure a saved connection
-may need it. What's left is a save that the database carries out after MOSAIC gave up on it. If
+connection is deleted only when the save never began or was refused, because after any other failure a
+saved connection may need it. What's left is a save that the database carries out after MOSAIC gave up on it. If
 renewal takes the role in between, both have it until someone changes one of them.
 
 The console writes both policies to paste in AWS. The trust policy names this tenant's sign-in address,

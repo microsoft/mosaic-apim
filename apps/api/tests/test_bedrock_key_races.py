@@ -17,8 +17,10 @@ from mosaic_api.bedrock_key_lifecycle import (
     BedrockKeyFacts,
     BedrockKeyRecord,
     BedrockKeyStatus,
+    GatewayKeyEvidence,
     KeyOrigin,
     RenewalSwitch,
+    key_status,
     same_key,
 )
 from mosaic_api.billing_pricing import BillingConnectionCreate, BillingConnectionUpdate
@@ -490,6 +492,36 @@ class TestALeaseAnsweredLate:
         assert record.renews == (how == "renew")
 
 
+async def test_only_an_answer_moves_when_a_gateway_was_last_seen(world: World) -> None:  # noqa: F811
+    # In the field that was there already: the release before refuses a record with one it
+    # doesn't know, and would then show no key at all.
+    await world.add()
+    world.vault.paste(LONG_TERM_KEY)
+    await world.service.look(ACTOR, EAST)
+    world.apim.read_error = UpstreamError("no answer")
+    world.clock.forward(minutes=5)
+    await world.service.look(ACTOR, EAST)
+    record = await world.endpoints.get_bedrock_key(TENANT, EAST)
+    assert record is not None and record.observed_at == START + timedelta(minutes=5)
+    assert record.gateways[0].observed_at == START
+    assert record.gateways[0].observe_error is not None
+
+
+def test_one_gateways_old_news_isnt_in_anothers_warning() -> None:
+    now = START + timedelta(hours=5)
+    late = GatewayKeyEvidence(gateway_id="late", named_value="key", observed_at=now)
+    unseen = GatewayKeyEvidence(
+        gateway_id="unseen", named_value="key", observed_at=START, other_secret=True
+    )
+    record = BedrockKeyRecord(
+        id="record", tenant_id=TENANT, endpoint_id=EAST, observed_at=now, gateways=[late, unseen],
+        key=BedrockKeyFacts(origin=KeyOrigin.PASTED, stored_at=START),
+    )
+    assert key_status(record, now) == BedrockKeyStatus.GATEWAY_LATE
+    alone = record.model_copy(update={"gateways": [unseen]})
+    assert key_status(alone, now) == BedrockKeyStatus.NEEDS_LOOK
+
+
 class TestAGatewayThatNeverReads:
     @pytest.mark.parametrize("warning", [
         BedrockKeyStatus.GATEWAY_ELSEWHERE, BedrockKeyStatus.GATEWAY_LATE,
@@ -507,7 +539,12 @@ class TestAGatewayThatNeverReads:
         world.apim.read_error = UpstreamError("no answer")
         assert (await world.service.look(ACTOR, EAST)).status == warning
         world.clock.forward(seconds=LOOK_LASTS.total_seconds())
-        assert (await world.service.look(ACTOR, EAST)).status == BedrockKeyStatus.NEEDS_LOOK
+        view = await world.service.look(ACTOR, EAST)
+        assert view.status == BedrockKeyStatus.NEEDS_LOOK
+        # And the gateway's own line claims no more than the badge does.
+        [gateway] = view.gateways
+        assert (gateway.needs_look, gateway.other_secret) == (True, False)
+        assert gateway.observe_error is not None
         world.apim.read_error = None
         assert (await world.service.look(ACTOR, EAST)).status == warning
 
@@ -999,6 +1036,44 @@ class TestWhichKeyItIs:
         world.clock.forward(minutes=5)
         assert (await world.service.look(ACTOR, EAST)).recorded_since == after.recorded_since
 
+    async def test_a_list_never_gives_an_old_record_to_a_new_registration(
+        self, world: World, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        await world.renewing()
+        old = await endpoint_of(world)
+        reads = 0
+
+        def registered_again_after_the_first(read: Any) -> Any:
+            async def reading(*args: Any) -> Any:
+                nonlocal reads
+                found = await read(*args)
+                reads += 1
+                if reads == 1:
+                    await world.endpoints.delete_endpoint(old, _event("removed"))
+                    await world.add(published=False)
+                return found
+            return reading
+
+        for name in ("list_bedrock_keys", "list_endpoints"):
+            read = getattr(world.endpoints, name)
+            monkeypatch.setattr(world.endpoints, name, registered_again_after_the_first(read))
+        mixed = await world.view()
+        assert reads == 2
+        # Either half may be old. The page keeps the later registration, so only its label matters.
+        assert mixed.registered_at == old.created_at or mixed.recorded_since is None
+
+    async def test_a_view_tells_two_keys_stored_in_one_second_apart(
+        self, world: World  # noqa: F811
+    ) -> None:
+        await world.add()
+        world.vault.paste(LONG_TERM_KEY)
+        first = await world.service.look(ACTOR, EAST)
+        assert (await world.service.look(ACTOR, EAST)).key_serial == first.key_serial
+        world.vault.paste(short_term(world.clock))
+        second = await world.service.look(ACTOR, EAST)
+        assert second.key.stored_at == first.key.stored_at
+        assert second.key_serial > first.key_serial
+
     async def test_a_rotation_that_copies_the_tags_is_another_key(
         self, world: World  # noqa: F811
     ) -> None:
@@ -1486,6 +1561,22 @@ class TestOneRoleForOneUse:
             assert result.id == saved.id
         elif fails == "late save and release":
             assert "couldn't tell whether" in str(result)
+
+    @pytest.mark.parametrize("how", ["create", "update"])
+    async def test_a_save_that_never_began_leaves_no_credential_behind(
+        self, world: World, billing: PricingService, how: str,  # noqa: F811
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        if how == "update":
+            await billing.create_billing_connection(ACTOR, self.request(SECOND_ROLE))
+
+        async def broken(*args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("the database went away")
+
+        monkeypatch.setattr(world.endpoints, "list_bedrock_keys", broken)
+        with pytest.raises(RuntimeError):
+            await self.save(billing, how, credential_secret=SecretStr("a-fictional-credential"))
+        assert billing._default_secret_store.values == {}
 
     async def test_a_refused_save_leaves_no_credential_behind(
         self, billing: PricingService, monkeypatch: pytest.MonkeyPatch

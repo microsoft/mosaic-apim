@@ -145,6 +145,16 @@ class _MaybeSavedError(UpstreamError):
     """A save whose outcome isn't known. The connection may be stored, or still may be."""
 
 
+def _never_saved(error: Exception, *, began: bool) -> bool:
+    """Whether a failed save surely stored nothing: it never began, or it was refused.
+
+    After any other failure the connection may be stored, and then it needs its credential.
+    """
+
+    refused = isinstance(error, DomainError) and not isinstance(error, _MaybeSavedError)
+    return refused or not began
+
+
 class _InMemoryBillingSecretStore:
     """In-memory Key Vault secret store used when no external KeyStore is configured."""
 
@@ -1602,8 +1612,10 @@ class PricingService:
                 },
             )
 
+        began = False
         try:
             async with self._taking_aws_role(connection):
+                began = True
                 saved = await self._repository.create_billing_connection(
                     connection,
                     AuditEvent(
@@ -1621,12 +1633,8 @@ class PricingService:
                         },
                     ),
                 )
-        except _MaybeSavedError:
-            raise
-        except DomainError:
-            # Refused, so nothing needs the credential. After any other failure the connection may
-            # be stored, and then it does.
-            if secret_id is not None:
+        except Exception as error:
+            if secret_id is not None and _never_saved(error, began=began):
                 await self._secret_store.delete(secret_id)
             raise
 
@@ -1768,8 +1776,10 @@ class PricingService:
                 },
             )
 
+        began = False
         try:
             async with self._taking_aws_role(updated_conn, before=current):
+                began = True
                 saved = await self._repository.save_billing_connection(
                     updated_conn,
                     AuditEvent(
@@ -1788,10 +1798,8 @@ class PricingService:
                         },
                     ),
                 )
-        except _MaybeSavedError:
-            raise
-        except DomainError:
-            if new_secret_id is not None:
+        except Exception as error:
+            if new_secret_id is not None and _never_saved(error, began=began):
                 await self._secret_store.delete(new_secret_id)
             raise
 

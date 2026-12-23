@@ -32,6 +32,7 @@ from mosaic_api.bedrock_key_lifecycle import (
     BedrockKeyFacts,
     BedrockKeyFactsView,
     BedrockKeyRecord,
+    BedrockKeyStatus,
     BedrockKeyView,
     ExpirySource,
     GatewayKeyEvidence,
@@ -46,6 +47,7 @@ from mosaic_api.bedrock_key_lifecycle import (
     RenewalOutcome,
     RenewalSwitch,
     RenewedKeyView,
+    gateway_status,
     key_status,
     passed_on,
     pending_gateways,
@@ -264,6 +266,10 @@ class BedrockKeyService:
     # What an administrator sees and does.
 
     async def list_keys(self, actor: Actor) -> list[BedrockKeyView]:
+        # Endpoints first. If one is removed and registered again between the two reads, its new
+        # record goes out under the old registration, and the next answer replaces that. The other
+        # way round, the old record would pass for the new endpoint's.
+        endpoints = await self._endpoints.list_endpoints(actor.tenant_id)
         records = {
             record.endpoint_id: record
             for record in await self._endpoints.list_bedrock_keys(actor.tenant_id)
@@ -271,7 +277,7 @@ class BedrockKeyService:
         names = await self._gateway_names(actor.tenant_id)
         return [
             self._view(endpoint, records.get(endpoint.id) or self._blank(endpoint), names)
-            for endpoint in await self._endpoints.list_endpoints(actor.tenant_id)
+            for endpoint in endpoints
             if endpoint.is_bedrock()
         ]
 
@@ -1153,7 +1159,6 @@ class BedrockKeyService:
             found = await client.get_named_value(item.named_value)
         except DomainError:
             return item.model_copy(update={
-                "observed_at": now,
                 "observe_error": "MOSAIC couldn't read this gateway's settings.",
             })
         properties = (found or {}).get("properties")
@@ -1161,7 +1166,7 @@ class BedrockKeyService:
         # A read counts only while what's published names this very secret. So every answer starts
         # from nothing proven, and only one that names it gives a read or keeps an earlier one.
         unproven = item.model_copy(update={
-            "observed_at": now, "settings_seen_at": now, "observe_error": None,
+            "observed_at": now, "observe_error": None,
             "other_secret": False, "fixed_version": False,
             "last_read_at": None, "read_error": None,
         })
@@ -1172,7 +1177,7 @@ class BedrockKeyService:
         named = _secret_named(vault.get("secretIdentifier"))
         if named is None or secret is None:
             return unproven.model_copy(update={
-                "settings_seen_at": item.settings_seen_at,
+                "observed_at": item.observed_at,
                 "observe_error": "This gateway didn't say which Key Vault secret it reads.",
             })
         # Key Vault doesn't tell upper case from lower in a secret's name.
@@ -1410,6 +1415,7 @@ class BedrockKeyService:
             registered_at=endpoint.created_at,
             recorded_since=record.created_at if record.revision else None,
             revision=record.revision,
+            key_serial=record.key_serial,
             status=key_status(record, now, others_write=others_write),
             checked_at=now,
             renewal=switch,
@@ -1418,29 +1424,40 @@ class BedrockKeyService:
             renew_at=renew_at(record.key),
             safe_until=safe_until(record.key),
             gateways=[
-                GatewayKeyView(
-                    gateway_id=item.gateway_id,
-                    gateway_name=names.get(item.gateway_id, "A removed gateway"),
-                    requested_at=item.requested_at,
-                    request_error=item.request_error,
-                    last_read_at=item.last_read_at,
-                    read_since_stored=item.read_since(stored_at),
-                    read_error=item.read_error,
-                    observe_error=item.observe_error,
-                    other_secret=item.other_secret,
-                    fixed_version=item.fixed_version,
-                    refresh_by=(
-                        None if item.needs_apply or item.read_since(stored_at)
-                        else refresh_deadline(item, stored_at)
-                    ),
-                    old_key_ends=item.old_key_ends,
-                )
-                for item in record.gateways
+                self._gateway_view(item, stored_at, now, names) for item in record.gateways
             ],
             key_check=self._check_availability(endpoint),
             check=record.check,
             failure=record.failure,
             observe_error=record.observe_error,
+        )
+
+    def _gateway_view(
+        self,
+        item: GatewayKeyEvidence,
+        stored_at: datetime | None,
+        now: datetime,
+        names: dict[str, str],
+    ) -> GatewayKeyView:
+        unseen = gateway_status(item, stored_at, now) == BedrockKeyStatus.NEEDS_LOOK
+        return GatewayKeyView(
+            gateway_id=item.gateway_id,
+            gateway_name=names.get(item.gateway_id, "A removed gateway"),
+            requested_at=item.requested_at,
+            request_error=item.request_error,
+            last_read_at=item.last_read_at,
+            read_since_stored=item.read_since(stored_at),
+            read_error=item.read_error,
+            observe_error=item.observe_error,
+            # What was true then may not be now.
+            other_secret=item.other_secret and not unseen,
+            fixed_version=item.fixed_version and not unseen,
+            needs_look=unseen,
+            refresh_by=(
+                None if item.needs_apply or item.read_since(stored_at)
+                else refresh_deadline(item, stored_at)
+            ),
+            old_key_ends=item.old_key_ends,
         )
 
 
@@ -1457,10 +1474,12 @@ def _no_harm(endpoint: ModelEndpoint) -> Iterator[None]:
 
 
 def _newer(saved: GatewayKeyEvidence | None, found: GatewayKeyEvidence) -> GatewayKeyEvidence:
-    """Of two looks at one gateway about the same key, the later one."""
+    """Of two looks at one gateway about the same key, the one with the later answer."""
 
-    if saved is None or saved.observed_at is None or found.observed_at is None:
+    if saved is None or saved.observed_at is None:
         return found
+    if found.observed_at is None:
+        return saved
     return saved if saved.observed_at > found.observed_at else found
 
 

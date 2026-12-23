@@ -298,6 +298,39 @@ describe('BedrockKeyCard', () => {
     await waitFor(() => expect(screen.getByRole('status')).toBeEmptyDOMElement())
   })
 
+  it.each([
+    ['one of two gateways has read it', { gateways: 'one read' }],
+    ['Key Vault can no longer be seen', { observeError: "MOSAIC couldn't reach Key Vault." }],
+  ] as const)('stops saying what a refresh came to once %s', async (_, change) => {
+    const owing = { ...bedrockKey().gateways[0], readSinceStored: false, lastReadAt: null }
+    const other = { ...owing, gatewayId: 'gateway_2', gatewayName: 'Fabrikam AI Gateway' }
+    const waiting = bedrockKey({ status: 'waitingForGateway', gateways: [owing, other] })
+    api.listBedrockKeys.mockResolvedValueOnce([waiting])
+    api.refreshBedrockKey.mockResolvedValue({ ...waiting, revision: 2 })
+    const client = show()
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Ask the gateway again' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/No read is confirmed yet\.$/))
+    api.listBedrockKeys.mockResolvedValue([{
+      ...waiting, revision: 3,
+      ...('gateways' in change ? { gateways: [bedrockKey().gateways[0], other] } : change),
+    }])
+    await client.refetchQueries({ queryKey: ['bedrock-keys'] })
+    await waitFor(() => expect(screen.getByRole('status')).toBeEmptyDOMElement())
+  })
+
+  it('forgets that it made a key when another one stored in the same second takes its place', async () => {
+    const undated = { ...bedrockKey().key!, expiresAt: null, expirySource: null }
+    const made = bedrockKey({ status: 'expiryUnknown', key: undated, keySerial: 2, revision: 2 })
+    api.listBedrockKeys.mockResolvedValue([bedrockKey({ status: 'expiryUnknown', key: undated })])
+    api.renewBedrockKey.mockResolvedValue({ ...made, outcome: 'stored' })
+    const client = show()
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Make a new key' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('MOSAIC made and stored a new key.'))
+    api.listBedrockKeys.mockResolvedValue([{ ...made, keySerial: 3, revision: 3 }])
+    await client.refetchQueries({ queryKey: ['bedrock-keys'] })
+    await waitFor(() => expect(screen.getByRole('status')).toBeEmptyDOMElement())
+  })
+
   it('still says what AWS answered when a newer view has the same answer', async () => {
     const check = { answer: 'accepted' as const, checkedAt: '2026-12-22T11:40:00Z', statusCode: 200 }
     api.listBedrockKeys.mockResolvedValueOnce([bedrockKey({ revision: 4 })])
@@ -378,7 +411,7 @@ describe('BedrockKeyCard', () => {
   it('forgets what AWS said about a key once another one replaces it', async () => {
     const user = userEvent.setup()
     const newer = bedrockKey({
-      check: null, key: { ...bedrockKey().key!, origin: 'pasted', storedAt: '2026-12-22T11:39:00Z' },
+      keySerial: 2, check: null, key: { ...bedrockKey().key!, origin: 'pasted', storedAt: '2026-12-22T11:39:00Z' },
     })
     api.listBedrockKeys.mockResolvedValue([bedrockKey()])
     api.checkBedrockKey.mockResolvedValue(bedrockKey())
