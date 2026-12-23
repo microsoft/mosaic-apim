@@ -1,4 +1,4 @@
-"""How a compiled policy reads the caller's tags. See ADR 0099.
+"""How a compiled policy reads the caller's tags. See ADR 0048.
 
 One ``set-variable`` puts every tag that applies to a call in ``mosaic-tags``, as ``key:value``
 pairs joined by commas. It runs after the call's grant is settled, just before the attribution

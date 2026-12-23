@@ -84,7 +84,7 @@ SummaryPeriod = Literal["day", "month"]
 #   MOSAIC couldn't attribute them through. See ADR 0025;
 # - `tag`: `{link}:{linkKey}|{tag}|{value}`, a grant's calls whose trace recorded that value of a
 #   tag read from the caller's token. It names no caller, so a rollup never ties a value to a
-#   person. A call with several tags counts once under each. See ADR 0099.
+#   person. A call with several tags counts once under each. See ADR 0048.
 SummaryDimension = Literal[
     "total",
     "caller",

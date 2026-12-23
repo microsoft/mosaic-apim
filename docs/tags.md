@@ -1,7 +1,7 @@
 # Tags
 
 This guide is for administrators who want to split AI usage and cost by something MOSAIC doesn't already
-know, such as department, project or program. [ADR 0099](adr/0099-tags-from-token-claims.md) records the
+know, such as department, project or program. [ADR 0048](adr/0048-tags-from-token-claims.md) records the
 design.
 
 A tag is a label on a call. It never decides who gets in, who pays or what limit applies.
@@ -19,6 +19,11 @@ A tag is a label on a call. It never decides who gets in, who pays or what limit
 | Example | `program` is `apollo` for Customer Insights | `department` is whatever the caller's `department` claim says |
 | When it starts | At once, for past calls too | When you next apply each model, pool and MCP server it reaches |
 | When you change it | Past figures move with it | Past calls keep the value they recorded |
+
+> [!IMPORTANT]
+> A [self-hosted gateway](self-hosted-gateways.md) reports tokens for each grant, not for each call. So a
+> tag from the token splits its calls, but its **tokens and cost show as Not recorded**. Use a tag you set
+> by hand to split its cost.
 
 Calls made with a key carry no token, so a tag from the token records its fallback for them. A model or
 MCP server that accepts only keys, such as one on an Azure Government gateway, records none.

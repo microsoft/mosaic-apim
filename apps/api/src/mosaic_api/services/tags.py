@@ -1,4 +1,4 @@
-"""Reads and saves the tenant's tags, and says which gateways record them yet. See ADR 0099.
+"""Reads and saves the tenant's tags, and says which gateways record them yet. See ADR 0048.
 
 Saving changes what the next apply compiles. It never touches a gateway or a grant.
 """

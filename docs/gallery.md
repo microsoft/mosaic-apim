@@ -507,21 +507,6 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
     </td>
   </tr>
   <tr>
-    <td colspan="2" valign="top">
-      <img src="images/screenshots/console-tags.png" alt="The Tags tab: a switch to record tags, a gateway that still uses the old ones, a form that shows what a token value would be recorded as, and every tag with its status, source and places">
-      <p><b>Tags.</b> Label calls by department, project or program, from a claim in the caller's token
-      or a value set on a cost center, model or MCP server. The page shows what a value would be
-      recorded as, and which gateways still need a review.</p>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" valign="top">
-      <img src="images/screenshots/console-analytics-tags.png" alt="Analytics split by the Department tag: the cost, calls, tokens and cost centers of each department, then calls without one and calls from before the tag was applied">
-      <p><b>Usage by tag.</b> Split cost, calls and tokens by any tag, see which cost centers paid, and
-      filter every other report to one value.</p>
-    </td>
-  </tr>
-  <tr>
     <td width="50%" valign="top">
       <img src="images/screenshots/console-cost-center-access.png" alt="A cost center's exact-resource access definitions with Automatic GPT-4o mini chat access, allowance, and saved caller settings">
       <p><b>Cost-center resource access.</b> Inspect Automatic, Request-only, or Not available

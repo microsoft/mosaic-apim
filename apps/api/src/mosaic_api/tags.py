@@ -1,4 +1,4 @@
-"""Tags on cost centers, models and MCP servers, for splitting usage and spend. See ADR 0099.
+"""Tags on cost centers, models and MCP servers, for splitting usage and spend. See ADR 0048.
 
 A **static** tag gives a cost center, a model or an MCP server one value, such as
 ``program=apollo``. MOSAIC adds it when it reports, so the gateway never sees it. A **claim** tag

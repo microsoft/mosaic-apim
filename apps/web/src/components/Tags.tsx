@@ -274,7 +274,7 @@ function Waiting({ publications }: { publications: TagPublication[] }) {
   </MessageBarBody></MessageBar>
 }
 
-/** Every tag, where its value comes from and where it's used. See ADR 0099. */
+/** Every tag, where its value comes from and where it's used. See ADR 0048. */
 export function Tags({ costCenters }: { costCenters: CostCenter[] }) {
   const api = useMosaicApi()
   const client = useQueryClient()

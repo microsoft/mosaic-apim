@@ -73,7 +73,7 @@ class AnalyticsFilters:
     # Narrows callers, grants, limits, cost by consumer and the chargeback to the grants charged
     # to one cost center, as the subject filter does. See ADR 0022.
     cost_center_id: str | None = None
-    # Narrows them to calls with one value of a tag, as ``key:value``. See ADR 0099.
+    # Narrows them to calls with one value of a tag, as ``key:value``. See ADR 0048.
     tag: str | None = None
     # The tag the Tags report splits by. No other report reads it.
     split_by: str | None = None

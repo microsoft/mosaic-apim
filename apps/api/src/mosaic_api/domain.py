@@ -3488,7 +3488,7 @@ class AppliedTag(MosaicModel):
     """A tag whose value the gateway reads from the caller's token, as an apply compiled it.
 
     It only describes a call. No grant, limit or refusal reads it, so it isn't part of any grant's
-    intent. See ADR 0099.
+    intent. See ADR 0048.
     """
 
     key: str = Field(pattern=TAG_KEY_PATTERN)
@@ -3570,7 +3570,7 @@ class ModelAccessSnapshot(MosaicModel):
     publication_enforcement: TokenEnforcement | None = None
     grants: list[ModelAccessGrant] = Field(default_factory=list)
     pools: list[AppliedCostCenterPool] = Field(default_factory=list)
-    # What the gateway records about each call from the caller's token. See ADR 0099.
+    # What the gateway records about each call from the caller's token. See ADR 0048.
     tags: list[AppliedTag] = Field(default_factory=list, exclude_if=_unset)
 
 
@@ -3657,7 +3657,7 @@ class McpAccessSnapshot(MosaicModel):
     # MCP servers carry no tokens, so their pools count calls only.
     pools: list[AppliedCostCenterPool] = Field(default_factory=list)
     model_caller: McpModelCaller | None = Field(default=None, exclude_if=_unset)
-    # What the gateway records about each call from the caller's token. See ADR 0099.
+    # What the gateway records about each call from the caller's token. See ADR 0048.
     tags: list[AppliedTag] = Field(default_factory=list, exclude_if=_unset)
 
 
@@ -3739,7 +3739,7 @@ class PoolAccessSnapshot(MosaicModel):
     token_metering: bool = True
     grants: list[PoolAccessGrant] = Field(default_factory=list)
     quotas: list[PoolModelQuota] = Field(default_factory=list)
-    # What the gateway records about each call from the caller's token. See ADR 0099.
+    # What the gateway records about each call from the caller's token. See ADR 0048.
     tags: list[AppliedTag] = Field(default_factory=list, exclude_if=_unset)
 
     def grants_for(self, pool_model_id: str) -> list[PoolAccessGrant]:

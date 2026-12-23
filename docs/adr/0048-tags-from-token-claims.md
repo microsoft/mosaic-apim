@@ -1,4 +1,4 @@
-# ADR 0099: Tags on cost centers, models and MCP servers
+# ADR 0048: Tags on cost centers, models and MCP servers
 
 **Status:** Accepted
 

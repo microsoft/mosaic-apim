@@ -277,7 +277,7 @@ class Scope:
     best_effort_apis: dict[tuple[str, str], UsageRollupState | None] = field(default_factory=dict)
     # Those a self-hosted gateway serves now.
     self_hosted: frozenset[tuple[str, str]] = frozenset()
-    # Every tag, and the one the request is narrowed to a value of. See ADR 0099.
+    # Every tag, and the one the request is narrowed to a value of. See ADR 0048.
     tags: list[TagDefinition] = field(default_factory=list)
     tag: TagDefinition | None = None
     tag_value: str = ""

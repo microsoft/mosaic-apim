@@ -1,4 +1,4 @@
-# How a tag gets its value, and how it reaches a report (ADR 0099).
+# How a tag gets its value, and how it reaches a report (ADR 0048).
 # Rendered with the local architecture-diagrams kit:
 #   python <kit>/render.py docs/diagrams/tags-from-token-claims.yaml --out docs/images/diagrams --theme both
 name: tags-from-token-claims

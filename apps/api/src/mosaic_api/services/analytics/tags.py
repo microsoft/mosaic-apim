@@ -1,4 +1,4 @@
-"""Usage and cost split by one tag. See ADR 0099.
+"""Usage and cost split by one tag. See ADR 0048.
 
 Every row is made of calls MOSAIC linked to a grant. A tag set by hand belongs to the grant's cost
 center or to what it grants, so a grant's figures count whole under its value. A tag read from the

@@ -16,7 +16,7 @@ const MEANING: Partial<Record<AnalyticsTagRow['kind'], string>> = {
 
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 })
 
-/** Usage and cost by each value of one tag. See ADR 0099. */
+/** Usage and cost by each value of one tag. See ADR 0048. */
 export function AnalyticsTagsReport({ report, onSplit, onFilter }: {
   report: AnalyticsTags
   onSplit: (key: string) => void

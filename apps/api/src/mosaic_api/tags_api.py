@@ -1,4 +1,4 @@
-"""Tags on cost centers and models, for administrators. See ADR 0099."""
+"""Tags on cost centers and models, for administrators. See ADR 0048."""
 
 from typing import cast
 
