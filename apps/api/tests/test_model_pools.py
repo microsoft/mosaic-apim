@@ -27,6 +27,7 @@ from mosaic_api.domain import (
     ModelEndpoint,
     ModelEndpointCapabilities,
     ModelProvider,
+    PolicyFacet,
     Publication,
     PublicationStatus,
     PublishAction,
@@ -1678,6 +1679,16 @@ async def test_draining_a_member_takes_it_out_of_the_backend_pool(estate: Estate
     assert f"backends/{sweden.backend_name}" not in estate.apim.written
 
 
+@pytest.mark.parametrize("kind", ["breaker", "linear", "fallback"])
+async def test_a_pool_without_a_second_attempt_is_published(estate: Estate, kind: str) -> None:
+    # The double refuses more than one policy in a backend section, as a gateway did.
+    alone = await estate.create("Alone", _gpt4o("aoai-east"), pool_type=kind)
+    assert (await estate.publish(alone.id)).status == PublishRunStatus.SUCCEEDED
+    if kind == "breaker":
+        never = await estate.create("Never", _gpt4o("aoai-east", "aoai-sweden"), max_retries=0)
+        assert (await estate.publish(never.id)).status == PublishRunStatus.SUCCEEDED
+
+
 async def test_a_failed_apply_rolls_back_what_it_created(estate: Estate) -> None:
     pool = await estate.create("OpenAI", _gpt4o("aoai-east", "aoai-sweden"))
     estate.apim.fail_write(f"apis/{pool.api_name}")
@@ -2285,11 +2296,78 @@ def test_a_pool_policy_needs_a_model() -> None:
 
 
 def test_a_model_with_one_attempt_is_sent_once() -> None:
-    _, policy = _render(_route("model-a", "gpt-4o", ("backend-a", "gpt-4o")))
+    fragment, policy = _render(_route("model-a", "gpt-4o", ("backend-a", "gpt-4o")))
 
-    assert policy.find("backend/retry") is None
-    assert policy.find("backend/forward-request") is not None
+    backend = policy.find("backend")
+    assert backend is not None
+    # API Management takes one policy here, so a retry holds the steps even when nothing retries.
+    [retry] = backend
+    assert (retry.tag, retry.get("count")) == ("retry", "1")
+    assert retry.find("forward-request") is not None
+    # The attempt that was made is the model's only one, so the condition is never met.
+    assert retry[0].attrib == {
+        "name": "mosaic-pool-attempt",
+        "value": '@(context.Variables.GetValueOrDefault<int>("mosaic-pool-attempt", 0) + 1)',
+    }
+    assert (retry.get("condition") or "").endswith(
+        ' && context.Variables.GetValueOrDefault<int>("mosaic-pool-attempt", 0) < '
+        'context.Variables.GetValueOrDefault<int>("mosaic-pool-attempts", 1))'
+    )
+    [attempts] = [
+        item.get("value")
+        for item in fragment.iter("set-variable")
+        if item.get("name") == "mosaic-pool-attempts"
+    ]
+    assert attempts == "@(1)"
     assert [item.get("backend-id") for item in policy.iter("set-backend-service")] == ["backend-a"]
+
+
+@pytest.mark.parametrize("attempts", [2, 3])
+def test_only_a_pool_that_can_retry_is_said_to(attempts: int) -> None:
+    def retry_facet(count: int) -> PolicyFacet:
+        policy = render_pool_policy(
+            pool_id="modelpool-1",
+            fragment_name="mosaic-pool-models",
+            shape=ApiShape.AZURE_OPENAI,
+            routes=[_route("model-a", "gpt-4o", ("pool-a", "gpt-4o"), attempts=count)],
+            preset=BreakerPreset.THROTTLING,
+            safeguard=None,
+        )
+        [facet] = [facet for facet in policy.facets if facet.element == "retry"]
+        return facet
+
+    once, several = retry_facet(1), retry_facet(attempts)
+    assert once.summary == "Sends each request once, because no model has a second attempt."
+    assert not any("Retries" in detail for detail in once.details)
+    assert several.summary.startswith("Retries the rules inside it")
+    assert several.details[0] == f"Retries up to {attempts - 1} more times."
+
+
+def test_a_pool_that_could_already_retry_keeps_its_policy() -> None:
+    """These digests are from before a pool without a second attempt was given a retry.
+
+    If another change means to alter every pool's policy, take the new digests from it.
+    """
+
+    single = _route("model-b", "mini", ("c", "mini"))
+    pairs = _route("model-a", "gpt-4o", ("a", "gpt-4o"), ("b", "gpt-4o-eu"))
+    breaker = _route("model-c", "big", ("pool-c", "big"), attempts=3)
+
+    def digest(*routes: PoolRoute) -> str:
+        return render_pool_policy(
+            pool_id="modelpool-1",
+            fragment_name="mosaic-pool-models",
+            shape=ApiShape.AZURE_OPENAI,
+            routes=list(routes),
+            preset=BreakerPreset.THROTTLING,
+            safeguard=None,
+        ).content_sha256
+
+    assert [digest(pairs), digest(breaker), digest(single, pairs)] == [
+        "3b220692c3b2434b4a24bc23c03c157d5f0c0f4b3e71f1cead94d455e3ada9fc",
+        "9acde0a8aded95935958173dc21b6200f5f80cd4f6a021a843d5767a29cf590b",
+        "0f0173d2d1722fe6894260671010cd4ae7ca008e92b9a0eca716e3b934a8e9d6",
+    ]
 
 
 def test_the_longest_route_sets_how_often_a_request_is_retried() -> None:
@@ -2458,10 +2536,10 @@ def test_each_attempt_records_where_it_went_and_how_it_was_answered() -> None:
 def test_a_request_sent_once_records_its_one_attempt() -> None:
     _, policy = _render(_route("model-a", "gpt-4o", ("backend-a", "gpt-4o")))
 
-    backend = policy.find("backend")
-    assert backend is not None
-    assert [child.tag for child in backend][-2:] == ["forward-request", "trace"]
-    assert _attempt_message(backend).startswith('@("mosaic-attempt v=1 m=" + ')
+    retry = policy.find("backend/retry")
+    assert retry is not None
+    assert [child.tag for child in retry][-2:] == ["forward-request", "trace"]
+    assert _attempt_message(retry).startswith('@("mosaic-attempt v=1 m=" + ')
 
 
 def test_the_attempt_trace_is_explained_without_naming_a_member() -> None:

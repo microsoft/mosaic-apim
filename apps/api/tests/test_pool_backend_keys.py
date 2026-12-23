@@ -362,7 +362,6 @@ async def test_a_single_key_member_is_tried_once(keyed: Estate) -> None:
     assert run.status == PublishRunStatus.SUCCEEDED, run.errors
 
     policy = _api_policy(keyed, pool)
-    assert policy.find("backend/retry") is None
     assert _placements(_route(policy, model.id)) == [
         (
             None,
