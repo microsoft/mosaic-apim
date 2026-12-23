@@ -760,7 +760,8 @@ them fail while it's on. Token counts don't take it.
 
 The gateway changes nothing else in a message. It refuses one with a `400` if it names a top-level field
 twice, or if its JSON has comments or single quotes, because Anthropic could read it differently from the
-gateway. Bodies written by an SDK or a JSON library aren't affected.
+gateway. Bodies written by an SDK or a JSON library aren't affected. If it can't finish checking a message,
+it answers `500` and logs where it stopped.
 
 When it's off, Anthropic follows its workspace's own default, which is anywhere unless you changed it,
 and a caller who sends `inference_geo` gets what they asked for. MOSAIC says requests may leave the

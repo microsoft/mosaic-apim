@@ -60,6 +60,7 @@ public static class MosaicVariables {
     }
 }
 public sealed class MosaicContext {
+    public TimeSpan Elapsed = TimeSpan.Zero;
     public MosaicRequest Request = new MosaicRequest();
     public Dictionary<string, object> Variables = new Dictionary<string, object>();
 }

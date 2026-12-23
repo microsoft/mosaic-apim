@@ -32,6 +32,7 @@ from mosaic_api.domain import (
 from mosaic_api.integrations.body_fields import (
     AMBIGUOUS_BODY,
     BODY_DETAILS,
+    UNFINISHED_BODY,
     append_body,
     append_refusal,
     append_rest_of_body,
@@ -106,6 +107,10 @@ INVALID_REQUEST_BODY = (
 )
 _AMBIGUOUS_REQUEST_BODY = json.dumps(
     {"type": "error", "error": {"type": "invalid_request_error", "message": AMBIGUOUS_BODY}},
+    separators=(",", ":"),
+)
+_UNFINISHED_REQUEST_BODY = json.dumps(
+    {"type": "error", "error": {"type": "api_error", "message": UNFINISHED_BODY}},
     separators=(",", ":"),
 )
 
@@ -271,7 +276,12 @@ def _append_us_processing(fragment: ET.Element) -> None:
 
     messages = on_messages(ET.SubElement(fragment, "choose"))
     append_rest_of_body(messages, US_BODY_VARIABLE, US_PROCESSING_FIELDS)
-    append_refusal(messages, [US_BODY_VARIABLE], _AMBIGUOUS_REQUEST_BODY)
+    append_refusal(
+        messages,
+        [US_BODY_VARIABLE],
+        ambiguous=_AMBIGUOUS_REQUEST_BODY,
+        unfinished=_UNFINISHED_REQUEST_BODY,
+    )
     append_body(messages, US_BODY_VARIABLE, US_PROCESSING_FIELDS)
 
 

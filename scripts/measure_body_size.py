@@ -1,14 +1,12 @@
 """Measure on a real API Management gateway how large a body a pool's check can read.
 
 On 23 December 2026 a gateway answered 400 to a valid 10 MB request, and nothing said why. This
-sends bodies of several sizes through three policies and keeps every answer:
+sends bodies of several sizes through two policies and keeps every answer:
 
 - the one MOSAIC wrote before pull request 274, which had no check of the body;
-- today's, whose check reads the body a character at a time;
-- today's, with a jump over what's inside each string.
+- today's, as MOSAIC publishes it.
 
-In the last two, a check that can't finish says so, and at which step, instead of refusing the body
-as if the caller had written it badly. Nothing else in them differs from what MOSAIC publishes.
+If the check stops partway, the gateway's log says where and why, and that's kept too.
 
 This only measures. It uses the temporary items of ``verify_pool_body.py`` and removes them, and
 that script's ``--cleanup`` removes what a run that was cut off left behind. No model is called.
@@ -35,7 +33,7 @@ from mosaic_api.domain import ApimResourceId
 from mosaic_api.errors import DomainError
 from mosaic_api.integrations.apim.client import ArmClient
 from mosaic_api.integrations.apim.credentials import ApimCredentialClient
-from mosaic_api.integrations.body_fields import REFUSE
+from mosaic_api.integrations.body_fields import UNFINISHED_TRACE_PREFIX
 
 try:
     from scripts import verify_pool_body as proof
@@ -47,72 +45,13 @@ IMAGE_SIZES = (256 * KB, 1024 * KB, 2048 * KB, 4096 * KB, 10_240 * KB)
 CODE_SIZE = 4096 * KB
 LOG_WAIT_SECONDS, LOG_PAUSE_SECONDS = 20 * 60, 30
 POLICY_HEADER = "x-mosaic-proof-policy"
-BEFORE, JUMPING, TODAY = "before 274", "jumping", "today"
-UNFINISHED = "unfinished"
+BEFORE, TODAY = "before 274", "today"
 
-_STEP = r"while (text[i] != '" + '"' + r"') { i = i + (text[i] == '\\' ? 2 : 1); }"
-_JUMP = (
-    r"while (text[i] != '" + '"' + r"') { i = text[i] == '\\' ? i + 2 : "
-    r"text.IndexOfAny(new char[] { '" + '"' + r"', '\\' }, i); }"
-)
 # Neither belongs in what a person reads or a report keeps.
 _PRIVATE = (
     (re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"), "<id>"),
     (re.compile(r"https?://[^\s\"']+"), "<address>"),
 )
-
-
-def _once(text: str, old: str, new: str) -> str:
-    """Replace what must be there once, so a change to MOSAIC's policy can't be missed."""
-
-    if text.count(old) != 1:
-        raise ValueError(f"The policy has {text.count(old)} of: {old}")
-    return text.replace(old, new)
-
-
-def reporting(written: tuple[str, str], *, jump: bool) -> tuple[str, str]:
-    """The same policy, whose check says when it couldn't finish, at which step, and why."""
-
-    fragment, api_policy = written
-    root = ET.fromstring(api_policy)
-    inbound = root.find("inbound")
-    assert inbound is not None
-    checks = [
-        step
-        for step in inbound.findall("set-variable")
-        if f'"{REFUSE}"' in (step.get("value") or "")
-    ]
-    assert checks
-    for step in checks:
-        code = step.get("value") or ""
-        if jump:
-            code = _once(code, _STEP, _JUMP)
-        code = _once(code, "try {", 'var stage = "reading the body"; try {')
-        code = _once(
-            code, "var cutAt = 0;", 'stage = "looking for " + wanted; var cutAt = 0;'
-        )
-        code = _once(code, "var rest = (left", 'stage = "checking the result"; var rest = (left')
-        code = _once(
-            code,
-            f'}} catch {{ return "{REFUSE}"; }}',
-            f'}} catch (Exception error) {{ return "{UNFINISHED} while " + stage + ", " + '
-            '(int)context.Elapsed.TotalMilliseconds + " ms into the call: " + error.Message; }',
-        )
-        step.set("value", code)
-    held = [f'((string)context.Variables["{step.get("name")}"])' for step in checks]
-    gave_up = [f'{value}.StartsWith("{UNFINISHED}", StringComparison.Ordinal)' for value in held]
-    choose = ET.Element("choose")
-    when = ET.SubElement(choose, "when", {"condition": f"@({' || '.join(gave_up)})"})
-    response = ET.SubElement(when, "return-response")
-    ET.SubElement(response, "set-status", {"code": "500", "reason": "Unfinished"})
-    # Only what the check says about itself. The rest of the body it holds is never answered.
-    parts = [
-        f'"{step.get("name")}: " + ({test} ? {value} : "finished")'
-        for step, value, test in zip(checks, held, gave_up, strict=True)
-    ]
-    ET.SubElement(response, "set-body").text = "@(" + ' + "; " + '.join(parts) + ")"
-    inbound.insert(list(inbound).index(checks[-1]) + 1, choose)
-    return fragment, ET.tostring(root, encoding="unicode")
 
 
 def named(written: tuple[str, str], label: str) -> tuple[str, str]:
@@ -130,12 +69,9 @@ def named(written: tuple[str, str], label: str) -> tuple[str, str]:
 
 
 def policies() -> dict[str, tuple[str, str]]:
-    """In the order they're measured. Today's is last, because it's the one that gave up."""
-
     return {
         BEFORE: named(proof.old_policies(), BEFORE),
-        JUMPING: named(reporting(proof.policies(), jump=True), JUMPING),
-        TODAY: named(reporting(proof.policies(), jump=False), TODAY),
+        TODAY: named(proof.policies(), TODAY),
     }
 
 
@@ -165,6 +101,7 @@ class Measured:
     answer: str = ""
     gateway_ms: int | None = None
     own_ms: int | None = None
+    stopped: str = ""
 
 
 def told(text: str) -> str:
@@ -239,12 +176,13 @@ LOG_QUERY = f"""ApiManagementGatewayLogs
 | where TimeGenerated >= datetime({{started}}) and ApiId == "{proof.NAME}"
 | order by TimeGenerated asc
 | project code = toint(ResponseCode), total = tolong(TotalTime),
-    own = tolong(TotalTime - BackendTime - ClientTime)"""
+    own = tolong(TotalTime - BackendTime - ClientTime),
+    stopped = extract(@"{UNFINISHED_TRACE_PREFIX} ([^""\\]*)", 1, tostring(TraceRecords))"""
 
 
 async def log_rows(
     http: httpx.AsyncClient, credential: Any, resource: str, started: datetime
-) -> list[list[int]] | None:
+) -> list[list[Any]] | None:
     token = await credential.get_token("https://api.loganalytics.io/.default")
     response = await http.post(
         f"https://api.loganalytics.io/v1{resource}/query",
@@ -256,14 +194,14 @@ async def log_rows(
     return (response.json().get("tables") or [{}])[0].get("rows") or []
 
 
-def add_gateway_times(made: list[Measured], rows: list[list[int]]) -> bool:
+def add_gateway_times(made: list[Measured], rows: list[list[Any]]) -> bool:
     """Put the gateway's own times beside the calls, if the log holds exactly those calls."""
 
     answered = [result for result in made if result.status]
     if [row[0] for row in rows] != [result.status for result in answered]:
         return False
-    for result, (_, total, own) in zip(answered, rows, strict=True):
-        result.gateway_ms, result.own_ms = total, own
+    for result, (_, total, own, stopped) in zip(answered, rows, strict=True):
+        result.gateway_ms, result.own_ms, result.stopped = total, own, told(stopped)
     return True
 
 
@@ -329,7 +267,7 @@ async def run(args: argparse.Namespace) -> int:
         if matched and result.body != "settling":
             print(
                 f"{result.policy:10}  {result.body:15}  {result.gateway_ms} ms in all, "
-                f"{result.own_ms} ms of it the gateway's own work"
+                f"{result.own_ms} ms of it the gateway's own work  {result.stopped}"
             )
     if args.report:
         proof.write_report(

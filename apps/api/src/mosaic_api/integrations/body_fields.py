@@ -13,6 +13,10 @@ A body two servers could read differently is refused rather than edited. JSON.NE
 strict JSON does, and keeps the last of two fields with one name. A server that keeps the first
 could then use a value the gateway never checked. :func:`walk_fields` says what's refused.
 
+A large body can take the gateway seconds to check, and on 23 December 2026 one valid 10 MB request
+was refused as if it were ambiguous. So the walk skips what it doesn't need to read, and a check
+that stops partway says so instead of blaming the caller's JSON.
+
 Policy expressions can't share a function, so these return the C# to repeat wherever it's needed.
 """
 
@@ -22,6 +26,16 @@ from collections.abc import Mapping, Sequence
 
 # No body is only this word, so it can't be mistaken for one.
 REFUSE = "refuse"
+# How the value of a check that stopped partway starts. No body starts with it either.
+UNFINISHED = "unfinished"
+UNFINISHED_TRACE_PREFIX = "mosaic-unfinished v=1"
+# Where a check can stop: finding its fields, or reading back the body it put together.
+WALKING, CONFIRMING = "walk", "confirm"
+# What the caller of a check that stopped is told, in the same formats.
+UNFINISHED_BODY = (
+    "The gateway couldn't finish checking this request. It isn't a problem with your JSON. Try "
+    "again, or send a smaller request."
+)
 # What a refused caller is told. Each API wraps it in its own error format.
 AMBIGUOUS_BODY = (
     "The gateway couldn't be sure how to read this request. Send strict JSON, without comments or "
@@ -33,6 +47,7 @@ BODY_DETAILS = (
     "Every other character of the body is forwarded as the caller sent it.",
     "A request is refused with 400 when its body names a top-level field twice, or has comments or "
     "single quotes, because the provider could read it differently from the gateway.",
+    "If the gateway can't finish checking a request, it answers 500 and logs where it stopped.",
 )
 
 _READ_BODY = (
@@ -53,6 +68,36 @@ def literal(value: str) -> str:
 # The same escapes in a character literal.
 _OPEN, _CLOSE = r"'\u007b'", r"'\u007d'"
 
+# Set before the ``try`` that a check is in, and moved on as it goes, so ``stopped`` can tell.
+CHECK_STEP = 'var step = "";'
+
+
+def at_step(name: str) -> str:
+    """A line that says what the check does next, once the body has been read as JSON."""
+
+    return f"step = {literal(name)};"
+
+
+def stopped() -> str:
+    """The ``catch`` of a check. A body that isn't JSON is refused, and anything else is unfinished.
+
+    The value goes to the gateway's log. It has the exception's message only while the walk runs,
+    because JSON.NET's messages can quote the caller's body.
+    """
+
+    return (
+        f'}} catch (Exception error) {{ return step == "" ? {literal(REFUSE)} : '
+        f'{literal(UNFINISHED)} + " step=" + step + " ms=" + '
+        '(int)context.Elapsed.TotalMilliseconds + '
+        f'(step == {literal(WALKING)} ? " reason=" + error.Message : ""); }}'
+    )
+
+
+def is_unfinished(value: str) -> str:
+    """A C# test of whether ``value``, a check's result, says the check stopped partway."""
+
+    return f"{value}.StartsWith({literal(UNFINISHED)}, StringComparison.Ordinal)"
+
 
 def walk_fields(text: str, count: str, found: Sequence[str]) -> list[str]:
     """Lines that find the field named ``wanted`` in an object's own text, or refuse the call.
@@ -70,21 +115,34 @@ def walk_fields(text: str, count: str, found: Sequence[str]) -> list[str]:
     - a single quote, a comment or a parenthesis outside a string, at any depth. JSON.NET accepts
       all three, and they could make it and this walk disagree about where a field ends.
 
-    An unfinished string runs past the end and throws, so the caller needs a ``catch``.
+    An unfinished string or object is refused too.
+
+    It doesn't stop at every character. A string is searched for its end, and anything nested for
+    the next character that matters, so a 10 MB image takes a few dozen steps and not 10 million.
     """
 
     return [
         "var depth = 0; var mark = 0; var colon = 0; var fields = 0; var seen = 0;",
         "var clear = true; string name = null;",
+        "var ends = new char[] { '\"', '\\\\' };",
+        f"var marks = new char[] {{ '\"', '\\'', '/', '(', ')', '[', ']', {_OPEN}, {_CLOSE} }};",
         f"for (var i = 0; i < {text}.Length; i++) {{",
+        f"if (depth > 1) {{ i = {text}.IndexOfAny(marks, i); }}",
+        f"if (i < 0) {{ return {literal(REFUSE)}; }}",
         f"var c = {text}[i];",
         "if (c == '\"') {",
         "var from = i + 1;",
-        "i++;",
-        f"while ({text}[i] != '\"') {{ i = i + ({text}[i] == '\\\\' ? 2 : 1); }}",
+        f"i = {text}.IndexOfAny(ends, from);",
+        f"while (i >= 0 && {text}[i] == '\\\\') {{",
+        f"i = i + 2 < {text}.Length ? {text}.IndexOfAny(ends, i + 2) : -1;",
+        "}",
+        f"if (i < 0) {{ return {literal(REFUSE)}; }}",
         # Only names are copied, so a long message never is.
         f"if (depth == 1 && colon == 0) {{ name = {text}.Substring(from, i - from); }}",
-        "} else if (c == '\\'' || c == '/' || c == '(' || c == ')') { clear = false; }",
+        # What follows one of these might not be JSON, so the walk goes no further.
+        "} else if (c == '\\'' || c == '/' || c == '(' || c == ')') {",
+        f"return {literal(REFUSE)};",
+        "}",
         "else if (depth == 1 && c == ':' && colon == 0) { colon = i; }",
         f"else if (depth == 1 && (c == ',' || c == {_CLOSE})) {{",
         "if (colon > 0) {",
@@ -135,8 +193,10 @@ def rest_of_body(fields: Mapping[str, str]) -> list[str]:
         ]
     )
     return [
+        CHECK_STEP,
         "try {",
         *_READ_BODY,
+        at_step(WALKING),
         "var left = body.Count;",
         f"foreach (var wanted in {_names(fields)}) {{",
         "var cutAt = 0; var cutTo = 0;",
@@ -152,6 +212,7 @@ def rest_of_body(fields: Mapping[str, str]) -> list[str]:
         "left = left - seen;",
         "text = seen == 0 ? text : text.Substring(0, cutAt) + text.Substring(cutTo);",
         "}",
+        at_step(CONFIRMING),
         'var rest = (left > 0 ? "," : "")'
         f" + text.Substring(text.IndexOf({literal('{')}, StringComparison.Ordinal) + 1);",
         f"var built = JObject.Parse({_start(fields)} + rest);",
@@ -160,7 +221,7 @@ def rest_of_body(fields: Mapping[str, str]) -> list[str]:
         f"if (built[field.Name] == null) {{ return {literal(REFUSE)}; }}",
         "}",
         "return rest;",
-        f"}} catch {{ return {literal(REFUSE)}; }}",
+        stopped(),
     ]
 
 
@@ -171,22 +232,45 @@ def append_rest_of_body(parent: ET.Element, variable: str, fields: Mapping[str, 
     ET.SubElement(parent, "set-variable", {"name": variable, "value": f"@{{\n{lines}\n}}"})
 
 
-def append_refusal(parent: ET.Element, variables: Sequence[str], response_body: str) -> None:
-    """Answer 400 when any of ``variables`` says the caller's body can't be edited safely."""
+def append_refusal(
+    parent: ET.Element, variables: Sequence[str], *, ambiguous: str, unfinished: str
+) -> None:
+    """Refuse the call when any of ``variables`` says the body can't be edited safely, or checked.
 
-    refused = " || ".join(
-        f"(string)context.Variables[{literal(name)}] == {literal(REFUSE)}" for name in variables
-    )
-    when = ET.SubElement(
-        ET.SubElement(parent, "choose"), "when", {"condition": f"@({refused})"}
-    )
-    response = ET.SubElement(when, "return-response")
-    ET.SubElement(response, "set-status", {"code": "400", "reason": "Bad Request"})
+    The first is the caller's to fix, so it's a 400. The second is the gateway's, so it's a 500, and
+    a trace says where the check stopped.
+    """
+
+    held = [f"((string)context.Variables[{literal(name)}])" for name in variables]
+    choose = ET.SubElement(parent, "choose")
+    refused = " || ".join(f"{value} == {literal(REFUSE)}" for value in held)
+    when = ET.SubElement(choose, "when", {"condition": f"@({refused})"})
+    _answer(when, "400", "Bad Request", ambiguous)
+
+    tests = [is_unfinished(value) for value in held]
+    when = ET.SubElement(choose, "when", {"condition": f"@({' || '.join(tests)})"})
+    said = '""'
+    for value, test in zip(reversed(held), reversed(tests), strict=True):
+        said = f"({test} ? {value} : {said})"
+    append_unfinished_trace(when, said)
+    _answer(when, "500", "Internal Server Error", unfinished)
+
+
+def append_unfinished_trace(parent: ET.Element, value: str) -> None:
+    """Record where a check stopped. ``value`` is C# for the result that says so."""
+
+    trace = ET.SubElement(parent, "trace", {"source": "mosaic", "severity": "error"})
+    ET.SubElement(trace, "message").text = f'@("{UNFINISHED_TRACE_PREFIX} " + {value})'
+
+
+def _answer(parent: ET.Element, code: str, reason: str, body: str) -> None:
+    response = ET.SubElement(parent, "return-response")
+    ET.SubElement(response, "set-status", {"code": code, "reason": reason})
     header = ET.SubElement(
         response, "set-header", {"name": "Content-Type", "exists-action": "override"}
     )
     ET.SubElement(header, "value").text = "application/json"
-    ET.SubElement(response, "set-body").text = response_body
+    ET.SubElement(response, "set-body").text = body
 
 
 def append_body(parent: ET.Element, variable: str, fields: Mapping[str, str]) -> None:

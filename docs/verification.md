@@ -372,11 +372,10 @@ policy MOSAIC writes at `8dfdfd0`:
 
 **The large body.** The gateway's log has no error for that call, and the answer was as long as the one
 MOSAIC's own check gives. So the check refused a body it should have let through. Why isn't known yet, and
-neither is the size at which it starts. The check goes through the body a character at a time, which took a
-quarter of a second on a workstation. Until it's fixed, a pool that sets `model`, and a model with US-only
-processing, can refuse a valid large request. Streamed calls to the OpenAI API go through the body the same
-way and haven't been tried with a large one. The gateway's capacity metric read 0% throughout, so it says
-nothing about the cost.
+neither is the size at which it starts. The check went through the body a character at a time, which took a
+quarter of a second on a workstation. Streamed calls to the OpenAI API go through the body the same way and
+haven't been tried with a large one. The gateway's capacity metric read 0% throughout, so it says nothing
+about the cost. The next section measures it.
 
 **A pool with one deployment for each model.** An earlier run, at 14:38 UTC, stopped before any call.
 API Management refused to save a pool policy in which no model could be retried: `backend section allows
@@ -390,6 +389,32 @@ none had changed.
 
 **What this doesn't show.** No provider or model was called, and other tiers weren't tried. US-only
 processing on a published model outside a pool uses the same code, but wasn't run on its own.
+
+### How large a request the check can read
+
+`scripts\measure_body_size.py` sends bodies of several sizes through the policy from before the check and
+today's, and keeps every answer. It uses the same temporary items, and removes them.
+
+An earlier version ran from 15:51 to 15:53 UTC on 23 December 2026, against the same Developer-tier gateway.
+It also tried a variant that jumped over strings, which isn't what MOSAIC publishes. These are the seconds
+of the gateway's own work, without sending or receiving, for one call each:
+
+| Body | Before the check | With the check, a character at a time | A measurement variant that jumps over strings |
+| --- | --- | --- | --- |
+| Image, 256 KB | 0.01 | 0.04 | 0.01 |
+| Image, 1 MB | 0.02 | 0.28 | 0.17 |
+| Image, 2 MB | 0.03 | 1.28 | 0.12 |
+| Image, 4 MB | 0.05 | 2.45 | 0.58 |
+| Image, 10 MB | 0.42 | 6.83 | 1.03 |
+| Source code, 4 MB | 0.08 | 1.86 | 1.69 |
+
+**Every request arrived, so the refusal didn't happen again.** The 10 MB image that was refused after 10.6
+seconds earlier in the day took 9.4 seconds from end to end this time. Why the first one was refused is
+still not known. A limit near 10 seconds would fit both, but two calls don't show that.
+
+The check now searches for the next character that matters, inside strings and between them. The variant did
+that only inside strings, so what the check costs today hasn't been measured on a gateway. If it stops
+partway, it now says so with a `500` and logs where, which is what a repeat of that refusal needs.
 
 ## Verifying a promotion
 

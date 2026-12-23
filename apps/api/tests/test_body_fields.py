@@ -8,15 +8,24 @@ timestamp, as measured on a workstation. Neither is a gateway, so a real one sti
 import html
 import json
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
+import policy_double
 import pytest
 from json_net import Steps, run_expressions
 from mosaic_api.domain import ApiShape, ModelProvider, PolicySection
 from mosaic_api.integrations.access_policy import render_governed_policy
 from mosaic_api.integrations.anthropic import AnthropicTarget
-from mosaic_api.integrations.body_fields import AMBIGUOUS_BODY, REFUSE
+from mosaic_api.integrations.body_fields import (
+    AMBIGUOUS_BODY,
+    CONFIRMING,
+    REFUSE,
+    UNFINISHED_BODY,
+    WALKING,
+    at_step,
+)
 from mosaic_api.integrations.policy import PublicationPolicy, render_publication_policy
 from mosaic_api.integrations.pool_policy import (
     ATTEMPT_VARIABLE,
@@ -441,6 +450,7 @@ def test_json_net_agrees_about_streamed_calls(tmp_path: Path) -> None:
         '{"stream":true,"stream_options":{"include_usage":new Date(1,2)},~}',
         '{"stream":false,"seconds":new Date(1,2),~}',
         '{/**/"stream":false,~}',
+        '{"stream":,~}',
     ]
     bodies = [option.replace("~", REST) for option in options]
 
@@ -533,3 +543,64 @@ def test_a_review_says_what_the_check_does_in_plain_words() -> None:
     assert "forwarded as the caller sent it" in said and "refused with 400" in said
     assert not any("mosaic-body-rest" in facet.summary for facet in policy.facets)
     assert policy.unrecognized_elements == []
+
+
+# -- a large body, and a check that stops ---------------------------------------------------------
+
+
+def test_a_large_body_is_searched_and_not_read_a_character_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    searches: list[int] = []
+    search = policy_double._STRING["IndexOfAny"]
+
+    def counted(text: str, wanted: Sequence[str], start: int = 0) -> int:
+        searches.append(start)
+        return int(search(text, wanted, start))
+
+    monkeypatch.setitem(policy_double._STRING, "IndexOfAny", counted)
+    numbers = ",".join(["12.50"] * 100_000)
+    image = f'{{"type":"image","data":"{"A" * 10_000_000}"}}'
+    others = f'"messages":[{image}],"nested":{{"numbers":[{numbers}]}}'
+
+    [first, *_] = _attempts(RENAMED, f'{{"model":"{MODEL}",{others}}}')
+
+    assert first.forwarded == f'{{"model":"opus-east",{others}}}'
+    # Each of the three attempts here runs the check, and each check is a few dozen searches.
+    assert len(searches) < 200
+
+
+@pytest.mark.parametrize("surface", ["pool", "published", "streamed"])
+def test_a_check_that_stops_is_not_blamed_on_the_callers_json(
+    surface: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def stops(*_args: Any) -> int:
+        raise TimeoutError("The time allowed ran out.")
+
+    send: Callable[[str], Answer] = {
+        "pool": lambda body: _attempts(RENAMED, body)[0],
+        "published": _publish_us,
+        "streamed": _stream,
+    }[surface]
+    monkeypatch.setitem(policy_double._STRING, "IndexOfAny", stops)
+
+    answer = send(f'{{"model":"{MODEL}","stream":true,"messages":[]}}')
+
+    assert answer.status == 500
+    assert UNFINISHED_BODY in answer.body
+    assert "ran out" not in answer.body
+    # A body that isn't JSON is still the caller's to fix.
+    assert send('{"model":').status == 400
+
+
+def test_the_log_says_where_a_check_stopped_and_why_but_never_quotes_the_body() -> None:
+    pool = ET.fromstring(_pool(RENAMED).api_policy_xml)
+    [trace] = pool.findall("inbound/choose/when/trace")
+    assert trace.attrib == {"source": "mosaic", "severity": "error"}
+    [check] = pool.findall("inbound/set-variable")
+    code = check.get("value", "")
+    # JSON.NET runs before the walk and after it, and its messages can quote what the caller sent.
+    walk = code.index(at_step(WALKING)), code.index(at_step(CONFIRMING))
+    assert code.index("As<JObject>") < walk[0] < walk[1] < code.index("JObject.Parse")
+    assert code.count("error.Message") == 1
+    assert 'step == "walk" ? " reason=" + error.Message : ""' in code
