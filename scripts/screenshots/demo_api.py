@@ -33,6 +33,7 @@ import httpx
 import uvicorn
 from azure.core.credentials import AccessToken
 from azure.core.credentials_async import AsyncTokenCredential
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI, Request
 from mosaic_api.approvals import ApprovalPolicySaveInput
 from mosaic_api.attribution import (
@@ -150,6 +151,7 @@ from mosaic_api.integrations.email import EmailAccessResult, EmailMessage, Email
 from mosaic_api.integrations.graph import DirectoryPhoto, FakeGroupManagement
 from mosaic_api.integrations.graph.fake import FakeDirectoryLookup
 from mosaic_api.integrations.graph.notifications import AdministratorDiscovery, NotificationContact
+from mosaic_api.integrations.price_updates import LATEST_URL, PriceUpdateFeed
 from mosaic_api.integrations.teams import (
     TeamsHttpTransport,
     TeamsLifecycleAuthenticator,
@@ -250,9 +252,11 @@ from mosaic_api.services.teams import TeamsChannelDispatcher, TeamsPersonalDispa
 from mosaic_api.services.telemetry import TelemetryService, member_host
 from mosaic_api.services.usage import RollupUsageSource
 from mosaic_api.services.usage_rollup import UsageRollupService
+from mosaic_api.signed_prices import MIN_KEY_BITS, PriceRelease, key_id, packaged_release
 from PIL import Image, ImageDraw
 from pydantic import SecretStr
 
+from scripts.price_publish import pointer, sign
 from scripts.screenshots.demo_fakes import (
     AI_RESOURCE_ID,
     DEV_GATEWAY_RESOURCE_ID,
@@ -3853,8 +3857,11 @@ async def seed_billing(services: DemoServices, estate: Estate, tenant_id: str) -
     )
 
 
+DEMO_UPDATED_MODELS = {"gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini", "gpt-5", "o3-mini"}
+
+
 async def seed_public_catalog(services: DemoServices, tenant_id: str) -> None:
-    """Activate equal fictional rates, then leave future public changes in an unsubmitted draft."""
+    """Activate equal fictional rates, then stage an unsigned file and a signed update to review."""
 
     admin = Actor(ADMIN.object_id, tenant_id)
     pricing = services.pricing
@@ -3977,6 +3984,64 @@ async def seed_public_catalog(services: DemoServices, tenant_id: str) -> None:
     await pricing.catalog.import_bytes(
         admin, canonical_json(package([proposed, government])).encode(), head.revision
     )
+    await publish_demo_prices(
+        services,
+        admin,
+        package(
+            [
+                price.model_copy(
+                    update={
+                        "effective_from": today,
+                        "input_per_million": round(price.input_per_million * 0.9, 4),
+                        "output_per_million": round(price.output_per_million * 0.9, 4),
+                    }
+                )
+                for price in pricing._seed.prices
+                if price.cloud == "commercial"
+                and price.model in DEMO_UPDATED_MODELS
+                and price.deployment_type == "GlobalStandard"
+                and price.regions is None
+                and price.effective_until is None
+                and price.input_per_million is not None
+                and price.output_per_million is not None
+            ]
+        ),
+    )
+
+
+async def publish_demo_prices(
+    services: DemoServices, admin: Actor, prices: CatalogPackage
+) -> None:
+    """Sign prices with a key made here, then find them with a check that reaches no network."""
+
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=MIN_KEY_BITS)
+    keys = {key_id(private_key.public_key()): private_key.public_key()}
+    payload = canonical_json(prices).encode()
+    release = PriceRelease(
+        revision=packaged_release().revision + 1,
+        minimum_app_version=packaged_release().minimum_app_version,
+        sha256=hashlib.sha256(payload).hexdigest(),
+    )
+    commit = "0" * 40
+    signed = sign(release, payload, key=private_key, keys=keys, commit=commit, now=utc_now())
+    name = f"mosaic-prices-{release.revision}-{utc_now():%Y%m%d}.json"
+
+    async def content(data: bytes) -> AsyncIterator[bytes]:
+        yield data
+
+    def published(request: httpx.Request) -> httpx.Response:
+        data = pointer(commit, name).encode() if str(request.url) == LATEST_URL else signed
+        return httpx.Response(200, content=content(data))
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(published))
+    services.clients.append(client)
+    catalog = services.pricing.catalog
+    catalog._keys = keys
+    catalog._updates = PriceUpdateFeed(client)
+    await catalog.set_online_checks(admin, True)
+    found = await catalog.check_online(admin)
+    if found.state != "available":
+        raise SeedError(f"The demo's signed prices weren't staged: {found.message}")
 
 
 def _budget_amount(spent: float, used: float) -> float:

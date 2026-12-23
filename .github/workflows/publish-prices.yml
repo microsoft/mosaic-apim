@@ -1,0 +1,131 @@
+name: Publish prices
+
+# Signs catalog/public-catalog.json and publishes it to the price-catalog branch, which is where
+# installations look when an administrator checks for new prices. It runs when a new version of the
+# prices reaches main, and a maintainer approves each one in the price-publishing environment. That
+# environment holds the only copy of the signing key that GitHub has.
+#
+# The price-catalog branch holds data only. An installation trusts the signature, not the branch.
+# docs/development.md has the setup, and what to do if the key leaks.
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/api/src/mosaic_api/data/price_release.json
+      - apps/api/src/mosaic_api/data/price_signing_keys.json
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  FEED: ${{ github.workspace }}/../published
+
+jobs:
+  prepare:
+    name: Prepare
+    # A manual run can be started on any branch. Only main holds promoted prices.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # to read the environment's protection
+    outputs:
+      publish: ${{ steps.prepare.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.17"
+          python-version: "3.12"
+      - name: Install dependencies
+        run: uv sync --package mosaic-api --no-dev --locked
+      - name: Compare with what is published
+        id: prepare
+        run: |
+          mkdir -p "$FEED"
+          refs=$(git ls-remote origin refs/heads/price-catalog)
+          if [ -n "$refs" ]; then
+            git fetch --quiet --depth=1 origin refs/heads/price-catalog
+            git worktree add --quiet --detach "$FEED" FETCH_HEAD
+          fi
+          uv run --no-sync python -m scripts.price_publish prepare \
+            --feed "$FEED" --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+      - name: Check that publishing needs an approval
+        # GitHub creates an environment with no protection when a job names one that doesn't exist,
+        # so this has to pass before the next job names it.
+        if: steps.prepare.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          environment="repos/$GH_REPO/environments/price-publishing"
+          if ! gh api "$environment" > "$RUNNER_TEMP/environment.json" ||
+             ! gh api "$environment/deployment-branch-policies" > "$RUNNER_TEMP/branches.json"; then
+            echo "::error::The price-publishing environment couldn't be read. docs/development.md has the setup."
+            exit 1
+          fi
+          uv run --no-sync python -m scripts.price_publish check-environment \
+            --environment "$RUNNER_TEMP/environment.json" --branches "$RUNNER_TEMP/branches.json"
+
+  publish:
+    name: Sign and publish
+    needs: prepare
+    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: price-publishing
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.17"
+          python-version: "3.12"
+      - name: Install dependencies
+        run: uv sync --package mosaic-api --no-dev --locked
+      - name: Sign
+        env:
+          PRICE_SIGNING_KEY: ${{ secrets.PRICE_SIGNING_KEY }}
+        run: >-
+          uv run --no-sync python -m scripts.price_publish sign
+          --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/signed.json"
+      - name: Verify and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOT_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          refs=$(git ls-remote origin refs/heads/price-catalog)
+          if [ -n "$refs" ]; then
+            git fetch --quiet --depth=1 origin refs/heads/price-catalog
+            git worktree add --quiet --detach "$FEED" FETCH_HEAD
+          else
+            git worktree add --quiet --orphan -b price-catalog "$FEED"
+          fi
+          name=$(uv run --no-sync python -m scripts.price_publish verify \
+            "$RUNNER_TEMP/signed.json" --feed "$FEED")
+
+          git config user.name "github-actions[bot]"
+          git config user.email "$BOT_EMAIL"
+          cp "$RUNNER_TEMP/signed.json" "$FEED/$name"
+          git -C "$FEED" add -- "$name"
+          git -C "$FEED" commit --quiet -m "Publish $name"
+          # latest.json names the commit that holds the package, so it needs a commit of its own.
+          uv run --no-sync python -m scripts.price_publish pointer \
+            --commit "$(git -C "$FEED" rev-parse HEAD)" --name "$name" --output "$FEED/latest.json"
+          git -C "$FEED" add -- latest.json
+          git -C "$FEED" commit --quiet -m "Point to $name"
+
+          # Never forced: if the branch moved, this fails and publishes nothing.
+          gh auth setup-git
+          git -C "$FEED" push --quiet origin HEAD:refs/heads/price-catalog
+          echo "Published $name." >> "$GITHUB_STEP_SUMMARY"

@@ -34,6 +34,7 @@ from mosaic_api.pricing_catalog import (
     CatalogPreviewRequest,
     CatalogRecoveryRequest,
     CatalogRefreshRequest,
+    CatalogUpdateSettings,
 )
 from mosaic_api.services.billing_ingestion import (
     DEFAULT_MAX_UPLOAD_BYTES,
@@ -52,6 +53,7 @@ from mosaic_api.services.pricing_catalog import (
     CatalogDraftView,
     CatalogPreviewView,
     CatalogStatusView,
+    CatalogUpdatesView,
 )
 
 pricing_router = APIRouter(prefix="/api/v1/pricing", tags=["admin"])
@@ -175,6 +177,18 @@ async def refresh_public_catalog(
     return await _pricing(request).catalog.refresh(
         _actor(auth), payload.base_revision, payload.draft_id
     )
+
+
+@pricing_router.put("/catalog/updates", response_model=CatalogUpdatesView)
+async def set_public_catalog_updates(
+    request: Request, auth: Admin, payload: CatalogUpdateSettings
+) -> CatalogUpdatesView:
+    return await _pricing(request).catalog.set_online_checks(_actor(auth), payload.online_enabled)
+
+
+@pricing_router.post("/catalog/updates/checks", response_model=CatalogUpdatesView)
+async def check_public_catalog_updates(request: Request, auth: Admin) -> CatalogUpdatesView:
+    return await _pricing(request).catalog.check_online(_actor(auth))
 
 
 @pricing_router.get("/catalog/drafts/{draft_id}", response_model=CatalogDraftView)
