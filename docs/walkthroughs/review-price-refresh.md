@@ -60,13 +60,15 @@ merging doesn't change that.
 
 ## 5. Use the prices in an installation
 
-The prices ship with the next release. To use them sooner, an administrator imports
-[the published package](../pricing.md#the-published-package):
+The prices ship with the next release, and are
+[signed and published](../development.md#publish-signed-prices) when it reaches `main`. After that, an
+administrator can [check for them](../pricing.md#check-for-new-prices) without upgrading. To use them
+sooner, import [the package](../pricing.md#the-published-package):
 
-1. Download `catalog/public-catalog.json`.
-2. In the console, open **Pricing**, then **Public catalog**, and choose **Import pricing package**.
-3. Review the changes, choose the date they start, and select **Activate catalog**.
+1. Download `catalog/public-catalog.json` from `development`. This copy isn't signed.
+2. In the console, open **Pricing**, then **Public catalog**. Select **Update prices**, then **From a file**.
+3. Review the changes, choose the date they start, and select **Use these prices**.
 
-**Check that it worked:** the active catalog's sources show the day of the refresh, and
+**Check that it worked:** **Where prices come from** shows the day of the refresh, and
 **Prices** shows the new rates from the date you chose. Manual and billing-derived prices are
 unchanged.

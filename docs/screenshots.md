@@ -544,8 +544,8 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-notification-readiness` | Console | `/settings?tab=notifications&notificationView=health`, evidence and remediation for storage, hosting, email, public links, and disabled workers | Dark | Notification readiness |
 | `console-analytics-cost` | Console | `/analytics?tab=cost` | Light | Cost |
 | `console-pricing` | Console | `/pricing`, **Prices** section filtered to `2024-11-20` | Dark | Pricing |
-| `console-pricing-catalog` | Console | `/pricing?tab=catalog`, active reference catalog, source trust/read dates, attempts and dated recovery history; unchanged active demo amounts | Light | Public catalog |
-| `console-pricing-catalog-review` | Console | The latest fictional public-catalog draft in B's guided **Review & activate** step, with separate cloud evidence, units, protected rates and selected future date; never activated by capture | Dark | Review public prices |
+| `console-pricing-catalog` | Console | `/pricing?tab=catalog`, with online checks on and a fictional new version ready to review. The demo signs it with a key it makes at start-up, and reaches no network | Light | Public catalog |
+| `console-pricing-catalog-review` | Console | **Review** on the same page: the **What changes** step of that fictional version, never activated by capture | Dark | Review new prices |
 | `console-billing-data` | Console | `/pricing?tab=billing`, untested fictional Azure/AWS/GCP source configurations and published/draft upload history; no provider calls | Light | Billing data |
 | `console-billing-review` | Console | `/pricing?tab=billing`, latest fictional Azure draft opened in **Review billing run**, quantities/rates, exclusions, bindings and effective date; never published by capture actions | Dark | Billing rate review |
 | `console-analytics-consumers` | Console | `/analytics?tab=consumers` | Light | Consumers |

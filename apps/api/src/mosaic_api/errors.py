@@ -48,6 +48,13 @@ class ValidationError(DomainError):
     code = "validation_error"
 
 
+class TooSoonError(DomainError):
+    """The caller repeated something MOSAIC limits. The message says when to try again."""
+
+    status_code = 429
+    code = "too_soon"
+
+
 class UpstreamAuthorizationError(DomainError):
     """MOSAIC's identity lacks the Azure permissions needed for an upstream call."""
 

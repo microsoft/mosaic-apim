@@ -151,12 +151,12 @@ live runtime has been proven yet.
     Saving intent does not change API Management; the affected gateway plan still needs review and apply.</td>
   </tr>
   <tr>
-    <td colspan="2"><img src="docs/images/screenshots/console-pricing-catalog-review.png" alt="Guided public-price review with separate Commercial and Government evidence, scoped rate changes, protected rates, and a future-dated activation"></td>
+    <td colspan="2"><img src="docs/images/screenshots/console-pricing-catalog-review.png" alt="Second of three steps for updating prices, showing a version signed by MOSAIC with each changed price beside the price in use now"></td>
   </tr>
   <tr>
-    <td colspan="2"><b>Public pricing catalog.</b> Review source trust and freshness, exact cloud/unit
-    changes, retained manual/billing rates, and remaining gaps before activating a dated catalog.
-    The fictional future draft is never activated by the capture and does not publish model offerings.</td>
+    <td colspan="2"><b>New public prices.</b> Compare each new price with the one in use before choosing
+    the day it starts. A badge shows whether MOSAIC signed the prices, and nothing changes until the
+    last step.</td>
   </tr>
 </table>
 

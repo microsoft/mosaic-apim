@@ -4,8 +4,10 @@
 
 | File | What it is |
 | --- | --- |
-| [`public-catalog.json`](public-catalog.json) | MOSAIC's reviewed model definitions and today's Azure Commercial prices. **Pricing > Public catalog > Import pricing package** accepts it. |
+| [`public-catalog.json`](public-catalog.json) | MOSAIC's reviewed model definitions and today's Azure Commercial prices. To use it, open **Pricing > Public catalog** and select **Update prices > From a file**. This copy isn't signed. |
 | [`azure-unread-meters.json`](azure-unread-meters.json) | Meters Azure lists that no MOSAIC definition reads, so MOSAIC has no price for them. |
+
+[Signed versions](../docs/pricing.md#check-for-new-prices) are on the `price-catalog` branch.
 
 Don't edit either file by hand. The weekly refresh writes both, and
 `python -m scripts.public_catalog` rebuilds the package from the reviewed files in
