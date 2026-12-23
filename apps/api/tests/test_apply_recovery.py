@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
+from conftest import reviewed_unpublish
 from mosaic_api.domain import (
     Entitlement,
     EntitlementEnforcement,
@@ -416,6 +417,24 @@ async def test_a_key_that_will_not_come_back_is_reported_and_stops_nobody_else(
     assert any(f"Subscription {name} couldn't be made active" in error for error in run.errors)
 
 
+async def test_unpublishing_ends_access_when_no_apply_works(
+    model: Model, upgrade: Callable[[], None]
+) -> None:
+    [removed, _] = await _governed(model, USER, APPLICATION)
+    before = await model.before()
+    await _remove(model, removed)
+    upgrade()
+    model.refuse(before.record, UPGRADED)
+    await model.put_back(before, await model.harness.apply())
+
+    run = await reviewed_unpublish(model.harness.service, ACTOR, before.record.id)
+    await model.harness.service.wait_for_idle()
+
+    run = await model.harness.service.get_run(ACTOR, run.id)
+    assert run.status == PublishRunStatus.SUCCEEDED
+    assert f"apis/{before.record.api_name}" not in model.apim.written
+
+
 async def test_a_model_governed_for_the_first_time_goes_back_to_open(
     model: Model, upgrade: Callable[[], None]
 ) -> None:
@@ -428,6 +447,11 @@ async def test_a_model_governed_for_the_first_time_goes_back_to_open(
     run = await model.harness.apply()
 
     await model.put_back(before, run)
+    # The API's own settings go back while every call is still refused, and the policy last.
+    api = ("PUT", f"apis/{before.record.api_name}")
+    policy = ("PUT", f"apis/{before.record.api_name}/policies/policy")
+    order = [write for write in model.apim.writes if write in {api, policy}]
+    assert order[-3:] == [policy, api, policy]
     assert model.key(before.record.subscription_name) == "active"
     assert "isn't governed yet" in run.errors[-1]
     # The same plan's changes are still waiting, and apply once the gateway takes them.

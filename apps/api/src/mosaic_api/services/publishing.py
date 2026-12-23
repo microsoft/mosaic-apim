@@ -3617,8 +3617,6 @@ class PublishingService:
             await journal(
                 PublishedResourceKind.POLICY_FRAGMENT, publication.fragment_name, False, "policy"
             )
-        await writer.put_api_policy(publication.api_name, live.api_policy)
-        await journal(PublishedResourceKind.API_POLICY, "policy", False, "policy")
         api = _properties(await client.get_api(publication.api_name))
         if any(api.get(setting) != live.api.get(setting) for setting in _API_SETTINGS):
             await writer.put_api(
@@ -3629,7 +3627,10 @@ class PublishingService:
                 description=str(live.api.get("description") or ""),
                 subscription_key_names=live.api.get("subscriptionKeyParameterNames"),
             )
-            await journal(PublishedResourceKind.API, publication.api_name, False, "activate")
+            await journal(PublishedResourceKind.API, publication.api_name, False, "prepare")
+        # Last, because it's what lets calls in again.
+        await writer.put_api_policy(publication.api_name, live.api_policy)
+        await journal(PublishedResourceKind.API_POLICY, "policy", False, "policy")
         return await self._restore_keys(publication, client, writer, live, ended, journal)
 
     async def _restore_keys(

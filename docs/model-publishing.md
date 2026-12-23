@@ -164,6 +164,13 @@ but a Microsoft Entra token still works until an apply succeeds. The run names t
 are until an apply succeeds, administrators get it in the failed-apply notification, and the audit log keeps it as
 `publication.earlierAccessPutBack`. Fix the cause and apply again soon.
 
+**If someone has to lose access now and the apply keeps failing,** block their sign-in in Microsoft Entra, or take them
+out of the group if a security group gives them access. A token they already have works until it expires. To stop
+every call to the model, [unpublish it](#unpublishing).
+
+**A plan that only tightens something leaves the looser setting in force if it fails,** such as a higher limit or the
+earlier cost center, until an apply succeeds.
+
 Until an apply succeeds, the console shows the model as **Rolled back**, and nobody can create, show or replace a
 key for it. People who already have a key or a token aren't affected.
 
