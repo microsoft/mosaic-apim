@@ -516,9 +516,15 @@ check above, it searches for the next character that matters. It refuses with `4
   because a tool's schema can have both `id` and `ID`;
 - comments, single quotes, parentheses and names without quotes, outside a string;
 - an unfinished string, brackets that don't match, or anything after the body;
-- objects and lists nested more than 1,000 deep. No real request comes near that, and reading one costs the
-  JSON library far more than its size suggests;
 - half of an emoji's two-part escape in a name, because the library reads it as another character.
+
+**Nesting.** A body with more than 64 objects and lists open at once gets a `400` of its own, which names the
+limit. JSON.NET reads that deep by default and no deeper. Without this rule, each later step would answer for a
+body it couldn't read as if something else were wrong: a pool would say it has no such model, and a governed
+model that the request must name its deployment. If a gateway's library read deeper, a policy that sets a field
+would answer `500`, because it reads back what it built with the default limit. No gateway has shown which it does.
+The cost is that a deeper body is refused even by a policy that could have forwarded it. The maintainer chose the
+limit on 23 December 2026.
 
 It's more lenient than the check for a field MOSAIC sets, which also refuses escapes in top-level names. An
 escaped name on its own is fine here: Python writes `größe` that way. Loose JSON that changes no name, such

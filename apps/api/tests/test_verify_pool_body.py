@@ -32,6 +32,7 @@ from mosaic_api.integrations.pool_policy import (
     BACKEND_VARIABLE,
     MODEL_ID_VARIABLE,
     MODEL_VARIABLE,
+    NOT_FOUND_BODY,
 )
 from policy_double import Answer, Call, _Json, json_net_object, run_policy
 from pydantic import SecretStr
@@ -127,8 +128,9 @@ class FakeGateway(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         body = (await request.aread()).decode()
         api, member = request.url.path.split("/")[1:3]
-        if self.broken == "deep" and '{"a":' * 65 in body:
-            return httpx.Response(500)
+        if self.broken == "shallow" and '{"a":' * 50 in body:
+            # A gateway whose reader stops earlier than MOSAIC's limit.
+            return httpx.Response(404, text=NOT_FOUND_BODY)
         if api == NAMES.echo:
             return self._echo(member, request.headers["x-api-key"], body)
         assert request.headers["ocp-apim-subscription-key"] == SUBSCRIPTION
@@ -203,7 +205,10 @@ async def test_every_step_passes_against_a_gateway_that_runs_the_policies() -> N
         assert gateway.arrived == []
         assert len(set(proof.refused + proof.repeated)) == 4
         assert "with a tool arrived as sent" in await proof.tools_arrive()
-        assert (await proof.nesting()).endswith("got 200 and arrived as sent.")
+        gateway.arrived.clear()
+        assert "65 levels deep got a 400" in await proof.nesting_stops_at_the_limit()
+        assert len(gateway.arrived) == len(proof.deep) == 1
+        assert proof.answers[proof.deep[0]] == 400
         assert "arrived as sent" in await proof.a_large_body_arrives()
 
 
@@ -262,8 +267,8 @@ async def test_every_step_passes_for_each_governed_model() -> None:
         gateway.arrived.clear()
         assert "either order" in await calls.a_doubled_type_is_refused()
         assert gateway.arrived == []
-        # The fake has no limit of its own on depth.
-        assert (await calls.nesting()).endswith("got 200 and arrived as sent.")
+        assert "65 levels deep got a 400" in await calls.nesting_stops_at_the_limit()
+        assert len(gateway.arrived) == 1 and calls.answers[calls.deep[0]] == 400
         assert [calls.answers[index] for index in calls.refused] == [400, 400]
     assert kinds == ["chat", "claude"]
 
@@ -294,22 +299,45 @@ def test_the_two_bodies_name_the_type_twice_in_either_order() -> None:
         assert pairs == [["web_search", own], [own, "web_search"]]
 
 
-def test_what_a_deeply_nested_body_got_is_only_reported() -> None:
-    body = proof_module.CHAT.body(proof_module.nested(proof_module.CHAT_TOOL))
-    depth, value = 0, json.loads(body)["tools"][0]["function"]["parameters"]
-    while isinstance(value, dict):
-        depth, value = depth + 1, value["a"]
-    assert depth == proof_module.LEVELS and proof_module.NESTED not in proof_module.CHECKS
+@pytest.mark.parametrize("levels", [64, 65])
+def test_a_nested_body_goes_down_exactly_that_far(levels: int) -> None:
+    def depth(value: object) -> int:
+        inside = value.values() if isinstance(value, dict) else value
+        return 1 + max(map(depth, inside), default=0) if isinstance(value, dict | list) else 0
 
-    for reply, said in (
-        (httpx.Response(200, text=body), "got 200 and arrived as sent."),
-        (httpx.Response(200, text="{}"), "got 200 and arrived changed."),
-        (httpx.Response(500), "got 500 from something other than a check of the body."),
+    assert proof_module.DEEPEST == 64
+    for model in proof_module.MODELS:
+        plain = model.body()
+        body = proof_module.nested(plain, levels)
+        assert depth(json.loads(body)) == levels > depth(json.loads(plain))
+
+
+@pytest.mark.parametrize(
+    ("reply", "said"),
+    [
+        (httpx.Response(404, text=NOT_FOUND_BODY), "got 404 from the check for a model the pool"),
+        (httpx.Response(500, text="Internal"), "got 500 from something other than a check of"),
+        (httpx.Response(200, text="{}"), "didn't arrive as it should"),
+    ],
+)
+def test_a_body_at_the_limit_that_doesnt_arrive_says_why(reply: Any, said: str) -> None:
+    with pytest.raises(proof_module.ProofFailed, match=said):
+        proof_module.arrived_at_the_limit(reply, '{"model":"a"}')
+
+
+def test_past_the_limit_only_the_limits_own_answer_passes() -> None:
+    deep = proof_module.TOO_DEEP_BODY
+    proof_module.refused_past_the_limit(httpx.Response(400, text=deep))
+    for reply in (
+        httpx.Response(400, text=proof_module.REPEATED_NAMES),
+        httpx.Response(500, text=deep),
+        httpx.Response(200, text="{}"),
     ):
-        assert proof_module.outcome(reply, body).endswith(said)
+        with pytest.raises(proof_module.ProofFailed, match="65 levels deep got"):
+            proof_module.refused_past_the_limit(reply)
 
 
-async def test_a_nested_body_that_is_refused_names_the_check_that_did_it() -> None:
+async def test_every_answer_a_check_of_the_body_gives_has_a_name() -> None:
     """Otherwise a limit of the JSON reader could be taken for the check for a repeated name."""
 
     reads = ("Request.Body.As", SCAN_VARIABLE, "mosaic-body-rest", "stream-body", "pool-model")
@@ -325,10 +353,10 @@ async def test_a_nested_body_that_is_refused_names_the_check_that_did_it() -> No
         for path in ("when/return-response/set-body", "otherwise/return-response/set-body")
         for body in choose.findall(path)
     }
-    named = {proof_module.outcome(httpx.Response(400, text=text), "") for text in answers}
+    named = {proof_module.answered_by(httpx.Response(400, text=text)) for text in answers}
 
     # Every answer a check of the body can give has a name, and only those do.
-    assert {said.split(" from ")[1].rstrip(".") for said in named} == {
+    assert {said.split(" from ")[1] for said in named} == {
         *proof_module.ANSWERS.values()
     }
 
@@ -710,8 +738,7 @@ def _log(
         ((times or "0123456789")[index], (ids or "abcdefghij")[index])
         for index in range(len(rows or []))
     ]
-    # Kusto's extract gives an empty text for a call whose trace has no stopped check.
-    dated = [[*mark, *row, ""][:7] for mark, row in zip(marks, rows or [], strict=True)]
+    dated = [[*mark, *row] for mark, row in zip(marks, rows or [], strict=True)]
 
     def answer(request: httpx.Request) -> httpx.Response:
         if reads is not None:
@@ -764,18 +791,17 @@ async def test_a_log_without_exactly_these_calls_shows_nothing(
         await proof_module.refused_calls_stopped(_log(rows), _called(answers, [0, 1]))
 
 
-async def test_a_nested_body_that_got_a_500_is_explained_by_its_own_record() -> None:
-    wrote = "step=confirm ms=2 code=-2146233088"
-    rows = [[200, True, 9, 1], [500, False, 3, 3, wrote], [200, True, 9, 1]]
-    reads: list[str] = []
-    made = SimpleNamespace(answers=[200, 500, 200], nested=1)
+async def test_the_body_past_the_limit_is_judged_by_its_own_record() -> None:
+    made = SimpleNamespace(answers=[200, 200, 400], deep=[2])
+    rows = [[200, True, 9, 1], [200, True, 9, 1], [400, False, 1, 1]]
+    assert "no backend" in await proof_module.deep_call_stopped(_log(rows), made)
 
-    said = await proof_module.why_nesting_stopped(_log(rows, reads), made)
-    assert said.endswith(f"stopped and wrote: {wrote}")
-    assert "mosaic-unfinished v=1 " in reads[0] and "TraceRecords" in reads[0]
-
-    rows[1] = [500, True, 9, 1]
-    assert "something else" in await proof_module.why_nesting_stopped(_log(rows), made)
+    rows[2] = [400, True, 9, 1]
+    with pytest.raises(proof_module.ProofFailed, match="reached the backend"):
+        await proof_module.deep_call_stopped(_log(rows), made)
+    made.deep = []
+    with pytest.raises(proof_module.ProofFailed, match="wasn't sent"):
+        await proof_module.deep_call_stopped(_log(rows), made)
 
 
 async def test_calls_from_before_the_first_answer_may_be_in_the_log_or_not() -> None:
@@ -938,9 +964,6 @@ async def test_a_large_call_without_a_time_is_not_measured(times: tuple[Any, Any
         await proof_module.large_call_times(_log([[200, True, *times]]), _called([200], []))
 
 
-STOPPED = "step=confirm ms=2 code=-2146233088"
-
-
 class FakeCallLog(proof_module.CallLog):  # type: ignore[misc,name-defined]
     """The gateway's log, once it has the calls."""
 
@@ -948,17 +971,14 @@ class FakeCallLog(proof_module.CallLog):  # type: ignore[misc,name-defined]
 
     async def of(self, answers: list[int]) -> list[Any]:
         self.asked.append(self.query.split('ApiId == "')[1].split('"')[0])
-        return [
-            proof_module.Logged(code, code == 200, 900, 200, STOPPED if code == 500 else "")
-            for code in answers
-        ]
+        return [proof_module.Logged(code, code == 200, 900, 200) for code in answers]
 
 
 @pytest.mark.parametrize(
     "broken",
     [
         "", "respaces", "echo", "neighbor", "lost", "lost late", "lost unread", "lost last",
-        "no chat", "deep",
+        "no chat", "shallow",
     ],
 )
 async def test_a_whole_run_reports_each_check_and_leaves_nothing(
@@ -1076,13 +1096,12 @@ async def test_a_whole_run_reports_each_check_and_leaves_nothing(
         return
     expected = dict.fromkeys(proof_module.CHECKS, "confirmed")
     steps = {step["step"]: step["result"] for step in report["steps"]}
-    why = {step["step"]: step["detail"] for step in report["steps"] if ": why" in step["step"]}
-    if broken == "deep":
-        # What a gateway does with a deeply nested body is only reported, with the log's reason.
-        assert (code, report["checks"]) == (0, expected)
-        assert len(why) == 3 and all(STOPPED in said for said in why.values())
+    if broken == "shallow":
+        # A limit that the gateway's own reader can't keep is a failed check, for each of the three.
+        assert (code, report["checks"]) == (1, {**expected, proof_module.DEPTH: "failed"})
+        said = [step["detail"] for step in report["steps"] if step["check"] == proof_module.DEPTH]
+        assert sum("from the check for a model the pool has" in text for text in said) == 3
         return
-    assert why == {}
     if broken == "no chat":
         # One policy the gateway refuses is a failed check, and the others are still proven.
         assert (code, report["checks"]) == (1, {**expected, proof_module.GOVERNED: "failed"})

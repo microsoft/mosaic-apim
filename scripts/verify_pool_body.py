@@ -63,16 +63,18 @@ from mosaic_api.integrations.apim.diagnostics import AZURE_MONITOR, api_diagnost
 from mosaic_api.integrations.apim.model_apis import operations_for
 from mosaic_api.integrations.body_fields import (
     AMBIGUOUS_BODY,
+    DEEPEST,
     REPEATED_NAMES,
     SCAN_VARIABLE,
+    TOO_DEEP_BODY,
     UNFINISHED_BODY,
-    UNFINISHED_TRACE_PREFIX,
 )
 from mosaic_api.integrations.chat_policy import CHAT_REQUEST_REFUSED
 from mosaic_api.integrations.policy import PublicationPolicy
 from mosaic_api.integrations.pool_policy import (
     BODY_VARIABLE,
     REPEATED_NAMES_BODY,
+    TOO_DEEP_REQUEST_BODY,
     PoolRoute,
     PoolTarget,
     pool_operations,
@@ -114,7 +116,7 @@ LOST = (
 )
 REMOVAL_ATTEMPTS = 4
 LARGE_BYTES = 10 * 1024 * 1024
-OLD, ACCEPTED, FIXED, RETRY, REFUSED, REPEATED, GOVERNED, LARGE, MARKED = CHECKS = (
+OLD, ACCEPTED, FIXED, RETRY, REFUSED, REPEATED, GOVERNED, DEPTH, LARGE, MARKED = CHECKS = (
     "oldBehavior",
     "policyAccepted",
     "unchangedBody",
@@ -122,11 +124,11 @@ OLD, ACCEPTED, FIXED, RETRY, REFUSED, REPEATED, GOVERNED, LARGE, MARKED = CHECKS
     "refusedBody",
     "repeatedName",
     "governedModel",
+    "nestingLimit",
     "largeBody",
     "marker",
 )
-# Only measured, because nobody knows yet what a gateway does with them. They aren't checks.
-NESTED, LEVELS = "deepNesting", 100
+# Only measured, so it isn't one of the checks.
 REMOVAL = "markerRemoval"
 SENT_TIME, CHANGED_TIME = "2026-12-22T10:00:00.000Z", "2026-12-22T10:00:00Z"
 # Everything reading JSON and writing it back would change: a message that is only a timestamp,
@@ -148,6 +150,7 @@ ANSWERS = {
     "This API has no such model.": "the check for a model the pool has",
     "The request must name this publication's model deployment.": "the check for the model's name",
     REPEATED_NAMES: "the check for a repeated name",
+    TOO_DEEP_BODY: "the limit on nesting",
     AMBIGUOUS_BODY: "the check that sets a field",
     STREAM_USAGE_REFUSED: "the check that asks for token counts",
     CHAT_REQUEST_REFUSED: "the check of a chat request's fields",
@@ -166,10 +169,19 @@ def doubled(tool: str) -> tuple[str, str]:
     )
 
 
-def nested(tool: str) -> str:
-    """The tool with a schema that goes down ``LEVELS`` levels."""
+def nested(body: str, levels: int) -> str:
+    """The body with its tool's schema nested, so that the whole body goes down ``levels``."""
 
-    return tool.replace(_SCHEMA, '{"a":' * LEVELS + "1" + "}" * LEVELS)
+    before = body[: body.index(_SCHEMA)]
+    left = levels - sum(before.count(mark) for mark in "{[") + sum(map(before.count, "}]"))
+    return body.replace(_SCHEMA, '{"a":' * left + "1" + "}" * left)
+
+
+def answered_by(reply: httpx.Response) -> str:
+    """A refusal's status, and which check gave it. A status alone could be another check's."""
+
+    by = [check for text, check in ANSWERS.items() if text in reply.text]
+    return f"{reply.status_code} from {by[0] if by else 'something other than a check of the body'}"
 
 
 @dataclass(frozen=True)
@@ -813,9 +825,8 @@ class Proof:
         self.answers: list[int] = []
         self.refused: list[int] = []
         self.repeated: list[int] = []
+        self.deep: list[int] = []
         self.large: int | None = None
-        # The nested body's call, if it got a 500.
-        self.nested: int | None = None
 
     async def pool(self, body: str) -> httpx.Response:
         self.answers.append(0)
@@ -955,14 +966,19 @@ class Proof:
             require(answer == json.loads(REPEATED_NAMES_BODY), "Another error came back.")
         return "A tool that named its type twice was refused, in either order."
 
-    async def nesting(self) -> str:
-        """What the pool answers to a body that goes down further than JSON.NET's usual limit."""
-
-        reply = await self.pool(self.with_tool(RENAMED, nested(CLAUDE_TOOL)))
-        if reply.status_code == 500:
-            self.nested = len(self.answers) - 1
-        expected = self.with_tool("member-a", nested(CLAUDE_TOOL))
-        return outcome(reply, expected)
+    async def nesting_stops_at_the_limit(self) -> str:
+        sent = self.with_tool(RENAMED, CLAUDE_TOOL)
+        expected = nested(self.with_tool("member-a", CLAUDE_TOOL), DEEPEST)
+        reply = await self.pool(nested(sent, DEEPEST))
+        arrived_at_the_limit(reply, expected)
+        reply = await self.pool(nested(sent, DEEPEST + 1))
+        self.deep.append(len(self.answers) - 1)
+        refused_past_the_limit(reply)
+        require(
+            as_json(reply, "The answer to a body too deep") == json.loads(TOO_DEEP_REQUEST_BODY),
+            "Another error came back.",
+        )
+        return AT_THE_LIMIT
 
     async def a_large_body_arrives(self) -> str:
         image = '{"type":"image","source":{"type":"base64","media_type":"image/png","data":"'
@@ -981,15 +997,25 @@ class Proof:
         return f"{LARGE_BYTES // 2**20} MB arrived as sent. The call took {took:.1f} s end to end."
 
 
-def outcome(reply: httpx.Response, expected: str) -> str:
-    """A call's answer in words, where any answer is worth knowing."""
+AT_THE_LIMIT = (
+    f"A body {DEEPEST} levels deep arrived as it should. One {DEEPEST + 1} levels deep got a 400 "
+    "that says so."
+)
 
-    said = f"A body nested {LEVELS} levels deep got {reply.status_code}"
-    if reply.status_code != 200:
-        by = [check for text, check in ANSWERS.items() if text in reply.text]
-        return f"{said} from {by[0] if by else 'something other than a check of the body'}."
-    same = reply.content == expected.encode()
-    return f"{said} and arrived {'as sent' if same else 'changed'}."
+
+def arrived_at_the_limit(reply: httpx.Response, expected: str) -> None:
+    """What the check lets through has to be read by every later step too, and by the gateway."""
+
+    said = f"A body {DEEPEST} levels deep"
+    require(reply.status_code == 200, f"{said} got {answered_by(reply)}.")
+    require(reply.content == expected.encode(), f"{said} didn't arrive as it should.")
+
+
+def refused_past_the_limit(reply: httpx.Response) -> None:
+    require(
+        reply.status_code == 400 and TOO_DEEP_BODY in reply.text,
+        f"A body {DEEPEST + 1} levels deep got {answered_by(reply)}.",
+    )
 
 
 class ModelCalls:
@@ -1003,8 +1029,7 @@ class ModelCalls:
         self.url = f"{origin}/{self.api}{model.path}"
         self.answers: list[int] = []
         self.refused: list[int] = []
-        # The nested body's call, if it got a 500.
-        self.nested: int | None = None
+        self.deep: list[int] = []
 
     async def send(self, body: str) -> httpx.Response:
         self.answers.append(0)
@@ -1063,13 +1088,14 @@ class ModelCalls:
             require(reply.text == REPEATED_NAMES, "Another error came back.")
         return "A tool that named its type twice was refused, in either order."
 
-    async def nesting(self) -> str:
-        tool = nested(self.model.tool)
-        expected = self.model.body(tool, '"inference_geo":"us",' if self.model.us else "")
-        reply = await self.send(self.model.body(tool))
-        if reply.status_code == 500:
-            self.nested = len(self.answers) - 1
-        return outcome(reply, expected)
+    async def nesting_stops_at_the_limit(self) -> str:
+        # One whose field the gateway sets, so every later check reads it too.
+        [(sent, expected), *_rest] = reversed(self.cases().values())
+        arrived_at_the_limit(await self.send(nested(sent, DEEPEST)), nested(expected, DEEPEST))
+        reply = await self.send(nested(sent, DEEPEST + 1))
+        self.deep.append(len(self.answers) - 1)
+        refused_past_the_limit(reply)
+        return AT_THE_LIMIT
 
 
 class MarkerArm:
@@ -1132,13 +1158,12 @@ async def how_the_marker_went(arm: MarkerArm) -> str:
 
 
 # One row for each call to one API, in order.
-CALLS_QUERY = f"""ApiManagementGatewayLogs
-| where TimeGenerated >= datetime({{started}}) and ApiId == "{{api}}"
+CALLS_QUERY = """ApiManagementGatewayLogs
+| where TimeGenerated >= datetime({started}) and ApiId == "{api}"
 | order by TimeGenerated asc
 | project TimeGenerated, CorrelationId, code = toint(ResponseCode),
     reached = isnotnull(BackendResponseCode), total = tolong(TotalTime),
-    own = tolong(TotalTime - BackendTime - ClientTime),
-    stopped = extract(@"{UNFINISHED_TRACE_PREFIX} ([^""\\\\]*)", 1, tostring(TraceRecords))"""
+    own = tolong(TotalTime - BackendTime - ClientTime)"""
 LOG_WAIT_SECONDS, LOG_PAUSE_SECONDS = 20 * 60, 30
 # Why the log can say nothing about a run's calls.
 NOT_LOGGED = "The gateway has no Azure Monitor logger, or this run couldn't turn on logging."
@@ -1152,8 +1177,6 @@ class Logged:
     reached: bool
     total_ms: int | None
     own_ms: int | None
-    # What a check of the body wrote when it stopped partway.
-    stopped: str = ""
 
 
 async def log_rows(
@@ -1225,10 +1248,7 @@ class CallLog:
             return None
         if not told_apart(rows):
             raise NotMeasured("Two of the log's records can't be told apart.")
-        return [
-            Logged(code, bool(reached), total, own, stopped or "")
-            for *_, code, reached, total, own, stopped in rows
-        ]
+        return [Logged(code, bool(reached), total, own) for *_, code, reached, total, own in rows]
 
     async def of(self, answers: list[int]) -> list[Logged]:
         """Each call's record, once the log holds exactly these calls in this order.
@@ -1268,15 +1288,13 @@ async def refused_calls_stopped(
     return "The log's record of each of the two refused bodies shows no backend."
 
 
-async def why_nesting_stopped(log: CallLog, made: Proof | ModelCalls) -> str:
-    """What the log says of a nested body that got a 500, which the call's answer doesn't tell."""
-
+async def deep_call_stopped(log: CallLog, made: Proof | ModelCalls) -> str:
     calls = await log.of(made.answers)
-    assert made.nested is not None
-    stopped = calls[made.nested].stopped
-    if not stopped:
-        return "No check wrote that it stopped, so the 500 came from something else."
-    return f"A check stopped and wrote: {stopped}"
+    require(len(made.deep) == 1, "The body past the limit wasn't sent.")
+    call = calls[made.deep[0]]
+    require(call.code == 400, f"The body past the limit is logged with {call.code}.")
+    require(not call.reached, "The body past the limit reached the backend.")
+    return "The log's record of the body past the limit shows no backend."
 
 
 async def large_call_times(log: CallLog, proof: Proof) -> str:
@@ -1427,7 +1445,7 @@ async def run(args: argparse.Namespace) -> int:
             calls = ModelCalls(http, origin, keys[0], names, model)
             await step(GOVERNED, f"{title}: bodies arrive", calls.bodies_arrive)
             await step(GOVERNED, f"{title}: answered 400", calls.a_doubled_type_is_refused)
-            await step(NESTED, title, calls.nesting)
+            await step(DEPTH, title, calls.nesting_stops_at_the_limit)
             models.append(calls)
 
         arrived = False
@@ -1451,7 +1469,7 @@ async def run(args: argparse.Namespace) -> int:
             await step(REFUSED, "Answered 400", proof.a_doubled_model_is_refused)
             await step(REPEATED, "Tools arrive", proof.tools_arrive)
             await step(REPEATED, "Answered 400", proof.a_doubled_type_is_refused)
-            await step(NESTED, "Pool", proof.nesting)
+            await step(DEPTH, "Pool", proof.nesting_stops_at_the_limit)
             for model in MODELS:
                 await prove(model)
             await a_whole_minute_since(guard.taken)
@@ -1481,8 +1499,7 @@ async def run(args: argparse.Namespace) -> int:
             log, stopped = log_of(names.pool), refused_calls_stopped
             await step(REFUSED, "Never forwarded", lambda: stopped(log, made))
             await step(REPEATED, "Never forwarded", lambda: stopped(log, made, made.repeated))
-            if made.nested is not None:
-                await step(NESTED, "Pool: why", lambda: why_nesting_stopped(log, made))
+            await step(DEPTH, "Pool: never forwarded", lambda: deep_call_stopped(log, made))
             if arrived:
                 await step(LARGE, "Time", lambda: large_call_times(log, made))
 
@@ -1491,8 +1508,7 @@ async def run(args: argparse.Namespace) -> int:
             await step(
                 GOVERNED, f"{title}: never forwarded", lambda: refused_calls_stopped(log, calls)
             )
-            if calls.nested is not None:
-                await step(NESTED, f"{title}: why", lambda: why_nesting_stopped(log, calls))
+            await step(DEPTH, f"{title}: never forwarded", lambda: deep_call_stopped(log, calls))
 
         if proof is not None:
             await step(REMOVAL, "Status", lambda: how_the_marker_went(marker_arm))

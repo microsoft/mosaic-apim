@@ -198,8 +198,12 @@ answers `400` to a body that names a field twice in one object, at any depth:
 ```
 
 It also refuses JSON that readers treat differently: comments, single quotes, names without quotes, text
-after the body, two top-level names that differ only in case, nesting more than 1,000 levels deep, and half
-of an emoji's escape in a name. Bodies written by an SDK or a JSON library aren't affected.
+after the body, two top-level names that differ only in case, and half of an emoji's escape in a name. Bodies
+written by an SDK or a JSON library aren't affected.
+
+A body with more than 64 objects and lists inside each other gets a `400` that says it's too deep. That's as far
+as the gateway's JSON library reads by default. An ordinary chat or tool request is only a few levels deep, but a
+tool that takes deeply nested data could reach the limit.
 
 | Checked | Not checked, because the address names the model |
 | --- | --- |

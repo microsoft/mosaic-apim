@@ -126,6 +126,7 @@ from mosaic_api.integrations.body_fields import (
     AMBIGUOUS_BODY,
     BODY_DETAILS,
     REPEATED_NAMES,
+    TOO_DEEP_BODY,
     UNFINISHED_BODY,
     append_body,
     append_refusal,
@@ -217,6 +218,9 @@ AMBIGUOUS_REQUEST_BODY = json.dumps(
 )
 REPEATED_NAMES_BODY = json.dumps(
     {"error": {"code": "InvalidRequest", "message": REPEATED_NAMES}}, separators=(",", ":")
+)
+TOO_DEEP_REQUEST_BODY = json.dumps(
+    {"error": {"code": "InvalidRequest", "message": TOO_DEEP_BODY}}, separators=(",", ":")
 )
 UNFINISHED_REQUEST_BODY = json.dumps(
     {"error": {"code": "GatewayError", "message": UNFINISHED_BODY}}, separators=(",", ":")
@@ -514,7 +518,10 @@ def _fragment(
     if body_routed(shape):
         append_scan(fragment)
         append_scan_refusals(
-            fragment, refused=REPEATED_NAMES_BODY, unfinished=UNFINISHED_REQUEST_BODY
+            fragment,
+            refused=REPEATED_NAMES_BODY,
+            too_deep=TOO_DEEP_REQUEST_BODY,
+            unfinished=UNFINISHED_REQUEST_BODY,
         )
     ET.SubElement(
         fragment, "set-variable", {"name": MODEL_VARIABLE, "value": _requested_model(shape)}

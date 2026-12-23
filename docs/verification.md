@@ -612,18 +612,18 @@ own C# beside the real JSON library, but no gateway has run it. It's the first M
 [Microsoft's list of allowed types](https://learn.microsoft.com/azure/api-management/api-management-policy-expressions#CLRTypes),
 and so is `Char`.
 
-[`scripts\verify_pool_body.py`](#pools-and-us-only-models-that-set-a-field) runs the first two checks, and reports
-what a deeply nested request gets. It publishes two governed models: one from the OpenAI API, whose streamed calls
-are asked to count their tokens, and a US-only one from the Anthropic API. Between them and the pool, they use
-every check MOSAIC makes of a body it changes. Record each result here with its date.
+[`scripts\verify_pool_body.py`](#pools-and-us-only-models-that-set-a-field) runs the first three checks. It publishes
+two governed models: one from the OpenAI API, whose streamed calls are asked to count their tokens, and a US-only
+one from the Anthropic API. Between them and the pool, they use every check MOSAIC makes of a body it changes.
+Record each result here with its date.
 
 | Check | What to look for | Needed before |
 | --- | --- | --- |
 | A governed model | API Management saves the policy. A request with tools arrives exactly as sent, except for the field MOSAIC sets. A tool that has `type` twice gets a `400` and never reaches the backend | Merging the change |
 | A pool | The same three things. The check is the same text, but the policy around it differs | Merging the change |
+| Nesting | In the pool and both models, a request exactly 64 levels deep arrives as it should. One 65 levels deep gets a `400` that says it's too deep, and never reaches the backend | Merging the change |
 | A large body | The time and gateway memory for a request of about 10 MB, with and without the check | Promotion to `staging` |
-| Deep nesting | What a request nested 100 levels deep gets, and which check answered, because the gateway's own reader may stop at 64. If it's a `500`, the script also reports what the check wrote to the gateway's log when it stopped | Promotion to `staging` |
-| A self-hosted gateway | The first two checks, on a gateway in a cluster | Promotion to `staging` |
+| A self-hosted gateway | The first three checks, on a gateway in a cluster | Promotion to `staging` |
 
 If API Management refused the policy, an Apply to a governed model or pool that's already live would block its
 callers until an Apply succeeds, because recovery writes the same check. So run the first two before anything

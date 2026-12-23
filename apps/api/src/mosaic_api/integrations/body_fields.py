@@ -59,11 +59,18 @@ BODY_DETAILS = (
     "If the gateway can't finish checking a request, it answers 500 and logs where it stopped.",
 )
 
-# Whether the caller's body names a field twice: ``CLEAR``, ``REFUSE``, or where the check stopped.
+# Whether the caller's body names a field twice: ``CLEAR``, ``REFUSE``, ``TOO_DEEP``, or where the
+# check stopped.
 SCAN_VARIABLE = "mosaic-body-check"
 CLEAR = "clear"
-# No real request nests this deep, and a deeper one costs JSON.NET far more than its size.
-DEEPEST = 1000
+TOO_DEEP = "deep"
+# How many objects and lists can be open at once. It's JSON.NET's own default, so what passes can be
+# read by every later step. Those take a body they can't read for another problem.
+DEEPEST = 64
+TOO_DEEP_BODY = (
+    f"This request's JSON is more than {DEEPEST} levels deep. The gateway accepts at most "
+    f"{DEEPEST} objects and lists inside each other."
+)
 REPEATED_NAMES = (
     "The gateway couldn't be sure how to read this request. Send strict JSON, without comments or "
     "single quotes, and name each field only once in an object."
@@ -73,8 +80,8 @@ SCAN_SUMMARY = "Refuses a request whose body names a field twice in one object."
 SCAN_DETAILS = (
     "The gateway reads the last of two fields with one name, but forwards both. The provider could "
     "read the first, which the gateway never checked.",
-    "It answers 400. It also refuses comments, single quotes, names without quotes, and nesting "
-    f"deeper than {DEEPEST:,} levels.",
+    "It answers 400. It also refuses comments, single quotes and names without quotes, and JSON "
+    f"more than {DEEPEST} levels deep.",
     "At the top level, two names that differ only in case count as one. The check changes nothing "
     "in the body.",
     BODY_DETAILS[-1],
@@ -325,8 +332,9 @@ def repeated_names() -> list[str]:
 
     - a comment, a single quote, a parenthesis or a name without quotes, outside a string;
     - an unfinished string, brackets that don't match, or anything after the body ends;
-    - half of a surrogate pair, written as an escape in a name. JSON.NET reads another character;
-    - objects and lists nested deeper than ``DEEPEST``.
+    - half of a surrogate pair, written as an escape in a name. JSON.NET reads another character.
+
+    Objects and lists nested deeper than ``DEEPEST`` get an answer of their own, ``TOO_DEEP``.
 
     A call with no body is clear, so the policy's own checks answer it. So is loose JSON that
     changes no name, such as a comma after the last field.
@@ -383,7 +391,7 @@ def repeated_names() -> list[str]:
         f"if (open.Count == 0) {refuse}",
         "expect = open.Peek() != null;",
         f"}} else if (c == {_OPEN} || c == '[') {{",
-        f"if (open.Count >= {DEEPEST}) {refuse}",
+        f"if (open.Count >= {DEEPEST}) {{ return {literal(TOO_DEEP)}; }}",
         "open.Push(c == '[' ? null : new HashSet<string>(",
         "open.Count == 0 ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal));",
         "expect = c != '[';",
@@ -451,25 +459,34 @@ def scan_refused() -> str:
     return f"@({scan_result()} == {literal(REFUSE)})"
 
 
+def scan_too_deep() -> str:
+    """A condition: the body goes deeper than the gateway reads, which is the caller's to fix."""
+
+    return f"@({scan_result()} == {literal(TOO_DEEP)})"
+
+
 def scan_unfinished() -> str:
-    """A condition for after that refusal. Anything but ``CLEAR`` counts, so nothing slips by."""
+    """A condition for after those two. Anything but ``CLEAR`` counts, so nothing slips by."""
 
     return f"@({scan_result()} != {literal(CLEAR)})"
 
 
 def append_scan(parent: ET.Element) -> None:
-    """Work out :func:`repeated_names` once. The caller adds the two refusals after it."""
+    """Work out :func:`repeated_names` once. The caller adds the refusals after it."""
 
     lines = "\n".join(repeated_names())
     ET.SubElement(parent, "set-variable", {"name": SCAN_VARIABLE, "value": f"@{{\n{lines}\n}}"})
 
 
-def append_scan_refusals(parent: ET.Element, *, refused: str, unfinished: str) -> None:
+def append_scan_refusals(
+    parent: ET.Element, *, refused: str, too_deep: str, unfinished: str
+) -> None:
     """Answer 400 for a body the check refused, and 500 with a trace when the check stopped."""
 
     choose = ET.SubElement(parent, "choose")
-    when = ET.SubElement(choose, "when", {"condition": scan_refused()})
-    _answer(when, "400", "Bad Request", refused)
+    for condition, said in ((scan_refused(), refused), (scan_too_deep(), too_deep)):
+        when = ET.SubElement(choose, "when", {"condition": condition})
+        _answer(when, "400", "Bad Request", said)
     when = ET.SubElement(choose, "when", {"condition": scan_unfinished()})
     append_unfinished_trace(when, scan_result())
     _answer(when, "500", "Internal Server Error", unfinished)

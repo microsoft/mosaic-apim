@@ -27,6 +27,8 @@ from mosaic_api.integrations.body_fields import (
     REPEATED_NAMES,
     SCAN_SUMMARY,
     SCAN_VARIABLE,
+    TOO_DEEP,
+    TOO_DEEP_BODY,
     UNFINISHED,
     UNFINISHED_BODY,
     UNFINISHED_TRACE_PREFIX,
@@ -163,9 +165,9 @@ def test_a_policy_checks_the_body_before_it_decides_from_it(render) -> None:  # 
         or READS_BODY.search(value)
     ]
 
-    # Once, with both of its answers and a trace, and nothing reads the body as JSON until then.
-    assert met[:4] == ["scan", "refusal", "refusal", "refusal"]
-    assert set(met[4:]) == {"read"}
+    # Once, with its three answers and a trace, and nothing reads the body as JSON until then.
+    assert met[:5] == ["scan", "refusal", "refusal", "refusal", "refusal"]
+    assert set(met[5:]) == {"read"}
     for document in (policy.fragment_xml, policy.api_policy_xml):
         assert policy_expression_error(document) is None
     assert policy.unrecognized_elements == []
@@ -273,13 +275,21 @@ def test_a_repeated_name_is_refused_and_a_stopped_check_is_not_the_callers(kind:
     refused = _answer(policy, tools, operation=operation)
     assert (refused.status, _message(kind, refused)) == (400, REPEATED_NAMES)
 
+    # A body that goes too deep is told so, and not that it repeats a name.
+    deep = '{"model":"m","tools":' + "[" * DEEPEST + "]" * DEEPEST + "}"
+    stopped = _answer(policy, deep, operation=operation)
+    assert (stopped.status, _message(kind, stopped)) == (400, TOO_DEEP_BODY)
+    assert f"more than {DEEPEST} levels deep" in TOO_DEEP_BODY and "name" not in TOO_DEEP_BODY
+
     # Anything that isn't one of its answers counts as a check that stopped, so nothing slips by.
     for value in (f"{UNFINISHED} step=names ms=9 reason=x", "", "Clear"):
         failed = _answer(policy, "{}", operation=operation, given={SCAN_VARIABLE: value})
         assert (failed.status, _message(kind, failed)) == (500, UNFINISHED_BODY)
         assert f"{UNFINISHED_TRACE_PREFIX} {value}" in failed.messages
     if kind.startswith("governed"):
-        assert (refused.trace["r"], failed.trace["r"]) == ("request", "unfinished")
+        assert [answer.trace["r"] for answer in (refused, stopped, failed)] == [
+            "request", "request", "unfinished"
+        ]
 
     once = '{"model":"m","tools":[{"type":"function"}]}'
     assert _answer(policy, once, operation=operation).forwarded == once
@@ -291,7 +301,7 @@ def test_a_review_says_what_it_refuses(kind: str) -> None:
 
     assert line.managed_by_mosaic
     said = " ".join(line.details)
-    assert "answers 400" in said and "1,000 levels" in said and "forwards both" in said
+    assert "answers 400" in said and "more than 64 levels" in said and "forwards both" in said
 
 
 # -- what the check refuses ---------------------------------------------------------------------
@@ -334,8 +344,12 @@ REFUSED = {
     "not JSON": "model=a",
     "a string": '"a"',
     "a space": " ",
-    "a list too deep": '{"a":' + "[" * DEEPEST + "]" * DEEPEST + "}",
-    "an object too deep": '{"a":' * (DEEPEST + 1) + "0" + "}" * (DEEPEST + 1),
+}
+DEEP = {
+    "a list": '{"a":' + "[" * DEEPEST + "]" * DEEPEST + "}",
+    "an object": '{"a":' * (DEEPEST + 1) + "0" + "}" * (DEEPEST + 1),
+    "one that ends there": '{"a":' + "[" * DEEPEST,
+    "a very deep one": "[" * 100_000,
 }
 CLEARED = {
     "an ordinary request": '{"model":"a","stream":true,"messages":[{"role":"user","content":"hi"},'
@@ -355,7 +369,11 @@ CLEARED = {
     "a list": '[{"a":1}]',
     "a comma too many": '{"a":[1,],}',
     "a number JSON doesn't have": '{"a":NaN}',
-    "nesting at the limit": '{"a":' + "[" * (DEEPEST - 1) + "]" * (DEEPEST - 1) + "}",
+    "lists at the limit": '{"a":' + "[" * (DEEPEST - 1) + "]" * (DEEPEST - 1) + "}",
+    "objects at the limit": '{"a":' * DEEPEST + "0" + "}" * DEEPEST,
+    "the limit twice": '{"a":' + "[" * (DEEPEST - 1) + "]" * (DEEPEST - 1)
+    + ',"b":' + "[" * (DEEPEST - 1) + "]" * (DEEPEST - 1) + "}",
+    "deep brackets in a text": '{"a":"' + "[{" * DEEPEST + '"}',
     "nothing": "",
     "no body": None,
 }
@@ -369,6 +387,11 @@ def _double(body: str | None) -> str:
 @pytest.mark.parametrize("body", REFUSED.values(), ids=REFUSED.keys())
 def test_it_refuses(body: str) -> None:
     assert _double(body) == REFUSE
+
+
+@pytest.mark.parametrize("body", DEEP.values(), ids=DEEP.keys())
+def test_it_refuses_a_deep_body_with_its_own_answer(body: str) -> None:
+    assert _double(body) == TOO_DEEP
 
 
 @pytest.mark.parametrize("body", CLEARED.values(), ids=CLEARED.keys())
@@ -528,11 +551,43 @@ def test_json_net_never_reads_a_name_twice_that_the_check_let_through(tmp_path: 
 
 
 def test_json_net_and_the_double_agree_about_each_case(tmp_path: Path) -> None:
-    cases = [*REFUSED.values(), *CLEARED.values()]
+    cases = [*REFUSED.values(), *DEEP.values(), *CLEARED.values()]
 
     given = run_expressions(tmp_path, [Steps(body, [("scan", SCAN)]) for body in cases])
 
-    assert [scan for [scan] in given] == [REFUSE] * len(REFUSED) + [CLEAR] * len(CLEARED)
+    assert [scan for [scan] in given] == (
+        [REFUSE] * len(REFUSED) + [TOO_DEEP] * len(DEEP) + [CLEAR] * len(CLEARED)
+    )
+
+
+def test_the_limit_is_exactly_what_json_net_reads(tmp_path: Path) -> None:
+    """A deeper body gets past no later step, and one at the limit gets past them all."""
+
+    reads = """@{ try { return context.Request.Body.As<JObject>(preserveContent: true) == null
+        ? "null" : "read"; } catch { return "unread"; } }"""
+
+    def later(kind: str) -> list[tuple[str, str]]:
+        """The steps after the check that keep something they worked out from the body."""
+
+        return [
+            (element.get("name", ""), value)
+            for element, value in _expressions(DECIDES[kind]())
+            if element.tag == "set-variable" and READS_BODY.search(value)
+        ]
+
+    steps = {kind: later(kind) for kind in ("governed OpenAI", "pool with members of other names")}
+    assert [len(found) for found in steps.values()] == [1, 3]
+    expressions = [("scan", SCAN), ("reads", reads), *(step for f in steps.values() for step in f)]
+    bodies = [
+        '{"model":"model-a","stream":true,"tools":' + "[" * inside + "]" * inside + "}"
+        for inside in (DEEPEST - 1, DEEPEST)
+    ]
+    at, past = run_expressions(tmp_path, [Steps(body, expressions) for body in bodies])
+
+    assert (at[:2], past[:2]) == ([CLEAR, "read"], [TOO_DEEP, "unread"])
+    assert not any(value in {REFUSE, ""} or value.startswith(UNFINISHED) for value in at[2:])
+    # Without the check, each would have said something else about the deeper body.
+    assert set(past[2:]) == {REFUSE, ""}
 
 
 def test_the_chat_check_alone_would_let_a_repeated_type_through(tmp_path: Path) -> None:
@@ -557,9 +612,11 @@ def test_the_chat_check_alone_would_let_a_repeated_type_through(tmp_path: Path) 
 
 
 def test_a_body_built_to_cost_the_most_is_answered_quickly(tmp_path: Path) -> None:
-    size = 1 << 20
+    size, inside = 1 << 20, DEEPEST - 2
     bodies = {
         "deep": '{"":' * (size // 5) + "0" + "}" * (size // 5),
+        "at the limit, again and again": '{"a":['
+        + ",".join(['{"":' * inside + "0" + "}" * inside] * (size // (6 * inside))) + "]}",
         "wide": "{" + ",".join(f'"n{n:05x}":0' for n in range(size // 12)) + "}",
         "escaped": "{" + ",".join(f'"\\u006e{n:05x}":0' for n in range(size // 17)) + "}",
         "one long text": '{"a":"' + "\\n" * (size // 2) + '"}',
@@ -573,7 +630,7 @@ def test_a_body_built_to_cost_the_most_is_answered_quickly(tmp_path: Path) -> No
     given = run_expressions(tmp_path, [Steps(body, [("scan", timed)]) for body in bodies.values()])
 
     answers = [str(value).split(" ") for [value] in given]
-    assert [answer for answer, _ in answers] == [REFUSE, CLEAR, CLEAR, CLEAR]
+    assert [answer for answer, _ in answers] == [TOO_DEEP, CLEAR, CLEAR, CLEAR, CLEAR]
     # Each takes tens of milliseconds. The limit only has to tell one pass from many.
     assert max(int(taken) for _, taken in answers) < 3000, answers
 

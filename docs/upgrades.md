@@ -379,8 +379,9 @@ and forward both. Review and apply each of these once to close that:
 > **This can break a client.** After an Apply, including one made only to change access, a request such as
 > `{"model":"m","tools":[{"type":"web_search","type":"function"}]}` gets a `400` that says to "name each
 > field only once in an object". SDKs and JSON libraries don't write that, but a hand-written client could.
-> [The rules are here](model-publishing.md#requests-with-a-repeated-field). Apply one outside production
-> first, and call it with your own client.
+> A request with more than 64 objects and lists inside each other also gets a `400`, which says that it's
+> too deep. [The rules are here](model-publishing.md#requests-with-a-repeated-field). Apply one outside
+> production first, and call it with your own client.
 
 A governed Azure OpenAI model that gets a body which isn't JSON now answers `400` instead of `403`.
 

@@ -87,6 +87,7 @@ from mosaic_api.integrations.bedrock_govcloud import (
 )
 from mosaic_api.integrations.body_fields import (
     REPEATED_NAMES,
+    TOO_DEEP_BODY,
     UNFINISHED_BODY,
     UNFINISHED_TRACE_PREFIX,
     append_scan,
@@ -94,6 +95,7 @@ from mosaic_api.integrations.body_fields import (
     scan_facet,
     scan_refused,
     scan_result,
+    scan_too_deep,
     scan_unfinished,
     scans_body,
 )
@@ -420,14 +422,15 @@ def reject_repeated_names(parent: ET.Element, *, with_caller: bool = False) -> N
     """
 
     append_scan(parent)
-    _reject(
-        parent,
-        scan_refused(),
-        reason="request",
-        code=400,
-        with_caller=with_caller,
-        message=REPEATED_NAMES,
-    )
+    for condition, message in ((scan_refused(), REPEATED_NAMES), (scan_too_deep(), TOO_DEEP_BODY)):
+        _reject(
+            parent,
+            condition,
+            reason="request",
+            code=400,
+            with_caller=with_caller,
+            message=message,
+        )
     stopped = ET.SubElement(
         ET.SubElement(parent, "choose"), "when", {"condition": scan_unfinished()}
     )
