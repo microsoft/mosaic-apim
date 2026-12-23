@@ -47,6 +47,7 @@ LOG_WAIT_SECONDS, LOG_PAUSE_SECONDS = 20 * 60, 30
 POLICY_HEADER = "x-mosaic-proof-policy"
 BEFORE, TODAY = "before 274", "today"
 OTHER_POLICY = "Another policy answered this call."
+UNNAMED_POLICY = "Nothing says which policy answered this call."
 # How often each body is sent. One call says nothing about how steady the times are.
 TIMES = {BEFORE: 1, TODAY: 5}
 
@@ -58,17 +59,25 @@ _PRIVATE = (
 
 
 def named(written: tuple[str, str], label: str) -> tuple[str, str]:
-    """The same policy, whose answers say which one it is, so none is measured as another."""
+    """The same policy, whose answers say which one it is, so none is measured as another.
 
-    fragment, api_policy = written
-    root = ET.fromstring(api_policy)
-    outbound = root.find("outbound")
-    assert outbound is not None
-    header = ET.SubElement(
-        outbound, "set-header", {"name": POLICY_HEADER, "exists-action": "override"}
-    )
-    ET.SubElement(header, "value").text = label
-    return fragment, ET.tostring(root, encoding="unicode")
+    A refusal skips ``outbound``, and an error goes to ``on-error``, so each says it as well.
+    """
+
+    def says(parent: ET.Element, at: int) -> None:
+        header = ET.Element("set-header", {"name": POLICY_HEADER, "exists-action": "override"})
+        ET.SubElement(header, "value").text = label
+        parent.insert(at, header)
+
+    fragment, api_policy = (ET.fromstring(part) for part in written)
+    for refusal in (*fragment.iter("return-response"), *api_policy.iter("return-response")):
+        # API Management wants the status first.
+        says(refusal, 1)
+    for name in ("outbound", "on-error"):
+        section = api_policy.find(name)
+        assert section is not None
+        says(section, len(section))
+    return ET.tostring(fragment, encoding="unicode"), ET.tostring(api_policy, encoding="unicode")
 
 
 def policies(names: proof.Names) -> dict[str, tuple[str, str]]:
@@ -101,6 +110,8 @@ class Measured:
     status: int
     arrived: bool
     seconds: float
+    # The policy that the answer names.
+    answered_by: str = ""
     answer: str = ""
     gateway_ms: int | None = None
     own_ms: int | None = None
@@ -143,12 +154,15 @@ class Measurement:
             return result
         result.seconds = round(time.monotonic() - started, 1)
         result.status = reply.status_code
-        if reply.status_code != 200:
-            # A refusal has no label, but only today's policy refuses a body.
+        result.answered_by = reply.headers.get(POLICY_HEADER, "")
+        if result.answered_by != policy:
+            # Part of the gateway can still run the last policy after another part has changed, and
+            # the gateway itself can refuse a call before any policy runs.
+            result.answer = OTHER_POLICY if result.answered_by else UNNAMED_POLICY
+            if reply.status_code != 200:
+                result.answer += f" {told(reply.text)}"
+        elif reply.status_code != 200:
             result.answer = told(reply.text)
-        elif reply.headers.get(POLICY_HEADER) != policy:
-            # Part of the gateway can still run the last policy after another part has changed.
-            result.answer = OTHER_POLICY
         else:
             result.arrived = same(policy, reply.content, expected)
             if not result.arrived:
@@ -238,7 +252,7 @@ async def run(args: argparse.Namespace) -> int:
         print(f"This run's items are named {names.pool}.", flush=True)
         try:
             await fixture.create(origin, key)
-            await fixture.require_untouched_gateway()
+            await fixture.require_untouched_gateway(written=True)
             reader = ApimCredentialClient(arm, resource)
             subscription = await reader.read_key(names.pool, names.pool, "primary")
             calls = proof.Proof(http, origin, subscription.get_secret_value(), key, names)
@@ -275,8 +289,8 @@ async def run(args: argparse.Namespace) -> int:
             notes.append(f"The gateway's other items couldn't be compared: {type(error).__name__}")
         print(f"The gateway's other items, as Azure lists them: {others}.", flush=True)
         made = measurement.made if measurement else []
-        if any(call.answer == OTHER_POLICY for call in made if call.body != "settling"):
-            notes.append("Some calls ran another policy than the one being measured.")
+        if any(call.answered_by != call.policy for call in made if call.body != "settling"):
+            notes.append("The policy being measured didn't answer some of its calls.")
         can_match = fixture.logged and all(call.status for call in made)
         matched, deadline = False, time.monotonic() + LOG_WAIT_SECONDS
         while made and can_match and not matched and time.monotonic() < deadline:

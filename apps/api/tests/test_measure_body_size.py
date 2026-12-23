@@ -31,14 +31,24 @@ def test_only_a_label_differs_from_what_mosaic_publishes() -> None:
     fragment, api_policy = measure.policies(NAMES)[measure.TODAY]
     published_fragment, published = measure.proof.policies(NAMES)
     changed = ET.fromstring(api_policy)
-    outbound = changed.find("outbound")
-    assert outbound is not None and outbound[-1].get("name") == measure.POLICY_HEADER
-    outbound.remove(outbound[-1])
-
-    assert fragment == published_fragment
-    assert ET.canonicalize(ET.tostring(changed, encoding="unicode"), strip_text=True) == (
-        ET.canonicalize(published, strip_text=True)
-    )
+    labelled = ET.fromstring(fragment)
+    for part in (changed, labelled):
+        for refusal in part.iter("return-response"):
+            # Every answer has the label: a refusal, a reply, and an error the gateway raises.
+            assert [item.tag for item in refusal][:2] == ["set-status", "set-header"]
+            assert refusal[1].get("name") == measure.POLICY_HEADER
+    for name in ("outbound", "on-error"):
+        section = changed.find(name)
+        assert section is not None and section[-1].get("name") == measure.POLICY_HEADER
+    assert len(list(changed.iter("return-response"))) == 2
+    for part, before in ((changed, published), (labelled, published_fragment)):
+        for parent in list(part.iter()):
+            for item in parent.findall(f"set-header[@name='{measure.POLICY_HEADER}']"):
+                assert item.findtext("value") == measure.TODAY
+                parent.remove(item)
+        assert ET.canonicalize(ET.tostring(part, encoding="unicode"), strip_text=True) == (
+            ET.canonicalize(before, strip_text=True)
+        )
 
 
 class SizedGateway(FakeGateway):
@@ -59,7 +69,12 @@ class SizedGateway(FakeGateway):
         policy = self._written(f"apis/{NAMES.pool}/policies/policy")
         label = policy.findtext("outbound/set-header[last()]/value", "")
         if label == measure.TODAY and len(body) > 1300:
-            return httpx.Response(500, text=f"See {ORIGIN}/x")
+            if self.broken == "refuses itself":
+                return httpx.Response(413, text="Too large for the gateway.")
+            refusals = policy.findall(".//return-response/set-header")
+            [named, *_] = [item for item in refusals if item.get("name") == measure.POLICY_HEADER]
+            said = {measure.POLICY_HEADER: named.findtext("value", "")}
+            return httpx.Response(500, text=f"See {ORIGIN}/x", headers=said)
         arrived = body.replace("proof-renamed", "member-a")
         if label == measure.BEFORE:
             arrived = json.dumps(json.loads(arrived), indent=2)
@@ -70,7 +85,9 @@ class SizedGateway(FakeGateway):
         )
 
 
-@pytest.mark.parametrize("broken", ["", "respaces", "unsaved", "unlogged", "uncompared"])
+@pytest.mark.parametrize(
+    "broken", ["", "respaces", "unsaved", "unlogged", "uncompared", "refuses itself"]
+)
 async def test_a_run_keeps_every_answer_and_leaves_nothing(
     broken: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -162,6 +179,13 @@ async def test_a_run_keeps_every_answer_and_leaves_nothing(
         (measure.TODAY, "code, 1 KB", 200, True),
         (measure.TODAY, "code, 1 KB", 200, True),
     ]
+    if broken == "refuses itself":
+        # The gateway's own refusal has no policy's name, so it isn't put down to today's.
+        assert code == 1
+        assert [call["status"] for call in sent if not call["answered_by"]] == [413, 413]
+        assert sent[-3]["answer"] == f"{measure.UNNAMED_POLICY} Too large for the gateway."
+        assert ["didn't answer some of its calls" in note for note in report["notes"]] == [True]
+        return
     if broken:
         # What couldn't be read afterward is named, and what was measured is still there.
         assert (code, found) == (1, expected)
@@ -201,6 +225,9 @@ def test_the_log_is_only_used_when_it_holds_exactly_these_calls() -> None:
         (httpx.Response(200, content=b"<html>"), False, "Something else arrived, of 6 bytes."),
         (httpx.Response(200, content=b"{}"), False, measure.OTHER_POLICY),
         (httpx.Response(200, content=b'{"model":"member-a", "a":1}'), True, ""),
+        (httpx.Response(500, content=b"No"), False, "No"),
+        (httpx.Response(500, content=b"No"), False, f"{measure.OTHER_POLICY} No"),
+        (httpx.Response(413, content=b"No"), False, f"{measure.UNNAMED_POLICY} No"),
     ],
 )
 async def test_an_answer_counts_only_from_the_policy_being_measured(
@@ -209,12 +236,13 @@ async def test_an_answer_counts_only_from_the_policy_being_measured(
     async def pool(_body: str) -> httpx.Response:
         return reply
 
-    other = answer == measure.OTHER_POLICY
-    reply.headers[measure.POLICY_HEADER] = measure.TODAY if other else measure.BEFORE
+    if not answer.startswith(measure.UNNAMED_POLICY):
+        other = answer.startswith(measure.OTHER_POLICY)
+        reply.headers[measure.POLICY_HEADER] = measure.TODAY if other else measure.BEFORE
     result = await measure.Measurement(SimpleNamespace(pool=pool)).send(
         measure.BEFORE, "body", '"a":1}'
     )
-    assert (result.status, result.arrived, result.answer) == (200, arrived, answer)
+    assert (result.status, result.arrived, result.answer) == (reply.status_code, arrived, answer)
 
 
 def test_the_log_query_finds_where_a_check_stopped() -> None:

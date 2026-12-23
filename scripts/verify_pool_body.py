@@ -317,18 +317,21 @@ class Fixture:
 
         return await self.client.get_logger(AZURE_MONITOR) is not None
 
-    async def require_untouched_gateway(self) -> None:
+    async def require_untouched_gateway(self, *, written: bool = False) -> None:
         """Only one run at a time, because two would share the gateway they measure.
 
         A run asks before it writes anything, and again before its first call. Two that start
-        together both write, but each then finds the other's items, so neither goes on.
+        together both write, but each then finds the other's items, so neither goes on. Until this
+        run has ``written``, items with its own name are another run's too, and it would replace
+        and then remove them.
         """
 
         items = await self.inventory()
         found = sorted(
             item
             for item in items
-            if (name := item.split(" ")[-1]).startswith(PREFIX) and not self.names.owns(name)
+            if (name := item.split(" ")[-1]).startswith(PREFIX)
+            and not (written and self.names.owns(name))
         )
         # Before 23 December 2026 every run used the same names, with no characters of its own.
         unnamed = [item for item in found if not _RUN_ITEM.match(item.split(" ")[-1])]
@@ -830,7 +833,7 @@ async def run(args: argparse.Namespace) -> int:
         step = report.step
         try:
             await fixture.create(origin, key)
-            await fixture.require_untouched_gateway()
+            await fixture.require_untouched_gateway(written=True)
             reader = ApimCredentialClient(arm, resource)
             subscription = (
                 await reader.read_key(names.pool, names.pool, "primary")

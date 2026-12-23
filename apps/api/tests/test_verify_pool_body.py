@@ -556,11 +556,24 @@ async def test_of_two_runs_that_start_together_neither_goes_on() -> None:
         await run.create(ORIGIN, KEY)
     for run, other in ((first, second), (second, first)):
         with pytest.raises(proof_module.ProofFailed, match=other.names.pool) as refused:
-            await run.require_untouched_gateway()
+            await run.require_untouched_gateway(written=True)
         assert run.names.pool not in str(refused.value)
     assert await first.remove() == []
-    await second.require_untouched_gateway()
+    await second.require_untouched_gateway(written=True)
     assert await second.remove() == []
+
+
+async def test_a_run_whose_name_is_taken_stops_before_it_writes() -> None:
+    """It would otherwise replace what an earlier run left, and then remove it as its own."""
+
+    apim = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)
+    await _fixture(apim).create(ORIGIN, KEY)
+    written = len(apim.write_paths("PUT"))
+
+    with pytest.raises(proof_module.ProofFailed, match=NAMES.pool):
+        await _fixture(apim).require_untouched_gateway()
+
+    assert (len(apim.write_paths("PUT")), apim.write_paths("DELETE")) == (written, [])
 
 
 async def test_part_of_a_log_is_not_read_as_all_of_it() -> None:
