@@ -1493,8 +1493,12 @@ async def test_a_replan_warns_that_applying_replaces_policy_edits_made_outside_m
 
     await estate.publish(pool.id)
     published = await estate.pool(pool.id)
-    assert published.applied_policy_sha256 == content_digest(_policy(estate.apim, api_policy))
-    assert published.applied_fragment_sha256 == content_digest(_policy(estate.apim, fragment))
+    # API Management re-indents what it stores, so the digests are of what it returns. Digests of
+    # the text MOSAIC wrote would report an edit on every replan.
+    returned = estate.apim.returned_policy
+    assert returned(api_policy) != _policy(estate.apim, api_policy)
+    assert published.applied_policy_sha256 == content_digest(returned(api_policy))
+    assert published.applied_fragment_sha256 == content_digest(returned(fragment))
     assert _drift(await estate.service.plan(ACTOR, pool.id)) == []
 
     _edit(estate.apim, api_policy)

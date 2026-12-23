@@ -401,6 +401,37 @@ def test_a_policy_that_differs_or_cannot_be_read_is_not_the_reviewed_one(live) -
     assert not same_policy(live, DENY_ALL_POLICY)
 
 
+def _body(text: str) -> str:
+    return f"<fragment><return-response><set-body>{text}</set-body></return-response></fragment>"
+
+
+@pytest.mark.parametrize(
+    "live",
+    [
+        " Access denied. ",
+        "Access denied.\n",
+        "\n\t\tAccess denied.",
+        "Access  denied.",
+        "\u00a0Access denied.",
+        "",
+    ],
+)
+def test_whitespace_inside_a_value_is_part_of_the_reviewed_policy(live: str) -> None:
+    assert same_policy(_body("Access denied."), _body("Access denied."))
+    assert not same_policy(_body(live), _body("Access denied."))
+
+
+def test_only_the_whitespace_between_elements_is_layout() -> None:
+    reviewed = "<fragment><set-body>a</set-body><set-body> </set-body></fragment>"
+    indented = reviewed.replace("><set-body>", ">\r\n\t<set-body>")
+    assert same_policy(indented, reviewed)
+    assert same_policy(indented.replace("</fragment>", "<!-- note -->\n</fragment>"), reviewed)
+    # A value that is only spaces, and spaces beside other text, are both values.
+    assert not same_policy(reviewed.replace("> <", "><"), reviewed)
+    mixed = "<set-body>Hello <b>you</b> <i>there</i></set-body>"
+    assert not same_policy(mixed.replace("</b> <i>", "</b><i>"), mixed)
+
+
 async def test_a_guard_changed_before_activation_stops_the_apply_and_denies_everyone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

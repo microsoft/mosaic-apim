@@ -551,19 +551,31 @@ class FakeApim:
 
     @staticmethod
     def _reindented(resource: dict[str, Any]) -> dict[str, Any]:
-        """A policy as Azure returns it: the same content, but never the text that was sent."""
+        """A policy as Azure returns it: the same content, but never the text that was sent.
+
+        Comments are kept, so an edit that only adds one still shows.
+        """
 
         properties = resource.get("properties")
         value = properties.get("value") if isinstance(properties, dict) else None
         if not isinstance(value, str):
             return resource
         try:
-            root = ET.fromstring(value)
+            root = ET.fromstring(
+                value, parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+            )
         except ET.ParseError:
             return resource
         ET.indent(root, "\t")
         text = ET.tostring(root, encoding="unicode").replace("\n", "\r\n")
         return {**resource, "properties": {**properties, "value": text}}
+
+    def returned_policy(self, suffix: str) -> str:
+        """The text a read of a written policy returns, which isn't the text that was written."""
+
+        value = self._reindented(self._written_resource(suffix))["properties"]["value"]
+        assert isinstance(value, str)
+        return value
 
     def _gateway_apis(self, suffix: str) -> httpx.Response | None:
         """The APIs a self-hosted gateway serves. Azure lists them, but won't return just one."""
