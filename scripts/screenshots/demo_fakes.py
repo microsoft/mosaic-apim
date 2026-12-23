@@ -20,6 +20,7 @@ from typing import Any, Literal
 import httpx
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
+from mosaic_api.bedrock_key_lifecycle import KeyCheckAnswer, KeyCheckEvidence
 from mosaic_api.errors import UpstreamAuthorizationError, ValidationError
 from mosaic_api.integrations.apim.diagnostics import (
     APPLICATION_INSIGHTS,
@@ -27,6 +28,8 @@ from mosaic_api.integrations.apim.diagnostics import (
     api_diagnostic_payload,
     azure_monitor_logger_payload,
 )
+from mosaic_api.integrations.aws_federation import AwsRole, AwsRoleSession, MosaicIdentity
+from mosaic_api.integrations.billing_aws import AwsSessionCredentials
 from mosaic_api.integrations.loganalytics import Row
 from mosaic_api.integrations.teams import BOT_ISSUER, BOT_KEYS_URL, BOT_METADATA_URL
 
@@ -75,6 +78,7 @@ __all__ = [
     "PARTNER_GATEWAY_RESOURCE_ID",
     "UNCONFIRMED_AI_RESOURCE_ID",
     "DemoApim",
+    "DemoAws",
     "DemoBotTokens",
     "DemoCognitiveAccount",
     "DemoLogs",
@@ -1277,6 +1281,35 @@ def build_key_vault() -> FakeKeyVaultArm:
         vault_role_assignment(KEY_VAULT_SECRETS_USER_ROLE_ID, VAULT_ID, APIM_PRINCIPAL_ID)
     )
     return vault
+
+
+class DemoAws:
+    """AWS as the demo sees it: one role that lets MOSAIC in, and a check that takes any key.
+
+    No request leaves the process, and the session it gives out signs in nowhere.
+    """
+
+    async def identity(self) -> MosaicIdentity:
+        return MosaicIdentity(
+            "https://sts.windows.net/5f2d7c1e-8a3b-4c9d-b0e1-f2a3b4c5d6e7/",
+            "api://AzureADTokenExchange", "6e3f8d2a-9b4c-4d0e-a1f2-a3b4c5d6e7f8",
+        )
+
+    async def session(self, role: AwsRole, *, region: str, name: str) -> AwsRoleSession:
+        del region, name
+        return AwsRoleSession(
+            AwsSessionCredentials(
+                "DEMOACCESSKEYNOTREAL", "demo-secret-not-real", "demo-session-not-real",
+                assumed_role_arn=role.arn,
+            ),
+            datetime.now(UTC) + timedelta(hours=12),
+        )
+
+    async def check(self, origin: str, key: str, *, model: str, now: datetime) -> KeyCheckEvidence:
+        del origin, key, model
+        return KeyCheckEvidence(
+            answer=KeyCheckAnswer.ACCEPTED, checked_at=now, status_code=200
+        )
 
 
 def build_key_store() -> FakeKeyStore:

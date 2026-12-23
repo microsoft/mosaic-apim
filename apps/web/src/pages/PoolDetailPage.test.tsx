@@ -388,7 +388,7 @@ describe('PoolDetailPage', () => {
     expect(within(bedrock).queryByText('API key')).not.toBeInTheDocument()
     expect(within(bedrock).queryByText('Declared')).not.toBeInTheDocument()
     expect(within(bedrock).getByText('Tried once, after the backend pool')).toBeVisible()
-    expect(within(bedrock).getByText(/MOSAIC doesn't send keys to AWS/)).toBeVisible()
+    expect(within(bedrock).getByText(/That doesn't show that AWS accepts the key/)).toBeVisible()
     expect(
       within(bedrock).getByRole('switch', {
         name: 'Drain us.anthropic.claude-opus-4-5-20251101-v1:0 on bedrock-us-east-1',
