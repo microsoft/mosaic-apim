@@ -1,5 +1,5 @@
 import { blankDeclaration, type DeclarationDraft } from './key-endpoint'
-import type { AnthropicFederation, AzureCloud, CoveredGateway, Gateway } from './types'
+import type { AnthropicFederation, CoveredGateway, Gateway } from './types'
 
 export const ANTHROPIC_ADDRESS = 'https://api.anthropic.com'
 
@@ -27,8 +27,6 @@ export interface AnthropicSignInDraft {
   workspaceId: string
   entraAudience: string
   gateways: CoveredGateway[]
-  /** The cloud of the gateways that will call the endpoint. */
-  azureCloud: AzureCloud
 }
 
 /** What the Anthropic API tab holds beside the key and the fields every tab shares. */
@@ -46,7 +44,6 @@ export function blankAnthropicDraft(): AnthropicDraft {
     keyless: false,
     signIn: {
       organizationId: '', ruleId: '', workspaceId: '', entraAudience: '', gateways: [],
-      azureCloud: 'commercial',
     },
   }
 }
@@ -63,7 +60,7 @@ export function signInProblems(draft: AnthropicSignInDraft): Partial<Record<Sign
     problems.ruleId = 'Enter the rule ID. It starts with fdrl_.'
   }
   if (draft.workspaceId.trim() && !/^wrkspc_[A-Za-z0-9]{1,64}$/.test(draft.workspaceId.trim())) {
-    problems.workspaceId = 'A workspace ID starts with wrkspc_. Leave this empty if the rule covers one workspace.'
+    problems.workspaceId = 'A workspace ID starts with wrkspc_. Leave this empty if the rule names one workspace.'
   }
   if (!/^api:\/\/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(draft.entraAudience.trim())) {
     problems.entraAudience = 'Enter the application ID URI. It starts with api://.'

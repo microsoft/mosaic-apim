@@ -114,8 +114,8 @@ prices for them.
 - **Token exchange** instead of a key. It should be built once for Google, OpenAI and Anthropic.
 - **OpenAI's usage and cost reports.** They need the administrator key, which has to stay away from the
   gateway.
-- **Gateways in Azure Government.** MOSAIC uses a backend key there only for AWS Bedrock
-  ([ADR 0041](0041-bedrock-from-azure-government.md)).
+- **Gateways in Azure Government.** Added on 23 December 2026
+  ([ADR 0041](0041-bedrock-from-azure-government.md#amendment-2026-12-23-anthropic-and-openai-endpoints)).
 
 ## Sources
 

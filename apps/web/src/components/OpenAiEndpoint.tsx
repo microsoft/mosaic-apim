@@ -12,6 +12,7 @@ import {
   regionNotice,
   type OpenAiDraft,
 } from '../openai'
+import { ProviderLeavesGovernmentNotice } from './GatewayChoice'
 import { ModelIdFields, ProviderKeyFields, type ProviderKeyDraft } from './ProviderFields'
 import styles from './ProviderFields.module.css'
 
@@ -27,12 +28,14 @@ export function OpenAiEndpointFields({
   const region = openAiRegion(draft.host)
   return (
     <>
-      <MessageBar intent="warning" layout="multiline">
-        <MessageBarBody>
-          <MessageBarTitle>Requests leave Azure</MessageBarTitle>
-          Prompts and responses for these models go to OpenAI, which processes them.
-        </MessageBarBody>
-      </MessageBar>
+      {key.government ? <ProviderLeavesGovernmentNotice provider="openAi" /> : (
+        <MessageBar intent="warning" layout="multiline">
+          <MessageBarBody>
+            <MessageBarTitle>Requests leave Azure</MessageBarTitle>
+            Prompts and responses for these models go to OpenAI, which processes them.
+          </MessageBarBody>
+        </MessageBar>
+      )}
       <Field label="OpenAI region" hint={regionNotice(region)}>
         <Select
           value={draft.host}

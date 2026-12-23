@@ -2,9 +2,6 @@ import {
   Checkbox,
   Field,
   Input,
-  MessageBar,
-  MessageBarBody,
-  MessageBarTitle,
   Radio,
   RadioGroup,
   Text,
@@ -30,7 +27,7 @@ function useGateways() {
   return useQuery({ queryKey: ['gateways'], queryFn: () => api.listGateways() })
 }
 
-/** How the gateway signs in to Anthropic: the first thing the Anthropic API tab asks. */
+/** How the gateway signs in to Anthropic, which decides what the rest of the tab asks. */
 export function SignInChoice({ keyless, onChange }: {
   keyless: boolean
   onChange: (keyless: boolean) => void
@@ -49,8 +46,10 @@ export function SignInChoice({ keyless, onChange }: {
 }
 
 /** What a sign-in without a key needs, and which gateways the rule at Anthropic covers. */
-export function SignInFields({ draft, checked, onChange }: {
+export function SignInFields({ draft, azureCloud, checked, onChange }: {
   draft: AnthropicSignInDraft
+  /** The cloud of the gateways that will call the endpoint, which the form asks first. */
+  azureCloud: AzureCloud
   /** Whether the form was submitted, so what's missing or wrong is pointed out. */
   checked: boolean
   onChange: (draft: AnthropicSignInDraft) => void
@@ -74,7 +73,7 @@ export function SignInFields({ draft, checked, onChange }: {
             onChange={(_, data) => onChange({ ...draft, ruleId: data.value })} />
         </Field>
         <Field label="Workspace ID"
-          hint="Only if the rule covers more than one workspace. It starts with wrkspc_."
+          hint="Required if the rule covers all workspaces, or more than one. It starts with wrkspc_."
           validationMessage={problems.workspaceId}>
           <Input value={draft.workspaceId} spellCheck={false} placeholder="wrkspc_…"
             onChange={(_, data) => onChange({ ...draft, workspaceId: data.value })} />
@@ -87,27 +86,7 @@ export function SignInFields({ draft, checked, onChange }: {
             onChange={(_, data) => onChange({ ...draft, entraAudience: data.value })} />
         </Field>
       </div>
-      {/* Always asked: an endpoint can be registered before its gateways, and its cloud can't change. */}
-      <Field label="Which gateways will call this endpoint?" required>
-        <RadioGroup layout="horizontal" value={draft.azureCloud}
-          // A gateway in one cloud can't use an endpoint registered for the other.
-          onChange={(_, data) =>
-            onChange({ ...draft, azureCloud: data.value as AzureCloud, gateways: [] })}>
-          <Radio value="commercial" label="Azure Commercial gateways" />
-          <Radio value="government" label="Azure Government gateways" />
-        </RadioGroup>
-      </Field>
-      {draft.azureCloud === 'government' && (
-        <MessageBar intent="warning" layout="multiline">
-          <MessageBarBody>
-            <MessageBarTitle>Requests leave Azure Government</MessageBarTitle>
-            The Anthropic API isn’t part of Azure Government. Check that Anthropic’s own
-            authorizations cover your data. Signing in without a key hasn’t been tested from an
-            Azure Government gateway.
-          </MessageBarBody>
-        </MessageBar>
-      )}
-      <CoveredGateways ticked={draft.gateways} azureCloud={draft.azureCloud}
+      <CoveredGateways ticked={draft.gateways} azureCloud={azureCloud}
         onChange={(ticked) => onChange({ ...draft, gateways: ticked })} />
     </>
   )

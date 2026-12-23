@@ -1,15 +1,16 @@
-"""AWS Bedrock behind an Azure Government gateway (ADR 0041).
+"""AWS Bedrock and other providers outside Azure, behind an Azure Government gateway (ADR 0041).
 
 A Government gateway reaches an Azure backend with its own managed identity, never with a key.
-Bedrock is the one exception: it isn't an Azure resource, so there's no identity to use and no
-Azure cloud to compare, except the one its key is kept in. That key's vault decides which cloud's
+Providers outside Azure are the exception: Bedrock, the Anthropic API, the OpenAI API and
+OpenAI-compatible hosts. They aren't Azure resources, so there's no identity to use and no Azure
+cloud to compare, except the one the key is kept in. That key's vault decides which cloud's
 gateways may call the endpoint, so the rule that a gateway and its backend share a cloud stays as
 it is for every provider.
 
-Everything that differs for Bedrock on Government is here: which keys are allowed, which vault they
-may be in, which models can be published on their own, how a key is checked without being read, and
-what an administrator is told about where requests go. Requests leaving Azure Government is
-something MOSAIC says plainly in the review, and not something it refuses.
+Everything that differs for them on Government is here: which keys are allowed, which vault they
+may be in, which Bedrock models can be published on their own, how a key is checked without being
+read, and what an administrator is told about where requests go. Requests leaving Azure Government
+is something MOSAIC says plainly in the review, and not something it refuses.
 """
 
 from collections.abc import Collection, Iterable
@@ -17,7 +18,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from urllib.parse import urlsplit
 
-from mosaic_api.clouds import AzureCloud, cloud_profile
+from mosaic_api.clouds import AzureCloud, azure_ai_cloud, cloud_profile
 from mosaic_api.domain import (
     AccessEvaluation,
     ApiShape,
@@ -29,10 +30,13 @@ from mosaic_api.domain import (
     ModelEndpointCreate,
     ModelEndpointStatus,
     ModelProvider,
+    Publication,
     bedrock_region,
     gateway_tier,
 )
 from mosaic_api.errors import ValidationError
+from mosaic_api.integrations.anthropic import ANTHROPIC_LABEL, is_anthropic_host
+from mosaic_api.integrations.openai_api import OPENAI_LABEL, is_openai_host
 
 GOVCLOUD_REGION_PREFIX = "us-gov-"
 # What AWS documents as the most output tokens for each standalone model. It's the provider's
@@ -114,31 +118,80 @@ def government_standalone_reason(
 # -- the key: who may use one, and where it has to be ---------------------------------------------
 
 
-def key_allowed_on_government(provider: str, api_shape: str | None) -> bool:
-    """Whether a Government gateway may send this kind of backend a key from Key Vault."""
+# The providers outside Azure that a Government gateway may send a key, each with the one API it's
+# called with. Any other provider is refused, so a new one isn't let through by being added.
+_KEYED_OUTSIDE_AZURE: dict[str, ApiShape] = {
+    ModelProvider.AWS_BEDROCK: ApiShape.ANTHROPIC_MESSAGES,
+    ModelProvider.ANTHROPIC: ApiShape.ANTHROPIC_MESSAGES,
+    ModelProvider.OPENAI: ApiShape.OPENAI_CHAT,
+    ModelProvider.OPENAI_COMPATIBLE: ApiShape.OPENAI_CHAT,
+}
 
-    return provider == ModelProvider.AWS_BEDROCK and api_shape == ApiShape.ANTHROPIC_MESSAGES
+
+def key_allowed_on_government(publication: Publication) -> bool:
+    """Whether a Government gateway may send this publication's backend a key from Key Vault."""
+
+    return (
+        publication.private_backend is None
+        and not publication.is_self_hosted()
+        and publication.api_shape is not None
+        and _KEYED_OUTSIDE_AZURE.get(publication.provider) == publication.api_shape
+    )
+
+
+def outside_azure(endpoint: ModelEndpoint) -> bool:
+    """Whether an endpoint is one of the providers outside Azure, at an address of its own.
+
+    The address has to match what the provider says it is, so an Azure resource can't be reached
+    with a key by being recorded as something else. An older OpenAI-compatible record that never
+    opted into chat isn't one, and neither is a self-hosted server.
+    """
+
+    host = urlsplit(str(endpoint.endpoint)).hostname
+    if endpoint.is_bedrock():
+        return endpoint_region(endpoint) is not None
+    if endpoint.is_anthropic_api():
+        return is_anthropic_host(host)
+    if endpoint.is_openai_api():
+        return is_openai_host(host)
+    return (
+        endpoint.provider == ModelProvider.OPENAI_COMPATIBLE
+        and endpoint.compatible_chat
+        and endpoint.self_hosted is None
+        and azure_ai_cloud(str(endpoint.endpoint)) is None
+    )
 
 
 def government_key_refused(gateway: Gateway, endpoint: ModelEndpoint) -> bool:
     """Whether a Government gateway must refuse an endpoint because of how it's reached.
 
-    True for every endpoint reached with a key except a recognized Bedrock host, whatever its
-    provider says, and for a Bedrock record that has no key. False for an endpoint reached with the
-    gateway's identity, and for every Commercial gateway.
+    True for every endpoint reached with a key except a recognized provider outside Azure, and for
+    a record of one of those providers that has no key. False for an endpoint reached with the
+    gateway's identity, the Anthropic API signed in to without a key included, and for every
+    Commercial gateway.
     """
 
     if gateway.azure_cloud != "government":
         return False
-    if not (endpoint.uses_backend_key() or endpoint.is_bedrock()):
+    if endpoint.is_keyless_anthropic() and endpoint.sign_in() != "incompleteFederation":
         return False
-    return not (endpoint.uses_backend_key() and endpoint.is_bedrock() and endpoint_region(endpoint))
+    if not (endpoint.uses_backend_key() or endpoint.provider in _KEYED_OUTSIDE_AZURE):
+        return False
+    return not (endpoint.uses_backend_key() and outside_azure(endpoint))
 
 
 def government_key_backends(backends: Iterable[tuple[str, str]]) -> frozenset[str]:
-    """Of a pool's backends, each a name and a URL, those a Government policy may send a key."""
+    """Of a pool's backends, each a name and a URL, those a Government policy may send a key.
 
-    return frozenset(name for name, url in backends if bedrock_region(urlsplit(url).hostname))
+    A pool can hold Bedrock and the Anthropic API. It can't use OpenAI-compatible endpoints yet, on
+    any gateway, so their hosts aren't here.
+    """
+
+    return frozenset(
+        name
+        for name, url in backends
+        if bedrock_region(urlsplit(url).hostname) or is_anthropic_host(urlsplit(url).hostname)
+    )
 
 
 def pool_keys_refused(shape: str, keyed: Collection[str], allowed: Collection[str]) -> bool:
@@ -150,7 +203,7 @@ def pool_keys_refused(shape: str, keyed: Collection[str], allowed: Collection[st
 
 
 def vault_cloud_reason(secret: KeyVaultSecretId, azure_cloud: AzureCloud) -> str | None:
-    """Why a secret's vault can't hold a Bedrock key for this cloud's gateways, or None.
+    """Why a secret's vault can't hold a provider's key for this cloud's gateways, or None.
 
     A gateway's identity exists in one Azure cloud, and so does a vault. This is what makes an
     endpoint's Azure cloud mean something for a backend that isn't in Azure.
@@ -162,7 +215,7 @@ def vault_cloud_reason(secret: KeyVaultSecretId, azure_cloud: AzureCloud) -> str
     where = "an Azure Government" if azure_cloud == "government" else "a commercial Azure"
     return (
         f"Key Vault {secret.vault_name} is in another Azure cloud, where this endpoint's gateways "
-        f"can't read it. Keep the Bedrock API key in {where} Key Vault, whose address ends in "
+        f"can't read it. Keep the provider's API key in {where} Key Vault, whose address ends in "
         f"{suffix}."
     )
 
@@ -172,19 +225,47 @@ def require_vault_cloud(secret: KeyVaultSecretId, azure_cloud: AzureCloud) -> No
         raise ValidationError(reason, details={"reason": "keyVaultInAnotherCloud"})
 
 
-def require_government_registration(request: ModelEndpointCreate) -> None:
-    """Refuse a Government endpoint registered by URL, unless it's Bedrock with its key's URI."""
+def checks_vault_cloud(endpoint: ModelEndpoint) -> bool:
+    """Whether an endpoint's key has to be in its own cloud's vault.
 
-    if request.provider != ModelProvider.AWS_BEDROCK:
+    Always for Bedrock, as before. For the other providers it's checked for Azure Government only,
+    so nothing already registered for commercial gateways changes.
+    """
+
+    return endpoint.is_bedrock() or (
+        endpoint.azure_cloud == "government" and outside_azure(endpoint)
+    )
+
+
+def require_government_registration(request: ModelEndpointCreate) -> None:
+    """Refuse a Government endpoint registered by URL, unless it's a provider outside Azure.
+
+    That provider's key has to be named by its secret's URI, in an Azure Government vault.
+    """
+
+    if request.provider not in _KEYED_OUTSIDE_AZURE or (
+        request.provider == ModelProvider.OPENAI_COMPATIBLE and not request.compatible_chat
+    ):
         raise ValidationError(
             "Azure Government model endpoints are registered by ARM resource ID, so the gateway "
-            "uses its managed identity. Only AWS Bedrock is registered by URL with a key there."
+            "uses its managed identity. Only a provider outside Azure is registered by URL with a "
+            "key there: AWS Bedrock, the Anthropic API, the OpenAI API, or an OpenAI-compatible "
+            "endpoint registered with compatibleChat."
+        )
+    if azure_ai_cloud(str(request.endpoint)) is not None:
+        raise ValidationError(
+            "This is an Azure AI address. Register it by ARM resource ID, so the gateway uses its "
+            "Azure Government managed identity."
         )
     if request.api_key is not None:
         raise ValidationError(
             "MOSAIC's own Key Vault is in commercial Azure, so it won't keep a key for an Azure "
-            "Government gateway. Store the Bedrock API key in an Azure Government Key Vault "
+            "Government gateway. Store the provider's API key in an Azure Government Key Vault "
             "yourself, and give MOSAIC that secret's URI."
+        )
+    if request.credential_secret_uri is not None:
+        require_vault_cloud(
+            KeyVaultSecretId.parse(str(request.credential_secret_uri)), request.azure_cloud
         )
 
 
@@ -212,7 +293,11 @@ class SecretPresence(StrEnum):
 
 
 def government_key_access(
-    secret: KeyVaultSecretId | None, *, vault_found: bool, presence: SecretPresence
+    secret: KeyVaultSecretId | None,
+    *,
+    vault_found: bool,
+    presence: SecretPresence,
+    provider: str = "AWS",
 ) -> tuple[EndpointAccess, ModelEndpointStatus]:
     """What MOSAIC knows about a Government endpoint's key, never claiming to have read it."""
 
@@ -250,8 +335,8 @@ def government_key_access(
         )
     return _access(
         f"The secret is in Key Vault {vault}. MOSAIC doesn't read keys kept in Azure Government, "
-        "or send keys to AWS, so an authorized gateway request is what tells whether AWS accepts "
-        "it."
+        f"or send keys to {provider}, so an authorized gateway request is what tells whether "
+        f"{provider} accepts it."
     )
 
 
@@ -314,6 +399,56 @@ CALL_LIMITS_ONLY = (
     "This gateway can limit calls but not tokens for Claude, because Azure Government has no v2 "
     "tier. If its logs carry no token counts either, token use is unknown here, not zero."
 )
+
+
+def key_holder(endpoint: ModelEndpoint) -> str:
+    """Who accepts or refuses an endpoint's key, as a sentence names them."""
+
+    if endpoint.is_bedrock():
+        return "AWS"
+    if endpoint.is_anthropic_api():
+        return "Anthropic"
+    return "OpenAI" if endpoint.is_openai_api() else "the provider"
+
+
+def provider_leaves_government_notice(endpoint: ModelEndpoint) -> str:
+    """Where a Government gateway's requests go, for any provider outside Azure.
+
+    An OpenAI-compatible host can be anywhere, Azure Government included, so MOSAIC says it can't
+    tell rather than claiming to know.
+    """
+
+    if endpoint.is_bedrock():
+        return leaves_government_notice(endpoint_region(endpoint))
+    allowed = "Check that this is allowed for your data."
+    if endpoint.is_anthropic_api() or endpoint.is_openai_api():
+        service = ANTHROPIC_LABEL if endpoint.is_anthropic_api() else OPENAI_LABEL
+        return (
+            f"Requests leave Azure Government for the {service}. {key_holder(endpoint)} processes "
+            "prompts and responses outside Azure, where Azure Government's authorizations don't "
+            f"cover them. {allowed}"
+        )
+    return (
+        f"Requests go to {urlsplit(str(endpoint.endpoint)).hostname}. MOSAIC can't tell where that "
+        "server runs, so assume prompts and responses leave Azure Government unless you know "
+        f"otherwise. {allowed}"
+    )
+
+
+def government_provider_notes(endpoint: ModelEndpoint) -> tuple[str, ...]:
+    """What a Government endpoint's own page says about it, for any provider outside Azure."""
+
+    if endpoint.is_bedrock():
+        return government_endpoint_notes(endpoint_region(endpoint))
+    holder = key_holder(endpoint)
+    return (
+        provider_leaves_government_notice(endpoint),
+        "The API key is in your Azure Government Key Vault. MOSAIC stores only the secret's "
+        "identifier and never reads the key. API Management reads it from Key Vault itself.",
+        f"MOSAIC doesn't send the key to {holder} to check it, so an authorized gateway request is "
+        f"what tells whether {holder} accepts it.",
+        "Models are declared by their exact ID. Declaring one doesn't prove it's available.",
+    )
 
 
 def government_standalone_notes(model: str) -> tuple[str, ...]:
