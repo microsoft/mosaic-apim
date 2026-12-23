@@ -9,7 +9,7 @@ that is **not recorded**: calls from before the tag was applied, or somewhere it
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 
 from mosaic_api.domain import CostCenterRef
 from mosaic_api.services.analytics.cost import CostBook, CostTally, add_cost
@@ -42,11 +42,25 @@ class _Tally:
     cost: float | None = None
     grants: set[str] = field(default_factory=set)
     centers: dict[str, "_Tally"] = field(default_factory=dict)
+    # The latest that calls whose own last time isn't known could have been made.
+    unknown_until: datetime | None = None
 
-    def add(self, metrics: UsageMetrics, cost: float | None, grant_key: str) -> None:
+    def add(
+        self, metrics: UsageMetrics, cost: float | None, grant_key: str, latest: datetime | None
+    ) -> None:
         self.metrics.add(metrics)
         self.cost = add_cost(self.cost, cost)
         self.grants.add(grant_key)
+        if metrics.last_seen is None and latest is not None:
+            self.unknown_until = max(self.unknown_until or latest, latest)
+
+    def figures(self) -> UsageMetrics:
+        """The figures, without a last call if one at an unknown time could be later than it."""
+
+        seen = self.metrics.last_seen
+        if self.unknown_until is None or (seen is not None and seen >= self.unknown_until):
+            return self.metrics
+        return self.metrics.model_copy(update={"last_seen": None})
 
 
 def beyond(whole: UsageMetrics, parts: Iterable[UsageMetrics]) -> UsageMetrics:
@@ -78,7 +92,8 @@ def beyond(whole: UsageMetrics, parts: Iterable[UsageMetrics]) -> UsageMetrics:
                 "metered_requests", "ok", "throttled", "quota", "client_errors", "server_errors",
             )
         },
-        last_seen=whole.last_seen,
+        # Nobody kept when the rest were made, so the last is known only if they are all there is.
+        last_seen=None if taken.requests else whole.last_seen,
         members=members or None,
         best_effort=whole.best_effort,
     )
@@ -157,9 +172,12 @@ def tags_report(
                 if costs is not None
                 else None
             )
-            rows[name].add(metrics, cost, entry.key)
+            latest = entry.metrics.last_seen
+            rows[name].add(metrics, cost, entry.key, latest)
             if charged is not None:
-                rows[name].centers.setdefault(charged.id, _Tally()).add(metrics, cost, entry.key)
+                rows[name].centers.setdefault(charged.id, _Tally()).add(
+                    metrics, cost, entry.key, latest
+                )
 
     may_miss = scope.best_effort_grants()
     # A call a self-hosted gateway never reported could have carried any value read from its token.
@@ -188,7 +206,7 @@ def tags_report(
 
     found_rows = [
         AnalyticsTagRow(
-            **usage_values(item.metrics, requests, tokens, item.cost),
+            **usage_values(item.figures(), requests, tokens, item.cost),
             key=value or "",
             label=_label(tag, value)[0],
             kind=_label(tag, value)[1],
@@ -197,7 +215,7 @@ def tags_report(
             cost_centers=[
                 AnalyticsTagCenterRow(
                     **usage_values(
-                        part.metrics, item.metrics.requests, item.metrics.total_tokens, part.cost
+                        part.figures(), item.metrics.requests, item.metrics.total_tokens, part.cost
                     ),
                     key=center_id,
                     label=centers[center_id].name,

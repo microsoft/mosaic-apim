@@ -729,6 +729,24 @@ describe('AnalyticsPage', () => {
     })
   })
 
+  it('shows a peak nobody kept as unknown, not as zero', async () => {
+    const unknown = { peakMinuteTokens: null, peakMinuteRequests: null }
+    api.getAnalyticsConsumers.mockResolvedValue({ ...consumersFixture, grants: [{ ...consumersFixture.grants[0], ...unknown }] })
+    api.getAnalyticsModels.mockResolvedValue({ ...modelsFixture, deployments: [{ ...modelsFixture.deployments[0], ...unknown, utilization: null }] })
+    const cell = (table: HTMLElement, heading: string) => {
+      const index = within(table).getAllByRole('columnheader').findIndex((header) => header.textContent === heading)
+      return within(table).getAllByRole('cell')[index]
+    }
+    const user = userEvent.setup()
+    renderPage('/analytics?tab=consumers')
+    expect(cell(await screen.findByRole('table', { name: 'Grant usage' }), 'Peak minute').textContent).toBe('—')
+
+    await user.click(screen.getByRole('button', { name: 'Models' }))
+    const deployments = await screen.findByRole('table', { name: 'Deployments' })
+    expect(cell(deployments, 'Peak TPM').textContent).toBe('—')
+    expect(cell(deployments, 'Utilization').textContent).toBe('—')
+  })
+
   it('waits for a day of figures before forecasting', async () => {
     api.getAnalyticsCost.mockResolvedValue({ ...costFixture, spend: { ...costFixture.spend!, forecast: null, daysElapsed: 0.2 } })
     renderPage('/analytics?tab=cost')
