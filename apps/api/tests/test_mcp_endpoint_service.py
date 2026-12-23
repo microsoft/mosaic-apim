@@ -1,8 +1,11 @@
+import asyncio
+
 import pytest
 from conftest import build_mcp_service
 from mcp_double import TOOL_READ_ONLY, TOOL_UNANNOTATED, FakeMcpServer, build_http_client
 from mosaic_api.domain import (
     McpAuthMode,
+    McpEndpoint,
     McpEndpointCreate,
     McpEndpointStatus,
     McpEndpointUpdate,
@@ -102,6 +105,83 @@ async def test_a_key_authenticated_server_stores_only_the_secret_uri(
     # The resolved token is presented to the server but never written to the record.
     assert "vault-token" not in endpoint.model_dump_json()
     assert fake_mcp.header_on("initialize", "authorization") == "Bearer vault-token"
+
+
+@pytest.mark.parametrize("environment", [None, "development"])
+async def test_two_registrations_at_once_keep_the_accepted_ones_secret(
+    fake_mcp: FakeMcpServer, environment: str | None
+) -> None:
+    class MeetingRepository(InMemoryMcpEndpointRepository):
+        """Holds each registration until both are past their duplicate check."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.checks = 0
+            self.both = asyncio.Event()
+
+        async def find_endpoint_by_url(
+            self, tenant_id: str, endpoint: str, *, azure_cloud: str = "commercial"
+        ) -> McpEndpoint | None:
+            found = await super().find_endpoint_by_url(tenant_id, endpoint, azure_cloud=azure_cloud)
+            self.checks += 1
+            if self.checks == 2:
+                self.both.set()
+            await self.both.wait()
+            return found
+
+    repository = MeetingRepository()
+    service = build_mcp_service(fake_mcp, repository=repository)
+    requests = [
+        create(
+            name=f"Request {number}",
+            credential_secret_uri=f"https://kv-contoso.vault.azure.net/secrets/token-{number}",
+            environment=environment,
+        )
+        for number in (1, 2)
+    ]
+
+    results = await asyncio.gather(
+        *(service.register(ACTOR, request) for request in requests), return_exceptions=True
+    )
+
+    assert repository.checks == 2
+    [(endpoint, request)] = [
+        (result, request)
+        for result, request in zip(results, requests, strict=True)
+        if isinstance(result, McpEndpoint)
+    ]
+    # Only the accepted request left anything behind, and its secret is the one in use.
+    assert list(repository.endpoints) == [endpoint.id]
+    assert endpoint.name == request.name
+    assert endpoint.credential_reference_id is not None
+    assert {
+        credential.id: credential.secret_uri for credential in repository.credentials.values()
+    } == {endpoint.credential_reference_id: request.credential_secret_uri}
+    assert sorted(event.action for event in repository.audit_events.values()) == [
+        "credentialReference.recorded",
+        "mcpEndpoint.registered",
+    ]
+    [refused] = [result for result in results if isinstance(result, BaseException)]
+    assert isinstance(refused, ConflictError) and "already registered" in str(refused)
+    assert refused.details == {"id": endpoint.id, "name": endpoint.name}
+
+
+async def test_a_refused_registration_leaves_no_credential_behind(
+    fake_mcp: FakeMcpServer, mcp_repository: InMemoryMcpEndpointRepository
+) -> None:
+    service = build_mcp_service(fake_mcp, repository=mcp_repository)
+
+    with pytest.raises(ValidationError, match="not defined"):
+        await service.register(
+            ACTOR,
+            create(
+                credential_secret_uri="https://kv.vault.azure.net/secrets/mcp-token",
+                environment="unknown",
+            ),
+        )
+
+    assert mcp_repository.endpoints == {}
+    assert mcp_repository.credentials == {}
 
 
 async def test_a_managed_identity_server_presents_a_token_for_the_stated_audience(
@@ -410,6 +490,30 @@ async def test_a_secret_uri_cannot_be_set_on_a_server_that_uses_no_key(
                 {"credentialSecretUri": "https://kv.vault.azure.net/secrets/x"}
             ),
         )
+
+
+async def test_a_refused_update_keeps_the_secret_in_use(
+    fake_mcp: FakeMcpServer, mcp_repository: InMemoryMcpEndpointRepository
+) -> None:
+    service = build_mcp_service(fake_mcp, repository=mcp_repository)
+    endpoint = await service.register(
+        ACTOR, create(credential_secret_uri="https://kv.vault.azure.net/secrets/in-use")
+    )
+
+    with pytest.raises(ValidationError, match="no audience"):
+        await service.update(
+            ACTOR,
+            endpoint.id,
+            McpEndpointUpdate.model_validate(
+                {
+                    "credentialSecretUri": "https://kv.vault.azure.net/secrets/refused",
+                    "resourceAudience": "api://contoso-mcp",
+                }
+            ),
+        )
+
+    [credential] = mcp_repository.credentials.values()
+    assert str(credential.secret_uri) == "https://kv.vault.azure.net/secrets/in-use"
 
 
 async def test_deleting_a_server_removes_its_tools(
