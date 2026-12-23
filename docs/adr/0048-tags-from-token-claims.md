@@ -133,6 +133,8 @@ for each tag, which the workspace bills as ingestion.
   calls are refused while it runs. A model or pool on a gateway Azure runs then goes back to the policy
   it had, without the tag. An MCP server, or anything on a self-hosted gateway, refuses calls until the
   next Apply that succeeds, whatever made the last one fail.
+- Two tags can't share a name, whatever its case. Filters and reports show only the name, and a chargeback
+  has a column named for each static tag, which a reader that goes by header would lose if two matched.
 - Cleaning can merge values: "R&D" and "R D" are both `r-d`. A value written only in letters outside
   A-Z is `other`. An allowed-values list avoids both.
 - An older release never reads the tenant's tags or the new summaries, which are documents of their own. It can't read a

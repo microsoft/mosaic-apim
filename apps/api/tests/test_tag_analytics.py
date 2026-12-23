@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from mosaic_api.integrations.loganalytics import calls_query, runtime_calls_query
 from mosaic_api.integrations.loganalytics.kql import QueryWindow
+from mosaic_api.services.analytics.export import COLUMNS
 from mosaic_api.services.analytics.tags import beyond
 from mosaic_api.services.usage_rollup import DayFold, LinkResolver, bounded_tags, fold_month
 from mosaic_api.tags import TagRules, TagSettings, tag_settings_id
@@ -264,6 +265,33 @@ async def test_the_chargeback_gains_a_column_for_each_tag_set_by_hand(harness: H
     assert {row["Tag: Program"] for row in after if row["Cost center"] != "RES"} == {""}
     # The same rows and the same costs, with one more thing said about each.
     assert [{k: v for k, v in row.items() if k != "Tag: Program"} for row in after] == before
+
+
+async def test_a_reader_that_goes_by_header_finds_every_tag(harness: Harness) -> None:
+    """``csv.DictReader`` keeps only the last of two columns with one name, without saying so."""
+
+    await _charge_research(harness)
+    use = {"cost_center_id": RESEARCH}
+    values = {"Team": "blue", "Team, west": "green", 'The "A" team': "red", "=Team": "grey"}
+    await _define(harness, DEPARTMENT, *(
+        {"key": f"t{number}", "label": label, "source": "static", "uses": [{**use, "value": value}]}
+        for number, (label, value) in enumerate(values.items())
+    ))
+    rows = [row for row in _export(harness, "chargeback") if row["Cost center"] == "RES"]
+    assert rows
+    for row in rows:
+        assert {label: row[f"Tag: {label}"] for label in values} == values
+
+
+@pytest.mark.parametrize("view", list(COLUMNS))
+async def test_no_export_has_two_columns_with_one_header(harness: Harness, view: str) -> None:
+    await _tagged(harness)
+    response = harness.client.get(
+        "/api/v1/analytics/export", params={"view": view, "range": "30d"}
+    )
+    assert response.status_code == 200, response.text
+    headers = next(csv.reader(io.StringIO(response.text.lstrip("\ufeff"))))
+    assert len(headers) == len(set(headers)) > 0
 
 
 # -- a self-hosted gateway -------------------------------------------------------------------------

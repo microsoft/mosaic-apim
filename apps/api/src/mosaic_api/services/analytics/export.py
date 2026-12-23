@@ -205,7 +205,8 @@ COLUMNS: dict[ExportView, list[tuple[str, str]]] = {
         ("Endpoint", "endpoint_name"),
         ("Model", "model_name"),
         ("Model version", "model_version"),
-        ("Cloud", "cloud_label"),
+        # The export adds "Cloud", the cloud's code, to every view.
+        ("Cloud name", "cloud_label"),
         ("Deployment type", "deployment_type"),
         ("Region", "region"),
         ("Charged by", "pricing"),

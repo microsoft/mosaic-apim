@@ -14,6 +14,7 @@ hold the two to the same answer.
 """
 
 import re
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Literal, Protocol, Self
 
@@ -97,6 +98,12 @@ def _same_ignoring_case(text: str) -> str:
     return "".join(upper if len(upper := letter.upper()) == 1 else letter for letter in text)
 
 
+def _same_name(label: str) -> str:
+    """A tag's name as people tell names apart: not by case, or by how an accent is encoded."""
+
+    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", label).casefold())
+
+
 # -- what an administrator sets ------------------------------------------------------------------
 
 
@@ -173,6 +180,14 @@ class TagDefinition(MosaicModel):
     # Empty when any value is allowed, once cleaned.
     values: list[TagAllowedValue] = Field(default_factory=list, max_length=MAX_ALLOWED_VALUES)
 
+    @field_validator("label")
+    @classmethod
+    def readable(cls, value: str) -> str:
+        name = " ".join(value.split())
+        if not name or not name.isprintable():
+            raise ValueError("A tag's name must be printable text")
+        return name
+
     @model_validator(mode="after")
     def fits_its_source(self) -> Self:
         if len({use.place for use in self.uses}) != len(self.uses):
@@ -232,6 +247,13 @@ class TagRules(MosaicModel):
     def fits_together(self) -> Self:
         if len({item.key for item in self.definitions}) != len(self.definitions):
             raise ValueError("Each tag has its own key")
+        # Reports, filters and a chargeback's column headers show only the name.
+        names: dict[str, str] = {}
+        for item in self.definitions:
+            name = _same_name(item.label)
+            if name in names:
+                raise ValueError(f"Two tags are named {names[name]}. Give each its own name")
+            names[name] = item.label
         if sum(item.source == "claim" for item in self.definitions) > MAX_CLAIM_TAGS:
             raise ValueError(f"At most {MAX_CLAIM_TAGS} tags can come from the caller's token")
         if sum(len(item.uses) for item in self.definitions) > MAX_USES:

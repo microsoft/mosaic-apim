@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cleanTag, newTag, placeKey, publicationLink, tagFilterLabel, tagFilterValues, tagKey, tagProblem, tagStatus, tagsOn } from './tags'
+import { cleanTag, newTag, placeKey, publicationLink, tagFilterLabel, tagFilterValues, tagKey, tagNamed, tagProblem, tagStatus, tagsOn } from './tags'
 import type { TagDefinition, TagSettings } from './types'
 
 const tag = (value: Partial<TagDefinition>): TagDefinition => ({ ...newTag(), key: 'department', label: 'Department', claim: 'department', ...value })
@@ -18,6 +18,15 @@ describe('tagKey', () => {
     expect(tagKey('A very long name for a tag indeed', new Set())).toMatch(/^[a-z][a-z0-9_-]{0,23}$/)
     expect(tagKey('Team', new Set(['team', 'team-2']))).toBe('team-3')
     expect(tagKey('abcdefghijklmnopqrstuvwxyz', new Set(['abcdefghijklmnopqrstuvwx']))).toBe('abcdefghijklmnopqrstuv-2')
+  })
+})
+
+describe('tagNamed', () => {
+  it('finds a tag people would read as having the same name', () => {
+    const others = [tag({}), tag({ key: 'team', label: 'Équipe' })]
+    for (const label of ['Department', ' DEPARTMENT ', 'department']) expect(tagNamed(label, others)?.key).toBe('department')
+    expect(tagNamed('E\u0301quipe', others)?.key).toBe('team')
+    for (const label of ['', ' ', 'Departments', 'Equipe']) expect(tagNamed(label, others)).toBeUndefined()
   })
 })
 

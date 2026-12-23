@@ -152,6 +152,30 @@ def test_the_tenant_has_a_limited_number_of_tags() -> None:
         TagRules(definitions=[claim_tag("same"), static_tag("same")])
 
 
+@pytest.mark.parametrize(
+    "again",
+    ["Team", "TEAM", " Team ", "\uff34eam"],
+    ids=["same", "case", "spaces", "wide letter"],
+)
+def test_two_tags_cannot_share_a_name(again: str) -> None:
+    """Reports, filters and exported columns show the name and not the key."""
+
+    for other in (static_tag("squad", label=again), claim_tag("squad", label=again)):
+        with pytest.raises(ValueError, match="Two tags are named Team"):
+            TagRules(definitions=[static_tag("team", label="Team"), other])
+
+
+def test_a_name_is_tidied_and_has_something_to_read() -> None:
+    assert TagDefinition.model_validate(static_tag(label="  Cost \n type ")).label == "Cost type"
+    # The same letter, written as one character and as two.
+    for one, two in (("Equip\u00e9", "Equipe\u0301"), ("STRASSE", "stra\u00dfe")):
+        with pytest.raises(ValueError, match="Two tags are named"):
+            TagRules(definitions=[static_tag("a", label=one), static_tag("b", label=two)])
+    for label in ("  ", "\u200b", "Team\x07"):
+        with pytest.raises(ValueError, match="printable"):
+            TagDefinition.model_validate(static_tag(label=label))
+
+
 def test_a_trace_is_read_back_without_anything_the_policy_could_not_write() -> None:
     assert read_tags("") == {}
     assert read_tags("department:finance,app:0-9._x") == {"department": "finance", "app": "0-9._x"}

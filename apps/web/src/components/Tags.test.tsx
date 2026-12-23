@@ -170,6 +170,23 @@ describe('Tags', () => {
     await waitFor(() => expect(saved().definitions.map((tag) => tag.key)).toEqual(['department']))
   })
 
+  it('refuses a name another tag has, whatever its case, but keeps a tag its own', async () => {
+    api.getTags.mockResolvedValue(some)
+    const user = open()
+    await user.click(await screen.findByRole('button', { name: 'Edit Department' }))
+    const name = screen.getByRole('textbox', { name: 'Name' })
+    const save = screen.getByRole('button', { name: 'Save tag' })
+    expect(save).toBeEnabled()
+    await user.clear(name)
+    await user.type(name, 'PROGRAM')
+    expect(screen.getByText('Another tag is already named Program. Choose a different name.')).toBeVisible()
+    expect(name).toBeInvalid()
+    expect(save).toBeDisabled()
+    await user.type(name, 's')
+    expect(screen.queryByText(/already named/)).not.toBeInTheDocument()
+    expect(save).toBeEnabled()
+  })
+
   it('offers to reload when someone else changed the tags', async () => {
     api.getTags.mockResolvedValue(some)
     api.updateTags.mockRejectedValue(new ApiError('The tags changed since you opened them.', 409, { details: { reason: 'tagsChanged' } }))

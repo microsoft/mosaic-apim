@@ -30,6 +30,7 @@ import {
   placeKey,
   publicationLink,
   tagKey,
+  tagNamed,
   tagProblem,
   tagStatus,
   tagsUpdate,
@@ -205,9 +206,10 @@ function TagEditor({ initial, settings, groups, pending, onDirty, onCancel, onSa
   const personal = token && Boolean(tag.claim?.trim()) && !refused && Boolean(preview.data?.personal)
   const needsOptIn = personal && !settings.personalClaimsAllowed
   const problem = tagProblem(tag)
+  const namesake = tagNamed(tag.label, settings.definitions.filter((item) => item.key !== initial?.key))
   return <div className={styles.editor} role="group" aria-label={initial ? `Edit ${initial.label}` : 'New tag'}>
     <div className={styles.row}>
-      <Field label="Name"><Input value={tag.label} maxLength={80} onChange={(_, data) => change({ label: data.value })} /></Field>
+      <Field label="Name" validationMessage={namesake && `Another tag is already named ${namesake.label}. Choose a different name.`}><Input value={tag.label} maxLength={80} onChange={(_, data) => change({ label: data.value })} /></Field>
       <Field label="Where the value comes from">
         <Select value={tag.source} onChange={(_, data) => change({ source: data.value as TagDefinition['source'], uses: [] })}>
           <option value="claim">The caller&apos;s sign-in token</option>
@@ -254,7 +256,7 @@ function TagEditor({ initial, settings, groups, pending, onDirty, onCancel, onSa
     </details>}
     {full && <Text>{count(MAX_TOKEN_TAGS, 'tag')} already come from the token, which is the most there can be.</Text>}
     <div className={styles.actions}>
-      <Button appearance="primary" disabled={pending || Boolean(problem) || Boolean(refused) || full || (needsOptIn && !allowPersonal)}
+      <Button appearance="primary" disabled={pending || Boolean(problem) || Boolean(namesake) || Boolean(refused) || full || (needsOptIn && !allowPersonal)}
         onClick={() => onSave(cleanTag({ ...tag, key }), needsOptIn && allowPersonal)}>{initial ? 'Save tag' : 'Add tag'}</Button>
       <Button disabled={pending} onClick={onCancel}>Cancel</Button>
       {problem && tag.label.trim() && <Text size={200} className={styles.muted}>{problem}</Text>}

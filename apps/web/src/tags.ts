@@ -52,6 +52,13 @@ export function cleanTag(tag: TagDefinition): TagDefinition {
   }
 }
 
+const sameName = (label: string) => label.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
+
+/** The other tag with this name, if there is one. Reports, filters and exports show only the name. */
+export function tagNamed(label: string, others: TagDefinition[]) {
+  return label.trim() ? others.find((item) => sameName(item.label) === sameName(label)) : undefined
+}
+
 /** What stops a tag from being saved, or null. The API checks everything again. */
 export function tagProblem(tag: TagDefinition) {
   if (!tag.label.trim()) return 'Give the tag a name.'

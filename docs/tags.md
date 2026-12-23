@@ -37,7 +37,8 @@ imported can have static tags, but none from the token, because MOSAIC doesn't w
 You need the administrator role.
 
 1. Open **Cost centers > Tags** and choose **Add a tag**.
-2. Name it, and choose where its value comes from.
+2. Name it, and choose where its value comes from. Two tags can't share a name, even in a different case,
+   because reports, filters and exported columns show only the name.
    - **The caller's sign-in token:** enter the claim's exact name. Choose **Every call**, or the cost
      centers, models and MCP servers to record it for. Use **Try a value** to see what a value from your
      tokens would be recorded as.
