@@ -1461,8 +1461,12 @@ class VertexConfiguration(MosaicModel):
     def sign_in(self) -> str:
         """The sign-in this configuration can do, for the publication gate to judge."""
 
+        from mosaic_api.integrations.entra_audiences import is_entra_token_exchange
+
         if self.auth_mode == "workloadIdentityFederation" and self.entra_audience is None:
             return "incompleteFederation"
+        if self.entra_audience is not None and is_entra_token_exchange(self.entra_audience):
+            return "refusedAudience"
         return self.auth_mode
 
 
@@ -4489,6 +4493,7 @@ class ModelEndpointCreate(MosaicModel):
         if self.self_hosted is not None:
             return self._validate_self_hosted(self.self_hosted)
         if self.provider == ModelProvider.GOOGLE_VERTEX or self.compatible_chat:
+            from mosaic_api.integrations.entra_audiences import FEDERATION_AUDIENCE_REFUSED
             from mosaic_api.integrations.generative_protocols import (
                 VERTEX_ORIGIN,
                 admit_custom_chat_url,
@@ -4514,6 +4519,8 @@ class ModelEndpointCreate(MosaicModel):
                         "Federation needs entraAudience: the Microsoft Entra application ID URI "
                         "your Google identity provider accepts, such as api://<application ID>"
                     )
+                if self.vertex.sign_in() == "refusedAudience":
+                    raise ValueError(FEDERATION_AUDIENCE_REFUSED)
                 if needs_secret != (self.credential_secret_uri is not None):
                     raise ValueError("Key modes require credentialSecretUri; WIF must omit it")
             else:

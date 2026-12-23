@@ -24,6 +24,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from urllib.parse import urlencode, urlsplit
 
+from mosaic_api.integrations.entra_audiences import require_federation_audience
+
 SUBJECT_VARIABLE = "mosaic-exchange-subject"
 TOKEN_VARIABLE = "mosaic-exchange-token"
 _REPLY_VARIABLE = "mosaic-exchange-reply"
@@ -95,6 +97,8 @@ def _validate(exchange: TokenExchange) -> None:
 
     if not _AUDIENCE.fullmatch(exchange.entra_audience):
         raise ValueError("The Microsoft Entra application ID URI must look like api://<id>")
+    # Checked again here, so a record saved before this rule is held to it too.
+    require_federation_audience(exchange.entra_audience)
     if not exchange.steps or exchange.lifetime_seconds <= EXPIRY_MARGIN_SECONDS:
         raise ValueError("A token exchange needs a step and a token that outlives its margin")
     for step in exchange.steps:

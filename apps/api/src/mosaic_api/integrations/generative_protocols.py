@@ -18,6 +18,8 @@ from urllib.parse import urlencode, urlsplit
 
 from PIL import Image, UnidentifiedImageError
 
+from mosaic_api.integrations.entra_audiences import FEDERATION_AUDIENCE_REFUSED
+
 CONTRACT_VERSION = "2026-12-22"
 VERTEX_ORIGIN = "https://aiplatform.us.rep.googleapis.com"
 VERTEX_MODEL = "gemini-3.8-flash"
@@ -268,6 +270,10 @@ MISSING_ENTRA_AUDIENCE = (
     "again with its Microsoft Entra application ID URI."
 )
 
+REFUSED_ENTRA_AUDIENCE = (
+    f"{FEDERATION_AUDIENCE_REFUSED} Remove this endpoint and register it again with that ID URI."
+)
+
 
 def publication_blockers(
     provider: str, sign_in: str | None = None, protection: str | None = None
@@ -282,6 +288,8 @@ def publication_blockers(
     unsupported: tuple[str, ...] = ()
     if provider == "googleVertex" and sign_in == "incompleteFederation":
         unsupported = (MISSING_ENTRA_AUDIENCE,)
+    elif provider == "googleVertex" and sign_in == "refusedAudience":
+        unsupported = (REFUSED_ENTRA_AUDIENCE,)
     elif provider == "googleVertex" and sign_in not in {None, "workloadIdentityFederation"}:
         unsupported = (UNSUPPORTED_VERTEX_AUTH,)
     where = "real" if protection is None else "self-hosted"

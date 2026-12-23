@@ -32,6 +32,12 @@ audience, one or two fixed HTTPS calls, and which field of each answer holds the
 It runs after MOSAIC's authorization and limits, so a refused call never reaches the provider. The
 gateway's Entra token goes only to the exchange address, never to the model.
 
+The Entra audience is the application ID URI of an app registration made for that provider. Entra's own
+token-exchange audience, `api://AzureADTokenExchange` in any Azure cloud, is refused: a token for it could
+be used to sign in to Entra. `integrations/entra_audiences.py` holds that rule, and sign-in to MCP servers
+uses it too. It's checked at registration, and again when the policy is written, so an endpoint saved
+before the rule can't be published. Its review says to register it again.
+
 ### Where it goes
 
 The exchange is in the API policy, straight after the line that includes MOSAIC's policy fragment.
