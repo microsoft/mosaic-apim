@@ -253,6 +253,7 @@ class ApimWriter:
         subscription_required: bool,
         description: str,
         use_default_subscription_key_names: bool = False,
+        subscription_key_names: dict[str, str] | None = None,
     ) -> JsonObject | None:
         """Create the API with no ``serviceUrl``.
 
@@ -270,6 +271,8 @@ class ApimWriter:
         }
         if use_default_subscription_key_names:
             properties["subscriptionKeyParameterNames"] = dict(DEFAULT_SUBSCRIPTION_KEY_NAMES)
+        elif subscription_key_names is not None:
+            properties["subscriptionKeyParameterNames"] = dict(subscription_key_names)
         return await self._put(f"apis/{name}", {"properties": properties})
 
     async def delete_api(self, name: str) -> bool:

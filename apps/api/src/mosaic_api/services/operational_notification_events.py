@@ -9,6 +9,7 @@ from mosaic_api.notifications import (
     NotificationTemplateData,
 )
 from mosaic_api.services.notification_events import build_notification_event
+from mosaic_api.services.publishing import EARLIER_ACCESS_IN_FORCE
 
 _PUBLISH_FAILURES = {"failed", "rolledBack", "rollbackFailed", "interrupted"}
 
@@ -24,6 +25,7 @@ def publish_run_event(
     failed = run.status in _PUBLISH_FAILURES
     if not failed and not (run.status == "succeeded" and recovered):
         return None
+    in_force = next((e for e in run.errors if e.startswith(EARLIER_ACCESS_IN_FORCE)), None)
     recovery_required = run.status in {"rollbackFailed", "interrupted"}
     event_type = (
         NotificationEventType.RECOVERY_REQUIRED
@@ -53,6 +55,8 @@ def publish_run_event(
                 "A gateway apply needs explicit recovery. Open the affected resource's run "
                 "before making further changes."
                 if recovery_required
+                else f"{in_force} Review the affected resource's run and plan."
+                if failed and in_force
                 else "A gateway apply failed. Review the affected resource's run and plan."
                 if failed
                 else "A gateway apply succeeded after a previously recorded issue."

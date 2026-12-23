@@ -136,13 +136,41 @@ explains a failed operation, or refuses a request outright, the step's error car
 code, message and most specific detail, such as a validation error naming the policy element, line
 and column. It is bounded in length and never includes policy markup. An update API Management
 rejects after accepting it leaves the previous content in place and fails its step, so it is never
-reported as applied: a re-applied publication rolls back, and a failed governed apply denies access,
-then restores only the last safe access. If a step fails, MOSAIC reverses the completed steps and
+reported as applied: a re-applied publication rolls back, and a failed governed apply puts back
+[what callers had](#when-a-governed-apply-fails). If a step fails, MOSAIC reverses the completed steps and
 deletes **only** resources that run created — ownership is recorded at the moment of the write,
 never inferred from a name, so a product that merely matches a MOSAIC name is never destroyed. A
 resource MOSAIC replaced rather than created is not reverted, because the previous content was never
 stored; those are named in the run instead. If the rollback itself fails, the run reports
 `rollbackFailed` and lists exactly what was left behind.
+
+### When a governed apply fails
+
+A governed apply to a published model refuses every call while it changes the policy. Before its first write,
+MOSAIC reads what is live: the policy, the settings it relies on, and which keys are active. If the apply then
+fails, the people the plan doesn't remove get back the access they had, even when API Management refuses
+everything MOSAIC's new version writes. The run's last line says which of these happened:
+
+| What failed | What callers are left with |
+| --- | --- |
+| Something before MOSAIC changed the model | What they had. Nothing was written |
+| Any later step, when the plan removes nobody | What they had. MOSAIC puts back the policy that was live, and nothing the plan adds or changes is in force. A model that wasn't governed yet goes back to being open |
+| Any later step, when the plan removes someone | Everyone else has what they had. MOSAIC first tries a policy without the people being removed. If API Management refuses that too, the old policy goes back |
+| The same, when nobody else has access | Every call is refused if API Management takes no new policy |
+| The old policy can't go back either | Every call is refused and keys are suspended, until an apply succeeds |
+
+**If the old policy goes back, someone the plan removes can keep access for a while.** Their key stays suspended,
+but a Microsoft Entra token still works until an apply succeeds. The run names them, the model shows how many there
+are until an apply succeeds, administrators get it in the failed-apply notification, and the audit log keeps it as
+`publication.earlierAccessPutBack`. Fix the cause and apply again soon.
+
+Until an apply succeeds, the console shows the model as **Rolled back**, and nobody can create, show or replace a
+key for it. People who already have a key or a token aren't affected.
+
+MOSAIC holds the old policy only in memory, for that one run. If MOSAIC itself stops part-way, the model stays as
+the gateway has it until you [recover it](access.md#recovering-an-interrupted-operation), which refuses every call.
+Models on a self-hosted gateway, [pools](model-pools.md#applying-access-safely) and MCP servers don't put the old
+policy back.
 
 Unpublishing runs the same machinery over the tracked resources in reverse, so a fragment is removed
 before the backend it routes to. A publication that still owns API Management resources cannot be

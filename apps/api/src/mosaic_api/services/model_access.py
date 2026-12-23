@@ -729,26 +729,19 @@ def portal_mcp_connection(connection: McpConnection) -> PortalMcpConnection:
 def safe_access_snapshot(
     publication: Publication, target: ModelAccessSnapshot
 ) -> ModelAccessSnapshot:
-    """Intersect old and reviewed intent: recovery may restrict access, never introduce it."""
+    """What was applied, less the grants the reviewed plan ends. It never introduces access.
+
+    A grant the plan only changes keeps what it had, such as its old limits, so a failed apply
+    doesn't cost anyone access they were meant to keep.
+    """
 
     previous = publication.applied_access
     if previous is None or publication.access_state == "unknown":
         return denied_access_snapshot(target)
-    targets = {grant.entitlement_id: grant for grant in target.grants}
-    limits_unchanged = previous.publication_enforcement == target.publication_enforcement
+    ended = ended_grants(previous, target)
     grants = [
         grant.model_copy(
-            update={
-                "enabled": bool(
-                    limits_unchanged
-                    and grant.enabled
-                    and (current := targets.get(grant.entitlement_id)) is not None
-                    and current.enabled
-                    and current.intent_digest == grant.intent_digest
-                    and current.object_id == grant.object_id
-                    and current.subject == grant.subject
-                )
-            }
+            update={"enabled": grant.enabled and grant.entitlement_id not in ended}
         )
         for grant in previous.grants
     ]
@@ -766,9 +759,29 @@ def safe_access_snapshot(
         audience=previous.audience,
         publication_enforcement=previous.publication_enforcement,
         grants=grants,
-        # A grant whose cost center's pool changed has a changed intent, so it's off above.
         pools=previous.pools,
         tags=previous.tags,
+    )
+
+
+def ended_grants(
+    previous: ModelAccessSnapshot | None, target: ModelAccessSnapshot
+) -> frozenset[str]:
+    """The applied grants a reviewed plan takes away, or gives to someone else."""
+
+    if previous is None:
+        return frozenset()
+    kept = {
+        (grant.entitlement_id, grant.object_id, grant.subject.kind, grant.subject.id)
+        for grant in target.grants
+        if grant.enabled
+    }
+    return frozenset(
+        grant.entitlement_id
+        for grant in previous.grants
+        if grant.enabled
+        and (grant.entitlement_id, grant.object_id, grant.subject.kind, grant.subject.id)
+        not in kept
     )
 
 

@@ -265,3 +265,39 @@ is introduced. New key creation/reveal checks eligibility. Removing a member doe
 issued tokens or copied keys: token expiry/propagation and explicit individual-key recheck and
 revoke/apply are separate. No directory watcher, immediate JWT revocation, or CAE is promised.
 Government is outside this new workflow.
+
+## Amendment 2026-12-23: A failed apply puts back what was live
+
+A governed apply refuses every call while it runs. When it failed, MOSAIC rendered the last safe access again,
+with the same code whose policy the gateway might just have refused. The gateway then refused that too, and the
+model refused every call until some apply succeeded. A new version of MOSAIC that writes a policy one gateway
+doesn't accept would have cut off every caller of every governed model it was applied to.
+
+**One person's removal never takes a model from everyone else.** The maintainer decided this on 23 December
+2026, because one person's removal shouldn't disrupt everyone. It replaces "Cleanup must not restore a revoked grant"
+above, for the one case where the gateway accepts no policy that leaves the person out.
+
+- **MOSAIC reads what is live before its first write:** the policy and fragment, the API's settings, the backend's
+  address, the key reference, and each key's state. An apply that fails before it changes the model leaves it alone.
+- **A plan that removes nobody** puts that back. A grant the plan only changes, such as its limits, counts as kept.
+- **A plan that removes someone** first serves everyone else with a policy rendered without them. Only if that fails
+  does the old policy go back. The person's key stays suspended either way, because keys don't depend on the policy.
+  Their Entra token works until an apply succeeds.
+- **Nobody can take that removal as done.** The run names the people, and the model says how many there are until
+  an apply succeeds. The failed-apply notification says the same, and the audit log keeps who they were.
+- **If the plan leaves nobody with access,** the old policy never goes back. Refusing every call then costs nobody
+  access they were meant to keep.
+- **If nothing can go back,** the model refuses every call, as before, and the run says that plainly.
+- **The old text is held in memory for one run** and never stored, logged or returned, so ADR 0004's rule stands.
+  Typed snapshots are still the only record of applied access.
+- **Text that was read can be written back.** API Management accepts it and returns it unchanged
+  ([the check](../verification.md#putting-a-policy-back)).
+
+**What we didn't choose.** Staying refused whenever a plan removes someone is stricter, but one removal could stop
+everyone. Putting the old policy back first, even for a removal, is simpler, but gives the person access back when
+the gateway would have accepted leaving them out. Versioned fragments would survive MOSAIC stopping part-way, but
+change what every publication owns.
+
+This covers models on a gateway that Azure runs. A model on a self-hosted gateway stays refused, because its old
+policy would need its proof again. Pools and MCP servers keep their own recovery for now. If MOSAIC stops part-way,
+the copy in memory is lost, and explicit recovery still refuses every call.

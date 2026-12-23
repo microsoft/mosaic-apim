@@ -365,6 +365,8 @@ class FakeApim:
         self.written: dict[str, dict[str, Any]] = {}
         self.write_failures: dict[str, int] = {}
         self.write_failures_after: dict[str, tuple[int, int]] = {}
+        # Policy text API Management refuses, by resource, wherever a write contains it.
+        self.refused_text: dict[str, str] = {}
         # The error object a refused write's body carries, as Azure says why it refused it.
         self.write_errors: dict[str, dict[str, Any]] = {}
         # A resource removed just before another is written, as if someone else had deleted it.
@@ -424,6 +426,15 @@ class FakeApim:
         self.write_failures[path_suffix] = status_code
         if error is not None:
             self.write_errors[path_suffix] = error
+
+    def refuse_policy_containing(self, path_suffix: str, text: str) -> None:
+        """Refuse a policy for what it says, and accept any other, as API Management does.
+
+        ``fail_write`` refuses every write of a resource, so it would also refuse the policy that
+        was there before.
+        """
+
+        self.refused_text[path_suffix] = text
 
     def fail_write_after(
         self, path_suffix: str, successful_writes: int, status_code: int = 500
@@ -678,6 +689,19 @@ class FakeApim:
                 status_code = None
         else:
             status_code = failures.get(suffix)
+        refused_text = self.refused_text.get(suffix)
+        if refused_text is not None and request.method == "PUT":
+            sent = self._policy_xml(json.loads(request.content))
+            if refused_text in sent:
+                return httpx.Response(
+                    400,
+                    json={
+                        "error": {
+                            "code": "ValidationError",
+                            "message": "One or more fields contain incorrect values:",
+                        }
+                    },
+                )
         if status_code is not None:
             headers = {"Retry-After": "0"} if status_code == 429 else {}
             error = (self.write_errors.get(suffix) if request.method == "PUT" else None) or {
