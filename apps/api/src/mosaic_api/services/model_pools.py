@@ -243,7 +243,7 @@ from mosaic_api.services.publishing import (
     RecoveryJournal,
 )
 from mosaic_api.services.publishing import _merge_resources as _merge_resources
-from mosaic_api.services.self_hosted import same_policy
+from mosaic_api.services.self_hosted import refuses_every_call
 from mosaic_api.services.tags import load_tags
 from mosaic_api.tags import applied_tags
 
@@ -4911,10 +4911,7 @@ class ModelPoolService:
             return None, "unpublished"
         policy = await client.get_api_policy(pool.api_name, strict=True)
         fragment = await client.get_policy_fragment(pool.fragment_name, strict=True)
-        if any(
-            document is not None and same_policy(document, denied)
-            for document, denied in ((policy, DENY_ALL_POLICY), (fragment, DENY_ALL_FRAGMENT))
-        ):
+        if refuses_every_call(policy) or refuses_every_call(fragment):
             return None, "refusing"
         if policy is None or fragment is None or not all(
             self._owns(pool, kind, name)
@@ -5376,7 +5373,14 @@ class ModelPoolService:
             put_back=put_back,
         )
         if put_back:
-            await self._audit_put_back(pool, run, ended, keys)
+            try:
+                await self._audit_put_back(pool, run, ended, keys)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                # The run keeps the same facts. Losing access over a missing event helps nobody.
+                logger.exception("put_back_not_audited", pool_id=pool.id)
+                errors.append(f"The audit log has no record of this: {type(error).__name__}.")
         if denied:
             # Usage is charged by what the gateway enforces now, whichever that is.
             await self._project_bindings(pool, previous if put_back else safe, run)

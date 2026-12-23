@@ -245,15 +245,22 @@ def decorate_pool_entitlement(
 def safe_pool_access_snapshot(pool: ModelPool, target: PoolAccessSnapshot) -> PoolAccessSnapshot:
     """What was applied, less the grants the reviewed plan ends. It never introduces access.
 
-    A grant the plan only changes keeps what it had, as in ``safe_access_snapshot``.
+    A grant the plan only changes keeps what it had, and its key is on only if both snapshots
+    allow it, as in ``safe_access_snapshot``.
     """
 
     previous = pool.applied_access
     if previous is None or pool.access_state == "unknown":
         return denied_pool_access_snapshot(target)
     ended = ended_pool_grants(previous, target)
+    keys_off = {grant.entitlement_id for grant in target.grants if not grant.keys_allowed}
     grants = [
-        grant.model_copy(update={"enabled": grant.enabled and grant.entitlement_id not in ended})
+        grant.model_copy(
+            update={
+                "enabled": grant.enabled and grant.entitlement_id not in ended,
+                "keys_allowed": grant.keys_allowed and grant.entitlement_id not in keys_off,
+            }
+        )
         for grant in previous.grants
     ]
     return PoolAccessSnapshot(

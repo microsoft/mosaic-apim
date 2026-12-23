@@ -423,12 +423,9 @@ async def test_a_plan_that_turns_off_every_way_to_sign_in_never_puts_access_back
     assert pool.key(kept_key) == "suspended"
 
 
-async def test_a_cost_center_that_turns_keys_off_leaves_nobody_to_put_back(pool: Pool) -> None:
-    await pool.create("aoai-east", settings=KEYS_ONLY)
-    _, _, key = await pool.grant("Ada")
-    await pool.publish(key)
-    record = await pool.record()
-    estate = pool.estate
+async def _keys_off(estate: GovernedEstate) -> None:
+    """Turn keys off for the cost center every grant here uses."""
+
     book = CostCenterService(
         estate.cost_centers,
         directory_repository=estate.directory,
@@ -443,6 +440,48 @@ async def test_a_cost_center_that_turns_keys_off_leaves_nobody_to_put_back(pool:
         ),
     )
     await book.update_cost_center(ACTOR, GENERAL, CostCenterUpdate(keys_allowed=False))
+
+
+async def test_a_kept_persons_key_that_the_plan_turns_off_stays_off(pool: Pool) -> None:
+    removed, _, kept_key, before = await _two(pool)
+    await pool.remove(removed)
+    await _keys_off(pool.estate)
+    _, newcomer_id, _ = await pool.grant("Lin")
+    pool.refuse(before.record, newcomer_id)
+
+    run = await pool.apply()
+
+    assert "only the grants this plan keeps have access" in run.errors[-1]
+    now = await pool.record()
+    assert now.applied_access
+    assert [g.keys_allowed for g in now.applied_access.grants if g.enabled] == [False]
+    assert pool.key(kept_key) == "suspended"
+
+
+async def test_a_missing_audit_event_does_not_cost_anyone_access(
+    pool: Pool, upgrade: Callable[[], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, _, _, before = await _two(pool)
+    upgrade()
+    pool.refuse(before.record, UPGRADED)
+
+    async def unavailable(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("audit storage unavailable")
+
+    monkeypatch.setattr(pool.estate.service, "_audit_put_back", unavailable)
+
+    run = await pool.apply()
+
+    await pool.put_back(before, run)
+    assert "The audit log has no record of this: RuntimeError." in run.errors
+
+
+async def test_a_cost_center_that_turns_keys_off_leaves_nobody_to_put_back(pool: Pool) -> None:
+    await pool.create("aoai-east", settings=KEYS_ONLY)
+    _, _, key = await pool.grant("Ada")
+    await pool.publish(key)
+    record = await pool.record()
+    await _keys_off(pool.estate)
     pool.apim.fail_write(f"products/{record.product_name}")
 
     run = await pool.apply()
@@ -453,11 +492,22 @@ async def test_a_cost_center_that_turns_keys_off_leaves_nobody_to_put_back(pool:
     assert pool.key(key) == "suspended"
 
 
-async def test_a_pool_an_administrator_shut_by_hand_is_never_reopened(pool: Pool) -> None:
-    _, _, _, before = await _two(pool)
+BY_HAND = (
+    "<policies><inbound><base/><return-response><set-status code='503' reason='Closed for now'/>"
+    "</return-response></inbound><backend><base/></backend><outbound><base/></outbound>"
+    "<on-error><base/></on-error></policies>"
+)
+
+
+@pytest.mark.parametrize("shut", [DENY_ALL_POLICY, BY_HAND], ids=["as MOSAIC does", "other words"])
+async def test_a_pool_an_administrator_shut_by_hand_is_never_reopened(
+    pool: Pool, shut: str
+) -> None:
+    removed, _, _, before = await _two(pool)
     path = f"apis/{before.record.api_name}/policies/policy"
     # MOSAIC's record still says that people have access.
-    pool.apim.written[path]["properties"]["value"] = DENY_ALL_POLICY
+    pool.apim.written[path]["properties"]["value"] = shut
+    await pool.remove(removed)
     pool.apim.fail_write(f"products/{before.record.product_name}")
 
     run = await pool.apply()
