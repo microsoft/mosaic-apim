@@ -8,6 +8,7 @@ export function bedrockKey(changes: Partial<BedrockKey> = {}): BedrockKey {
   return {
     endpointId: 'endpoint_bedrock',
     status: 'current',
+    registeredAt: '2026-12-20T08:00:00Z',
     recordedSince: '2026-12-20T09:00:00Z',
     revision: 1,
     checkedAt: KEY_NOW,

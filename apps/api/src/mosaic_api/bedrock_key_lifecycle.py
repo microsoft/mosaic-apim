@@ -122,6 +122,8 @@ class GatewayKeyEvidence(MosaicModel):
     # What API Management said the last time a read failed, such as a permission problem.
     read_error: str | None = None
     observed_at: datetime | None = None
+    # When API Management last said what's published there. A look that failed doesn't move it.
+    settings_seen_at: datetime | None = None
     # Why MOSAIC couldn't ask API Management, when it couldn't.
     observe_error: str | None = None
     # What's published there names another Key Vault secret, or none, so nothing it reads is this
@@ -294,7 +296,6 @@ def passed_on(
     })
 
 
-_ABOUT_GATEWAYS = {BedrockKeyStatus.GATEWAY_ELSEWHERE, BedrockKeyStatus.GATEWAY_LATE}
 _ABOUT_THE_KEY = {
     BedrockKeyStatus.EXPIRED,
     BedrockKeyStatus.REFUSED,
@@ -313,15 +314,42 @@ def key_status(
     """
 
     status = _last_seen_status(record, now)
-    looked = record.observed_at is not None and now - record.observed_at < LOOK_LASTS
-    if status in _ABOUT_GATEWAYS:
-        known = looked
-    elif others_write and status in _ABOUT_THE_KEY:
-        # A look that couldn't see the vault doesn't say whether the key is still there.
-        known = looked and record.observe_error is None
-    else:
-        known = True
-    return status if known else BedrockKeyStatus.NEEDS_LOOK
+    # A look that couldn't see the vault doesn't say whether the key is still there.
+    if others_write and status in _ABOUT_THE_KEY and not (
+        _recent(record.observed_at, now) and record.observe_error is None
+    ):
+        return BedrockKeyStatus.NEEDS_LOOK
+    return status
+
+
+def _recent(seen_at: datetime | None, now: datetime) -> bool:
+    return seen_at is not None and now - seen_at < LOOK_LASTS
+
+
+def _gateways_status(record: BedrockKeyRecord, now: datetime) -> BedrockKeyStatus | None:
+    """What the gateways still owe, worst first. None once each is known to have read the key.
+
+    A warning counts only while its own gateway said so recently. Seeing the key, or another
+    gateway, says nothing new about this one.
+    """
+
+    pending = pending_gateways(record)
+    if record.key is None or not pending:
+        return None
+    warnings: dict[BedrockKeyStatus, bool] = {}
+    for item in pending:
+        limits = (refresh_deadline(item, record.key.stored_at), item.old_key_ends)
+        if item.needs_apply:
+            warning = BedrockKeyStatus.GATEWAY_ELSEWHERE
+        elif any(limit is not None and now >= limit for limit in limits):
+            warning = BedrockKeyStatus.GATEWAY_LATE
+        else:
+            continue
+        warnings[warning] = warnings.get(warning, False) or _recent(item.settings_seen_at, now)
+    for warning in (BedrockKeyStatus.GATEWAY_ELSEWHERE, BedrockKeyStatus.GATEWAY_LATE):
+        if warnings.get(warning):
+            return warning
+    return BedrockKeyStatus.NEEDS_LOOK if warnings else BedrockKeyStatus.WAITING_FOR_GATEWAY
 
 
 def _last_seen_status(record: BedrockKeyRecord, now: datetime) -> BedrockKeyStatus:
@@ -337,14 +365,8 @@ def _last_seen_status(record: BedrockKeyRecord, now: datetime) -> BedrockKeyStat
     safe = safe_until(key)
     if safe is not None and now >= safe:
         return BedrockKeyStatus.AT_RISK
-    if pending := pending_gateways(record):
-        if any(item.needs_apply for item in pending):
-            return BedrockKeyStatus.GATEWAY_ELSEWHERE
-        for item in pending:
-            limits = (refresh_deadline(item, key.stored_at), item.old_key_ends)
-            if any(limit is not None and now >= limit for limit in limits):
-                return BedrockKeyStatus.GATEWAY_LATE
-        return BedrockKeyStatus.WAITING_FOR_GATEWAY
+    if (owed := _gateways_status(record, now)) is not None:
+        return owed
     due = renew_at(key)
     if record.renews and record.failure is not None and record.failure.next_attempt_at is not None:
         return BedrockKeyStatus.RETRYING
@@ -400,9 +422,11 @@ class BedrockKeyView(MosaicModel):
     """A Bedrock endpoint's key as an administrator sees it. Times and outcomes only."""
 
     endpoint_id: str
-    # Which record this shows, by when it was made, and which save of it. Revisions count within
-    # one record: an endpoint that's removed and registered again starts another. Empty until the
-    # first save. ``checked_at`` is only the clock that times count from.
+    # What makes one view newer than another, in this order. An endpoint that's removed and
+    # registered again has the same ID, so ``registered_at`` tells the two apart. Then which record
+    # this shows, by when it was made, which is empty until the first save. Then which save of it.
+    # ``checked_at`` is only the clock that times count from.
+    registered_at: datetime
     recorded_since: datetime | None = None
     revision: int
     status: BedrockKeyStatus

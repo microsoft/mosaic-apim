@@ -118,6 +118,9 @@ RENEWAL_TAG = "mosaicRenewal"
 RENEWAL_MADE_TAG = "mosaicRenewalMade"
 # How long reading a key may take, sign-in included. Like a write, well under the lease's minute.
 READ_LIMIT_SECONDS = 20.0
+# How long renewing the leases may take, all of them together. The write that follows gets 30
+# seconds, so it ends before the first of them can.
+LEASE_LIMIT_SECONDS = 20.0
 _SAVE_ATTEMPTS = 4
 _PARALLEL_ENDPOINTS = 4
 # How a pool's last apply names each member it covered (``services.change_review``).
@@ -751,14 +754,18 @@ class BedrockKeyService:
     async def _keep(
         self, tenant_id: str, leases: tuple[tuple[str, str], ...], *, written: bool
     ) -> None:
-        """Hold the leases for another full minute, or stop if any of them was lost."""
+        """Hold the leases for another full minute, or stop if any of them was lost.
+
+        An answer that comes late may be about a lease that's nearly over, so it counts as lost.
+        """
 
         try:
-            for scope, owner in leases:
-                await self._gateways.renew_scope_lease(
-                    tenant_id, scope, owner, lease_seconds=SCOPE_LEASE_SECONDS
-                )
-        except ConflictError:
+            async with asyncio.timeout(LEASE_LIMIT_SECONDS):
+                for scope, owner in leases:
+                    await self._gateways.renew_scope_lease(
+                        tenant_id, scope, owner, lease_seconds=SCOPE_LEASE_SECONDS
+                    )
+        except (ConflictError, TimeoutError):
             raise _Overtaken(
                 "lease",
                 "Storing the key took too long, and someone may have changed this endpoint "
@@ -1154,7 +1161,7 @@ class BedrockKeyService:
         # A read counts only while what's published names this very secret. So every answer starts
         # from nothing proven, and only one that names it gives a read or keeps an earlier one.
         unproven = item.model_copy(update={
-            "observed_at": now, "observe_error": None,
+            "observed_at": now, "settings_seen_at": now, "observe_error": None,
             "other_secret": False, "fixed_version": False,
             "last_read_at": None, "read_error": None,
         })
@@ -1165,6 +1172,7 @@ class BedrockKeyService:
         named = _secret_named(vault.get("secretIdentifier"))
         if named is None or secret is None:
             return unproven.model_copy(update={
+                "settings_seen_at": item.settings_seen_at,
                 "observe_error": "This gateway didn't say which Key Vault secret it reads.",
             })
         # Key Vault doesn't tell upper case from lower in a secret's name.
@@ -1399,6 +1407,7 @@ class BedrockKeyService:
         others_write = switch in {RenewalSwitch.GOVERNMENT, RenewalSwitch.OWN_SECRET}
         return BedrockKeyView(
             endpoint_id=endpoint.id,
+            registered_at=endpoint.created_at,
             recorded_since=record.created_at if record.revision else None,
             revision=record.revision,
             status=key_status(record, now, others_write=others_write),

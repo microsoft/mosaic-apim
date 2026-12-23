@@ -1622,9 +1622,10 @@ class PricingService:
                     ),
                 )
         except _MaybeSavedError:
-            # If it was, it needs the credential.
             raise
-        except Exception:
+        except DomainError:
+            # Refused, so nothing needs the credential. After any other failure the connection may
+            # be stored, and then it does.
             if secret_id is not None:
                 await self._secret_store.delete(secret_id)
             raise
@@ -1789,7 +1790,7 @@ class PricingService:
                 )
         except _MaybeSavedError:
             raise
-        except Exception:
+        except DomainError:
             if new_secret_id is not None:
                 await self._secret_store.delete(new_secret_id)
             raise
