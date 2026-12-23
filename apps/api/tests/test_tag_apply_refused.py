@@ -204,9 +204,9 @@ async def test_a_refused_tag_leaves_what_the_guide_says(tags: Tags, published: P
     tags.refuse()
     failed = await published.apply()
     assert failed.status == (
-        PublishRunStatus.ROLLED_BACK
-        if isinstance(published, Model)
-        else PublishRunStatus.FAILED
+        PublishRunStatus.FAILED
+        if isinstance(published, Server)
+        else PublishRunStatus.ROLLED_BACK
     )
     assert any("Not allowed." in error for error in failed.errors), failed.errors
     after = published.policies()

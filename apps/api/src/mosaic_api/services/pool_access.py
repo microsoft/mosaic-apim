@@ -243,29 +243,17 @@ def decorate_pool_entitlement(
 
 
 def safe_pool_access_snapshot(pool: ModelPool, target: PoolAccessSnapshot) -> PoolAccessSnapshot:
-    """Intersect old and reviewed intent: recovery may restrict access, never introduce it."""
+    """What was applied, less the grants the reviewed plan ends. It never introduces access.
+
+    A grant the plan only changes keeps what it had, as in ``safe_access_snapshot``.
+    """
 
     previous = pool.applied_access
     if previous is None or pool.access_state == "unknown":
         return denied_pool_access_snapshot(target)
-    targets = {grant.entitlement_id: grant for grant in target.grants}
-    metering_unchanged = previous.token_metering == target.token_metering
+    ended = ended_pool_grants(previous, target)
     grants = [
-        grant.model_copy(
-            update={
-                "enabled": bool(
-                    metering_unchanged
-                    and grant.enabled
-                    and (current := targets.get(grant.entitlement_id)) is not None
-                    and current.enabled
-                    and current.intent_digest == grant.intent_digest
-                    and current.object_id == grant.object_id
-                    and current.subject == grant.subject
-                    and current.pool_model_id == grant.pool_model_id
-                    and current.key_name == grant.key_name
-                )
-            }
-        )
+        grant.model_copy(update={"enabled": grant.enabled and grant.entitlement_id not in ended})
         for grant in previous.grants
     ]
     return PoolAccessSnapshot(
@@ -282,9 +270,29 @@ def safe_pool_access_snapshot(pool: ModelPool, target: PoolAccessSnapshot) -> Po
         audience=previous.audience,
         token_metering=previous.token_metering,
         grants=grants,
-        # A grant whose cost center's quota changed has a changed intent, so it's off above.
         quotas=previous.quotas,
         tags=previous.tags,
+    )
+
+
+def ended_pool_grants(
+    previous: PoolAccessSnapshot | None, target: PoolAccessSnapshot
+) -> frozenset[str]:
+    """The applied grants a reviewed plan takes away, or gives to someone else."""
+
+    def identity(grant: PoolAccessGrant) -> tuple[str, str, str, str, str]:
+        subject = grant.subject
+        return (
+            grant.entitlement_id, grant.pool_model_id, grant.object_id, subject.kind, subject.id
+        )
+
+    if previous is None:
+        return frozenset()
+    kept = {identity(grant) for grant in target.grants if grant.enabled}
+    return frozenset(
+        grant.entitlement_id
+        for grant in previous.grants
+        if grant.enabled and identity(grant) not in kept
     )
 
 
@@ -303,6 +311,7 @@ __all__ = [
     "applied_pool_grant",
     "decorate_pool_entitlement",
     "denied_pool_access_snapshot",
+    "ended_pool_grants",
     "entitlement_key_name",
     "entitlement_model_pool",
     "is_pool_model_entitlement",

@@ -301,6 +301,12 @@ everyone. Putting the old policy back first, even for a removal, is simpler, but
 the gateway would have accepted leaving them out. Versioned fragments would survive MOSAIC stopping part-way, but
 change what every publication owns.
 
-This covers models on a gateway that Azure runs. A model on a self-hosted gateway stays refused, because its old
-policy would need its proof again. Pools and MCP servers keep their own recovery for now. If MOSAIC stops part-way,
+**Pools follow the same rules,** with two differences. The old policy relies on every member's address, circuit
+breaker, key reference and share of the calls, so those go back before it does. And one key can serve several
+models, so a key stays suspended only if the plan ends every grant it serves. Otherwise its holder would lose
+models they were meant to keep. Until an apply succeeds, that key also works for the model they're losing, and the
+run says so.
+
+This covers models and pools on a gateway that Azure runs. A model on a self-hosted gateway stays refused, because
+its old policy would need its proof again. MCP servers keep their own recovery for now. If MOSAIC stops part-way,
 the copy in memory is lost, and explicit recovery still refuses every call.

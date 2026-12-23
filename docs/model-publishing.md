@@ -165,7 +165,8 @@ are until an apply succeeds, administrators get it in the failed-apply notificat
 `publication.earlierAccessPutBack`. Fix the cause and apply again soon.
 
 **If someone has to lose access now and the apply keeps failing,** block their sign-in in Microsoft Entra, or take them
-out of the group if a security group gives them access. A token they already have works until it expires. To stop
+out of the group if a security group gives them access. A token they already have works until it expires. If they have
+a key, an administrator can delete it with `DELETE /api/v1/entitlements/{id}/keys`. To stop
 every call to the model, [unpublish it](#unpublishing).
 
 **A plan that only tightens something leaves the looser setting in force if it fails,** such as a higher limit or the
@@ -177,8 +178,8 @@ key for it. People who already have a key or a token aren't affected.
 MOSAIC holds the old policy only in memory, for that one run. If MOSAIC itself stops part-way, the model stays as
 the gateway has it until you [recover it](access.md#recovering-an-interrupted-operation), which refuses every call.
 In Azure Government, a model that fails MOSAIC's check that nothing gets past its access policy doesn't go back
-either. Models on a self-hosted gateway, [pools](model-pools.md#applying-access-safely) and MCP servers don't put the old
-policy back.
+either. Models on a self-hosted gateway and MCP servers don't put the old policy back. [Pools](model-pools.md#applying-access-safely)
+do.
 
 Unpublishing runs the same machinery over the tracked resources in reverse, so a fragment is removed
 before the backend it routes to. A publication that still owns API Management resources cannot be

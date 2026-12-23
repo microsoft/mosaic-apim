@@ -407,9 +407,10 @@ that was registered earlier. Unpublish and remove any you find.
 ### Apply governed models one at a time
 
 An upgrade can change the policy MOSAIC writes, and a gateway could refuse it. Since December 2026, a governed
-model whose apply fails [goes back to what its callers had](model-publishing.md#when-a-governed-apply-fails).
-Pools, MCP servers and models on a self-hosted gateway don't: a failed apply can leave them refusing every
-call. After an upgrade, apply one of those first, at a quiet time, and check it before the rest.
+model or pool whose apply fails
+[goes back to what its callers had](model-publishing.md#when-a-governed-apply-fails). MCP servers and models on a
+self-hosted gateway don't: a failed apply can leave them refusing every call. After an upgrade, apply one of
+those first, at a quiet time, and check it before the rest.
 
 ### After the checks
 

@@ -27,9 +27,10 @@ from mosaic_api.integrations import access_policy
 from mosaic_api.integrations.apim.client import MAX_ATTEMPTS
 from mosaic_api.integrations.apim.model_apis import OperationSpec
 from mosaic_api.services import publishing
+from mosaic_api.services.apply_recovery import EARLIER_ACCESS_IN_FORCE
 from mosaic_api.services.budget_gate import GATE_NAMED_VALUES
 from mosaic_api.services.operational_notification_events import publish_run_event
-from mosaic_api.services.publishing import DENY_ALL_POLICY, EARLIER_ACCESS_IN_FORCE
+from mosaic_api.services.publishing import DENY_ALL_POLICY
 from test_governed_lifecycle import ACTOR, APPLICATION, NEW_USER, TENANT, USER, Harness
 
 # In every policy a changed renderer writes, so in none that was live before the change.

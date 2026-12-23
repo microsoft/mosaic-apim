@@ -756,10 +756,9 @@ class TestPools:
         assert run.status == PublishRunStatus.SUCCEEDED, run.errors
         estate.apim.fail_write(f"products/{pool.product_name}")
 
-        failed = await _apply_failing(estate, pool)
+        failed = await _apply_failing(estate, pool, PublishRunStatus.ROLLED_BACK)
 
-        # The restored policy is held to the same rule about keys as the one that was published.
-        assert not any(error.startswith("Restoring") for error in failed.errors), failed.errors
+        assert not any(error.startswith("Putting back") for error in failed.errors), failed.errors
         member = pool.models[0].members[0]
         assert _placements(_route(_api_policy(estate, pool), pool.models[0].id)) == [
             (None, member.backend_name, [
