@@ -1,6 +1,7 @@
 """Onboarding end to end: found, matched, planned, approved or automatic, deployed, published."""
 
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from itertools import product
 from typing import cast
 
@@ -15,19 +16,30 @@ from mosaic_api.domain import (
     ModelProvider,
     PublicationStatus,
     publication_id,
+    utc_now,
 )
 from mosaic_api.errors import ConflictError, ValidationError
 from mosaic_api.integrations.aoai.client import CognitiveServicesClient
 from mosaic_api.integrations.aoai.lifecycle_source import AzureAccountLifecycleSource
 from mosaic_api.integrations.apim.client import ArmClient
 from mosaic_api.model_onboarding import ONBOARDING_SYSTEM_ACTOR, WATCHED_PATHS
-from onboarding_estate import ADMIN, NEW, TENANT, OnboardingEstate, catalog_model
+from onboarding_estate import (
+    ADMIN,
+    NEW,
+    REAL_DATE,
+    START,
+    TENANT,
+    OnboardingEstate,
+    catalog_model,
+    set_real_date,
+)
 
 NAME = "gpt-4.1-2025-04-14"
 
 
 @pytest.fixture
-async def estate() -> AsyncIterator[OnboardingEstate]:
+async def estate(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[OnboardingEstate]:
+    set_real_date(monkeypatch, REAL_DATE)
     built = OnboardingEstate()
     await built.setup()
     yield built
@@ -90,10 +102,6 @@ async def test_the_watcher_is_off_until_turned_on_and_reads_once_per_interval(
     estate: OnboardingEstate,
 ) -> None:
     estate.azure.models.append(catalog_model(**NEW))
-    # Discovery stamps real time, so the watcher's clock starts from a day after it.
-    from mosaic_api.domain import utc_now
-
-    estate.clock.now = utc_now()
     estate.clock.move(hours=25)
     estate.azure.requests.clear()
     await estate.run_pass()
@@ -105,9 +113,12 @@ async def test_the_watcher_is_off_until_turned_on_and_reads_once_per_interval(
     (view,) = await estate.views()
     assert view.event.detected_by == "schedule"
     reads = len(estate.azure.requests)
-    estate.clock.now = utc_now()
+    estate.clock.move(hours=23)
     await estate.run_pass()
     assert len(estate.azure.requests) == reads
+    estate.clock.move(hours=2)
+    await estate.run_pass()
+    assert len(estate.azure.requests) > reads
 
 
 # -- asking first ---------------------------------------------------------------------------------
@@ -340,9 +351,32 @@ async def test_production_needs_the_policys_opt_in(estate: OnboardingEstate) -> 
     assert (await estate.view()).outcome == "applied"
 
 
-async def test_it_waits_for_its_age_and_hours_then_runs(estate: OnboardingEstate) -> None:
-    from mosaic_api.domain import utc_now
+@pytest.mark.parametrize("today", [datetime(2026, 1, 3, 4, tzinfo=UTC), REAL_DATE])
+async def test_the_real_date_never_decides_what_a_policy_does(
+    monkeypatch: pytest.MonkeyPatch, today: datetime
+) -> None:
+    """Both are Saturdays: one long before the estate's Tuesday, one weeks after it."""
 
+    set_real_date(monkeypatch, today)
+    assert timedelta(0) <= utc_now() - today < timedelta(hours=1)
+    estate = OnboardingEstate()
+    try:
+        await estate.setup()
+        await automatic(estate)
+        await estate.automate()
+        await estate.release(catalog_model(**NEW))
+        found = (await estate.view()).event.detected_at
+        assert START < found <= estate.clock()
+        estate.clock.move(days=1)
+        await estate.run_pass()
+        done = await estate.view()
+        assert done.outcome == "applied", done.plan and done.plan.reason
+        assert [item["name"] for item in estate.azure.writes] == [NAME]
+    finally:
+        await estate.aclose()
+
+
+async def test_it_waits_for_its_age_and_hours_then_runs(estate: OnboardingEstate) -> None:
     await automatic(
         estate,
         minimumAgeHours=24,
@@ -352,13 +386,14 @@ async def test_it_waits_for_its_age_and_hours_then_runs(estate: OnboardingEstate
         },
     )
     await estate.automate()
+    # Found on a Friday, it's a day old on Saturday, so it waits for Monday at nine in New York.
+    estate.clock.move(days=3)
     await estate.release(catalog_model(**NEW))
-    estate.clock.now = utc_now()
     await estate.run_pass()
     view = await estate.view()
     assert view.outcome == "waiting" and view.plan is not None
     start = view.plan.not_before
-    assert start is not None and start >= view.event.detected_at
+    assert start == datetime(2026, 12, 28, 14, tzinfo=UTC)
     assert estate.azure.writes == []
     # A waiting plan needs nobody, so nobody is told.
     assert "operation.onboardingStaged" not in estate.notified()
