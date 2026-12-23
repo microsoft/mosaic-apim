@@ -113,6 +113,10 @@ def require(condition: bool, message: str) -> None:
         raise ProofFailed(message)
 
 
+class NotMeasured(DomainError):
+    """Azure didn't have the record a step needs, so the step shows nothing either way."""
+
+
 @dataclass
 class Report:
     steps: list[dict[str, str]] = field(default_factory=list)
@@ -124,6 +128,9 @@ class Report:
             detail, result = await action(), "confirmed"
         except ProofFailed as error:
             detail, result = str(error), "failed"
+        except NotMeasured as error:
+            # The script's own words. Azure's could name a resource, so only their type is kept.
+            detail, result = str(error), "notRun"
         except (httpx.HTTPError, DomainError) as error:
             detail, result = type(error).__name__, "notRun"
         self.add(check, label, result, detail)
