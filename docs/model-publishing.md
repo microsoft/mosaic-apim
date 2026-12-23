@@ -169,8 +169,9 @@ out of the group if a security group gives them access. A token they already hav
 a key, an administrator can delete it with `DELETE /api/v1/entitlements/{id}/keys`. To stop
 every call to the model, [unpublish it](#unpublishing).
 
-**A plan that only tightens something leaves the looser setting in force if it fails,** such as a higher limit or the
-earlier cost center, until an apply succeeds.
+**If a plan only tightens something and its apply fails, the earlier, looser setting stays in force** until an apply
+succeeds. For example, if the plan lowers a limit, the old, higher limit still applies. If it moves someone to another
+cost center, the earlier one is still charged.
 
 Until an apply succeeds, the console shows the model as **Rolled back**, and nobody can create, show or replace a
 key for it. People who already have a key or a token aren't affected.
