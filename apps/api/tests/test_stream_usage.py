@@ -66,7 +66,7 @@ def _forward(
 ) -> Answer:
     """What the policy does with a body: the steps that read or change it, in their order.
 
-    The request guard before them isn't run, because the double doesn't know the C# it uses. The
+    The request guard before them isn't run here: ``test_chat_request_names`` covers it. The
     caller's variables are, because a refusal's trace names them.
     """
 

@@ -265,7 +265,7 @@ field to or that names a field twice.
 
 | Format | Check | Result |
 | --- | --- | --- |
-| OpenAI-compatible | Calls reach only the approved host | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
+| OpenAI-compatible | Calls reach only the approved host | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22). The request check changed later, and [ran on 23 December](#chat-request-check-proof-2026-12-23) |
 | OpenAI-compatible | The key can't be sent anywhere else | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
 | OpenAI-compatible | Token limits and usage | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
 | OpenAI API | The three checks above, which it shares | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22), with the OpenAI-compatible policy |
@@ -335,6 +335,32 @@ before, and none had changed.
 **What this doesn't show.** Nothing was sent to OpenAI, so how it answers the added field comes from its
 documentation. Other tiers weren't tried, and the gateway held the key for the run instead of reading it
 from Key Vault.
+
+<a id="chat-request-check-proof-2026-12-23"></a>
+
+### The OpenAI-compatible request check, 23 December 2026
+
+After the two runs above, MOSAIC began to refuse
+[field names written in another case](model-endpoints.md#openai-compatible-endpoints), such as a second
+`Content`. `scripts\verify_compatible_chat.py --provider openAi`, at commit `9b05cf3`, then ran against the
+same Developer-tier gateway from 15:19 to 15:24 UTC, with the pretend model behind it. API Management
+accepted the policy with the new check:
+
+| What was sent | What the gateway did |
+| --- | --- |
+| A message with a second `Content`, a text part with a second `Type`, an image with a second `URL`, and a tool with a second `Type` | Each got a `400`, and none reached the model |
+| The six kinds of bad call from [22 December](#compatible-chat-proof-2026-12-22) | It refused each again, and none reached the model |
+| An ordinary call with an image, a tool, and an earlier answer sent back with its unused fields | It arrived unchanged as text |
+
+The streaming, redirect, token and streamed-usage steps passed again. The certificate step was skipped.
+The run used the policy for the OpenAI API. OpenAI-compatible endpoints get the same request check.
+
+Afterward, everything it added was gone. The gateway and its resource group held the same 60 items as
+before, and none had changed.
+
+**What this doesn't show.** No server that ignores case was called, so what one would do with a second
+field comes from its code and documentation. The run sent four of the shapes the new check refuses, and
+offline tests cover the rest. Other tiers weren't tried.
 
 ## Pools and US-only models that set a field
 
