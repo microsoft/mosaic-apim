@@ -11,7 +11,6 @@ and raises to stop.
 
 import hashlib
 import json
-import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import astuple, dataclass, field
 from datetime import UTC, date, datetime
@@ -20,6 +19,12 @@ from typing import Any
 import httpx
 import structlog
 
+from mosaic_api.domain import (
+    ApiShape,
+    DeclaredDeploymentCreate,
+    ModelProvider,
+    validate_declarations,
+)
 from mosaic_api.errors import UpstreamError, ValidationError
 from mosaic_api.integrations.provider_key_check import ProviderKeyCheck
 
@@ -28,8 +33,6 @@ logger = structlog.get_logger()
 MAX_PAGES = 20
 MAX_PAGE_BYTES = 4 * 1024 * 1024
 _MAX_NAME = 200
-# What a declared model's ID may be. MOSAIC couldn't use a listed one that isn't.
-_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}")
 
 
 class IncompleteModelList(Exception):
@@ -63,6 +66,9 @@ class ModelList:
 class ProviderModelList:
     """How one provider lists its models."""
 
+    provider: ModelProvider
+    # The API its models are declared with.
+    api_shape: ApiShape
     # The same hosts, headers and hints as Check key.
     check: ProviderKeyCheck
     # The format name its models are recorded under.
@@ -74,6 +80,25 @@ class ProviderModelList:
     # The kept fields of one entry whose ID has been checked.
     parse: Callable[[str, Mapping[str, Any]], ListedModel]
     params: Mapping[str, str] = field(default_factory=dict)
+    # Whether every page says if there are more. Where it does, one that doesn't isn't complete.
+    says_if_more: bool = True
+
+    def can_declare(self, model_id: str) -> bool:
+        """Whether an administrator could declare this ID, by the rules that declaring applies."""
+
+        try:
+            [declaration] = validate_declarations(
+                [
+                    DeclaredDeploymentCreate(
+                        deployment_name=model_id, model_name=model_id, api_shape=self.api_shape
+                    )
+                ],
+                self.provider,
+            )
+        except ValueError:
+            return False
+        # Declaring trims spaces, so an ID that has them would become another one.
+        return declaration.deployment_name == model_id
 
 
 def listed_day(value: object) -> date | None:
@@ -145,15 +170,17 @@ class ModelListReader:
                 model_id = entry.get("id") if isinstance(entry, dict) else None
                 if not isinstance(model_id, str) or not model_id:
                     raise IncompleteModelList("The list has a model without an ID.")
-                if _MODEL_ID.fullmatch(model_id):
+                if listing.can_declare(model_id):
                     models.append(listing.parse(model_id, entry))
                 else:
                     unusable += 1
-            more = page.get("has_more", False)
-            if more is False:
+            more = page.get("has_more", None if listing.says_if_more else False)
+            if not isinstance(more, bool):
+                raise IncompleteModelList("The list didn't say whether it has more pages.")
+            if not more:
                 return ModelList(models, unusable)
             last = page.get("last_id")
-            if more is not True or not isinstance(last, str) or not last or last in seen:
+            if not isinstance(last, str) or not last or last in seen:
                 raise IncompleteModelList("The list didn't say where its next page starts.")
             seen.add(last)
             params[listing.cursor] = last

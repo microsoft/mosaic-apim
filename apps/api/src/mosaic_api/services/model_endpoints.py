@@ -1555,21 +1555,30 @@ class ModelEndpointService:
                 "with its key.",
                 details={"id": endpoint.id, "provider": str(endpoint.provider)},
             )
-        if endpoint.reads_model_list() == enabled:
-            return endpoint
-        now = utc_now()
-        action = f"modelEndpoint.modelListReadingTurned{'On' if enabled else 'Off'}"
-        return await self._repository.save_endpoint(
-            endpoint.model_copy(
-                update={
-                    "model_list": ModelListSettings(
-                        enabled=enabled, changed_by=actor.object_id, changed_at=now
-                    ),
-                    "updated_at": now,
-                }
-            ),
-            self._audit(actor, action, endpoint.id),
-        )
+        # A read holds this lease while it checks the switch and saves, so once this returns, a read
+        # that was allowed before can't put a new list in place.
+        async with scope_lease(
+            self._gateways,
+            actor.tenant_id,
+            model_list_scope(endpoint.id),
+            busy_message="A model list is being saved for this endpoint. Try again.",
+        ):
+            endpoint = await self.get_endpoint(actor, endpoint.id)
+            if endpoint.reads_model_list() == enabled:
+                return endpoint
+            now = utc_now()
+            action = f"modelEndpoint.modelListReadingTurned{'On' if enabled else 'Off'}"
+            return await self._repository.save_endpoint(
+                endpoint.model_copy(
+                    update={
+                        "model_list": ModelListSettings(
+                            enabled=enabled, changed_by=actor.object_id, changed_at=now
+                        ),
+                        "updated_at": now,
+                    }
+                ),
+                self._audit(actor, action, endpoint.id),
+            )
 
     async def provider_key(self, endpoint: ModelEndpoint) -> ProviderKey:
         """A named provider's stored key, for a request to that provider. No error quotes it."""

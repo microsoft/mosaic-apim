@@ -7,6 +7,7 @@ loads the clients a check needs.
 from collections.abc import Mapping
 from typing import Any
 
+from mosaic_api.domain import ApiShape, ModelProvider
 from mosaic_api.integrations.anthropic import ANTHROPIC_HOST
 from mosaic_api.integrations.provider_key_check import ProviderKeyCheck
 from mosaic_api.integrations.provider_model_list import (
@@ -55,6 +56,8 @@ def _listed(model_id: str, entry: Mapping[str, Any]) -> ListedModel:
 # https://platform.claude.com/docs/en/api/models/list, read 23 December 2026. Without a
 # ``lifecycle`` filter it lists active and deprecated models, not retired ones.
 ANTHROPIC_MODEL_LIST = ProviderModelList(
+    provider=ModelProvider.ANTHROPIC,
+    api_shape=ApiShape.ANTHROPIC_MESSAGES,
     check=ANTHROPIC_KEY_CHECK,
     model_format="Anthropic",
     api_version=_API_VERSION,

@@ -32,7 +32,11 @@ keep automation out:
 **Everything is checked again immediately before each request.** That's the switch, who is asking, and that
 the endpoint still has the same address, secret and key. The key is read from Key Vault again each time,
 because replacing it leaves no other mark on the endpoint. A long list takes several requests, and a change
-between two of them stops the read. So does one after the last answer: then nothing is saved.
+between two of them stops the read.
+
+**The same checks run while the list is saved.** They hold the lease that turning the switch on or off also
+takes, so nobody can turn reading off between the check and the save. If anything changed, the read is
+recorded as failed and the last complete list stays in place.
 
 **The key goes only where Check key sends it.** The hosts, headers and checks on the key are the same
 objects. An endpoint whose stored address isn't one of the provider's is refused before the key is read
@@ -59,8 +63,10 @@ declared ID that isn't listed is **Not on the list as written**, not an error, b
 read never adds, removes or publishes a declaration, whatever leaves the list.
 
 **A list that can't be read in full is partial.** That covers a page over 4 MB, more than 20 pages, a model
-without an ID, a date that can't be read, or a page that doesn't say where the next one starts. The last
-complete list stays. A model whose ID MOSAIC couldn't declare is counted and left out.
+without an ID, a date that can't be read, or a page that doesn't say where the next one starts. Anthropic
+always says whether there is more, so an answer that doesn't is partial too. OpenAI may leave that out. The
+last complete list stays. An ID that couldn't be declared on that endpoint, by the rules that declaring
+applies, is counted and left out.
 
 **Turning it off keeps the last list, with its time. Removing the endpoint deletes it.**
 

@@ -28,8 +28,7 @@ from mosaic_api.model_lifecycle import (
 from mosaic_api.services.directory import Actor
 
 MODEL_LISTS: Mapping[ModelProvider, ProviderModelList] = {
-    ModelProvider.ANTHROPIC: ANTHROPIC_MODEL_LIST,
-    ModelProvider.OPENAI: OPENAI_MODEL_LIST,
+    listing.provider: listing for listing in (ANTHROPIC_MODEL_LIST, OPENAI_MODEL_LIST)
 }
 
 ReadModelList = Callable[
@@ -119,7 +118,7 @@ class ProviderListSource:
             endpoint at another secret, or replacing the key, leaves no other mark on it."""
 
             changed = ConflictError(
-                "The endpoint changed during the read, so MOSAIC stopped it and saved nothing."
+                "The endpoint changed during the read, so MOSAIC didn't use what it read."
             )
             current = await self._current(endpoint.tenant_id, endpoint.id)
             if (
@@ -156,6 +155,7 @@ class ProviderListSource:
             catalog=catalog,
             catalog_error=error,
             notes=notes,
+            confirm=allow,
             # Nothing is deployed at these providers. What an administrator declared stands beside
             # the list, matched by its exact ID.
             deployments=[

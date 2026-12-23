@@ -101,6 +101,17 @@ def unsupported_reason(endpoint: ModelEndpoint) -> str:
     )
 
 
+Confirm = Callable[[], Awaitable[None]]
+
+
+class _ReadOutdated(ConflictError):
+    """What was read may no longer be used, because the endpoint changed since."""
+
+
+def _not_used(run: DiscoveryRun, outdated: _ReadOutdated) -> DiscoveryRun:
+    return run.model_copy(update={"status": "failed", "findings": [outdated.message]})
+
+
 def _digest(obj: object) -> str:
     return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
 
@@ -488,13 +499,16 @@ class ModelLifecycleService:
             raise ConflictError("Discovery was superseded; reload the endpoint")
         run = claimed_run
         rows: list[DiscoveryRow] = []
+        confirm: Confirm | None = None
         try:
             async with asyncio.timeout(_TIMEOUT.total_seconds()):
-                run, rows = await self._collect(
+                run, rows, confirm = await self._collect(
                     actor, reader, endpoint, run, claimed_head.complete_run_id
                 )
                 for chunk in batched(rows, 40):
-                    await self._save(endpoint, list(chunk))
+                    await self._save(endpoint, list(chunk), confirm=confirm)
+        except _ReadOutdated as outdated:
+            run = _not_used(run, outdated)
         except TimeoutError:
             run = run.model_copy(
                 update={
@@ -518,14 +532,21 @@ class ModelLifecycleService:
                 }
             )
         run = run.model_copy(update={"completed_at": utc_now(), "updated_at": utc_now()})
-        if run.status == "complete":
-            claimed_head.complete_run_id = run.id
         claimed_head.updated_at = utc_now()
-        await self._save(
-            endpoint,
-            [run, claimed_head],
-            self._audit(actor, f"modelDiscovery.{run.status}", endpoint_id, run.id),
-        )
+
+        async def finish(run: DiscoveryRun, confirm: Confirm | None = None) -> None:
+            head = claimed_head
+            if run.status == "complete":
+                head = claimed_head.model_copy(update={"complete_run_id": run.id})
+            audit = self._audit(actor, f"modelDiscovery.{run.status}", endpoint_id, run.id)
+            await self._save(endpoint, [run, head], audit, confirm=confirm)
+
+        try:
+            await finish(run, confirm if run.status == "complete" else None)
+        except _ReadOutdated as outdated:
+            # The last complete read stays the one that's shown.
+            run = _not_used(run, outdated)
+            await finish(run)
         if run.status == "complete":
             for listener in self._listeners:
                 try:
@@ -548,11 +569,11 @@ class ModelLifecycleService:
         endpoint: ModelEndpoint,
         run: DiscoveryRun,
         baseline_id: str | None,
-    ) -> tuple[DiscoveryRun, list[DiscoveryRow]]:
+    ) -> tuple[DiscoveryRun, list[DiscoveryRow], Confirm | None]:
         try:
             reading = await reader.read(actor, endpoint)
         except DomainError as exc:
-            return run.model_copy(update={"status": "failed", "findings": [exc.message]}), []
+            return run.model_copy(update={"status": "failed", "findings": [exc.message]}), [], None
         run.source = reading.source
         catalog, deployments = reading.catalog, reading.deployments
         if catalog is not None:
@@ -569,7 +590,7 @@ class ModelLifecycleService:
                 )
                 if error
             ]
-            return run, []
+            return run, [], None
         baseline_run = await self._run(endpoint, baseline_id)
         # Account kind/region changes start a new baseline, not a bulk disappearance.
         same_source = bool(
@@ -588,18 +609,21 @@ class ModelLifecycleService:
         )
         run.status = "complete" if complete else "partial"
         run.findings = [*reading.notes, *findings]
-        return run, rows
+        return run, rows, reading.confirm
 
     async def _save(
         self,
         endpoint: ModelEndpoint,
         records: list[LifecycleRecord],
         audit: AuditEvent | None = None,
+        *,
+        confirm: Confirm | None = None,
     ) -> None:
         """Save discovery records, unless they'd outlive an endpoint reached with a key.
 
         Removing such an endpoint holds the same lease while it deletes them. So a save comes before
-        that and is deleted, or finds the endpoint gone and saves nothing.
+        that and is deleted, or finds the endpoint gone and saves nothing. Turning its list reading
+        on or off holds the lease too, so ``confirm`` can't be overtaken by that before the save.
         """
 
         if not endpoint.uses_backend_key():
@@ -614,6 +638,11 @@ class ModelLifecycleService:
             current = await self._repository.get_endpoint(endpoint.tenant_id, endpoint.id)
             if current is None or current.created_at != endpoint.created_at:
                 raise NotFoundError("The endpoint was removed, so MOSAIC saved nothing more for it")
+            if confirm is not None:
+                try:
+                    await confirm()
+                except DomainError as error:
+                    raise _ReadOutdated(error.message) from None
             await self._repository.save_lifecycle(records, audit)
 
     async def _snapshot(

@@ -7,6 +7,7 @@ clients a check needs.
 from collections.abc import Mapping
 from typing import Any
 
+from mosaic_api.domain import ApiShape, ModelProvider
 from mosaic_api.integrations.openai_api import OPENAI_HOSTS
 from mosaic_api.integrations.provider_key_check import ProviderKeyCheck
 from mosaic_api.integrations.provider_model_list import (
@@ -46,10 +47,14 @@ def _listed(model_id: str, entry: Mapping[str, Any]) -> ListedModel:
 
 # https://developers.openai.com/api/reference/resources/models/methods/list, read 23 December 2026.
 OPENAI_MODEL_LIST = ProviderModelList(
+    provider=ModelProvider.OPENAI,
+    api_shape=ApiShape.OPENAI_CHAT,
     check=OPENAI_KEY_CHECK,
     model_format="OpenAI",
     api_version="v1",
     cursor="after",
     params={"limit": "1000"},
+    # OpenAI can leave ``has_more`` out of an answer that is the whole list.
+    says_if_more=False,
     parse=_listed,
 )

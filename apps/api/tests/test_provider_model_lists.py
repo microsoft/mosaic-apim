@@ -21,6 +21,7 @@ from key_vault_double import SECRET_URI, FakeKeyStore
 from mosaic_api.domain import (
     AuditEvent,
     DeclaredDeployment,
+    DeclaredDeploymentCreate,
     ModelEndpoint,
     ModelEndpointUpdate,
     ModelProvider,
@@ -289,14 +290,48 @@ async def test_every_page_is_read(world: ListWorld) -> None:
     assert len([row for row in (await world.listed(endpoint)).items if row.listed]) == 5
 
 
-async def test_an_id_that_cant_be_declared_is_counted_and_left_out(world: ListWorld) -> None:
-    world.provider.entries = [claude("claude-one"), claude("x" * 121), claude("has a space")]
-    endpoint = await world.anthropic()
+async def test_openai_may_leave_out_whether_there_is_more(world: ListWorld) -> None:
+    world.provider.raw = json.dumps({"object": "list", "data": [gpt("gpt-one")]}).encode()
+    endpoint = await world.openai()
+    assert (await world.read(endpoint)).status == "complete"
+
+
+ODD_IDS = [
+    "x" * 64, "x" * 65, "x" * 120, "x" * 121, "a/b", "a//b", "ft:gpt:org::id", " spaced",
+    "has a space", "-dash", "",
+]
+
+
+@pytest.mark.parametrize("model_id", ODD_IDS)
+@pytest.mark.parametrize("provider", ["anthropic", "openAi"])
+async def test_an_id_is_shown_only_if_it_can_be_declared(
+    world: ListWorld, provider: str, model_id: str
+) -> None:
+    """What is offered matches what declaring that exact ID on that endpoint does."""
+
+    endpoint = await (world.anthropic() if provider == "anthropic" else world.openai())
+    entry = claude if provider == "anthropic" else gpt
+    world.provider.entries = [entry("known"), entry(model_id)]
+    listing = MODEL_LISTS[ModelProvider(provider)]
+    try:
+        declared = await world.keys.service.declare_deployment(
+            ACTOR,
+            endpoint.id,
+            DeclaredDeploymentCreate(
+                deployment_name=model_id, model_name=model_id, api_shape=listing.api_shape
+            ),
+        )
+        accepted = declared.declared(model_id) is not None
+    except (DomainError, ValueError):
+        accepted = False
     run = await world.read(endpoint)
-    assert run.status == "complete"
-    assert run.findings == [
-        "2 listed models have IDs MOSAIC can't use, so they aren't shown."
-    ]
+    if not model_id:
+        assert run.status == "partial" and not accepted
+        return
+    listed = {row.model.model_name for row in (await world.listed(endpoint)).items if row.listed}
+    assert (model_id in listed) == accepted
+    left_out = "1 listed model has an ID MOSAIC can't use, so it isn't shown."
+    assert (left_out in run.findings) != accepted
 
 
 def test_an_unknown_release_date_stays_unknown() -> None:
@@ -586,15 +621,17 @@ async def test_automation_is_refused_twice(world: ListWorld) -> None:
         (b'{"data": {}}', "wasn't a list"),
         (b'{"data": [{"display_name": "No ID"}]}', "without an ID"),
         (b'{"data": [], "has_more": true}', "next page"),
-        (b'{"data": [], "has_more": "yes", "last_id": "a"}', "next page"),
+        (b'{"data": [], "has_more": "yes", "last_id": "a"}', "whether it has more"),
+        # Anthropic always says, so an answer that doesn't may have been cut short.
+        (b'{"data": [{"id": "claude-one"}]}', "whether it has more"),
         (b'{"data": [{"id": "claude-one", "retires_at": "soon"}]}', "date"),
         (b" " * (MAX_PAGE_BYTES + 1), "larger"),
         # A page that always points at itself.
         (b'{"data": [], "has_more": true, "last_id": "a"}', "next page"),
     ],
     ids=[
-        "notJson", "notAnObject", "tooDeep", "noList", "noId", "noCursor", "oddFlag", "badDate",
-        "tooLarge", "loop",
+        "notJson", "notAnObject", "tooDeep", "noList", "noId", "noCursor", "oddFlag", "noFlag",
+        "badDate", "tooLarge", "loop",
     ],
 )
 async def test_a_partial_read_leaves_the_last_complete_one(
@@ -768,6 +805,100 @@ async def test_registering_it_again_starts_off_and_empty(world: ListWorld) -> No
     assert listed.latest_attempt is None and listed.items == []
 
 
+async def the_list_in_place(world: ListWorld, endpoint: ModelEndpoint) -> tuple[str, list[str]]:
+    listed = await world.listed(endpoint)
+    assert listed.last_complete is not None
+    return listed.last_complete.id, sorted(
+        row.model.model_name for row in listed.items if row.listed
+    )
+
+
+@pytest.mark.parametrize("change", ["off", "anotherSecret", "newKey", "address"])
+async def test_a_change_during_the_last_key_lookup_leaves_the_last_list(
+    world: ListWorld, change: str
+) -> None:
+    """The lookup comes after the switch is checked, so only a check while saving can see it."""
+
+    endpoint = await world.anthropic()
+    await world.read(endpoint)
+    before = await the_list_in_place(world, endpoint)
+    world.provider.entries = [claude("claude-three")]
+    source = world.lifecycle._sources[0]
+    read_key = source._read_key  # type: ignore[attr-defined]
+    lookups = 0
+
+    async def change_at_the_last(current: ModelEndpoint) -> ProviderKey:
+        nonlocal lookups
+        lookups += 1
+        key: ProviderKey = await read_key(current)
+        if lookups == 3:
+            # To start, before the one request, and now after its answer.
+            assert len(world.provider.requests) == 2
+            await make(world, endpoint, change)
+        return key
+
+    source._read_key = change_at_the_last  # type: ignore[attr-defined]
+    try:
+        assert (await world.read(endpoint)).status == "failed"
+    except DomainError:
+        assert change == "address"
+    assert lookups >= 3
+    if change == "address":
+        world.repository.endpoints[endpoint.id] = endpoint
+    assert await the_list_in_place(world, endpoint) == before
+
+
+@pytest.mark.parametrize("change", ["off", "anotherSecret", "newKey"])
+@pytest.mark.parametrize("after_save", [2, 3])
+async def test_a_change_while_saving_leaves_the_last_list(
+    world: ListWorld, change: str, after_save: int
+) -> None:
+    """The second save is the first forty models, and the third is the rest."""
+
+    endpoint = await world.anthropic()
+    await world.read(endpoint)
+    before = await the_list_in_place(world, endpoint)
+    world.provider.entries = [claude(f"claude-later-{index}") for index in range(60)]
+    save = world.lifecycle._save
+    saves = 0
+
+    async def then_change(*args: Any, **kwargs: Any) -> None:
+        nonlocal saves
+        await save(*args, **kwargs)
+        saves += 1
+        if saves == after_save:
+            await make(world, endpoint, change)
+
+    world.lifecycle._save = then_change  # type: ignore[method-assign]
+    run = await world.read(endpoint)
+    assert run.status == "failed" and len(run.findings) == 1
+    assert await the_list_in_place(world, endpoint) == before
+    latest = (await world.listed(endpoint)).latest_attempt
+    assert latest is not None and (latest.id, latest.status) == (run.id, "failed")
+
+
+async def test_turning_it_off_cant_overtake_a_save(world: ListWorld) -> None:
+    """Between checking the switch and saving, the switch waits."""
+
+    endpoint = await world.anthropic()
+    save = world.repository.save_lifecycle
+    refused = 0
+
+    async def try_to_turn_off(records: Any, audit: Any = None) -> None:
+        nonlocal refused
+        with pytest.raises(ConflictError, match="being saved"):
+            await world.turn(endpoint, on=False)
+        refused += 1
+        await save(records, audit)
+
+    world.repository.save_lifecycle = try_to_turn_off  # type: ignore[method-assign]
+    assert (await world.read(endpoint)).status == "complete"
+    assert refused == 3
+    # It works as soon as the read is saved, and that list stays.
+    assert not (await world.turn(endpoint, on=False)).reads_model_list()
+    assert (await the_list_in_place(world, endpoint))[1] == ["claude-one", "claude-two"]
+
+
 @pytest.mark.parametrize("save_number", [1, 2, 3])
 async def test_a_removal_at_any_save_leaves_nothing_behind(
     world: ListWorld, save_number: int
@@ -778,12 +909,12 @@ async def test_a_removal_at_any_save_leaves_nothing_behind(
     save = world.lifecycle._save
     saves = 0
 
-    async def remove_before(*args: Any) -> None:
+    async def remove_before(*args: Any, **kwargs: Any) -> None:
         nonlocal saves
         saves += 1
         if saves == save_number:
             await world.keys.service.delete(ACTOR, endpoint.id)
-        await save(*args)
+        await save(*args, **kwargs)
 
     world.lifecycle._save = remove_before  # type: ignore[method-assign]
     with pytest.raises(DomainError):
@@ -829,9 +960,9 @@ async def test_a_draft_saved_during_a_removal_isnt_left_behind(world: ListWorld)
     detail = await world.lifecycle.get_proposal(ACTOR, endpoint.id, row.id)
     save = world.lifecycle._save
 
-    async def remove_before(*args: Any) -> None:
+    async def remove_before(*args: Any, **kwargs: Any) -> None:
         await world.keys.service.delete(ACTOR, endpoint.id)
-        await save(*args)
+        await save(*args, **kwargs)
 
     world.lifecycle._save = remove_before  # type: ignore[method-assign]
     with pytest.raises(NotFoundError):

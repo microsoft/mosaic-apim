@@ -5,6 +5,7 @@ A :class:`LifecycleSource` reads one kind of provider account and returns a
 every provider.
 """
 
+from collections.abc import Awaitable, Callable
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Literal, NamedTuple, Protocol, Self
 from uuid import UUID
@@ -69,6 +70,8 @@ class SourceReading(MosaicModel):
     deployment_error: str | None = None
     # What the reader should know about a complete read.
     notes: list[str] = Field(default_factory=list)
+    # Raises ``DomainError`` if the read may no longer be used. Awaited while it's being saved.
+    confirm: Callable[[], Awaitable[None]] | None = Field(default=None, exclude=True, repr=False)
 
 
 class DeletedLists(NamedTuple):
