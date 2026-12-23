@@ -13,7 +13,6 @@ from mosaic_api.integrations.pool_policy import (
     SERVED_MODEL_HEADER,
     UNAVAILABLE_BODY,
     PoolRoute,
-    PoolTarget,
     render_pool_policy,
 )
 from mosaic_api.model_pools import (
@@ -26,6 +25,7 @@ from mosaic_api.model_pools import (
 )
 from mosaic_api.services.model_pools import intent_digest
 from mosaic_api.services.pool_health import _overflow
+from pool_targets import azure_target
 from pydantic import ValidationError as SchemaError
 from test_model_pools import (
     ACTOR,
@@ -553,8 +553,8 @@ def test_a_fallback_route_must_name_every_targets_model_and_keep_tiers_in_order(
             model_id="m",
             public_name="chat",
             targets=(
-                PoolTarget("a", "gpt-4o", served_model="gpt-4o", tier=1),
-                PoolTarget("b", "gpt-4o-mini"),
+                azure_target("a", "gpt-4o", served_model="gpt-4o", tier=1),
+                azure_target("b", "gpt-4o-mini"),
             ),
             attempts=2,
         )
@@ -563,13 +563,13 @@ def test_a_fallback_route_must_name_every_targets_model_and_keep_tiers_in_order(
             model_id="m",
             public_name="chat",
             targets=(
-                PoolTarget("b", "gpt-4o-mini", served_model="gpt-4o-mini", tier=2),
-                PoolTarget("a", "gpt-4o", served_model="gpt-4o", tier=1),
+                azure_target("b", "gpt-4o-mini", served_model="gpt-4o-mini", tier=2),
+                azure_target("a", "gpt-4o", served_model="gpt-4o", tier=1),
             ),
             attempts=2,
         )
     with pytest.raises(ValueError, match="both its model and its tier"):
-        PoolTarget("a", "gpt-4o", served_model="gpt-4o")
+        azure_target("a", "gpt-4o", served_model="gpt-4o")
 
 
 def test_only_a_chain_names_the_serving_model() -> None:
@@ -581,7 +581,7 @@ def test_only_a_chain_names_the_serving_model() -> None:
             PoolRoute(
                 model_id="m",
                 public_name="gpt-4o",
-                targets=(PoolTarget("a", "gpt-4o"), PoolTarget("b", "gpt-4o")),
+                targets=(azure_target("a", "gpt-4o"), azure_target("b", "gpt-4o")),
                 attempts=2,
             )
         ],
@@ -601,8 +601,8 @@ def test_only_a_chain_names_the_serving_model() -> None:
                 model_id="m",
                 public_name="chat",
                 targets=(
-                    PoolTarget("a", "gpt-4o", served_model="gpt-4o", tier=1),
-                    PoolTarget("b", "gpt-4o-mini", served_model="gpt-4o-mini", tier=2),
+                    azure_target("a", "gpt-4o", served_model="gpt-4o", tier=1),
+                    azure_target("b", "gpt-4o-mini", served_model="gpt-4o-mini", tier=2),
                 ),
                 attempts=2,
             )
@@ -618,7 +618,7 @@ def test_only_a_chain_names_the_serving_model() -> None:
 
 
 def test_a_route_with_several_targets_makes_exactly_their_attempts() -> None:
-    target = PoolTarget("a", "m", served_model="m", tier=1)
+    target = azure_target("a", "m", served_model="m", tier=1)
     PoolRoute(model_id="m", public_name="m", targets=(target, target), attempts=2)
     with pytest.raises(ValueError, match="makes exactly their attempts"):
         PoolRoute(model_id="m", public_name="m", targets=(target, target), attempts=3)

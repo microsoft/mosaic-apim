@@ -38,6 +38,7 @@ from mosaic_api.domain import (
     McpEndpoint,
     McpServer,
     ModelAccessSettings,
+    ModelProvider,
     Principal,
     PrincipalKind,
     PublicationStatus,
@@ -51,6 +52,7 @@ from mosaic_api.errors import ConflictError, DirectoryError, NotFoundError, Vali
 from mosaic_api.integrations.access_policy import render_governed_policy
 from mosaic_api.integrations.graph import FakeDirectoryLookup, GroupMembershipEvidence
 from mosaic_api.integrations.mcp_access_policy import render_mcp_policy
+from mosaic_api.integrations.policy import IdentityBackend
 from mosaic_api.integrations.pool_policy import render_governed_pool_policy
 from mosaic_api.model_pools import ModelPool, PoolMember, PoolModel
 from mosaic_api.repositories import InMemoryMcpEndpointRepository
@@ -326,7 +328,14 @@ class Estate(Harness):
                 pool=self.pool,
                 snapshot=pooled,
                 shape=str(self.pool.api_shape),
-                routes=_routes(self.pool),
+                routes=_routes(
+                    self.pool,
+                    identities={
+                        member.backend_name: IdentityBackend("aoai", ModelProvider.AZURE_OPENAI)
+                        for item in self.pool.models
+                        for member in item.members
+                    },
+                ),
                 preset=self.pool.breaker_preset,
                 safeguard=self.pool.safeguard,
             ).fragment_xml,
