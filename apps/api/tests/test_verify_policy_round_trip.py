@@ -5,6 +5,7 @@ script measures what it says, notices a gateway that behaves otherwise, and clea
 evidence about a real gateway.
 """
 
+import copy
 import importlib
 import json
 import sys
@@ -275,6 +276,42 @@ async def test_a_gateway_that_does_not_take_a_breaker_back_fails(
 
     content = saved(report)
     assert content["checks"] == {"memberRoundTrip": "failed"}
+    assert said in str(content["steps"])
+    assert gateway.written == {}
+
+
+async def test_the_member_check_needs_no_tenant() -> None:
+    gateway = Gateway()
+    gateway.identity = None
+
+    assert await run(gateway, "--run", "--members") == 0
+
+
+@pytest.mark.parametrize("returned", ["no rules", "no numbers"])
+async def test_what_azure_leaves_out_of_a_member_is_never_a_crash(
+    returned: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway, report = Gateway(), tmp_path / "report.json"
+    read = proof.ApimClient.get_backend
+
+    async def reading(self: Any, name: str) -> Any:
+        held = copy.deepcopy(await read(self, name))
+        properties = (held or {}).get("properties") or {}
+        if returned == "no rules" and "circuitBreaker" in properties:
+            properties["circuitBreaker"] = {"rules": []}
+        for item in (properties.get("pool") or {}).get("services") or []:
+            if returned == "no numbers":
+                del item["priority"], item["weight"]
+        return held
+
+    monkeypatch.setattr(proof.ApimClient, "get_backend", reading)
+
+    assert await run(gateway, "--run", "--members", "--report", str(report)) == 1
+
+    content = saved(report)
+    # A breaker without a rule isn't evidence, and a share it can't see isn't what was written.
+    assert content["checks"]["memberRoundTrip"] != "confirmed"
+    said = "no circuit breaker" if returned == "no rules" else "other shares"
     assert said in str(content["steps"])
     assert gateway.written == {}
 

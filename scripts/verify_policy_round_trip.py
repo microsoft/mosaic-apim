@@ -61,6 +61,7 @@ from mosaic_api.model_pools import (
     pool_key_name,
 )
 from mosaic_api.services.budget_gate import GATE_NAMED_VALUES
+from mosaic_api.services.model_pools import _shares
 from mosaic_api.services.publishing import DENY_ALL_POLICY
 from mosaic_api.services.self_hosted import same_policy
 
@@ -453,15 +454,16 @@ class Proof:
                 client.get_backend(MEMBER), client.get_backend(SHARED)
             )
             require(backend is not None and shared is not None, "A backend it wrote isn't there.")
-            held, pool = (backend or {}).get("properties") or {}, (shared or {}).get("properties")
+            held = (backend or {}).get("properties") or {}
+            # Read as recovery reads them, with the same values for what Azure leaves out.
             return Member(
                 url=str(held.get("url")),
                 breaker=held.get("circuitBreaker"),
-                shares=[
-                    (str(item["id"]).rsplit("/", 1)[-1], item["priority"], item["weight"])
-                    for item in ((pool or {}).get("pool") or {}).get("services") or []
-                ],
+                shares=_shares((shared or {}).get("properties") or {}),
             )
+
+        def rules(member: Member) -> list[Any]:
+            return (member.breaker or {}).get("rules") or []
 
         async def save() -> str:
             written = Member(
@@ -469,7 +471,7 @@ class Proof:
             )
             await put(written)
             live.append(await read())
-            require(bool(live[0].breaker), "It kept no circuit breaker, so this shows nothing.")
+            require(bool(rules(live[0])), "It kept no circuit breaker, so this shows nothing.")
             require(live[0].shares == written.shares, "It returned other shares than were written.")
             exact = live[0].breaker == written.breaker
             return (
@@ -483,7 +485,7 @@ class Proof:
             await put(changed)
             now = await read()
             require(
-                not now.breaker and (now.url, now.shares) == (changed.url, changed.shares),
+                not rules(now) and (now.url, now.shares) == (changed.url, changed.shares),
                 "The change wasn't in place, so this shows nothing.",
             )
             try:
@@ -556,15 +558,15 @@ def tenant_of(service: dict[str, Any]) -> str:
 async def measure(
     fixture: Fixture,
     report: Report,
-    model: PublicationPolicy,
-    pool: PublicationPolicy,
-    *,
-    only_members: bool = False,
+    policies: tuple[PublicationPolicy, PublicationPolicy] | None,
 ) -> None:
+    """Every check, or without policies only the one that needs none."""
+
     proof = Proof(fixture, report)
     await proof.member_round_trip()
-    if only_members:
+    if policies is None:
         return
+    model, pool = policies
     kept = await proof.round_trip(CHECKS[0], MODEL, (MODEL_BACKEND,), model)
     await proof.round_trip(CHECKS[1], POOL, POOL_BACKENDS, pool)
     await report.step(
@@ -591,9 +593,11 @@ async def check(arm: ArmClient, args: argparse.Namespace) -> int:
         print(f"May still be there: {', '.join(left)}" if left else "None of it is there.")
         return 1 if left else 0
     service = await fixture.client.get_service() or {}
-    tenant_id = tenant_of(service)
-    # Before anything is written, so a mistake here can't leave anything behind.
-    policies = model_policy(tenant_id), pool_policy(tenant_id)
+    policies = None
+    if not args.members:
+        tenant_id = tenant_of(service)
+        # Before anything is written, so a mistake here can't leave anything behind.
+        policies = model_policy(tenant_id), pool_policy(tenant_id)
     await guard.require_free()
     await fixture.require_untouched_gateway()
     if not args.run:
@@ -604,7 +608,7 @@ async def check(arm: ArmClient, args: argparse.Namespace) -> int:
     report, started = Report(), datetime.now(UTC)
     left = ["not known: the removal didn't finish"]
     try:
-        await measure(fixture, report, *policies, only_members=args.members)
+        await measure(fixture, report, policies)
     finally:
         left = await guard.finish(fixture.remove)
         print(f"May still be there: {', '.join(left)}" if left else "Everything it wrote is gone.")

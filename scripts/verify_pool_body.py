@@ -82,6 +82,10 @@ MEMBERS = ("a", "b", "busy")
 SHAPE = ApiShape.ANTHROPIC_MESSAGES
 PATH = "/anthropic/v1/messages"
 SETTLE_SECONDS = 180
+LOST = (
+    "This run can't show that it held the gateway all along, so another run may have used it at "
+    "the same time."
+)
 REMOVAL_ATTEMPTS = 4
 LARGE_BYTES = 10 * 1024 * 1024
 OLD, ACCEPTED, FIXED, RETRY, REFUSED, LARGE = CHECKS = (
@@ -301,7 +305,7 @@ class Fixture:
                 params={"api-version": APIM_API_VERSION},
                 require_complete=True,
             )
-            if item.get("name") != MARKER
+            if (segment, item.get("name")) != ("namedValues", MARKER)
         }
 
     async def existing(self) -> list[str]:
@@ -796,6 +800,13 @@ async def large_call_times(log: CallLog, proof: Proof) -> str:
     )
 
 
+async def a_whole_minute_since(taken: datetime) -> None:
+    """Wait until one whole minute of the gateway's load is this run's, to compare a call with."""
+
+    whole = taken.replace(second=0, microsecond=0) + timedelta(minutes=2)
+    await asyncio.sleep(max(0.0, (whole - datetime.now(UTC)).total_seconds()))
+
+
 async def gateway_load(arm: ArmClient, resource: str, at: datetime, since: datetime) -> str:
     """The gateway's highest memory use, or its capacity figure, around the large call.
 
@@ -848,14 +859,18 @@ async def run(args: argparse.Namespace) -> int:
     ):
         names = Names(args.cleanup) if args.cleanup else Names.new()
         fixture = Fixture(arm, resource, names)
-        guard = RunGuard(arm, resource, names.run, "verify_pool_body")
+        # measure_body_size.py has no cleanup of its own. Its items have the same names.
+        also = ("measure_body_size",) if args.cleanup else ()
+        guard = RunGuard(arm, resource, names.run, "verify_pool_body", also=also)
         if args.cleanup:
             await guard.take_over()
             # The names are known, so a list that can't be read is no reason to leave them there.
             print(f"Removing everything named {names.pool}, if there is any.")
             left = await guard.finish(fixture.remove, own_names=True)
             print(f"Still there: {', '.join(left)}" if left else "Nothing of it is left.")
-            return 1 if left else 0
+            if guard.lost:
+                print(LOST)
+            return 1 if left or guard.lost else 0
         service = await fixture.client.get_service() or {}
         properties = service.get("properties") or {}
         origin = str(properties.get("gatewayUrl") or "").rstrip("/")
@@ -875,17 +890,25 @@ async def run(args: argparse.Namespace) -> int:
         key, proof = secrets.token_urlsafe(32), None
         print(f"This run's items are named {names.pool}.", flush=True)
         await guard.start(fixture.begin)
-        held_since, step = datetime.now(UTC), report.step
+        step = report.step
 
         async def end() -> list[str]:
             """The gateway is held until its load is read, so no other run's load is in it."""
 
             left = await fixture.end()
-            if proof is not None and (at := proof.large_at) is not None:
+            if proof is None or (at := proof.large_at) is None:
+                return left
+
+            async def load() -> str:
+                if guard.lost:
+                    raise NotMeasured(LOST)
                 print("Reading the gateway's load, which can take five minutes.", flush=True)
-                await step(
-                    LARGE, "Load", lambda: gateway_load(arm, resource.canonical, at, held_since)
-                )
+                said = await gateway_load(arm, resource.canonical, at, guard.taken)
+                if not await guard.is_held_after_all():
+                    raise NotMeasured(LOST)
+                return said
+
+            await step(LARGE, "Load", load)
             return left
 
         arrived = False
@@ -907,6 +930,7 @@ async def run(args: argparse.Namespace) -> int:
             await step(RETRY, "Own model", proof.a_retry_starts_from_the_callers_body)
             await step(RETRY, "US processing", proof.us_processing_stays_with_its_member)
             await step(REFUSED, "Answered 400", proof.a_doubled_model_is_refused)
+            await a_whole_minute_since(guard.taken)
             await step(LARGE, "Arrives", proof.a_large_body_arrives)
             arrived = report.result(LARGE) == "confirmed"
         except (ProofFailed, DomainError, httpx.HTTPError) as error:
@@ -919,6 +943,8 @@ async def run(args: argparse.Namespace) -> int:
                 else "Everything it wrote is gone.",
                 flush=True,
             )
+        if guard.lost:
+            print(LOST, file=sys.stderr)
         # The log outlives what it describes, and has this run's own calls by name.
         if proof is not None and proof.large_at is not None:
             log = CallLog(http, credential, resource.canonical, names.pool, started)
@@ -937,13 +963,14 @@ async def run(args: argparse.Namespace) -> int:
                 "checks": results,
                 "steps": report.steps,
                 "removed": not left,
+                "heldTheGateway": not guard.lost,
                 # Only what Azure lists: not what is inside an API or a product.
                 "otherListedItemsUnchanged": fixture.unchanged,
             },
         )
     print(json.dumps(results))
     passed = set(results.values()) == {"confirmed"}
-    return 0 if passed and fixture.unchanged and not left else 1
+    return 0 if passed and fixture.unchanged and not left and not guard.lost else 1
 
 
 def run_name(text: str) -> str:

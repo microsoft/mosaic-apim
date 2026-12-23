@@ -127,6 +127,8 @@ async def test_a_run_that_lost_the_marker_removes_only_items_with_its_own_names(
     left = await run.finish(remove, own_names=own_names)
 
     assert bool(calls) is own_names and bool(left) is not own_names
+    # Removing its own items doesn't make up for it.
+    assert run.lost
     # The other run's marker stays.
     assert PATH in apim.written
 
@@ -146,6 +148,73 @@ async def test_a_lost_answer_is_settled_by_whose_marker_is_there(apim: FakeApim)
     assert await run.is_held()
     # It's never sent twice: a second create would look like another run's marker.
     assert apim.writes == [("PUT", PATH)]
+
+
+async def test_a_delete_sent_again_never_removes_the_next_runs_marker(apim: FakeApim) -> None:
+    """The delete landed, its answer was lost, and another run took the gateway in between."""
+
+    run = guard(apim)
+    await run.start(nothing)
+    theirs = {"properties": {"value": f"{SECOND} another_script now"}}
+
+    def answer_lost(request: httpx.Request) -> httpx.Response:
+        response = apim.handler(request)
+        if request.method == "DELETE" and PATH not in apim.written:
+            apim.seed(PATH, theirs)
+            raise httpx.ReadTimeout("no answer")
+        return response
+
+    run._arm._client = httpx.AsyncClient(transport=httpx.MockTransport(answer_lost))
+
+    assert await run.finish(removed) == []
+
+    assert apim.written[PATH] == theirs
+    # It held the gateway until it let go.
+    assert not run.lost
+
+
+async def test_a_marker_that_goes_during_the_removal_is_a_lost_gateway(apim: FakeApim) -> None:
+    async def remove() -> list[str]:
+        apim.written.pop(PATH, None)
+        return []
+
+    for own_names in (True, False):
+        run = guard(apim)
+        await run.start(nothing)
+        left = await run.finish(remove, own_names=own_names)
+        assert run.lost and bool(left) is not own_names
+
+
+async def test_a_marker_that_could_not_be_read_for_a_while_is_still_removed(apim: FakeApim) -> None:
+    run = guard(apim)
+    await run.start(nothing)
+    apim.persistent_failures[PATH] = 403
+
+    async def remove() -> list[str]:
+        apim.persistent_failures.clear()
+        return []
+
+    assert await run.finish(remove, own_names=True) == []
+
+    # It can't vouch for the time it couldn't read, but it blocks nobody.
+    assert run.lost and PATH not in apim.written
+
+
+async def test_a_cleanup_by_the_wrong_script_is_refused(apim: FakeApim) -> None:
+    await guard(apim, what="measure_body_size").take()
+
+    with pytest.raises(guard_module.GatewayBusy, match="of measure_body_size"):
+        await guard(apim, what="verify_compatible_chat").take_over()
+    assert PATH in apim.written
+
+    # This one has the same names for its items, so it can.
+    cleanup = guard_module.RunGuard(
+        build_arm_client(apim), ApimResourceId.parse(RESOURCE_ID), FIRST, "verify_pool_body",
+        also=("measure_body_size",),
+    )
+    await cleanup.take_over()
+    assert await cleanup.finish(removed) == []
+    assert PATH not in apim.written
 
 
 async def test_a_marker_that_cannot_be_made_stops_the_run(apim: FakeApim) -> None:

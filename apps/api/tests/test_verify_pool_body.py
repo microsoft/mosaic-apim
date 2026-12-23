@@ -12,7 +12,7 @@ import time
 import xml.etree.ElementTree as ET
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -647,7 +647,7 @@ class FakeCallLog(proof_module.CallLog):  # type: ignore[misc,name-defined]
         return [proof_module.Logged(code, code == 200, 900, 200) for code in answers]
 
 
-@pytest.mark.parametrize("broken", ["", "respaces", "echo", "neighbor"])
+@pytest.mark.parametrize("broken", ["", "respaces", "echo", "neighbor", "lost", "lost late"])
 async def test_a_whole_run_reports_each_check_and_leaves_nothing(
     broken: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -662,13 +662,31 @@ async def test_a_whole_run_reports_each_check_and_leaves_nothing(
         build_arm_client(apim), ApimResourceId.parse(RESOURCE_ID), "ffffffff", "measure_body_size"
     )
 
-    async def load(*_args: object) -> str:
+    async def no_wait(taken: datetime) -> None:
+        waited.append(taken)
+
+    async def load(*args: Any) -> str:
+        assert args[-1] == waited[0]
+        if broken == "lost late":
+            apim.written[held]["properties"]["value"] = "ffffffff other now"
+            return "Capacity was at most 1% before and 2% during."
         # By now its items are gone, but another run would still add to the load it's reading.
         assert ("DELETE", f"apis/{NAMES.pool}") in apim.writes
         with pytest.raises(guard_module.GatewayBusy, match=NAMES.run):
             await other.take()
         return "Capacity was at most 1% before and 2% during."
 
+    waited: list[datetime] = []
+    monkeypatch.setattr(proof_module, "a_whole_minute_since", no_wait)
+    if broken == "lost":
+        arrives = proof_module.Proof.a_large_body_arrives
+
+        async def then_lost(self: Any) -> str:
+            said: str = await arrives(self)
+            apim.written[held]["properties"]["value"] = "ffffffff other now"
+            return said
+
+        monkeypatch.setattr(proof_module.Proof, "a_large_body_arrives", then_lost)
     client = httpx.AsyncClient(transport=FakeGateway(apim, broken))
     monkeypatch.setattr(proof_module, "HeldCredential", credential)
     monkeypatch.setattr(proof_module, "ArmClient", lambda _credential: build_arm_client(apim))
@@ -708,7 +726,14 @@ async def test_a_whole_run_reports_each_check_and_leaves_nothing(
     if broken == "neighbor":
         # Everything it compares, it saw while no other run could change it.
         assert looks[0] is False and all(looks[1:])
-    assert apim.writes[0] == ("PUT", held) and apim.writes[-1] == ("DELETE", held)
+    assert apim.writes[0] == ("PUT", held)
+    assert report["heldTheGateway"] is not broken.startswith("lost")
+    if broken.startswith("lost"):
+        # Its own items are gone, but it can't vouch for the load, and the marker isn't its own.
+        assert code == 1 and report["checks"][proof_module.LARGE] == "notRun"
+        assert held in apim.written
+        return
+    assert apim.writes[-1] == ("DELETE", held)
     assert "Everything it wrote is gone." in capsys.readouterr().out
     if broken == "echo":
         # Without a working control nothing is measured, so nothing passes or fails.
@@ -748,6 +773,36 @@ async def test_each_token_is_asked_for_once_until_it_nears_its_end(
     lasts = 200
     credential = proof_module.HeldCredential()
     assert (await credential.get_token("one")).token != (await credential.get_token("one")).token
+
+
+async def test_a_large_call_waits_for_a_whole_minute_of_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(proof_module, "asyncio", SimpleNamespace(sleep=sleep))
+    now = datetime.now(UTC)
+    await proof_module.a_whole_minute_since(now)
+    await proof_module.a_whole_minute_since(now - timedelta(minutes=2))
+
+    # Until the end of the first minute that starts after it took the gateway.
+    assert 60 - 1 <= waits[0] <= 120 and waits[1] == 0
+
+
+async def test_only_the_marker_itself_is_left_out_of_the_comparison() -> None:
+    apim = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)
+    arm, name = build_arm_client(apim), guard_module.MARKER
+    listed = {"namedValues", "backends"}
+
+    async def items(url: str, **_options: Any) -> list[dict[str, Any]]:
+        return [{"name": name}] if url.rsplit("/", 1)[-1] in listed else []
+
+    arm.list = items
+    fixture = proof_module.Fixture(arm, ApimResourceId.parse(RESOURCE_ID), NAMES)
+    assert set(await fixture.inventory()) == {f"backend {name}"}
 
 
 async def test_the_load_step_compares_the_call_with_the_minutes_before() -> None:

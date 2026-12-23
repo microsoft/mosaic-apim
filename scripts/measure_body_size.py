@@ -286,6 +286,9 @@ async def run(args: argparse.Namespace) -> int:
                 else "Everything it wrote is gone.",
                 flush=True,
             )
+        if guard.lost:
+            notes.append(proof.LOST)
+            print(notes[-1], file=sys.stderr)
         if "couldn't be compared" in fixture.others:
             notes.append(f"The gateway's other items: {fixture.others}")
         made = measurement.made if measurement else []
@@ -316,6 +319,7 @@ async def run(args: argparse.Namespace) -> int:
                 "calls": [asdict(result) for result in made],
                 "notes": notes,
                 "removed": not left,
+                "heldTheGateway": not guard.lost,
                 "otherListedItemsUnchanged": fixture.unchanged,
             },
         )

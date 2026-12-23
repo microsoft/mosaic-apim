@@ -253,7 +253,10 @@ only checks for the marker.
 - **If a run is cut off,** run the same script with the ID it printed, which the marker also holds:
   `--remove <ID>` for `verify_compatible_chat.py` and `verify_policy_round_trip.py`, and `--cleanup <ID>` for
   `verify_pool_body.py`, which also cleans up after `measure_body_size.py`. That works too if only the marker or
-  only the items are left. It refuses while another run holds the gateway.
+  only the items are left. It refuses while another run holds the gateway, or if another script wrote the marker.
+  Run one cleanup at a time: two for the same ID aren't kept apart.
+- **If a run loses the marker,** for example because someone deleted it, another run may have used the gateway at the
+  same time. The run then doesn't pass, and `verify_pool_body.py` doesn't count the gateway's load.
 - **Names.** `verify_pool_body.py` and `measure_body_size.py` put the ID in the name of everything they write, so
   they remove their own items even if the marker is lost. The other two use the same names every time, so they
   remove nothing unless the marker holds their ID.
