@@ -3,7 +3,8 @@
 **Status:** Accepted. Amends [ADR 0006](0006-model-endpoint-onboarding.md) and
 [ADR 0013](0013-runtime-readiness-by-data-actions.md) for endpoints registered this way. Amended by
 [ADR 0021](0021-keys-mosaic-keeps.md): an administrator can also give MOSAIC the key itself, which
-MOSAIC keeps in its own Key Vault.
+MOSAIC keeps in its own Key Vault. Amended on 22 December 2026: only Azure OpenAI and Foundry ever
+[get the gateway's Azure identity](#amendment-2026-12-22-who-gets-the-gateways-azure-identity).
 
 ## Context
 
@@ -201,3 +202,36 @@ MCP key backends are still refused (ADR 0017).
   aren't. Before rolling the API back, unpublish and remove key endpoints.
 - A customer policy that refers to a MOSAIC named value blocks its deletion, and unpublish reports
   that step as failed with what is left.
+
+## Amendment 2026-12-22: Who gets the gateway's Azure identity
+
+This record gave a publication two ways to sign in: a key when its endpoint has one, and otherwise
+the gateway's managed identity. "Otherwise" was safe while every endpoint was Azure's. MOSAIC now
+publishes models from providers outside Azure too, and each new one had to add its own exception,
+in each place that writes a policy. The Azure AI token opens every Azure AI resource the gateway can
+call, so one missed exception would hand that access to another company.
+
+**One rule decides, and it refuses by default.** `append_azure_identity` in `integrations/policy.py`
+is the only code that signs in to a model with the gateway's Azure identity. The policies of
+publications, governed publications and pools all go through it.
+
+- It writes the sign-in only for endpoints recorded as Azure OpenAI or Foundry. Any other provider,
+  one MOSAIC doesn't know, and one added later without a sign-in of its own all get a refusal.
+- It also checks the backend's address, which has to be an `https` Azure AI address in the gateway's
+  cloud. So a record that says Azure and points elsewhere is refused.
+- The refusal names the endpoint, and nothing is written to API Management. For a pool, one such
+  member refuses the whole plan.
+
+Registration and planning already refuse most such records with a message about what to fix. This
+rule is behind them, for a record that breaks their assumptions. Before it, an Anthropic API
+endpoint and its publication, both stored without a key, could be planned and applied, and the
+gateway would have sent Anthropic its Azure AI token. Registration requires the key, so MOSAIC's
+API isn't known to create such records.
+
+Two other places write `authentication-managed-identity`, and a test holds the list to them:
+
+- A token exchange ([ADR 0043](0043-token-exchange-for-other-clouds.md)) asks for a token of an
+  audience made for that exchange, and sends it only to the provider's token address.
+- The MCP policy is a separate feature ([ADR 0017](0017-mcp-gateway-enforcement.md)).
+
+The policy of every Azure publication and pool is byte-for-byte what it was.
