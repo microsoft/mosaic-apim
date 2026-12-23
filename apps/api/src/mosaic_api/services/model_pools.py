@@ -103,10 +103,11 @@ from mosaic_api.integrations.apim.policy_semantics import content_digest
 from mosaic_api.integrations.apim.writer import DEFAULT_SUBSCRIPTION_KEY_NAMES, ApimWriter
 from mosaic_api.integrations.backend_keys import backend_key_name
 from mosaic_api.integrations.bedrock_govcloud import (
-    endpoint_region,
+    checks_vault_cloud,
     government_key_backends,
     government_key_refused,
-    leaves_government_notice,
+    outside_azure,
+    provider_leaves_government_notice,
     vault_cloud_reason,
 )
 from mosaic_api.integrations.policy import IdentityBackend, PublicationPolicy
@@ -245,6 +246,7 @@ from mosaic_api.services.publishing import (
 )
 from mosaic_api.services.publishing import _merge_resources as _merge_resources
 from mosaic_api.services.publishing import issued_keys as issued_keys
+from mosaic_api.services.publishing import with_new_keys as with_new_keys
 from mosaic_api.services.self_hosted import refuses_every_call
 from mosaic_api.services.tags import load_tags
 from mosaic_api.tags import applied_tags
@@ -552,7 +554,7 @@ class _Assessment:
         }
 
     def government_keys(self) -> frozenset[str]:
-        """The keyed backends a Government gateway's policy may send a key: AWS Bedrock's."""
+        """The keyed backends a Government gateway's policy may send a key: those outside Azure."""
 
         return government_key_backends(
             (item.member.backend_name, str(item.endpoint.endpoint))
@@ -3089,11 +3091,10 @@ class ModelPoolService:
                 warnings.append(
                     _bedrock_disclosure(endpoint, label, entry.region, member.deployment_name)
                 )
-                if gateway.azure_cloud == "government":
-                    notice = leaves_government_notice(endpoint_region(endpoint))
-                    warnings.append(f"{label}: {notice}")
             if endpoint.is_anthropic_api():
                 warnings.append(member_disclosure(endpoint, label))
+            if gateway.azure_cloud == "government" and outside_azure(endpoint):
+                warnings.append(f"{label}: {provider_leaves_government_notice(endpoint)}")
             if deployment is None:
                 problems.append(
                     f"{label} is no longer declared on its endpoint. Declare it again, or remove "
@@ -3235,7 +3236,7 @@ class ModelPoolService:
         except ValueError:
             item.problems.append(f"{label}: {_BAD_KEY_SECRET}")
             return
-        if endpoint.is_bedrock() and (
+        if checks_vault_cloud(endpoint) and (
             reason := vault_cloud_reason(secret, endpoint.azure_cloud)
         ):
             item.problems.append(f"{label}: {reason}")
@@ -4692,11 +4693,14 @@ class ModelPoolService:
                     pool, run, results, owned, started, failure, live_pool, standing
                 )
             else:
-                recorded = await self._repository.get_model_pool(pool.tenant_id, pool.id)
-                if recorded is not None:
-                    issued = issued_keys(owned, pool.resources, recorded.resources)
+                notes: list[str] = []
+                if snapshot.azure_cloud == "government":
+                    issued, notes = await issued_keys(
+                        lambda: self._repository.get_model_pool(pool.tenant_id, pool.id),
+                        owned,
+                        pool.resources,
+                    )
                     owned = [*owned, *issued]
-                    key_states |= {item.name: "suspended" for item in issued}
                 await self._governed_failure(
                     pool,
                     client,
@@ -4707,7 +4711,8 @@ class ModelPoolService:
                     started,
                     failure,
                     live_pool,
-                    key_states,
+                    with_new_keys(key_states, owned),
+                    notes,
                     shape,
                     _keyed_backends(desired),
                     _anthropic_backends(desired),
@@ -5077,7 +5082,8 @@ class ModelPoolService:
         for name, state in key_states.items():
             if name in ending or state != "active":
                 await self._settle_key(
-                    pool, client, writer, name, "suspended", keys, journal, ending
+                    pool, client, writer, name, "suspended", keys, journal, ending,
+                    new=state == "new",
                 )
         # Last but for the keys, because it's what lets calls in again.
         await writer.put_api_policy(pool.api_name, live.api_policy)
@@ -5097,6 +5103,8 @@ class ModelPoolService:
         keys: Keys,
         journal: RecoveryJournal,
         ending: Collection[str] = (),
+        *,
+        new: bool = False,
     ) -> None:
         """Give one key its state. One that fails is reported, and never stops the others."""
 
@@ -5130,7 +5138,9 @@ class ModelPoolService:
             keys.problems.append(f"Subscription {name} couldn't be made {wanted}: {error}")
             keys.unsettled.add(name)
             whose = grants[0].display_name if grants else "the pool's own key"
-            if wanted == "active":
+            if new:
+                keys.new_on.append(name)
+            elif wanted == "active":
                 keys.not_back.append(whose)
             elif name in ending:
                 keys.still_work.append(whose)
@@ -5191,7 +5201,7 @@ class ModelPoolService:
             ):
                 await self._settle_key(
                     pool, client, writer, name, "active" if state == "active" else "suspended",
-                    keys, journal,
+                    keys, journal, new=state == "new",
                 )
         return keys
 
@@ -5237,6 +5247,17 @@ class ModelPoolService:
             tokens=applied is not None and applied.settings.entra_enabled,
             keys=keys,
             shared=names(grant for grant in removed if keys_work and grant.key_name in shared),
+            # Kept, but served by a key that had to stay off for a grant the plan ends.
+            stopped=names(
+                grant
+                for grant in grants
+                if keys_work
+                and grant.enabled
+                and grant.keys_allowed
+                and grant.entitlement_id not in ended
+                and grant.key_name in ending - unsettled
+                and key_states.get(grant.key_name or "") == "active"
+            ),
         )
 
     async def _untouched_failure(
@@ -5293,6 +5314,7 @@ class ModelPoolService:
         failure: str,
         live: _LivePool | None,
         key_states: dict[str, str],
+        notes: list[str],
         shape: str,
         keyed: frozenset[str],
         anthropic: dict[str, AnthropicTarget],
@@ -5311,7 +5333,7 @@ class ModelPoolService:
         if target is None:
             raise ConflictError("A governed apply's run must keep the snapshot it applied")
         await self._assert_lock(pool, run)
-        errors = [failure]
+        errors = [failure, *notes]
         journal = self._recovery_journal(pool, writer, run, results, resources)
 
         def actual() -> ModelPool:

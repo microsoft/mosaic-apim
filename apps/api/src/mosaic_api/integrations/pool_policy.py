@@ -1023,7 +1023,7 @@ def _validate_pool(
     ):
         raise ValidationError(
             "Calling Claude with a gateway's managed identity isn't verified in Azure Government. "
-            "Use only AWS Bedrock members for this pool's Claude models."
+            "Use only AWS Bedrock or Anthropic API members for this pool's Claude models."
         )
     validate_cloud_access(
         snapshot.azure_cloud,

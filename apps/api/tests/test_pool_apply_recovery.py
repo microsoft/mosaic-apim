@@ -665,10 +665,13 @@ async def test_a_key_that_serves_a_model_its_holder_keeps_comes_back(
     assert f"Ada ({record.models[1].public_name})" in run.errors[-2]
 
 
-async def test_a_removed_persons_key_stays_off_if_nothing_they_keep_needs_it(pool: Pool) -> None:
+@pytest.mark.parametrize("settings", [ModelAccessSettings(), KEYS_ONLY], ids=["both", "keys"])
+async def test_a_removed_persons_key_stays_off_if_nothing_they_keep_needs_it(
+    pool: Pool, settings: ModelAccessSettings
+) -> None:
     """The plan ends one of Ada's two models, and turns keys off for everyone."""
 
-    removed, key, record = await _two_models_one_key(pool)
+    removed, key, record = await _two_models_one_key(pool, settings)
     _, _, other_key = await pool.grant("Grace")
     await pool.publish(other_key)
     before = await pool.before()
@@ -684,6 +687,14 @@ async def test_a_removed_persons_key_stays_off_if_nothing_they_keep_needs_it(poo
     await pool.put_back(before, run)
     assert pool.key(key) == "suspended"
     assert "with a key that also serves" not in run.errors[-1]
+    # That stops the model she keeps too, and the run doesn't hide it.
+    lost, without = ("use a key", "a key") if settings.entra_enabled else (
+        "call this pool", "access"
+    )
+    assert f"1 grant this plan keeps can't {lost} until then either" in run.errors[-1]
+    kept = f"Ada ({record.models[0].public_name})"
+    said = f"Kept by this plan, but without {without} until an apply succeeds: {kept}."
+    assert said in run.errors
     # Nobody is removing Grace, so she has what she had.
     assert pool.key(other_key) == "active"
 

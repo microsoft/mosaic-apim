@@ -226,7 +226,7 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-register-anthropic.png" alt="The Anthropic API tab of the Register model endpoint editor, with a masked key, two Claude model IDs and a switch to require US processing">
+      <img src="images/screenshots/console-register-anthropic.png" alt="The Anthropic API tab of the Register model endpoint editor, asking which gateways will call the endpoint, with a masked key, two Claude model IDs and a switch to require US processing">
       <p><b>Register the Anthropic API.</b> To serve Claude directly from Anthropic, an administrator
       pastes a key, lists the model IDs, and decides whether requests must be processed in the United
       States. Saving calls nobody and publishes nothing.</p>
@@ -243,6 +243,19 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       <img src="images/screenshots/console-register-anthropic-keyless.png" alt="The Anthropic API tab with signing in without a key chosen, the IDs of a sign-in rule, and a list of gateways with one ticked">
       <p><b>Sign in to Anthropic without a key.</b> The gateway uses its own Azure identity. An
       administrator gives the ID of their sign-in rule at Anthropic, and ticks the gateways it covers.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-register-anthropic-government.png" alt="Anthropic API registration for Azure Government gateways, with a notice that requests leave Azure Government, a connection, and a Key Vault secret instead of a pasted key">
+      <p><b>Register the Anthropic API for Azure Government.</b> The form warns that requests leave Azure
+      Government and leaves the decision to you. The key stays in an Azure Government Key Vault, which
+      the gateway reads and MOSAIC doesn't.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-register-openai.png" alt="The OpenAI API tab of the Register model endpoint editor, asking which gateways will call the endpoint, with the Europe region, a masked project key and two model IDs">
+      <p><b>Register the OpenAI API.</b> Choose the region the key's project is set up for, paste its
+      key, and list the model IDs. The form says what OpenAI does with requests in that region.</p>
     </td>
   </tr>
   <tr>
@@ -264,7 +277,7 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       settings for Gemini. Registering saves them without contacting Google or giving anyone access.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-register-custom-chat.png" alt="The OpenAI-compatible registration form, with an address, a Key Vault secret and an exact model ID">
+      <img src="images/screenshots/console-register-custom-chat.png" alt="The OpenAI-compatible registration form, asking which gateways will call the endpoint, with an address, a Key Vault secret and an exact model ID">
       <p><b>Register an OpenAI-compatible endpoint.</b> Give a provider's address, the Key
       Vault secret that holds its key, and the exact model IDs. The page warns that data leaves Azure.</p>
     </td>

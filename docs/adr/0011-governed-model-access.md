@@ -307,7 +307,10 @@ above, for the one case where the gateway accepts no policy that leaves the pers
   outcome is shown, and named in the run.
 - **A key issued just before the failure is turned off.** In Azure Government, MOSAIC issues keys after it records an
   apply's success. If saving the run then fails, those keys are suspended and stay MOSAIC's, so the next apply can
-  use them.
+  use them. A key counts as new if it wasn't on the gateway when the run started, even if MOSAIC had already recorded
+  its name. If storage also fails while MOSAIC looks for them, the old policy still goes back, and the run says that
+  one may still be active. MOSAIC then has no record of that key, so a later plan can refuse its name until someone
+  deletes the key in API Management.
 - **If MOSAIC's Azure Government check fails,** the old policy doesn't go back. That check looks for an operation
   policy that lets calls past the access policy, and it would let them past the old one too.
 - **If the old policy can't go back,** MOSAIC writes the applied access again as a new policy, less any grant the plan
@@ -343,7 +346,8 @@ breaker, key reference and share of the calls, so those go back before it does. 
 models. When the plan ends a grant that a key served, the key comes back only if its holder keeps another model it
 served, and that model still takes keys. Otherwise they would lose a model they were meant to keep. Until an apply
 succeeds, that key also works for the model they're losing, and the run says so. If the plan also turns keys off for
-what they keep, their key stays suspended, and they can lose those models too until an apply succeeds.
+what they keep, their key stays suspended, and they can lose those models too until an apply succeeds. The run counts
+and names those as well.
 
 This covers models and pools on a gateway that Azure runs. A model on a self-hosted gateway stays refused, because
 its old policy would need its proof again. MCP servers keep their own recovery for now. If MOSAIC stops part-way,

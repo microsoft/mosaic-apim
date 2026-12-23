@@ -125,7 +125,13 @@ from mosaic_api.integrations.bedrock import (
     standalone_notes,
     standalone_reason,
 )
-from mosaic_api.integrations.bedrock_govcloud import government_key_refused, require_vault_cloud
+from mosaic_api.integrations.bedrock_govcloud import (
+    CALL_LIMITS_ONLY,
+    checks_vault_cloud,
+    government_key_refused,
+    provider_leaves_government_notice,
+    require_vault_cloud,
+)
 from mosaic_api.integrations.chat_policy import chat_plan_notes, is_external_chat
 from mosaic_api.integrations.generative_protocols import (
     CHAT_PATH,
@@ -146,6 +152,7 @@ from mosaic_api.integrations.policy import (
 from mosaic_api.integrations.private_hosts import admit_private_chat_url
 from mosaic_api.integrations.rbac import permits as arm_permits
 from mosaic_api.integrations.vertex_policy import VERTEX_PLAN_NOTES, is_vertex
+from mosaic_api.model_pools import ModelPool
 from mosaic_api.observed import ObservedApi, ObservedModelDeployment
 from mosaic_api.repositories import (
     CostCenterRepository,
@@ -156,6 +163,7 @@ from mosaic_api.repositories import (
     ModelEndpointRepository,
 )
 from mosaic_api.services.apply_recovery import (
+    KEYS_NOT_LOOKED_UP,
     Keys,
     Standing,
     WayBack,
@@ -382,6 +390,14 @@ def _external_blockers(endpoint: ModelEndpoint) -> tuple[str, ...]:
     )
 
 
+def _leaves_azure_notice(endpoint: ModelEndpoint) -> str:
+    """Where an external endpoint's calls go, named against the Azure cloud they'd be leaving."""
+
+    if endpoint.azure_cloud == "government":
+        return provider_leaves_government_notice(endpoint)
+    return boundary_notice(endpoint.provider, str(endpoint.endpoint))
+
+
 def _with_endpoint_settings(publication: Publication, endpoint: ModelEndpoint) -> Publication:
     """The publication with everything its endpoint decides, read afresh at each plan and apply."""
 
@@ -501,26 +517,49 @@ def _merge_resources(
     return list(merged.values())
 
 
-def issued_keys(
+async def issued_keys(
+    read: Callable[[], Awaitable[Publication | ModelPool | None]],
     owned: list[PublishedResource],
     before: list[PublishedResource],
-    recorded: list[PublishedResource],
-) -> list[PublishedResource]:
-    """The keys recorded during a run that it doesn't know it owns.
+) -> tuple[list[PublishedResource], list[str]]:
+    """The keys recorded during a run that it doesn't know it owns, and what to say if unknown.
 
     In Azure Government, keys are issued after an apply records its success. If the run then
-    fails, recovery has to turn them off, and the next apply has to find them its own.
+    fails, recovery has to turn them off, and the next apply has to find them its own. Storage
+    may be what failed, so a read that fails is tried once more, and never stops recovery.
     """
 
-    # A key that was there before and isn't owned now is one this run deleted.
-    known = {_resource_key(item) for item in [*owned, *before]}
-    return [
-        item
-        for item in recorded
-        if item.kind == PublishedResourceKind.SUBSCRIPTION
-        and item.created_by_mosaic
-        and _resource_key(item) not in known
-    ]
+    for _ in range(2):
+        try:
+            current = await read()
+        except Exception as error:
+            logger.warning("issued_keys_not_read", error=type(error).__name__)
+            continue
+        # A key that was there before and isn't owned now is one this run deleted.
+        known = {_resource_key(item) for item in [*owned, *before]}
+        return [
+            item
+            for item in (current.resources if current else [])
+            if item.kind == PublishedResourceKind.SUBSCRIPTION
+            and item.created_by_mosaic
+            and _resource_key(item) not in known
+        ], []
+    return [], [KEYS_NOT_LOOKED_UP]
+
+
+def with_new_keys(
+    key_states: dict[str, str], owned: list[PublishedResource]
+) -> dict[str, str]:
+    """``key_states``, and as "new" each key MOSAIC owns that wasn't on the gateway before the run.
+
+    Owning the name says nothing: it's recorded before the key is made, and that can fail.
+    """
+
+    return {
+        item.name: "new"
+        for item in owned
+        if item.kind == PublishedResourceKind.SUBSCRIPTION and item.created_by_mosaic
+    } | key_states
 
 
 def publication_digest(
@@ -1705,7 +1744,7 @@ class PublishingService:
                 *(
                     [*publication_notices(endpoint), *sign_in_notices(gateway)]
                     if endpoint.is_keyless_anthropic()
-                    else [boundary_notice(endpoint.provider, str(endpoint.endpoint))]
+                    else [_leaves_azure_notice(endpoint)]
                     if runtime is None or private is None
                     else self._private_warnings(publication, runtime)
                 ),
@@ -2047,7 +2086,7 @@ class PublishingService:
                 "again, then plan again.",
                 details={"publicationId": publication.id, "modelEndpointId": endpoint.id},
             ) from None
-        if endpoint.is_bedrock():
+        if checks_vault_cloud(endpoint):
             require_vault_cloud(secret, endpoint.azure_cloud)
         return _Backend(origin, endpoint.name, secret.versionless)
 
@@ -2582,11 +2621,16 @@ class PublishingService:
         if endpoint.is_bedrock():
             warnings.extend(standalone_notes(publication))
         if endpoint.is_anthropic_api():
+            if endpoint.azure_cloud == "government":
+                if not endpoint.is_keyless_anthropic():
+                    # The keyless notices below say where requests go themselves.
+                    warnings.append(provider_leaves_government_notice(endpoint))
+                warnings.append(CALL_LIMITS_ONLY)
             warnings.extend(publication_notices(endpoint))
         if endpoint.is_keyless_anthropic():
             warnings.extend(sign_in_notices(gateway))
         if endpoint.is_governed_external():
-            warnings.append(boundary_notice(endpoint.provider, str(endpoint.endpoint)))
+            warnings.append(_leaves_azure_notice(endpoint))
             if endpoint.is_openai_api():
                 warnings.extend(openai_notices(endpoint))
             warnings.extend(
@@ -3263,16 +3307,19 @@ class PublishingService:
                     publication, run, results, owned, started, failure, live_model, standing
                 )
             elif failure is not None:
-                recorded = await self._repository.get_publication(
-                    publication.tenant_id, publication.id
-                )
-                if recorded is not None:
-                    issued = issued_keys(owned, publication.resources, recorded.resources)
+                notes: list[str] = []
+                if gateway.azure_cloud == "government":
+                    issued, notes = await issued_keys(
+                        lambda: self._repository.get_publication(
+                            publication.tenant_id, publication.id
+                        ),
+                        owned,
+                        publication.resources,
+                    )
                     owned = [*owned, *issued]
-                    key_states |= {item.name: "suspended" for item in issued}
                 await self._governed_failure(
                     publication, client, writer, run, results, owned, started, failure, backend,
-                    live_model, key_states,
+                    live_model, with_new_keys(key_states, owned), notes,
                 )
             else:
                 await self._release_run(publication, run)
@@ -3739,7 +3786,8 @@ class PublishingService:
         for name, state in key_states.items():
             if name in ending or state != "active":
                 await self._settle_key(
-                    publication, client, writer, name, "suspended", keys, journal, ended
+                    publication, client, writer, name, "suspended", keys, journal, ended,
+                    new=state == "new",
                 )
         # Last but for the keys, because it's what lets calls in again.
         await writer.put_api_policy(publication.api_name, live.api_policy)
@@ -3759,6 +3807,8 @@ class PublishingService:
         keys: Keys,
         journal: RecoveryJournal,
         ended: frozenset[str] = frozenset(),
+        *,
+        new: bool = False,
     ) -> None:
         """Give one key its state. One that fails is reported, and never stops the others."""
 
@@ -3800,7 +3850,9 @@ class PublishingService:
             keys.problems.append(f"Subscription {name} couldn't be made {wanted}: {error}")
             keys.unsettled.add(name)
             whose = grant.display_name if grant else "the model's own key"
-            if wanted == "active":
+            if new:
+                keys.new_on.append(name)
+            elif wanted == "active":
                 keys.not_back.append(whose)
             elif grant is not None and grant.entitlement_id in ended:
                 keys.still_work.append(whose)
@@ -3874,6 +3926,7 @@ class PublishingService:
                 await self._settle_key(
                     publication, client, writer, grant.subscription_name,
                     "active" if state == "active" else "suspended", keys, journal,
+                    new=state == "new",
                 )
         return keys
 
@@ -3931,6 +3984,7 @@ class PublishingService:
         backend: _Backend,
         live: _LiveModel | None,
         key_states: dict[str, str],
+        notes: list[str],
     ) -> None:
         """Refuse every call, then get back to serving the people the plan doesn't remove.
 
@@ -4030,7 +4084,7 @@ class PublishingService:
                 recovery_errors.append(
                     f"The audit log has no record of this: {type(error).__name__}."
                 )
-        errors = [failure, *recovery_errors, *names, summary]
+        errors = [failure, *notes, *recovery_errors, *names, summary]
         await self._finish_run(
             run,
             PublishRunStatus.ROLLED_BACK
