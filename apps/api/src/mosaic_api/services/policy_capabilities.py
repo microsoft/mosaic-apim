@@ -119,7 +119,7 @@ async def _deployment_schema(
     endpoint = await endpoints.get_endpoint(tenant_id, endpoint_id)
     if endpoint is None:
         return expected_shape, CapabilitySupport.UNKNOWN
-    if endpoint.uses_backend_key() or endpoint.is_governed_external():
+    if endpoint.declares_deployments():
         declared = endpoint.declared(deployment_name)
         if declared is None:
             return expected_shape, CapabilitySupport.UNKNOWN

@@ -17,7 +17,7 @@ serve it; see ADR 0012.
 
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
 from mosaic_api.domain import (
@@ -624,7 +624,7 @@ def assess_declared_deployment(
     *,
     endpoint: str,
     gateway_sku: str | None,
-    vertex_sign_in: str | None = None,
+    sign_in: str | None = None,
     protection: str | None = None,
 ) -> DeploymentFit:
     """The fit of a deployment an administrator declared, with the API shape they chose for it.
@@ -640,7 +640,7 @@ def assess_declared_deployment(
         return DeploymentFit(
             DeploymentCapability.CHAT,
             ApiShape(shape) if shape_fits_provider(shape, provider) else None,
-            " ".join(publication_blockers(provider, vertex_sign_in, protection)) or None,
+            " ".join(publication_blockers(provider, sign_in, protection)) or None,
         )
     if not shape_fits_provider(shape, provider):
         if provider == ModelProvider.AWS_BEDROCK:
@@ -660,5 +660,9 @@ def assess_declared_deployment(
             )
         return DeploymentFit(DeploymentCapability.CHAT, None, reason)
     if shape == ApiShape.ANTHROPIC_MESSAGES:
-        return _anthropic_fit(endpoint, gateway_sku)
+        fit = _anthropic_fit(endpoint, gateway_sku)
+        if provider == ModelProvider.ANTHROPIC and fit.publishable and sign_in is not None:
+            blockers = " ".join(publication_blockers(provider, sign_in))
+            return replace(fit, unpublishable_reason=blockers or None)
+        return fit
     return DeploymentFit(DeploymentCapability.CHAT, ApiShape(shape))

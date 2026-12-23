@@ -1470,12 +1470,91 @@ class VertexConfiguration(MosaicModel):
         return self.auth_mode
 
 
+GUID_PATTERN = r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+MAX_COVERED_GATEWAYS = 50
+
+
+class AnthropicSignIn(MosaicModel):
+    """What the gateway sends Anthropic to sign in without a key. None of it is secret.
+
+    The IDs are Anthropic's own, from the customer's Claude Console.
+    """
+
+    organization_id: str = Field(pattern=GUID_PATTERN)
+    rule_id: str = Field(pattern=r"^fdrl_[A-Za-z0-9]{1,64}$")
+    # Only for a rule that covers more than one workspace.
+    workspace_id: str | None = Field(
+        default=None, pattern=r"^wrkspc_[A-Za-z0-9]{1,64}$", exclude_if=_unset
+    )
+    # What the gateway asks Microsoft Entra for a token for, which the customer's rule has to name.
+    entra_audience: str = Field(pattern=r"^api://[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
+
+
+class CoveredGateway(MosaicModel):
+    """A gateway whose identity an administrator says their sign-in rule at Anthropic matches."""
+
+    gateway_id: str = Field(min_length=1, max_length=200)
+    # The identity the administrator saw when they said so. A gateway whose identity is replaced
+    # has another object ID, which the rule doesn't match.
+    object_id: str = Field(pattern=GUID_PATTERN)
+
+
+def _require_distinct_gateways(gateways: Sequence[CoveredGateway]) -> None:
+    if len({item.gateway_id for item in gateways}) != len(gateways):
+        raise ValueError("Name each gateway once")
+
+
+class AnthropicFederation(AnthropicSignIn):
+    """How a customer's gateways sign in to the Anthropic API without a key (ADR 0043).
+
+    ``gateways`` is what the administrator says, not what MOSAIC found out. Reading a rule takes a
+    token that manages the whole Anthropic organization, which MOSAIC shouldn't hold.
+    """
+
+    gateways: list[CoveredGateway] = Field(default_factory=list, max_length=MAX_COVERED_GATEWAYS)
+
+    @model_validator(mode="after")
+    def validate_gateways(self) -> Self:
+        _require_distinct_gateways(self.gateways)
+        return self
+
+    def sign_in(self) -> AnthropicSignIn:
+        return AnthropicSignIn(
+            organization_id=self.organization_id,
+            rule_id=self.rule_id,
+            workspace_id=self.workspace_id,
+            entra_audience=self.entra_audience,
+        )
+
+
 class AnthropicSettings(MosaicModel):
     """What an administrator decided about an endpoint on the Anthropic API."""
 
     # Whether every message sent through this endpoint must be processed in the United States,
     # which Anthropic charges 10% more for.
     us_processing_only: bool = False
+    # Set only on an endpoint registered to sign in without a key.
+    federation: AnthropicFederation | None = Field(default=None, exclude_if=_unset)
+
+
+class AnthropicSettingsUpdate(MosaicModel):
+    """What can change on a registered endpoint. How it signs in to Anthropic can't."""
+
+    us_processing_only: bool = False
+    gateways: list[CoveredGateway] | None = Field(
+        default=None,
+        max_length=MAX_COVERED_GATEWAYS,
+        exclude_if=_unset,
+        description=(
+            "Every gateway the endpoint's sign-in rule covers, replacing the ones saved before. "
+            "Only for an endpoint that signs in without a key. Leave it out to change nothing."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def validate_gateways(self) -> Self:
+        _require_distinct_gateways(self.gateways or [])
+        return self
 
 
 SelfHostedServer = Literal["vllm", "nim"]
@@ -1651,6 +1730,44 @@ class ModelEndpoint(Entity):
         return self.provider in {ModelProvider.GOOGLE_VERTEX, ModelProvider.OPENAI} or (
             self.provider == ModelProvider.OPENAI_COMPATIBLE and self.compatible_chat
         )
+
+    def is_keyless_anthropic(self) -> bool:
+        """Whether the gateway reaches the Anthropic API without a key.
+
+        True for a record that has neither a key nor sign-in settings too, which ``sign_in`` calls
+        incomplete, so nothing takes it for an endpoint with a working key.
+        """
+
+        return self.is_anthropic_api() and not self.uses_backend_key()
+
+    def needs_gateway_proof(self) -> bool:
+        """Whether a real gateway has to have shown its calls work before one can be applied."""
+
+        return self.is_governed_external() or self.is_keyless_anthropic()
+
+    def declares_deployments(self) -> bool:
+        """Whether an administrator says which models it serves, because MOSAIC can't list them."""
+
+        return self.uses_backend_key() or self.needs_gateway_proof()
+
+    def sign_in(self) -> str | None:
+        """How the gateway signs in where it holds no key for a provider outside Azure.
+
+        One of ``VertexConfiguration.sign_in``'s answers, or None for every other endpoint.
+        """
+
+        if self.vertex is not None:
+            return self.vertex.sign_in()
+        if not self.is_keyless_anthropic():
+            return None
+        from mosaic_api.integrations.entra_audiences import is_entra_token_exchange
+
+        federation = self.anthropic.federation if self.anthropic is not None else None
+        if federation is None:
+            return "incompleteFederation"
+        if is_entra_token_exchange(federation.entra_audience):
+            return "refusedAudience"
+        return "workloadIdentityFederation"
 
     def backend_protection(self) -> BackendProtection | None:
         """How a self-hosted model server is protected, or None for every other endpoint."""
@@ -3932,6 +4049,9 @@ class Publication(Entity):
     # Whether the policy last planned or applied asks Anthropic for US-only processing. Its
     # endpoint decides, and every plan and apply reads it from there.
     us_processing_only: bool = Field(default=False, exclude_if=_unset)
+    # How the gateway signs in to Anthropic when it holds no key. Read from the endpoint like the
+    # setting above. No secret.
+    anthropic_sign_in: AnthropicSignIn | None = Field(default=None, exclude_if=_unset)
     # The self-hosted model server behind this publication. Its endpoint decides, and every plan
     # and apply reads it from there.
     private_backend: PrivateBackend | None = Field(default=None, exclude_if=_unset)
@@ -4705,9 +4825,23 @@ class ModelEndpointCreate(MosaicModel):
 
         if self.azure_resource_id or self.azure_connection_id:
             raise ValueError("The Anthropic API takes no Azure resource or connection")
-        if self.credential_secret_uri is None and self.api_key is None:
+        federation = self.anthropic.federation if self.anthropic is not None else None
+        if federation is not None:
+            from mosaic_api.integrations.entra_audiences import (
+                FEDERATION_AUDIENCE_REFUSED,
+                is_entra_token_exchange,
+            )
+
+            if self.credential_secret_uri is not None or self.api_key is not None:
+                raise ValueError(
+                    "Give an Anthropic API key, or the settings to sign in without one, not both"
+                )
+            if is_entra_token_exchange(federation.entra_audience):
+                raise ValueError(FEDERATION_AUDIENCE_REFUSED)
+        elif self.credential_secret_uri is None and self.api_key is None:
             raise ValueError(
-                "Give the Anthropic API key, or the Key Vault secret URI that holds it"
+                "Give the Anthropic API key, the Key Vault secret URI that holds it, or the "
+                "settings to sign in without a key"
             )
         if self.credential_secret_uri is not None and self.api_key is not None:
             raise ValueError(
@@ -4783,7 +4917,7 @@ class ModelEndpointUpdate(MosaicModel):
     model_config = ConfigDict(hide_input_in_errors=True)
 
     compatible_chat: bool | None = Field(default=None, exclude_if=_unset)
-    anthropic: AnthropicSettings | None = Field(default=None, exclude_if=_unset)
+    anthropic: AnthropicSettingsUpdate | None = Field(default=None, exclude_if=_unset)
     self_hosted: SelfHostedProtectionUpdate | None = Field(default=None, exclude_if=_unset)
     name: str | None = Field(default=None, min_length=1, max_length=120)
     management_mode: ManagementMode | None = None

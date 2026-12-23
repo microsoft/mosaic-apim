@@ -57,7 +57,7 @@ def _awaits_first_check(endpoint: ModelEndpoint) -> bool:
     MOSAIC saves those reasons without checking anything, and dates every check of such an endpoint.
     """
 
-    return endpoint.is_governed_external() and endpoint.access.checked_at is None
+    return endpoint.needs_gateway_proof() and endpoint.access.checked_at is None
 
 
 def model_endpoint_view(endpoint: ModelEndpoint) -> ModelEndpointView:

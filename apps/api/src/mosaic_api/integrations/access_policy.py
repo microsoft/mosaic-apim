@@ -58,7 +58,12 @@ from mosaic_api.domain import (
     model_access_subscription_name,
 )
 from mosaic_api.errors import ValidationError
-from mosaic_api.integrations.anthropic import append_publication_route, publication_facets
+from mosaic_api.integrations.anthropic import (
+    append_publication_route,
+    keyless_sign_in,
+    publication_facets,
+)
+from mosaic_api.integrations.anthropic_federation import append_anthropic_sign_in, sign_in_facet
 from mosaic_api.integrations.apim.model_apis import OperationSpec, operations_for
 from mosaic_api.integrations.apim.policy_semantics import analyze_policy
 from mosaic_api.integrations.backend_keys import (
@@ -127,7 +132,11 @@ from mosaic_api.integrations.stream_usage import (
     stream_usage_refused,
 )
 from mosaic_api.integrations.tag_policy import append_tags, describe_tags
-from mosaic_api.integrations.token_exchange import EXCHANGE_TRACE_PREFIX, append_token_exchange
+from mosaic_api.integrations.token_exchange import (
+    EXCHANGE_TRACE_PREFIX,
+    append_token_exchange,
+    describe_exchange_trace,
+)
 from mosaic_api.integrations.trace_keys import trace_pairs
 from mosaic_api.integrations.vertex_policy import (
     VERTEX_FORWARD_NOTES,
@@ -767,14 +776,6 @@ def describe_outcome_trace(facet: PolicyFacet) -> None:
         "outcome unknown.",
     ]
     facet.attributes = {"trace": "outcome"}
-
-
-def describe_exchange_trace(facet: PolicyFacet) -> None:
-    facet.summary = "Records which sign-in step failed when the gateway can't sign in."
-    facet.details = [
-        "It holds a fixed step number, never a token or what the provider answered.",
-    ]
-    facet.attributes = {"trace": "sign-in"}
 
 
 def classify_traces(
@@ -2561,6 +2562,7 @@ def render_governed_policy(
     vertex = is_vertex(publication)
     if vertex and publication.backend_key_name is not None:
         raise ValidationError("MOSAIC signs in to Google without a key and never sends one.")
+    anthropic_sign_in = keyless_sign_in(publication)
     external_chat = is_external_chat(publication)
     private = publication.private_backend
     if private is not None and (not external_chat or self_hosted_gateway is None):
@@ -2653,7 +2655,9 @@ def render_governed_policy(
             },
         )
         key_name = publication.backend_key_name
-        if key_name is not None or private is not None or vertex:
+        if (
+            key_name is not None or private is not None or vertex or anthropic_sign_in is not None
+        ):
             # A key-authenticated backend could honour a credential the managed identity path
             # never had to remove, so every one goes before the gateway's key is set (ADR 0018).
             strip_caller_credentials(
@@ -2690,7 +2694,7 @@ def render_governed_policy(
         elif private is not None:
             # Never the gateway's Azure identity: the server isn't Azure's.
             append_client_certificate(fragment, private)
-        elif publication.vertex is None:
+        elif publication.vertex is None and anthropic_sign_in is None:
             append_azure_identity(
                 fragment,
                 [publication_backend(publication, endpoint_name, backend_url)],
@@ -2754,6 +2758,8 @@ def render_governed_policy(
         # Not in the fragment, which can't look up a cached token. The fragment has already
         # refused the call or removed the caller's credentials by the time this runs.
         append_token_exchange(inbound, google_token_exchange(publication.vertex))
+    elif anthropic_sign_in is not None:
+        append_anthropic_sign_in(inbound, anthropic_sign_in)
     if is_standalone(publication):
         append_owned_forward(
             policies,
@@ -2806,6 +2812,8 @@ def render_governed_policy(
             ],
             managed_by_mosaic=True,
         ))
+    if anthropic_sign_in is not None:
+        facets.append(sign_in_facet())
     if is_standalone(publication) or external_chat or vertex:
         facets.append(PolicyFacet(
             kind=PolicyFacetKind.AUTHORIZATION,

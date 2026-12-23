@@ -548,7 +548,7 @@ class PortalService:
                 )
                 models[item.deployment_name.casefold()] = descriptor
                 models[item.id.casefold()] = descriptor
-        if endpoint.uses_backend_key():
+        if endpoint.declares_deployments():
             models = {
                 item.deployment_name.casefold(): PortalModel(
                     name=item.model_name, format=str(item.api_shape), version=item.model_version

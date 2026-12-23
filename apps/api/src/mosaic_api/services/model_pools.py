@@ -321,6 +321,11 @@ _BEDROCK_NOT_CONFIRMED = (
     "AWS, so it can't confirm that AWS accepts it. The first request through the pool shows "
     "whether it does."
 )
+# A pool has to go on when signing in to one member fails, and the sign-in ends the call instead.
+_KEYLESS_REFUSED = (
+    "Pools can't use an Anthropic endpoint that signs in without a key yet. Use an endpoint with "
+    "an API key, or publish this model by itself."
+)
 _NO_KEY_SECRET = (
     "MOSAIC can't find the Key Vault secret this endpoint's API key is in. Set the endpoint's Key "
     "Vault secret URI, then plan again."
@@ -2413,7 +2418,7 @@ class ModelPoolService:
     async def _entry(self, actor: Actor, endpoint: ModelEndpoint) -> _Inventory:
         """What MOSAIC knows about an endpoint's deployments."""
 
-        if endpoint.uses_backend_key():
+        if endpoint.uses_backend_key() or endpoint.is_keyless_anthropic():
             # An API key can't list deployments, so the endpoint has the ones an administrator
             # declared, with what its pricing says about them.
             pricing = (
@@ -2519,6 +2524,8 @@ class ModelPoolService:
                         f"{label}: pools can't use OpenAI-compatible endpoints yet.",
                         details=details,
                     )
+                if endpoint.is_keyless_anthropic():
+                    raise ValidationError(f"{label}. {_KEYLESS_REFUSED}", details=details)
                 deployment = entry.deployments.get(member_spec.deployment_name.casefold())
                 if deployment is None:
                     missing = (
@@ -2947,11 +2954,13 @@ class ModelPoolService:
             if item.fit is not None and item.fit.api_shape is not None and not item.member.drained
         }
         # A member reached with an API key is its own target, which names its own deployment, so
-        # only the backend pool's members must share one.
+        # only the backend pool's members must share one. A keyless Anthropic member is refused
+        # above, and renaming it wouldn't help.
         names = {
             item.member.deployment_name.casefold()
             for item in members
             if not item.member.drained and not item.keyed()
+            and not (item.endpoint is not None and item.endpoint.is_keyless_anthropic())
         }
         if (
             uses_backend_pools(pool.pool_type)
@@ -3013,6 +3022,8 @@ class ModelPoolService:
             readiness, message = _readiness(endpoint, gateway.id)
             if endpoint.provider in {ModelProvider.OPENAI_COMPATIBLE, ModelProvider.OPENAI}:
                 problems.append(f"{label}: pools can't use OpenAI-compatible endpoints yet.")
+            if endpoint.is_keyless_anthropic():
+                problems.append(f"{label}. {_KEYLESS_REFUSED}")
             if endpoint.is_bedrock():
                 warnings.append(
                     _bedrock_disclosure(endpoint, label, entry.region, member.deployment_name)
@@ -3345,7 +3356,10 @@ class ModelPoolService:
                     continue
                 fit = _fit(entry, deployment, gateway)
                 declared = deployment.deployment_name.casefold() in entry.declared
-                reason = self._ineligible(deployment, fit, verdict, readiness, message)
+                reason = (
+                    _KEYLESS_REFUSED if endpoint.is_keyless_anthropic()
+                    else self._ineligible(deployment, fit, verdict, readiness, message)
+                )
                 policy_capabilities = deployment_policy_capabilities(
                     gateway, endpoint,
                     entry.declared.get(deployment.deployment_name.casefold(), deployment),

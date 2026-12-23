@@ -47,8 +47,15 @@ using Newtonsoft.Json.Linq;
 public sealed class MosaicBody {
     public string Text;
     public T As<T>(bool preserveContent = false) {
-        return typeof(T) == typeof(JObject) ? (T)(object)JObject.Parse(Text) : (T)(object)Text;
+        var text = Text;
+        if (!preserveContent) { Text = null; }
+        return typeof(T) == typeof(JObject) ? (T)(object)JObject.Parse(text) : (T)(object)text;
     }
+}
+public interface IResponse { int StatusCode { get; } MosaicBody Body { get; } }
+public sealed class MosaicResponse : IResponse {
+    public int StatusCode { get; set; }
+    public MosaicBody Body { get; set; }
 }
 public sealed class MosaicRequest { public MosaicBody Body = new MosaicBody(); }
 public sealed class Jwt { public IReadOnlyDictionary<string, string[]> Claims; }
@@ -75,6 +82,12 @@ public static class MosaicPolicy {
             foreach (var item in (JObject)call["given"]) {
                 context.Variables[item.Key] = Read(item.Value);
             }
+            foreach (var item in (JObject)call["replies"]) {
+                context.Variables[item.Key] = new MosaicResponse {
+                    StatusCode = (int)item.Value["status"],
+                    Body = new MosaicBody { Text = Read(item.Value["body"]) }
+                };
+            }
             if (call["claims"].Type != JTokenType.Null) {
                 context.Variables["mosaic-validated-token"] = new Jwt {
                     Claims = ((JObject)call["claims"]).Properties().ToDictionary(
@@ -84,9 +97,9 @@ public static class MosaicPolicy {
             }
             var values = new JArray();
             foreach (var step in call["steps"]) {
-                var value = (string)Evaluate((int)step["expression"], context);
+                var value = Evaluate((int)step["expression"], context);
                 context.Variables[(string)step["name"]] = value;
-                values.Add(Convert.ToBase64String(Encoding.UTF8.GetBytes(value)));
+                values.Add(Convert.ToBase64String(Encoding.UTF8.GetBytes(value.ToString())));
             }
             sent.Add(values);
         }
@@ -108,13 +121,15 @@ class Steps:
     """A request body, and the expressions to run on it, each kept in the variable it names.
 
     ``claims`` are the validated token's, for a call that brought one, and ``given`` is what other
-    variables already hold.
+    variables already hold. ``replies`` are the status and body of what ``send-request`` got back,
+    by variable. As on a gateway, a body read without keeping it can't be read again.
     """
 
     body: str
     expressions: Sequence[tuple[str, str]]
     claims: Mapping[str, Sequence[str]] | None = None
     given: Mapping[str, str] = field(default_factory=dict)
+    replies: Mapping[str, tuple[int, str]] = field(default_factory=dict)
 
 
 def _method(index: int, expression: str) -> str:
@@ -156,6 +171,10 @@ def run_expressions(folder: Path, calls: Sequence[Steps]) -> list[list[str]]:
                 {
                     "body": _encoded(call.body),
                     "given": {name: _encoded(value) for name, value in call.given.items()},
+                    "replies": {
+                        name: {"status": status, "body": _encoded(text)}
+                        for name, (status, text) in call.replies.items()
+                    },
                     "claims": None if call.claims is None else {
                         name: [_encoded(value) for value in values]
                         for name, values in call.claims.items()
