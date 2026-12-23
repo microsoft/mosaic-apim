@@ -905,6 +905,7 @@ async def run(args: argparse.Namespace) -> int:
                 print("Reading the gateway's load, which can take five minutes.", flush=True)
                 said = await gateway_load(arm, resource.canonical, at, guard.taken)
                 if not await guard.is_held_after_all():
+                    guard.lost = True
                     raise NotMeasured(LOST)
                 return said
 
@@ -945,6 +946,8 @@ async def run(args: argparse.Namespace) -> int:
             )
         if guard.lost:
             print(LOST, file=sys.stderr)
+            # The loss may only have shown when the marker was removed, after the load was read.
+            report.withdraw(LARGE, "Load", LOST)
         # The log outlives what it describes, and has this run's own calls by name.
         if proof is not None and proof.large_at is not None:
             log = CallLog(http, credential, resource.canonical, names.pool, started)

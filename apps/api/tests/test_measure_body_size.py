@@ -24,6 +24,7 @@ from test_verify_pool_body import NAMES, ORIGIN, FakeGateway, FakeKeys
 
 sys.path.append(str(Path(__file__).parents[3]))
 measure = importlib.import_module("scripts.measure_body_size")
+guard_module = importlib.import_module("scripts.proof_guard")
 KB = measure.KB
 
 
@@ -89,7 +90,7 @@ class SizedGateway(FakeGateway):
 
 @pytest.mark.parametrize(
     "broken",
-    ["", "respaces", "unsaved", "unlogged", "uncompared", "refuses itself", "unanswered"],
+    ["", "respaces", "unsaved", "unlogged", "uncompared", "refuses itself", "unanswered", "lost"],
 )
 async def test_a_run_keeps_every_answer_and_leaves_nothing(
     broken: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -154,6 +155,29 @@ async def test_a_run_keeps_every_answer_and_leaves_nothing(
 
         monkeypatch.setattr(measure.proof.Fixture, "remove", then_lost)
     path = tmp_path / "report.json"
+    held, before, looks = f"namedValues/{guard_module.MARKER}", len(apim.writes), []
+    other = guard_module.RunGuard(
+        build_arm_client(apim), ApimResourceId.parse(RESOURCE_ID), "ffffffff", "verify_pool_body"
+    )
+    inventory = measure.proof.Fixture.inventory
+
+    async def looking(self: Any) -> dict[str, str]:
+        looks.append(held in apim.written)
+        if looks[-1]:
+            with pytest.raises(guard_module.GatewayBusy, match="in use by run"):
+                await other.take()
+        found: dict[str, str] = await inventory(self)
+        return found
+
+    monkeypatch.setattr(measure.proof.Fixture, "inventory", looking)
+    if broken == "lost":
+        use = measure.proof.Fixture.use
+
+        async def then_taken(self: Any, written: tuple[str, str]) -> Any:
+            apim.written[held]["properties"]["value"] = "eeeeeeee another_script now"
+            return await use(self, written)
+
+        monkeypatch.setattr(measure.proof.Fixture, "use", then_taken)
 
     code = await measure.run(
         measure.parse(["--gateway", RESOURCE_ID, "--run", "--report", str(path)])
@@ -164,6 +188,17 @@ async def test_a_run_keeps_every_answer_and_leaves_nothing(
         True, broken != "uncompared"
     )
     assert "Everything it wrote is gone." in capsys.readouterr().out
+    # It held the gateway from its first write to its last comparison, and then let it go.
+    assert apim.writes[before] == ("PUT", held)
+    if broken == "lost":
+        # Its own items are gone, and the other run's marker isn't.
+        assert code == 1 and measure.proof.LOST in report["notes"]
+        assert report["heldTheGateway"] is False
+        assert ("DELETE", held) not in apim.writes and held in apim.written
+        return
+    assert apim.writes[-1] == ("DELETE", held)
+    assert len(looks) > 2 and looks == [False, *[True] * (len(looks) - 1)]
+    assert report["heldTheGateway"] is True
     sent = [call for call in report["calls"] if call["body"] != "settling"]
     found = [(call["policy"], call["body"], call["status"], call["arrived"]) for call in sent]
     images = ("image, 1 KB", "image, 2 KB", "image, 4 KB")
@@ -264,6 +299,25 @@ def test_the_log_query_finds_where_a_check_stopped() -> None:
     records = json.dumps([{"source": "mosaic", "message": f"mosaic-unfinished v=1 {stopped}"}])
     found = re.search(written[1].replace('""', '"'), records)
     assert found is not None and found[1] == stopped
+
+
+async def test_it_writes_nothing_while_another_run_has_the_gateway(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    apim = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)
+
+    @asynccontextmanager
+    async def credential() -> AsyncIterator[FakeCredential]:
+        yield FakeCredential()
+
+    monkeypatch.setattr(measure.proof, "HeldCredential", credential)
+    monkeypatch.setattr(measure, "ArmClient", lambda _credential: build_arm_client(apim))
+    held = f"namedValues/{guard_module.MARKER}"
+    apim.seed(held, {"properties": {"value": "ffffffff verify_pool_body now"}})
+
+    with pytest.raises(guard_module.GatewayBusy, match="ffffffff"):
+        await measure.run(measure.parse(["--gateway", RESOURCE_ID, "--run"]))
+    assert apim.writes == []
 
 
 async def test_without_run_nothing_is_written(monkeypatch: pytest.MonkeyPatch) -> None:
