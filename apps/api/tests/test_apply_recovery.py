@@ -491,13 +491,53 @@ async def test_a_cost_center_that_turns_keys_off_leaves_nobody_to_put_back(
     assert model.key(model.harness.subscription(grant)) == "suspended"
 
 
-async def test_a_model_an_administrator_shut_by_hand_is_never_reopened(model: Model) -> None:
-    [grant] = await _governed(model, USER)
+async def test_a_kept_persons_key_that_the_plan_turns_off_stays_off(model: Model) -> None:
+    [removed, kept] = await _governed(model, USER, APPLICATION)
     record = await model.record()
-    path = f"apis/{record.api_name}/policies/policy"
+    await _remove(model, removed)
+    await model.harness.cost_centers.update_cost_center(
+        ACTOR, general_cost_center_id(TENANT), CostCenterUpdate(keys_allowed=False)
+    )
+    await model.harness.grant(NEW_USER)
+    model.refuse(record, NEW_USER)
+
+    run = await model.harness.apply()
+
+    # The policy without the removed person allows only what both plans do: a token.
+    assert "only the grants this plan keeps have access" in run.errors[-1]
+    now = await model.record()
+    assert now.applied_access
+    [grant] = [g for g in now.applied_access.grants if g.enabled]
+    assert (grant.entitlement_id, grant.keys_allowed) == (kept.id, False)
+    assert model.key(model.harness.subscription(kept)) == "suspended"
+
+
+BY_HAND = "<return-response><set-status code='503' reason='Closed for now'/></return-response>"
+
+
+@pytest.mark.parametrize(
+    ("path", "shut"),
+    [
+        ("policy", DENY_ALL_POLICY),
+        ("policy", f"<policies><inbound><base/>{BY_HAND}</inbound><backend><base/></backend>"
+         "<outbound><base/></outbound><on-error><base/></on-error></policies>"),
+        ("fragment", f"<fragment>{BY_HAND}</fragment>"),
+    ],
+    ids=["as MOSAIC does", "in other words", "in the fragment"],
+)
+async def test_a_model_an_administrator_shut_by_hand_is_never_reopened(
+    model: Model, path: str, shut: str
+) -> None:
+    [removed, kept] = await _governed(model, USER, APPLICATION)
+    record = await model.record()
     # MOSAIC's record still says that people have access.
-    model.apim.written[path]["properties"]["value"] = DENY_ALL_POLICY
-    model.apim.fail_activation = f"subscriptions/{model.harness.subscription(grant)}"
+    where = {
+        "policy": f"apis/{record.api_name}/policies/policy",
+        "fragment": f"policyFragments/{record.fragment_name}",
+    }[path]
+    model.apim.written[where]["properties"]["value"] = shut
+    await _remove(model, removed)
+    model.apim.fail_activation = f"subscriptions/{model.harness.subscription(kept)}"
     model.apim.activation_failures = MAX_ATTEMPTS
 
     run = await model.harness.apply()
@@ -528,6 +568,25 @@ async def test_a_key_the_run_turned_on_goes_back_to_suspended(
     assert model.key(name) == ("active" if stuck else "suspended")
     said = "1 key that was suspended before couldn't be suspended again and may work."
     assert (said in run.errors[-1]) is stuck
+
+
+async def test_a_missing_audit_event_does_not_cost_anyone_access(
+    model: Model, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _governed(model, USER)
+    before = await model.before()
+    await model.harness.grant(NEW_USER)
+    model.refuse(before.record, NEW_USER)
+
+    async def unavailable(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("audit storage unavailable")
+
+    monkeypatch.setattr(model.harness.service, "_audit_put_back", unavailable)
+
+    run = await model.harness.apply()
+
+    await model.put_back(before, run)
+    assert "The audit log has no record of this: RuntimeError." in run.errors
 
 
 async def test_the_only_guard_is_never_removed_while_going_back(

@@ -1,3 +1,4 @@
+from collections.abc import Awaitable, Callable
 from typing import cast
 
 from mosaic_api.bedrock_key_lifecycle import BedrockKeyRecord
@@ -229,12 +230,21 @@ class InMemoryModelEndpointRepository(InMemoryEndpointStateBase):
             and row.tenant_id == tenant_id and row.endpoint_id == endpoint_id
         ]
 
-    async def delete_lifecycle(self, tenant_id: str, endpoint_id: str) -> DeletedLists:
-        kinds = [
-            self._lifecycle.pop(key).entity_type
-            for key, record in list(self._lifecycle.items())
+    async def delete_lifecycle(
+        self,
+        tenant_id: str,
+        endpoint_id: str,
+        confirm: Callable[[], Awaitable[None]] | None = None,
+    ) -> DeletedLists:
+        found = [
+            key
+            for key, record in self._lifecycle.items()
             if record.tenant_id == tenant_id and record.endpoint_id == endpoint_id
         ]
+        if confirm is not None:
+            await confirm()
+        gone = [self._lifecycle.pop(key, None) for key in found]
+        kinds = [record.entity_type for record in gone if record is not None]
         return DeletedLists(kinds.count("modelDiscoveryRun"), kinds.count("modelProposalContext"))
 
     async def save_lifecycle(

@@ -8,6 +8,8 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
+import structlog
+
 from mosaic_api.attribution import grant_attribution
 from mosaic_api.cost_centers import CostCenterBook, CostCenterResourceAccessMode, PooledQuota
 from mosaic_api.domain import (
@@ -50,6 +52,8 @@ _LOCAL_MUTATIONS: set[str] = set()
 
 ENVIRONMENTS_SCOPE = "environments"
 ENVIRONMENT_BUSY_MESSAGE = "Another environment change is in progress. Try again in a moment."
+logger = structlog.get_logger()
+
 # Leases guard short critical sections made only of Cosmos reads and conditional writes, so a
 # minute is generous; a holder that stalls past it can't overwrite newer state, because its
 # writes carry etags and apply re-checks the environment verdict under its own publication lock.
@@ -60,6 +64,9 @@ LEASED_CHECK_SECONDS = 20.0
 LEASED_WRITE_SECONDS = 30.0
 SCOPE_LEASE_ATTEMPTS = 5
 SCOPE_LEASE_BACKOFF_SECONDS = 0.1
+# Enough attempts to outlast a whole lease that nobody renews, for work that can't just be tried
+# again from the start.
+OUTLAST_LEASE_ATTEMPTS = 36
 
 
 def local_mutation_active(owner_id: str) -> bool:
@@ -300,6 +307,10 @@ async def publication_lock(
             _LOCAL_MUTATIONS.discard(owner)
 
 
+class ScopeBusyError(ConflictError):
+    """Someone else held a scope for as long as this could wait for it."""
+
+
 @asynccontextmanager
 async def scope_lease(
     repository: GatewayRepository,
@@ -307,6 +318,7 @@ async def scope_lease(
     scope: str,
     *,
     busy_message: str = ENVIRONMENT_BUSY_MESSAGE,
+    attempts: int = SCOPE_LEASE_ATTEMPTS,
 ) -> AsyncIterator[str]:
     """Hold an expiring lease on a scope, retrying briefly so concurrent admin actions queue.
 
@@ -315,20 +327,26 @@ async def scope_lease(
     """
 
     owner = new_id("lease")
-    for attempt in range(SCOPE_LEASE_ATTEMPTS):
+    for attempt in range(attempts):
         try:
             await repository.acquire_scope_lease(
                 tenant_id, scope, owner, lease_seconds=SCOPE_LEASE_SECONDS
             )
             break
         except ConflictError as error:
-            if attempt + 1 >= SCOPE_LEASE_ATTEMPTS:
-                raise ConflictError(busy_message, details={"scope": scope}) from error
+            if attempt + 1 >= attempts:
+                raise ScopeBusyError(busy_message, details={"scope": scope}) from error
             await asyncio.sleep(SCOPE_LEASE_BACKOFF_SECONDS * (attempt + 1))
     try:
         yield owner
     finally:
-        await repository.release_scope_lease(tenant_id, scope, owner)
+        try:
+            await repository.release_scope_lease(tenant_id, scope, owner)
+        except Exception as error:
+            # It expires by itself. What was done under it, or why it wasn't, is what counts.
+            logger.warning(
+                "scope_lease_not_released", scope=scope, error_type=type(error).__name__
+            )
 
 
 async def keep_lease(
@@ -762,16 +780,21 @@ def safe_access_snapshot(
     """What was applied, less the grants the reviewed plan ends. It never introduces access.
 
     A grant the plan only changes keeps what it had, such as its old limits, so a failed apply
-    doesn't cost anyone access they were meant to keep.
+    doesn't cost anyone access they were meant to keep. Ways to sign in are the exception: a
+    method, or one grant's key, is on only if both snapshots allow it.
     """
 
     previous = publication.applied_access
     if previous is None or publication.access_state == "unknown":
         return denied_access_snapshot(target)
     ended = ended_grants(previous, target)
+    keys_off = {grant.entitlement_id for grant in target.grants if not grant.keys_allowed}
     grants = [
         grant.model_copy(
-            update={"enabled": grant.enabled and grant.entitlement_id not in ended}
+            update={
+                "enabled": grant.enabled and grant.entitlement_id not in ended,
+                "keys_allowed": grant.keys_allowed and grant.entitlement_id not in keys_off,
+            }
         )
         for grant in previous.grants
     ]

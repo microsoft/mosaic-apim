@@ -56,7 +56,8 @@ read a customer's Key Vault on a schedule nobody asked for. That has three effec
 - MOSAIC doesn't notice by itself that a key was replaced outside it, and asks no gateway to read it until
   someone chooses to. The gateway's own refresh still does, within four hours.
 - What MOSAIC last saw can be out of date. So it shows **Needs a look** in place of a warning when the cause
-  could have gone since. That's a gateway that was late, and a key in a secret that others write to.
+  could have gone since. That's a gateway that was late or needed **Apply again**, and a key in a secret that
+  others write to. A warning about a gateway lasts only while that gateway itself has answered recently.
 
 Opening a page only reads. It asks nothing of a gateway.
 
@@ -115,8 +116,9 @@ that makes keys. Both sides ask under one lease, so neither can slip past the ot
 
 The save that gives a billing connection a role has to end before the lease does. MOSAIC renews the
 lease right before it, which fails if anyone else could have taken it, and gives up on the save after
-30 seconds. It then says that it can't tell whether the connection was saved, and keeps a credential
-stored for it. What's left is a save that the database carries out after MOSAIC gave up on it. If
+30 seconds. It then says that it can't tell whether the connection was saved. A credential stored for the
+connection is deleted only when the save never began or was refused, because after any other failure a
+saved connection may need it. What's left is a save that the database carries out after MOSAIC gave up on it. If
 renewal takes the role in between, both have it until someone changes one of them.
 
 The console writes both policies to paste in AWS. The trust policy names this tenant's sign-in address,
@@ -131,7 +133,8 @@ Making a key takes a few seconds at AWS, and someone can act meanwhile. Their ch
   renewal off all take it. Nothing is held while MOSAIC waits on AWS.
 - **The lease lasts a minute, and a write gets half of it.** Key Vault can't be told to write only while a
   lease holds. So MOSAIC renews the lease right before writing, which fails if anyone else could have
-  taken it. Nothing slow lies between that and the write. It gives up on Key Vault after 30 seconds, and
+  taken it. Renewing gets 20 seconds in all, because an answer that comes late may be about a lease that's
+  nearly over. Nothing slow lies between that and the write. It gives up on Key Vault after 30 seconds, and
   checks the lease again before it records anything. Reading a key is given up after 20 seconds. If the
   lease was lost, MOSAIC records what Key Vault holds then, and turns nothing on.
   What's left is a request that Key Vault carries out more than 30 seconds after MOSAIC gave up on it.
@@ -145,7 +148,9 @@ Making a key takes a few seconds at AWS, and someone can act meanwhile. Their ch
 - **Each save of the record has a higher revision.** An answer can be put together long after its record
   was read, so its time doesn't say how new it is. The page keeps the answer with the higher revision.
   Removing an endpoint removes its record, so one registered again starts over. The answer also says when
-  its record was made, and the page compares revisions only within one record.
+  the endpoint was registered and when its record was made, and the page compares revisions only within
+  one record. If removing an endpoint fails halfway, its record is gone and the endpoint isn't. An open
+  page then shows the old status until it next looks at the key.
 - **A key is one Key Vault version.** What MOSAIC gathered about a key, such as AWS's answer or a
   gateway's read, is saved only if that key is still the one on record, and is dropped when another takes
   its place. The time it was stored doesn't decide that, because two keys can share a second. MOSAIC's

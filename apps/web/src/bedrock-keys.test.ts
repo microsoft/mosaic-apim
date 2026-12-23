@@ -170,6 +170,32 @@ describe('describeKey', () => {
     expect(unseen.detail).toMatch(/couldn't reach Key Vault/)
   })
 
+  it('says which gateway it cannot see, and still offers to look and ask again', () => {
+    const [gateway] = bedrockKey().gateways
+    const unseen = {
+      ...gateway, readSinceStored: false, needsLook: true, observeError: "MOSAIC couldn't read this gateway's settings.",
+    }
+    const view = bedrockKey({ status: 'needsLook', gateways: [unseen] })
+    const said = describeKey(view)
+    // MOSAIC did look at the key. It's the gateway that didn't answer.
+    expect(said.headline).toBe("MOSAIC can't tell whether Contoso AI Gateway has read this key.")
+    expect(text(view)).not.toMatch(/hasn't looked|apply/i)
+    expect(labels(view)).toEqual(['Look again', 'Replace API key'])
+    expect(proof(view, 'Gateway read Key Vault')).toMatchObject({
+      status: 'unknown', detail: expect.stringMatching(/couldn't read this gateway's settings/),
+    })
+    expect(proof({ ...view, gateways: [{ ...unseen, observeError: null }] }, 'Gateway read Key Vault')?.status).toBe('unknown')
+  })
+
+  it('names only the gateway that is late, not one it has not seen lately', () => {
+    const [gateway] = bedrockKey().gateways
+    const late = { ...gateway, readSinceStored: false }
+    const view = bedrockKey({
+      status: 'gatewayLate', gateways: [late, { ...late, gatewayId: 'gateway_2', gatewayName: 'Fabrikam AI Gateway', needsLook: true }],
+    })
+    expect(describeKey(view).headline).toBe('Contoso AI Gateway should have read the new key by now.')
+  })
+
   it('says a pasted key may end sooner than its own date', () => {
     const pasted = { ...bedrockKey().key!, origin: 'pasted' as const, expirySource: 'keyDates' as const }
     const view = bedrockKey({ status: 'renewNow', renewal: 'off', key: pasted, check: null })
