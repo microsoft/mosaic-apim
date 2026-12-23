@@ -7,6 +7,7 @@ import { onboardingApi, type OnboardingApi } from './onboarding-api'
 import type { CapabilityCheck } from './admin-types'
 import { isGatewayPolicyCapabilities } from './policy-capabilities'
 import type { OrganizationScheme } from './appearance'
+import type { AwsRoleSetup, BedrockKey, RenewedBedrockKey } from './bedrock-keys'
 import type {
   AccessRequest,
   AccessRequestApproval,
@@ -644,6 +645,18 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
   ): Promise<ModelEndpoint>
   deleteModelEndpoint(endpointId: string): Promise<void>
   preflightModelEndpoint(endpointId: string): Promise<ModelEndpoint>
+  /** How every Bedrock API key is doing. Times and outcomes, never a key. */
+  listBedrockKeys(): Promise<BedrockKey[]>
+  /** Look for a newer key in Key Vault, and ask each gateway that hasn't read it to. */
+  /** Reads the key and its gateways. Asks nothing of a gateway. */
+  lookAtBedrockKey(endpointId: string): Promise<BedrockKey>
+  refreshBedrockKey(endpointId: string): Promise<BedrockKey>
+  /** Send the key to AWS once, to ask whether AWS accepts it. */
+  checkBedrockKey(endpointId: string): Promise<BedrockKey>
+  renewBedrockKey(endpointId: string): Promise<RenewedBedrockKey>
+  getBedrockKeyRoleSetup(endpointId: string, roleArn?: string): Promise<AwsRoleSetup>
+  turnOnBedrockKeyRenewal(endpointId: string, roleArn: string): Promise<BedrockKey>
+  turnOffBedrockKeyRenewal(endpointId: string): Promise<BedrockKey>
   syncModelEndpoint(endpointId: string): Promise<ModelEndpointSyncRun>
   listModelEndpointSyncRuns(endpointId: string): Promise<ModelEndpointSyncRun[]>
   getModelEndpointSyncRun(endpointId: string, runId: string): Promise<ModelEndpointSyncRun>
@@ -1582,6 +1595,25 @@ export function useMosaicApi(): MosaicApi {
         request<void>(`/api/v1/model-endpoints/${id}`, { method: 'DELETE' }),
       preflightModelEndpoint: (id) =>
         request<ModelEndpoint>(`/api/v1/model-endpoints/${id}/preflight`, { method: 'POST' }),
+      listBedrockKeys: () => request<BedrockKey[]>('/api/v1/bedrock-keys'),
+      lookAtBedrockKey: (id) =>
+        request<BedrockKey>(`/api/v1/bedrock-keys/${encodeURIComponent(id)}/look`, { method: 'POST' }),
+      refreshBedrockKey: (id) =>
+        request<BedrockKey>(`/api/v1/bedrock-keys/${encodeURIComponent(id)}/refresh`, { method: 'POST' }),
+      checkBedrockKey: (id) =>
+        request<BedrockKey>(`/api/v1/bedrock-keys/${encodeURIComponent(id)}/check`, { method: 'POST' }),
+      renewBedrockKey: (id) =>
+        request<RenewedBedrockKey>(`/api/v1/bedrock-keys/${encodeURIComponent(id)}/renew`, { method: 'POST' }),
+      getBedrockKeyRoleSetup: (id, roleArn) =>
+        request<AwsRoleSetup>(`/api/v1/bedrock-keys/${encodeURIComponent(id)}/role-setup${
+          roleArn ? `?${new URLSearchParams({ roleArn })}` : ''}`),
+      turnOnBedrockKeyRenewal: (id, roleArn) =>
+        request<BedrockKey>(`/api/v1/bedrock-keys/${encodeURIComponent(id)}/renewal`, {
+          method: 'PUT',
+          body: { roleArn },
+        }),
+      turnOffBedrockKeyRenewal: (id) =>
+        request<BedrockKey>(`/api/v1/bedrock-keys/${encodeURIComponent(id)}/renewal`, { method: 'DELETE' }),
       syncModelEndpoint: (id) =>
         request<ModelEndpointSyncRun>(`/api/v1/model-endpoints/${id}/sync`, { method: 'POST' }),
       listModelEndpointSyncRuns: (id) =>

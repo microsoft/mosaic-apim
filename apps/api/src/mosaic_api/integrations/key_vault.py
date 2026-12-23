@@ -10,7 +10,9 @@ error, the response, which repeats it, is never read, and an error raised here d
 HTTP failure whose frames held it.
 """
 
+import asyncio
 import secrets
+from datetime import datetime
 from typing import Protocol
 
 import httpx
@@ -26,6 +28,13 @@ MANAGED_BY_TAG = "managedBy"
 MANAGED_BY = "MOSAIC"
 MODEL_ENDPOINT_TAG = "mosaicModelEndpoint"
 STORED_KEY_PREFIX = "mosaic-apikey-"
+# How long storing a key may take, sign-in included. The lease a key is stored under lasts a minute,
+# so a write is given up well before someone else could hold it.
+STORE_LIMIT_SECONDS = 30.0
+
+
+class SecretMaybeStoredError(UpstreamError):
+    """A write whose outcome isn't known. Key Vault may have stored the secret, or still may."""
 
 
 def stored_key_name(subdomain: str) -> str:
@@ -48,6 +57,19 @@ class KeyStore(Protocol):
     ) -> None: ...
 
     async def delete(self, secret: KeyVaultSecretId) -> bool: ...
+
+
+class DatedKeyStore(Protocol):
+    """Where MOSAIC writes a key that ends, with the date it ends."""
+
+    async def put(
+        self,
+        secret: KeyVaultSecretId,
+        value: SecretStr,
+        *,
+        tags: dict[str, str],
+        expires_at: datetime | None = None,
+    ) -> None: ...
 
 
 class KeyVaultSecretWriter:
@@ -87,22 +109,42 @@ class KeyVaultSecretWriter:
         return KeyVaultSecretId.parse(f"{self._vault.vault_uri}/secrets/{name}")
 
     async def put(
-        self, secret: KeyVaultSecretId, value: SecretStr, *, tags: dict[str, str]
+        self,
+        secret: KeyVaultSecretId,
+        value: SecretStr,
+        *,
+        tags: dict[str, str],
+        expires_at: datetime | None = None,
     ) -> None:
-        """Write the value as the secret's newest version, creating the secret if it's new."""
+        """Write the value as the secret's newest version, creating the secret if it's new.
 
-        token = await self._token()
+        ``expires_at`` is recorded on the version. Key Vault doesn't delete it then: the date is
+        for whoever reads the vault, MOSAIC included, after a restart.
+        """
+
+        body: dict[str, object] = {"value": value.get_secret_value(), "tags": tags}
+        if expires_at is not None:
+            body["attributes"] = {"enabled": True, "exp": int(expires_at.timestamp())}
         try:
-            response = await self._client.put(
-                f"{secret.vault_uri}/secrets/{secret.secret_name}",
-                params={"api-version": KEY_VAULT_API_VERSION},
-                headers={"Authorization": f"Bearer {token}"},
-                json={"value": value.get_secret_value(), "tags": tags},
-            )
-        except httpx.HTTPError:
+            async with asyncio.timeout(STORE_LIMIT_SECONDS):
+                token = await self._token()
+                response = await self._client.put(
+                    f"{secret.vault_uri}/secrets/{secret.secret_name}",
+                    params={"api-version": KEY_VAULT_API_VERSION},
+                    headers={"Authorization": f"Bearer {token}"},
+                    json=body,
+                )
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            # The request never left, which is the only time this is certain.
             raise UpstreamError(
                 f"MOSAIC couldn't reach Key Vault {secret.vault_name} to store the API key. "
                 "Nothing was stored. Try again.",
+                details={"vault": secret.vault_name},
+            ) from None
+        except (TimeoutError, httpx.HTTPError):
+            raise SecretMaybeStoredError(
+                f"MOSAIC lost touch with Key Vault {secret.vault_name} while storing the API key, "
+                "so it can't tell whether it stored it. Check the key before trying again.",
                 details={"vault": secret.vault_name},
             ) from None
         # The response repeats the value, so nothing is read from it but its status.
@@ -146,7 +188,7 @@ def _raise_for_status(status: int, secret: KeyVaultSecretId, *, storing: bool) -
     details = {"status": status, "vault": vault}
     if 300 <= status < 400:
         action = "stored" if storing else "deleted"
-        raise UpstreamError(
+        raise (SecretMaybeStoredError if storing else UpstreamError)(
             f"Key Vault {vault} answered with a redirect (HTTP {status}), and MOSAIC follows "
             f"none, so it couldn't confirm the API key was {action}.",
             details=details,
@@ -166,6 +208,8 @@ def _raise_for_status(status: int, secret: KeyVaultSecretId, *, storing: bool) -
             details=details,
         )
     action = "store" if storing else "delete"
-    raise UpstreamError(
+    # Key Vault can fail after it stored the secret. Any other refusal means it didn't.
+    unsure = storing and (status >= 500 or status == 408)
+    raise (SecretMaybeStoredError if unsure else UpstreamError)(
         f"Key Vault {vault} refused to {action} the API key (HTTP {status}).", details=details
     )

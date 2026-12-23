@@ -30,6 +30,7 @@ from mosaic_api.clouds import (
     validate_resource_connection,
 )
 from mosaic_api.domain import (
+    API_KEY_MAX_LENGTH,
     KEY_VAULT_GET_SECRET_DATA_ACTION,
     MAX_DECLARED_DEPLOYMENTS,
     READER_ROLE_ID,
@@ -71,6 +72,7 @@ from mosaic_api.domain import (
     SubscriptionScanStatus,
     SuggestionSource,
     account_kind_provider,
+    api_key_rule,
     azure_ai_account_subdomain,
     deterministic_id,
     new_id,
@@ -316,8 +318,8 @@ BEDROCK_ENDPOINT_NOTES: tuple[str, ...] = (
     "MOSAIC reaches AWS Bedrock with a Bedrock API key from Key Vault. It stores only the "
     "secret's identifier, and reads the key only to confirm it's there. API Management reads the "
     "key from Key Vault itself.",
-    "MOSAIC doesn't send the key to AWS to check it, so an authorized gateway request is what "
-    "tells whether AWS accepts it.",
+    "MOSAIC sends the key to AWS only when an administrator chooses Check key, and to check each "
+    "key it makes when automatic renewal is on. That counts tokens and runs no model.",
     "A Bedrock API key can't list models, so model IDs are declared. Model pools remain supported; "
     "standalone governed publication is limited to Sonnet 5 on Mantle in us-east-1.",
 )
@@ -1011,7 +1013,7 @@ class ModelEndpointService:
 
         Every AWS account in a region shares the region's hosts, so a host is registered once for
         each Azure cloud, whose gateways need the key in a vault of their own (ADR 0041). MOSAIC
-        never sends the key to AWS: it confirms the key is in Key Vault, and the first request
+        doesn't send the key to AWS here: it confirms the key is in Key Vault, and the first request
         through a pool is what tells whether AWS accepts it (ADR 0024).
         """
 
@@ -1716,6 +1718,8 @@ class ModelEndpointService:
             )
         if (refused := _admin_key_message(endpoint, key.get_secret_value())) is not None:
             raise ValidationError(refused, details={"id": endpoint.id})
+        if len(key.get_secret_value()) > API_KEY_MAX_LENGTH and not endpoint.is_bedrock():
+            raise ValidationError(api_key_rule(API_KEY_MAX_LENGTH), details={"id": endpoint.id})
         secret = await self._key_secret(endpoint)
         if secret is None or self._key_store is None:
             raise ConflictError(
@@ -2272,8 +2276,8 @@ class ModelEndpointService:
         unbilled read, whether it accepts it; then it reports whether each gateway's identity can
         read the key too. The key lives in a local for the length of that one call. Every failure
         is recorded rather than raised, so a registration survives a vault that was briefly
-        unreachable. AWS has no unbilled read a Bedrock API key can make, so a Bedrock key is read
-        but never sent (ADR 0024). An Anthropic or OpenAI key is sent only when an administrator
+        unreachable. A Bedrock key is read here but never sent: ``services.bedrock_keys`` follows it
+        and asks AWS about it. An Anthropic or OpenAI key is sent only when an administrator
         chooses Check key (ADR 0039, and the OpenAI API decision record).
         """
 
@@ -2474,9 +2478,8 @@ class ModelEndpointService:
                         can_read=False,
                         evaluation=AccessEvaluation.NOT_EVALUATED,
                         message=(
-                            "MOSAIC read the Bedrock API key from Key Vault. It doesn't send keys "
-                            "to AWS to check them, so an authorized gateway request is what "
-                            "tells whether AWS accepts it."
+                            "MOSAIC read the Bedrock API key from Key Vault. What AWS and each "
+                            "gateway did with it is under API key."
                             if endpoint.is_bedrock()
                             else "MOSAIC read the API key from Key Vault. It doesn't send the key "
                             "to the provider to check it, so an authorized gateway request is "

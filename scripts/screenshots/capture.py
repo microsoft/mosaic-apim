@@ -127,6 +127,7 @@ RESOURCE_NAMES = [
     "Orders MCP",
     "IT service desk MCP",
     "Fictional Bedrock East",
+    "Fictional Bedrock West",
     "Fictional Claude release",
 ]
 
@@ -163,6 +164,7 @@ REDACTION_PATTERNS = [
     r"//iam\.googleapis\.com/[^\s\"'<>]+",
     r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.googleapis\.com\b",
     r"\bfictional-vertex-project\b",
+    r"\bfictional-bedrock-keys\b",
     r"\bFictional (?:Vertex US|Gemini review)\b",
     r"\bfictional-vertex-us[a-z0-9._/-]*\b",
     r"\bFictional (?:compatible provider|chat release)\b",
@@ -1146,6 +1148,7 @@ def _review_declared_release(
 # Fictional. The console masks it, and the demo has nothing that could send it to Anthropic.
 ANTHROPIC_DEMO_KEY = "demo-anthropic-key-not-a-real-key-0000"
 OPENAI_DEMO_KEY = "demo-openai-key-not-a-real-key-0000"
+BEDROCK_DEMO_KEY = "demo-bedrock-key-not-a-real-key-0000"
 
 # Filled in and never submitted.
 REGISTER_OPENAI: tuple[Action, ...] = (
@@ -1215,6 +1218,43 @@ def open_anthropic_endpoint(page: Page) -> None:
     page.reload()
     click_button(name)(page)
     wait_for_text("Key not checked yet")(page)
+
+
+
+def open_bedrock_key(page: Page) -> None:
+    """Register a fictional Bedrock endpoint and turn renewal on, against the demo's own AWS."""
+
+    api = page.evaluate("window.__MOSAIC_CONFIG__.apiBaseUrl")
+    if not isinstance(api, str) or not re.fullmatch(r"http://127\.0\.0\.1:\d+", api):
+        raise CaptureError("The Bedrock key fixture requires the injected loopback demo API")
+    name = "Fictional Bedrock West"
+    endpoints = page.request.get(f"{api}/api/v1/model-endpoints")
+    if not endpoints.ok:
+        raise CaptureError(f"Fictional Bedrock fixture read failed: {endpoints.status}")
+    if not any(item["name"] == name for item in endpoints.json()):
+        saved = page.request.post(f"{api}/api/v1/model-endpoints", data={
+            "provider": "awsBedrock", "apiKey": BEDROCK_DEMO_KEY,
+            "endpoint": "https://bedrock-mantle.us-west-2.api.aws",
+            "name": name, "environment": "production",
+            "deployments": [{
+                "deploymentName": "anthropic.claude-sonnet-5", "modelName": "claude-sonnet-5",
+                "apiShape": "anthropicMessages",
+            }],
+        })
+        if not saved.ok:
+            raise CaptureError(f"Fictional Bedrock fixture save failed: {saved.status}")
+        renewed = page.request.put(
+            f"{api}/api/v1/bedrock-keys/{saved.json()['id']}/renewal",
+            data={"roleArn": "arn:aws:iam::111122223333:role/fictional-bedrock-keys"},
+        )
+        if not renewed.ok:
+            raise CaptureError(f"Fictional Bedrock renewal failed: {renewed.status}")
+    page.reload()
+    click_button(name)(page)
+    wait_for_text("Renew automatically")(page)
+    click_button(re.compile(r"^How MOSAIC knows"))(page)
+    wait_for_text("AWS accepted the key")(page)
+    scroll_to_text("Renew automatically", margin=140)(page)
 
 
 SHOTS: list[Shot] = [
@@ -2677,6 +2717,10 @@ SHOTS: list[Shot] = [
     Shot(
         "console-anthropic-endpoint", "console", "/models?tab=endpoints", "dark",
         "Model endpoints", actions=(open_anthropic_endpoint,), height=2000,
+    ),
+    Shot(
+        "console-bedrock-key", "console", "/models?tab=endpoints", "light",
+        "Model endpoints", actions=(open_bedrock_key,), height=1300,
     ),
     # Register the fictional edge parent after the provider reviews.
     Shot(

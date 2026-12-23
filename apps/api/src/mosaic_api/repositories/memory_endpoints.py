@@ -1,5 +1,6 @@
 from typing import cast
 
+from mosaic_api.bedrock_key_lifecycle import BedrockKeyRecord
 from mosaic_api.domain import AuditEvent, ModelEndpoint, ModelEndpointSyncRun
 from mosaic_api.errors import ConflictError
 from mosaic_api.model_deployments import ModelDeploymentPlan, ModelDeploymentRun
@@ -28,6 +29,7 @@ class InMemoryModelEndpointRepository(InMemoryEndpointStateBase):
         self.deployment_plans: dict[str, ModelDeploymentPlan] = {}
         self.deployment_runs: dict[str, ModelDeploymentRun] = {}
         self._lifecycle: dict[tuple[str, str], LifecycleRecord] = {}
+        self.bedrock_keys: dict[tuple[str, str], BedrockKeyRecord] = {}
 
     async def list_endpoints(self, tenant_id: str) -> list[ModelEndpoint]:
         return sorted(
@@ -107,9 +109,38 @@ class InMemoryModelEndpointRepository(InMemoryEndpointStateBase):
     async def delete_endpoint(self, endpoint: ModelEndpoint, audit_event: AuditEvent) -> None:
         await self.delete_observed_for_endpoint(endpoint.tenant_id, endpoint.id)
         self._delete_runs_for_endpoint(endpoint.tenant_id, endpoint.id)
+        self.bedrock_keys.pop((endpoint.tenant_id, endpoint.id), None)
         self.endpoints.pop(endpoint.id, None)
         self._endpoint_versions.pop(endpoint.id, None)
         self.audit_events[audit_event.id] = audit_event
+
+    async def get_bedrock_key(
+        self, tenant_id: str, endpoint_id: str
+    ) -> BedrockKeyRecord | None:
+        record = self.bedrock_keys.get((tenant_id, endpoint_id))
+        return record.model_copy(deep=True) if record else None
+
+    async def list_bedrock_keys(self, tenant_id: str) -> list[BedrockKeyRecord]:
+        return [
+            record.model_copy(deep=True)
+            for (tenant, _), record in self.bedrock_keys.items()
+            if tenant == tenant_id
+        ]
+
+    async def save_bedrock_key(
+        self, record: BedrockKeyRecord, audit_event: AuditEvent | None = None
+    ) -> BedrockKeyRecord:
+        slot = (record.tenant_id, record.endpoint_id)
+        current = self.bedrock_keys.get(slot)
+        if (current.etag if current else None) != record.etag:
+            raise ConflictError("The key's record changed; reload it and try again")
+        saved = record.model_copy(
+            update={"etag": str(int(record.etag or "0") + 1)}, deep=True
+        )
+        self.bedrock_keys[slot] = saved
+        if audit_event is not None:
+            self.audit_events[audit_event.id] = audit_event
+        return saved.model_copy(deep=True)
 
     async def save_endpoint_sync_run(self, run: ModelEndpointSyncRun) -> ModelEndpointSyncRun:
         self.sync_runs[run.id] = run

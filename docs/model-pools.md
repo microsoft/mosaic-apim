@@ -174,9 +174,10 @@ publication's does. The same guards hold:
 
 A Claude pool can take models on
 [AWS Bedrock endpoints](model-endpoints.md#aws-bedrock-endpoints) as members, alongside Foundry deployments. Each is
-reached with its endpoint's Bedrock API key, as a target of its own. MOSAIC never sends the key to
-AWS, so a Bedrock member's readiness is never more than *not confirmed*, and the first call through
-the pool is the key's first test. For each Bedrock member, the plan tells the administrator that AWS
+reached with its endpoint's Bedrock API key, as a target of its own. A Bedrock
+member's readiness is never more than *not confirmed*: the endpoint's page can say that
+[AWS accepted the key](model-endpoints.md#the-keys-status), but only a call through the pool shows that
+the gateway sends it. For each Bedrock member, the plan tells the administrator that AWS
 processes the requests it serves, prompts included, outside Azure. For a cross-region inference
 profile, the plan adds that AWS may process them in other regions too. Users aren't told, because
 the portal never names a pool's members. An administrator who must tell them can say so in the

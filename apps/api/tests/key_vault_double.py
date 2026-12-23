@@ -6,12 +6,14 @@ never serves a secret: MOSAIC reads secrets through the data plane, which tests 
 function. :class:`FakeKeyStore` stands in for the data-plane writes MOSAIC makes to its own vault.
 """
 
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 from aoai_double import deny_assignment, role_assignment, role_definition_resource
 from mosaic_api.domain import KeyVaultSecretId
 from mosaic_api.errors import ConflictError
+from mosaic_api.integrations.mcp.credentials import SecretVersion
 from pydantic import SecretStr
 
 VAULT_SUBSCRIPTION_ID = "00000000-0000-0000-0000-000000000000"
@@ -195,6 +197,8 @@ class FakeKeyStore:
         self.vault_name = vault_name
         self.versions: dict[str, list[str]] = {}
         self.tags: dict[str, dict[str, str]] = {}
+        # When each secret's newest version was stored, and when it ends if that was said.
+        self.dates: dict[str, tuple[datetime, datetime | None]] = {}
         self.deleted: set[str] = set()
         self.calls: list[tuple[str, str]] = []
         self.put_error: Exception | None = None
@@ -205,7 +209,12 @@ class FakeKeyStore:
         return KeyVaultSecretId.parse(f"https://{self.vault_name}.vault.azure.net/secrets/{name}")
 
     async def put(
-        self, secret: KeyVaultSecretId, value: SecretStr, *, tags: dict[str, str]
+        self,
+        secret: KeyVaultSecretId,
+        value: SecretStr,
+        *,
+        tags: dict[str, str],
+        expires_at: datetime | None = None,
     ) -> None:
         self.calls.append(("put", secret.secret_name))
         if self.put_error is not None:
@@ -214,6 +223,7 @@ class FakeKeyStore:
             raise ConflictError("A deleted secret of that name is still kept.")
         self.versions.setdefault(secret.secret_name, []).append(value.get_secret_value())
         self.tags[secret.secret_name] = dict(tags)
+        self.dates[secret.secret_name] = (datetime.now(UTC).replace(microsecond=0), expires_at)
         if self.put_error_after_write is not None:
             raise self.put_error_after_write
 
@@ -234,3 +244,16 @@ class FakeKeyStore:
             return None
         versions = self.versions.get(secret.secret_name)
         return versions[-1] if versions else None
+
+    def newest(self, uri: str) -> SecretVersion | None:
+        """The same version as :meth:`current`, with what Key Vault says about it."""
+
+        value = self.current(uri)
+        if value is None:
+            return None
+        name = KeyVaultSecretId.parse(uri).secret_name
+        stored_at, expires_at = self.dates[name]
+        return SecretVersion(
+            SecretStr(value), f"version-{len(self.versions[name])}", stored_at, expires_at,
+            self.tags[name],
+        )

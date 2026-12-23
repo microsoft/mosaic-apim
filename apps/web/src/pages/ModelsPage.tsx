@@ -41,6 +41,7 @@ import { ImportFromGatewayDialog } from '../components/ImportFromGatewayDialog'
 import { AnthropicEndpointFields, UsProcessingControl } from '../components/AnthropicEndpoint'
 import { OpenAiEndpointFields } from '../components/OpenAiEndpoint'
 import type { KeySource } from '../components/ProviderFields'
+import { BedrockKeyBadge, BedrockKeyCard } from '../components/BedrockKeyCard'
 import { DeclarationFields, DeclaredDeploymentsCard, StoredKeyActions } from '../components/KeyEndpoint'
 import { DeploymentPoolsCell, EndpointPoolsCard } from '../components/EndpointPools'
 import { poolsByDeployment, useEndpointPools } from '../endpoint-pools'
@@ -858,7 +859,7 @@ function AccessPanel({
     ? providerUnchecked
       ? governmentBedrock
         ? "MOSAIC doesn't read keys kept in Azure Government"
-        : bedrock ? "MOSAIC doesn't check Bedrock keys with AWS" : "MOSAIC doesn't check this key with the provider"
+        : bedrock ? 'MOSAIC can read the key in Key Vault' : "MOSAIC doesn't check this key with the provider"
       : access.evaluation === 'notEvaluated'
         ? "MOSAIC couldn't read the key"
         : "MOSAIC can't use the key"
@@ -896,15 +897,15 @@ function AccessPanel({
           {company ? keyHandling(endpoint, company) : bedrock
             ? keptByMosaic
               ? 'Authentication: Bedrock API key MOSAIC keeps in its own Key Vault. Nobody can ' +
-                "read it back from MOSAIC. MOSAIC reads it only to confirm it's there and never " +
-                'sends it to AWS. API Management reads it from Key Vault and sends it to AWS.'
+                'read it back from MOSAIC. MOSAIC reads it to follow its expiry, and sends it to AWS ' +
+                'only to check it. API Management reads it from Key Vault and sends it to AWS.'
               : governmentBedrock
                 ? 'Authentication: Bedrock API key from an Azure Government Key Vault. MOSAIC ' +
                   'checks that the secret exists and never reads it. API Management reads it from ' +
                   'Key Vault and sends it to AWS.'
-              : 'Authentication: Bedrock API key from Key Vault. MOSAIC reads it only to confirm ' +
-                "it's there, never keeps it and never sends it to AWS. API Management reads it " +
-                'from Key Vault and sends it to AWS.'
+              : 'Authentication: Bedrock API key from Key Vault. MOSAIC reads it to follow its ' +
+                'expiry, never keeps it, and sends it to AWS only when you choose Check key. API ' +
+                'Management reads it from Key Vault and sends it to AWS.'
             : compatible
               ? 'Authentication: API key from Key Vault. MOSAIC reads it only to confirm it’s ' +
                 'there, never keeps it and never sends it to the provider. API Management reads ' +
@@ -938,8 +939,10 @@ function AccessPanel({
           </>
         )}
         </CheckEvidence>
-        {keptByMosaic && <StoredKeyActions endpoint={endpoint} onReplaced={onMessage} />}
+        {keptByMosaic && !bedrock && <StoredKeyActions endpoint={endpoint} onReplaced={onMessage} />}
       </section>
+
+      {bedrock && <BedrockKeyCard endpoint={endpoint} onMessage={onMessage} />}
 
       {endpoint.azureResourceId && <EndpointSettings capabilities={endpoint.capabilities} evidence={endpoint.detailEvidence} />}
 
@@ -1282,6 +1285,7 @@ function ModelEndpoints({ onMessage, onReview }: {
 
   async function refresh() {
     await queryClient.invalidateQueries({ queryKey: ['model-endpoints'] })
+    await queryClient.invalidateQueries({ queryKey: ['bedrock-keys'] })
     await queryClient.invalidateQueries({ queryKey: ['model-endpoint-suggestions'] })
     await queryClient.invalidateQueries({ queryKey: ['model-deployments'] })
     // A pool's candidates are the models on these endpoints.
@@ -1682,7 +1686,9 @@ function ModelEndpoints({ onMessage, onReview }: {
             <span className={styles.secondaryCell}>{endpoint.azureResourceId && !endpoint.detailEvidence?.providerConfirmedAt
               ? endpoint.detailEvidence ? 'Provider unconfirmed' : 'Provider confirmation not recorded'
               : endpointProviderLabel(endpoint)} · {usesDeclaredModels(endpoint) ? `${endpoint.declaredDeployments?.length ?? 0} declared models` : endpoint.lastSyncedAt ? `${endpoint.inventory.deployments} models` : 'Not synced'}</span>
-            <div className={styles.resourceBadges}><EndpointAccessBadge endpoint={endpoint} /><EnvironmentBadge azureCloud={endpoint.azureCloud ?? 'commercial'} environment={endpoint.environment} catalog={catalog.data} /></div>
+            <div className={styles.resourceBadges}>{endpoint.provider === 'awsBedrock'
+              ? <BedrockKeyBadge endpointId={endpoint.id} fallback={<EndpointAccessBadge endpoint={endpoint} />} />
+              : <EndpointAccessBadge endpoint={endpoint} />}<EnvironmentBadge azureCloud={endpoint.azureCloud ?? 'commercial'} environment={endpoint.environment} catalog={catalog.data} /></div>
           </div>}
           renderDetail={(endpoint) => <div key={endpoint.id} className={styles.selectedDetail}>
             <Title3 as="h3">{endpoint.name}</Title3>
@@ -2082,7 +2088,7 @@ function ModelEndpoints({ onMessage, onReview }: {
                       <Field
                         label="Bedrock API key"
                         required
-                        hint="AWS recommends short-term keys for production; long-term keys are for exploration. You own expiry and rotation; MOSAIC does not renew keys. MOSAIC stores the key in Key Vault and never shows it again. API Management may take four hours to refresh a rotated secret."
+                        hint="AWS recommends short-term keys for production; long-term keys are for exploration. MOSAIC stores the key in Key Vault and never shows it again. After you register, the endpoint's page shows when the key ends and can turn on automatic renewal."
                         validationMessage={
                           apiKeyTouched && !apiKey.trim() ? 'Paste the Bedrock API key.' : undefined
                         }
@@ -2101,7 +2107,7 @@ function ModelEndpoints({ onMessage, onReview }: {
                         required
                         hint={bedrockGovernment
                           ? "A secret in an Azure Government Key Vault that holds your Bedrock API key. MOSAIC keeps only this URI and never reads the key. Each gateway needs Key Vault Secrets User on the vault. Rotate the key by adding a new version of the secret, and plan around API Management's refresh delay."
-                          : "The secret holding your operator-managed Bedrock API key. MOSAIC keeps only this URI. MOSAIC and each gateway need Key Vault Secrets User on the vault. Plan rotation around credential expiry and API Management's refresh delay."}
+                          : "The secret holding your operator-managed Bedrock API key. MOSAIC keeps only this URI. MOSAIC and each gateway need Key Vault Secrets User on the vault. MOSAIC shows when the key ends, and you store each new one. API Management may take four hours to read it."}
                       >
                         <Input
                           value={secretUri}

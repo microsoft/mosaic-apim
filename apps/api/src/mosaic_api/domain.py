@@ -409,11 +409,21 @@ class KeyVaultSecretId(BaseModel):
         return f"{self.vault_uri}/secrets/{self.secret_name}"
 
 
-# An Azure AI resource's keys are 32 or 84 printable characters, and an Amazon Bedrock API key is a
-# longer printable string. MOSAIC trims what was pasted around a key, then refuses anything else
+# An Azure AI resource's keys are 32 or 84 printable characters. A long-term Amazon Bedrock API key
+# is a few hundred, and a short-term one holds its AWS session, so it can run to a few thousand.
+# MOSAIC trims what was pasted around a key, then refuses anything else
 # that isn't printable ASCII, so a key with a stray line break is never stored or sent. No message
 # here ever repeats the value.
-_API_KEY_PATTERN = re.compile(r"^[\x21-\x7e]{16,512}$")
+_API_KEY_PATTERN = re.compile(r"^[\x21-\x7e]{16,}$")
+API_KEY_MAX_LENGTH = 512
+BEDROCK_KEY_MAX_LENGTH = 4096
+
+
+def api_key_rule(longest: int) -> str:
+    return (
+        f"An API key is 16 to {longest} letters, digits and symbols, with no spaces or line "
+        "breaks. Copy it again"
+    )
 
 
 def normalized_api_key(value: SecretStr) -> SecretStr:
@@ -422,11 +432,11 @@ def normalized_api_key(value: SecretStr) -> SecretStr:
     key = value.get_secret_value().strip()
     if not key:
         raise ValueError("Paste the API key")
-    if not _API_KEY_PATTERN.fullmatch(key):
-        raise ValueError(
-            "An API key is 16 to 512 letters, digits and symbols, with no spaces or line breaks. "
-            "Copy it again"
-        )
+    # Only a Bedrock key may be longer than the rest, which is checked beside the endpoint. The
+    # message names the longer limit when what was pasted could only be one.
+    if not _API_KEY_PATTERN.fullmatch(key) or len(key) > BEDROCK_KEY_MAX_LENGTH:
+        longest = BEDROCK_KEY_MAX_LENGTH if len(key) > API_KEY_MAX_LENGTH else API_KEY_MAX_LENGTH
+        raise ValueError(api_key_rule(longest))
     return SecretStr(key)
 
 
@@ -4107,6 +4117,12 @@ class McpPublishingCapability(MosaicModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+def bedrock_key_id(endpoint_id: str) -> str:
+    """The one record of a Bedrock endpoint's key, found from the endpoint alone."""
+
+    return f"bedrockKey-{endpoint_id}"
+
+
 class CredentialReference(Entity):
     entity_type: Literal["credentialReference"] = "credentialReference"
     name: str
@@ -4496,6 +4512,20 @@ class ModelEndpointCreate(MosaicModel):
         from mosaic_api.integrations.private_hosts import admit_private_chat_url
 
         return {**value, "endpoint": admit_private_chat_url(str(value["endpoint"])).base_url}
+
+    @model_validator(mode="after")
+    def only_bedrock_keys_are_long(self) -> Self:
+        if (
+            self.api_key is not None
+            and len(self.api_key.get_secret_value()) > API_KEY_MAX_LENGTH
+            and self.provider != ModelProvider.AWS_BEDROCK
+            and not (
+                self.provider is None
+                and is_bedrock_host(urlsplit(str(self.endpoint or "")).hostname)
+            )
+        ):
+            raise ValueError(api_key_rule(API_KEY_MAX_LENGTH))
+        return self
 
     @model_validator(mode="after")
     def validate_identification(self) -> Self:
