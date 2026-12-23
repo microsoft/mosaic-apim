@@ -5,6 +5,7 @@
 - [Verifying a real gateway](#verifying-a-real-gateway)
 - [Models outside Azure](#models-outside-azure)
 - [Pools and US-only models that set a field](#pools-and-us-only-models-that-set-a-field)
+- [Putting a policy back](#putting-a-policy-back)
 - [Verifying a promotion](#verifying-a-promotion)
 - [Verifying a self-hosted runtime](#verifying-a-self-hosted-runtime)
 - [Entra-backed center evidence](#entra-backed-center-evidence)
@@ -362,6 +363,10 @@ before, and none had changed.
 field comes from its code and documentation. The run sent four of the shapes the new check refuses, and
 offline tests cover the rest. Other tiers weren't tried.
 
+**Changed since.** After this run, MOSAIC also began to refuse a message whose `content` is a number or
+`true`/`false`. No gateway has run that part yet. The script now sends one such call, so its next run
+covers it.
+
 ## Pools and US-only models that set a field
 
 A pool can set `model` in a request, and US-only processing sets `inference_geo`
@@ -416,6 +421,57 @@ none had changed.
 
 **What this doesn't show.** No provider or model was called, and other tiers weren't tried. US-only
 processing on a published model outside a pool uses the same code, but wasn't run on its own.
+
+## Putting a policy back
+
+**[Confirmed on one gateway, 23 December 2026](#policy-round-trip-proof-2026-12-23).** If an apply fails,
+MOSAIC could put back the policy that was live by writing the text it read before it started. That works
+only if API Management accepts the text it returned and then returns the same text again.
+`scripts\verify_policy_round_trip.py` checks that on a real gateway:
+
+| Check | What has to happen |
+| --- | --- |
+| `modelRoundTrip`, `poolRoundTrip` | A governed model's policy, and a governed pool's, are saved and read. A policy that refuses every call replaces each one, then the text that was read goes back. API Management accepts it, and a second read equals the first, character for character |
+| `refusal` | API Management refuses a fragment that can't compile. Under a new name it keeps nothing, and as an update it leaves the previous fragment as it was |
+
+It calls no model and no API. It writes two APIs, three backends and two policy fragments, tries a third
+fragment that should be refused, and deletes them all. Every name starts with `mosaic-proof-recovery`, and
+it refuses to start if one exists. The APIs have no operations and no subscription, so nobody can call
+them, and the backends' address can't exist. If the gateway has MOSAIC's budget lists, the temporary
+policies refer to them, and the script never changes them.
+
+Use a non-production gateway. Sign in with `az login` as someone who can write to it. Without `--run`, the
+script only reads:
+
+```powershell
+python scripts\verify_policy_round_trip.py --gateway <api-management-resource-id>
+python scripts\verify_policy_round_trip.py --gateway <api-management-resource-id> --run --report result.json
+```
+
+If it's killed before it finishes, run it with `--remove` in place of `--run`. The report has no policy
+text and no identifiers, but what it prints can contain them. Record each result here with its date.
+
+<a id="policy-round-trip-proof-2026-12-23"></a>
+
+### Putting a policy back, 23 December 2026
+
+`scripts\verify_policy_round_trip.py`, at commit `097c0d3`, ran against one non-production API Management
+gateway on the Developer tier, from 15:28 to 15:33 UTC. All three checks passed:
+
+| Check | What the gateway did |
+| --- | --- |
+| `modelRoundTrip` | It returned the governed model's policy laid out differently, but otherwise the same. It accepted that text back, and a second read equalled the first, character for character. That took 10 seconds from the policy that refuses every call |
+| `poolRoundTrip` | The same for a governed pool's policy, in 16 seconds |
+| `refusal` | It refused a fragment that can't compile, with the code `ValidationError`. Under a new name that took 15 seconds, and nothing was kept. As an update to a live fragment, it left the previous one unchanged |
+
+- **Removal took more than one try.** Some sign-in requests timed out, and API Management briefly refused to
+  delete two backends because a deleted API's policy still used them. The script's later tries removed
+  everything it had written.
+- **The gateway had only some of MOSAIC's budget lists.** The policies referred to those, and held an empty
+  list in place of each of the others.
+
+**What this doesn't show.** It was one gateway on one tier. No call went through a policy that was put back,
+so this shows that API Management saves and returns the text, not how soon or how well it serves it.
 
 ## Verifying a promotion
 

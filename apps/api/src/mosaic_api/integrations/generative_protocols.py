@@ -636,7 +636,7 @@ def validate_request(
             if any(message.get(name) is not None for name in CHAT_REFUSED_MESSAGE_FIELDS):
                 raise ValueError("Audio/video/files are outside this chat contract")
             parts = message.get("content")
-            if isinstance(parts, dict):
+            if parts is not None and not isinstance(parts, (str, list)):
                 raise ValueError("Chat content must be text or a list of parts")
             if isinstance(parts, list):
                 for part in parts:

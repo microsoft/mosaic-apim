@@ -615,7 +615,7 @@ async def test_a_first_apply_that_fails_leaves_the_pool_denied(governed: Governe
 
     run = await _apply_failing(governed, pool)
 
-    assert run.errors[-1].startswith("Every call to this pool is refused")
+    assert "every call to this pool is refused" in run.errors[-1]
     # Nothing was restored: the policy that would have been includes the fragment that failed.
     assert not any(error.startswith("Restoring") for error in run.errors)
     assert run.completed_at is not None
@@ -708,7 +708,7 @@ async def test_a_restore_that_fails_leaves_the_pool_denied(governed: GovernedEst
     assert any(
         error.startswith("Putting back the policy that was live failed") for error in run.errors
     )
-    assert run.errors[-1].startswith("Every call to this pool is refused")
+    assert "every call to this pool is refused" in run.errors[-1]
     assert _policy(governed.apim, _api_policy(pool)) == DENY_ALL_POLICY
     assert _policy(governed.apim, f"policyFragments/{pool.fragment_name}") == DENY_ALL_FRAGMENT
     assert governed.apim.written[f"subscriptions/{key}"]["properties"]["state"] == "suspended"

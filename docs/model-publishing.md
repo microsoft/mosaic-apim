@@ -153,16 +153,16 @@ everything MOSAIC's new version writes. The run's last line says which of these 
 
 | What failed | What callers are left with |
 | --- | --- |
-| Something before MOSAIC changed the model | What they had. Nothing was written |
+| Something before MOSAIC changed the model | What they had, which the run describes. Nothing was written |
 | Any later step, when the plan removes nobody | What they had. MOSAIC puts back the policy that was live, and nothing the plan adds or changes is in force. A model that wasn't governed yet goes back to being open |
 | Any later step, when the plan removes someone | Everyone else has what they had. MOSAIC first tries a policy without the people being removed. If API Management refuses that too, or the plan also changes how people sign in, the old policy goes back |
-| The same, when nobody else has access | Every call is refused if API Management takes no new policy |
-| The old policy can't go back either | Every call is refused and keys are suspended, until an apply succeeds |
+| The same, when the plan leaves nobody able to call | The old policy never goes back. Every call is refused |
+| The old policy can't go back either | MOSAIC tries to write the same access again as a new policy, with only the ways to sign in that both plans allow. If that's refused too, every call is refused until an apply succeeds |
 
-**If the old policy goes back, someone the plan removes can keep access for a while.** Their key stays suspended,
-but a Microsoft Entra token still works until an apply succeeds. The run names them, the model shows how many there
-are until an apply succeeds, administrators get it in the failed-apply notification, and the audit log keeps it as
-`publication.earlierAccessPutBack`. Fix the cause and apply again soon.
+**If the old policy goes back, someone the plan removes can keep access for a while.** MOSAIC suspends their key first,
+and says so if it can't. A Microsoft Entra token still works until an apply succeeds. The run names them, the model
+shows how many there are until an apply succeeds, administrators get it in the failed-apply notification, and the
+audit log keeps it as `publication.earlierAccessPutBack`. Fix the cause and apply again soon.
 
 **If someone has to lose access now and the apply keeps failing,** block their sign-in in Microsoft Entra, or take them
 out of the group if a security group gives them access. A token they already have works until it expires. If they have

@@ -30,7 +30,10 @@ from mosaic_api.services import publishing
 from mosaic_api.services.apply_recovery import EARLIER_ACCESS_IN_FORCE
 from mosaic_api.services.budget_gate import GATE_NAMED_VALUES
 from mosaic_api.services.operational_notification_events import publish_run_event
-from mosaic_api.services.publishing import DENY_ALL_POLICY
+from mosaic_api.services.publishing import (
+    DENY_ALL_FRAGMENT,
+    DENY_ALL_POLICY,
+)
 from test_governed_lifecycle import ACTOR, APPLICATION, NEW_USER, TENANT, USER, Harness
 
 # In every policy a changed renderer writes, so in none that was live before the change.
@@ -117,7 +120,8 @@ class Model:
             "value"
         ] == DENY_ALL_POLICY
         assert now.access_state == "failed"
-        assert run.errors[-1].startswith("Every call to this model is refused")
+        assert "every call to this model is refused" in run.errors[-1]
+        assert now.last_error and run.errors[-1] in now.last_error
         assert await self.harness.gateways.get_publication_lock(TENANT, now.id) is None
 
 
@@ -244,6 +248,7 @@ async def test_a_policy_that_cannot_be_read_first_changes_nothing(model: Model) 
     run = await model.harness.service.get_run(ACTOR, run.id)
     assert run.status == PublishRunStatus.ROLLED_BACK
     assert model.apim.writes[writes:] == []
+    assert "MOSAIC couldn't read who can call it now" in run.errors[-1]
 
 
 async def test_one_persons_removal_never_takes_the_model_from_everyone_else(
@@ -351,7 +356,216 @@ async def test_a_removal_holds_when_the_gateway_takes_the_recovery_policy(model:
     assert [g.entitlement_id for g in now.applied_access.grants if g.enabled] == [kept.id]
     assert model.key(model.harness.subscription(kept)) == "active"
     assert model.key(model.harness.subscription(removed)) == "suspended"
-    assert run.errors[-1].startswith("The grants this plan keeps have the access they had")
+    assert "only the grants this plan keeps have access" in run.errors[-1]
+
+
+async def _failing_early(model: Model, record: Publication) -> None:
+    """Fail the apply's backend step, which comes before it suspends any key."""
+
+    model.apim.fail_write(f"backends/{record.backend_name}", 500)
+
+
+async def test_a_removed_persons_key_is_off_before_the_old_policy_lets_calls_in(
+    model: Model,
+) -> None:
+    [removed, _] = await _governed(model, USER, APPLICATION)
+    before = await model.before()
+    await _remove(model, removed)
+    # Changing how people sign in too means that the old policy goes back first, so nothing else
+    # has suspended the key by then.
+    await model.harness.govern(entra_enabled=False)
+    await _failing_early(model, before.record)
+
+    run = await model.harness.apply()
+
+    await model.put_back(before, run)
+    key = f"subscriptions/{model.harness.subscription(removed)}"
+    policy = f"apis/{before.record.api_name}/policies/policy"
+    paths = [path for method, path in model.apim.writes if method == "PUT"]
+    assert model.key(model.harness.subscription(removed)) == "suspended"
+    last = {path: len(paths) - 1 - paths[::-1].index(path) for path in (key, policy)}
+    assert last[key] < last[policy]
+
+
+async def test_a_removed_persons_key_that_cannot_be_suspended_is_never_called_suspended(
+    model: Model, upgrade: Callable[[], None]
+) -> None:
+    [removed, _] = await _governed(model, USER, APPLICATION)
+    before = await model.before()
+    await _remove(model, removed)
+    upgrade()
+    model.refuse(before.record, UPGRADED, api_policy=True)
+    await _failing_early(model, before.record)
+    model.apim.fail_write(f"subscriptions/{model.harness.subscription(removed)}", 403)
+
+    run = await model.harness.apply()
+
+    # Nobody else is kept out over it.
+    await model.put_back(before, run)
+    assert model.key(model.harness.subscription(removed)) == "active"
+    said = "1 key of grants this plan removes couldn't be suspended and may still work."
+    now = await model.record()
+    notice = publish_run_event(run)
+    assert said in run.errors[-1] and "stay suspended" not in run.errors[-1]
+    assert now.last_error and said in now.last_error
+    assert notice and notice.data.summary and said in notice.data.summary
+    assert f"Keys that couldn't be suspended: Principal {USER}." in run.errors
+    [audit] = [
+        event
+        for event in model.harness.gateways.audit_events.values()
+        if event.action == "publication.earlierAccessPutBack"
+    ]
+    assert audit.details["keysNotSuspended"] == 1
+
+
+async def test_a_kept_persons_key_that_fails_never_undoes_a_removal(model: Model) -> None:
+    [removed, kept, other] = await _governed(model, USER, APPLICATION, NEW_USER)
+    record = await model.record()
+    await _remove(model, removed)
+    stuck = model.harness.subscription(kept)
+    # The gateway takes the policy without the removed person. Only this key won't come back.
+    model.apim.fail_activation = f"subscriptions/{stuck}"
+
+    run = await model.harness.apply()
+
+    now = await model.record()
+    assert run.status == PublishRunStatus.FAILED
+    assert USER not in model.fragment(record) and APPLICATION in model.fragment(record)
+    assert now.applied_access
+    assert {g.entitlement_id for g in now.applied_access.grants if g.enabled} == {
+        kept.id, other.id
+    }
+    assert model.key(model.harness.subscription(other)) == "active"
+    said = "1 key that worked before couldn't be turned back on."
+    assert run.errors[-1].endswith(said) and now.last_error and said in now.last_error
+
+
+async def test_a_key_suspended_before_the_apply_stays_suspended(model: Model) -> None:
+    [removed, kept, _] = await _governed(model, USER, APPLICATION, NEW_USER)
+    # An administrator had suspended it in API Management.
+    key = model.harness.subscription(kept)
+    model.apim.written[f"subscriptions/{key}"]["properties"]["state"] = "suspended"
+    await _remove(model, removed)
+    model.apim.fail_activation = f"subscriptions/{key}"
+    model.apim.activation_failures = MAX_ATTEMPTS
+
+    run = await model.harness.apply()
+
+    assert "only the grants this plan keeps have access" in run.errors[-1]
+    assert model.key(key) == "suspended"
+
+
+async def test_a_plan_that_turns_off_every_way_to_sign_in_never_puts_access_back(
+    model: Model, upgrade: Callable[[], None]
+) -> None:
+    [grant] = await _governed(model, USER)
+    record = await model.record()
+    await model.harness.govern(keys_enabled=False, entra_enabled=False)
+    upgrade()
+    model.refuse(record, UPGRADED)
+
+    run = await model.harness.apply()
+
+    await model.refused(run)
+    assert model.key(model.harness.subscription(grant)) == "suspended"
+
+
+async def test_the_only_guard_is_never_removed_while_going_back(
+    model: Model, upgrade: Callable[[], None]
+) -> None:
+    [grant] = await _governed(model, USER)
+    record = await model.record()
+    path = f"apis/{record.api_name}/policies/policy"
+    # The deny and the new policy go in. After that the API's policy can't be written, so only the
+    # fragment can refuse calls, and going back would replace it.
+    model.apim.fail_write_after(path, 2, 403)
+    model.apim.fail_activation = f"subscriptions/{model.harness.subscription(grant)}"
+    model.apim.activation_failures = MAX_ATTEMPTS
+
+    run = await model.harness.apply()
+
+    assert run.status == PublishRunStatus.FAILED
+    fragment = model.apim.written[f"policyFragments/{record.fragment_name}"]["properties"]["value"]
+    assert fragment == DENY_ALL_FRAGMENT
+    assert "every call to this model is refused" in run.errors[-1]
+
+
+async def test_an_operation_the_apply_changed_goes_back(
+    model: Model, upgrade: Callable[[], None]
+) -> None:
+    await _governed(model, USER)
+    record = await model.record()
+    operation = next(item.name for item in record.resources if item.kind == "apiOperation")
+    path = f"apis/{record.api_name}/operations/{operation}"
+    # As if an earlier version of MOSAIC had published it with another route.
+    model.apim.written[path]["properties"]["urlTemplate"] = "/earlier/{deployment}"
+    model.apim.written[path]["properties"]["templateParameters"] = [
+        {"name": "deployment", "type": "string", "required": True}
+    ]
+    earlier = json.loads(json.dumps(model.apim.written[path]["properties"]))
+    before = await model.before()
+    upgrade()
+    # The operations are written before this.
+    model.refuse(record, UPGRADED, api_policy=True)
+
+    run = await model.harness.apply()
+
+    await model.put_back(before, run)
+    assert model.apim.writes.count(("PUT", path)) >= 2
+    assert model.apim.written[path]["properties"] == earlier
+
+
+async def _failing_before_any_write(model: Model) -> PublishRun:
+    missing = f"namedValues/{GATE_NAMED_VALUES[-1]}"
+    model.apim.written.pop(missing, None)
+    model.apim.fail_write(missing, 403)
+    return await model.harness.apply()
+
+
+async def test_a_failure_before_any_write_says_when_every_call_was_already_refused(
+    model: Model, upgrade: Callable[[], None]
+) -> None:
+    await _governed(model, USER)
+    upgrade()
+    model.refuse(await model.record(), "include-fragment", api_policy=True)
+    await model.refused(await model.harness.apply())
+
+    run = await _failing_before_any_write(model)
+
+    assert "Every call to it is still refused, as before" in run.errors[-1]
+    now = await model.record()
+    assert (run.status, now.status) == (PublishRunStatus.FAILED, PublicationStatus.FAILED)
+    assert now.access_state == "failed"
+
+
+async def test_a_failure_before_any_write_says_when_the_model_is_not_published(
+    model: Model,
+) -> None:
+    await _governed(model, USER)
+    record = await model.record()
+    await reviewed_unpublish(model.harness.service, ACTOR, record.id)
+    await model.harness.service.wait_for_idle()
+
+    run = await _failing_before_any_write(model)
+
+    assert "It isn't in API Management yet, so nobody can call it." in run.errors[-1]
+
+
+async def test_an_open_model_that_needs_no_key_is_described_as_it_is(
+    model: Model, upgrade: Callable[[], None]
+) -> None:
+    record = await model.record()
+    model.apim.written[f"apis/{record.api_name}"]["properties"]["subscriptionRequired"] = False
+    before = await model.before()
+    await model.harness.grant(USER)
+    await model.harness.govern()
+    upgrade()
+    model.refuse(record, UPGRADED)
+
+    run = await model.harness.apply()
+
+    await model.put_back(before, run)
+    assert "anyone can call it without a key" in run.errors[-1]
 
 
 async def test_removing_the_only_person_never_gives_them_access_back(
@@ -416,6 +630,13 @@ async def test_a_key_that_will_not_come_back_is_reported_and_stops_nobody_else(
     assert model.key(model.harness.subscription(other)) == "active"
     name = model.harness.subscription(stuck)
     assert any(f"Subscription {name} couldn't be made active" in error for error in run.errors)
+    # Whoever reads only the model's error or the notification learns that someone lost their key.
+    said = "1 key that worked before couldn't be turned back on."
+    now = await model.record()
+    notice = publish_run_event(run)
+    assert run.errors[-1].endswith(said) and now.last_error and said in now.last_error
+    assert notice and notice.data.summary and said in notice.data.summary
+    assert f"Keys that couldn't be turned back on: Principal {USER}." in run.errors
 
 
 async def test_unpublishing_ends_access_when_no_apply_works(
@@ -523,7 +744,27 @@ async def test_when_nothing_can_go_back_every_call_is_refused(
     assert model.key(model.harness.subscription(grant)) == "suspended"
     assert any("Putting back the policy that was live failed" in error for error in run.errors)
     # It never claims that anyone kept access.
-    assert not any("have the access they had" in error for error in run.errors)
+    assert not any("earlier access is in force" in error for error in run.errors)
+
+
+async def test_if_the_old_policy_is_refused_the_access_it_gave_is_tried_again(
+    model: Model,
+) -> None:
+    """The gateway may still take a policy MOSAIC writes now, so refusing everyone comes last."""
+
+    [grant] = await _governed(model, USER)
+    record = await model.record()
+    # Only text the gateway laid out, as a read returns it, is refused.
+    model.refuse(record, "\t<include-fragment", api_policy=True)
+    model.apim.fail_activation = f"subscriptions/{model.harness.subscription(grant)}"
+    model.apim.activation_failures = MAX_ATTEMPTS
+
+    run = await model.harness.apply()
+
+    assert any("Putting back the policy that was live failed" in error for error in run.errors)
+    assert "only the grants this plan keeps have access" in run.errors[-1]
+    assert USER in model.fragment(record)
+    assert model.key(model.harness.subscription(grant)) == "active"
 
 
 async def test_the_old_policy_is_never_stored(model: Model) -> None:

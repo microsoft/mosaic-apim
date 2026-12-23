@@ -8,7 +8,7 @@ from mosaic_api.notifications import (
     NotificationSubject,
     NotificationTemplateData,
 )
-from mosaic_api.services.apply_recovery import EARLIER_ACCESS_IN_FORCE
+from mosaic_api.services.apply_recovery import APPLY_FAILED
 from mosaic_api.services.notification_events import build_notification_event
 
 _PUBLISH_FAILURES = {"failed", "rolledBack", "rollbackFailed", "interrupted"}
@@ -25,7 +25,8 @@ def publish_run_event(
     failed = run.status in _PUBLISH_FAILURES
     if not failed and not (run.status == "succeeded" and recovered):
         return None
-    in_force = next((e for e in run.errors if e.startswith(EARLIER_ACCESS_IN_FORCE)), None)
+    # Who can call now, which a governed apply says last, with counts and no names.
+    in_force = next((e for e in run.errors[-1:] if e.startswith(APPLY_FAILED)), None)
     recovery_required = run.status in {"rollbackFailed", "interrupted"}
     event_type = (
         NotificationEventType.RECOVERY_REQUIRED

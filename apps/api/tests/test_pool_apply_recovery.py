@@ -29,7 +29,7 @@ from mosaic_api.services.apply_recovery import EARLIER_ACCESS_IN_FORCE
 from mosaic_api.services.budget_gate import GATE_NAMED_VALUES
 from mosaic_api.services.operational_notification_events import publish_run_event
 from mosaic_api.services.pool_access import entitlement_key_name
-from mosaic_api.services.publishing import DENY_ALL_POLICY
+from mosaic_api.services.publishing import DENY_ALL_FRAGMENT, DENY_ALL_POLICY
 from test_model_pools import ACTOR, TENANT, _gpt4o, _member, _model
 from test_pool_governed import GENERAL, KEYS_ONLY, GovernedEstate, _audit
 from test_pool_keys import Portal
@@ -264,7 +264,7 @@ async def test_one_persons_removal_never_takes_the_pool_from_everyone_else(
     assert pool.key(removed_key) == "suspended"
     said = (
         "Until then, 1 grant this plan removes can still call this pool with a Microsoft Entra "
-        "token. Any other keys they have stay suspended."
+        "token. Any keys they have stay suspended."
     )
     assert run.errors[-1].endswith(said)
     model = before.record.models[0].public_name
@@ -311,7 +311,166 @@ async def test_a_removal_holds_when_the_gateway_takes_the_recovery_policy(pool: 
     assert now.record.applied_access
     assert [g.entitlement_id for g in now.record.applied_access.grants if g.enabled] == [kept.id]
     assert (pool.key(removed_key), pool.key(kept_key)) == ("suspended", "active")
-    assert run.errors[-1].startswith("The grants this plan keeps have the access they had")
+    assert "only the grants this plan keeps have access" in run.errors[-1]
+
+
+async def _two(pool: Pool) -> tuple[Entitlement, str, str, Before]:
+    """Ada, whom the plan will remove, and Grace, whom it keeps, each with a key."""
+
+    await pool.create("aoai-east")
+    removed, _, removed_key = await pool.grant("Ada")
+    _, _, kept_key = await pool.grant("Grace")
+    await pool.publish(removed_key, kept_key)
+    return removed, removed_key, kept_key, await pool.before()
+
+
+def _failing_early(pool: Pool, record: ModelPool) -> None:
+    """Fail the apply's first backend step, which comes before it suspends any key."""
+
+    pool.apim.fail_write(f"backends/{record.models[0].members[0].backend_name}", 500)
+
+
+async def test_a_removed_persons_key_is_off_before_the_old_policy_lets_calls_in(
+    pool: Pool,
+) -> None:
+    removed, removed_key, _, before = await _two(pool)
+    await pool.remove(removed)
+    # Changing how people sign in too means that the old policy goes back first.
+    await pool.estate.update(pool.id, governed_access=KEYS_ONLY)
+    _failing_early(pool, before.record)
+
+    run = await pool.apply()
+
+    await pool.put_back(before, run)
+    assert pool.key(removed_key) == "suspended"
+    paths = [path for method, path in pool.apim.writes if method == "PUT"]
+    policy = f"apis/{before.record.api_name}/policies/policy"
+    last = {
+        path: len(paths) - 1 - paths[::-1].index(path)
+        for path in (f"subscriptions/{removed_key}", policy)
+    }
+    assert last[f"subscriptions/{removed_key}"] < last[policy]
+
+
+async def test_a_removed_persons_key_that_cannot_be_suspended_is_never_called_suspended(
+    pool: Pool, upgrade: Callable[[], None]
+) -> None:
+    removed, removed_key, _, before = await _two(pool)
+    await pool.remove(removed)
+    upgrade()
+    pool.refuse(before.record, UPGRADED, api_policy=True)
+    _failing_early(pool, before.record)
+    pool.apim.fail_write(f"subscriptions/{removed_key}", 403)
+
+    run = await pool.apply()
+
+    await pool.put_back(before, run)
+    said = "1 key of grants this plan removes couldn't be suspended and may still work."
+    notice = publish_run_event(run)
+    assert said in run.errors[-1] and "stay suspended" not in run.errors[-1]
+    assert notice and notice.data.summary and said in notice.data.summary
+    assert "Keys that couldn't be suspended: Ada." in run.errors
+
+
+async def test_a_kept_persons_key_that_fails_never_undoes_a_removal(pool: Pool) -> None:
+    removed, _, kept_key, before = await _two(pool)
+    await pool.remove(removed)
+    # It can be suspended, and then never turned on again.
+    pool.apim.fail_write_after(f"subscriptions/{kept_key}", 1, 500)
+
+    run = await pool.apply()
+
+    now = await pool.record()
+    assert run.status == PublishRunStatus.FAILED
+    assert now.applied_access
+    assert removed.id not in {g.entitlement_id for g in now.applied_access.grants if g.enabled}
+    assert "only the grants this plan keeps have access" in run.errors[-1]
+    said = "1 key that worked before couldn't be turned back on."
+    assert run.errors[-1].endswith(said) and now.last_error and said in now.last_error
+    assert (await pool.before()).fragment != before.fragment
+
+
+async def test_a_key_suspended_before_the_apply_stays_suspended(pool: Pool) -> None:
+    removed, _, kept_key, before = await _two(pool)
+    pool.apim.written[f"subscriptions/{kept_key}"]["properties"]["state"] = "suspended"
+    await pool.remove(removed)
+    _, newcomer_id, _ = await pool.grant("Lin")
+    pool.refuse(before.record, newcomer_id)
+
+    run = await pool.apply()
+
+    assert "only the grants this plan keeps have access" in run.errors[-1]
+    assert pool.key(kept_key) == "suspended"
+
+
+async def test_a_plan_that_turns_off_every_way_to_sign_in_never_puts_access_back(
+    pool: Pool, upgrade: Callable[[], None]
+) -> None:
+    _, _, kept_key, before = await _two(pool)
+    neither = ModelAccessSettings(keys_enabled=False, entra_enabled=False)
+    await pool.estate.update(pool.id, governed_access=neither)
+    upgrade()
+    pool.refuse(before.record, UPGRADED)
+
+    run = await pool.apply()
+
+    path = f"apis/{before.record.api_name}/policies/policy"
+    assert pool.apim.written[path]["properties"]["value"] == DENY_ALL_POLICY
+    assert "every call to this pool is refused" in run.errors[-1]
+    assert pool.key(kept_key) == "suspended"
+
+
+async def test_the_only_guard_is_never_removed_while_going_back(pool: Pool) -> None:
+    _, _, kept_key, before = await _two(pool)
+    record = before.record
+    # The deny and the new policy go in. After that only the fragment can refuse calls.
+    pool.apim.fail_write_after(f"apis/{record.api_name}/policies/policy", 2, 403)
+    pool.apim.fail_write_after(f"subscriptions/{kept_key}", 1, 500)
+
+    run = await pool.apply()
+
+    fragment = pool.apim.written[f"policyFragments/{record.fragment_name}"]["properties"]["value"]
+    assert fragment == DENY_ALL_FRAGMENT
+    assert "every call to this pool is refused" in run.errors[-1]
+
+
+async def test_an_operation_the_apply_changed_goes_back(
+    pool: Pool, upgrade: Callable[[], None]
+) -> None:
+    _, _, _, before = await _two(pool)
+    record = before.record
+    operation = next(item.name for item in record.resources if item.kind == "apiOperation")
+    path = f"apis/{record.api_name}/operations/{operation}"
+    # As if an earlier version of MOSAIC had published it differently.
+    pool.apim.written[path]["properties"]["description"] = "Earlier"
+    earlier = copy.deepcopy(pool.apim.written[path]["properties"])
+    upgrade()
+    pool.refuse(record, UPGRADED, api_policy=True)
+
+    run = await pool.apply()
+
+    await pool.put_back(before, run)
+    assert pool.apim.written[path]["properties"] == earlier
+    assert pool.apim.writes.count(("PUT", path)) >= 2
+
+
+async def test_a_failure_before_any_write_says_when_every_call_was_already_refused(
+    pool: Pool, upgrade: Callable[[], None]
+) -> None:
+    _, _, _, before = await _two(pool)
+    upgrade()
+    pool.refuse(before.record, "include-fragment", api_policy=True)
+    assert "every call to this pool is refused" in (await pool.apply()).errors[-1]
+    missing = f"namedValues/{GATE_NAMED_VALUES[-1]}"
+    del pool.apim.written[missing]
+    pool.apim.fail_write(missing, 403)
+
+    run = await pool.apply()
+
+    assert "Every call to it is still refused, as before" in run.errors[-1]
+    now = await pool.record()
+    assert (run.status, now.status) == (PublishRunStatus.FAILED, PublicationStatus.FAILED)
+    assert now.access_state == "failed"
 
 
 async def test_removing_the_only_person_never_gives_them_access_back(

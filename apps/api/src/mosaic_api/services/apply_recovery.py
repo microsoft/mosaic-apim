@@ -3,23 +3,46 @@
 Models and pools share these rules. Each service reads and writes its own resources.
 """
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from mosaic_api.integrations.apim import ApimClient
 from mosaic_api.integrations.apim.writer import ApimWriter
+from mosaic_api.services.self_hosted import same_policy
 
-# How a failed apply's run says that it took nothing from anyone. Notifications look for it.
-EARLIER_ACCESS_IN_FORCE = "The apply failed, and the earlier access is in force."
+# A failed governed apply's last error starts with this, and then says who can call. It has counts
+# and no names, so a notification repeats it.
+APPLY_FAILED = "The apply failed"
+EARLIER_ACCESS_IN_FORCE = f"{APPLY_FAILED}, and the earlier access is in force."
 _API_SETTINGS = (
     "displayName", "description", "path", "subscriptionRequired", "subscriptionKeyParameterNames",
 )
 
+# What callers had when an apply started, as far as MOSAIC could read it.
+Standing = Literal["serving", "refusing", "unpublished", "unread"]
 WayBack = Literal["putBack", "restrict"]
 
 
+@dataclass
+class Keys:
+    """The keys recovery couldn't give the state they should have, by whose they are."""
+
+    problems: list[str] = field(default_factory=list)
+    # Keys of grants the plan ends that couldn't be suspended.
+    still_work: list[str] = field(default_factory=list)
+    # Keys that worked before the apply and couldn't be turned back on.
+    not_back: list[str] = field(default_factory=list)
+
+
 def ways_back(
-    *, live: bool, ended: bool, others: bool, same_sign_in: bool, can_restrict: bool = True
+    *,
+    live: bool,
+    ended: bool,
+    others: bool,
+    same_sign_in: bool,
+    callers_left: bool,
+    can_restrict: bool = True,
 ) -> list[WayBack]:
     """How to get back to serving callers after a failed apply, in the order to try.
 
@@ -28,13 +51,14 @@ def ways_back(
     gateway that refused the new policy may refuse it too. So a plan that removes someone tries
     ``restrict`` first, and any other plan tries ``putBack`` first.
 
-    If nobody else is left to serve, what was live never goes back: refusing every call then costs
-    nobody access they were meant to keep. If the plan also changes how people sign in, it goes
-    back first, because what both plans allow could be nothing.
+    What was live never goes back if the plan leaves nobody able to call (``callers_left``),
+    however it does that, or keeps none of the applied grants (``others``): refusing every call
+    then costs nobody access they were meant to keep. If the plan also changes how people sign
+    in, what was live goes back first, because what both plans allow could be nothing.
     """
 
     ways: list[WayBack]
-    if not live or (ended and not others):
+    if not live or not callers_left or (ended and not others):
         ways = ["restrict"]
     elif ended and same_sign_in:
         ways = ["restrict", "putBack"]
@@ -43,32 +67,117 @@ def ways_back(
     return [way for way in ways if way == "putBack" or can_restrict]
 
 
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}{'' if number == 1 else 's'}"
+
+
+def _not_back(keys: Keys) -> str:
+    if not keys.not_back:
+        return ""
+    return f" {_count(len(keys.not_back), 'key')} that worked before couldn't be turned back on."
+
+
 def earlier_access(
-    noun: str, removed: Sequence[str], *, governed: bool, reach: str | None
+    noun: str,
+    removed: Sequence[str],
+    *,
+    open_to: str | None,
+    tokens: bool,
+    keys: Keys | None,
+    shared: Sequence[str] = (),
 ) -> tuple[str, list[str]]:
     """What a failed apply that left the earlier access in force must make plain.
 
-    ``removed`` names the grants the plan removes, and ``reach`` says how they can still call, or
-    is None if they can't. The sentence has counts only, because a notification repeats it. The
-    names are for the run.
+    ``removed`` names the grants the plan removes, and ``shared`` those of them whose key also
+    serves something its holder keeps, so it had to come back. ``open_to`` says who can call
+    something that isn't governed yet. ``keys`` is None when the apply changed nothing, so every
+    key is as it was. The sentence has counts only, because a notification repeats it. The names
+    are for the run.
     """
 
     text = (
         f"{EARLIER_ACCESS_IN_FORCE} Nothing this plan adds, changes or removes applies until an "
         "apply succeeds."
     )
-    if not governed:
-        return f"{text} The {noun} isn't governed yet: anyone with its key can call it.", []
-    if not removed:
-        return text, []
-    count = f"{len(removed)} grant{'' if len(removed) == 1 else 's'} this plan removes"
-    names = ", ".join(removed)
-    if reach is None:
-        return f"{text} The keys of {count} stay suspended.", [f"Keys kept suspended: {names}."]
-    return (
-        f"{text} Until then, {count} can still call this {noun} {reach}",
-        [f"Not removed yet, and can still call this {noun}: {names}."],
+    names: list[str] = []
+    still_calls = f"Not removed yet, and can still call this {noun}:"
+    count = f"{_count(len(removed), 'grant')} this plan removes"
+    if open_to is not None:
+        text += f" The {noun} isn't governed yet: {open_to}."
+    elif removed and keys is None:
+        text += f" Until then, {count} can still call this {noun} as before."
+        names.append(f"{still_calls} {', '.join(removed)}.")
+    elif removed and keys is not None:
+        working = len(keys.still_work)
+        if tokens:
+            text += f" Until then, {count} can still call this {noun} with a Microsoft Entra token."
+        if shared:
+            text += (
+                f" {_count(len(shared), 'grant')} this plan removes can still call it with a key "
+                "that also serves a model its holder keeps."
+            )
+        if working:
+            text += (
+                f" {_count(working, 'key')} of grants this plan removes couldn't be suspended and "
+                "may still work."
+            )
+        elif shared:
+            text += " Any other keys they have stay suspended."
+        elif tokens:
+            text += " Any keys they have stay suspended."
+        else:
+            text += f" The keys of {count} stay suspended."
+        callers = list(removed) if tokens else [*shared, *keys.still_work]
+        if callers:
+            names.append(f"{still_calls} {', '.join(callers)}.")
+        else:
+            names.append(f"Keys kept suspended: {', '.join(removed)}.")
+        if working and tokens:
+            names.append(f"Keys that couldn't be suspended: {', '.join(keys.still_work)}.")
+    if keys is not None and keys.not_back:
+        text += _not_back(keys)
+        names.append(_names_not_back(keys))
+    return text, names
+
+
+def _names_not_back(keys: Keys) -> str:
+    return f"Keys that couldn't be turned back on: {', '.join(keys.not_back)}."
+
+
+def restricted_access(keys: Keys) -> tuple[str, list[str]]:
+    """What a failed apply says when it serves only the grants its plan keeps."""
+
+    text = (
+        f"{APPLY_FAILED}, and only the grants this plan keeps have access. The ones it adds or "
+        "removes are refused until an apply succeeds. No keys were rotated."
     )
+    return text + _not_back(keys), [_names_not_back(keys)] if keys.not_back else []
+
+
+def refused_access(noun: str) -> str:
+    return (
+        f"{APPLY_FAILED}, and every call to this {noun} is refused until an apply succeeds. No "
+        "keys were rotated."
+    )
+
+
+def untouched_access(noun: str, standing: Standing) -> str:
+    """What a failed apply that changed nothing says when nothing was known to serve callers."""
+
+    text = f"{APPLY_FAILED} before it changed this {noun}. "
+    if standing == "refusing":
+        return text + "Every call to it is still refused, as before, until an apply succeeds."
+    if standing == "unpublished":
+        return text + "It isn't in API Management yet, so nobody can call it."
+    return text + "MOSAIC couldn't read who can call it now. That is as it was before."
+
+
+def open_to(api: dict[str, Any]) -> str:
+    """Who can call an API that isn't governed yet, from its live settings."""
+
+    if api.get("subscriptionRequired") is not False:
+        return "anyone with its key can call it"
+    return "anyone can call it without a key"
 
 
 def properties(resource: dict[str, Any] | None) -> dict[str, Any]:
@@ -82,6 +191,57 @@ def key_secret(named_value: dict[str, Any] | None) -> str | None:
     vault = properties(named_value).get("keyVault")
     value = vault.get("secretIdentifier") if isinstance(vault, dict) else None
     return value if isinstance(value, str) else None
+
+
+async def require_api_deny(
+    client: ApimClient, writer: ApimWriter, api_name: str, deny: str
+) -> None:
+    """Have the API's own policy refuse every call, not only the fragment.
+
+    Establishing the deny can settle for a fragment that refuses calls. Recovery is about to
+    replace the fragment, so that isn't enough there.
+    """
+
+    if not same_policy(await client.get_api_policy(api_name), deny):
+        await writer.put_api_policy(api_name, deny)
+
+
+def _template_parameters(operation: dict[str, Any]) -> list[str]:
+    return [str(item.get("name")) for item in operation.get("templateParameters") or []]
+
+
+def _operation(operation: dict[str, Any]) -> tuple[object, ...]:
+    """What an operation accepts and how it's described, as MOSAIC writes it."""
+
+    return (
+        operation.get("displayName"), operation.get("method"), operation.get("urlTemplate"),
+        operation.get("description") or "", _template_parameters(operation),
+    )
+
+
+async def put_back_operations(
+    client: ApimClient,
+    writer: ApimWriter,
+    api_name: str,
+    live: dict[str, dict[str, Any]],
+    written: Callable[[str, bool], Awaitable[None]],
+) -> None:
+    """Give each operation the definition it had. ``written`` records one, and if it was gone."""
+
+    for name, operation in live.items():
+        found = await client.get_api_operation(api_name, name)
+        if found is not None and _operation(properties(found)) == _operation(operation):
+            continue
+        await writer.put_api_operation(
+            api_name,
+            name,
+            display_name=str(operation.get("displayName") or name),
+            method=str(operation.get("method")),
+            url_template=str(operation.get("urlTemplate")),
+            description=str(operation.get("description") or ""),
+            template_parameters=_template_parameters(operation),
+        )
+        await written(name, found is None)
 
 
 async def put_back_api(

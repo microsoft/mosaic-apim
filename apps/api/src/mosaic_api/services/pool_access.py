@@ -296,6 +296,20 @@ def ended_pool_grants(
     )
 
 
+def pool_leaves_callers(target: PoolAccessSnapshot) -> bool:
+    """Whether a reviewed plan leaves anyone able to call, by a way of signing in it allows."""
+
+    settings = target.settings
+    return any(
+        grant.enabled
+        and (
+            settings.entra_enabled
+            or (settings.keys_enabled and grant.keys_allowed and not grant.is_group_grant)
+        )
+        for grant in target.grants
+    )
+
+
 def denied_pool_access_snapshot(snapshot: PoolAccessSnapshot) -> PoolAccessSnapshot:
     return snapshot.model_copy(
         update={
@@ -318,6 +332,7 @@ __all__ = [
     "key_shared_models",
     "pool_grant_needs_retention",
     "pool_key_display_name",
+    "pool_leaves_callers",
     "pool_model_listed",
     "pool_model_offered",
     "safe_pool_access_snapshot",

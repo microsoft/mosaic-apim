@@ -752,6 +752,7 @@ class TestPools:
         pool = await estate.create(
             "Claude", _model(_member("bedrock-gov", BEDROCK_ID), public_name="claude-opus-4-5")
         )
+        await estate.grant(pool, await estate.principal("Ada"))
         run = await estate.apply(pool.id, await estate.service.plan(POOL_ACTOR, pool.id))
         assert run.status == PublishRunStatus.SUCCEEDED, run.errors
         estate.apim.fail_write(f"products/{pool.product_name}")

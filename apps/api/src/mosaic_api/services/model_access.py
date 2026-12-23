@@ -815,6 +815,20 @@ def ended_grants(
     )
 
 
+def leaves_callers(target: ModelAccessSnapshot) -> bool:
+    """Whether a reviewed plan leaves anyone able to call, by a way of signing in it allows."""
+
+    settings = target.settings
+    return any(
+        grant.enabled
+        and (
+            settings.entra_enabled
+            or (settings.keys_enabled and grant.keys_allowed and not grant.is_group_grant)
+        )
+        for grant in target.grants
+    )
+
+
 def denied_access_snapshot(snapshot: ModelAccessSnapshot) -> ModelAccessSnapshot:
     return snapshot.model_copy(
         update={

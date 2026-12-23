@@ -149,12 +149,20 @@ from mosaic_api.repositories import (
     ModelEndpointRepository,
 )
 from mosaic_api.services.apply_recovery import (
+    Keys,
+    Standing,
     WayBack,
     earlier_access,
     key_secret,
+    open_to,
     properties,
     put_back_api,
+    put_back_operations,
     put_back_product,
+    refused_access,
+    require_api_deny,
+    restricted_access,
+    untouched_access,
     ways_back,
 )
 from mosaic_api.services.automatic_keys import (
@@ -181,6 +189,7 @@ from mosaic_api.services.model_access import (
     entitlement_intent_digest,
     environment_guard,
     grant_key_display_name,
+    leaves_callers,
     local_mutation_active,
     publication_lock,
     safe_access_snapshot,
@@ -310,29 +319,27 @@ class _LiveModel:
     key_secret: str | None
     # Whether the product, if it has one, requires a subscription.
     product_requires_key: bool | None
-    # The state of every key MOSAIC created for the model, by subscription name.
-    keys: dict[str, str]
+    # The operations MOSAIC created, by name. An apply writes each of them again.
+    operations: dict[str, dict[str, Any]]
 
 
 def _kept_access(
-    publication: Publication, ended: frozenset[str], *, keys_suspended: bool
+    publication: Publication, live: _LiveModel, ended: frozenset[str], keys: Keys | None
 ) -> tuple[str, list[str]]:
     """What the run, and the model until an apply succeeds, say about the access in force."""
 
     applied = publication.applied_access
-    removed = [
-        grant.display_name
-        for grant in (applied.grants if applied else [])
-        if grant.entitlement_id in ended
-    ]
-    reach: str | None = "as before."
-    if keys_suspended:
-        reach = (
-            "with a Microsoft Entra token. Any keys they have stay suspended."
-            if applied is not None and applied.settings.entra_enabled
-            else None
-        )
-    return earlier_access("model", removed, governed=applied is not None, reach=reach)
+    return earlier_access(
+        "model",
+        [
+            grant.display_name
+            for grant in (applied.grants if applied else [])
+            if grant.entitlement_id in ended
+        ],
+        open_to=open_to(live.api) if applied is None else None,
+        tokens=applied is not None and applied.settings.entra_enabled,
+        keys=keys,
+    )
 
 
 _PROTECTION_LABELS = {
@@ -3021,13 +3028,17 @@ class PublishingService:
         owned = list(publication.resources)
         failure: str | None = None
         live_model: _LiveModel | None = None
+        standing: Standing = "unread"
+        # The state of every key MOSAIC created for the model before this run, by name.
+        key_states: dict[str, str] = {}
         # Whether anything of the model's own may have changed in API Management.
         touched = False
         items = {(item.kind, item.name): item for item in _desired_resources(publication)}
         try:
             try:
                 if runtime is None:
-                    live_model = await self._read_live_model(publication, client)
+                    live_model, standing = await self._read_live_model(publication, client)
+                    key_states = await self._key_states(publication, client)
                 for step in plan.steps:
                     await self._assert_lock(publication, run)
                     result = PublishStepResult(
@@ -3157,11 +3168,13 @@ class PublishingService:
             except Exception as error:
                 failure = str(error)
             if failure is not None and not touched and runtime is None:
-                await self._untouched_failure(publication, run, results, owned, started, failure)
+                await self._untouched_failure(
+                    publication, run, results, owned, started, failure, live_model, standing
+                )
             elif failure is not None:
                 await self._governed_failure(
                     publication, client, writer, run, results, owned, started, failure, backend,
-                    live_model,
+                    live_model, key_states,
                 )
             else:
                 await self._release_run(publication, run)
@@ -3489,34 +3502,38 @@ class PublishingService:
 
     async def _read_live_model(
         self, publication: Publication, client: ApimClient
-    ) -> _LiveModel | None:
-        """What an apply that fails should put back, or None when nothing serves callers yet."""
+    ) -> tuple[_LiveModel | None, Standing]:
+        """What an apply that fails should put back, if anything serves callers, and if not, why."""
 
-        if not all(
+        if not self._owns(publication, PublishedResourceKind.API, publication.api_name):
+            return None, "unpublished"
+        api = await client.get_api(publication.api_name)
+        if api is None:
+            return None, "unpublished"
+        policy = await client.get_api_policy(publication.api_name, strict=True)
+        fragment = await client.get_policy_fragment(publication.fragment_name, strict=True)
+        if any(
+            document is not None and same_policy(document, denied)
+            for document, denied in ((policy, DENY_ALL_POLICY), (fragment, DENY_ALL_FRAGMENT))
+        ):
+            return None, "refusing"
+        if policy is None or fragment is None or not all(
             self._owns(publication, kind, name)
             for kind, name in (
-                (PublishedResourceKind.API, publication.api_name),
                 (PublishedResourceKind.API_POLICY, "policy"),
                 (PublishedResourceKind.POLICY_FRAGMENT, publication.fragment_name),
             )
         ):
-            return None
-        api = await client.get_api(publication.api_name)
-        policy = await client.get_api_policy(publication.api_name, strict=True)
-        fragment = await client.get_policy_fragment(publication.fragment_name, strict=True)
-        if api is None or policy is None or fragment is None:
-            return None
-        if same_policy(policy, DENY_ALL_POLICY) or same_policy(fragment, DENY_ALL_FRAGMENT):
-            return None  # An earlier failure left it refusing every call.
-        keys = {}
-        for item in publication.created_resources():
-            if item.kind == PublishedResourceKind.SUBSCRIPTION:
-                state = properties(await client.get_subscription(item.name)).get("state")
-                if isinstance(state, str):
-                    keys[item.name] = state
+            return None, "unread"
         backend_url = properties(await client.get_backend(publication.backend_name)).get("url")
         product = properties(await client.get_product(publication.product_name))
-        return _LiveModel(
+        operations = {}
+        for item in publication.created_resources():
+            if item.kind == PublishedResourceKind.API_OPERATION:
+                found = await client.get_api_operation(publication.api_name, item.name)
+                if found is not None:
+                    operations[item.name] = properties(found)
+        live = _LiveModel(
             api_policy=policy,
             fragment=fragment,
             api=properties(api),
@@ -3527,8 +3544,19 @@ class PublishingService:
                 else None
             ),
             product_requires_key=product.get("subscriptionRequired"),
-            keys=keys,
+            operations=operations,
         )
+        return live, "serving"
+
+    @staticmethod
+    async def _key_states(publication: Publication, client: ApimClient) -> dict[str, str]:
+        states = {}
+        for item in publication.created_resources():
+            if item.kind == PublishedResourceKind.SUBSCRIPTION:
+                state = properties(await client.get_subscription(item.name)).get("state")
+                if isinstance(state, str):
+                    states[item.name] = state
+        return states
 
     async def _put_back(
         self,
@@ -3536,19 +3564,24 @@ class PublishingService:
         client: ApimClient,
         writer: ApimWriter,
         live: _LiveModel,
+        key_states: dict[str, str],
         ended: frozenset[str],
         journal: RecoveryJournal,
         results: list[PublishStepResult],
         resources: list[PublishedResource],
-    ) -> list[str]:
-        """Write back what served callers before the apply. Returns the keys it couldn't restore.
+    ) -> Keys:
+        """Write back what served callers before the apply. Returns the keys it couldn't settle.
 
         Everything the old policy relies on goes back before the policy does, while the API still
         refuses every call. The text is what API Management returned, which it accepts again
-        unchanged (docs/verification.md). A key whose grant the plan ends stays suspended: keys
-        don't depend on the policy, so nobody else is affected.
+        unchanged (docs/verification.md).
+
+        The keys of grants the plan ends are suspended before the policy lets calls in, and the
+        others are turned on after it. Keys don't depend on the policy, so that affects nobody
+        else. One that can't be suspended doesn't keep everyone else out, but it's reported.
         """
 
+        await require_api_deny(client, writer, publication.api_name, DENY_ALL_POLICY)
         # The old policy may not guard an operation this run added.
         for result in results:
             if (
@@ -3577,6 +3610,13 @@ class PublishingService:
             client, writer, publication.product_name, live.product_requires_key
         ):
             await journal(PublishedResourceKind.PRODUCT, publication.product_name, False, "prepare")
+
+        async def operation(name: str, created: bool) -> None:
+            await journal(PublishedResourceKind.API_OPERATION, name, created, "prepare")
+
+        await put_back_operations(
+            client, writer, publication.api_name, live.operations, operation
+        )
         # A refused update leaves the old fragment there, so writing it again only adds a delay.
         if await client.get_policy_fragment(publication.fragment_name) != live.fragment:
             await writer.put_policy_fragment(
@@ -3591,64 +3631,81 @@ class PublishingService:
             client, writer, publication.api_name, live.api, path=publication.api_path
         ):
             await journal(PublishedResourceKind.API, publication.api_name, False, "prepare")
-        # Last, because it's what lets calls in again.
+        applied = publication.applied_access
+        ending = {
+            grant.subscription_name
+            for grant in (applied.grants if applied else [])
+            if grant.entitlement_id in ended and grant.subscription_name is not None
+        }
+        keys = Keys()
+        for name in key_states:
+            if name in ending:
+                await self._settle_key(
+                    publication, client, writer, name, "suspended", keys, journal
+                )
+        # Last but for the keys, because it's what lets calls in again.
         await writer.put_api_policy(publication.api_name, live.api_policy)
         await journal(PublishedResourceKind.API_POLICY, "policy", False, "policy")
-        return await self._restore_keys(publication, client, writer, live, ended, journal)
+        for name, state in key_states.items():
+            if name not in ending and state == "active":
+                await self._settle_key(publication, client, writer, name, "active", keys, journal)
+        return keys
 
-    async def _restore_keys(
+    async def _settle_key(
         self,
         publication: Publication,
         client: ApimClient,
         writer: ApimWriter,
-        live: _LiveModel,
-        ended: frozenset[str],
+        name: str,
+        wanted: Literal["active", "suspended"],
+        keys: Keys,
         journal: RecoveryJournal,
-    ) -> list[str]:
-        """Give each key its state from before the apply. One that fails never stops the rest."""
+    ) -> None:
+        """Give one key its state. One that fails is reported, and never stops the others."""
 
         applied = publication.applied_access
-        grants = {
-            grant.subscription_name: grant
-            for grant in (applied.grants if applied else [])
-            if grant.subscription_name is not None
-        }
-        problems = []
-        for name, state in live.keys.items():
-            grant = grants.get(name)
-            active = state == "active" and (grant is None or grant.entitlement_id not in ended)
-            wanted: Literal["active", "suspended"] = "active" if active else "suspended"
-            try:
-                current = await client.get_subscription(name)
-                if current is None or properties(current).get("state") == wanted:
-                    continue
-                self._validate_subscription_scope(publication, writer.resource, name, current)
-                if name == publication.subscription_name:
-                    await writer.put_subscription(
-                        name,
-                        display_name=publication.display_name,
-                        product_name=publication.product_name,
-                        state=wanted,
-                    )
-                else:
-                    await writer.put_api_subscription(
-                        name,
-                        display_name=(
-                            grant_key_display_name(grant.display_name, grant.cost_center_code)
-                            if grant
-                            else publication.display_name
-                        ),
-                        api_name=publication.api_name,
-                        state=wanted,
-                    )
-            except Exception as error:
-                problems.append(f"Subscription {name} couldn't be made {wanted}: {error}")
-                continue
-            await journal(
-                PublishedResourceKind.SUBSCRIPTION, name, False,
-                "activate" if active else "prepare",
-            )
-        return problems
+        grant = next(
+            (
+                item
+                for item in (applied.grants if applied else [])
+                if item.subscription_name == name
+            ),
+            None,
+        )
+        try:
+            current = await client.get_subscription(name)
+            if current is None:
+                return  # Deleted, as a revoked grant's key is. Recovery never creates one.
+            if properties(current).get("state") == wanted:
+                return
+            self._validate_subscription_scope(publication, writer.resource, name, current)
+            if name == publication.subscription_name:
+                await writer.put_subscription(
+                    name,
+                    display_name=publication.display_name,
+                    product_name=publication.product_name,
+                    state=wanted,
+                )
+            else:
+                await writer.put_api_subscription(
+                    name,
+                    display_name=(
+                        grant_key_display_name(grant.display_name, grant.cost_center_code)
+                        if grant
+                        else publication.display_name
+                    ),
+                    api_name=publication.api_name,
+                    state=wanted,
+                )
+        except Exception as error:
+            keys.problems.append(f"Subscription {name} couldn't be made {wanted}: {error}")
+            whose = grant.display_name if grant else "the model's own key"
+            (keys.not_back if wanted == "active" else keys.still_work).append(whose)
+            return
+        await journal(
+            PublishedResourceKind.SUBSCRIPTION, name, False,
+            "activate" if wanted == "active" else "prepare",
+        )
 
     async def _restrict_access(
         self,
@@ -3656,17 +3713,21 @@ class PublishingService:
         client: ApimClient,
         writer: ApimWriter,
         candidate: ModelAccessSnapshot,
+        key_states: dict[str, str],
         backend: _Backend,
         journal: RecoveryJournal,
         resources: list[PublishedResource],
-    ) -> list[str]:
+    ) -> Keys:
         """Serve what was applied, less what the plan ends, with a policy rendered again.
 
-        Returns the keys it couldn't suspend.
+        Returns the keys it couldn't settle. None of them undoes this: the policy itself refuses
+        the grants the plan ends, whatever their keys' state. It routes to the backend the plan
+        wrote, not to the earlier one (ADR 0011).
         """
 
+        await require_api_deny(client, writer, publication.api_name, DENY_ALL_POLICY)
         actual = publication.model_copy(update={"resources": list(resources)})
-        problems = await self._suspend_owned_subscriptions(actual, client, writer, journal)
+        keys = Keys(await self._suspend_owned_subscriptions(actual, client, writer, journal))
         restored = self._policy(publication, candidate, backend=backend)
         # The restored policy reads the gateway's blocked list, so it must exist.
         await ensure_blocked_list(self._blocked_list, client, writer, publication.tenant_id)
@@ -3702,26 +3763,12 @@ class PublishingService:
                 or grant.subscription_name is None
             ):
                 continue
-            # Keys are created on request, so most grants own none. Recovery only reactivates keys
-            # the publication owns and that still exist; it never creates one.
-            if not self._owns(actual, PublishedResourceKind.SUBSCRIPTION, grant.subscription_name):
-                continue
-            live = await client.get_subscription(grant.subscription_name)
-            if live is None:
-                continue
-            self._validate_subscription_scope(
-                publication, writer.resource, grant.subscription_name, live
-            )
-            await writer.put_api_subscription(
-                grant.subscription_name,
-                display_name=grant_key_display_name(grant.display_name, grant.cost_center_code),
-                api_name=publication.api_name,
-                state="active",
-            )
-            await journal(
-                PublishedResourceKind.SUBSCRIPTION, grant.subscription_name, False, "activate"
-            )
-        return problems
+            # Only a key that worked before this run comes back. Recovery never creates one.
+            if key_states.get(grant.subscription_name) == "active":
+                await self._settle_key(
+                    publication, client, writer, grant.subscription_name, "active", keys, journal
+                )
+        return keys
 
     async def _untouched_failure(
         self,
@@ -3731,17 +3778,23 @@ class PublishingService:
         resources: list[PublishedResource],
         started: datetime,
         failure: str,
+        live: _LiveModel | None,
+        standing: Standing,
     ) -> None:
         """An apply that failed before it wrote anything of the model's leaves the model alone."""
 
         await self._assert_lock(publication, run)
         target = run.access_snapshot
         ended = ended_grants(publication.applied_access, target) if target else frozenset()
-        # A grant's key is as it was too, unless an earlier failure had suspended it.
-        summary, names = _kept_access(publication, ended, keys_suspended=False)
+        names: list[str] = []
+        summary = untouched_access("model", standing)
+        if live is not None:
+            summary, names = _kept_access(publication, live, ended, None)
+        # "Rolled back" would read as working again, so it's not for a model nobody can call.
+        failed = standing in {"refusing", "unpublished"}
         await self._record_state(
             publication,
-            status=PublicationStatus.ROLLED_BACK,
+            status=PublicationStatus.FAILED if failed else PublicationStatus.ROLLED_BACK,
             resources=resources,
             run_id=run.id,
             error=f"{failure} {summary}",
@@ -3749,7 +3802,11 @@ class PublishingService:
             put_back=True,
         )
         await self._finish_run(
-            run, PublishRunStatus.ROLLED_BACK, started, results=results, orphaned=[],
+            run,
+            PublishRunStatus.FAILED if failed else PublishRunStatus.ROLLED_BACK,
+            started,
+            results=results,
+            orphaned=[],
             errors=[failure, *names, summary],
         )
         await self._release_run(publication, run)
@@ -3766,6 +3823,7 @@ class PublishingService:
         failure: str,
         backend: _Backend,
         live: _LiveModel | None,
+        key_states: dict[str, str],
     ) -> None:
         """Refuse every call, then get back to serving the people the plan doesn't remove.
 
@@ -3783,7 +3841,7 @@ class PublishingService:
         ended = ended_grants(previous, target)
         candidate = safe_access_snapshot(publication, target)
         safe = denied_access_snapshot(target)
-        outcome, settled = "refused", False
+        outcome, settled, keys = "refused", False, Keys()
         ways: list[WayBack] = []
         if denied and not publication.is_self_hosted() and self._owns(
             actual, PublishedResourceKind.API, publication.api_name
@@ -3793,6 +3851,7 @@ class PublishingService:
                 ended=bool(ended),
                 others=any(grant.enabled for grant in candidate.grants),
                 same_sign_in=previous is not None and candidate.settings == previous.settings,
+                callers_left=leaves_callers(target),
             )
         if denied:
             # If persisting progress fails here, the API stays denied and the lock is retained.
@@ -3801,17 +3860,15 @@ class PublishingService:
             try:
                 await self._assert_lock(publication, run)
                 if way == "putBack" and live is not None:
-                    recovery_errors.extend(
-                        await self._put_back(
-                            publication, client, writer, live, ended, journal, results, resources
-                        )
+                    keys = await self._put_back(
+                        publication, client, writer, live, key_states, ended, journal, results,
+                        resources,
                     )
                     outcome = "putBack"
                 else:
-                    recovery_errors.extend(
-                        await self._restrict_access(
-                            publication, client, writer, candidate, backend, journal, resources
-                        )
+                    keys = await self._restrict_access(
+                        publication, client, writer, candidate, key_states, backend, journal,
+                        resources,
                     )
                     safe = candidate
                     if any(grant.enabled for grant in candidate.grants) and (
@@ -3819,6 +3876,7 @@ class PublishingService:
                     ):
                         outcome = "restricted"
                 settled = True
+                recovery_errors.extend(keys.problems)
                 break
             except Exception as error:
                 recovery_errors.append(
@@ -3837,24 +3895,26 @@ class PublishingService:
                 await self._suspend_owned_subscriptions(actual, client, writer, journal)
             )
         put_back = outcome == "putBack"
-        if put_back:
-            summary, names = _kept_access(publication, ended, keys_suspended=True)
+        if put_back and live is not None:
+            summary, names = _kept_access(publication, live, ended, keys)
         else:
-            summary, names = self._recovery_summary(publication, outcome, denied=denied), []
+            summary, names = self._recovery_summary(publication, outcome, keys, denied=denied)
         await self._record_state(
             publication,
             status=PublicationStatus.ROLLED_BACK if put_back else PublicationStatus.FAILED,
             resources=resources,
             run_id=run.id,
             # The model shows this until an apply succeeds, so nobody takes a removal as done.
-            error=f"{failure} {summary}" if put_back else failure,
+            error=f"{failure} {summary}"
+            if denied and not publication.is_self_hosted()
+            else failure,
             applied=False,
             access_snapshot=safe if denied and not put_back else None,
             access_state=None if put_back else "failed" if denied else "unknown",
             put_back=put_back,
         )
         if put_back:
-            await self._audit_put_back(publication, run, ended)
+            await self._audit_put_back(publication, run, ended, keys)
         errors = [failure, *recovery_errors, *names, summary]
         await self._finish_run(
             run,
@@ -3872,7 +3932,7 @@ class PublishingService:
             await self._release_run(publication, run)
 
     async def _audit_put_back(
-        self, publication: Publication, run: PublishRun, ended: frozenset[str]
+        self, publication: Publication, run: PublishRun, ended: frozenset[str], keys: Keys
     ) -> None:
         """Keep who the plan was to remove, since the access they had is back in force."""
 
@@ -3889,6 +3949,7 @@ class PublishingService:
                 details={
                     "runId": run.id,
                     "planId": run.plan_id,
+                    "keysNotSuspended": len(keys.still_work),
                     "removalsNotInForce": [
                         {
                             "entitlementId": grant.entitlement_id,
@@ -3903,28 +3964,26 @@ class PublishingService:
         )
 
     @staticmethod
-    def _recovery_summary(publication: Publication, outcome: str, *, denied: bool) -> str:
+    def _recovery_summary(
+        publication: Publication, outcome: str, keys: Keys, *, denied: bool
+    ) -> tuple[str, list[str]]:
         """What callers are left with when the earlier access isn't back, in the run's last line."""
 
         if not denied:
             return (
                 "Runtime denial could not be confirmed. The durable lock is retained; "
-                "stop the original writer and complete explicit recovery."
+                "stop the original writer and complete explicit recovery.",
+                [],
             )
         if publication.is_self_hosted():
             return (
                 "The API Management deny policy was written. Verify local ingress is fenced "
-                "before retrying or cleaning up."
+                "before retrying or cleaning up.",
+                [],
             )
         if outcome == "restricted":
-            return (
-                "The grants this plan keeps have the access they had. The ones it adds or removes "
-                "are refused until an apply succeeds. No keys were rotated."
-            )
-        return (
-            "Every call to this model is refused, and its keys are suspended, until an apply "
-            "succeeds. No keys were rotated."
-        )
+            return restricted_access(keys)
+        return refused_access("model"), []
 
     async def _run_apply(
         self,
