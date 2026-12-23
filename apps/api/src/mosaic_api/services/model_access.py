@@ -777,5 +777,8 @@ def denied_access_snapshot(snapshot: ModelAccessSnapshot) -> ModelAccessSnapshot
         update={
             "settings": ModelAccessSettings(keys_enabled=False, entra_enabled=False),
             "grants": [grant.model_copy(update={"enabled": False}) for grant in snapshot.grants],
+            # Nothing is recorded about a call that's always refused, and a record that kept tags
+            # after an unpublish couldn't be read by a version from before them (ADR 0048).
+            "tags": [],
         }
     )

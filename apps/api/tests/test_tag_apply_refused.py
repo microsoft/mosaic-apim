@@ -1,15 +1,18 @@
-"""What callers keep when a gateway refuses the first policy that reads a tag from their token.
+"""What a publication keeps of a tag from the token, once an apply fails or it's unpublished.
 
 No gateway has run that expression yet, so this is what an administrator would meet if one didn't
-accept it. Each case applies a governed publication, has the gateway refuse any policy that reads
-tags, applies again with one, and then turns tags off, which is the way back.
+accept it. Each refused case applies a governed publication, has the gateway refuse any policy that
+reads tags, applies again with one, and then turns tags off, which is the way back.
 """
 
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator
+from typing import Any, Protocol
 
 import apim_double
 import pytest
+from conftest import reviewed_unpublish
 from mosaic_api.domain import EntitlementSubjectKind, PublishRun, PublishRunStatus
+from mosaic_api.repositories import InMemoryGatewayRepository
 from mosaic_api.services import mcp_publishing, model_pools, publishing
 from mosaic_api.services.publishing import DENY_ALL_POLICY
 from mosaic_api.tags import TagSettings, default_tag_settings
@@ -59,93 +62,184 @@ def tags(monkeypatch: pytest.MonkeyPatch) -> Tags:
     return Tags(monkeypatch)
 
 
-async def _refused_then_off(
-    tags: Tags, apply: Callable[[], Awaitable[PublishRun]], read: Callable[[], tuple[str, str]]
-) -> tuple[tuple[str, str], tuple[str, str]]:
-    """Both policy documents before the tag, and after the gateway refused it.
+class Published(Protocol):
+    """One governed publication on an Azure-run gateway, with a caller."""
 
-    It ends with tags off and applied, when the documents have to be the first ones again.
+    gateways: InMemoryGatewayRepository
+
+    async def apply(self) -> PublishRun: ...
+
+    async def unpublish(self) -> PublishRun: ...
+
+    async def record(self) -> Any: ...
+
+    def policies(self) -> tuple[str, str]:
+        """Its policy fragment and its API's policy, as the gateway holds them."""
+        ...
+
+
+class Model:
+    def __init__(self) -> None:
+        self.harness = ModelHarness()
+        self.gateways = self.harness.gateways
+
+    async def setup(self) -> None:
+        await self.harness.setup()
+        await self.harness.grant()
+        await self.harness.govern()
+        self.publication = await self.record()
+
+    async def apply(self) -> PublishRun:
+        return await self.harness.apply()
+
+    async def unpublish(self) -> PublishRun:
+        service = self.harness.service
+        run = await reviewed_unpublish(service, MODEL_ACTOR, self.harness.publication_id)
+        await service.wait_for_idle()
+        return await service.get_run(MODEL_ACTOR, run.id)
+
+    async def record(self) -> Any:
+        return await self.harness.service.get_publication(
+            MODEL_ACTOR, self.harness.publication_id
+        )
+
+    def policies(self) -> tuple[str, str]:
+        return _documents(self.harness.apim, self.publication)
+
+
+class Pool:
+    def __init__(self) -> None:
+        self.estate = GovernedEstate()
+        self.gateways = self.estate.gateway_repository
+
+    async def setup(self) -> None:
+        await self.estate.setup()
+        self.pool = await self.estate.governed_pool()
+        await self.estate.grant(self.pool, await self.estate.principal("Ada"))
+
+    async def apply(self) -> PublishRun:
+        plan = await self.estate.service.plan(POOL_ACTOR, self.pool.id)
+        return await self.estate.apply(self.pool.id, plan)
+
+    async def unpublish(self) -> PublishRun:
+        return await self.estate.unpublish(self.pool.id)
+
+    async def record(self) -> Any:
+        return await self.estate.service.get_pool(POOL_ACTOR, self.pool.id)
+
+    def policies(self) -> tuple[str, str]:
+        return _documents(self.estate.apim, self.pool)
+
+
+class Server:
+    def __init__(self) -> None:
+        self.harness = McpHarness()
+        self.gateways = self.harness.gateway_repository
+
+    async def setup(self) -> None:
+        await self.harness.setup()
+        self.id = await self.harness.create()
+        self.publication = await self.record()
+        principal = await self.harness.principal(
+            "tagged-person", "11111111-2222-3333-4444-555555555555"
+        )
+        await self.harness.entitlement(
+            "tagged-grant",
+            EntitlementSubjectKind.USER,
+            principal.id,
+            self.publication.mcp_server_id,
+        )
+
+    async def apply(self) -> PublishRun:
+        plan = await self.harness.service.plan(MCP_ACTOR, self.id)
+        return await self._finished(
+            await self.harness.service.apply(MCP_ACTOR, self.id, plan.id)
+        )
+
+    async def unpublish(self) -> PublishRun:
+        return await self._finished(
+            await reviewed_unpublish(self.harness.service, MCP_ACTOR, self.id)
+        )
+
+    async def _finished(self, run: PublishRun) -> PublishRun:
+        await self.harness.service.wait_for_idle()
+        return await self.harness.service.get_run(MCP_ACTOR, self.id, run.id)
+
+    async def record(self) -> Any:
+        return await self.harness.service.get_publication(MCP_ACTOR, self.id)
+
+    def policies(self) -> tuple[str, str]:
+        return _documents(self.harness.apim, self.publication)
+
+
+def _documents(apim: Any, item: Any) -> tuple[str, str]:
+    return (
+        _written(apim, f"policyFragments/{item.fragment_name}"),
+        _written(apim, f"apis/{item.api_name}/policies/policy"),
+    )
+
+
+@pytest.fixture(params=[Model, Pool, Server], ids=["model", "pool", "mcp"])
+async def published(request: pytest.FixtureRequest) -> AsyncIterator[Published]:
+    item = request.param()
+    await item.setup()
+    yield item
+
+
+async def _applied(item: Published) -> tuple[str, str]:
+    run = await item.apply()
+    assert run.status == PublishRunStatus.SUCCEEDED, run.errors
+    return item.policies()
+
+
+async def test_a_refused_tag_leaves_what_the_guide_says(tags: Tags, published: Published) -> None:
+    """A model or pool gets back the policy it had. An MCP server's grants are never restored
+    after a failed apply, whatever made it fail, so it refuses calls until one succeeds.
     """
 
-    first = await apply()
-    assert first.status == PublishRunStatus.SUCCEEDED, first.errors
-    before = read()
+    before = await _applied(published)
     assert before[1] != DENY_ALL_POLICY and READS_TAGS not in before[0]
     tags.enabled = True
     tags.refuse()
-    failed = await apply()
+    failed = await published.apply()
     assert failed.status == PublishRunStatus.FAILED
     assert any("Not allowed." in error for error in failed.errors), failed.errors
-    after = read()
+    after = published.policies()
+    if isinstance(published, Server):
+        assert after[1] == DENY_ALL_POLICY
+    else:
+        assert after == before
+    # The way back is the same for all three.
     tags.enabled = False
-    last = await apply()
-    assert last.status == PublishRunStatus.SUCCEEDED, last.errors
-    assert read() == before
-    return before, after
+    assert await _applied(published) == before
 
 
-async def test_a_model_goes_back_to_the_policy_it_had(tags: Tags) -> None:
-    harness = ModelHarness()
-    await harness.setup()
-    await harness.grant()
-    await harness.govern()
-    publication = await harness.service.get_publication(MODEL_ACTOR, harness.publication_id)
+@pytest.mark.parametrize("step", ["turn tags off and apply", "unpublish"])
+async def test_no_publication_keeps_a_tag_a_downgrade_would_meet(
+    tags: Tags, published: Published, step: str
+) -> None:
+    """A version from before tags can't read a record that holds one, and one record it can't read
+    fails the whole list. The Tags page doesn't list what's unpublished, so that has to clear it.
+    """
 
-    def read() -> tuple[str, str]:
-        return (
-            _written(harness.apim, f"policyFragments/{publication.fragment_name}"),
-            _written(harness.apim, f"apis/{publication.api_name}/policies/policy"),
-        )
-
-    before, after = await _refused_then_off(tags, harness.apply, read)
-    assert after == before
-    await harness.close()
-
-
-async def test_a_pool_goes_back_to_the_policy_it_had(tags: Tags) -> None:
-    governed = GovernedEstate()
-    await governed.setup()
-    pool = await governed.governed_pool()
-    await governed.grant(pool, await governed.principal("Ada"))
-
-    async def apply() -> PublishRun:
-        return await governed.apply(pool.id, await governed.service.plan(POOL_ACTOR, pool.id))
-
-    def read() -> tuple[str, str]:
-        return (
-            _written(governed.apim, f"policyFragments/{pool.fragment_name}"),
-            _written(governed.apim, f"apis/{pool.api_name}/policies/policy"),
-        )
-
-    before, after = await _refused_then_off(tags, apply, read)
-    assert after == before
+    tags.enabled = True
+    assert READS_TAGS in (await _applied(published))[0]
+    assert "tags" in (await published.record()).model_dump(mode="json")["appliedAccess"]
+    if step == "unpublish":
+        run = await published.unpublish()
+        assert run.status == PublishRunStatus.SUCCEEDED, run.errors
+    else:
+        tags.enabled = False
+        await _applied(published)
+    assert "tags" not in (await published.record()).model_dump(mode="json")["appliedAccess"]
+    # The review and the run keep what they applied. The upgrade guide says what that means.
+    assert _saved_tags(published) == {"plans", "runs"}
 
 
-async def test_an_mcp_server_refuses_calls_until_tags_are_off_and_applied(tags: Tags) -> None:
-    """An MCP server's failed apply never restores a grant, whatever made it fail."""
-
-    harness = McpHarness()
-    await harness.setup()
-    publication_id = await harness.create()
-    publication = await harness.service.get_publication(MCP_ACTOR, publication_id)
-    principal = await harness.principal(
-        "tagged-person", "11111111-2222-3333-4444-555555555555"
-    )
-    await harness.entitlement(
-        "tagged-grant", EntitlementSubjectKind.USER, principal.id, publication.mcp_server_id
-    )
-
-    async def apply() -> PublishRun:
-        plan = await harness.service.plan(MCP_ACTOR, publication_id)
-        run = await harness.service.apply(MCP_ACTOR, publication_id, plan.id)
-        await harness.service.wait_for_idle()
-        return await harness.service.get_run(MCP_ACTOR, publication_id, run.id)
-
-    def read() -> tuple[str, str]:
-        return (
-            _written(harness.apim, f"policyFragments/{publication.fragment_name}"),
-            _written(harness.apim, f"apis/{publication.api_name}/policies/policy"),
-        )
-
-    _, after = await _refused_then_off(tags, apply, read)
-    assert after[1] == DENY_ALL_POLICY
+def _saved_tags(published: Published) -> set[str]:
+    kept = {"plans": published.gateways.publish_plans, "runs": published.gateways.publish_runs}
+    return {
+        name
+        for name, saved in kept.items()
+        if any('"tags"' in item.model_dump_json() for item in saved.values())
+    }

@@ -293,6 +293,8 @@ def denied_pool_access_snapshot(snapshot: PoolAccessSnapshot) -> PoolAccessSnaps
         update={
             "settings": ModelAccessSettings(keys_enabled=False, entra_enabled=False),
             "grants": [grant.model_copy(update={"enabled": False}) for grant in snapshot.grants],
+            # As ``denied_access_snapshot`` does, and why.
+            "tags": [],
         }
     )
 

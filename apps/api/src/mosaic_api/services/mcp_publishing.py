@@ -315,7 +315,9 @@ def _backend_url(endpoint: McpEndpoint) -> str:
 def _disabled_snapshot(snapshot: McpAccessSnapshot) -> McpAccessSnapshot:
     return snapshot.model_copy(
         update={
-            "grants": [grant.model_copy(update={"enabled": False}) for grant in snapshot.grants]
+            "grants": [grant.model_copy(update={"enabled": False}) for grant in snapshot.grants],
+            # As ``denied_access_snapshot`` does, and why.
+            "tags": [],
         }
     )
 

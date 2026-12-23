@@ -161,9 +161,10 @@ COST_CENTER_NOTE = (
     "so they're left out."
 )
 # Figures a cost-center filter keeps as they're rolled up: they're kept per grant. The on-behalf
-# figures are kept per application's model grant, so they follow that grant's cost center.
+# figures are kept per application's model grant, so they follow that grant's cost center. The tags
+# read from a token are kept per grant too.
 _GRANT_LINKED: frozenset[SummaryDimension] = frozenset(
-    {"grant", "grantCaller", "onBehalf", "onBehalfUnresolved"}
+    {"grant", "grantCaller", "onBehalf", "onBehalfUnresolved", "tag"}
 )
 # Figures kept per API, which a cost-center filter rebuilds from its grants' figures.
 _FROM_GRANTS: frozenset[SummaryDimension] = frozenset({"total", "api", "model", "deployment"})

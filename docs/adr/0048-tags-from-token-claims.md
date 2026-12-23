@@ -136,8 +136,10 @@ for each tag, which the workspace bills as ingestion.
 - Cleaning can merge values: "R&D" and "R D" are both `r-d`. A value written only in letters outside
   A-Z is `other`. An allowed-values list avoids both.
 - An older release never reads the tenant's tags or the new summaries, which are documents of their own. It can't read a
-  publication applied with a claim tag. Turn tags off and apply those publications before going back.
-  See [upgrades](../upgrades.md#preserve-ownership-and-handle-non-downgradable-state).
+  publication, saved review or run that holds a claim tag. Turning tags off and applying clears a
+  publication, and so does unpublishing it. Nothing clears the reviews and runs, so an older release can't
+  show the run history of a publication that has one. See
+  [upgrades](../upgrades.md#preserve-ownership-and-handle-non-downgradable-state).
 
 ## Alternatives considered
 

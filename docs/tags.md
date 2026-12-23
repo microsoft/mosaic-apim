@@ -44,16 +44,24 @@ You need the administrator role.
    - **I set it:** choose each place and give it a value.
 3. Choose **Add tag**. A static tag is ready at once.
 4. For a tag from the token, the page lists the gateway policies that still use the old tags. Open each,
-   choose **Review changes**, check the tag under **Telemetry**, and apply.
+   choose **Review changes**, check the tag under **Telemetry**, and apply. If you listed allowed values,
+   the review also shows what each claim value is recorded as.
 
 Saving or applying a tag never changes anyone's access, and no grant shows as pending because of one.
 Turn off **Record tags on calls** to stop every tag from the token, then apply the policies the page
 lists. Your tags are kept, and those you set by hand stay in reports.
 
-**Try a tag from the token on a non-production gateway first.** As with any Apply, calls are refused while
-it runs. If the gateway refuses the new policy, a model or pool goes back to the one it had. An MCP server,
-or anything on a self-hosted gateway, keeps refusing calls until an Apply succeeds. To get there, turn
-**Record tags on calls** off and apply again.
+**Try a tag from the token on a non-production gateway first.** No real gateway has run one yet. As with
+any Apply, calls are refused while it runs. If the gateway refuses the new policy:
+
+| Published item | After the refused Apply | How we know |
+| --- | --- | --- |
+| Model or pool on a gateway Azure runs | Goes back to the policy it had, and calls resume | Tested on a simulated gateway |
+| MCP server | Refuses calls until an Apply succeeds | Tested on a simulated gateway |
+| Anything on a self-hosted gateway | Refuses calls until an Apply succeeds | Read from the code, not tested |
+
+To get calls going again, turn **Record tags on calls** off, then review and apply the item from its own page.
+In the tested cases, that brought back the earlier policy.
 
 ## See usage by tag
 

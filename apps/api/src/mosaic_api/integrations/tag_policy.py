@@ -12,6 +12,7 @@ because that says something about the caller's token.
 :func:`mosaic_api.tags.recorded_tags` is the same decision in Python.
 """
 
+import json
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
 
@@ -122,6 +123,20 @@ def describe_tags(tags: Sequence[AppliedTag]) -> list[str]:
     """What the gateway records about a caller, for a policy's description and its review."""
 
     return [f"Tag {tag.key}: {describe_tag(tag)}" for tag in tags]
+
+
+def describe_allowed_values(tag: AppliedTag) -> str:
+    """What each claim value is recorded as, for the review: sending one elsewhere is a change.
+
+    Quoted as JSON, so text with a quote or a separator in it can't read as another mapping.
+    """
+
+    claims: dict[str, list[str]] = {}
+    for item in tag.values:
+        claims.setdefault(item.value, []).append(json.dumps(item.match, ensure_ascii=False))
+    return "; ".join(
+        f"{value} for {' or '.join(sorted(matches))}" for value, matches in sorted(claims.items())
+    )
 
 
 def describe_tag(tag: AppliedTag, models: Mapping[str, str] | None = None) -> str:

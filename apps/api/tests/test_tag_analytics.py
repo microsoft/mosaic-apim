@@ -231,6 +231,27 @@ async def test_exports_hold_each_value_and_its_cost_centers(harness: Harness) ->
     assert finance == {"General": "7", "Research": "1"}
 
 
+@pytest.mark.parametrize("narrowed", [{"costCenterId": RESEARCH}, {"tag": "program:apollo"}])
+async def test_a_token_tag_keeps_its_values_when_its_grants_are_filtered(
+    harness: Harness, narrowed: dict[str, str]
+) -> None:
+    """Research pays for Bob's three calls and Carol's one. All four recorded a department."""
+
+    await _tagged(harness)
+    everything = _rows(harness.get("/api/v1/analytics/tags", range="30d", splitBy="department"))
+    report = harness.get("/api/v1/analytics/tags", range="30d", splitBy="department", **narrowed)
+    rows = _rows(report)
+    assert {label: row["requests"] for label, row in rows.items()} == {"finance": 1, "sales": 3}
+    assert report["recordedShare"] == 1
+    assert rows["sales"]["cost"] == pytest.approx(everything["sales"]["cost"])
+    exported = _export(harness, "tags", splitBy="department", **narrowed)
+    assert {row["Value"]: row["Requests"] for row in exported} == {"finance": "1", "sales": "3"}
+    split = _export(harness, "tagCostCenters", splitBy="department", **narrowed)
+    assert {(row["Value"], row["Cost center name"], row["Requests"]) for row in split} == {
+        ("finance", "Research", "1"), ("sales", "Research", "3")
+    }
+
+
 async def test_the_chargeback_gains_a_column_for_each_tag_set_by_hand(harness: Harness) -> None:
     await _charge_research(harness)
     before = _export(harness, "chargeback")
