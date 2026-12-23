@@ -146,6 +146,7 @@ from mosaic_api.integrations.policy import (
 from mosaic_api.integrations.private_hosts import admit_private_chat_url
 from mosaic_api.integrations.rbac import permits as arm_permits
 from mosaic_api.integrations.vertex_policy import VERTEX_PLAN_NOTES, is_vertex
+from mosaic_api.model_pools import ModelPool
 from mosaic_api.observed import ObservedApi, ObservedModelDeployment
 from mosaic_api.repositories import (
     CostCenterRepository,
@@ -156,6 +157,7 @@ from mosaic_api.repositories import (
     ModelEndpointRepository,
 )
 from mosaic_api.services.apply_recovery import (
+    KEYS_NOT_LOOKED_UP,
     Keys,
     Standing,
     WayBack,
@@ -501,26 +503,49 @@ def _merge_resources(
     return list(merged.values())
 
 
-def issued_keys(
+async def issued_keys(
+    read: Callable[[], Awaitable[Publication | ModelPool | None]],
     owned: list[PublishedResource],
     before: list[PublishedResource],
-    recorded: list[PublishedResource],
-) -> list[PublishedResource]:
-    """The keys recorded during a run that it doesn't know it owns.
+) -> tuple[list[PublishedResource], list[str]]:
+    """The keys recorded during a run that it doesn't know it owns, and what to say if unknown.
 
     In Azure Government, keys are issued after an apply records its success. If the run then
-    fails, recovery has to turn them off, and the next apply has to find them its own.
+    fails, recovery has to turn them off, and the next apply has to find them its own. Storage
+    may be what failed, so a read that fails is tried once more, and never stops recovery.
     """
 
-    # A key that was there before and isn't owned now is one this run deleted.
-    known = {_resource_key(item) for item in [*owned, *before]}
-    return [
-        item
-        for item in recorded
-        if item.kind == PublishedResourceKind.SUBSCRIPTION
-        and item.created_by_mosaic
-        and _resource_key(item) not in known
-    ]
+    for _ in range(2):
+        try:
+            current = await read()
+        except Exception as error:
+            logger.warning("issued_keys_not_read", error=type(error).__name__)
+            continue
+        # A key that was there before and isn't owned now is one this run deleted.
+        known = {_resource_key(item) for item in [*owned, *before]}
+        return [
+            item
+            for item in (current.resources if current else [])
+            if item.kind == PublishedResourceKind.SUBSCRIPTION
+            and item.created_by_mosaic
+            and _resource_key(item) not in known
+        ], []
+    return [], [KEYS_NOT_LOOKED_UP]
+
+
+def with_new_keys(
+    key_states: dict[str, str], owned: list[PublishedResource]
+) -> dict[str, str]:
+    """``key_states``, and as "new" each key MOSAIC owns that wasn't on the gateway before the run.
+
+    Owning the name says nothing: it's recorded before the key is made, and that can fail.
+    """
+
+    return {
+        item.name: "new"
+        for item in owned
+        if item.kind == PublishedResourceKind.SUBSCRIPTION and item.created_by_mosaic
+    } | key_states
 
 
 def publication_digest(
@@ -3263,16 +3288,19 @@ class PublishingService:
                     publication, run, results, owned, started, failure, live_model, standing
                 )
             elif failure is not None:
-                recorded = await self._repository.get_publication(
-                    publication.tenant_id, publication.id
-                )
-                if recorded is not None:
-                    issued = issued_keys(owned, publication.resources, recorded.resources)
+                notes: list[str] = []
+                if gateway.azure_cloud == "government":
+                    issued, notes = await issued_keys(
+                        lambda: self._repository.get_publication(
+                            publication.tenant_id, publication.id
+                        ),
+                        owned,
+                        publication.resources,
+                    )
                     owned = [*owned, *issued]
-                    key_states |= {item.name: "suspended" for item in issued}
                 await self._governed_failure(
                     publication, client, writer, run, results, owned, started, failure, backend,
-                    live_model, key_states,
+                    live_model, with_new_keys(key_states, owned), notes,
                 )
             else:
                 await self._release_run(publication, run)
@@ -3739,7 +3767,8 @@ class PublishingService:
         for name, state in key_states.items():
             if name in ending or state != "active":
                 await self._settle_key(
-                    publication, client, writer, name, "suspended", keys, journal, ended
+                    publication, client, writer, name, "suspended", keys, journal, ended,
+                    new=state == "new",
                 )
         # Last but for the keys, because it's what lets calls in again.
         await writer.put_api_policy(publication.api_name, live.api_policy)
@@ -3759,6 +3788,8 @@ class PublishingService:
         keys: Keys,
         journal: RecoveryJournal,
         ended: frozenset[str] = frozenset(),
+        *,
+        new: bool = False,
     ) -> None:
         """Give one key its state. One that fails is reported, and never stops the others."""
 
@@ -3800,7 +3831,9 @@ class PublishingService:
             keys.problems.append(f"Subscription {name} couldn't be made {wanted}: {error}")
             keys.unsettled.add(name)
             whose = grant.display_name if grant else "the model's own key"
-            if wanted == "active":
+            if new:
+                keys.new_on.append(name)
+            elif wanted == "active":
                 keys.not_back.append(whose)
             elif grant is not None and grant.entitlement_id in ended:
                 keys.still_work.append(whose)
@@ -3874,6 +3907,7 @@ class PublishingService:
                 await self._settle_key(
                     publication, client, writer, grant.subscription_name,
                     "active" if state == "active" else "suspended", keys, journal,
+                    new=state == "new",
                 )
         return keys
 
@@ -3931,6 +3965,7 @@ class PublishingService:
         backend: _Backend,
         live: _LiveModel | None,
         key_states: dict[str, str],
+        notes: list[str],
     ) -> None:
         """Refuse every call, then get back to serving the people the plan doesn't remove.
 
@@ -4030,7 +4065,7 @@ class PublishingService:
                 recovery_errors.append(
                     f"The audit log has no record of this: {type(error).__name__}."
                 )
-        errors = [failure, *recovery_errors, *names, summary]
+        errors = [failure, *notes, *recovery_errors, *names, summary]
         await self._finish_run(
             run,
             PublishRunStatus.ROLLED_BACK
