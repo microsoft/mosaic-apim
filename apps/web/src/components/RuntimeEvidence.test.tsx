@@ -50,6 +50,16 @@ describe('RuntimeEvidence', () => {
     expect(within(screen.getByRole('row', { name: /Backend identity/ })).getByText('Not proven')).toBeVisible()
   })
 
+  it('says what a private model server’s checks measure, including its network boundary', () => {
+    show({
+      privateBackend: { server: 'nim', address: 'nim.plant.internal:8443', protection: 'networkBoundary' },
+      checks: [...checks('unproven'), { check: 'boundary', neededFor: 'open', state: 'failed' }],
+    })
+    expect(within(screen.getByRole('row', { name: /Network boundary/ })).getByText('Failed')).toBeVisible()
+    expect(screen.getByRole('row', { name: /Model server.*checks no credential/ })).toBeVisible()
+    expect(screen.queryByText(/its own workload identity/)).not.toBeInTheDocument()
+  })
+
   it('lists what blocks opening, and names a limit nobody has seen enforced', () => {
     show({ stage: 'open', appliedStage: 'qualifying', checks: checks('confirmed'), blockers: ['No proof run has seen it.'] })
     expect(screen.getByText('Apply blocked')).toBeVisible()

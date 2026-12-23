@@ -54,10 +54,13 @@ import styles from './KeyEndpoint.module.css'
 export function DeclarationFields({
   drafts,
   provider,
+  note,
   onChange,
 }: {
   drafts: DeclarationDraft[]
   provider: ModelProvider | null
+  /** Replaces what an outside provider's models are introduced with. */
+  note?: string
   onChange: (drafts: DeclarationDraft[]) => void
 }) {
   const shapes = shapesFor(provider)
@@ -102,9 +105,9 @@ export function DeclarationFields({
         </Text>
       ) : external ? (
         <Text size={200} className={styles.muted}>
-          Declare exact, case-sensitive model IDs. Registration does not discover models, verify
+          {note ?? <>Declare exact, case-sensitive model IDs. Registration does not discover models, verify
           provider support or grant access. Inline images and application-executed functions are
-          the initial capability envelope.
+          the initial capability envelope.</>}
         </Text>
       ) : (
         <Text size={200} className={styles.muted}>
