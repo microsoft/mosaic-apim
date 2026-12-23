@@ -16,7 +16,7 @@ back only the access both the last applied and the reviewed snapshot allow.
 import asyncio
 import hashlib
 import json
-from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, Literal
@@ -178,6 +178,23 @@ from mosaic_api.repositories import (
     ModelEndpointRepository,
     PricingRepository,
 )
+from mosaic_api.services.apply_recovery import (
+    Keys,
+    Standing,
+    WayBack,
+    earlier_access,
+    key_secret,
+    open_to,
+    properties,
+    put_back_api,
+    put_back_operations,
+    put_back_product,
+    refused_access,
+    require_api_deny,
+    restricted_access,
+    untouched_access,
+    ways_back,
+)
 from mosaic_api.services.automatic_keys import (
     ApimInitialKeyManager,
     reconcile_initial_keys,
@@ -212,9 +229,11 @@ from mosaic_api.services.policy_capabilities import (
 )
 from mosaic_api.services.pool_access import (
     denied_pool_access_snapshot,
+    ended_pool_grants,
     entitlement_key_name,
     is_pool_model_entitlement,
     pool_key_display_name,
+    pool_leaves_callers,
     safe_pool_access_snapshot,
 )
 from mosaic_api.services.publishing import _KIND_NOUNS as _KIND_NOUNS
@@ -225,6 +244,7 @@ from mosaic_api.services.publishing import (
     RecoveryJournal,
 )
 from mosaic_api.services.publishing import _merge_resources as _merge_resources
+from mosaic_api.services.self_hosted import refuses_every_call
 from mosaic_api.services.tags import load_tags
 from mosaic_api.tags import applied_tags
 
@@ -374,6 +394,45 @@ class _Resource:
     anthropic: AnthropicTarget | None = None
     # Set on the backend of a member the gateway signs in to with its own Azure identity.
     identity: IdentityBackend | None = None
+
+
+@dataclass(frozen=True, repr=False)
+class _LivePool:
+    """A governed pool as API Management returned it just before an apply's first write.
+
+    A failed apply puts it back. It lives in memory for that one run: MOSAIC never stores, logs or
+    returns policy text (ADR 0004), which is also why it has no ``repr``.
+    """
+
+    api_policy: str
+    fragment: str
+    api: dict[str, Any]
+    # Every member and backend pool the old policy can route to, by name.
+    backends: dict[str, dict[str, Any]]
+    # The Key Vault secret each member's key is read from, by named value.
+    secrets: dict[str, str]
+    product_requires_key: bool | None
+    # The operations MOSAIC created, by name. An apply writes each of them again.
+    operations: dict[str, dict[str, Any]]
+
+
+def _shares(backend: dict[str, Any]) -> list[tuple[str, int, int]]:
+    """A backend pool's members, each with its priority and weight."""
+
+    return [
+        (
+            str(item.get("id", "")).rsplit("/", 1)[-1],
+            int(item.get("priority") or 1),
+            int(item.get("weight") or 1),
+        )
+        for item in (backend.get("pool") or {}).get("services") or []
+    ]
+
+
+def _routing(backend: dict[str, Any]) -> tuple[object, ...]:
+    """What decides where a backend sends a call, as MOSAIC writes it."""
+
+    return backend.get("url"), backend.get("circuitBreaker"), _shares(backend)
 
 
 @dataclass(frozen=True)
@@ -4160,11 +4219,13 @@ class ModelPoolService:
         applied_model_ids: list[str] | None = None,
         policy_digests: tuple[str | None, str | None] | None = None,
         keyed_backends: frozenset[str] = frozenset(),
+        put_back: bool = False,
     ) -> None:
         """Re-read before writing, so a run never brings back a pool that was removed.
 
         The applied snapshot, access state, served models, and policy digests change only when
-        given.
+        given. ``put_back`` is for a failed apply that left what was live before it, so what was
+        recorded as applied then is recorded again.
         """
 
         current = await self._repository.get_model_pool(pool.tenant_id, pool.id)
@@ -4178,10 +4239,24 @@ class ModelPoolService:
             "last_error": error,
             "updated_at": now,
         }
+        if put_back:
+            update.update(
+                {
+                    name: getattr(pool, name)
+                    for name in (
+                        "applied_access", "access_state", "applied_model_ids", "last_applied_at",
+                        "applied_policy_sha256", "applied_fragment_sha256",
+                        "applied_intent_digest",
+                        # Renewing a Bedrock key finds the live members here that the saved pool
+                        # no longer has.
+                        "applied_review",
+                    )
+                }
+            )
+        elif status in {PublicationStatus.FAILED, PublicationStatus.ROLLED_BACK}:
+            update["applied_review"] = None
         if access_snapshot is not None:
             update["applied_access"] = access_snapshot
-        if status in {PublicationStatus.FAILED, PublicationStatus.ROLLED_BACK}:
-            update["applied_review"] = None
         if access_state is not None:
             update["access_state"] = access_state
             if access_state in {"failed", "unknown"}:
@@ -4414,8 +4489,8 @@ class ModelPoolService:
     ) -> None:
         """Run a reviewed governed plan, stage by stage, keeping the pool closed until it's done.
 
-        Nothing is rolled back: a failure leaves the pool with no more access than its last
-        applied snapshot allowed, as :meth:`_governed_failure` describes.
+        A failure leaves the pool with no more access than its last applied snapshot allowed, as
+        :meth:`_governed_failure` describes.
         """
 
         started = utc_now()
@@ -4428,11 +4503,19 @@ class ModelPoolService:
         leftovers: list[PublishedResource] = []
         cleanup: list[str] = []
         failure: str | None = None
+        live_pool: _LivePool | None = None
+        standing: Standing = "unread"
+        # The state of every key MOSAIC created for the pool before this run, by name.
+        key_states: dict[str, str] = {}
+        # Whether anything of the pool's own may have changed in API Management.
+        touched = False
         try:
             snapshot = plan.pool_access_snapshot
             if snapshot is None:
                 raise ConflictError("A governed apply needs the access snapshot its plan reviewed")
             try:
+                live_pool, standing = await self._read_live_pool(pool, client)
+                key_states = await self._key_states(pool, client)
                 for step in plan.steps:
                     await self._assert_lock(pool, run)
                     result = PublishStepResult(
@@ -4448,6 +4531,7 @@ class ModelPoolService:
                         and step.kind != PublishedResourceKind.SUBSCRIPTION
                     ):
                         # Stale, and last: the policy no longer routes to it.
+                        touched = True
                         try:
                             await self._progress(pool, run, results, owned)
                             await self._remove(writer, pool, step.kind, step.name)
@@ -4480,6 +4564,7 @@ class ModelPoolService:
                             )
                         elif step.action == PublishAction.DELETE:
                             await self._progress(pool, run, results, owned)
+                            touched = True
                             owned = await self._delete_revoked_key(
                                 pool, client, writer, step.name, owned
                             )
@@ -4512,7 +4597,7 @@ class ModelPoolService:
                                 )
                             result.created_by_mosaic = not exists
                             await self._progress(pool, run, results, owned)
-                            write_started = True
+                            write_started = touched = True
                             await self._write_governed_step(
                                 writer,
                                 pool,
@@ -4575,20 +4660,35 @@ class ModelPoolService:
                         )
                     except Exception as error:
                         failure = str(error)
+                        # Something may let calls past the access policy. The old policy would be
+                        # passed in the same way, so it doesn't go back.
+                        live_pool = None
             if failure is None:
-                await self._finish_success(
-                    pool,
-                    client,
-                    run,
-                    results,
-                    owned,
-                    desired,
-                    started,
-                    cleanup,
-                    leftovers,
-                    access_snapshot=snapshot,
-                )
+                try:
+                    await self._finish_success(
+                        pool,
+                        client,
+                        run,
+                        results,
+                        owned,
+                        desired,
+                        started,
+                        cleanup,
+                        leftovers,
+                        access_snapshot=snapshot,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    # What this run may have recorded as applied is recorded back with the rest.
+                    logger.exception("pool_apply_not_recorded", pool_id=pool.id)
+                    failure = str(error)
+            if failure is None:
                 await self._release_run(pool, run)
+            elif not touched:
+                await self._untouched_failure(
+                    pool, run, results, owned, started, failure, live_pool, standing
+                )
             else:
                 await self._governed_failure(
                     pool,
@@ -4599,6 +4699,8 @@ class ModelPoolService:
                     owned,
                     started,
                     failure,
+                    live_pool,
+                    key_states,
                     shape,
                     _keyed_backends(desired),
                     _anthropic_backends(desired),
@@ -4822,6 +4924,359 @@ class ModelPoolService:
 
         return record
 
+    async def _read_live_pool(
+        self, pool: ModelPool, client: ApimClient
+    ) -> tuple[_LivePool | None, Standing]:
+        """What an apply that fails should put back, if anything serves callers, and if not, why."""
+
+        if not self._owns(pool, PublishedResourceKind.API, pool.api_name):
+            return None, "unpublished"
+        api = await client.get_api(pool.api_name)
+        if api is None:
+            return None, "unpublished"
+        policy = await client.get_api_policy(pool.api_name, strict=True)
+        fragment = await client.get_policy_fragment(pool.fragment_name, strict=True)
+        if refuses_every_call(policy) or refuses_every_call(fragment):
+            return None, "refusing"
+        if policy is None or fragment is None or not all(
+            self._owns(pool, kind, name)
+            for kind, name in (
+                (PublishedResourceKind.API_POLICY, "policy"),
+                (PublishedResourceKind.POLICY_FRAGMENT, pool.fragment_name),
+            )
+        ):
+            return None, "unread"
+        backends: dict[str, dict[str, Any]] = {}
+        secrets: dict[str, str] = {}
+        operations: dict[str, dict[str, Any]] = {}
+        for item in pool.created_resources():
+            if item.kind in {PublishedResourceKind.BACKEND, PublishedResourceKind.BACKEND_POOL}:
+                if found := properties(await client.get_backend(item.name)):
+                    backends[item.name] = found
+            elif item.kind == PublishedResourceKind.NAMED_VALUE:
+                if secret := key_secret(await client.get_named_value(item.name)):
+                    secrets[item.name] = secret
+            elif item.kind == PublishedResourceKind.API_OPERATION:
+                if found := properties(await client.get_api_operation(pool.api_name, item.name)):
+                    operations[item.name] = found
+        product = properties(await client.get_product(pool.product_name))
+        live = _LivePool(
+            api_policy=policy,
+            fragment=fragment,
+            api=properties(api),
+            backends=backends,
+            secrets=secrets,
+            product_requires_key=product.get("subscriptionRequired"),
+            operations=operations,
+        )
+        return live, "serving"
+
+    @staticmethod
+    async def _key_states(pool: ModelPool, client: ApimClient) -> dict[str, str]:
+        states = {}
+        for item in pool.created_resources():
+            if item.kind == PublishedResourceKind.SUBSCRIPTION:
+                state = properties(await client.get_subscription(item.name)).get("state")
+                if isinstance(state, str):
+                    states[item.name] = state
+        return states
+
+    async def _put_back(
+        self,
+        pool: ModelPool,
+        client: ApimClient,
+        writer: ApimWriter,
+        live: _LivePool,
+        key_states: dict[str, str],
+        ended: frozenset[str],
+        journal: RecoveryJournal,
+        results: list[PublishStepResult],
+        resources: list[PublishedResource],
+    ) -> Keys:
+        """Write back what served callers before the apply. Returns the keys it couldn't settle.
+
+        Everything the old policy relies on goes back before the policy does, while the API still
+        refuses every call: each member's key, address and circuit breaker, then the backend pools
+        that share calls between them. What the run created and the old policy doesn't use stays,
+        recorded as the pool's, for the next apply to use or remove.
+
+        A key is suspended before the policy lets calls in if the plan ends every grant it serves,
+        or if it was suspended before the apply.
+        One that also serves a model its holder keeps comes back, or they'd lose that model too.
+        """
+
+        await require_api_deny(client, writer, pool.api_name, DENY_ALL_POLICY)
+        # The old policy may not guard an operation this run added. If it's an open one, a product
+        # this run linked would let in keys that couldn't call before.
+        for result in results:
+            if (
+                result.kind
+                in {PublishedResourceKind.API_OPERATION, PublishedResourceKind.PRODUCT_API}
+                and result.created_by_mosaic
+                and result.status != PublishStepStatus.ROLLED_BACK
+            ):
+                await self._remove(writer, pool, result.kind, result.name)
+                result.status = PublishStepStatus.ROLLED_BACK
+                resources[:] = [
+                    item
+                    for item in resources
+                    if (item.kind, item.name) != (result.kind, result.name)
+                ]
+        for name, secret in live.secrets.items():
+            now = await client.get_named_value(name)
+            if key_secret(now) != secret:
+                await writer.put_named_value(name, secret_identifier=secret)
+                await journal(PublishedResourceKind.NAMED_VALUE, name, now is None, "prepare")
+        # A backend pool names its members, so they go first.
+        for name, backend in sorted(
+            live.backends.items(), key=lambda item: bool(item[1].get("pool"))
+        ):
+            found = await client.get_backend(name)
+            if found is not None and _routing(properties(found)) == _routing(backend):
+                continue
+            title = str(backend.get("title") or name)
+            if backend.get("pool"):
+                await writer.put_backend_pool(name, title=title, services=_shares(backend))
+                kind = PublishedResourceKind.BACKEND_POOL
+            else:
+                await writer.put_backend(
+                    name,
+                    url=str(backend.get("url") or ""),
+                    title=title,
+                    circuit_breaker=backend.get("circuitBreaker"),
+                )
+                kind = PublishedResourceKind.BACKEND
+            await journal(kind, name, found is None, "prepare")
+        if await put_back_product(client, writer, pool.product_name, live.product_requires_key):
+            await journal(PublishedResourceKind.PRODUCT, pool.product_name, False, "prepare")
+
+        async def operation(name: str, created: bool) -> None:
+            await journal(PublishedResourceKind.API_OPERATION, name, created, "prepare")
+
+        await put_back_operations(client, writer, pool.api_name, live.operations, operation)
+        # A refused update leaves the old fragment there, so writing it again only adds a delay.
+        if await client.get_policy_fragment(pool.fragment_name) != live.fragment:
+            await writer.put_policy_fragment(
+                pool.fragment_name,
+                live.fragment,
+                description=f"MOSAIC enforcement for {pool.display_name}",
+            )
+            await journal(
+                PublishedResourceKind.POLICY_FRAGMENT, pool.fragment_name, False, "policy"
+            )
+        if await put_back_api(client, writer, pool.api_name, live.api, path=pool.api_path):
+            await journal(PublishedResourceKind.API, pool.api_name, False, "prepare")
+        served = pool.applied_access.key_grants() if pool.applied_access else {}
+        ending = {
+            name
+            for name, grants in served.items()
+            if (enabled := [grant for grant in grants if grant.enabled])
+            and all(grant.entitlement_id in ended for grant in enabled)
+        }
+        keys = Keys()
+        for name, state in key_states.items():
+            if name in ending or state != "active":
+                await self._settle_key(
+                    pool, client, writer, name, "suspended", keys, journal, ending
+                )
+        # Last but for the keys, because it's what lets calls in again.
+        await writer.put_api_policy(pool.api_name, live.api_policy)
+        await journal(PublishedResourceKind.API_POLICY, "policy", False, "policy")
+        for name, state in key_states.items():
+            if name not in ending and state == "active":
+                await self._settle_key(pool, client, writer, name, "active", keys, journal)
+        return keys
+
+    async def _settle_key(
+        self,
+        pool: ModelPool,
+        client: ApimClient,
+        writer: ApimWriter,
+        name: str,
+        wanted: Literal["active", "suspended"],
+        keys: Keys,
+        journal: RecoveryJournal,
+        ending: Collection[str] = (),
+    ) -> None:
+        """Give one key its state. One that fails is reported, and never stops the others."""
+
+        served = pool.applied_access.key_grants() if pool.applied_access else {}
+        grants = served.get(name, [])
+        try:
+            current = await client.get_subscription(name)
+            if current is None:
+                return  # Deleted, as a revoked grant's key is. Recovery never creates one.
+            if properties(current).get("state") == wanted:
+                return
+            self._validate_subscription_scope(pool, writer.resource, name, current)
+            if name == pool.subscription_name:
+                await writer.put_subscription(
+                    name,
+                    display_name=f"{pool.display_name[:90]} (pool)",
+                    product_name=pool.product_name,
+                    state=wanted,
+                )
+            else:
+                await writer.put_api_subscription(
+                    name,
+                    display_name=_live_display_name(current)
+                    or pool_key_display_name(pool, grants),
+                    api_name=pool.api_name,
+                    state=wanted,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            keys.problems.append(f"Subscription {name} couldn't be made {wanted}: {error}")
+            keys.unsettled.add(name)
+            whose = grants[0].display_name if grants else "the pool's own key"
+            if wanted == "active":
+                keys.not_back.append(whose)
+            elif name in ending:
+                keys.still_work.append(whose)
+            else:
+                keys.not_off.append(whose)
+            return
+        await journal(
+            PublishedResourceKind.SUBSCRIPTION, name, False,
+            "activate" if wanted == "active" else "prepare",
+        )
+
+    async def _restrict_access(
+        self,
+        pool: ModelPool,
+        client: ApimClient,
+        writer: ApimWriter,
+        candidate: PoolAccessSnapshot,
+        key_states: dict[str, str],
+        restored: PublicationPolicy,
+        journal: RecoveryJournal,
+        resources: list[PublishedResource],
+    ) -> Keys:
+        """Serve what was applied, less what the plan ends, with a policy rendered again.
+
+        Returns the keys it couldn't settle. None of them undoes this: the policy itself refuses
+        the grants the plan ends, whatever their keys' state. It routes to whatever members are
+        there: the ones the plan wrote, unless putting back was tried first and got that far
+        (ADR 0011).
+        """
+
+        await require_api_deny(client, writer, pool.api_name, DENY_ALL_POLICY)
+        actual = pool.model_copy(update={"resources": list(resources)})
+        keys = Keys(await self._suspend_owned_subscriptions(actual, client, writer, journal))
+        await ensure_blocked_list(self._blocked_list, client, writer, pool.tenant_id)
+        await writer.put_policy_fragment(
+            pool.fragment_name,
+            restored.fragment_xml,
+            description="MOSAIC last safe access snapshot",
+        )
+        await journal(PublishedResourceKind.POLICY_FRAGMENT, pool.fragment_name, False, "policy")
+        await writer.put_api_policy(pool.api_name, restored.api_policy_xml)
+        await journal(PublishedResourceKind.API_POLICY, "policy", False, "policy")
+        await writer.put_api(
+            pool.api_name,
+            display_name=pool.display_name,
+            path=pool.api_path,
+            subscription_required=not candidate.settings.entra_enabled,
+            description="Published by MOSAIC; restricted recovery state.",
+            use_default_subscription_key_names=True,
+        )
+        await journal(PublishedResourceKind.API, pool.api_name, False, "activate")
+        if not candidate.settings.keys_enabled:
+            return keys
+        for name, grants in sorted(candidate.key_grants().items()):
+            # Only a key that worked before this run comes back. Recovery never creates one.
+            if (state := key_states.get(name)) and any(
+                grant.enabled and grant.keys_allowed for grant in grants
+            ):
+                await self._settle_key(
+                    pool, client, writer, name, "active" if state == "active" else "suspended",
+                    keys, journal,
+                )
+        return keys
+
+    @staticmethod
+    def _kept_access(
+        pool: ModelPool,
+        live: _LivePool,
+        key_states: dict[str, str],
+        ended: frozenset[str],
+        keys: Keys | None,
+    ) -> tuple[str, list[str]]:
+        """What the run, and the pool until an apply succeeds, say about the access in force."""
+
+        applied = pool.applied_access
+        grants = applied.grants if applied else []
+        models = {model.id: model.public_name for model in pool.models}
+
+        def names(items: Iterable[PoolAccessGrant]) -> list[str]:
+            return [
+                f"{grant.display_name} ({models.get(grant.pool_model_id, 'a removed model')})"
+                for grant in items
+            ]
+
+        removed = [grant for grant in grants if grant.entitlement_id in ended]
+        # Keys that also serve a model their holder keeps, and that work now: they did before and
+        # came back, or they didn't and couldn't be suspended again.
+        unsettled = keys.unsettled if keys is not None else set()
+        shared = {
+            grant.key_name
+            for grant in grants
+            if grant.enabled
+            and grant.entitlement_id not in ended
+            and grant.key_name in key_states
+            and (key_states[grant.key_name] == "active") != (grant.key_name in unsettled)
+        }
+        keys_work = applied is not None and applied.settings.keys_enabled
+        return earlier_access(
+            "pool",
+            names(removed),
+            open_to=open_to(live.api) if applied is None else None,
+            tokens=applied is not None and applied.settings.entra_enabled,
+            keys=keys,
+            shared=names(grant for grant in removed if keys_work and grant.key_name in shared),
+        )
+
+    async def _untouched_failure(
+        self,
+        pool: ModelPool,
+        run: PublishRun,
+        results: list[PublishStepResult],
+        resources: list[PublishedResource],
+        started: datetime,
+        failure: str,
+        live: _LivePool | None,
+        standing: Standing,
+    ) -> None:
+        """An apply that failed before it wrote anything of the pool's leaves the pool alone."""
+
+        await self._assert_lock(pool, run)
+        target = run.pool_access_snapshot
+        ended = ended_pool_grants(pool.applied_access, target) if target else frozenset()
+        names: list[str] = []
+        summary = untouched_access("pool", standing)
+        if live is not None:
+            summary, names = self._kept_access(pool, live, {}, ended, None)
+        # "Rolled back" would read as working again, so it's not for a pool nobody can call.
+        failed = standing in {"refusing", "unpublished"}
+        await self._record_state(
+            pool,
+            status=PublicationStatus.FAILED if failed else PublicationStatus.ROLLED_BACK,
+            resources=resources,
+            run_id=run.id,
+            error=f"{failure} {summary}",
+            put_back=True,
+        )
+        await self._finish_run(
+            run,
+            PublishRunStatus.FAILED if failed else PublishRunStatus.ROLLED_BACK,
+            started,
+            results=results,
+            errors=[failure, *names, summary],
+            orphaned=[],
+        )
+        await self._release_run(pool, run)
+
     async def _governed_failure(
         self,
         pool: ModelPool,
@@ -4832,6 +5287,8 @@ class ModelPoolService:
         resources: list[PublishedResource],
         started: datetime,
         failure: str,
+        live: _LivePool | None,
+        key_states: dict[str, str],
         shape: str,
         keyed: frozenset[str],
         anthropic: dict[str, AnthropicTarget],
@@ -4839,13 +5296,11 @@ class ModelPoolService:
         *,
         government_keys: frozenset[str],
     ) -> None:
-        """Fail closed, then put back no more access than the last applied snapshot allowed.
+        """Refuse every call, then get back to serving the people the plan doesn't remove.
 
-        First the pool refuses every call and every key MOSAIC made for it is suspended. Once
-        that holds, the last applied snapshot's grants come back, less any this plan turned off,
-        and only the keys they allow are active again. When the pool can't be shown to refuse
-        calls, its access is unknown and the run keeps the lock until an administrator recovers
-        it.
+        :func:`ways_back` says how, and in which order to try (ADR 0011). When the pool can't be
+        shown to refuse calls, its access is unknown and the run keeps the lock until an
+        administrator recovers it.
         """
 
         target = run.pool_access_snapshot
@@ -4854,25 +5309,39 @@ class ModelPoolService:
         await self._assert_lock(pool, run)
         errors = [failure]
         journal = self._recovery_journal(pool, writer, run, results, resources)
-        denied, problems = await self._establish_deny(
-            pool.model_copy(update={"resources": list(resources)}), client, writer, journal
-        )
+
+        def actual() -> ModelPool:
+            return pool.model_copy(update={"resources": list(resources)})
+
+        denied, problems = await self._establish_deny(actual(), client, writer, journal)
         errors.extend(problems)
-        errors.extend(
-            await self._suspend_owned_subscriptions(
-                pool.model_copy(update={"resources": list(resources)}), client, writer, journal
-            )
-        )
+        previous = pool.applied_access
+        ended = ended_pool_grants(previous, target)
+        candidate = safe_pool_access_snapshot(pool, target)
         safe = denied_pool_access_snapshot(target)
-        if denied:
-            candidate = safe_pool_access_snapshot(pool, target)
-            actual = pool.model_copy(update={"resources": list(resources)})
-            # The restored policy includes the pool's fragment. Without one MOSAIC made, nothing
-            # was ever applied that the deny took away, so the pool stays denied.
-            if self._owns(actual, PublishedResourceKind.API, pool.api_name) and self._owns(
-                actual, PublishedResourceKind.POLICY_FRAGMENT, pool.fragment_name
-            ):
-                try:
+        outcome, settled, keys = "refused", False, Keys()
+        ways: list[WayBack] = []
+        if denied and self._owns(actual(), PublishedResourceKind.API, pool.api_name):
+            ways = ways_back(
+                live=live is not None,
+                ended=bool(ended),
+                others=any(grant.enabled for grant in candidate.grants),
+                same_sign_in=previous is not None and candidate.settings == previous.settings,
+                callers_left=pool_leaves_callers(target),
+                # The policy includes the pool's fragment. Without one MOSAIC made, nothing was
+                # ever applied that the deny took away.
+                can_restrict=pool_leaves_callers(candidate)
+                and self._owns(actual(), PublishedResourceKind.POLICY_FRAGMENT, pool.fragment_name),
+            )
+        for way in ways:
+            try:
+                await self._assert_lock(pool, run)
+                if way == "putBack" and live is not None:
+                    keys = await self._put_back(
+                        pool, client, writer, live, key_states, ended, journal, results, resources
+                    )
+                    outcome = "putBack"
+                else:
                     restored = _policy(
                         pool,
                         shape,
@@ -4882,88 +5351,116 @@ class ModelPoolService:
                         identities,
                         government_keys=government_keys,
                     )
-                    await ensure_blocked_list(self._blocked_list, client, writer, pool.tenant_id)
-                    await writer.put_policy_fragment(
-                        pool.fragment_name,
-                        restored.fragment_xml,
-                        description="MOSAIC last safe access snapshot",
+                    keys = await self._restrict_access(
+                        pool, client, writer, candidate, key_states, restored, journal, resources
                     )
-                    await journal(
-                        PublishedResourceKind.POLICY_FRAGMENT, pool.fragment_name, False, "policy"
-                    )
-                    await writer.put_api_policy(pool.api_name, restored.api_policy_xml)
-                    await journal(PublishedResourceKind.API_POLICY, "policy", False, "policy")
-                    await writer.put_api(
-                        pool.api_name,
-                        display_name=pool.display_name,
-                        path=pool.api_path,
-                        subscription_required=not candidate.settings.entra_enabled,
-                        description="Published by MOSAIC; restricted recovery state.",
-                        use_default_subscription_key_names=True,
-                    )
-                    await journal(PublishedResourceKind.API, pool.api_name, False, "activate")
-                    if candidate.settings.keys_enabled:
-                        for name, grants in sorted(candidate.key_grants().items()):
-                            if not any(grant.enabled and grant.keys_allowed for grant in grants):
-                                continue
-                            if not self._owns(actual, PublishedResourceKind.SUBSCRIPTION, name):
-                                continue
-                            live = await client.get_subscription(name)
-                            if live is None:
-                                continue
-                            self._validate_subscription_scope(pool, writer.resource, name, live)
-                            await writer.put_api_subscription(
-                                name,
-                                display_name=_live_display_name(live)
-                                or pool_key_display_name(pool, grants),
-                                api_name=pool.api_name,
-                                state="active",
-                            )
-                            await journal(
-                                PublishedResourceKind.SUBSCRIPTION, name, False, "activate"
-                            )
                     safe = candidate
-                except asyncio.CancelledError:
-                    raise
-                except Exception as error:
-                    errors.append(f"Restoring the last safe access snapshot failed: {error}")
-                    actual = pool.model_copy(update={"resources": list(resources)})
-                    denied, problems = await self._establish_deny(actual, client, writer, journal)
-                    errors.extend(problems)
-                    errors.extend(
-                        await self._suspend_owned_subscriptions(actual, client, writer, journal)
-                    )
-        if denied:
-            errors.append(
-                "Access was restricted to the last safe snapshot. Keys were retained for a "
-                "reviewed retry; suspension failures are listed above. No keys were rotated."
+                    if any(grant.enabled for grant in candidate.grants) and (
+                        candidate.settings.keys_enabled or candidate.settings.entra_enabled
+                    ):
+                        outcome = "restricted"
+                settled = True
+                errors.extend(keys.problems)
+                break
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                errors.append(
+                    f"Putting back the policy that was live failed: {error}"
+                    if way == "putBack"
+                    else f"Restoring the last safe access snapshot failed: {error}"
+                )
+                denied, problems = await self._establish_deny(actual(), client, writer, journal)
+                errors.extend(problems)
+                if not denied:
+                    break
+        if not settled:
+            errors.extend(
+                await self._suspend_owned_subscriptions(actual(), client, writer, journal)
             )
-        else:
-            errors.append(
+        put_back = outcome == "putBack"
+        names: list[str] = []
+        if put_back and live is not None:
+            summary, names = self._kept_access(pool, live, key_states, ended, keys)
+        elif not denied:
+            summary = (
                 "Runtime denial could not be confirmed. The durable lock is retained; stop the "
                 "original writer and complete explicit recovery."
             )
+        elif outcome == "restricted":
+            summary, names = restricted_access(keys)
+        else:
+            summary = refused_access("pool")
         await self._record_state(
             pool,
-            status=PublicationStatus.FAILED,
+            status=PublicationStatus.ROLLED_BACK if put_back else PublicationStatus.FAILED,
             resources=resources,
             run_id=run.id,
-            error=failure,
-            access_snapshot=safe if denied else None,
-            access_state="failed" if denied else "unknown",
+            # The pool shows this until an apply succeeds, so nobody takes a removal as done.
+            error=f"{failure} {summary}" if denied else failure,
+            access_snapshot=safe if denied and not put_back else None,
+            access_state=None if put_back else "failed" if denied else "unknown",
+            put_back=put_back,
         )
+        if put_back:
+            try:
+                await self._audit_put_back(pool, run, ended, keys)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                # The run keeps the same facts. Losing access over a missing event helps nobody.
+                logger.exception("put_back_not_audited", pool_id=pool.id)
+                errors.append(f"The audit log has no record of this: {type(error).__name__}.")
         if denied:
-            await self._project_bindings(pool, safe, run)
+            # Usage is charged by what the gateway enforces now, whichever that is.
+            await self._project_bindings(pool, previous if put_back else safe, run)
         await self._finish_run(
             run,
-            PublishRunStatus.FAILED if denied else PublishRunStatus.INTERRUPTED,
+            PublishRunStatus.ROLLED_BACK
+            if put_back
+            else PublishRunStatus.FAILED
+            if denied
+            else PublishRunStatus.INTERRUPTED,
             started,
             results=results,
-            errors=errors,
+            errors=[*errors, *names, summary],
             orphaned=[] if denied else [item for item in resources if item.created_by_mosaic],
         )
         if denied:
             await self._release_run(pool, run)
+
+    async def _audit_put_back(
+        self, pool: ModelPool, run: PublishRun, ended: frozenset[str], keys: Keys
+    ) -> None:
+        """Keep who the plan was to remove, since the access they had is back in force."""
+
+        current = await self._repository.get_model_pool(pool.tenant_id, pool.id)
+        if current is None:
+            raise ConflictError("The pool was removed while a run was writing it")
+        applied = pool.applied_access
+        await self._repository.save_model_pool(
+            current,
+            self._audit(
+                Actor(run.actor_object_id or "system:publishing", pool.tenant_id),
+                "modelPool.earlierAccessPutBack",
+                pool.id,
+                {
+                    "runId": run.id,
+                    "planId": run.plan_id,
+                    "keysNotSuspended": len(keys.still_work),
+                    "removalsNotInForce": [
+                        {
+                            "entitlementId": grant.entitlement_id,
+                            "poolModelId": grant.pool_model_id,
+                            "subjectKind": str(grant.subject.kind),
+                            "subjectId": grant.subject.id,
+                        }
+                        for grant in (applied.grants if applied else [])
+                        if grant.entitlement_id in ended
+                    ],
+                },
+            ),
+        )
 
     async def _project_bindings(
         self, pool: ModelPool, snapshot: PoolAccessSnapshot | None, run: PublishRun

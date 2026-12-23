@@ -269,9 +269,24 @@ General is exempt from the mandatory group; Government is excluded from the new 
 A governed apply first denies every call. It then writes the pool's
 backends, API, operations, product, and fragment, and reopens the pool on the reviewed policy. Keys
 are suspended while it runs and reactivated only for grants still in force. Unpublishing and
-recovery also deny calls before they touch a key. If an apply fails, MOSAIC restricts the pool to
-its last safe access snapshot, which admits only grants both the previous and the reviewed policy
-allowed. Keys are kept for a reviewed retry, and none is rotated.
+recovery also deny calls before they touch a key. Keys are kept for a reviewed retry, and none is
+rotated.
+
+**If an apply fails, people the plan doesn't remove keep the access they had,** by the same rules as
+[a published model](model-publishing.md#when-a-governed-apply-fails). A pool adds two things:
+
+- **Its members go back too.** Before its first write, MOSAIC reads each member's address, circuit
+  breaker and key reference, and how the pool shares calls between them. All of that goes back before
+  the old policy does. A member the failed apply added stays in API Management, unused, for the next
+  apply to use or remove.
+- **One key can serve several models.** If the old policy goes back while a plan was removing someone,
+  their key stays suspended only when the plan ends every model it serves. If they keep another model
+  in the pool, the key comes back, or they'd lose that one too. Until an apply succeeds, it also works
+  for the model being removed. The run and the pool say so.
+
+If someone has to lose access now and the apply keeps failing, block their sign-in in Microsoft Entra
+and delete their key with `DELETE /api/v1/entitlements/{id}/keys`. That ends the key for every model it
+serves. To stop every call, unpublish the pool.
 
 - A model with applied grants can't leave its pool until they're revoked and the revocation is
   applied. A grant whose revocation isn't applied yet can't be deleted.

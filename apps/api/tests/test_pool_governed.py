@@ -2,7 +2,8 @@
 
 A governed apply keeps the pool closed while it runs: it denies every call and suspends every key
 first, installs the reviewed policy, and only then turns on what that policy allows. A failure
-leaves the pool with no more access than its last applied snapshot allowed (ADR 0024).
+leaves the pool with no more access than its last applied snapshot allowed (ADR 0024). What it puts
+back is in test_pool_apply_recovery.py.
 """
 
 import xml.etree.ElementTree as ET
@@ -214,10 +215,14 @@ async def _published_with_key(governed: GovernedEstate) -> tuple[ModelPool, Enti
     return pool, grant, key
 
 
-async def _apply_failing(governed: GovernedEstate, pool: ModelPool) -> PublishRun:
+async def _apply_failing(
+    governed: GovernedEstate,
+    pool: ModelPool,
+    status: PublishRunStatus = PublishRunStatus.FAILED,
+) -> PublishRun:
     plan = await governed.service.plan(ACTOR, pool.id)
     run = await governed.apply(pool.id, plan)
-    assert run.status == PublishRunStatus.FAILED, run.errors
+    assert run.status == status, run.errors
     return run
 
 
@@ -610,7 +615,7 @@ async def test_a_first_apply_that_fails_leaves_the_pool_denied(governed: Governe
 
     run = await _apply_failing(governed, pool)
 
-    assert any("Access was restricted" in error for error in run.errors)
+    assert "every call to this pool is refused" in run.errors[-1]
     # Nothing was restored: the policy that would have been includes the fragment that failed.
     assert not any(error.startswith("Restoring") for error in run.errors)
     assert run.completed_at is not None
@@ -632,7 +637,7 @@ async def test_a_first_apply_that_fails_leaves_the_pool_denied(governed: Governe
     assert await governed.service.get_lock_owner(ACTOR, pool.id) is None
 
 
-async def test_a_failed_later_apply_restores_the_last_safe_snapshot(
+async def test_a_failed_later_apply_puts_back_what_was_live(
     governed: GovernedEstate,
 ) -> None:
     pool, first, key = await _published_with_key(governed)
@@ -641,15 +646,15 @@ async def test_a_failed_later_apply_restores_the_last_safe_snapshot(
     governed.apim.fail_write(f"products/{pool.product_name}")
     since = len(governed.apim.http_calls)
 
-    await _apply_failing(governed, pool)
+    await _apply_failing(governed, pool, PublishRunStatus.ROLLED_BACK)
 
     failed = await governed.pool(pool.id)
-    assert failed.status == PublicationStatus.FAILED
-    assert failed.access_state == "failed"
+    assert failed.status == PublicationStatus.ROLLED_BACK
+    assert failed.access_state == "applied"
     safe = failed.applied_access
     assert safe is not None
     # What was applied before stays on; the grant this apply would have added doesn't.
-    assert safe.version == 2
+    assert safe.version == 1
     assert [(item.entitlement_id, item.enabled) for item in safe.grants] == [(first.id, True)]
     assert second.id not in {item.entitlement_id for item in safe.grants}
     states = [item["state"] for item in governed.puts(f"subscriptions/{key}", since)]
@@ -700,7 +705,10 @@ async def test_a_restore_that_fails_leaves_the_pool_denied(governed: GovernedEst
     assert any(
         error.startswith("Restoring the last safe access snapshot failed") for error in run.errors
     )
-    assert any("Access was restricted" in error for error in run.errors)
+    assert any(
+        error.startswith("Putting back the policy that was live failed") for error in run.errors
+    )
+    assert "every call to this pool is refused" in run.errors[-1]
     assert _policy(governed.apim, _api_policy(pool)) == DENY_ALL_POLICY
     assert _policy(governed.apim, f"policyFragments/{pool.fragment_name}") == DENY_ALL_FRAGMENT
     assert governed.apim.written[f"subscriptions/{key}"]["properties"]["state"] == "suspended"

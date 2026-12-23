@@ -155,7 +155,7 @@ everything MOSAIC's new version writes. The run's last line says which of these 
 | --- | --- |
 | Something before MOSAIC changed the model | What they had, which the run describes. Nothing was written |
 | Any later step, when the plan removes nobody | What they had. MOSAIC puts back the policy that was live, and nothing the plan adds or changes is in force. A model that wasn't governed yet goes back to being open |
-| Any later step, when the plan removes someone | Everyone else has what they had. MOSAIC first tries a policy without the people being removed. If API Management refuses that too, or the plan also changes how people sign in, the old policy goes back |
+| Any later step, when the plan removes someone | Everyone else has what they had. MOSAIC first tries a policy without the people being removed. If API Management refuses that too, or the plan also turns off a way to sign in, the old policy goes back |
 | The same, when the plan leaves nobody able to call | The old policy never goes back. Every call is refused |
 | The old policy can't go back either | MOSAIC tries to write the same access again as a new policy, with only the ways to sign in that both plans allow. If that's refused too, every call is refused until an apply succeeds |
 
@@ -165,11 +165,13 @@ shows how many there are until an apply succeeds, administrators get it in the f
 audit log keeps it as `publication.earlierAccessPutBack`. Fix the cause and apply again soon.
 
 **If someone has to lose access now and the apply keeps failing,** block their sign-in in Microsoft Entra, or take them
-out of the group if a security group gives them access. A token they already have works until it expires. To stop
+out of the group if a security group gives them access. A token they already have works until it expires. If they have
+a key, an administrator can delete it with `DELETE /api/v1/entitlements/{id}/keys`. To stop
 every call to the model, [unpublish it](#unpublishing).
 
-**A plan that only tightens something leaves the looser setting in force if it fails,** such as a higher limit or the
-earlier cost center, until an apply succeeds.
+**If a plan only tightens something and its apply fails, the earlier, looser setting stays in force** until an apply
+succeeds. For example, if the plan lowers a limit, the old, higher limit still applies. If it moves someone to another
+cost center, the earlier one is still charged.
 
 Until an apply succeeds, the console shows the model as **Rolled back**, and nobody can create, show or replace a
 key for it. People who already have a key or a token aren't affected.
@@ -177,8 +179,8 @@ key for it. People who already have a key or a token aren't affected.
 MOSAIC holds the old policy only in memory, for that one run. If MOSAIC itself stops part-way, the model stays as
 the gateway has it until you [recover it](access.md#recovering-an-interrupted-operation), which refuses every call.
 In Azure Government, a model that fails MOSAIC's check that nothing gets past its access policy doesn't go back
-either. Models on a self-hosted gateway, [pools](model-pools.md#applying-access-safely) and MCP servers don't put the old
-policy back.
+either. Models on a self-hosted gateway and MCP servers don't put the old policy back. [Pools](model-pools.md#applying-access-safely)
+do.
 
 Unpublishing runs the same machinery over the tracked resources in reverse, so a fragment is removed
 before the backend it routes to. A publication that still owns API Management resources cannot be

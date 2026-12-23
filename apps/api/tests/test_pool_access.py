@@ -380,16 +380,20 @@ def test_recovery_may_restrict_pool_access_but_never_introduce_it() -> None:
     assert safe.version == 2
     assert {grant.entitlement_id: grant.enabled for grant in safe.grants} == {
         "kept": True,
-        "changed": False,
+        # It keeps what it had. Only a grant the plan ends is off.
+        "changed": True,
         "dropped": False,
         "off": False,
         "moved": False,
     }
     assert safe.settings == ModelAccessSettings(keys_enabled=True, entra_enabled=False)
 
-    # Changing whether tokens are metered changes what every grant compiles to.
-    unmetered = target.model_copy(update={"token_metering": False})
-    assert not any(grant.enabled for grant in safe_pool_access_snapshot(pool, unmetered).grants)
+    # Changing whether tokens are metered ends nobody's grant either.
+    unmetered = safe_pool_access_snapshot(
+        pool, target.model_copy(update={"token_metering": False})
+    )
+    assert unmetered.grants == safe.grants
+    assert unmetered.token_metering == applied.token_metering
 
     # When an interrupted apply left the gateway's state unknown, nothing is trusted.
     unknown = pool.model_copy(update={"access_state": "unknown"})
