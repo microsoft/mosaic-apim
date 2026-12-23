@@ -276,6 +276,21 @@ class SelfHostedVerifierTests(VerifierCase):
                 code, report, _ = self.traffic(Estate("qualifying", **overrides))
                 self.assertEqual((code, report["results"][check]), (1, "failed"))
 
+    def test_a_token_quota_is_seen_in_both_of_the_gateways_wordings(self) -> None:
+        # The second is what a live gateway answered: it refuses a call it expects to go over.
+        for message in (
+            "Token quota is exceeded. Try again in 54 minutes and 7 seconds.",
+            "Token quota will exceed based on estimated request tokens. "
+            "Try again in 54 minutes and 7 seconds.",
+        ):
+            with self.subTest(message=message):
+                refusal = httpx.Response(403, json={"statusCode": 403, "message": message})
+                code, report, _ = self.traffic(
+                    Estate("qualifying", allowed=2, refusal=refusal), "--prove-limit")
+                self.assertEqual(
+                    (code, report["steps"]["S8"], report["observedLimits"]),
+                    (0, "confirmed", ["tokenQuota"]))
+
     def test_a_throttled_model_is_not_a_gateway_limit(self) -> None:
         throttled = httpx.Response(429, json={"error": {"code": "429", "message": "Slow down"}})
         _, report, _ = self.traffic(
