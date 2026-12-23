@@ -252,6 +252,11 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       Government and leaves the decision to you. The key stays in an Azure Government Key Vault, which
       the gateway reads and MOSAIC doesn't.</p>
     </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-register-openai.png" alt="The OpenAI API tab of the Register model endpoint editor, asking which gateways will call the endpoint, with the Europe region, a masked project key and two model IDs">
+      <p><b>Register the OpenAI API.</b> Choose the region the key's project is set up for, paste its
+      key, and list the model IDs. The form says what OpenAI does with requests in that region.</p>
+    </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
