@@ -32,6 +32,7 @@ from mosaic_api.integrations.body_fields import (
     CHECK_STEP,
     CONFIRMING,
     DECIDING,
+    READING,
     REFUSE,
     WALKING,
     at_step,
@@ -84,6 +85,7 @@ def stream_usage_body() -> list[str]:
         'var options = body["stream_options"];',
         "var listed = options != null && options.Type == JTokenType.Object;",
         'var asked = listed ? options["include_usage"] : null;',
+        at_step(READING),
         "var text = context.Request.Body.As<string>(preserveContent: true);",
         # Walk the body for its own two fields, then stream_options for the one inside it.
         at_step(WALKING),

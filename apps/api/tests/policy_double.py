@@ -477,7 +477,8 @@ class _Parser:
                     raise
                 except Exception as raised:
                     if error is not None:
-                        scope[error] = _Named({"Message": str(raised)})
+                        # Every exception has the number .NET gives one with no number of its own.
+                        scope[error] = _Named({"Message": str(raised), "HResult": -2146233088})
                     recover(scope)
 
             return guarded

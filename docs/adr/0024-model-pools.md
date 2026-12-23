@@ -484,7 +484,8 @@ isn't known.
 
 **A check that stops.** Any exception used to count as an ambiguous body. Now only a body that can't be
 read as JSON does. If the check stops after that, the caller gets a `500` that says it isn't their JSON,
-and a `mosaic-unfinished` trace says where it stopped and after how long. The trace has the exception's
+and a `mosaic-unfinished` trace says where it stopped and after how long. The trace also has the
+exception's `HResult`, a number that tells one kind of failure from another. It has the exception's
 message only for the walk, because JSON.NET's own messages can quote the body.
 
 **Not covered.** A policy that sets no field still decides from API Management's reading, which keeps

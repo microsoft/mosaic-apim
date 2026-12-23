@@ -29,9 +29,9 @@ REFUSE = "refuse"
 # How the value of a check that stopped partway starts. No body starts with it either.
 UNFINISHED = "unfinished"
 UNFINISHED_TRACE_PREFIX = "mosaic-unfinished v=1"
-# Where a check can stop: finding its fields, deciding what to change, or reading back the body it
-# put together.
-WALKING, DECIDING, CONFIRMING = "walk", "decide", "confirm"
+# Where a check can stop: getting the body's text once it's known to be JSON, finding its fields in
+# it, deciding what to change, or reading back the body it put together.
+READING, WALKING, DECIDING, CONFIRMING = "read", "walk", "decide", "confirm"
 # What the caller of a check that stopped is told, in the same formats.
 UNFINISHED_BODY = (
     "The gateway couldn't finish checking this request. It isn't a problem with your JSON. Try "
@@ -49,11 +49,6 @@ BODY_DETAILS = (
     "A request is refused with 400 when its body names a top-level field twice, or has comments or "
     "single quotes, because the provider could read it differently from the gateway.",
     "If the gateway can't finish checking a request, it answers 500 and logs where it stopped.",
-)
-
-_READ_BODY = (
-    "var body = context.Request.Body.As<JObject>(preserveContent: true);",
-    "var text = context.Request.Body.As<string>(preserveContent: true);",
 )
 
 
@@ -82,15 +77,17 @@ def at_step(name: str) -> str:
 def stopped() -> str:
     """The ``catch`` of a check. A body that isn't JSON is refused, and anything else is unfinished.
 
-    The value goes to the gateway's log, so no part of the body can be in it. It has the exception's
-    message only while the walk runs. That only searches and copies text, and those messages never
-    quote it. JSON.NET's can.
+    The value goes to the gateway's log, so no part of the body can be in it. It always has the
+    exception's ``HResult``, a number that tells one kind of failure from another. API Management
+    doesn't list ``System.Type`` among the types an expression can use, so the kind's name isn't
+    safe to ask for. The exception's message is there only while the walk runs. That only searches
+    and copies text, and those messages never quote it. JSON.NET's can.
     """
 
     return (
         f'}} catch (Exception error) {{ return step == "" ? {literal(REFUSE)} : '
         f'{literal(UNFINISHED)} + " step=" + step + " ms=" + '
-        '(int)context.Elapsed.TotalMilliseconds + '
+        '(int)context.Elapsed.TotalMilliseconds + " code=" + error.HResult + '
         f'(step == {literal(WALKING)} ? " reason=" + error.Message : ""); }}'
     )
 
@@ -197,7 +194,9 @@ def rest_of_body(fields: Mapping[str, str]) -> list[str]:
     return [
         CHECK_STEP,
         "try {",
-        *_READ_BODY,
+        "var body = context.Request.Body.As<JObject>(preserveContent: true);",
+        at_step(READING),
+        "var text = context.Request.Body.As<string>(preserveContent: true);",
         at_step(WALKING),
         "var left = body.Count;",
         f"foreach (var wanted in {_names(fields)}) {{",

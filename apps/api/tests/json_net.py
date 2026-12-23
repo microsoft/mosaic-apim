@@ -47,7 +47,9 @@ using Newtonsoft.Json.Linq;
 
 public sealed class MosaicBody {
     public string Text;
+    public bool Unreadable;
     public T As<T>(bool preserveContent = false) {
+        if (Unreadable && typeof(T) == typeof(string)) { throw new OutOfMemoryException(Text); }
         return typeof(T) == typeof(JObject) ? (T)(object)JObject.Parse(Text) : (T)(object)Text;
     }
 }
@@ -74,6 +76,7 @@ public static class MosaicPolicy {
         foreach (var call in JArray.Parse(File.ReadAllText(from))) {
             var context = new MosaicContext();
             context.Request.Body.Text = Read(call["body"]);
+            context.Request.Body.Unreadable = (bool)call["unreadable"];
             foreach (var item in (JObject)call["given"]) {
                 context.Variables[item.Key] = Read(item.Value);
             }
@@ -112,13 +115,15 @@ class Steps:
     """A request body, and the expressions to run on it, each kept in the variable it names.
 
     ``claims`` are the validated token's, for a call that brought one, and ``given`` is what other
-    variables already hold.
+    variables already hold. An ``unreadable`` body can be read as JSON but not as text, and the
+    error quotes it.
     """
 
     body: str
     expressions: Sequence[tuple[str, str]]
     claims: Mapping[str, Sequence[str]] | None = None
     given: Mapping[str, str] = field(default_factory=dict)
+    unreadable: bool = False
 
 
 def _method(index: int, expression: str) -> str:
@@ -159,6 +164,7 @@ def run_expressions(folder: Path, calls: Sequence[Steps]) -> list[list[str]]:
             [
                 {
                     "body": _encoded(call.body),
+                    "unreadable": call.unreadable,
                     "given": {name: _encoded(value) for name, value in call.given.items()},
                     "claims": None if call.claims is None else {
                         name: [_encoded(value) for value in values]
