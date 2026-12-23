@@ -5,6 +5,7 @@ Its policies are the ones MOSAIC publishes, and ``test_body_fields`` runs those 
 
 import importlib
 import json
+import re
 import sys
 import xml.etree.ElementTree as ET
 from collections.abc import AsyncIterator
@@ -154,6 +155,18 @@ def test_the_log_is_only_used_when_it_holds_exactly_these_calls() -> None:
     assert measure.add_gateway_times(made, [[200, 1, 1, ""], [400, 9, 8, ""]])
     # A call without an answer has no row to go with it.
     assert [call.own_ms for call in made] == [1, None, 8]
+
+
+def test_the_log_query_finds_where_a_check_stopped() -> None:
+    """The service refuses a pattern that isn't valid, and then nothing of the log can be read."""
+
+    pattern = r'extract\(@"((?:[^"]|"")*)", 1, tostring\(TraceRecords\)\)'
+    written = re.search(pattern, measure.LOG_QUERY)
+    assert written is not None
+    stopped = "step=walk ms=9 reason=Something went wrong."
+    records = json.dumps([{"source": "mosaic", "message": f"mosaic-unfinished v=1 {stopped}"}])
+    found = re.search(written[1].replace('""', '"'), records)
+    assert found is not None and found[1] == stopped
 
 
 async def test_without_run_nothing_is_written(monkeypatch: pytest.MonkeyPatch) -> None:

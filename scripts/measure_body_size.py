@@ -186,7 +186,7 @@ LOG_QUERY = f"""ApiManagementGatewayLogs
 | order by TimeGenerated asc
 | project code = toint(ResponseCode), total = tolong(TotalTime),
     own = tolong(TotalTime - BackendTime - ClientTime),
-    stopped = extract(@"{UNFINISHED_TRACE_PREFIX} ([^""\\]*)", 1, tostring(TraceRecords))"""
+    stopped = extract(@"{UNFINISHED_TRACE_PREFIX} ([^""\\\\]*)", 1, tostring(TraceRecords))"""
 
 
 async def log_rows(
