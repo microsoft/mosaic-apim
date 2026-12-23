@@ -169,8 +169,9 @@ of an emoji's escape in a name. Bodies written by an SDK or a JSON library aren'
 | Models from the Anthropic API, with or without governed access | Azure OpenAI pools |
 | Pools of Foundry or Claude models | |
 
-If the check itself fails, the caller gets a `500` that says the fault is in the gateway. Models and pools
-applied before this check [don't have it yet](upgrades.md#apply-pools-and-us-only-models-again).
+If the gateway can't finish the check, the caller gets a `500` that says it isn't a problem with their JSON,
+and the gateway's log says where it stopped. Models and pools applied before this check
+[don't have it yet](upgrades.md#apply-pools-and-us-only-models-again).
 
 ## Publication targets
 
@@ -220,7 +221,8 @@ section describes the Commercial route.
 
 The first standalone AWS route is deliberately bounded: explicitly declare
 `anthropic.claude-sonnet-5` at `https://bedrock-mantle.us-east-1.api.aws` with the Anthropic
-Messages shape and an operator-managed API key. It requires a v2 APIM gateway and governed
+Messages shape and an API key, which MOSAIC can
+[renew](model-endpoints.md#renew-a-bedrock-key-automatically). It requires a v2 APIM gateway and governed
 access. It does not add discovery, SigV4, inference-profile routing, another grant system or a
 generic-provider adapter. The existing Claude pool path is unchanged.
 
@@ -367,7 +369,8 @@ A streamed call whose body the gateway can't add the field to, such as one whose
 an object, is refused with a `400`. It's never sent on uncounted. So is any call that
 [names a field twice](#requests-with-a-repeated-field), writes `stream` or `stream_options` in another case,
 or whose JSON has comments, single quotes or names without quotes, because OpenAI could read it differently
-from the gateway. Bodies written by an SDK or a JSON library aren't affected.
+from the gateway. Bodies written by an SDK or a JSON library aren't affected. If the gateway can't finish
+checking a call, it answers `500` and logs where it stopped.
 
 The review also says where requests go: outside Azure, to OpenAI, and what the chosen
 [region](model-endpoints.md#regions) promises. Until **Check key** shows that OpenAI accepts the key, it

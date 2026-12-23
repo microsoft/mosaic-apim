@@ -7,10 +7,12 @@ timestamp, as measured on a workstation. Neither is a gateway, so a real one sti
 
 import html
 import json
+import re
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
+import policy_double
 import pytest
 from json_net import Steps, run_expressions
 from mosaic_api.domain import ApiShape, ModelProvider, PolicySection
@@ -18,9 +20,14 @@ from mosaic_api.integrations.access_policy import render_governed_policy
 from mosaic_api.integrations.anthropic import AnthropicTarget
 from mosaic_api.integrations.body_fields import (
     AMBIGUOUS_BODY,
+    CONFIRMING,
     REFUSE,
     REPEATED_NAMES,
     SCAN_VARIABLE,
+    UNFINISHED,
+    UNFINISHED_BODY,
+    WALKING,
+    at_step,
 )
 from mosaic_api.integrations.policy import PublicationPolicy, render_publication_policy
 from mosaic_api.integrations.pool_policy import (
@@ -451,6 +458,7 @@ def test_json_net_agrees_about_streamed_calls(tmp_path: Path) -> None:
         '{"stream":true,"stream_options":{"include_usage":new Date(1,2)},~}',
         '{"stream":false,"seconds":new Date(1,2),~}',
         '{/**/"stream":false,~}',
+        '{"stream":,~}',
     ]
     bodies = [option.replace("~", REST) for option in options]
 
@@ -543,3 +551,155 @@ def test_a_review_says_what_the_check_does_in_plain_words() -> None:
     assert "forwarded as the caller sent it" in said and "refused with 400" in said
     assert not any("mosaic-body-rest" in facet.summary for facet in policy.facets)
     assert policy.unrecognized_elements == []
+
+
+# -- a large body, and a check that stops ---------------------------------------------------------
+
+
+def _by_character(expression: str) -> str:
+    """The same check as it was before it searched: one that looks at every character."""
+
+    # In the policy, `text` is the caller's body, and `part` is a piece of it for streamed calls.
+    found = re.search(r"i < (\w+)\.Length; i\+\+", expression)
+    assert found is not None
+    text = found[1]
+    for searched, by_character in (
+        (f"if (depth > 1) {{ i = {text}.IndexOfAny(marks, i); }}\n", ""),
+        (
+            f"i = {text}.IndexOfAny(ends, from);\n"
+            f"while (i >= 0 && {text}[i] == '\\\\') {{\n"
+            f"i = i + 2 < {text}.Length ? {text}.IndexOfAny(ends, i + 2) : -1;\n}}\n",
+            f"i++;\nwhile (i < {text}.Length && {text}[i] != '\"') "
+            f"{{ i = i + ({text}[i] == '\\\\' ? 2 : 1); }}\n"
+            f"if (i >= {text}.Length) {{ i = -1; }}\n",
+        ),
+    ):
+        assert expression.count(searched) == 1, searched
+        expression = expression.replace(searched, by_character)
+    assert "IndexOfAny" not in expression
+    return expression
+
+
+def _nested(depth: int) -> str:
+    return "[" * depth + "]" * depth
+
+
+# What stands in for ~ in a body, where a search could lose its place and a slower walk wouldn't.
+AWKWARD = {
+    "escaped quotes": r'"a":"\"","b":"x\"y\"","c":"\"\""',
+    "a backslash at the end of a string": r'"a":"\\","b":"x\\\\","c":"\\\""',
+    "an escaped quote after a backslash": r'"a":["\\\"]}","\\"]',
+    "surrogate pairs": r'"a":"😀","b":["\ud83d\ude00\"😀"],"😀":"😀\\"',
+    "half a surrogate pair": r'"a":["\ud83d","\ude00\\"]',
+    "marks inside strings": r'"a":[{"b":"}]{[()/*\u0027 \u0022,:"}],"c":"{\"model\":\"x\"}"',
+    "empty strings and values": '"":"","a":[],"b":{},"c":[[],{},""]',
+    "as deep as JSON.NET reads": f'"a":{_nested(63)}',
+    "one deeper than that": f'"a":{_nested(64)}',
+    "an unterminated string": r'"a":"never ends',
+    "an unterminated string that ends in an escape": r'"a":["\"',
+    "an unterminated string that ends in a backslash": "\"a\":[\"\\",
+    "a string that takes the closing braces": r'"a":["x\"',
+}
+
+
+def test_searching_gives_what_reading_every_character_does(tmp_path: Path) -> None:
+    """Run as C#, with the real JSON.NET, for each of the three policies that use the walk."""
+
+    policy = _pool(WITH_US)
+    checks = [
+        *_pool_expressions(policy, 1)[:-1],
+        _published_expressions(_anthropic_policy())[0],
+        *_stream_expressions(),
+    ]
+    shapes = (
+        '{"model":"m","stream":true,~}',
+        '{~,"stream":true,"model":"m"}',
+        '{"tools":[{~}],"inference_geo":"eu","stream":true,"stream_options":{~},"model":"m"}',
+    )
+    bodies = [shape.replace("~", text) for text in AWKWARD.values() for shape in shapes]
+    bodies += [_ambiguous(template, "model", '"m"') for template in AMBIGUOUS.values()]
+
+    given = run_expressions(
+        tmp_path,
+        [
+            Steps(body, [(name, code), (name, _by_character(code))])
+            for body in bodies
+            for name, code in checks
+        ],
+    )
+
+    kept = refused = 0
+    for index, (searched, by_character) in enumerate(given):
+        assert searched == by_character, bodies[index // len(checks)]
+        # A body that isn't JSON is the caller's to fix, so none of these is unfinished.
+        assert not searched.startswith(UNFINISHED)
+        refused += searched == REFUSE
+        kept += searched != REFUSE
+    # Seven texts are fine in every shape. The deep one is too deep inside another object. The two
+    # checks that don't set `model` accept `Model` beside it.
+    assert (kept, refused) == ((7 * 3 + 2) * len(checks) + 2, len(given) - 94)
+
+
+def test_a_large_body_is_searched_and_not_read_a_character_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    searches: list[int] = []
+    search = policy_double._STRING["IndexOfAny"]
+
+    def counted(text: str, wanted: Sequence[str], start: int = 0) -> int:
+        searches.append(start)
+        return int(search(text, wanted, start))
+
+    monkeypatch.setitem(policy_double._STRING, "IndexOfAny", counted)
+    numbers = ",".join(["12.50"] * 100_000)
+    image = f'{{"type":"image","data":"{"A" * 10_000_000}"}}'
+    others = f'"messages":[{image}],"nested":{{"numbers":[{numbers}]}}'
+
+    [first, *_] = _attempts(RENAMED, f'{{"model":"{MODEL}",{others}}}')
+
+    assert first.forwarded == f'{{"model":"opus-east",{others}}}'
+    # Each of the three attempts here runs the check, and each check is a few dozen searches.
+    assert len(searches) < 200
+
+
+@pytest.mark.parametrize("surface", ["pool", "published", "streamed"])
+def test_a_check_that_stops_is_not_blamed_on_the_callers_json(
+    surface: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    search = policy_double._STRING["IndexOfAny"]
+
+    def stops(text: str, marks: list[str], *start: int) -> int:
+        # In a body without a list, only the check for repeated names looks for a colon. It runs
+        # first, and ``test_repeated_names`` has what happens when that one stops.
+        if "(" in marks and ":" not in marks:
+            raise TimeoutError("The time allowed ran out.")
+        return int(search(text, marks, *start))
+
+    send: Callable[[str], Answer] = {
+        "pool": lambda body: _attempts(RENAMED, body)[0],
+        "published": _publish_us,
+        "streamed": _stream,
+    }[surface]
+    monkeypatch.setitem(policy_double._STRING, "IndexOfAny", stops)
+
+    answer = send(f'{{"model":"{MODEL}","stream":true,"more":{{"a":1}}}}')
+
+    assert answer.status == 500
+    assert UNFINISHED_BODY in answer.body
+    assert "ran out" not in answer.body
+    assert f" step={WALKING} " in answer.messages[0] and "ran out" in answer.messages[0]
+    # A body that isn't JSON is still the caller's to fix.
+    assert send('{"model":').status == 400
+
+
+def test_the_log_says_where_a_check_stopped_and_why_but_never_quotes_the_body() -> None:
+    pool = ET.fromstring(_pool(RENAMED).api_policy_xml)
+    [trace] = pool.findall("inbound/choose/when/trace")
+    assert trace.attrib == {"source": "mosaic", "severity": "error"}
+    [check] = pool.findall("inbound/set-variable")
+    code = check.get("value", "")
+    # JSON.NET runs before the walk and after it, and its messages can quote what the caller sent.
+    walk = code.index(at_step(WALKING)), code.index(at_step(CONFIRMING))
+    assert code.index("As<JObject>") < walk[0] < walk[1] < code.index("JObject.Parse")
+    assert code.count("error.Message") == 1
+    assert 'step == "walk" ? " reason=" + error.Message : ""' in code

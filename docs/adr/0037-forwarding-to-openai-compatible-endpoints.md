@@ -53,7 +53,10 @@ It is always a governed publication. After MOSAIC's authorization and limits, th
    ([ADR 0024](0024-model-pools.md#checking-a-body-before-deciding-from-it));
 2. accepts only standard Chat Completions fields, text and inline PNG or JPEG images, and function
    tools the caller's application runs. A provider's own fields can start searches or tools that
-   the provider runs, so unknown fields are refused rather than passed on;
+   the provider runs, so unknown fields are refused rather than passed on. Some servers ignore case
+   in field names, so the fields of a part, an image, a tool and a tool choice are held to lists too.
+   A message isn't, because clients send back every field a server gave them. It's refused only when
+   it spells a field the gateway checks in another case, such as `Content`;
 3. removes every credential the caller sent, the caller's cookies, and the two OpenAI headers that
    choose which account is charged;
 4. rewrites the request to the one operation and drops all query parameters;

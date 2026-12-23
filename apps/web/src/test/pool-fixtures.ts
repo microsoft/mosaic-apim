@@ -492,9 +492,9 @@ export const bedrockAnthropicPoolDetail: ModelPoolDetail = {
           modelVersion: null,
           provider: 'awsBedrock',
           readinessMessage:
-            "The gateway can read this endpoint's API key from Key Vault, but MOSAIC doesn't send keys to " +
-            "AWS, so it can't confirm that AWS accepts it. The first request through the pool shows " +
-            'whether it does.',
+            "The gateway can read this endpoint's API key from Key Vault. That doesn't show that AWS accepts " +
+            "the key: the first request through the pool does, and the endpoint's page says whether MOSAIC " +
+            'has asked AWS.',
         },
       ],
     },

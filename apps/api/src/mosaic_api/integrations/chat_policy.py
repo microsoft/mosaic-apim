@@ -23,10 +23,17 @@ from mosaic_api.domain import (
     Publication,
 )
 from mosaic_api.integrations.generative_protocols import (
+    CASE_VARIANTS,
+    CHAT_IMAGE_FIELDS,
     CHAT_IMAGE_PREFIXES,
+    CHAT_PART_FIELDS,
     CHAT_PATH,
+    CHAT_READ_MESSAGE_FIELDS,
     CHAT_REFUSED_MESSAGE_FIELDS,
     CHAT_REQUEST_FIELDS,
+    CHAT_TOOL_CHOICE_FIELDS,
+    CHAT_TOOL_CHOICE_FUNCTION_FIELDS,
+    CHAT_TOOL_FIELDS,
 )
 from mosaic_api.integrations.stream_usage import STREAM_USAGE_NOTE, asks_for_stream_usage
 
@@ -147,11 +154,24 @@ def describe_private_sign_in(private: PrivateBackend) -> PolicyFacet | None:
 
 
 def chat_request_guard() -> list[str]:
-    """Lines of a policy expression that is true when a request is outside the contract."""
+    """Lines of a policy expression that is true when a request is outside the contract.
+
+    A server that ignores case in names could read a request differently from the gateway, so the
+    small objects have lists of names, and a message can't spell a name the gateway reads another
+    way. ``validate_request`` has the same rules.
+    """
 
     def names(values: tuple[str, ...]) -> str:
         return "new [] { " + ", ".join(json.dumps(value) for value in values) + " }"
 
+    def others(value: str, allowed: str) -> str:
+        return f"({value} as JObject).Properties().Any(item => !{allowed}.Contains(item.Name))"
+
+    # What ``ignoring_case`` does. An expression can't call a function of its own.
+    folded = "".join(
+        f".Replace({json.dumps(letter)}, {json.dumps(plain)})"
+        for letter, plain in CASE_VARIANTS.items()
+    )
     images = " && ".join(
         f"!url.StartsWith({json.dumps(prefix)}, StringComparison.Ordinal)"
         for prefix in CHAT_IMAGE_PREFIXES
@@ -168,26 +188,46 @@ def chat_request_guard() -> list[str]:
         "if (modalities != null && (!(modalities is JArray) || "
         '((JArray)modalities).Any(item => (string)item != "text"))) { return true; }',
         'var tools = body["tools"];',
+        f"var toolFields = {names(CHAT_TOOL_FIELDS)};",
         "if (tools != null && (!(tools is JArray) || "
-        '((JArray)tools).Any(tool => (string)tool["type"] != "function"))) { return true; }',
+        '((JArray)tools).Any(tool => (string)tool["type"] != "function" || '
+        f"{others('tool', 'toolFields')}))) {{ return true; }}",
         'var choice = body["tool_choice"];',
-        'if (choice is JObject && (string)choice["type"] != "function") { return true; }',
+        f"var choiceFields = {names(CHAT_TOOL_CHOICE_FIELDS)};",
+        f"var chosenFields = {names(CHAT_TOOL_CHOICE_FUNCTION_FIELDS)};",
+        'if (choice is JObject && ((string)choice["type"] != "function" || '
+        f"{others('choice', 'choiceFields')} || "
+        '!(choice["function"] is JObject) || (string)choice["function"]["name"] == null || '
+        f"""{others('choice["function"]', 'chosenFields')})) {{ return true; }}""",
         'if (choice != null && !(choice is JObject) && !(new [] { "auto", "none", "required" })'
         ".Contains((string)choice)) { return true; }",
         'var messages = body["messages"] as JArray;',
         "if (messages == null || messages.Count == 0) { return true; }",
         f"var media = {names(CHAT_REFUSED_MESSAGE_FIELDS)};",
+        f"var read = {names(CHAT_READ_MESSAGE_FIELDS)};",
+        f"var partFields = {names(CHAT_PART_FIELDS)};",
+        f"var imageFields = {names(CHAT_IMAGE_FIELDS)};",
         "foreach (var message in messages) {",
         "if (!(message is JObject)) { return true; }",
+        "foreach (var field in (message as JObject).Properties()) {",
+        "if (!read.Contains(field.Name) && "
+        f"read.Contains(field.Name{folded}.ToLowerInvariant())) {{ return true; }} }}",
         "if (media.Any(name => message[name] != null && "
         "message[name].Type != JTokenType.Null)) { return true; }",
-        'var parts = message["content"] as JArray;',
+        # JSON.NET reads text that is only a time as a date.
+        'var content = message["content"];',
+        "if (content != null && !(content is JArray) && content.Type != JTokenType.String && "
+        "content.Type != JTokenType.Date && content.Type != JTokenType.Null) { return true; }",
+        "var parts = content as JArray;",
         "if (parts == null) { continue; }",
         "foreach (var part in parts) {",
+        f"if (!(part is JObject) || {others('part', 'partFields')}) {{ return true; }}",
         'var type = (string)part["type"];',
-        'if (type == "text") { continue; }',
-        'if (type != "image_url") { return true; }',
-        'var url = (string)part["image_url"]["url"];',
+        'var image = part["image_url"];',
+        'if (type == "text" && (image == null || image.Type == JTokenType.Null)) { continue; }',
+        'if (type != "image_url" || !(image is JObject) || '
+        f"{others('image', 'imageFields')}) {{ return true; }}",
+        'var url = (string)image["url"];',
         f"if (url == null || ({images})) {{ return true; }}",
         "} }",
         "return false;",

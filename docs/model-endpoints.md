@@ -102,10 +102,11 @@ inventory. For the job step by step, see
 | Azure OpenAI or Foundry in commercial Azure, registered by resource ID | On request, and [on a schedule](model-onboarding.md) if you turn that on | The account, its models and its deployments, from Azure Resource Manager. **Reader** on the account for MOSAIC's identity or the chosen connection |
 | The same in Azure Government | On request only | The same three reads, from Azure Government's own Resource Manager. **Reader** on the account for the [Government connection](azure-government.md#configure-a-management-connection)'s service principal |
 | Azure OpenAI or Foundry reached with an API key | No | You declare its deployments. The key can't list them |
-| Anthropic API, OpenAI API, AWS Bedrock, Google Vertex AI | No | You declare the model IDs |
+| Anthropic API, OpenAI API | On request only, once you [turn it on](#read-a-providers-model-list) for the endpoint | The provider's model list, with the endpoint's own API key. No other permission |
+| AWS Bedrock, Google Vertex AI | No | You declare the model IDs |
 | OpenAI-compatible | No | You declare the model IDs. MOSAIC never contacts the endpoint |
 
-**Reader** is the role syncing the endpoint already needs, so discovery asks for nothing more. A
+**Reader** is the role syncing the endpoint already needs, so Azure discovery asks for nothing more. A
 Foundry project uses its parent account. An endpoint MOSAIC can't read doesn't show **Model
 discovery**, and the API says why. [#188](https://github.com/microsoft/mosaic-apim/issues/188) tracks
 the others, and [this ADR](adr/0049-discovery-sources.md) has the reasons.
@@ -113,6 +114,42 @@ the others, and [this ADR](adr/0049-discovery-sources.md) has the reasons.
 Azure Government discovery has been tested with test doubles, not against a live account. What an
 account lists there can differ from commercial Azure. MOSAIC shows what the account returns and never
 fills in a version from another cloud.
+
+### Read a provider's model list
+
+An Anthropic API or OpenAI API endpoint serves the models you declare. MOSAIC can also show what the
+provider lists, so you can see a new model, a retirement date, or an ID you mistyped. It's off until an
+administrator turns it on for the endpoint.
+
+1. Open the endpoint, choose **Model discovery**, and turn on **Let MOSAIC read Anthropic's model list**,
+   or OpenAI's. MOSAIC says what is sent and kept, and asks you to confirm.
+2. Choose **Discover changes**. Each model says whether it's **Listed by** the provider, **Declared by
+   you**, or both.
+3. Open a model to [save a draft](#onboarding-drafts). To serve it, declare it on the endpoint.
+
+| | |
+| --- | --- |
+| **What is sent** | The endpoint's API key, to the provider's own address, in the request [Check key](#check-key) sends. It lists models and runs none. A long list takes more than one request |
+| **When** | Only when an administrator chooses **Discover changes**. Never on a schedule |
+| **What MOSAIC keeps from Anthropic** | Each model's ID, name and status, and its release, deprecation and retirement dates |
+| **What MOSAIC keeps from OpenAI** | Each model's ID, and its release and shutdown dates. A fine-tuned model's ID can include your organization's name |
+| **What it doesn't keep** | Anything else in the answer, and every response header |
+
+- **A listed model isn't proof that this key can call it.** Neither provider says its list is limited to
+  what one key may use.
+- **Nothing follows from a read.** It doesn't declare, publish or remove a model, and a model that leaves
+  the list changes nothing you declared. What it finds isn't under **New models**, sends no notification,
+  and can't be used by a [policy](model-onboarding.md).
+- **Not on the list as written** means only that. The ID may be an alias the provider accepts, or a
+  mistake. IDs match exactly, capitals included.
+- **An incomplete list changes nothing.** The page keeps the last complete one, with its time.
+- **Turning it off** stops reads and keeps the last list, with its time. **Removing the endpoint** deletes
+  its lists and drafts, and the audit entry says how many.
+
+Turning it on or off is in the audit trail with who did it, and so is every read. Through the API, send
+`PATCH /api/v1/model-endpoints/{id}` with `readModelList` set to `true` or `false`, on its own.
+
+This has been tested with test doubles. No list has been read from Anthropic or OpenAI.
 
 ### What each version shows
 
@@ -170,8 +207,8 @@ The routes are under `/api/v1/model-endpoints/{id}/model-lifecycle` and need the
 A save names the read it was based on (`evidenceRunId`, `evidenceDigest`) and the draft revision it
 replaces (`expectedRevision`). It's refused if either has moved on.
 
-Removing a registration hides its discovery records, and registering the account again starts a new
-baseline.
+Removing an Azure registration hides its discovery records, and registering the account again starts a
+new baseline. Removing an endpoint reached with an API key deletes them.
 
 To have MOSAIC read the catalog on a schedule, tell administrators what is new, and prepare the
 deployment, see [Onboard new models](model-onboarding.md). A read here and a scheduled one save the
@@ -321,8 +358,11 @@ a query or a credential. The same address can be registered once in each environ
 **What callers can send.** Standard Chat Completions requests, with text, inline PNG or JPEG
 images, and function tools that the caller's own application runs. Remote images, audio, files,
 tools the provider runs, and fields outside the standard are refused with a 400. So is a request that
-[names a field twice](model-publishing.md#requests-with-a-repeated-field). The Responses API and embeddings
-aren't included.
+[names a field twice](model-publishing.md#requests-with-a-repeated-field). A text part, an image
+or a tool can hold only its usual fields. A message's `content` must be text, a list of parts, or null.
+A message can have other fields, but it can't write one the gateway checks in another case, such as
+`Content`, because some servers would read that one instead. The Responses API and embeddings aren't
+included.
 
 **What the gateway does.** It removes every credential the caller sent, adds the provider's key,
 and sends the call only to the registered address. It checks that server's certificate before
@@ -551,9 +591,9 @@ deployments. MOSAIC reaches Bedrock through its Anthropic Messages API, with a B
 in Key Vault. Requests to these models, prompts included, leave Azure, and AWS processes them.
 [ADR 0024](adr/0024-model-pools.md) records the design.
 
-1. **Provide an operator-managed Bedrock API key.** AWS recommends short-term keys for production
-   (at most 12 hours); long-term keys are for exploration. You own expiry and rotation; MOSAIC
-   does not renew keys. Allow for API Management's Key Vault refresh delay of up to four hours.
+1. **Get a Bedrock API key.** AWS recommends short-term keys for production (at most 12 hours);
+   long-term keys are for exploration. This is the first key. After you register, MOSAIC can
+   [renew it for you](#renew-a-bedrock-key-automatically).
 2. **Register the host.** On the Models page, **Register endpoint** > **AWS Bedrock**. Give the
    Bedrock host for one AWS region: `https://bedrock-runtime.<region>.amazonaws.com`, which AWS
    recommends, or `https://bedrock-mantle.<region>.api.aws`. Then paste the key, which MOSAIC keeps
@@ -579,10 +619,10 @@ What MOSAIC does with it:
   `anthropic.claude-sonnet-5-5` on `https://bedrock-mantle.us-gov-west-1.api.aws`. Other
   model/origin tuples are shown as not publishable with a reason.
   See [standalone Bedrock publication](model-publishing.md#standalone-bedrock).
-- **Registration never sends the key to AWS.** AWS has no unbilled request a Bedrock API key can make, so
-  registration and **Check access** only read the key from Key Vault, and say so. A pool member on
-  the endpoint is never more than *not confirmed*, and the first authorized runtime request is the
-  key's first test. Each gateway's verdict is whether its managed identity can read the key from
+- **Registration never sends the key to AWS.** Registration and **Check access** only read the key
+  from Key Vault, and say so. **Check key** does send it, on hosts where AWS documents a check. See
+  [The key's status](#the-keys-status). A pool member on the endpoint is never more than *not
+  confirmed*, because AWS accepting a key doesn't show that the gateway sends it. Each gateway's verdict is whether its managed identity can read the key from
   Key Vault, as for an Azure key.
 - **It reads capacity from the model ID.** Every ID MOSAIC accepts is pay-as-you-go. An
   `anthropic.` model is regional, a `global.` profile is global, and another geography's profile,
@@ -595,6 +635,78 @@ What MOSAIC does with it:
 - **It warns that token counting may fail on `bedrock-runtime`.** AWS documents the Anthropic
   API's token counting only on `bedrock-mantle` hosts, so a pool's plan says a token count sent to
   a `bedrock-runtime` member may fail. A governed pool doesn't offer token counting.
+
+### The key's status
+
+**API key** on the endpoint's page says when the key stops working and what happens next. The list of
+endpoints shows the same status. **How MOSAIC knows** opens five separate proofs:
+
+| Proof | What it means |
+| --- | --- |
+| Key made | When, by whom, and what says when it ends |
+| Stored in Key Vault | When the newest version was stored |
+| Gateway asked to read it | API Management accepted MOSAIC's request |
+| Gateway read Key Vault | API Management's last successful read is later than the newest version. API Management doesn't say which version it holds, so MOSAIC doesn't either |
+| AWS accepted the key | AWS answered a check made with it. That doesn't show that the gateway is sending it |
+
+- **MOSAIC looks at a key it renews about every 15 minutes.** It looks at any other key only when you open
+  the endpoint's page, choose to look again or replace the key. Until then the list shows the endpoint's
+  access instead, and **Needs a look** means that a warning may be out of date.
+- **Replacing a key asks each gateway that uses it to read the new one.** So does **Look for a new version**.
+  Opening the page doesn't. For a key it renews, MOSAIC asks again every 15 minutes
+  until the gateway has. API Management's own refresh takes up to four hours.
+- **Check key** sends the key to AWS once, to count the tokens in a fixed message. It runs no model.
+  AWS doesn't say whether that's free on `bedrock-mantle` hosts, the only ones where it documents the
+  check with a key. The endpoint needs a declared model.
+- **The end date** comes from AWS for a key MOSAIC made, from the key itself for a short-term key you
+  pasted, or from the expiry date on your Key Vault secret. A pasted key can stop sooner, when the AWS
+  session that made it ends. Long-term keys carry no date.
+- **Replace a key between 6 h 05 min and 4 h 05 min before it ends.** Later than that, the gateway's
+  own refresh may miss it, and the page says **At risk**.
+
+### Renew a Bedrock key automatically
+
+MOSAIC can make the next key itself, from an AWS role you create. It hasn't been proven with a live AWS
+account yet, so try it on a non-production endpoint first.
+[ADR 0050](adr/0050-bedrock-key-renewal.md) explains the design and what misuse of the role would mean.
+
+It's available for a key you pasted into MOSAIC. MOSAIC doesn't write to a Key Vault secret you manage,
+and never holds a key kept in Azure Government.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/diagrams/sequence-bedrock-key-renewal-dark.png">
+  <img src="images/diagrams/sequence-bedrock-key-renewal.png" width="100%" alt="Sequence for renewing a Bedrock API key, between the MOSAIC API, Microsoft Entra ID, AWS, Key Vault and the APIM gateway. It starts when 6 h 05 min are left on the key in use, if an administrator turned renewal on. 1 MOSAIC asks Entra for a token of its own identity; 2 swaps it at AWS for a 12-hour session of one role; 3 makes the key from the session, then drops the session; 4 counts tokens with the new key, on bedrock-mantle hosts only. A key AWS refuses is never stored, and the key in use stays. 5 MOSAIC stores the key as the secret's next version, with its end date; 6 asks the gateway to read the secret again; 7 the gateway reads the secret, now or within four hours; 8 MOSAIC asks when the gateway last read Key Vault; 9 the gateway answers with the time, never which version; 10 the gateway sends calls to AWS with the key.">
+</picture>
+
+1. **Open the endpoint** and turn on **Renew automatically**.
+2. **Open Policies to paste in AWS.** In AWS IAM, add an identity provider for the address and audience
+   shown. Then create a role with the trust policy and permissions policy shown. Set its maximum
+   session duration to **12 hours**. Use a role for this endpoint only.
+3. **Paste the role's ARN** and choose **Turn on and make a key**. MOSAIC makes, checks and stores a first
+   key. If that doesn't finish, the message says why, and whether anything may have changed. The switch
+   shows whether renewal is on.
+
+After that MOSAIC makes a new key when 6 h 05 min are left, about four times a day.
+
+If a renewal fails, the page says why and when it tries again. You can:
+
+- fix what it names, usually the role's trust policy, permissions or session duration, then choose **Try
+  again now**;
+- paste a key you made yourself with **Replace API key**. MOSAIC carries on from that key when it's due;
+- turn **Renew automatically** off. The current key stays.
+
+If the page says **Apply again**, what's published on a gateway names another Key Vault secret, one older
+version of this one, or none. Asking it to read again can't help. Review and apply each published model or
+pool that uses the endpoint.
+
+If a gateway is late, check that its managed identity still has Key Vault Secrets User on the vault and
+that the vault's firewall lets API Management in. Then choose **Ask the gateway again**. If it still doesn't
+read the key, apply what's published there again.
+
+MOSAIC never unpublishes a model or removes access because of a key.
+
+Two settings apply: `MOSAIC_BEDROCK_KEY_WORKER_ENABLED` and `MOSAIC_AWS_FEDERATION_AUDIENCE`. See
+[Development](development.md).
 
 ### For Azure Government gateways
 
@@ -623,8 +735,9 @@ What's different:
 - **MOSAIC never reads the key.** It can't take a pasted key, because its own vault is in commercial
   Azure. **Check access** reports whether the secret exists, is enabled and can be read by each
   gateway. It can't tell whether the value is right.
-- **You rotate the key in the vault.** Add a new version of the same secret, and allow for API
-  Management's refresh delay of up to four hours.
+- **You renew the key in the vault.** Add a new version of the same secret, and set its expiry date.
+  MOSAIC shows that date, warns before it, and asks each gateway to read the new version. Allow up to
+  four hours for that.
 - **You can limit calls, not tokens.** API Management counts Claude tokens only on v2 tiers, which
   Azure Government doesn't have.
 - **AWS bills GovCloud usage through your standard AWS account.** See
@@ -656,7 +769,8 @@ What MOSAIC does with it:
 - **It tells endpoints apart by name.** Every Anthropic customer shares one host, and a key belongs to
   one workspace. Register one endpoint for each workspace, such as production and development, and
   give each its own name.
-- **It sends the key to Anthropic only when you choose Check key.** See [Check key](#check-key).
+- **It sends the key to Anthropic only when you ask.** That's [Check key](#check-key) and, where you turn
+  it on, [reading Anthropic's model list](#read-a-providers-model-list).
 - **It keeps callers in your workspace.** The gateway removes any key and any `anthropic-workspace-id`
   header a caller sends.
 - **It accepts only Anthropic's host.** Any other address, port or path is refused, because the
@@ -688,7 +802,8 @@ them fail while it's on. Token counts don't take it.
 
 The gateway changes nothing else in a message. It refuses one with a `400` if it names a top-level field
 twice, or if its JSON has comments or single quotes, because Anthropic could read it differently from the
-gateway. Bodies written by an SDK or a JSON library aren't affected.
+gateway. Bodies written by an SDK or a JSON library aren't affected. If it can't finish checking a message,
+it answers `500` and logs where it stopped.
 
 When it's off, Anthropic follows its workspace's own default, which is anywhere unless you changed it,
 and a caller who sends `inference_geo` gets what they asked for. MOSAIC says requests may leave the
@@ -736,10 +851,11 @@ What MOSAIC does with the endpoint:
 
 - **It tells endpoints apart by name.** Projects share an address. Register one endpoint for each
   project, such as production and development, and give each its own name.
-- **It sends the key to OpenAI only when you choose Check key.** It works
+- **It sends the key to OpenAI only when you ask.** **Check key** works
   [as it does for Anthropic](#check-key): one request that lists models and runs none, sent by MOSAIC and
   not your gateway. A good answer means that OpenAI accepts the key. It isn't proof that the key may
-  call a particular model.
+  call a particular model. Where you turn it on, MOSAIC can also
+  [read OpenAI's model list](#read-a-providers-model-list).
 - **It explains a refusal, and doesn't stop you from publishing.** With HTTP 401, the key may be wrong,
   turned off, or from a project in another region. With HTTP 403, the key may not be allowed to list
   models, and could still be able to call one.

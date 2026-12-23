@@ -130,7 +130,8 @@ pool sets the model for its deployments, a request that names `model` more than 
 because the gateway and the provider could each read a different one. So does one that names any other
 top-level field twice, or whose JSON has comments or single quotes. The same applies to a pool with a
 member that [requires US processing](model-endpoints.md#require-us-processing). Bodies written by an SDK
-or a JSON library aren't affected.
+or a JSON library aren't affected. If the gateway can't finish checking a request, it answers `500` and
+logs a `mosaic-unfinished` trace that says where it stopped.
 
 Every pool of Foundry or Claude models also refuses a
 [field repeated deeper down](model-publishing.md#requests-with-a-repeated-field), such as in a tool, because
@@ -178,9 +179,10 @@ publication's does. The same guards hold:
 
 A Claude pool can take models on
 [AWS Bedrock endpoints](model-endpoints.md#aws-bedrock-endpoints) as members, alongside Foundry deployments. Each is
-reached with its endpoint's Bedrock API key, as a target of its own. MOSAIC never sends the key to
-AWS, so a Bedrock member's readiness is never more than *not confirmed*, and the first call through
-the pool is the key's first test. For each Bedrock member, the plan tells the administrator that AWS
+reached with its endpoint's Bedrock API key, as a target of its own. A Bedrock
+member's readiness is never more than *not confirmed*: the endpoint's page can say that
+[AWS accepted the key](model-endpoints.md#the-keys-status), but only a call through the pool shows that
+the gateway sends it. For each Bedrock member, the plan tells the administrator that AWS
 processes the requests it serves, prompts included, outside Azure. For a cross-region inference
 profile, the plan adds that AWS may process them in other regions too. Users aren't told, because
 the portal never names a pool's members. An administrator who must tell them can say so in the

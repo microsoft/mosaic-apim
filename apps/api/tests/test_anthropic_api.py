@@ -425,9 +425,9 @@ async def test_a_key_cant_be_used_for_a_model_that_isnt_published() -> None:
     harness = await _harness()
     _, fragment = await _published(harness, await harness.publish(SONNET))
 
-    # First the check that the body names each field once, and its two refusals.
-    scan, _, _, guard = fragment[:4]
-    assert scan.get("name") == SCAN_VARIABLE
+    # First the check that the body names each field once, and the step with its two refusals.
+    scan, refusals, guard = fragment[:3]
+    assert (scan.get("name"), len(refusals.findall("when"))) == (SCAN_VARIABLE, 2)
     assert guard.tag == "choose"
     [when] = guard
     condition = when.get("condition") or ""

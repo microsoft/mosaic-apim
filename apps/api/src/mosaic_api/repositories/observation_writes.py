@@ -42,6 +42,7 @@ MODEL_ENDPOINT_AUTHORED_FIELDS: frozenset[str] = frozenset(
         "compatible_chat",
         "vertex",
         "anthropic",
+        "model_list",
         "self_hosted",
         "management_mode",
         "azure_cloud",

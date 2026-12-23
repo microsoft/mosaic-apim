@@ -9,9 +9,10 @@ import json
 import random
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
+import policy_double
 import pytest
 from apim_double import policy_expression_error
 from json_net import Steps, run_expressions
@@ -22,12 +23,13 @@ from mosaic_api.integrations.anthropic import AnthropicTarget
 from mosaic_api.integrations.body_fields import (
     CLEAR,
     DEEPEST,
-    FAULT,
     REFUSE,
     REPEATED_NAMES,
-    SCAN_FAULT,
     SCAN_SUMMARY,
     SCAN_VARIABLE,
+    UNFINISHED,
+    UNFINISHED_BODY,
+    UNFINISHED_TRACE_PREFIX,
     repeated_names,
 )
 from mosaic_api.integrations.chat_policy import chat_request_guard
@@ -158,9 +160,9 @@ def test_a_policy_checks_the_body_before_it_decides_from_it(render) -> None:  # 
         or READS_BODY.search(value)
     ]
 
-    # Once, with both of its answers, and nothing reads the body as JSON until then.
-    assert met[:3] == ["scan", "refusal", "refusal"]
-    assert set(met[3:]) == {"read"}
+    # Once, with both of its answers and a trace, and nothing reads the body as JSON until then.
+    assert met[:4] == ["scan", "refusal", "refusal", "refusal"]
+    assert set(met[4:]) == {"read"}
     for document in (policy.fragment_xml, policy.api_policy_xml):
         assert policy_expression_error(document) is None
     assert policy.unrecognized_elements == []
@@ -261,19 +263,20 @@ def _operation(kind: str) -> str:
 
 
 @pytest.mark.parametrize("kind", DECIDES)
-def test_a_repeated_name_is_refused_and_a_fault_isnt_blamed_on_the_caller(kind: str) -> None:
+def test_a_repeated_name_is_refused_and_a_stopped_check_is_not_the_callers(kind: str) -> None:
     policy, operation = DECIDES[kind](), _operation(kind)
     tools = '{"model":"m","tools":[{"type":"web_search","type":"function"}]}'
 
     refused = _answer(policy, tools, operation=operation)
     assert (refused.status, _message(kind, refused)) == (400, REPEATED_NAMES)
 
-    # Anything that isn't one of its answers counts as a fault, so nothing slips through.
-    for value in (FAULT, "", "Clear"):
+    # Anything that isn't one of its answers counts as a check that stopped, so nothing slips by.
+    for value in (f"{UNFINISHED} step=names ms=9 reason=x", "", "Clear"):
         failed = _answer(policy, "{}", operation=operation, given={SCAN_VARIABLE: value})
-        assert (failed.status, _message(kind, failed)) == (500, SCAN_FAULT)
+        assert (failed.status, _message(kind, failed)) == (500, UNFINISHED_BODY)
+        assert f"{UNFINISHED_TRACE_PREFIX} {value}" in failed.messages
     if kind.startswith("governed"):
-        assert (refused.trace["r"], failed.trace["r"]) == ("request", "gateway-fault")
+        assert (refused.trace["r"], failed.trace["r"]) == ("request", "unfinished")
 
     once = '{"model":"m","tools":[{"type":"function"}]}'
     assert _answer(policy, once, operation=operation).forwarded == once
@@ -296,6 +299,8 @@ REFUSED = {
     "a name twice in a tool": '{"tools":[{"type":"web_search","type":"function"}]}',
     "a name twice, deep down": '{"a":[[{"b":{"c":[{"d":1,"e":2,"d":3}]}}]]}',
     "two top-level names in different cases": '{"model":"a","Model":"b"}',
+    "a long s beside an s": '{"stream":true,"\u017ftream":false}',
+    "a Kelvin sign beside a k": '{"top_\\u212a":1,"top_k":2}',
     "a name beside its own escape": '{"model":"a","mod\\u0065l":"b"}',
     "a name beside its own escape, deep down": '{"a":[{"\\u0074ype":"b","type":"c"}]}',
     "escapes in upper and lower case": '{"a":{"gr\\u00F6":1,"gr\\u00f6":2}}',
@@ -334,6 +339,7 @@ CLEARED = {
     '{"role":"assistant","content":"yes"}],"tools":[{"type":"function","function":{"name":"x"}},'
     '{"type":"function","function":{"name":"y"}}]}',
     "names in both cases in a tool": '{"tools":[{"properties":{"id":{},"ID":{}}}]}',
+    "a Kelvin sign beside a k in a tool": '{"a":{"k":1,"\u212a":2}}',
     "one name in an object and its parent": '{"type":"a","b":{"type":"c","d":[{"type":"e"}]}}',
     "a name in text that looks like JSON": '{"a":"{\\"b\\":1,\\"b\\":2} // \'x\' (y)","c":"/* */"}',
     "an escaped name, as Python writes one": '{"gr\\u00f6\\u00dfe":1,"model":"a"}',
@@ -368,7 +374,11 @@ def test_it_clears(body: str | None) -> None:
 
 
 def test_a_check_that_throws_says_so() -> None:
-    assert evaluate(SCAN, _Named({"Request": _Named({"Body": object()})}), {}) == FAULT
+    given = {
+        "Request": _Named({"Body": object()}), "Elapsed": _Named({"TotalMilliseconds": 9})
+    }
+    said = str(evaluate(SCAN, _Named(given), {}))
+    assert said.startswith(f"{UNFINISHED} step=names ms=9 reason=")
 
 
 # -- beside the real JSON.NET -------------------------------------------------------------------
@@ -552,6 +562,23 @@ def test_a_body_built_to_cost_the_most_is_answered_quickly(tmp_path: Path) -> No
     assert [answer for answer, _ in answers] == [REFUSE, CLEAR, CLEAR, CLEAR]
     # Each takes tens of milliseconds. The limit only has to tell one pass from many.
     assert max(int(taken) for _, taken in answers) < 3000, answers
+
+
+def test_a_large_body_takes_a_few_searches(monkeypatch: pytest.MonkeyPatch) -> None:
+    searches: list[int] = []
+    search = policy_double._STRING["IndexOfAny"]
+
+    def counted(text: str, wanted: Sequence[str], start: int = 0) -> int:
+        searches.append(start)
+        return int(search(text, wanted, start))
+
+    monkeypatch.setitem(policy_double._STRING, "IndexOfAny", counted)
+    numbers = ",".join(["12.50"] * 100_000)
+
+    answer = _double(f'{{"image":"{"A" * 1_000_000}","nested":{{"numbers":[{numbers}]}}}}')
+
+    # One for each quote, bracket, colon and comma outside a text, and none for a number in a list.
+    assert (answer, len(searches)) == (CLEAR, 18)
 
 
 def test_no_brace_in_it_can_be_read_as_a_named_value() -> None:

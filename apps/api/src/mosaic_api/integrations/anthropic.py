@@ -32,6 +32,7 @@ from mosaic_api.domain import (
 from mosaic_api.integrations.body_fields import (
     AMBIGUOUS_BODY,
     BODY_DETAILS,
+    UNFINISHED_BODY,
     append_body,
     append_refusal,
     append_rest_of_body,
@@ -67,9 +68,9 @@ US_BODY_VARIABLE = "mosaic-body-rest-us"
 ANTHROPIC_ENDPOINT_NOTES: tuple[str, ...] = (
     "MOSAIC reaches the Anthropic API with a key from Key Vault. It stores only the secret's "
     "identifier, and API Management reads the key from Key Vault itself.",
-    "MOSAIC sends the key to Anthropic only when an administrator chooses Check key, in one "
-    "request that lists models and runs none. That shows whether Anthropic accepts the key, not "
-    "which models it can call.",
+    "MOSAIC sends the key to Anthropic only when an administrator asks: Check key, or, where it's "
+    "turned on, reading Anthropic's model list. Both list models and run none. Neither shows which "
+    "models the key can call.",
     "Models are declared by their Anthropic model ID.",
 )
 KEY_NOT_CHECKED_MESSAGE = (
@@ -85,7 +86,7 @@ ADMIN_KEY_MESSAGE = (
 )
 NO_DISCOVERY_MESSAGE = (
     "MOSAIC doesn't add models from Anthropic's list, because a listed model isn't proof that the "
-    "key can call it. Declare the model IDs to serve instead."
+    "key can call it. Declare the model IDs to serve instead. Model discovery can show the list."
 )
 _US_ONLY_NOTICE = (
     "Requests are sent with US-only processing, which costs 10% more. Models before Claude 4.6 "
@@ -106,6 +107,10 @@ INVALID_REQUEST_BODY = (
 )
 _AMBIGUOUS_REQUEST_BODY = json.dumps(
     {"type": "error", "error": {"type": "invalid_request_error", "message": AMBIGUOUS_BODY}},
+    separators=(",", ":"),
+)
+_UNFINISHED_REQUEST_BODY = json.dumps(
+    {"type": "error", "error": {"type": "api_error", "message": UNFINISHED_BODY}},
     separators=(",", ":"),
 )
 
@@ -271,7 +276,12 @@ def _append_us_processing(fragment: ET.Element) -> None:
 
     messages = on_messages(ET.SubElement(fragment, "choose"))
     append_rest_of_body(messages, US_BODY_VARIABLE, US_PROCESSING_FIELDS)
-    append_refusal(messages, [US_BODY_VARIABLE], _AMBIGUOUS_REQUEST_BODY)
+    append_refusal(
+        messages,
+        [US_BODY_VARIABLE],
+        ambiguous=_AMBIGUOUS_REQUEST_BODY,
+        unfinished=_UNFINISHED_REQUEST_BODY,
+    )
     append_body(messages, US_BODY_VARIABLE, US_PROCESSING_FIELDS)
 
 

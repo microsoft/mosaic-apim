@@ -614,6 +614,7 @@ def models_report(
         cloud = (info.azure_cloud if info else None) or (
             next(iter(clouds)) if len(clouds) == 1 else None
         )
+        peak = scope.peak(metrics.peak_minute_tokens)
         deployment_rows.append(
             AnalyticsDeploymentRow(
                 azure_cloud=cloud,
@@ -632,9 +633,9 @@ def models_report(
                 sku_name=info.sku_name if info else None,
                 capacity_tokens_per_minute=capacity,
                 backend_throttled=metrics.backend_throttled,
-                peak_minute_tokens=metrics.peak_minute_tokens,
-                peak_minute_requests=metrics.peak_minute_requests,
-                utilization=(round(metrics.peak_minute_tokens / capacity, 4) if capacity else None),
+                peak_minute_tokens=peak,
+                peak_minute_requests=scope.peak(metrics.peak_minute_requests),
+                utilization=(round(peak / capacity, 4) if capacity and peak is not None else None),
                 gateways=len(reached[key]),
                 hourly_peak_tokens=(
                     hourly.get(key) if context.window.granularity != "month" else None

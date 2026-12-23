@@ -15,13 +15,21 @@ from mosaic_api.services.model_pools import (
     intent_digest,
     model_specs,
 )
-from onboarding_estate import ADMIN, NEW, OnboardingEstate, catalog_model
+from onboarding_estate import (
+    ADMIN,
+    NEW,
+    REAL_DATE,
+    OnboardingEstate,
+    catalog_model,
+    set_real_date,
+)
 
 NAME = "gpt-4.1-2025-04-14"
 
 
 @pytest.fixture
-async def estate() -> AsyncIterator[OnboardingEstate]:
+async def estate(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[OnboardingEstate]:
+    set_real_date(monkeypatch, REAL_DATE)
     built = OnboardingEstate()
     await built.setup()
     yield built

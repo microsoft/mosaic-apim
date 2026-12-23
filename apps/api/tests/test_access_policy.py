@@ -411,7 +411,7 @@ def test_every_refusal_records_a_fixed_reason_before_it_responds() -> None:
         "operation",
         "model",
         "request",
-        "gateway-fault",
+        "unfinished",
     }
     # Refusals before token validation record no caller; later ones record the validated oid and
     # azp, which stay empty for a key-only call.

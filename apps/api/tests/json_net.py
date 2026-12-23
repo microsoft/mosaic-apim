@@ -61,6 +61,7 @@ public static class MosaicVariables {
     }
 }
 public sealed class MosaicContext {
+    public TimeSpan Elapsed = TimeSpan.Zero;
     public MosaicRequest Request = new MosaicRequest();
     public Dictionary<string, object> Variables = new Dictionary<string, object>();
 }
@@ -86,7 +87,9 @@ public static class MosaicPolicy {
             }
             var values = new JArray();
             foreach (var step in call["steps"]) {
-                var value = (string)Evaluate((int)step["expression"], context);
+                var given = Evaluate((int)step["expression"], context);
+                // A condition gives a bool, and a variable's value is text.
+                var value = given is bool ? ((bool)given ? "true" : "false") : (string)given;
                 context.Variables[(string)step["name"]] = value;
                 values.Add(Convert.ToBase64String(Encoding.UTF8.GetBytes(value)));
             }

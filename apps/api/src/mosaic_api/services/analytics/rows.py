@@ -42,8 +42,8 @@ DENIAL_LABELS = {
     "operation": "Operation not allowed",
     "model": "Model not allowed",
     "request": "Request the gateway doesn't accept",
-    "gateway-fault": "Gateway couldn't check the request",
     "access-off": "Access is turned off",
+    "unfinished": "Gateway couldn't finish checking the request",
     # 401s that carry no MOSAIC trace, such as a failed validate-azure-ad-token check.
     "unauthenticated": "Not signed in",
     "token-invalid": "Invalid or expired token",

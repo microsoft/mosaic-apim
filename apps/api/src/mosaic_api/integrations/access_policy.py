@@ -81,13 +81,15 @@ from mosaic_api.integrations.bedrock_govcloud import (
     standalone_contract,
 )
 from mosaic_api.integrations.body_fields import (
-    FAULT,
-    REFUSE,
     REPEATED_NAMES,
-    SCAN_FAULT,
+    UNFINISHED_BODY,
+    UNFINISHED_TRACE_PREFIX,
     append_scan,
-    scan_answered,
+    append_unfinished_trace,
     scan_facet,
+    scan_refused,
+    scan_result,
+    scan_unfinished,
     scans_body,
 )
 from mosaic_api.integrations.chat_policy import (
@@ -135,6 +137,8 @@ from mosaic_api.integrations.stream_usage import (
     stream_usage_body,
     stream_usage_facet,
     stream_usage_refused,
+    stream_usage_result,
+    stream_usage_unfinished,
 )
 from mosaic_api.integrations.tag_policy import append_tags, describe_tags
 from mosaic_api.integrations.token_exchange import EXCHANGE_TRACE_PREFIX, append_token_exchange
@@ -403,25 +407,24 @@ def _reject(
 def reject_repeated_names(parent: ET.Element, *, with_caller: bool = False) -> None:
     """Refuse a body two servers could read differently, before the policy decides from it.
 
-    A fault in the check answers 500, so a caller isn't told that a sound request is wrong.
+    A check that stops answers 500, so a caller isn't told that a sound request is wrong.
     """
 
     append_scan(parent)
     _reject(
         parent,
-        scan_answered(REFUSE),
+        scan_refused(),
         reason="request",
         code=400,
         with_caller=with_caller,
         message=REPEATED_NAMES,
     )
-    _reject(
-        parent,
-        scan_answered(FAULT),
-        reason="gateway-fault",
-        code=500,
-        with_caller=with_caller,
-        message=SCAN_FAULT,
+    stopped = ET.SubElement(
+        ET.SubElement(parent, "choose"), "when", {"condition": scan_unfinished()}
+    )
+    append_unfinished_trace(stopped, scan_result())
+    _deny(
+        stopped, reason="unfinished", code=500, with_caller=with_caller, message=UNFINISHED_BODY
     )
 
 
@@ -841,6 +844,9 @@ def classify_traces(
                 continue
             denial_described = True
             describe_denial_trace(facet)
+        elif UNFINISHED_TRACE_PREFIX in message:
+            # The facet for the rule that checks the body says when this is logged.
+            continue
         elif OUTCOME_TRACE_PREFIX in message:
             if outcome_described:
                 continue
@@ -2662,6 +2668,15 @@ def render_governed_policy(
                 code=400,
                 with_caller=True,
                 message=STREAM_USAGE_REFUSED,
+            )
+            stopped = ET.SubElement(
+                ET.SubElement(fragment, "choose"),
+                "when",
+                {"condition": stream_usage_unfinished()},
+            )
+            append_unfinished_trace(stopped, stream_usage_result())
+            _deny(
+                stopped, reason="unfinished", with_caller=True, code=500, message=UNFINISHED_BODY
             )
         _variable(
             fragment,

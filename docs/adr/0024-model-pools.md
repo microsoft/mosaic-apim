@@ -404,7 +404,8 @@ A pool owns these resources:
 - **The API, its curated operations, and the API policy.** The API policy includes the fragment,
   and holds the backend section, the retry and forward, and the outbound section, response
   hygiene. API Management might not accept `forward-request` in a fragment, so the backend section
-  stays in the API policy. MOSAIC owns a pool's API outright, so the policy ownership boundary in
+  stays in the API policy. That section takes only one policy, so the steps of an attempt are always
+  inside a `retry`, even in a pool where no model has a second attempt. Its condition is then never met. MOSAIC owns a pool's API outright, so the policy ownership boundary in
   [ADR 0004](0004-gateway-onboarding-and-policy-abstraction.md) still holds.
 - **A product, the product/API link, and the bootstrap subscription.**
 - **The keys people asked for.** Each is an API-scoped subscription on the pool's API. A plan never
@@ -472,8 +473,19 @@ models needs this, every call to the pool is checked. A pool that sets no field 
 **Cost.** The body is read as JSON twice, and its text is kept until the call ends. A pool with a member
 that requires US processing does both twice. Attempts no longer read or write JSON. On a workstation, a
 10 MB body took about a quarter of a second and 270 MB of short-lived memory, once per call, or twice
-with such a member. Writing it back took about 0.15 seconds and 125 MB for every attempt. A gateway's
-own figures are still to be measured.
+with such a member. Writing it back took about 0.15 seconds and 125 MB for every attempt.
+
+A gateway is much slower. At first the check read every character. On 23 December 2026, on a
+Developer-tier gateway, a 10 MB image then cost 6.8 seconds of the gateway's own work, against 0.4
+without the check. Another 10 MB request was refused after 10.6 seconds, as if its JSON were ambiguous
+([results](../verification.md#how-large-a-request-the-check-can-read)). The check now searches for the
+next character that matters, and the same image costs 1.1 to 1.7 seconds. Why that one request was refused
+isn't known.
+
+**A check that stops.** Any exception used to count as an ambiguous body. Now only a body that can't be
+read as JSON does. If the check stops after that, the caller gets a `500` that says it isn't their JSON,
+and a `mosaic-unfinished` trace says where it stopped and after how long. The trace has the exception's
+message only for the walk, because JSON.NET's own messages can quote the body.
 
 **Not covered.** A policy that sets no field also decides from the body. The next section covers those.
 
@@ -492,12 +504,13 @@ depth. A policy that decides nothing from the body has no check: Azure models wi
 Azure OpenAI pools, whose address names the model. A governed Azure OpenAI model checks only the calls whose
 address doesn't name the deployment.
 
-The check, `repeated_names` in `integrations/body_fields.py`, reads the caller's text once. It refuses with
-`400`:
+The check, `repeated_names` in `integrations/body_fields.py`, goes through the caller's text once. Like the
+check above, it searches for the next character that matters. It refuses with `400`:
 
 - two fields with one name in one object, after their escapes are read;
-- two top-level names that differ only in case. Deeper down case counts, because a tool's schema can have
-  both `id` and `ID`;
+- two top-level names that differ only in case. The long s (`ſ`) and the Kelvin sign count as `s` and `k`,
+  because Go's JSON library reads them that way and .NET's comparison doesn't. Deeper down case counts,
+  because a tool's schema can have both `id` and `ID`;
 - comments, single quotes, parentheses and names without quotes, outside a string;
 - an unfinished string, brackets that don't match, or anything after the body;
 - objects and lists nested more than 1,000 deep. No real request comes near that, and reading one costs the
@@ -512,23 +525,26 @@ which the policy's other checks answer as before.
 **Order.** It runs right before the first step that reads the body as JSON. In a governed pool that's before
 the caller's grant is looked up, because the grant depends on the model the body names.
 
-**If the check itself fails**, the call gets a `500` that says the fault is in the gateway. A `400` would tell
-every caller that their request was wrong. Nothing is forwarded either way.
+**If the check stops**, the call gets the same `500` and `mosaic-unfinished` trace as above, with the step
+`names`. A `400` would tell every caller that their request was wrong. Nothing is forwarded either way. The
+trace always has the exception's message, because this check never reads the body as JSON, so its messages
+can't quote it.
 
-**Cost.** These are times on a workstation. Nobody has measured a gateway, and how it compiles a policy's C#
-makes a large difference:
+**Cost.** These are the best of seven runs on a workstation. Nobody has measured this check on a gateway,
+which is much slower:
 
-| Body | Reading it as JSON | The check, optimized | The check, not optimized |
+| Body | Reading it as JSON | The check | Reading every character, as it first did |
 | --- | --- | --- | --- |
-| 12 KB, 6 tools | 0.09 ms | 0.03 ms | 0.09 ms |
-| 173 KB, 40 tools | 0.55 ms | 0.3 ms | 1.2 ms |
-| 10 MB, one image | 50 ms | 18 ms | 70 ms |
+| 12 KB, 6 tools | 0.10 ms | 0.08 ms | 0.09 ms |
+| 173 KB, 40 tools | 1.3 ms | 0.6 ms | 1.0 ms |
+| 4 MB of source code in one message | 21 ms | 7 ms | 20 ms |
+| 10 MB, one image | 35 ms | 1.6 ms | 50 ms |
 
-The 10 MB body also took about 20 MB of short-lived memory.
-
-**How it was checked.** The policy's own C# ran beside JSON.NET 13 on 1.5 million random bodies. It let no
-repeated name through, and refused no strict JSON except for the reasons above. That isn't a gateway:
-[the gateway checks](../verification.md#policies-that-check-a-body-for-repeated-names) say what's still to run.
+**How it was checked.** The first version's C# ran beside JSON.NET 13 on 1.5 million random bodies. It let no
+repeated name through, and refused no strict JSON except for the reasons above. The version that searches
+gave the same answers on 30,000 random bodies, and the tests run it beside JSON.NET on 4,500 more. That isn't
+a gateway: [the gateway checks](../verification.md#policies-that-check-a-body-for-repeated-names) say what's
+still to run.
 
 **Still not covered.** The check compares names within one object. It can't know that a provider also
 accepts a field under another name.
@@ -875,11 +891,12 @@ So a Claude pool can take Bedrock members, like this:
   - anything else has an unknown scope.
 - **The key stays in Key Vault**, behind a named value the pool owns, exactly as for an Azure key
   member. The gateway's system-assigned identity needs Key Vault Secrets User on the vault.
-  - MOSAIC reads the secret only to check that it's there and has no stray whitespace. It never
+  - MOSAIC reads the secret only to check that it's there and has no stray whitespace. That check never
     sends the key to AWS, so a Bedrock member's readiness stays *not confirmed*. The first request
     through the pool tells whether AWS accepts the key.
   - Key expiry and rotation are operator-managed. AWS recommends short-term keys for production;
-    long-term keys are for exploration. MOSAIC does not renew them.
+    long-term keys are for exploration. Since [ADR 0050](0050-bedrock-key-renewal.md), MOSAIC can
+    renew the ones it keeps.
   - Replacing a key MOSAIC stores writes a new version of the same secret. MOSAIC reads it at
     once, and API Management within four hours.
 - **Standalone amendment (#131).** The existing pool route remains unchanged. A separately
@@ -1081,9 +1098,9 @@ Phase 1:
 - How an exhausted backend pool's 503 can be told apart from a member's 503.
 - Whether `retry` sees connection failures and timeouts, or only responses.
 - `set-body` and `set-header` for each attempt, inside `retry` in the backend section.
-- Setting a field in the caller's own text: that every other character arrives as it was sent, on the
-  first attempt and on a retry, that API Management runs the expression's `for` and `while` loops, and
-  what a body of about 10 MB costs in time and memory. [How to check it](../verification.md#pools-and-us-only-models-that-set-a-field).
+- Setting a field in the caller's own text: what the caller and the log get when a check stops partway, and
+  why one 10 MB request was refused. The rest was
+  [confirmed on 23 December 2026](../verification.md#pools-and-us-only-models-that-set-a-field).
 - `rewrite-uri` with deployment-path backend URLs for the Azure OpenAI shape, including the query
   string.
 - Streaming through `retry` with `buffer-response="false"`.
@@ -1208,8 +1225,9 @@ Known limitations:
   then each is a target on its own, tried in order after the balanced targets.
 - **Users can't be told a model may be served outside Azure.** A pool hides its members, so the
   portal can't say that AWS may process a request. Only the administrator sees the plan's warning.
-- **A Bedrock key isn't checked until it's used.** MOSAIC never sends it to AWS, so a wrong or
-  expired key shows only as failed calls.
+- **A Bedrock key isn't checked until it's used.** Registering or publishing never sends it to AWS.
+  [ADR 0050](0050-bedrock-key-renewal.md) adds a check on `bedrock-mantle` hosts. On other hosts a
+  wrong key shows only as failed calls.
 - **Health lags and estimates.** Logs take a few minutes to arrive, so the newest calls are
   missing. Breaker trips are counted in fixed minutes, not API Management's rolling window.
 - **Some attempts can't be placed.** An attempt through a backend pool is placed by the host it

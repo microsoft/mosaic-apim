@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { createMemoryRouter, type LoaderFunction, RouterProvider, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ModelsPage } from './ModelsPage'
+import { bedrockKey } from '../test/bedrock-key-fixtures'
 import { accessPlan, modelPublication } from '../test/model-access'
 import { anthropicPool, draftPool, poolGateway } from '../test/pool-fixtures'
 import type {
@@ -194,6 +195,8 @@ const unpublishPlan: PublishPlan = {
 }
 
 const api = {
+  listBedrockKeys: vi.fn(),
+  lookAtBedrockKey: vi.fn(),
   listAzureConnections: vi.fn().mockImplementation(async () => [{
     id: 'host', name: 'Host managed identity', azureCloud: 'commercial',
     azureTenantId: 'tenant-test', authentication: 'managedIdentity', clientId: null,
@@ -1547,6 +1550,9 @@ describe('ModelsPage model endpoints', () => {
     ['a Commercial account', {}, true],
     ['an Azure Government account', { azureCloud: 'government', azureConnectionId: 'connection-gov' }, true],
     ['an account reached with an API key', { azureResourceId: null, authMode: 'apiKey' }, false],
+    ['the Anthropic API', { azureResourceId: null, authMode: 'apiKey', provider: 'anthropic' }, true],
+    ['the OpenAI API', { azureResourceId: null, authMode: 'apiKey', provider: 'openAi' }, true],
+    ['AWS Bedrock', { azureResourceId: null, authMode: 'apiKey', provider: 'awsBedrock' }, false],
   ] as const)('offers model discovery only where MOSAIC can read the catalog: %s', async (_, overrides, offered) => {
     api.listModelEndpoints.mockResolvedValue([modelEndpoint(overrides)])
     renderPage('/models?tab=endpoints&selected=endpoint_1')
@@ -3268,8 +3274,8 @@ describe('ModelsPage model endpoints', () => {
           missingActions: [],
           remediation: null,
           message:
-            "MOSAIC read the Bedrock API key from Key Vault. It doesn't send keys to AWS to " +
-            'check them, so the first request through a pool is what tells whether AWS accepts it.',
+            'MOSAIC read the Bedrock API key from Key Vault. What AWS and each gateway did with it is ' +
+            'under API key.',
         },
         runtimeAccess: [],
         detailEvidence: { endpointSource: 'registeredUrl', providerSource: 'registrationHint' },
@@ -3608,8 +3614,10 @@ describe('ModelsPage model endpoints', () => {
       expect(within(dialog).getByLabelText(/^Bedrock API key/)).toHaveValue('')
     })
 
-    it("says MOSAIC doesn't check the key with AWS, and lists the declared models", async () => {
+    it('says where the key got to, and lists the declared models', async () => {
       const user = userEvent.setup()
+      api.listBedrockKeys.mockResolvedValue([bedrockKey()])
+      api.lookAtBedrockKey.mockResolvedValue(bedrockKey())
       api.listModelEndpoints.mockResolvedValue([bedrockEndpoint()])
 
       renderPage()
@@ -3625,8 +3633,10 @@ describe('ModelsPage model endpoints', () => {
       expect(screen.queryByRole('menuitem', { name: 'Sync models' })).not.toBeInTheDocument()
       await user.keyboard('{Escape}')
 
-      expect(screen.getByText("MOSAIC doesn't check Bedrock keys with AWS")).toBeVisible()
-      expect(screen.getByText(/It doesn't send keys to AWS to check them/)).toBeVisible()
+      expect(screen.getByText('MOSAIC can read the key in Key Vault')).toBeVisible()
+      const key = await screen.findByRole('region', { name: 'API key' })
+      expect(await within(key).findByText(/^This key works until/)).toBeVisible()
+      expect(await screen.findAllByText('Current')).toHaveLength(2)
       expect(
         screen.getByText(/Authentication: Bedrock API key MOSAIC keeps in its own Key Vault/),
       ).toBeVisible()
@@ -3672,7 +3682,7 @@ describe('ModelsPage model endpoints', () => {
       expect(screen.getByText(message)).toBeVisible()
       expect(
         screen.getByText(
-          /^Authentication: Bedrock API key from Key Vault\. MOSAIC reads it only to confirm/,
+          /^Authentication: Bedrock API key from Key Vault\. MOSAIC reads it to follow its expiry/,
         ),
       ).toBeVisible()
       expect(screen.queryByRole('button', { name: 'Replace API key' })).not.toBeInTheDocument()
@@ -3701,7 +3711,7 @@ describe('ModelsPage model endpoints', () => {
       renderPage()
 
       expect(await screen.findByText("MOSAIC couldn't read the key")).toBeVisible()
-      expect(screen.queryByText("MOSAIC doesn't check Bedrock keys with AWS")).not.toBeInTheDocument()
+      expect(screen.queryByText('MOSAIC can read the key in Key Vault')).not.toBeInTheDocument()
     })
 
     it('declares a model, offering the model its ID serves', async () => {
@@ -3753,10 +3763,14 @@ describe('ModelsPage model endpoints', () => {
           SONNET_ID,
         ),
       )
-      const outcome = await screen.findByRole('status')
-      expect(outcome).toHaveTextContent(
-        `Removed ${SONNET_ID} from Bedrock us-east-1. Nothing changed in AWS.`,
-      )
+      // The API key card has a status of its own, so this one is found by what it says.
+      const outcome = await waitFor(() => {
+        const found = screen.getAllByRole('status').find((item) => item.textContent?.startsWith('Removed'))
+        expect(found).toHaveTextContent(
+          `Removed ${SONNET_ID} from Bedrock us-east-1. Nothing changed in AWS.`,
+        )
+        return found
+      })
       await waitFor(() => expect(outcome).toHaveFocus())
     })
 
@@ -3791,7 +3805,7 @@ describe('ModelsPage model endpoints', () => {
       const dialog = await screen.findByRole('dialog', {
         name: 'Replace the API key for Bedrock us-east-1',
       })
-      expect(within(dialog).getByText(/It doesn't send the key to AWS/)).toBeVisible()
+      expect(within(dialog).getByText(/sends it to AWS\s+only when you choose Check key/)).toBeVisible()
       const field = within(dialog).getByLabelText(/^New Bedrock API key/)
       expect(field).toHaveAttribute('type', 'password')
       await user.click(field)
@@ -3812,9 +3826,8 @@ describe('ModelsPage model endpoints', () => {
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
       expect(
         await screen.findByText(
-          "Stored the new key for Bedrock us-east-1. MOSAIC doesn't check keys with AWS, so " +
-            'the next authorized request through a publication or model pool tells whether AWS accepts it. API ' +
-            'Management picks it up within four hours.',
+          "Stored the new key for Bedrock us-east-1. The API key section shows what's known about " +
+            'each gateway and AWS.',
         ),
       ).toBeVisible()
     })

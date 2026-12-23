@@ -80,7 +80,13 @@ tab has a column for each tag you set by hand.
 
 If a cost center and what was called both have a value for the same tag, the cost center's counts,
 because it pays. Calls MOSAIC couldn't link to a grant carry no tag. Members of a security group aren't
-named when you filter by a tag from the token, because MOSAIC never keeps a value beside a person.
+named when you filter by a tag from the token, because MOSAIC never keeps a value beside a person. Peak
+minutes show as unknown under that filter, because MOSAIC keeps them for a grant or deployment, not for a
+value.
+
+The exports say when each row's last call was. For **Not recorded** it's blank when MOSAIC can't tell. It
+counts a grant's calls by the day, or by the month for older ones, and if some of them had a value, it
+doesn't know when the last one without a value was.
 
 ## Choose a claim
 

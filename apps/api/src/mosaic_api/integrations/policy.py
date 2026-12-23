@@ -32,7 +32,7 @@ from mosaic_api.integrations.backend_keys import (
 )
 from mosaic_api.integrations.body_fields import (
     REPEATED_NAMES,
-    SCAN_FAULT,
+    UNFINISHED_BODY,
     append_scan,
     append_scan_refusals,
     scan_facet,
@@ -284,7 +284,7 @@ def render_publication_policy(
         append_scan_refusals(
             fragment,
             refused=_anthropic_error("invalid_request_error", REPEATED_NAMES),
-            fault=_anthropic_error("api_error", SCAN_FAULT),
+            unfinished=_anthropic_error("api_error", UNFINISHED_BODY),
         )
     append_model_guard(fragment, publication)
     key_name = publication.backend_key_name

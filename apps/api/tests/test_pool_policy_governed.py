@@ -323,9 +323,9 @@ def _reasons(root: ET.Element) -> list[str]:
 def _refused_reason(when: ET.Element) -> str | None:
     """The reason a ``when`` refuses a call for, if it holds a refusal itself."""
 
-    trace = when.find("trace")
-    match = _REASON.search(trace.findtext("message") or "") if trace is not None else None
-    return match.group(1) if match else None
+    # A check that stopped writes where it stopped first, in a trace of its own.
+    messages = [trace.findtext("message") or "" for trace in when.findall("trace")]
+    return next((match.group(1) for text in messages if (match := _REASON.search(text))), None)
 
 
 def _refusal_condition(root: ET.Element, reason: str) -> str:
@@ -581,7 +581,7 @@ def test_an_anthropic_pool_also_replaces_the_callers_key_header_and_rewrites_no_
         # The model comes from the body here, so the body has to name each field once.
         "set mosaic-body-check",
         "refuse request",
-        "refuse gateway-fault",
+        "refuse unfinished",
         *_RESOLUTION[-2:],
         "key",
         "token",

@@ -29,6 +29,7 @@ import { EmptyState, ErrorState } from './AsyncState'
 import { useDialogFocusReturn } from './useDialogFocusReturn'
 import { useFocusAwareAnnounce } from './useFocusAwareAnnounce'
 import { DeploymentPoolsCell } from './EndpointPools'
+import { DeclaredByYou } from './ProviderModelList'
 import { poolsByDeployment, useEndpointPools } from '../endpoint-pools'
 import {
   API_SHAPE_LABELS,
@@ -406,9 +407,11 @@ function DeclareDeploymentDialog({
  */
 export function StoredKeyActions({
   endpoint,
+  appearance = 'secondary',
   onReplaced,
 }: {
   endpoint: ModelEndpoint
+  appearance?: 'primary' | 'secondary'
   onReplaced: (message: string) => void
 }) {
   const restoreFocus = useRestoreFocusTarget()
@@ -416,7 +419,7 @@ export function StoredKeyActions({
 
   return (
     <div>
-      <Button appearance="secondary" onClick={() => setReplacing(true)} {...restoreFocus}>
+      <Button appearance={appearance} onClick={() => setReplacing(true)} {...restoreFocus}>
         Replace API key
       </Button>
       <ReplaceKeyDialog
@@ -454,14 +457,14 @@ function ReplaceKeyDialog({
     mutationFn: (key: string) => api.updateModelEndpoint(endpoint.id, { apiKey: key }),
     onSuccess: async (updated) => {
       await queryClient.invalidateQueries({ queryKey: ['model-endpoints'] })
+      if (bedrock) await queryClient.invalidateQueries({ queryKey: ['bedrock-keys'] })
       onReplaced(
         company
           ? keyReplacedMessage(updated, company)
           : bedrock
           ? updated.status === 'pending' && updated.access.evaluation === 'notEvaluated'
-            ? `Stored the new key for ${endpoint.name}. MOSAIC doesn't check keys with AWS, so ` +
-              'the next authorized request through a publication or model pool tells whether AWS accepts it. API ' +
-              'Management picks it up within four hours.'
+            ? `Stored the new key for ${endpoint.name}. The API key section shows what's known about ` +
+              'each gateway and AWS.'
             : `Stored the new key for ${endpoint.name}, but MOSAIC found a problem with it. Its ` +
               'Access card says what.'
           : updated.access.canRead
@@ -531,9 +534,9 @@ function ReplaceKeyDialog({
               ) : bedrock ? (
                 <Text size={200} className={styles.muted}>
                   MOSAIC stores the new key as the next version of the same Key Vault secret and
-                  never shows it again. It doesn&apos;t send the key to AWS. API Management picks it
-                  up within four hours, so keep the old key working until then, and delete it in
-                  AWS afterwards.
+                  never shows it again. It asks each gateway to read the key now, and sends it to AWS
+                  only when you choose Check key. A gateway can take up to four hours, so keep the old
+                  key working until this page says each one has read it.
                 </Text>
               ) : (
                 <Text size={200} className={styles.muted}>
@@ -647,6 +650,7 @@ export function DeclaredDeploymentsCard({
             <Text size={200} className={styles.muted}>
               You declared these by model ID. Each can be published on its own
               {poolable ? ' or in a model pool.' : ". Model pools can't use them yet."}
+              {` Model discovery shows what ${company} lists.`}
             </Text>
           ) : external ? (
             <Text size={200} className={styles.muted}>
@@ -722,7 +726,7 @@ export function DeclaredDeploymentsCard({
                       {deployment.modelVersion ? ` · ${deployment.modelVersion}` : ''}
                     </TableCell>
                     <TableCell role="cell" data-label="API">{API_SHAPE_LABELS[deployment.apiShape]}</TableCell>
-                    <TableCell role="cell" data-label="Source">Declared, not discovered</TableCell>
+                    <TableCell role="cell" data-label="Source">{company ? <DeclaredByYou /> : 'Declared, not discovered'}</TableCell>
                     {showPools && (
                       <TableCell role="cell" data-label="Pools">
                         <DeploymentPoolsCell

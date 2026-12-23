@@ -5,6 +5,7 @@
 - [Verifying a real gateway](#verifying-a-real-gateway)
 - [Models outside Azure](#models-outside-azure)
 - [Pools and US-only models that set a field](#pools-and-us-only-models-that-set-a-field)
+- [Putting a policy back](#putting-a-policy-back)
 - [Verifying a promotion](#verifying-a-promotion)
 - [Verifying a self-hosted runtime](#verifying-a-self-hosted-runtime)
 - [Entra-backed center evidence](#entra-backed-center-evidence)
@@ -265,7 +266,7 @@ field to or that names a field twice.
 
 | Format | Check | Result |
 | --- | --- | --- |
-| OpenAI-compatible | Calls reach only the approved host | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
+| OpenAI-compatible | Calls reach only the approved host | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22). The request check changed later, and [ran on 23 December](#chat-request-check-proof-2026-12-23) |
 | OpenAI-compatible | The key can't be sent anywhere else | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
 | OpenAI-compatible | Token limits and usage | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22) |
 | OpenAI API | The three checks above, which it shares | [Confirmed, 22 December 2026](#compatible-chat-proof-2026-12-22), with the OpenAI-compatible policy |
@@ -336,24 +337,46 @@ before, and none had changed.
 documentation. Other tiers weren't tried, and the gateway held the key for the run instead of reading it
 from Key Vault.
 
+<a id="chat-request-check-proof-2026-12-23"></a>
+
+### The OpenAI-compatible request check, 23 December 2026
+
+After the two runs above, MOSAIC began to refuse
+[field names written in another case](model-endpoints.md#openai-compatible-endpoints), such as a second
+`Content`. `scripts\verify_compatible_chat.py --provider openAi`, at commit `9b05cf3`, then ran against the
+same Developer-tier gateway from 15:19 to 15:24 UTC, with the pretend model behind it. API Management
+accepted the policy with the new check:
+
+| What was sent | What the gateway did |
+| --- | --- |
+| A message with a second `Content`, a text part with a second `Type`, an image with a second `URL`, and a tool with a second `Type` | Each got a `400`, and none reached the model |
+| The six kinds of bad call from [22 December](#compatible-chat-proof-2026-12-22) | It refused each again, and none reached the model |
+| An ordinary call with an image, a tool, and an earlier answer sent back with its unused fields | It arrived unchanged as text |
+
+The streaming, redirect, token and streamed-usage steps passed again. The certificate step was skipped.
+The run used the policy for the OpenAI API. OpenAI-compatible endpoints get the same request check.
+
+Afterward, everything it added was gone. The gateway and its resource group held the same 60 items as
+before, and none had changed.
+
+**What this doesn't show.** No server that ignores case was called, so what one would do with a second
+field comes from its code and documentation. The run sent four of the shapes the new check refuses, and
+offline tests cover the rest. Other tiers weren't tried.
+
+**Changed since.** After this run, MOSAIC also began to refuse a message whose `content` is a number or
+`true`/`false`. No gateway has run that part yet. The script now sends one such call, so its next run
+covers it.
+
 ## Pools and US-only models that set a field
 
-**Not run.** A pool can set `model` in a request, and US-only processing sets `inference_geo`
-([ADR 0024](adr/0024-model-pools.md#setting-a-field-in-a-request-body)). Offline tests run the same
-expressions as C# with the real JSON library, but no gateway has run them yet. Use a non-production
-gateway and a backend that returns the body it received. No model has to run, so nothing is billed for
-tokens. Record each result here with its date.
+A pool can set `model` in a request, and US-only processing sets `inference_geo`
+([ADR 0024](adr/0024-model-pools.md#setting-a-field-in-a-request-body)). **Five of the six checks below
+passed on a real gateway on 23 December 2026, and the last one failed:** a valid 10 MB request was refused.
 
-**A related expression has run.** Streamed calls to the OpenAI API find their field with the same code,
-`walk_fields`, and a gateway [ran that on 23 December 2026](#openai-stream-usage-proof-2026-12-23). It
-bears on two of the checks below, for that expression only:
-
-- **The policy is accepted:** API Management saved the policy, and its `for` and `while` loops ran.
-- **A refused body:** a call that named `stream` twice, in either order, got a `400` and never reached the
-  backend.
-
-Pools and US-only processing also cut the field out and put the body back together, in `rest_of_body`.
-That run didn't use it, so every check below still has to be run for them:
+`scripts\verify_pool_body.py` runs them. It needs a non-production gateway, and puts a pool in front of
+an API that returns the body it received. No model runs, so nothing is billed for tokens. Without `--run`
+it only reads. With it, it adds items named `mosaic-proof-body`, removes them, and compares everything
+else on the gateway before and after.
 
 | Check | What to look for |
 | --- | --- |
@@ -362,14 +385,140 @@ That run didn't use it, so every check below still has to be run for them:
 | The policy is accepted | API Management saves the policy, and its `for` and `while` loops run |
 | A retry | When the first member answers `429`, the second gets its own model and the same text. After a member that requires US processing, the next one gets the caller's own `inference_geo`, or none |
 | A refused body | A request that names `model` twice gets a `400` and never reaches the backend |
-| A large body | The time and gateway memory for a request of about 10 MB, such as one with an image in it |
+| A large body | A request of about 10 MB, such as one with an image in it, arrives as sent, with its time and the gateway's load |
+
+### Results, 23 December 2026
+
+The script, at commit `139346c2`, ran against a Developer-tier gateway from 14:44 to 14:46 UTC, with the
+policy MOSAIC writes at `8dfdfd0`:
+
+| Check | Result |
+| --- | --- |
+| The old behavior | **Confirmed.** The timestamp message arrived rewritten |
+| The policy is accepted | **Confirmed.** API Management saved the fragment and the API policy, and the loops ran |
+| The fix | **Confirmed.** The same message, `1.10`, `1.0`, escapes and unusual spacing arrived as sent, with `model` first and last in the body |
+| A retry | **Confirmed.** After a `429`, the second member got its own model and the same text. A member that requires US processing got `us`, and the next one got the caller's own `inference_geo`, or none |
+| A refused body | **Confirmed.** A body that named `model` twice got a `400`, in either order. The gateway's log has a record of each, and neither reached the backend |
+| A large body | **Failed.** A valid 10 MB request got a `400` after 10.6 seconds and never reached the backend |
+
+**The large body.** The gateway's log has no error for that call, and the answer was as long as the one
+MOSAIC's own check gives. So the check refused a body it should have let through. Why isn't known yet, and
+neither is the size at which it starts. The check went through the body a character at a time, which took a
+quarter of a second on a workstation. Streamed calls to the OpenAI API go through the body the same way and
+haven't been tried with a large one. The gateway's capacity metric read 0% throughout, so it says nothing
+about the cost. The next section measures it. The check has been made faster since.
+
+**The two refused bodies.** The script only counts refusals, and the large body was refused too, so its own
+check couldn't show this. Each call's record was read from the log after the run. Three calls got a `400`, and
+none has a backend status. Two of them took 0 ms and came just before the one that took 10.6 seconds, which is
+the order the script sends them in. The log keeps no body or label, so the match is by order and time.
+
+**A pool with one deployment for each model.** An earlier run, at 14:38 UTC, stopped before any call.
+API Management refused to save a pool policy in which no model could be retried: `backend section allows
+only one policy to be specified`. MOSAIC wrote that policy for a pool whose models have one active
+deployment each, so such a pool couldn't be published. MOSAIC now always puts those steps inside one
+`retry`. The gateway accepted that form for a pool that can retry. A pool that can't hasn't been tried on
+a real gateway since the fix.
+
+After both runs, everything the script added was gone. The gateway held the same 32 items as before, and
+none had changed.
+
+**What this doesn't show.** No provider or model was called, and other tiers weren't tried. US-only
+processing on a published model outside a pool uses the same code, but wasn't run on its own.
+
+### How large a request the check can read
+
+`scripts\measure_body_size.py` sends bodies of several sizes through the policy from before the check and
+today's, and keeps every answer. It uses the same temporary items, and removes them.
+
+Two runs on 23 December 2026 used the same Developer-tier gateway. The first, from 15:51 to 15:53 UTC, timed
+the check as it was then, which read every character. The second, from 16:58 to 17:01 UTC, ran at commit
+`e703eecb` and timed today's check, which searches for the next character that matters. These are the seconds
+of the gateway's own work, without sending or receiving. The times without a check are from the second run.
+In the first, the 10 MB image took 0.42:
+
+| Body | No check, one call | Every character, one call | Today's check, middle of five calls | Today's check, lowest to highest |
+| --- | --- | --- | --- | --- |
+| Image, 256 KB | under 0.01 | 0.04 | 0.01 | 0.01 every time |
+| Image, 1 MB | 0.03 | 0.28 | 0.03 | 0.02 to 0.61 |
+| Image, 2 MB | 0.03 | 1.28 | 0.18 | 0.14 to 0.60 |
+| Image, 4 MB | 0.06 | 2.45 | 0.44 | 0.35 to 0.47 |
+| Image, 10 MB | 0.12 | 6.83 | 1.54 | 1.09 to 1.69 |
+| Source code, 4 MB | 0.09 | 1.86 | 1.08 | 0.78 to 1.65 |
+
+**Every request in both runs arrived.** In the second, a 10 MB image took 3.8 to 4.8 seconds from end to end
+through today's check, and 2.8 without one. The first run also timed a variant that searched only inside
+strings, which isn't what MOSAIC publishes. It took 1.03 seconds for the 10 MB image and 1.69 for the source
+code, once each.
+
+After both runs, everything the script added was gone, and the gateway's other 32 items hadn't changed.
+
+**What this doesn't show.**
+
+- **Why one 10 MB request was refused earlier that day.** It took 10.6 seconds, and it hasn't happened again. In
+  the first run the same check read the same size in 9.4 seconds from end to end. A limit near 10 seconds would
+  fit both, but that's a guess from two calls.
+- **What a caller gets when a check stops partway.** It should be a `500`, with a trace that says where it
+  stopped. No check stopped, so only offline tests show that.
+- **Other tiers, or a gateway under load.** The columns are also from runs an hour apart.
+
+## Putting a policy back
+
+**[Confirmed on one gateway, 23 December 2026](#policy-round-trip-proof-2026-12-23).** If an apply fails,
+MOSAIC could put back the policy that was live by writing the text it read before it started. That works
+only if API Management accepts the text it returned and then returns the same text again.
+`scripts\verify_policy_round_trip.py` checks that on a real gateway:
+
+| Check | What has to happen |
+| --- | --- |
+| `modelRoundTrip`, `poolRoundTrip` | A governed model's policy, and a governed pool's, are saved and read. A policy that refuses every call replaces each one, then the text that was read goes back. API Management accepts it, and a second read equals the first, character for character |
+| `refusal` | API Management refuses a fragment that can't compile. Under a new name it keeps nothing, and as an update it leaves the previous fragment as it was |
+
+It calls no model and no API. It writes two APIs, three backends and two policy fragments, tries a third
+fragment that should be refused, and deletes them all. Every name starts with `mosaic-proof-recovery`, and
+it refuses to start if one exists. The APIs have no operations and no subscription, so nobody can call
+them, and the backends' address can't exist. If the gateway has MOSAIC's budget lists, the temporary
+policies refer to them, and the script never changes them.
+
+Use a non-production gateway. Sign in with `az login` as someone who can write to it. Without `--run`, the
+script only reads:
+
+```powershell
+python scripts\verify_policy_round_trip.py --gateway <api-management-resource-id>
+python scripts\verify_policy_round_trip.py --gateway <api-management-resource-id> --run --report result.json
+```
+
+If it's killed before it finishes, run it with `--remove` in place of `--run`. The report has no policy
+text and no identifiers, but what it prints can contain them. Record each result here with its date.
+
+<a id="policy-round-trip-proof-2026-12-23"></a>
+
+### Putting a policy back, 23 December 2026
+
+`scripts\verify_policy_round_trip.py`, at commit `097c0d3`, ran against one non-production API Management
+gateway on the Developer tier, from 15:28 to 15:33 UTC. All three checks passed:
+
+| Check | What the gateway did |
+| --- | --- |
+| `modelRoundTrip` | It returned the governed model's policy laid out differently, but otherwise the same. It accepted that text back, and a second read equalled the first, character for character. That took 10 seconds from the policy that refuses every call |
+| `poolRoundTrip` | The same for a governed pool's policy, in 16 seconds |
+| `refusal` | It refused a fragment that can't compile, with the code `ValidationError`. Under a new name that took 15 seconds, and nothing was kept. As an update to a live fragment, it left the previous one unchanged |
+
+- **Removal took more than one try.** Some sign-in requests timed out, and API Management briefly refused to
+  delete two backends because a deleted API's policy still used them. The script's later tries removed
+  everything it had written.
+- **The gateway had only some of MOSAIC's budget lists.** The policies referred to those, and held an empty
+  list in place of each of the others.
+
+**What this doesn't show.** It was one gateway on one tier. No call went through a policy that was put back,
+so this shows that API Management saves and returns the text, not how soon or how well it serves it.
 
 ## Policies that check a body for repeated names
 
 **Not run.** A policy that decides from a request's body first refuses one that names a field twice
 ([ADR 0024](adr/0024-model-pools.md#checking-a-body-before-deciding-from-it)). Offline tests run the policy's
 own C# beside the real JSON library, but no gateway has run it. It's the first MOSAIC expression to use
-`Stack`, `HashSet`, `StringComparer` and an array of characters. The first three are on
+`Stack`, `HashSet`, `StringComparer` and an array of characters that it fills in. The first three are on
 [Microsoft's list of allowed types](https://learn.microsoft.com/azure/api-management/api-management-policy-expressions#CLRTypes),
 and so is `Char`.
 
@@ -424,12 +573,45 @@ writes the report that MOSAIC records as evidence. It has three stages:
 
 [Self-hosted gateways](self-hosted-gateways.md#run-the-verifier) covers its flags and tokens, and the
 [runbook](e2e/runbook.md#prove-a-self-hosted-gateway) covers a disposable fixture. Record live results
-in the [proof record](e2e/self-hosted-proof.md), which currently says that nothing has been run.
+in the [proof record](e2e/self-hosted-proof.md).
+
+<a id="self-hosted-gateway-proof-2026-12-23"></a>
+
+### Azure OpenAI and MCP, 23 December 2026
+
+`scripts\verify_self_hosted_runtime.py` ran against one self-hosted gateway on a temporary AKS cluster,
+from 12:51 to 14:01 UTC. Its parent was a Developer-tier service in Azure Commercial. MOSAIC, at commits
+`93264ca` to `ab66bb0`, published one Azure OpenAI chat model and one MCP server to it. Every stage
+passed for both:
+
+| What was checked | What the real gateway did |
+| --- | --- |
+| Who gets in | It refused callers with no token, a MOSAIC token or no grant. It served a second person only after their grant was applied |
+| The Azure-managed gateway | It refused both APIs |
+| Calls | It served ordinary and streamed chat calls, and listed and called MCP tools, with its own identity |
+| Limits | It refused calls over all four limits on the model, and over the call limit on the MCP server |
+| Budgets | It refused calls within 12 seconds of MOSAIC blocking a budget, and served them again after the block was cleared |
+| Usage | Azure Monitor and MOSAIC both counted 51 model calls and 1,095 tokens |
+| Revoking while cut off from Azure | It kept serving the revoked caller for all 10 minutes, then refused them within 6 seconds of reconnecting |
+| Unpublishing | Former callers were refused. Only what MOSAIC had created was removed, apart from its shared budget lists |
+| Publishing again | It first answered `404` for the model. After the fix, it had the model and the MCP server again within seconds, and refused callers while they were closed |
+
+**What this doesn't show.** These come from Microsoft's documentation, the code or offline tests, not from
+this run:
+
+- How the gateway behaves if it restarts while it's cut off from Azure.
+- What Premium tier or several replicas do. Microsoft documents that each gateway counts its own limits.
+- How MOSAIC recovers if it stops partway through attaching an API. Offline tests cover a lost answer from
+  Azure, not every point in between.
+- The rule that an MCP server is published only with its own audience, which was merged after the run.
+
+The [proof record](e2e/self-hosted-proof.md) has each step, the versions, and what else wasn't covered.
 
 ### Self-hosted model servers
 
 Apply stays off for [vLLM and NVIDIA NIM servers](self-hosted-models.md) until a real self-hosted gateway
-has shown each of these. The checks above don't count, because they ran on a gateway Azure runs, calling a
+has shown each of these. The run above doesn't count, because its model was Azure OpenAI. Neither do the
+[checks for models outside Azure](#models-outside-azure), which ran on a gateway Azure runs, calling a
 public address. **None has been run.**
 
 | Check | What has to be shown | Needed for |

@@ -2,15 +2,23 @@ import structlog
 from azure.core import MatchConditions
 from azure.cosmos import exceptions
 
+from mosaic_api.bedrock_key_lifecycle import BedrockKeyRecord
 from mosaic_api.domain import (
     AuditEvent,
     CredentialReference,
     ModelEndpoint,
     ModelEndpointSyncRun,
+    bedrock_key_id,
 )
 from mosaic_api.errors import ConflictError
 from mosaic_api.model_deployments import ModelDeploymentPlan, ModelDeploymentRun
-from mosaic_api.model_lifecycle import DiscoveryRow, LifecycleRecord, SavedProposalContext
+from mosaic_api.model_lifecycle import (
+    LIFECYCLE_ENTITY_TYPES,
+    DeletedLists,
+    DiscoveryRow,
+    LifecycleRecord,
+    SavedProposalContext,
+)
 from mosaic_api.repositories.cosmos import BatchOperation
 from mosaic_api.repositories.cosmos_endpoint_state import CosmosEndpointStateBase
 from mosaic_api.repositories.observation_writes import MODEL_ENDPOINT_AUTHORED_FIELDS
@@ -18,6 +26,7 @@ from mosaic_api.repositories.observation_writes import MODEL_ENDPOINT_AUTHORED_F
 logger = structlog.get_logger()
 
 SYNC_RUN_ENTITY_TYPE = "modelEndpointSyncRun"
+BEDROCK_KEY_ENTITY_TYPE = "bedrockKeyLifecycle"
 
 
 class CosmosModelEndpointRepository(CosmosEndpointStateBase):
@@ -109,6 +118,14 @@ class CosmosModelEndpointRepository(CosmosEndpointStateBase):
         await self._delete_runs_for_endpoint(
             ModelEndpointSyncRun, SYNC_RUN_ENTITY_TYPE, endpoint.tenant_id, endpoint.id
         )
+        # An endpoint's ID comes from its host, so one registered again would find this record, and
+        # with it a renewal nobody turned on.
+        try:
+            await self._sync.delete_item(
+                item=bedrock_key_id(endpoint.id), partition_key=endpoint.tenant_id
+            )
+        except exceptions.CosmosResourceNotFoundError:
+            pass
         await self._mutate(
             endpoint,
             endpoint.id,
@@ -128,6 +145,48 @@ class CosmosModelEndpointRepository(CosmosEndpointStateBase):
         await self._desired.upsert_item(self._document(credential))
         await self._audit.upsert_item(self._document(audit_event))
         return credential
+
+    async def get_bedrock_key(
+        self, tenant_id: str, endpoint_id: str
+    ) -> BedrockKeyRecord | None:
+        return await self._read_run(BedrockKeyRecord, tenant_id, bedrock_key_id(endpoint_id))
+
+    async def list_bedrock_keys(self, tenant_id: str) -> list[BedrockKeyRecord]:
+        return await self._query_runs(
+            BedrockKeyRecord, BEDROCK_KEY_ENTITY_TYPE, tenant_id, "", []
+        )
+
+    async def save_bedrock_key(
+        self, record: BedrockKeyRecord, audit_event: AuditEvent | None = None
+    ) -> BedrockKeyRecord:
+        message = "The key's record changed; reload it and try again"
+        try:
+            if audit_event is not None:
+                operation: BatchOperation = (
+                    self._replace_operation(record) if record.etag is not None
+                    else ("create", (self._document(record),))
+                )
+                responses = await self._execute_batch(
+                    [operation, ("create", (self._document(audit_event),))],
+                    audit_event,
+                    message,
+                    source=self._sync,
+                )
+                return self._model(BedrockKeyRecord, responses[0]["resourceBody"])
+            if record.etag is None:
+                item = await self._sync.create_item(self._document(record))
+            else:
+                item = await self._sync.replace_item(
+                    item=record.id, body=self._document(record),
+                    etag=record.etag, match_condition=MatchConditions.IfNotModified,
+                )
+        except (
+            exceptions.CosmosAccessConditionFailedError,
+            exceptions.CosmosResourceExistsError,
+            exceptions.CosmosResourceNotFoundError,
+        ):
+            raise ConflictError(message) from None
+        return self._model(BedrockKeyRecord, item)
 
     async def save_endpoint_sync_run(self, run: ModelEndpointSyncRun) -> ModelEndpointSyncRun:
         await self._save_run(run)
@@ -226,6 +285,28 @@ class CosmosModelEndpointRepository(CosmosEndpointStateBase):
             SavedProposalContext, "modelProposalContext", tenant_id, " AND c.endpointId = @id",
             [{"name": "@id", "value": endpoint_id}],
         )
+
+    async def delete_lifecycle(self, tenant_id: str, endpoint_id: str) -> DeletedLists:
+        items = self._sync.query_items(
+            query=(
+                "SELECT c.id, c.entityType FROM c WHERE c.tenantId = @tenantId "
+                "AND c.endpointId = @id AND ARRAY_CONTAINS(@types, c.entityType)"
+            ),
+            parameters=[
+                {"name": "@tenantId", "value": tenant_id},
+                {"name": "@id", "value": endpoint_id},
+                {"name": "@types", "value": list(LIFECYCLE_ENTITY_TYPES)},
+            ],
+            partition_key=tenant_id,
+        )
+        kinds: list[str] = []
+        for record in [item async for item in items]:
+            try:
+                await self._sync.delete_item(item=record["id"], partition_key=tenant_id)
+            except exceptions.CosmosResourceNotFoundError:
+                continue
+            kinds.append(record["entityType"])
+        return DeletedLists(kinds.count("modelDiscoveryRun"), kinds.count("modelProposalContext"))
 
     async def save_lifecycle(
         self, records: list[LifecycleRecord], audit: AuditEvent | None = None

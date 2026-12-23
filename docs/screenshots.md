@@ -24,6 +24,10 @@ one new version with three cost centers. It does not deploy, apply, grant, or ca
 The Government shot reads the fictional Azure Government account the same way, with one version
 arriving. Its catalog is invented, and doesn't say which models Azure Government offers.
 
+The model-list shots use the fictional Claude endpoint and a stand-in for Anthropic's list, with invented
+models and dates. The demo has no client that could reach Anthropic. They turn reading on and read the
+list twice, so one model is new and one gains a retirement date. **Check key** is still never chosen.
+
 The new-models shots use the real onboarding service over the same fictional accounts. It finds the
 models, applies two policies and prepares two plans. One finished plan is recorded, not run: deploying
 and publishing another model would change the figures on every other page. The reads are dated to a
@@ -478,8 +482,11 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-register-bedrock-government` | Console | The same tab for **Azure Government gateways**, with a connection, a GovCloud host and an Azure Government Key Vault secret, filled in and never submitted | Light | Register Bedrock for Azure Government |
 | `console-register-anthropic` | Console | `/models?register=1`, **Anthropic API** tab with a pasted, masked key and two model IDs, filled in and never submitted | Light | Register the Anthropic API |
 | `console-anthropic-endpoint` | Console | `/models?tab=endpoints`, fictional Claude research endpoint saved through the loopback demo API, with **Check key** never chosen and US processing required | Dark | Anthropic API endpoint |
+| `console-model-list-turn-on` | Console | The fictional Claude endpoint → **Model discovery**, asked to turn on reading Anthropic's model list and not yet confirmed | Light | Read a provider's model list |
+| `console-model-list` | Console | The same page after two reads of an invented list, with listed and declared models, a new one and a retirement date | Light | Listed and declared models |
 | `console-register-openai` | Console | `/models?register=1`, **OpenAI API** tab with the Europe region, a pasted, masked key and two model IDs, filled in and never submitted | Light | Register the OpenAI API |
 | `console-register-openai-mobile` | Console | The same OpenAI registration at 390px | Dark | Register the OpenAI API on a phone |
+| `console-bedrock-key` | Console | `/models?tab=endpoints`, fictional Bedrock endpoint saved through the loopback demo API, its **API key** section with renewal on and the five proofs open; the demo's own stand-in answers for AWS | Light | Bedrock API key |
 | `console-register-vertex` | Console | `/models?register=1`, **Google Vertex AI**, the data-leaves-Azure warning and fictional sign-in fields; never submitted | Light | Register Google Vertex AI |
 | `console-register-vertex-mobile` | Console | The same Vertex registration at 390px | Dark | Register on a phone |
 | `console-register-custom-chat` | Console | `/models?register=1`, **OpenAI compatible**, the data-leaves-Azure warning, an address with a base path, an exact model ID and a Key Vault reference; never submitted | Light | Register an OpenAI-compatible endpoint |

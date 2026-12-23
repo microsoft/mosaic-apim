@@ -384,6 +384,32 @@ and forward both. Review and apply each of these once to close that:
 
 A governed Azure OpenAI model that gets a body which isn't JSON now answers `400` instead of `403`.
 
+Checking a request takes the gateway time, and more for a larger one: 1 to 2 seconds for a 10 MB image on a
+Developer-tier gateway, and usually under 0.05 seconds for 1 MB or less.
+[The measurements](verification.md#how-large-a-request-the-check-can-read) have the details. If the gateway
+can't finish checking a request, the caller gets a `500` and the gateway's log says where it stopped.
+
+If you run MOSAIC from `development` and applied one of these since 22 December 2026, apply it again after
+you update. Until then the gateway keeps an earlier check that took about 7 seconds for that image.
+
+### Publish pools that have no second deployment
+
+In v0.1.0, v0.2.0 and v0.3.0, API Management refuses the policy of a pool in which no model can be
+retried. The error says `backend section allows only one policy to be specified`. That's a pool where
+every model has one active deployment, or one with its retries set to 0. Draining a pool down to one
+deployment for every model causes it too.
+
+What you see depends on the pool:
+
+- One without governed access goes back to `rolledBack`.
+- **One with governed access ends as `failed`, and every call to it gets a `403`,** even if it worked
+  before. Its keys are suspended.
+
+After the upgrade, review and apply such a pool again. If you can't upgrade yet, keep two active
+deployments on at least one of the pool's models, with retries at 1 or more, and apply that.
+
+A pool that could already retry keeps the policy it has, so it doesn't need applying again for this.
+
 ### Review MCP servers that sign in with managed identity
 
 Since December 2026, MOSAIC signs in to an MCP server only with
@@ -567,6 +593,11 @@ Earlier internal-managed-group cost centers have an explicit
 [old-MVP reconfiguration boundary](development.md#cost-center-development-and-old-mvp-data), not a
 production migration or silent member copy. An old image cannot undo real Entra membership edits
 or copied keys. Recreating records, moving charges to General, or deleting data is not rollback.
+
+An API from before [Bedrock key renewal](model-endpoints.md#renew-a-bedrock-key-automatically) ignores
+its records and renews nothing. A key MOSAIC made works for 12 hours at most. After a downgrade, paste a
+key on each endpoint that had **Renew automatically** on. That API takes keys of up to 512 characters, so
+a short-term key made from an AWS role doesn't fit and a long-term key does.
 
 ### Restore state only through a separate recovery procedure
 

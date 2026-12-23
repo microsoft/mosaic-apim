@@ -126,7 +126,7 @@ from mosaic_api.integrations.body_fields import (
     AMBIGUOUS_BODY,
     BODY_DETAILS,
     REPEATED_NAMES,
-    SCAN_FAULT,
+    UNFINISHED_BODY,
     append_body,
     append_refusal,
     append_rest_of_body,
@@ -218,8 +218,8 @@ AMBIGUOUS_REQUEST_BODY = json.dumps(
 REPEATED_NAMES_BODY = json.dumps(
     {"error": {"code": "InvalidRequest", "message": REPEATED_NAMES}}, separators=(",", ":")
 )
-SCAN_FAULT_BODY = json.dumps(
-    {"error": {"code": "GatewayFault", "message": SCAN_FAULT}}, separators=(",", ":")
+UNFINISHED_REQUEST_BODY = json.dumps(
+    {"error": {"code": "GatewayError", "message": UNFINISHED_BODY}}, separators=(",", ":")
 )
 UNAVAILABLE_BODY = (
     '{"error":{"code":"ModelUnavailable","message":"The model is busy or unavailable. '
@@ -513,7 +513,9 @@ def _fragment(
     _authenticate(fragment, shape, routes, azure_cloud=azure_cloud)
     if body_routed(shape):
         append_scan(fragment)
-        append_scan_refusals(fragment, refused=REPEATED_NAMES_BODY, fault=SCAN_FAULT_BODY)
+        append_scan_refusals(
+            fragment, refused=REPEATED_NAMES_BODY, unfinished=UNFINISHED_REQUEST_BODY
+        )
     ET.SubElement(
         fragment, "set-variable", {"name": MODEL_VARIABLE, "value": _requested_model(shape)}
     )
@@ -610,7 +612,12 @@ def _check_body(inbound: ET.Element, shape: str, routes: Sequence[PoolRoute]) ->
         variables[US_BODY_VARIABLE] = {**model, **US_PROCESSING_FIELDS}
     for name, fields in variables.items():
         append_rest_of_body(inbound, name, fields)
-    append_refusal(inbound, list(variables), AMBIGUOUS_REQUEST_BODY)
+    append_refusal(
+        inbound,
+        list(variables),
+        ambiguous=AMBIGUOUS_REQUEST_BODY,
+        unfinished=UNFINISHED_REQUEST_BODY,
+    )
 
 
 def _attempt_body(parent: ET.Element, target: PoolTarget) -> None:
@@ -650,6 +657,22 @@ def _describe_body_check(facets: Sequence[PolicyFacet]) -> list[PolicyFacet]:
         managed_by_mosaic=True,
     )
     return [check, *kept]
+
+
+def _most_attempts(routes: Sequence[PoolRoute]) -> int:
+    return max(route.attempts for route in routes)
+
+
+def _describe_single_attempts(facets: Sequence[PolicyFacet]) -> None:
+    """Say that a pool whose models all have one attempt never retries, though it has a retry."""
+
+    for facet in facets:
+        if facet.element == "retry":
+            facet.summary = "Sends each request once, because no model has a second attempt."
+            facet.details = [
+                "API Management takes only one rule in this section, so MOSAIC puts the steps "
+                "inside a retry whose condition is never met.",
+            ]
 
 
 def _chained(routes: Sequence[PoolRoute]) -> bool:
@@ -808,8 +831,6 @@ def _api_policy(
 
     # No <base/> here: an inherited forward-request would send each request a second time.
     backend = ET.SubElement(policies, "backend")
-    container = backend
-    most = max(route.attempts for route in routes)
     attempt_number = _int_variable(ATTEMPT_VARIABLE, 0)
     balanced = _int_variable(BALANCED_VARIABLE, 0)
     # Whether a route's backend pool hands its remaining attempts on to the targets after it.
@@ -822,21 +843,22 @@ def _api_policy(
         # A fallback chain has no backend pool. A member whose breaker is open answers 503 itself,
         # and the request moves on to the next member as it would after any cascading failure.
         exhausted = ""
-    if most > 1:
-        container = ET.SubElement(
-            backend,
-            "retry",
-            {
-                "condition": (
-                    f"@(context.Response != null && ({_status_condition(statuses)}) && "
-                    f"{exhausted}"
-                    f"{attempt_number} < {_int_variable(ATTEMPTS_VARIABLE, 1)})"
-                ),
-                "count": str(most - 1),
-                "interval": "0",
-                "first-fast-retry": "true",
-            },
-        )
+    # API Management takes only one policy in the backend section, so the steps of an attempt are
+    # always inside a retry. A model with one attempt has made it by the time the condition is read.
+    container = ET.SubElement(
+        backend,
+        "retry",
+        {
+            "condition": (
+                f"@(context.Response != null && ({_status_condition(statuses)}) && "
+                f"{exhausted}"
+                f"{attempt_number} < {_int_variable(ATTEMPTS_VARIABLE, 1)})"
+            ),
+            "count": str(max(1, _most_attempts(routes) - 1)),
+            "interval": "0",
+            "first-fast-retry": "true",
+        },
+    )
     ET.SubElement(
         container,
         "set-variable",
@@ -947,6 +969,8 @@ def render_pool_policy(
         *pool_facets(_anthropic(routes)),
     ]
     _describe_credentials(facets, shape)
+    if _most_attempts(routes) == 1:
+        _describe_single_attempts(facets)
     return PublicationPolicy(
         fragment_xml=fragment_xml,
         api_policy_xml=api_policy_xml,
@@ -1678,6 +1702,8 @@ def render_governed_pool_policy(
         application_role=application_role,
     )
     facets.extend(pool_facets(_anthropic(routes)))
+    if _most_attempts(routes) == 1:
+        _describe_single_attempts(facets)
     return PublicationPolicy(
         fragment_xml=fragment_xml,
         api_policy_xml=api_policy_xml,

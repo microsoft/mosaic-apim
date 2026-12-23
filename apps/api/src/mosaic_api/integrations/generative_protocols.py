@@ -97,6 +97,37 @@ CHAT_REFUSED_MESSAGE_FIELDS: tuple[str, ...] = (
     "attachments",
 )
 CHAT_IMAGE_PREFIXES: tuple[str, ...] = ("data:image/png;base64,", "data:image/jpeg;base64,")
+# What each small object in a chat request may hold. Some servers ignore case in names, as Go's JSON
+# reader does, and could take ``Type`` for the ``type`` the gateway checked. A name is here only if
+# a mainstream client sends it in ordinary use and no server acts on it unchecked: the OpenAI SDKs
+# have all of these but ``cache_control``, which LiteLLM keeps for servers other than OpenAI's.
+CHAT_PART_FIELDS: tuple[str, ...] = (
+    "type",
+    "text",
+    "image_url",
+    "prompt_cache_breakpoint",
+    "cache_control",
+)
+CHAT_IMAGE_FIELDS: tuple[str, ...] = ("url", "detail")
+# Nothing here depends on what a tool's ``function`` holds, so that has no list.
+CHAT_TOOL_FIELDS: tuple[str, ...] = ("type", "function", "cache_control")
+CHAT_TOOL_CHOICE_FIELDS: tuple[str, ...] = ("type", "function")
+CHAT_TOOL_CHOICE_FUNCTION_FIELDS: tuple[str, ...] = ("name",)
+# A message has no such list. Clients send an assistant message back with every field its server
+# gave it, and servers add their own. So only another spelling of a name the gateway reads is
+# refused.
+CHAT_READ_MESSAGE_FIELDS: tuple[str, ...] = ("content", *CHAT_REFUSED_MESSAGE_FIELDS)
+# The only letters outside ASCII that Go counts as another case of an ASCII one: the long s and the
+# Kelvin sign. .NET's comparison that ignores case doesn't.
+CASE_VARIANTS: dict[str, str] = {"\u017f": "s", "\u212a": "k"}
+
+
+def ignoring_case(name: str) -> str:
+    """The lower-case name a server that ignores case could read ``name`` as."""
+
+    for letter, plain in CASE_VARIANTS.items():
+        name = name.replace(letter, plain)
+    return name.lower()
 
 
 @dataclass(frozen=True)
@@ -595,19 +626,34 @@ def validate_request(
         for message in body["messages"]:
             if not isinstance(message, dict):
                 raise ValueError("Invalid chat message")
+            if any(
+                name not in CHAT_READ_MESSAGE_FIELDS
+                and ignoring_case(name) in CHAT_READ_MESSAGE_FIELDS
+                for name in message
+            ):
+                raise ValueError("Write chat message field names in their usual case")
             # Clients echo an assistant message back with its unused fields as null.
             if any(message.get(name) is not None for name in CHAT_REFUSED_MESSAGE_FIELDS):
                 raise ValueError("Audio/video/files are outside this chat contract")
             parts = message.get("content")
+            if parts is not None and not isinstance(parts, (str, list)):
+                raise ValueError("Chat content must be text or a list of parts")
             if isinstance(parts, list):
                 for part in parts:
-                    if not isinstance(part, dict) or part.get("type") not in {"text", "image_url"}:
+                    if (
+                        not isinstance(part, dict)
+                        or set(part) - set(CHAT_PART_FIELDS)
+                        or part.get("type") not in {"text", "image_url"}
+                        or (part["type"] == "text" and part.get("image_url") is not None)
+                    ):
                         raise ValueError(
                             "Only text and inline PNG/JPEG content parts are supported"
                         )
                     if part["type"] == "image_url":
                         image = part.get("image_url")
-                        url = image.get("url") if isinstance(image, dict) else None
+                        if not isinstance(image, dict) or set(image) - set(CHAT_IMAGE_FIELDS):
+                            raise ValueError("Unsupported field in an image part")
+                        url = image.get("url")
                         match = (
                             re.fullmatch(
                                 r"data:(image/png|image/jpeg);base64,([A-Za-z0-9+/=]+)", url
@@ -621,7 +667,10 @@ def validate_request(
                         images += 1
         tools = body.get("tools", [])
         if not isinstance(tools, list) or any(
-            not isinstance(tool, dict) or tool.get("type") != "function" for tool in tools
+            not isinstance(tool, dict)
+            or tool.get("type") != "function"
+            or set(tool) - set(CHAT_TOOL_FIELDS)
+            for tool in tools
         ):
             raise ValueError("Only application-executed function tools are supported")
         choice = body.get("tool_choice", "auto")
@@ -630,9 +679,9 @@ def validate_request(
             or (
                 isinstance(choice, dict)
                 and choice.get("type") == "function"
-                and set(choice) == {"type", "function"}
+                and set(choice) == set(CHAT_TOOL_CHOICE_FIELDS)
                 and isinstance(choice["function"], dict)
-                and set(choice["function"]) == {"name"}
+                and set(choice["function"]) == set(CHAT_TOOL_CHOICE_FUNCTION_FIELDS)
                 and isinstance(choice["function"]["name"], str)
             )
         ):

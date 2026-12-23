@@ -13,7 +13,7 @@ import hashlib
 import json
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from functools import lru_cache
@@ -24,6 +24,7 @@ from apim_double import _csharp_tokens, expression_error
 Scope = dict[str, Any]
 Node = Callable[[Scope], Any]
 _TYPES = {"string", "bool", "int", "char", "Jwt"}
+_JSON_TYPES: dict[str, type] = {"JObject": dict, "JArray": list}
 _IGNORE_CASE = "OrdinalIgnoreCase"
 _ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f"}
 
@@ -64,6 +65,21 @@ _TIMESTAMP = re.compile(
 )
 
 
+def _moment(text: str) -> tuple[datetime, str | None, str | None] | None:
+    """The time, fraction and zone of a string JSON.NET reads as a date, or nothing."""
+
+    found = _TIMESTAMP.fullmatch(text)
+    if found is None:
+        return None
+    day, hour, rest, fraction, zone = found.groups()
+    try:
+        # Midnight can be written as hour 24 of the day before.
+        moment = datetime.fromisoformat(day + ("00" if hour == "24" else hour) + rest)
+    except ValueError:
+        return None
+    return moment + timedelta(days=hour == "24"), fraction, zone
+
+
 def json_net_text(text: str) -> str:
     """What a string is once JSON.NET has read it and written it back, on a gateway set to UTC.
 
@@ -72,16 +88,10 @@ def json_net_text(text: str) -> str:
     22 December 2026. Its older ``/Date(0)/`` form isn't modelled.
     """
 
-    found = _TIMESTAMP.fullmatch(text)
+    found = _moment(text)
     if found is None:
         return text
-    day, hour, rest, fraction, zone = found.groups()
-    try:
-        # Midnight can be written as hour 24 of the day before.
-        moment = datetime.fromisoformat(day + ("00" if hour == "24" else hour) + rest)
-    except ValueError:
-        return text
-    moment += timedelta(days=hour == "24")
+    moment, fraction, zone = found
     if zone not in {None, "Z"}:
         minutes = int(zone[1:3]) * 60 + int(zone[3:].lstrip(":") or 0)
         offset = timedelta(minutes=-minutes if zone[0] == "-" else minutes)
@@ -127,6 +137,8 @@ class _Json:
 
     @property
     def kind(self) -> str:
+        if isinstance(self.value, str) and _moment(self.value):
+            return "Date"
         kinds = {type(None): "Null", bool: "Boolean", dict: "Object", list: "Array", str: "String"}
         return kinds.get(type(self.value), "Number")
 
@@ -134,6 +146,11 @@ class _Json:
         if not isinstance(self.value, dict):
             raise TypeError(f"{self.kind} has no member {name!r}")
         return _Json(self.value[name]) if name in self.value else None
+
+    def __iter__(self) -> "Iterator[_Json]":
+        if not isinstance(self.value, list):
+            raise TypeError(f"Only an array's items are modelled, not those of {self.kind}")
+        return (_Json(item) for item in self.value)
 
     def properties(self) -> list[_Named]:
         return [_Named({"Name": name}) for name in self.value]
@@ -189,6 +206,13 @@ def _index_of(text: str, wanted: str, how: str = "Ordinal") -> int:
     return text.casefold().find(wanted.casefold()) if how == _IGNORE_CASE else text.find(wanted)
 
 
+def _index_of_any(text: str, wanted: Sequence[str], start: int = 0) -> int:
+    if start > len(text):
+        raise ValueError("Specified argument was out of the range of valid values.")
+    found = re.compile(f"[{re.escape(''.join(wanted))}]").search(text, start)
+    return -1 if found is None else found.start()
+
+
 def _starts(text: str, wanted: str, how: str = "Ordinal") -> bool:
     return _index_of(text, wanted, how) == 0
 
@@ -198,6 +222,7 @@ _STRING: dict[str, Callable[..., Any]] = {
     "Contains": lambda text, wanted: wanted in text,
     "StartsWith": _starts,
     "IndexOf": _index_of,
+    "IndexOfAny": _index_of_any,
     "Substring": lambda text, start, size=None: (
         text[start:] if size is None else text[start : start + size]
     ),
@@ -205,7 +230,10 @@ _STRING: dict[str, Callable[..., Any]] = {
     "ToLowerInvariant": lambda text: text.lower(),
     "Replace": lambda text, old, new: text.replace(old, new),
 }
-_LIST: dict[str, Callable[..., Any]] = {"Contains": lambda items, wanted: wanted in items}
+_LIST: dict[str, Callable[..., Any]] = {
+    "Contains": lambda items, wanted: wanted in items,
+    "Any": lambda items, test: any(_truth(test(item)) for item in items),
+}
 _DICT: dict[str, Callable[..., Any]] = {
     "ContainsKey": lambda items, key: key in items,
     "GetValueOrDefault": lambda items, key, default="": _first(items, key, default),
@@ -245,7 +273,9 @@ _STATICS: Scope = {
     "StringComparer": _Named({"Ordinal": "Ordinal", _IGNORE_CASE: _IGNORE_CASE}),
     "Char": _Named({"IsWhiteSpace": str.isspace}),
     "JObject": _Named({"Parse": _Json.parse_object}),
-    "JTokenType": _Named({kind: kind for kind in ("Null", "Boolean", "Object", "Array", "String")}),
+    "JTokenType": _Named(
+        {kind: kind for kind in ("Null", "Boolean", "Object", "Array", "String", "Date")}
+    ),
     "BitConverter": _Named({"ToString": lambda data: data.hex("-").upper()}),
     "System": _Named(
         {
@@ -288,6 +318,7 @@ def _member(target: Any, name: str) -> Any:
             "HasValues": bool(target.value),
             "ToString": target.written,
             "Properties": target.properties,
+            "Any": lambda test: _LIST["Any"](target, test),
         }[name]
     if name == "Length" or (name == "Count" and isinstance(target, _Stack)):
         return len(target)
@@ -328,11 +359,28 @@ def _truth(value: Any) -> bool:
 def _added(left: Any, right: Any) -> Any:
     if isinstance(left, int) and isinstance(right, int):
         return left + right
+    if isinstance(left, str) and type(right) is int:
+        # C# writes a number after text as text.
+        right = str(right)
     return ("" if left is None else left) + ("" if right is None else right)
 
 
 def _cast(value: Any) -> Any:
     return value.value if isinstance(value, _Json) else value
+
+
+def _is(value: Any, kind: str) -> bool:
+    """Whether a value is a ``Jwt``, or JSON that JSON.NET holds as a ``JObject`` or ``JArray``."""
+
+    if kind == "Jwt":
+        return isinstance(value, Jwt)
+    return isinstance(value, _Json) and isinstance(value.value, _JSON_TYPES[kind])
+
+
+def _json_cast(value: Any, kind: str) -> Any:
+    if value is not None and not _is(value, kind):
+        raise TypeError(f"{value!r} isn't a {kind}")
+    return value
 
 
 def _joined(left: Node, right: Node, do: Callable[..., Any]) -> Node:
@@ -453,6 +501,11 @@ class _Parser:
         if self._take("try"):
             attempt = self.block()
             self._need("catch")
+            error: str | None = None
+            if self._take("("):
+                self._need("Exception")
+                error = self._next()
+                self._need(")")
             recover = self.block()
 
             def guarded(scope: Scope) -> None:
@@ -460,7 +513,9 @@ class _Parser:
                     attempt(scope)
                 except (_Return, _Break, _Continue):
                     raise
-                except Exception:
+                except Exception as raised:
+                    if error is not None:
+                        scope[error] = _Named({"Message": str(raised)})
                     recover(scope)
 
             return guarded
@@ -537,6 +592,12 @@ class _Parser:
     # -- expressions, loosest first --
 
     def expression(self) -> Node:
+        if self._peek(1) == "=" and self._peek(2) == ">":
+            given = self._next()
+            self._need("=")
+            self._need(">")
+            body = self.expression()
+            return lambda scope: lambda item: body({**scope, given: item})
         test = self._either()
         if not self._take("?"):
             return test
@@ -570,8 +631,11 @@ class _Parser:
     def _compare(self) -> Node:
         left = self._sum()
         if self._take("as"):
-            self._next()
-            return left
+            wanted = self._next()
+            return lambda scope: value if _is(value := left(scope), wanted) else None
+        if self._take("is"):
+            kind = self._next()
+            return lambda scope: _is(left(scope), kind)
         for symbol, compare in _COMPARISONS:
             if self._take(*symbol):
                 return _joined(left, self._sum(), compare)
@@ -598,6 +662,9 @@ class _Parser:
             self._next()
             operand = self._unary()
             return lambda scope: not _truth(operand(scope))
+        if self._take("-"):
+            operand = self._unary()
+            return lambda scope: -operand(scope)
         if self._peek() == "(" and self._peek(1) in _TYPES and self._peek(2) == ")":
             kind = self._peek(1)
             self._at += 3
@@ -605,6 +672,11 @@ class _Parser:
             if kind == "char":
                 return lambda scope: chr(operand(scope))
             return lambda scope: _cast(operand(scope))
+        if self._peek() == "(" and self._peek(1) in _JSON_TYPES and self._peek(2) == ")":
+            kind = self._peek(1)
+            self._at += 3
+            json_operand = self._unary()
+            return lambda scope: _json_cast(json_operand(scope), kind)
         return self._postfix(self._primary())
 
     def _arguments(self, end: str) -> list[Node]:
@@ -634,7 +706,7 @@ class _Parser:
             return value
         token = self._next()
         if token == "new":
-            kind = self._next()
+            kind = "" if self._peek() == "[" else self._next()
             if kind in {"Stack", "HashSet"}:
                 while self._peek() != "(":
                     self._next()
@@ -646,7 +718,7 @@ class _Parser:
                     "String": lambda letters, start, size: _text(letters[start : start + size]),
                 }[kind]
                 return lambda scope: make(*(value(scope) for value in given))
-            if kind == "char":
+            if kind == "char" and self._peek(1) != "]":
                 self._need("[")
                 room = self.expression()
                 self._need("]")
@@ -734,6 +806,8 @@ class Answer:
     message: str = ""
     # The request body as the steps that ran left it.
     forwarded: str = ""
+    # Every trace before a refusal, exactly as it was written.
+    messages: list[str] = field(default_factory=list)
 
     @property
     def allowed(self) -> bool:
@@ -772,6 +846,7 @@ def run_policy(
             "Variables": variables,
             # Only a self-hosted gateway's traces name the call and the gateway.
             "RequestId": "call-1",
+            "Elapsed": _Named({"TotalMilliseconds": 0}),
             "Deployment": _Named({"Gateway": _Named({"Id": call.gateway})}),
             "Operation": _Named({"Id": call.operation}),
             "Subscription": (
@@ -792,6 +867,7 @@ def run_policy(
     )
     values = {**_NAMED_VALUES, **(named_values or {})}
     trace: dict[str, str] = {}
+    messages: list[str] = []
 
     def text(element: ET.Element | None) -> str:
         return "" if element is None else str(evaluate(element.text or "", context, values))
@@ -815,6 +891,7 @@ def run_policy(
                         break
             case "trace":
                 message = text(element.find("message"))
+                messages.append(message)
                 trace.clear()
                 for part in message.split(" "):
                     key, given, value = part.partition("=")
@@ -850,6 +927,7 @@ def run_policy(
                         },
                         dict(trace),
                         variables,
+                        messages=messages,
                     )
                 )
             case "validate-azure-ad-token":
