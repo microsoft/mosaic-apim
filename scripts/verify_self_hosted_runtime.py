@@ -33,7 +33,7 @@ except ModuleNotFoundError:  # Run as a file, the scripts folder itself is on th
 
 VERSION = "1.0"
 FORMAT = "mosaic-self-hosted-proof/1"
-RULES = {"model": "self-hosted-chat/1", "mcp": "self-hosted-mcp/1"}
+RULES = {"model": "self-hosted-chat/2", "mcp": "self-hosted-mcp/2"}
 API_VERSION = "2024-10-21"
 OTHER_API_VERSION = "2024-06-01"
 MAX_OUTPUT_TOKENS = 16

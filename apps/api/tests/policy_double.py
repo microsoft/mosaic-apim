@@ -716,7 +716,12 @@ def run_policy(
             case "trace":
                 message = text(element.find("message"))
                 trace.clear()
-                trace.update(part.split("=", 1) for part in message.split(" ") if "=" in part)
+                for part in message.split(" "):
+                    key, given, value = part.partition("=")
+                    if given:
+                        # The queries read the first pair with a key, so a second is lost.
+                        assert key not in trace, f"{key!r} is in one trace twice: {message}"
+                        trace[key] = value
                 for item in element.findall("metadata"):
                     # API Management fails the whole call on an empty metadata value.
                     assert evaluate(item.attrib["value"], context, values)

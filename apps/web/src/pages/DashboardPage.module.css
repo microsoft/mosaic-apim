@@ -231,6 +231,12 @@
 }
 
 /* The one figure the page leads with, set large and light. */
+.heroMinimum {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: normal;
+}
+
 .heroValue {
   margin: 2px 0 10px;
   color: var(--mosaic-text);

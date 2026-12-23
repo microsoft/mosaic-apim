@@ -25,6 +25,7 @@ import {
   thresholdList,
   unblockReasonText,
 } from '../budgets'
+import { atLeast } from '../at-least'
 import { formatCost } from '../cost-format'
 import type { BudgetAction, BudgetUpdate, BudgetView } from '../types'
 import styles from './BudgetEditor.module.css'
@@ -39,11 +40,12 @@ function forecastText(budget: BudgetView): string {
 export function BudgetMeter({ budget, label }: { budget: BudgetView; label: string }) {
   const { status } = budget
   const used = status.used ?? 0
+  const percent = atLeast(formatPercent(status.used), status.bestEffort && status.used != null)
   return (
     <div className={styles.meter}>
       <div className={styles.meterHeader}>
         <span>
-          <span className={styles.figure}>{formatCost(status.monthToDate, 'No figures yet')}</span>{' '}
+          <span className={styles.figure}>{atLeast(formatCost(status.monthToDate, 'No figures yet'), status.bestEffort && status.monthToDate != null)}</span>{' '}
           <span className={styles.muted}>of {formatCost(budget.amount)}</span>
         </span>
         <Badge appearance="tint" color={budgetBadgeColor(status.level)}>
@@ -51,14 +53,14 @@ export function BudgetMeter({ budget, label }: { budget: BudgetView; label: stri
         </Badge>
       </div>
       <ProgressBar
-        aria-label={`${label}: ${formatPercent(status.used)} of its monthly budget used`}
+        aria-label={`${label}: ${percent} of its monthly budget used`}
         value={Math.min(Math.max(used, 0), 1)}
         max={1}
         thickness="large"
         color={budgetBarColor(status.level)}
       />
       <Text size={200} className={styles.muted}>
-        {formatPercent(status.used)} used · {forecastText(budget)}
+        {percent} used · {forecastText(budget)}
       </Text>
     </div>
   )

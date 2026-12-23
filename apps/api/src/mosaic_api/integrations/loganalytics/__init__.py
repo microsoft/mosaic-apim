@@ -22,6 +22,14 @@ from .kql import (
     pool_health_query,
     probe_query,
 )
+from .runtime_kql import (
+    runtime_calls_query,
+    runtime_denials_query,
+    runtime_peaks_query,
+    runtime_probe_query,
+    runtime_tokens_query,
+    served_by,
+)
 
 __all__ = [
     "API_NAME",
@@ -42,4 +50,10 @@ __all__ = [
     "pool_health_query",
     "probe_query",
     "query_scope",
+    "runtime_calls_query",
+    "runtime_denials_query",
+    "runtime_peaks_query",
+    "runtime_probe_query",
+    "runtime_tokens_query",
+    "served_by",
 ]

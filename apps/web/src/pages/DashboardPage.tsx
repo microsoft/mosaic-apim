@@ -18,6 +18,7 @@ import { useQuery } from '@tanstack/react-query'
 import { type ReactNode, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMosaicApi } from '../api'
+import { atLeast } from '../at-least'
 import { budgetName, formatBudgetMonth } from '../budgets'
 import { ErrorState } from '../components/AsyncState'
 import { BudgetMeter } from '../components/BudgetEditor'
@@ -83,13 +84,13 @@ const TOP = 5
 
 // Models and callers rank by tokens, which drive spend. APIs rank by calls, because MCP servers carry no tokens.
 function byTokens(row: AnalyticsRankRow): BarListItem {
-  return { key: row.key, label: row.label, value: row.totalTokens, valueLabel: `${formatCompact(row.totalTokens)} tokens`, detail: `${formatCompact(row.requests)} calls` }
+  return { key: row.key, label: row.label, value: row.totalTokens, valueLabel: atLeast(`${formatCompact(row.totalTokens)} tokens`, row.bestEffort), detail: `${formatCompact(row.requests)} calls` }
 }
 
 function byCalls(row: AnalyticsRankRow): BarListItem {
   // MCP servers carry no tokens, so a token count only shows where there is one.
   const tokens = row.totalTokens ? `${formatCompact(row.totalTokens)} tokens` : null
-  return { key: row.key, label: row.label, value: row.requests, valueLabel: `${formatCompact(row.requests)} calls`, detail: [row.detail, tokens].filter(Boolean).join(' · ') }
+  return { key: row.key, label: row.label, value: row.requests, valueLabel: atLeast(`${formatCompact(row.requests)} calls`, row.bestEffort), detail: [row.detail, tokens].filter(Boolean).join(' · ') }
 }
 
 function RankingPanel({ title, caption, items, loading }: { title: string; caption: string; items: BarListItem[]; loading: boolean }) {
@@ -359,6 +360,7 @@ export function DashboardPage() {
     queryKey: ['analytics', 'dashboard', '7d'],
     queryFn: () => api.getAnalyticsOverview({ range: '7d' }),
   })
+  const minimum = analytics.data?.bestEffort
   const analyticsStatus = useQuery({
     queryKey: ['analytics-status'],
     queryFn: api.getAnalyticsStatus,
@@ -487,13 +489,13 @@ export function DashboardPage() {
                 <Text>Requests</Text>
                 <Text size={200}>Last 7 days</Text>
               </div>
-              <div className={styles.heroValue}>{analytics.isLoading ? '—' : formatCompact(analytics.data?.kpis.requests)}</div>
+              <div className={styles.heroValue}>{minimum && <span className={styles.heroMinimum}>At least </span>}{analytics.isLoading ? '—' : formatCompact(analytics.data?.kpis.requests)}</div>
               <dl className={styles.heroFacts}>
                 <HeroFact label="Active callers" value={analytics.isLoading ? '—' : formatCompact(analytics.data?.kpis.activeCallers)} detail="Linked people, apps, and groups" />
-                <HeroFact label="Tokens" value={analytics.isLoading ? '—' : formatCompact(analytics.data?.kpis.totalTokens)} detail="Prompt and completion tokens" />
+                <HeroFact label="Tokens" value={analytics.isLoading ? '—' : atLeast(formatCompact(analytics.data?.kpis.totalTokens), minimum)} detail="Prompt and completion tokens" />
                 <HeroFact label="Error rate" value={analytics.isLoading ? '—' : formatPercent(analytics.data?.kpis.errorRate)} detail={`${formatCompact(analytics.data?.kpis.errors)} error calls`} />
                 <HeroFact label="P95 latency" value={analytics.isLoading ? '—' : formatLatency(analytics.data?.kpis.p95LatencyMs)} detail="Estimated from latency buckets" />
-                <HeroFact label="This month" value={analytics.isLoading ? '—' : formatCostCompact(analytics.data?.spend?.monthToDate, '—')} detail={analytics.isLoading ? 'Loading' : spendDetail(analytics.data?.spend)} />
+                <HeroFact label="This month" value={analytics.isLoading ? '—' : atLeast(formatCostCompact(analytics.data?.spend?.monthToDate, '—'), analytics.data?.spend?.bestEffort && analytics.data.spend.monthToDate != null)} detail={analytics.isLoading ? 'Loading' : spendDetail(analytics.data?.spend)} />
               </dl>
             </div>
             <div className={styles.heroChart}>

@@ -244,6 +244,7 @@ function RolePeople({ view }: { view: RoleBudgetsView }) {
     view.uncovered > 0 && `${view.uncovered.toLocaleString()} ${view.uncovered === 1 ? 'person has' : 'people have'} no role, so no budget of their own here. Add a default role to cover them.`,
     view.unresolved > 0 && `MOSAIC couldn’t identify ${view.unresolved.toLocaleString()} ${view.unresolved === 1 ? 'caller' : 'callers'}, or read their groups, so it can’t judge them.`,
     view.people.some((person) => person.limits.some((limit) => limit.lowerBound)) && 'Some usage has no price, so people marked “at least” or “not priced” may have used more of their dollar budget than MOSAIC can show.',
+    view.people.some((person) => person.limits.some((limit) => limit.bestEffort)) && 'Some calls go through a self-hosted gateway, which can lose some, so people marked “at least” may have used more than MOSAIC can show.',
     view.peopleTotal > view.people.length && `Showing the ${view.people.length} nearest their budgets, of ${view.peopleTotal.toLocaleString()}.`,
   ].filter(Boolean)
   return (

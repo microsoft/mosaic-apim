@@ -33,6 +33,7 @@ import { Link as RouterLink, useSearchParams } from 'react-router-dom'
 import { SectionLayout } from '../components/SectionLayout'
 import { ApiError, useMosaicApi } from '../api'
 import { EmptyState, ErrorState, Loading } from '../components/AsyncState'
+import { atLeast, CAN_LOSE_CALLS } from '../at-least'
 import { BarList, type BarListItem } from '../components/charts/BarList'
 import { Histogram } from '../components/charts/Histogram'
 import { TrendChart } from '../components/charts/TrendChart'
@@ -289,11 +290,12 @@ function DataNotes({ report }: { report: AnalyticsReport }) {
   )
 }
 
-function KpiCard({ label, value, detail, badge }: { label: string; value: string; detail?: string; badge?: string }) {
+function KpiCard({ label, value, detail, badge, minimum }: { label: string; value: string; detail?: string; badge?: string; minimum?: boolean }) {
   return (
     <Card className={styles.kpiCard}>
       <Text className={styles.kpiLabel}>{label}</Text>
       <div className={styles.kpiValue}>
+        {minimum && value !== '—' && <span className={styles.kpiMinimum}>At least </span>}
         {value}
         {badge && <Badge appearance="tint" color="informative" className={styles.kpiBadge}>{badge}</Badge>}
       </div>
@@ -378,20 +380,21 @@ function GatewayHealthRows({
 function OverviewTab({ report }: { report: AnalyticsOverview }) {
   const trend = report.trend.map((point) => ({ label: trendLabel(point, report.window.granularity), primary: point.requests, secondary: point.totalTokens }))
   // Models and callers rank by tokens, which drive spend. APIs rank by calls, because MCP servers carry no tokens.
-  const byTokens = (row: AnalyticsRankRow): BarListItem => ({ key: row.key, label: row.label, value: row.totalTokens, valueLabel: `${formatCompact(row.totalTokens)} tokens`, detail: [row.detail, `${formatCompact(row.requests)} calls`, row.cost != null ? formatCost(row.cost) : null].filter(Boolean).join(' · ') })
+  const byTokens = (row: AnalyticsRankRow): BarListItem => ({ key: row.key, label: row.label, value: row.totalTokens, valueLabel: atLeast(`${formatCompact(row.totalTokens)} tokens`, row.bestEffort), detail: [row.detail, `${formatCompact(row.requests)} calls`, row.cost != null ? formatCost(row.cost) : null].filter(Boolean).join(' · ') })
   const topModels = report.topModels.map(byTokens)
   const topCallers = report.topCallers.map(byTokens)
   const topCostCenters = (report.topCostCenters ?? []).map(byTokens)
-  const topApis = report.topApis.map<BarListItem>((row) => ({ key: row.key, label: row.label, value: row.requests, valueLabel: `${formatCompact(row.requests)} calls`, detail: [row.detail, row.totalTokens ? `${formatCompact(row.totalTokens)} tokens` : null].filter(Boolean).join(' · ') }))
+  const topApis = report.topApis.map<BarListItem>((row) => ({ key: row.key, label: row.label, value: row.requests, valueLabel: atLeast(`${formatCompact(row.requests)} calls`, row.bestEffort), detail: [row.detail, row.totalTokens ? `${formatCompact(row.totalTokens)} tokens` : null].filter(Boolean).join(' · ') }))
 
   return (
     <>
       <div className={styles.kpiGrid}>
-        <KpiCard label="Requests" value={formatCompact(report.kpis.requests)} detail={changeText(report.kpis.requests, report.previous?.requests)} />
-        <KpiCard label="Tokens" value={formatCompact(report.kpis.totalTokens)} detail={changeText(report.kpis.totalTokens, report.previous?.totalTokens)} />
+        <KpiCard label="Requests" minimum={report.bestEffort} value={formatCompact(report.kpis.requests)} detail={changeText(report.kpis.requests, report.previous?.requests)} />
+        <KpiCard label="Tokens" minimum={report.bestEffort} value={formatCompact(report.kpis.totalTokens)} detail={changeText(report.kpis.totalTokens, report.previous?.totalTokens)} />
         {report.cost && (
           <KpiCard
             label="Cost"
+            minimum={report.bestEffort}
             value={report.window.granularity === 'hour' ? '—' : formatCostCompact(report.kpis.cost)}
             detail={report.window.granularity === 'hour' ? 'Priced by whole days; choose 7 days or more' : costDetail(report.cost, report.kpis.cost, report.previous?.cost)}
           />
@@ -459,7 +462,7 @@ function costBars(rows: AnalyticsCost['models']): BarListItem[] {
     key: row.key,
     label: row.label,
     value: row.cost ?? 0,
-    valueLabel: formatCost(row.cost),
+    valueLabel: atLeast(formatCost(row.cost), row.bestEffort && row.cost != null),
     detail: [row.detail, `${formatCompact(row.totalTokens)} tokens`, row.costShare != null ? `${formatShare(row.costShare)} of the cost` : null].filter(Boolean).join(' · '),
   }))
 }
@@ -498,11 +501,12 @@ function CostTab({ report }: { report: AnalyticsCost }) {
       <div className={styles.kpiGrid}>
         <KpiCard
           label="Spend this month"
+          minimum={spend?.bestEffort}
           value={formatCostCompact(spend?.monthToDate, '—')}
           detail={spend ? `${monthLabel(spend.monthStart)} to ${formatDateTime(spend.through ?? null)}` : undefined}
         />
         <KpiCard label="Month-end forecast" value={formatCostCompact(spend?.forecast, '—')} badge="Projected" detail={forecastDetail(report)} />
-        <KpiCard label="Cost in this range" value={hourly ? '—' : formatCostCompact(cost.total)} detail={hourly ? 'Priced by whole days; choose 7 days or more' : costDetail(cost, null, null)} />
+        <KpiCard label="Cost in this range" minimum={report.bestEffort} value={hourly ? '—' : formatCostCompact(cost.total)} detail={hourly ? 'Priced by whole days; choose 7 days or more' : costDetail(cost, null, null)} />
         <KpiCard
           label="Reserved capacity"
           value={cost.reserved == null ? 'None' : formatCostCompact(cost.reserved)}
@@ -530,7 +534,7 @@ function CostTab({ report }: { report: AnalyticsCost }) {
             <tbody>
               {report.deployments.length === 0 ? <TableEmpty>No deployments match these filters.</TableEmpty> : report.deployments.map((row) => (
                 <tr key={row.key}>
-                  <td>{row.deploymentName}<Text block size={200}>{row.endpointName ?? 'Unknown endpoint'}</Text></td>
+                  <td>{row.deploymentName}<Text block size={200}>{row.endpointName ?? 'Unknown endpoint'}</Text>{row.bestEffort && <Text block size={200}>{CAN_LOSE_CALLS}</Text>}</td>
                   <td>{row.modelName ?? 'Unknown'}{row.modelVersion && <Text block size={200}>{row.modelVersion}</Text>}</td>
                   <td>{chargedBy(row)}</td>
                   <td>{formatNumber(row.totalTokens)}</td>
@@ -592,7 +596,7 @@ function OnBehalfCard({ report, priced }: { report: AnalyticsConsumers; priced: 
           <tbody>
             {rows.length === 0 ? <TableEmpty colSpan={priced ? 7 : 6}>No model calls were made through MCP servers for these filters.</TableEmpty> : rows.map((row) => (
               <tr key={row.key}>
-                <td>{row.personLabel}<Text block size={200}>{row.personDetail ?? ''}</Text></td>
+                <td>{row.personLabel}<Text block size={200}>{row.personDetail ?? ''}</Text>{row.bestEffort && <Text block size={200}>{CAN_LOSE_CALLS}</Text>}</td>
                 <td>{row.mcpLabel}<Text block size={200}>{row.gatewayName}</Text>{row.azureCloud && <CloudBadge cloud={row.azureCloud} />}</td>
                 <td>{row.applicationLabel}<Text block size={200}>{row.applicationDetail ?? ''}</Text></td>
                 <td>{formatNumber(row.requests)}</td>
@@ -613,9 +617,9 @@ function ConsumersTab({ report }: { report: AnalyticsConsumers }) {
   return (
     <div className={styles.stack}>
       <div className={styles.kpiGrid}>
-        <KpiCard label="Linked requests" value={formatCompact(report.linkedRequests)} />
-        <KpiCard label="Linked tokens" value={formatCompact(report.linkedTokens)} />
-        {report.cost && <KpiCard label="Linked cost" value={formatCostCompact(report.cost.total)} detail={costDetail(report.cost, null, null)} />}
+        <KpiCard label="Linked requests" minimum={report.bestEffort} value={formatCompact(report.linkedRequests)} />
+        <KpiCard label="Linked tokens" minimum={report.bestEffort} value={formatCompact(report.linkedTokens)} />
+        {report.cost && <KpiCard label="Linked cost" minimum={report.bestEffort} value={formatCostCompact(report.cost.total)} detail={costDetail(report.cost, null, null)} />}
         <KpiCard label="Unidentified linked calls" value={formatCompact(report.unidentifiedRequests)} />
       </div>
       <Card className={styles.panelCard}>
@@ -626,7 +630,7 @@ function ConsumersTab({ report }: { report: AnalyticsConsumers }) {
             <tbody>
               {[...report.people, ...report.applications, ...report.groups].length === 0 ? <TableEmpty>No linked consumers match these filters.</TableEmpty> :
                 [...report.people, ...report.applications, ...report.groups].map((row) => (
-                  <tr key={row.key}><td>{row.label}<Text block size={200}>{row.detail ?? (row.members != null ? `${row.members} active members` : '')}</Text></td><td>{consumerKindLabel(row)}</td><td>{formatNumber(row.requests)}</td><td>{formatNumber(row.totalTokens)}</td><td>{row.grants}</td><td>{row.resources}</td><td>{formatDateTime(row.lastSeen)}</td>{priced && <td>{costCell(row.cost, row.totalTokens)}</td>}</tr>
+                  <tr key={row.key}><td>{row.label}<Text block size={200}>{row.detail ?? (row.members != null ? `${row.members} active members` : '')}</Text>{row.bestEffort && <Text block size={200}>{CAN_LOSE_CALLS}</Text>}</td><td>{consumerKindLabel(row)}</td><td>{formatNumber(row.requests)}</td><td>{formatNumber(row.totalTokens)}</td><td>{row.grants}</td><td>{row.resources}</td><td>{formatDateTime(row.lastSeen)}</td>{priced && <td>{costCell(row.cost, row.totalTokens)}</td>}</tr>
                 ))}
             </tbody>
           </table>
@@ -640,7 +644,7 @@ function ConsumersTab({ report }: { report: AnalyticsConsumers }) {
             <thead><tr><th>Subject</th><th>Resource</th><th>Cost center</th><th>State</th><th>Requests</th><th>Key requests</th><th>No cost center named</th><th>Callers</th><th>Peak minute</th>{priced && <th>Cost</th>}</tr></thead>
             <tbody>
               {report.grants.length === 0 ? <TableEmpty>No grants match these filters.</TableEmpty> : report.grants.map((row) => (
-                <tr key={row.key}><td>{row.subjectLabel}<Text block size={200}>{grantSubjectKindLabel(row)} · {row.subjectDetail ?? 'No detail'}</Text></td><td>{row.resourceLabel}<Text block size={200}>{row.gatewayName ?? 'No gateway'}</Text>{row.azureCloud && <CloudBadge cloud={row.azureCloud} />}</td><td>{row.costCenterName ?? '—'}<Text block size={200}>{row.costCenterCode ?? ''}</Text></td><td>{grantStateLabels[row.state]}</td><td>{formatNumber(row.requests)}</td><td>{formatNumber(row.keyRequests)}</td><td>{formatNumber(row.inferredRequests ?? 0)}</td><td>{row.callers}</td><td>{row.peakMinuteTokens == null ? '—' : `${formatNumber(row.peakMinuteTokens)} tokens`}</td>{priced && <td>{costCell(row.cost, row.totalTokens)}</td>}</tr>
+                <tr key={row.key}><td>{row.subjectLabel}<Text block size={200}>{grantSubjectKindLabel(row)} · {row.subjectDetail ?? 'No detail'}</Text>{row.bestEffort && <Text block size={200}>{CAN_LOSE_CALLS}</Text>}</td><td>{row.resourceLabel}<Text block size={200}>{row.gatewayName ?? 'No gateway'}</Text>{row.azureCloud && <CloudBadge cloud={row.azureCloud} />}</td><td>{row.costCenterName ?? '—'}<Text block size={200}>{row.costCenterCode ?? ''}</Text></td><td>{grantStateLabels[row.state]}</td><td>{formatNumber(row.requests)}</td><td>{formatNumber(row.keyRequests)}</td><td>{formatNumber(row.inferredRequests ?? 0)}</td><td>{row.callers}</td><td>{row.peakMinuteTokens == null ? '—' : `${formatNumber(row.peakMinuteTokens)} tokens`}</td>{priced && <td>{costCell(row.cost, row.totalTokens)}</td>}</tr>
               ))}
             </tbody>
           </table>
@@ -653,7 +657,7 @@ function ConsumersTab({ report }: { report: AnalyticsConsumers }) {
             <thead><tr><th>Cost center</th><th>Grants</th><th>Callers</th><th>Requests</th><th>Tokens</th>{priced && <th>Cost</th>}<th>Share</th></tr></thead>
             <tbody>
               {!(report.costCenters ?? []).length ? <TableEmpty>No cost centers match these filters.</TableEmpty> : (report.costCenters ?? []).map((row) => (
-                <tr key={row.key}><td>{row.label}<Text block size={200}>{row.code}</Text></td><td>{row.grants}</td><td>{row.callers}</td><td>{formatNumber(row.requests)}</td><td>{formatNumber(row.totalTokens)}</td>{priced && <td>{costCell(row.cost, row.totalTokens)}</td>}<td>{formatShare(row.requestShare)}</td></tr>
+                <tr key={row.key}><td>{row.label}<Text block size={200}>{row.code}</Text>{row.bestEffort && <Text block size={200}>{CAN_LOSE_CALLS}</Text>}</td><td>{row.grants}</td><td>{row.callers}</td><td>{formatNumber(row.requests)}</td><td>{formatNumber(row.totalTokens)}</td>{priced && <td>{costCell(row.cost, row.totalTokens)}</td>}<td>{formatShare(row.requestShare)}</td></tr>
               ))}
             </tbody>
           </table>
@@ -661,7 +665,7 @@ function ConsumersTab({ report }: { report: AnalyticsConsumers }) {
       </Card>
       <Card className={styles.panelCard}>
         <Title3 as="h2">Client applications</Title3>
-        <BarList label="Client applications" items={report.clientApps.map((row) => ({ key: row.clientAppId, label: row.label, value: row.requests, valueLabel: `${formatCompact(row.requests)} calls`, detail: [`${row.apis} APIs`, row.cost != null ? formatCost(row.cost) : null].filter(Boolean).join(' · ') }))} />
+        <BarList label="Client applications" items={report.clientApps.map((row) => ({ key: row.clientAppId, label: row.label, value: row.requests, valueLabel: atLeast(`${formatCompact(row.requests)} calls`, row.bestEffort), detail: [`${row.apis} APIs`, row.cost != null ? formatCost(row.cost) : null].filter(Boolean).join(' · ') }))} />
       </Card>
     </div>
   )
@@ -686,7 +690,7 @@ function ApiRows({ rows, label, showCost = false }: { rows: AnalyticsApiRow[]; l
         <thead><tr><th>API</th><th>Kind</th><th>Requests</th><th>Denied</th><th>Errors</th><th>Backend 429s</th><th>P95</th><th>Models</th>{showCost && <th>Cost</th>}</tr></thead>
         <tbody>
           {rows.length === 0 ? <TableEmpty>No APIs match these filters.</TableEmpty> : rows.map((row) => (
-            <tr key={row.key}><td>{row.label}<Text block size={200}>{row.gatewayName} · {row.apiName}</Text>{row.azureCloud && <CloudBadge cloud={row.azureCloud} />}</td><td>{row.kind ? apiKindLabels[row.kind] : 'Unknown'}</td><td>{formatNumber(row.requests)}</td><td>{formatNumber(row.denied)}</td><td>{formatNumber(row.errors)}</td><td>{formatNumber(row.backendThrottled)}</td><td>{formatLatency(row.p95LatencyMs)}</td><td>{row.models?.join(', ') ?? 'Not read in this view'}</td>{showCost && <td>{costCell(row.cost, row.totalTokens)}</td>}</tr>
+            <tr key={row.key}><td>{row.label}<Text block size={200}>{row.gatewayName} · {row.apiName}</Text>{row.bestEffort && <Text block size={200}>{CAN_LOSE_CALLS}</Text>}{row.azureCloud && <CloudBadge cloud={row.azureCloud} />}</td><td>{row.kind ? apiKindLabels[row.kind] : 'Unknown'}</td><td>{formatNumber(row.requests)}</td><td>{formatNumber(row.denied)}</td><td>{formatNumber(row.errors)}</td><td>{formatNumber(row.backendThrottled)}</td><td>{formatLatency(row.p95LatencyMs)}</td><td>{row.models?.join(', ') ?? 'Not read in this view'}</td>{showCost && <td>{costCell(row.cost, row.totalTokens)}</td>}</tr>
           ))}
         </tbody>
       </table>
@@ -700,7 +704,7 @@ function ModelsTab({ report }: { report: AnalyticsModels }) {
     <div className={styles.stack}>
       <Card className={styles.panelCard}>
         <Title3 as="h2">Models</Title3>
-        <BarList label="Models by requests" items={report.models.map((row) => ({ key: row.model, label: row.model, value: row.requests, valueLabel: `${formatCompact(row.requests)} calls`, detail: [`${formatCompact(row.totalTokens)} tokens across ${row.apis} APIs`, row.cost != null ? formatCost(row.cost) : null].filter(Boolean).join(' · ') }))} />
+        <BarList label="Models by requests" items={report.models.map((row) => ({ key: row.model, label: row.model, value: row.requests, valueLabel: atLeast(`${formatCompact(row.requests)} calls`, row.bestEffort), detail: [`${formatCompact(row.totalTokens)} tokens across ${row.apis} APIs`, row.cost != null ? formatCost(row.cost) : null].filter(Boolean).join(' · ') }))} />
       </Card>
       <Card className={styles.panelCard}>
         <Title3 as="h2">Deployments</Title3>
@@ -710,7 +714,7 @@ function ModelsTab({ report }: { report: AnalyticsModels }) {
             <thead><tr><th>Deployment</th><th>Model</th><th>Requests</th><th>Gateway throttled</th><th>Backend 429s</th><th>Peak TPM</th><th>Capacity</th><th>Utilization</th>{priced && <th>Cost</th>}</tr></thead>
             <tbody>
               {report.deployments.length === 0 ? <TableEmpty>No deployments match these filters.</TableEmpty> : report.deployments.map((row: AnalyticsDeploymentRow) => (
-                <tr key={row.key}><td>{row.deploymentName}<Text block size={200}>{row.endpointName ?? row.endpointId}</Text>{row.azureCloud && <CloudBadge cloud={row.azureCloud} />}</td><td>{row.modelName ?? 'Unknown'}</td><td>{formatNumber(row.requests)}</td><td>{formatNumber(gatewayThrottled(row.throttled, row.backendThrottled))}</td><td>{formatNumber(row.backendThrottled)}</td><td>{formatNumber(row.peakMinuteTokens)}</td><td>{formatNumber(row.capacityTokensPerMinute)}</td><td>{formatPercent(row.utilization)}</td>{priced && <td>{costCell(row.cost, row.totalTokens)}</td>}</tr>
+                <tr key={row.key}><td>{row.deploymentName}<Text block size={200}>{row.endpointName ?? row.endpointId}</Text>{row.bestEffort && <Text block size={200}>{CAN_LOSE_CALLS}</Text>}{row.azureCloud && <CloudBadge cloud={row.azureCloud} />}</td><td>{row.modelName ?? 'Unknown'}</td><td>{formatNumber(row.requests)}</td><td>{formatNumber(gatewayThrottled(row.throttled, row.backendThrottled))}</td><td>{formatNumber(row.backendThrottled)}</td><td>{formatNumber(row.peakMinuteTokens)}</td><td>{formatNumber(row.capacityTokensPerMinute)}</td><td>{formatPercent(row.utilization)}</td>{priced && <td>{costCell(row.cost, row.totalTokens)}</td>}</tr>
               ))}
             </tbody>
           </table>
@@ -726,10 +730,10 @@ function ReliabilityTab({ report }: { report: AnalyticsReliability }) {
   return (
     <div className={styles.stack}>
       <div className={styles.kpiGrid}>
-        <KpiCard label="OK" value={formatCompact(mix.ok)} />
-        <KpiCard label="Gateway throttled" value={formatCompact(gatewayThrottled(mix.throttled, mix.backendThrottled))} detail="A rate or token limit at the gateway answered these with 429." />
-        <KpiCard label="Backend 429s" value={formatCompact(mix.backendThrottled)} detail="The model deployment returned 429, and the gateway passed it on." />
-        <KpiCard label="Denied" value={formatCompact(mix.denied)} />
+        <KpiCard label="OK" minimum={report.bestEffort} value={formatCompact(mix.ok)} />
+        <KpiCard label="Gateway throttled" minimum={report.bestEffort} value={formatCompact(gatewayThrottled(mix.throttled, mix.backendThrottled))} detail="A rate or token limit at the gateway answered these with 429." />
+        <KpiCard label="Backend 429s" minimum={report.bestEffort} value={formatCompact(mix.backendThrottled)} detail="The model deployment returned 429, and the gateway passed it on." />
+        <KpiCard label="Denied" minimum={report.bestEffort} value={formatCompact(mix.denied)} />
       </div>
       <Card className={styles.panelCard}>
         <Title3 as="h2">Latency</Title3>
@@ -757,12 +761,12 @@ function LimitsTab({ report }: { report: AnalyticsLimits }) {
           <tbody>
             {rows.length === 0 ? <TableEmpty>No grant limits match these filters.</TableEmpty> : rows.map((row) => (
               <tr key={row.key}>
-                <td>{row.subjectLabel}<Text block size={200}>{row.memberLabel ? `Member ${row.memberLabel}` : grantSubjectKindLabel(row)}</Text></td>
+                <td>{row.subjectLabel}<Text block size={200}>{row.memberLabel ? `Member ${row.memberLabel}` : grantSubjectKindLabel(row)}</Text>{row.bestEffort && <Text block size={200}>{CAN_LOSE_CALLS}</Text>}</td>
                 <td>{row.resourceLabel}<Text block size={200}>{row.gatewayName ?? 'No gateway'}</Text></td>
                 <td>{row.costCenterName ?? '—'}<Text block size={200}>{row.costCenterCode ?? ''}</Text></td>
                 <td><Badge className={styles.statusBadge} color={row.status === 'reached' ? 'danger' : row.status === 'near' ? 'warning' : row.status === 'ok' ? 'success' : 'subtle'}>{limitStatusLabels[row.status]}</Badge></td>
                 <td>
-                  <BarList label={`${row.subjectLabel} limits`} items={row.limits.map((limit) => ({ key: `${row.key}-${limit.kind}-${limit.metric}`, label: limitLabel(limit), value: limit.utilization ?? 0, valueLabel: `${formatNumber(limit.used)} / ${formatNumber(limit.limit)}`, detail: limit.partial ? 'Partial window' : undefined, tone: limit.utilization != null && limit.utilization >= 1 ? 'danger' : limit.utilization != null && limit.utilization >= report.threshold ? 'warning' : 'normal' }))} />
+                  <BarList label={`${row.subjectLabel} limits`} items={row.limits.map((limit) => ({ key: `${row.key}-${limit.kind}-${limit.metric}`, label: limitLabel(limit), value: limit.utilization ?? 0, valueLabel: atLeast(`${formatNumber(limit.used)} / ${formatNumber(limit.limit)}`, row.bestEffort && limit.used != null), detail: limit.partial ? 'Partial window' : undefined, tone: limit.utilization != null && limit.utilization >= 1 ? 'danger' : limit.utilization != null && limit.utilization >= report.threshold ? 'warning' : 'normal' }))} />
                 </td>
                 <td>{formatNumber(row.throttled)}</td>
                 <td>{formatNumber(row.quotaRefused)}</td>

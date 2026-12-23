@@ -20,10 +20,18 @@ export interface ContactBudget {
   used: number | null
   unpricedTokens: number
   blocked: boolean
+  /** Some of the calls may not have been reported, so at least this much was spent. */
+  bestEffort?: boolean
   evaluatedAt: string | null
 }
 
-export interface ContactFigures { requests: number; totalTokens: number; cost: number | null }
+export interface ContactFigures {
+  requests: number
+  totalTokens: number
+  cost: number | null
+  /** They cover a self-hosted gateway, whose calls can go unreported, so they're at least this much. */
+  bestEffort?: boolean
+}
 
 export interface ContactSummary {
   scope: ReviewCenter
@@ -78,6 +86,7 @@ export interface ContactLimit {
   usedTokens: number | null
   usedCalls: number | null
   used: number | null
+  bestEffort?: boolean
 }
 export interface ContactBudgets {
   scope: ReviewCenter
