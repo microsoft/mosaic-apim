@@ -101,8 +101,17 @@ def managed_identity_resource(
 
     if backend_url is not None:
         detected = azure_ai_cloud(backend_url)
-        if detected is None or urlsplit(backend_url).scheme != "https":
-            raise ValueError("Backend managed identity requires a verified https Azure AI host")
+        parts = urlsplit(backend_url)
+        # The host alone isn't enough: the token must be encrypted on the way, reach the port the
+        # service listens on, and not share an address with someone else's credentials.
+        if (
+            detected is None
+            or parts.scheme != "https"
+            or parts.port not in {None, 443}
+            or parts.username is not None
+            or parts.password is not None
+        ):
+            raise ValueError("Backend managed identity requires a verified https Azure AI address")
         if azure_cloud is not None and azure_cloud != detected:
             raise ValueError("Backend URL and Azure cloud do not match")
         azure_cloud = detected

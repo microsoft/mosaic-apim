@@ -101,11 +101,24 @@ def test_no_endpoint_at_all_is_refused() -> None:
         "https://aoai-east.openai.azure.us",
         # The token would be sent in the clear.
         "http://aoai-east.openai.azure.com",
+        # Not where the service listens.
+        "https://aoai-east.openai.azure.com:8443",
+        "https://aoai-east.openai.azure.com:99999",
+        "https://user:password@aoai-east.openai.azure.com",
+        # Python reads the last host here, and .NET the first.
+        "https://attacker.invalid\\@aoai-east.openai.azure.com",
+        "not an address",
     ],
 )
 def test_an_azure_record_with_an_address_elsewhere_is_refused(url: str) -> None:
     with pytest.raises(ValidationError, match=f"{NEVER} aoai-east: its address"):
         _append(IdentityBackend("aoai-east", ModelProvider.AZURE_OPENAI, url))
+
+
+def test_an_azure_address_may_name_the_usual_port() -> None:
+    url = "https://aoai-east.openai.azure.com:443/openai/deployments/gpt-4o"
+    [identity] = _append(IdentityBackend("aoai-east", ModelProvider.AZURE_OPENAI, url))
+    assert identity.get("resource") == "https://cognitiveservices.azure.com"
 
 
 def test_an_azure_address_in_the_gateways_cloud_is_taken() -> None:
