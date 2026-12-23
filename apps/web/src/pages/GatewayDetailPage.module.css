@@ -159,7 +159,7 @@
 
 /* On a narrow screen the table scrolls inside its panel rather than squeezing its columns. */
 .telemetryCard table {
-  min-width: 640px;
+  min-width: 600px;
 }
 
 .daysControl {
