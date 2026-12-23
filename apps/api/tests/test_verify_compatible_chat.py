@@ -158,7 +158,7 @@ async def test_every_call_step_passes_against_a_gateway_that_behaves(
 
     async for proof in _proof(stub):
         assert "no caller credential" in await proof.only_the_gateways_key()
-        assert "10 kinds of call" in await proof.refused_before_forwarding()
+        assert "11 kinds of call" in await proof.refused_before_forwarding()
         assert "as it was sent" in await proof.ordinary_fields_arrive()
         assert "events over" in await proof.streams_in_pieces()
         assert "502" in await proof.redirect_is_not_followed()
