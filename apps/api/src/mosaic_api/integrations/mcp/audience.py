@@ -7,11 +7,10 @@ import re
 from urllib.parse import urlsplit
 
 from mosaic_api.errors import ValidationError
+from mosaic_api.integrations.entra_audiences import is_entra_token_exchange
 
 _APPLICATION = re.compile(r"api://[A-Za-z0-9][A-Za-z0-9._~/-]*")
 _WEB = re.compile(r"https://(?P<host>[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?:/[A-Za-z0-9._~/-]*)?")
-# Entra's audience for signing in to another cloud, which has a suffix in some Azure clouds.
-_TOKEN_EXCHANGE = "api://azureadtokenexchange"
 # A server behind Azure Relay has an address here, but the audience is always Azure's own service.
 _SERVICE_BUS = (".servicebus.windows.net", ".servicebus.usgovcloudapi.net")
 
@@ -24,7 +23,7 @@ def mcp_audience_reason(server_url: str, audience: str) -> str | None:
     """Why MOSAIC won't sign in to this server with this audience, or None when it will."""
 
     if _APPLICATION.fullmatch(audience):
-        if audience.casefold().startswith(_TOKEN_EXCHANGE):
+        if is_entra_token_exchange(audience):
             return f"This audience isn't an MCP server's own. {_USE_INSTEAD}"
         return None
     match = _WEB.fullmatch(audience)

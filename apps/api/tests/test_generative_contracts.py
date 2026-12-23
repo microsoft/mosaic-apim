@@ -390,6 +390,7 @@ def test_a_confirmed_proof_must_name_its_evidence_in_the_verification_record() -
         ("vertexGemini", "forwarding"),
         ("vertexGemini", "tokenExchange"),
         ("vertexGemini", "tokenPolicies"),
+        ("anthropicMessages", "tokenExchange"),
     }
 
 
