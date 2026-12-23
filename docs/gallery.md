@@ -259,6 +259,14 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
+      <img src="images/screenshots/console-bedrock-key.png" alt="A Bedrock endpoint's API key section with Renew automatically on, the time the key ends, and five proofs of where it has got to">
+      <p><b>Bedrock API key.</b> See when a key ends, have MOSAIC renew it from an AWS role, and follow a
+      new key from AWS to the gateway.</p>
+    </td>
+    <td width="50%" valign="top"></td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
       <img src="images/screenshots/console-bedrock-model-list-turn-on.png" alt="A dialog asking whether to let MOSAIC read AWS's model list, naming the AWS role, what is kept, and the two read-only permissions to add in AWS">
       <p><b>Read AWS's model list.</b> For Bedrock, MOSAIC signs in to the AWS role that renews the
       endpoint's key, and sends no API key. The page has the permissions to add.</p>

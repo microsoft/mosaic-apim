@@ -41,7 +41,7 @@ export function AwsListSetting({ endpoint, aws }: { endpoint: ModelEndpoint; aws
       <li>MOSAIC never reads it on a schedule. What it finds doesn&apos;t appear under New models, and no onboarding policy
         acts on it.</li>
     </>}>
-    <div className={keyCard.policy}>
+    <div className={`${keyCard.policy} ${styles.extra}`}>
       <Text weight="semibold">Add to the role&apos;s permissions policy in AWS</Text>
       <pre className={keyCard.code} tabIndex={0} aria-label="Permissions to add">{AWS_LIST_POLICY}</pre>
       <CopyButton value={AWS_LIST_POLICY} label="permissions to add" />
@@ -57,14 +57,13 @@ export function InferenceProfiles({ endpoint, proposal }: { endpoint: ModelEndpo
   const declared = new Set(endpoint.declaredDeployments?.map(item => item.deploymentName))
   return <section>
     <h3>Inference profiles for this model</h3>
-    <p>{proposal.profiles?.length
-      ? "You declare a profile's ID. AWS's own list says which model each one routes to."
-      : "AWS lists no inference profile for this model in this region. If AWS runs it on demand, you declare the model's own ID."}</p>
-    <ul className={styles.profiles}>
-      {[...(declared.has(proposal.model.modelName) ? [proposal.model.modelName] : []), ...(proposal.profiles ?? [])].map(id =>
-        <li key={id}><strong>{id}</strong> {declared.has(id) ? <DeclaredByYou />
-          : <Badge appearance="tint" color="brand">Listed by AWS</Badge>}</li>)}
-    </ul>
+    <p>{proposal.profiles?.length ? 'AWS says these route to this model.' : 'AWS lists none for this model in this region.'}
+      {' '}You declare a profile&apos;s ID, or the model&apos;s own.</p>
+    {proposal.profiles?.length ? <ul className={styles.profiles}>
+      {proposal.profiles.map(id => <li key={id}><strong>{id}</strong> {declared.has(id) ? <DeclaredByYou />
+        : <Badge appearance="tint" color="brand">Listed by AWS</Badge>}</li>)}
+    </ul> : null}
+    {declared.has(proposal.model.modelName) && <p>You declared the model&apos;s own ID, {proposal.model.modelName}.</p>}
   </section>
 }
 

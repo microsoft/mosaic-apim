@@ -477,8 +477,22 @@ describe('AWS Bedrock, read with the role that renews its key', () => {
     const profiles = within((await screen.findByRole('heading', { name: 'Inference profiles for this model' })).closest('section')!)
     expect(profiles.getByText(`us.${OLD}`)).toBeVisible()
     expect(profiles.getByText('Declared by you')).toBeVisible()
+    expect(profiles.queryByText(/You declared the model's own ID/)).not.toBeInTheDocument()
     expect(screen.getByText(/us-west-2 · read with AWS role fictional-keys/)).toBeVisible()
     expect(screen.getByText(/AWS says requests to this model fail after .*2027/)).toBeVisible()
+  })
+
+  it("doesn't call the model's own ID a profile", async () => {
+    const user = userEvent.setup()
+    const own = model(SONNET, { deploymentStatus: 'observed', deployments: [{ name: SONNET, provisioningState: null }] })
+    show(own)
+    api.getModelProposal.mockResolvedValue(own)
+    renews(ROLE)
+    openWorkbench(bedrock(on, SONNET))
+    await user.click(await screen.findByRole('button', { name: new RegExp(SONNET) }))
+    const profiles = within((await screen.findByRole('heading', { name: 'Inference profiles for this model' })).closest('section')!)
+    expect(profiles.getAllByRole('listitem')).toHaveLength(1)
+    expect(profiles.getByText(`You declared the model's own ID, ${SONNET}.`)).toBeVisible()
   })
 
   it("says why an endpoint can't have a role", async () => {
