@@ -636,6 +636,22 @@ def _describe_body_check(facets: Sequence[PolicyFacet]) -> list[PolicyFacet]:
     return [check, *kept]
 
 
+def _most_attempts(routes: Sequence[PoolRoute]) -> int:
+    return max(route.attempts for route in routes)
+
+
+def _describe_single_attempts(facets: Sequence[PolicyFacet]) -> None:
+    """Say that a pool whose models all have one attempt never retries, though it has a retry."""
+
+    for facet in facets:
+        if facet.element == "retry":
+            facet.summary = "Sends each request once, because no model has a second attempt."
+            facet.details = [
+                "API Management takes only one rule in this section, so MOSAIC puts the steps "
+                "inside a retry whose condition is never met.",
+            ]
+
+
 def _chained(routes: Sequence[PoolRoute]) -> bool:
     return any(route.chained for route in routes)
 
@@ -792,8 +808,6 @@ def _api_policy(
 
     # No <base/> here: an inherited forward-request would send each request a second time.
     backend = ET.SubElement(policies, "backend")
-    container = backend
-    most = max(route.attempts for route in routes)
     attempt_number = _int_variable(ATTEMPT_VARIABLE, 0)
     balanced = _int_variable(BALANCED_VARIABLE, 0)
     # Whether a route's backend pool hands its remaining attempts on to the targets after it.
@@ -806,21 +820,22 @@ def _api_policy(
         # A fallback chain has no backend pool. A member whose breaker is open answers 503 itself,
         # and the request moves on to the next member as it would after any cascading failure.
         exhausted = ""
-    if most > 1:
-        container = ET.SubElement(
-            backend,
-            "retry",
-            {
-                "condition": (
-                    f"@(context.Response != null && ({_status_condition(statuses)}) && "
-                    f"{exhausted}"
-                    f"{attempt_number} < {_int_variable(ATTEMPTS_VARIABLE, 1)})"
-                ),
-                "count": str(most - 1),
-                "interval": "0",
-                "first-fast-retry": "true",
-            },
-        )
+    # API Management takes only one policy in the backend section, so the steps of an attempt are
+    # always inside a retry. A model with one attempt has made it by the time the condition is read.
+    container = ET.SubElement(
+        backend,
+        "retry",
+        {
+            "condition": (
+                f"@(context.Response != null && ({_status_condition(statuses)}) && "
+                f"{exhausted}"
+                f"{attempt_number} < {_int_variable(ATTEMPTS_VARIABLE, 1)})"
+            ),
+            "count": str(max(1, _most_attempts(routes) - 1)),
+            "interval": "0",
+            "first-fast-retry": "true",
+        },
+    )
     ET.SubElement(
         container,
         "set-variable",
@@ -931,6 +946,8 @@ def render_pool_policy(
         *pool_facets(_anthropic(routes)),
     ]
     _describe_credentials(facets, shape)
+    if _most_attempts(routes) == 1:
+        _describe_single_attempts(facets)
     return PublicationPolicy(
         fragment_xml=fragment_xml,
         api_policy_xml=api_policy_xml,
@@ -1657,6 +1674,8 @@ def render_governed_pool_policy(
         application_role=application_role,
     )
     facets.extend(pool_facets(_anthropic(routes)))
+    if _most_attempts(routes) == 1:
+        _describe_single_attempts(facets)
     return PublicationPolicy(
         fragment_xml=fragment_xml,
         api_policy_xml=api_policy_xml,
