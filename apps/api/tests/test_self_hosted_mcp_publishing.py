@@ -468,3 +468,31 @@ async def test_existing_mcp_root_with_unreadable_operations_is_not_deleted(
     assert f"apis/{MCP_METADATA_API_NAME}" in harness.apim.written
     assert DISCOVERY in harness.apim.written
     assert DISCOVERY not in harness.apim.write_paths("DELETE")
+
+
+async def test_a_transport_azure_does_not_report_is_no_fault_but_a_different_one_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness, choice = await prepare()
+    await local_endpoint(harness)
+    harness.service._self_hosted_evidence = verified
+    publication_id = await harness.create(runtime_target=choice)
+    await apply_local(harness, publication_id)
+    server = harness.apim._written_resource(f"apis/{SERVER}")
+    assert server["properties"]["mcpProperties"] == {}
+
+    written = harness.apim._written_resource
+
+    def other_transport(suffix: str):
+        resource = written(suffix)
+        if suffix == f"apis/{SERVER}":
+            resource["properties"]["mcpProperties"]["transportType"] = "sse"
+        return resource
+
+    monkeypatch.setattr(harness.apim, "_written_resource", other_transport)
+    plan = await harness.service.plan(ACTOR, publication_id)
+    run = await harness.service.apply(ACTOR, publication_id, plan.id)
+    await harness.service.wait_for_idle()
+    run = await harness.service.get_run(ACTOR, publication_id, run.id)
+    assert run.status == PublishRunStatus.FAILED
+    assert any("did not match the reviewed guards" in error for error in run.errors)

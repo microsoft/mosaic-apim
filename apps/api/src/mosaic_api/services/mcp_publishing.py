@@ -149,6 +149,7 @@ from mosaic_api.services.self_hosted import (
     require_fenced_ingress,
     require_runtime,
     runtime_fingerprint,
+    same_policy,
     simple_service_policy,
 )
 
@@ -1531,12 +1532,12 @@ class McpPublishingService:
                 MCP_METADATA_API_NAME, owner.metadata_api_name, strict=True,
             )
             if owner.id == publication.id:
-                if guard != require_own_policy:
+                if require_own_policy is None or not same_policy(guard, require_own_policy):
                     raise ConflictError("The selected MCP discovery policy did not match review.")
                 found = True
-            elif owner.applied_access is None or guard != render_mcp_metadata_policy(
+            elif owner.applied_access is None or not same_policy(guard, render_mcp_metadata_policy(
                 owner, owner.applied_access, (runtime.gateway_name, runtime.ingress_origin),
-            ):
+            )):
                 raise ConflictError("A sibling MCP discovery operation is not verified.")
         if require_own_policy is not None and not found:
             raise ConflictError("The selected MCP discovery operation is missing.")
@@ -2806,14 +2807,21 @@ class McpPublishingService:
         if (
             not isinstance(props, dict) or props.get("type") != "mcp"
             or props.get("path") != publication.api_path
-            or not isinstance(transport, dict) or transport.get("transportType") != "streamable"
+            # Azure accepts the transport it's sent but doesn't report it, so only a different one
+            # can be refused here. Whether calls stream is for the proof run to show.
+            or not isinstance(transport, dict)
+            or transport.get("transportType") not in {None, "streamable"}
             or props.get("serviceUrl") or (props.get("backendId") or None) != expected_backend
             or props.get("subscriptionRequired") is not prepared
             or await client.list_mcp_api_operations(publication.api_name)
-            or await client.get_mcp_api_policy(publication.api_name, strict=True)
-            != policy.api_policy_xml
-            or await client.get_policy_fragment(publication.fragment_name, strict=True)
-            != policy.fragment_xml
+            or not same_policy(
+                await client.get_mcp_api_policy(publication.api_name, strict=True),
+                policy.api_policy_xml,
+            )
+            or not same_policy(
+                await client.get_policy_fragment(publication.fragment_name, strict=True),
+                policy.fragment_xml,
+            )
         ):
             raise ConflictError("The staged MCP configuration did not match the reviewed guards.")
 

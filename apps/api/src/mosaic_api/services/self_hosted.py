@@ -414,6 +414,37 @@ def simple_service_policy(xml: str | None) -> bool:
     )
 
 
+def _policy_content(xml: str) -> list[tuple[str, dict[str, str], list[str], int]]:
+    """Every element in document order, without the indentation between elements.
+
+    Only whitespace that is all the text an element has around its children is indentation. Any
+    other text is a value the gateway acts on, so it's kept exactly, spaces included.
+    """
+
+    content = []
+    for element in ET.fromstring(xml).iter():
+        text = [element.text or "", *(child.tail or "" for child in element)]
+        if len(element) and not "".join(text).strip(" \t\r\n"):
+            text = []
+        content.append((element.tag, element.attrib, text, len(element)))
+    return content
+
+
+def same_policy(live: str | None, reviewed: str) -> bool:
+    """Whether API Management holds the policy that was reviewed.
+
+    It stores a policy re-indented, with its own line endings, so the text it returns never equals
+    the text MOSAIC sent. Everything but indentation and comments must still match.
+    """
+
+    if live is None:
+        return False
+    try:
+        return _policy_content(live) == _policy_content(reviewed)
+    except ET.ParseError:
+        return False
+
+
 def fingerprint(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
