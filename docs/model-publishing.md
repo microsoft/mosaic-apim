@@ -169,7 +169,8 @@ key for it. People who already have a key or a token aren't affected.
 
 MOSAIC holds the old policy only in memory, for that one run. If MOSAIC itself stops part-way, the model stays as
 the gateway has it until you [recover it](access.md#recovering-an-interrupted-operation), which refuses every call.
-Models on a self-hosted gateway, [pools](model-pools.md#applying-access-safely) and MCP servers don't put the old
+In Azure Government, a model that fails MOSAIC's check that nothing gets past its access policy doesn't go back
+either. Models on a self-hosted gateway, [pools](model-pools.md#applying-access-safely) and MCP servers don't put the old
 policy back.
 
 Unpublishing runs the same machinery over the tracked resources in reverse, so a fragment is removed

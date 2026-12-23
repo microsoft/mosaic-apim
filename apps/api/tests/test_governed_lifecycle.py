@@ -834,7 +834,7 @@ async def test_a_governed_fragment_update_azure_rejects_is_not_applied_access(
     assert harness.apim.written[fragment]["properties"]["value"] == previous
     assert NEW_USER not in previous
     api_policy = harness.apim.written[f"apis/{publication.api_name}/policies/policy"]
-    assert "include-fragment" not in api_policy["properties"]["value"]
+    assert "include-fragment" in api_policy["properties"]["value"]
     # Keys are created on request, so the newcomer has none for the failed apply to leave behind.
     assert f"subscriptions/{harness.subscription(newcomer)}" not in harness.apim.written
     assert await harness.gateways.get_publication_lock(TENANT, publication.id) is None
@@ -1138,8 +1138,25 @@ async def test_governed_apply_reviews_and_resets_custom_key_parameter_names(
     assert harness.apim.written[api_path]["properties"]["subscriptionKeyParameterNames"] == expected
     await harness.key(grant)
     harness.apim.fail_activation = f"subscriptions/{harness.subscription(grant)}"
-    assert (await harness.apply()).status == PublishRunStatus.FAILED
+    assert (await harness.apply()).status == PublishRunStatus.ROLLED_BACK
     assert harness.apim.written[api_path]["properties"]["subscriptionKeyParameterNames"] == expected
+
+
+async def test_custom_key_parameter_names_return_when_governing_a_model_fails(
+    harness: Harness,
+) -> None:
+    publication = await harness.service.get_publication(ACTOR, harness.publication_id)
+    api_path = f"apis/{publication.api_name}"
+    custom = {"header": "custom-key", "query": "custom-query-key"}
+    harness.apim.written[api_path]["properties"]["subscriptionKeyParameterNames"] = custom
+    await harness.grant()
+    await harness.govern()
+    harness.apim.refuse_policy_containing(f"policyFragments/{publication.fragment_name}", USER)
+
+    assert (await harness.apply()).status == PublishRunStatus.ROLLED_BACK
+
+    # Callers of the open model still send their key under these names.
+    assert harness.apim.written[api_path]["properties"]["subscriptionKeyParameterNames"] == custom
 
 
 @pytest.mark.parametrize("relative", [False, True])

@@ -436,7 +436,7 @@ async def test_a_model_governed_for_the_first_time_goes_back_to_open(
 
 
 async def test_an_operation_the_run_added_goes_before_the_old_policy_returns(
-    model: Model, monkeypatch: pytest.MonkeyPatch
+    model: Model, upgrade: Callable[[], None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     before = await model.before()
     await model.harness.grant(USER)
@@ -451,7 +451,9 @@ async def test_an_operation_the_run_added_goes_before_the_old_policy_returns(
         return [*operations(publication, *args), extra]
 
     monkeypatch.setattr(publishing, "operations_for", more)
-    model.refuse(before.record, USER)
+    upgrade()
+    # The operations are written before this.
+    model.refuse(before.record, UPGRADED, api_policy=True)
 
     run = await model.harness.apply()
 
@@ -459,7 +461,9 @@ async def test_an_operation_the_run_added_goes_before_the_old_policy_returns(
     added = f"apis/{before.record.api_name}/operations/added"
     assert added not in model.apim.written
     assert ("PUT", added) in model.apim.writes
-    assert model.apim.writes.index(("DELETE", added)) < len(model.apim.writes) - 1
+    policy = ("PUT", f"apis/{before.record.api_name}/policies/policy")
+    writes = model.apim.writes[model.apim.writes.index(("DELETE", added)) :]
+    assert writes.count(policy) == 1
     now = await model.record()
     assert "added" not in {item.name for item in now.resources}
 

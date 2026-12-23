@@ -3162,6 +3162,9 @@ class PublishingService:
                         break
                 if failure is None:
                     if gateway.azure_cloud == "government":
+                        # If this fails, something may let calls past the access policy. The old
+                        # policy would be passed in the same way, so it doesn't go back.
+                        put_back, live_model = live_model, None
                         await verify_key_runtime(
                             client,
                             publication,
@@ -3169,6 +3172,7 @@ class PublishingService:
                             fragment_xml=policy.fragment_xml,
                             api_policy_xml=policy.api_policy_xml,
                         )
+                        live_model = put_back
                     await self._finish_success(
                         publication, run, results, started, access_snapshot=plan.access_snapshot
                     )

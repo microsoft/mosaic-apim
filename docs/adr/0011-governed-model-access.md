@@ -287,6 +287,8 @@ above, for the one case where the gateway accepts no policy that leaves the pers
   an apply succeeds. The failed-apply notification says the same, and the audit log keeps who they were.
 - **If the plan leaves nobody with access,** the old policy never goes back. Refusing every call then costs nobody
   access they were meant to keep.
+- **If MOSAIC's Azure Government check fails,** the old policy doesn't go back. That check looks for an operation
+  policy that lets calls past the access policy, and it would let them past the old one too.
 - **If nothing can go back,** the model refuses every call, as before, and the run says that plainly.
 - **The old text is held in memory for one run** and never stored, logged or returned, so ADR 0004's rule stands.
   Typed snapshots are still the only record of applied access.
