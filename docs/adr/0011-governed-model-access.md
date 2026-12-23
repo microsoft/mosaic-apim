@@ -299,7 +299,9 @@ above, for the one case where the gateway accepts no policy that leaves the pers
   outcome is shown, and named in the run.
 - **If MOSAIC's Azure Government check fails,** the old policy doesn't go back. That check looks for an operation
   policy that lets calls past the access policy, and it would let them past the old one too.
-- **If nothing can go back,** the model refuses every call, as before, and the run says that plainly.
+- **If the old policy can't go back,** MOSAIC writes the applied access again as a new policy, less any grant the plan
+  ends, and with only the ways to sign in that both plans allow. That is never wider than what callers had, and keeps
+  most people working. Only if it's refused too does the model refuse every call, and the run says that plainly.
 - **The old text is held in memory for one run** and never stored, logged or returned, so ADR 0004's rule stands.
   Typed snapshots are still the only record of applied access.
 - **Text that was read can be written back.** API Management accepts it and returns it unchanged

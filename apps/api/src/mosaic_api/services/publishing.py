@@ -3905,9 +3905,11 @@ class PublishingService:
             summary += "It isn't in API Management yet, so nobody can call it."
         else:
             summary += "MOSAIC couldn't read who can call it now. That is as it was before."
+        # "Rolled back" would read as working again, so it's not for a model nobody can call.
+        failed = standing in {"refusing", "unpublished"}
         await self._record_state(
             publication,
-            status=PublicationStatus.ROLLED_BACK,
+            status=PublicationStatus.FAILED if failed else PublicationStatus.ROLLED_BACK,
             resources=resources,
             run_id=run.id,
             error=f"{failure} {summary}",
@@ -3915,7 +3917,11 @@ class PublishingService:
             put_back=True,
         )
         await self._finish_run(
-            run, PublishRunStatus.ROLLED_BACK, started, results=results, orphaned=[],
+            run,
+            PublishRunStatus.FAILED if failed else PublishRunStatus.ROLLED_BACK,
+            started,
+            results=results,
+            orphaned=[],
             errors=[failure, *names, summary],
         )
         await self._release_run(publication, run)

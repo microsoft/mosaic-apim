@@ -157,7 +157,7 @@ everything MOSAIC's new version writes. The run's last line says which of these 
 | Any later step, when the plan removes nobody | What they had. MOSAIC puts back the policy that was live, and nothing the plan adds or changes is in force. A model that wasn't governed yet goes back to being open |
 | Any later step, when the plan removes someone | Everyone else has what they had. MOSAIC first tries a policy without the people being removed. If API Management refuses that too, or the plan also changes how people sign in, the old policy goes back |
 | The same, when the plan leaves nobody able to call | The old policy never goes back. Every call is refused |
-| The old policy can't go back either | Every call is refused and keys are suspended, until an apply succeeds |
+| The old policy can't go back either | MOSAIC tries to write the same access again as a new policy, with only the ways to sign in that both plans allow. If that's refused too, every call is refused until an apply succeeds |
 
 **If the old policy goes back, someone the plan removes can keep access for a while.** MOSAIC suspends their key first,
 and says so if it can't. A Microsoft Entra token still works until an apply succeeds. The run names them, the model

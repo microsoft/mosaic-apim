@@ -533,7 +533,9 @@ async def test_a_failure_before_any_write_says_when_every_call_was_already_refus
     run = await _failing_before_any_write(model)
 
     assert "Every call to it is still refused, as before" in run.errors[-1]
-    assert (await model.record()).access_state == "failed"
+    now = await model.record()
+    assert (run.status, now.status) == (PublishRunStatus.FAILED, PublicationStatus.FAILED)
+    assert now.access_state == "failed"
 
 
 async def test_a_failure_before_any_write_says_when_the_model_is_not_published(
@@ -743,6 +745,26 @@ async def test_when_nothing_can_go_back_every_call_is_refused(
     assert any("Putting back the policy that was live failed" in error for error in run.errors)
     # It never claims that anyone kept access.
     assert not any("earlier access is in force" in error for error in run.errors)
+
+
+async def test_if_the_old_policy_is_refused_the_access_it_gave_is_tried_again(
+    model: Model,
+) -> None:
+    """The gateway may still take a policy MOSAIC writes now, so refusing everyone comes last."""
+
+    [grant] = await _governed(model, USER)
+    record = await model.record()
+    # Only text the gateway laid out, as a read returns it, is refused.
+    model.refuse(record, "\t<include-fragment", api_policy=True)
+    model.apim.fail_activation = f"subscriptions/{model.harness.subscription(grant)}"
+    model.apim.activation_failures = MAX_ATTEMPTS
+
+    run = await model.harness.apply()
+
+    assert any("Putting back the policy that was live failed" in error for error in run.errors)
+    assert "only the grants this plan keeps have access" in run.errors[-1]
+    assert USER in model.fragment(record)
+    assert model.key(model.harness.subscription(grant)) == "active"
 
 
 async def test_the_old_policy_is_never_stored(model: Model) -> None:
