@@ -60,6 +60,9 @@ LEASED_CHECK_SECONDS = 20.0
 LEASED_WRITE_SECONDS = 30.0
 SCOPE_LEASE_ATTEMPTS = 5
 SCOPE_LEASE_BACKOFF_SECONDS = 0.1
+# Enough attempts to outlast a whole lease that nobody renews, for work that can't just be tried
+# again from the start.
+OUTLAST_LEASE_ATTEMPTS = 36
 
 
 def local_mutation_active(owner_id: str) -> bool:
@@ -300,6 +303,10 @@ async def publication_lock(
             _LOCAL_MUTATIONS.discard(owner)
 
 
+class ScopeBusyError(ConflictError):
+    """Someone else held a scope for as long as this could wait for it."""
+
+
 @asynccontextmanager
 async def scope_lease(
     repository: GatewayRepository,
@@ -307,6 +314,7 @@ async def scope_lease(
     scope: str,
     *,
     busy_message: str = ENVIRONMENT_BUSY_MESSAGE,
+    attempts: int = SCOPE_LEASE_ATTEMPTS,
 ) -> AsyncIterator[str]:
     """Hold an expiring lease on a scope, retrying briefly so concurrent admin actions queue.
 
@@ -315,15 +323,15 @@ async def scope_lease(
     """
 
     owner = new_id("lease")
-    for attempt in range(SCOPE_LEASE_ATTEMPTS):
+    for attempt in range(attempts):
         try:
             await repository.acquire_scope_lease(
                 tenant_id, scope, owner, lease_seconds=SCOPE_LEASE_SECONDS
             )
             break
         except ConflictError as error:
-            if attempt + 1 >= SCOPE_LEASE_ATTEMPTS:
-                raise ConflictError(busy_message, details={"scope": scope}) from error
+            if attempt + 1 >= attempts:
+                raise ScopeBusyError(busy_message, details={"scope": scope}) from error
             await asyncio.sleep(SCOPE_LEASE_BACKOFF_SECONDS * (attempt + 1))
     try:
         yield owner
