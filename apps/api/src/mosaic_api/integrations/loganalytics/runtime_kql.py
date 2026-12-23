@@ -96,17 +96,17 @@ def _runtime_calls(window: QueryWindow) -> str:
     | where timestamp >= {_time(start)} and timestamp < {_time(end)}
     | project TimeGenerated = timestamp, message = tostring(message)),
     (datatable(TimeGenerated: datetime, message: string)[])
-| extend kind = extract(@"mosaic-(attribution|deny|outcome) ", 1, message)
-| where isnotempty(kind)
+| extend traceKind = extract(@"mosaic-(attribution|deny|outcome) ", 1, message)
+| where isnotempty(traceKind)
 | extend entry = extract(@"mosaic-(?:attribution|deny|outcome) ([^""\\\\]*)", 1, message)
 | extend call = tolower(extract(@"(?:^| ){CALL_KEY}=([^ ]*)", 1, entry)),
     api = tolower(extract(@"(?:^| ){API_KEY}=([^ ]*)", 1, entry)),
     servedBy = tolower(extract(@"(?:^| ){SERVED_BY_KEY}=([^ ]*)", 1, entry))
 | where isnotempty(call) and servedBy == runtimeName and api in (mosaicApis)
 | summarize TimeGenerated = min(TimeGenerated),
-    attribution = take_anyif(entry, kind == "attribution"),
-    denial = take_anyif(entry, kind == "deny"),
-    outcome = take_anyif(entry, kind == "outcome")
+    attribution = take_anyif(entry, traceKind == "attribution"),
+    denial = take_anyif(entry, traceKind == "deny"),
+    outcome = take_anyif(entry, traceKind == "outcome")
     by call, api
 | where TimeGenerated >= startTime and TimeGenerated < endTime
 | extend ResponseCode = toint(extract(@"(?:^| )s=([0-9]+)", 1, outcome)),

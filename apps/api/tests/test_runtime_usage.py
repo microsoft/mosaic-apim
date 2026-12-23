@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -502,6 +503,27 @@ def test_runtime_queries_keep_to_one_gateway_and_never_scale_for_sampling() -> N
         assert query.count("(") == query.count(")")
     # The managed gateway's queries read none of the runtime's tables.
     assert "AppTraces" not in calls_query(WINDOW, ["chat"])
+
+
+def test_no_query_names_a_column_with_a_word_azure_refuses() -> None:
+    # Azure Monitor answered 400 to each of these as a column name. "kind" once stopped every
+    # self-hosted call from being counted.
+    refused = {
+        "and", "as", "asc", "between", "by", "contains", "date", "desc", "find", "first", "has",
+        "in", "invoke", "kind", "last", "materialize", "of", "or", "print", "project", "sample",
+        "search", "set", "time", "title", "to", "union", "where",
+    }
+    runtime = served_by("gateway_1", "plant-edge")
+    queries = [
+        build(WINDOW, ["edge-chat"], runtime)
+        for build in (
+            runtime_calls_query, runtime_denials_query, runtime_tokens_query, runtime_peaks_query,
+        )
+    ]
+    queries += [runtime_probe_query(runtime), calls_query(WINDOW, ["chat"])]
+    for query in queries:
+        named = set(re.findall(r"\b([A-Za-z_]\w*) = ", re.sub(r'"[^"]*"', '""', query)))
+        assert named and not named & refused
 
 
 async def test_a_new_source_never_lowers_a_day_already_counted(edge: RuntimeHarness) -> None:
