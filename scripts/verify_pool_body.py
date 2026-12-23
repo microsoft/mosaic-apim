@@ -35,6 +35,7 @@ from mosaic_api.integrations.anthropic import AnthropicTarget
 from mosaic_api.integrations.apim import ApimClient, ApimWriter
 from mosaic_api.integrations.apim.client import ArmClient
 from mosaic_api.integrations.apim.credentials import ApimCredentialClient
+from mosaic_api.integrations.body_fields import SCAN_VARIABLE
 from mosaic_api.integrations.policy import PublicationPolicy
 from mosaic_api.integrations.pool_policy import (
     BODY_VARIABLE,
@@ -153,7 +154,12 @@ def old_policies() -> tuple[str, str]:
             f'body["model"] = {name}; return body.ToString(); }}'
         )
     ET.indent(root)
-    return policy.fragment_xml, ET.tostring(root, encoding="unicode")
+    fragment = ET.fromstring(policy.fragment_xml)
+    # The check for a repeated name came later still.
+    for step in list(fragment):
+        if SCAN_VARIABLE in ET.tostring(step, encoding="unicode"):
+            fragment.remove(step)
+    return ET.tostring(fragment, encoding="unicode"), ET.tostring(root, encoding="unicode")
 
 
 def echo_policy() -> str:
