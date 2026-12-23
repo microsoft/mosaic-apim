@@ -28,6 +28,7 @@ from mosaic_api.integrations.pool_policy import (
 from mosaic_api.integrations.stream_usage import STREAM_BODY_VARIABLE, STREAM_USAGE_REFUSED
 from mosaic_api.model_pools import BreakerPreset
 from policy_double import Answer, Call, json_net_text, run_policy
+from pool_targets import anthropic_target, azure_target
 from test_external_chat_publishing import _publication, _snapshot
 from test_stream_usage import FIELD, REST, TIMESTAMPS
 
@@ -57,13 +58,15 @@ def _route(*targets: PoolTarget, model_id: str = "model-a", public: str = MODEL)
 
 # Three members with names of their own.
 RENAMED = _route(
-    PoolTarget("first", "opus-east"), PoolTarget("second", "opus-west"), PoolTarget("third", MODEL)
+    azure_target("first", "opus-east"),
+    azure_target("second", "opus-west"),
+    azure_target("third", MODEL),
 )
 # One that has to process in the United States, between two that don't.
 WITH_US = _route(
-    PoolTarget("first", "opus-east"),
-    PoolTarget("second", "claude-direct", anthropic=US),
-    PoolTarget("third", "opus-west"),
+    azure_target("first", "opus-east"),
+    anthropic_target("second", "claude-direct", US),
+    azure_target("third", "opus-west"),
 )
 
 
@@ -205,7 +208,7 @@ def test_us_processing_stays_with_the_member_that_requires_it(
 
 
 def test_an_attempt_before_the_first_change_sends_the_callers_body() -> None:
-    route = _route(PoolTarget("first", MODEL), PoolTarget("second", MODEL, anthropic=US))
+    route = _route(azure_target("first", MODEL), anthropic_target("second", MODEL, US))
     body = f' {{ {OTHERS} , "model":"{MODEL}" }}'
 
     first, second = (answer.forwarded for answer in _attempts(route, body))
@@ -231,7 +234,7 @@ def test_a_published_model_sets_the_location_and_no_other_character(sent: str, r
 
 def test_a_deployment_name_is_written_as_json_whatever_it_holds() -> None:
     name = 'opus "west"\\ {{key}} é'
-    route = _route(PoolTarget("first", name))
+    route = _route(azure_target("first", name))
     policy = _pool(route)
 
     [answer] = _attempts(route, f'{{"model":"{MODEL}",{OTHERS}}}')
@@ -454,9 +457,9 @@ def test_json_net_agrees_about_streamed_calls(tmp_path: Path) -> None:
 
 
 def _policies_that_leave_the_body_alone() -> list[PublicationPolicy]:
-    same = _route(PoolTarget("first", MODEL), PoolTarget("second", MODEL))
-    azure = _route(PoolTarget("first", "gpt-east"), PoolTarget("second", "gpt-west"))
-    direct = _route(PoolTarget("first", MODEL, anthropic=AnthropicTarget()))
+    same = _route(azure_target("first", MODEL), azure_target("second", MODEL))
+    azure = _route(azure_target("first", "gpt-east"), azure_target("second", "gpt-west"))
+    direct = _route(anthropic_target("first", MODEL, AnthropicTarget()))
     return [
         _pool(same),
         _pool(azure, shape=ApiShape.AZURE_OPENAI),
@@ -481,7 +484,7 @@ def test_a_policy_that_sets_no_field_has_none_of_it() -> None:
 
 
 def test_one_model_that_needs_it_has_every_call_to_the_pool_checked() -> None:
-    plain = _route(PoolTarget("plain", "claude-haiku"), model_id="model-b", public="claude-haiku")
+    plain = _route(azure_target("plain", "claude-haiku"), model_id="model-b", public="claude-haiku")
     policy = _pool(plain, RENAMED)
     body = f'{{"model":"claude-haiku",{OTHERS}}}'
 
