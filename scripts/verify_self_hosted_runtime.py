@@ -876,6 +876,7 @@ def certificate_missing(error: BaseException | None) -> bool:
 
 def trusted_roots(args: argparse.Namespace) -> ssl.SSLContext:
     context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     if args.ca_bundle:
         try:
             # Added to the public roots, because the same run calls MOSAIC and Azure.
