@@ -1,0 +1,132 @@
+import { describe, expect, it } from 'vitest'
+import { describeKey, keyTime, type BedrockKey, type BedrockKeyStatus } from './bedrock-keys'
+import { bedrockKey, KEY_NOW } from './test/bedrock-key-fixtures'
+
+const at = (hours: number, minutes = 0) =>
+  new Date(new Date(KEY_NOW).getTime() + (hours * 60 + minutes) * 60_000).toISOString()
+
+/** Every word the card shows, without the structure around it. */
+function text(view: BedrockKey): string {
+  const { badge, headline, detail, alert, proofs, actions } = describeKey(view)
+  return [
+    badge, headline, detail, ...(alert ? [alert.title, alert.body, ...alert.steps] : []),
+    ...proofs.flatMap((item) => [item.label, item.detail]), ...actions.map((item) => item.label),
+  ].join('\n')
+}
+const labels = (view: BedrockKey) => describeKey(view).actions.map((action) => action.label)
+const proof = (view: BedrockKey, label: string) =>
+  describeKey(view).proofs.find((item) => item.label === label)
+
+const failure = {
+  step: 'signIn' as const, code: 'AccessDenied',
+  message: "AWS refused MOSAIC's sign-in to role mosaic-bedrock-keys.",
+  remedy: 'Check that the role exists.', since: at(-2), lastAttemptAt: at(0), attempts: 11,
+  nextAttemptAt: at(0, 15),
+}
+
+describe('keyTime', () => {
+  it('names the day beside the time', () => {
+    const noon = new Date(2026, 11, 22, 12).toISOString()
+    const on = (day: number) => keyTime(new Date(2026, 11, day, 9, 5).toISOString(), noon)
+    expect(on(22)).toMatch(/ today$/)
+    expect(on(23)).toMatch(/ tomorrow$/)
+    expect(on(21)).toMatch(/ yesterday$/)
+    expect(on(28)).toMatch(/ on /)
+  })
+})
+
+describe('describeKey', () => {
+  it('leads with when a healthy key ends and when MOSAIC makes the next', () => {
+    const said = describeKey(bedrockKey())
+    expect(said).toMatchObject({ badge: 'Current', tone: 'success', alert: null })
+    expect(said.headline).toMatch(/^This key works until .* \(9 h 00 min\)\.$/)
+    expect(said.detail).toMatch(/^MOSAIC makes the next one at .*, when 6 h 05 min are left\.$/)
+    expect(said.proofs.map((item) => item.status)).toEqual(['done', 'done', 'done', 'done', 'done'])
+  })
+
+  it('never says a gateway is using, holding or sending the new key', () => {
+    const statuses: BedrockKeyStatus[] = [
+      'notRead', 'current', 'expiryUnknown', 'waitingForGateway', 'gatewayLate', 'renewNow', 'renewing',
+      'retrying', 'atRisk', 'refused', 'expired',
+    ]
+    for (const status of statuses) {
+      for (const renewal of ['on', 'off', 'government', 'ownSecret'] as const) {
+        for (const failed of [null, failure]) {
+          const said = text(bedrockKey({ status, renewal, failure: failed }))
+          expect(said).not.toMatch(/gateway (is using|holds|has) (it|the (new )?key)/i)
+          expect(said).not.toMatch(/undefined|null|NaN|Invalid Date/)
+        }
+      }
+    }
+  })
+
+  it("keeps AWS's answer apart from the gateway's while the gateway is waited for", () => {
+    const view = bedrockKey({
+      status: 'waitingForGateway',
+      gateways: [{ ...bedrockKey().gateways[0], readSinceStored: false, lastReadAt: at(-6) }],
+      previous: { ...bedrockKey().key!, expiresAt: at(4) },
+    })
+    expect(describeKey(view).headline).toBe(
+      "A new key is stored. Contoso AI Gateway hasn't read Key Vault since.",
+    )
+    expect(describeKey(view).detail).toMatch(/The key before it still works until/)
+    expect(proof(view, 'Gateway read Key Vault')?.status).toBe('waiting')
+    expect(proof(view, 'AWS accepted the key')).toMatchObject({
+      status: 'done', detail: expect.stringMatching(/not that the gateway is sending it/),
+    })
+    expect(labels(view)).toEqual(['Ask the gateway again', 'Replace API key'])
+  })
+
+  it('says a failing renewal is safe until the gateway could miss it, then at risk', () => {
+    const early = describeKey(bedrockKey({ status: 'retrying', failure }))
+    expect(early.tone).toBe('warning')
+    expect(early.alert?.body).toMatch(/^There is no risk to calls until/)
+    expect(early.detail).toMatch(/^11 tries since .* The next is at/)
+
+    const late = describeKey(bedrockKey({ status: 'atRisk', failure }))
+    expect(late.tone).toBe('danger')
+    expect(late.alert?.steps[0]).toBe('Check that the role exists.')
+    expect(late.alert?.body).toMatch(/Nothing is unpublished and no access is removed/)
+    expect(late.actions.map((action) => action.label)).toEqual(['Try again now', 'Replace API key'])
+    expect(late.proofs.slice(0, 2).map((item) => item.status)).toEqual(['failed', 'notYet'])
+    expect(late.proofs[0].detail).toMatch(/role mosaic-bedrock-keys \(AccessDenied\)\. Last tried at /)
+  })
+
+  it('says a pasted key may end sooner than its own date', () => {
+    const pasted = { ...bedrockKey().key!, origin: 'pasted' as const, expirySource: 'keyDates' as const }
+    const view = bedrockKey({ status: 'renewNow', renewal: 'off', key: pasted, check: null })
+    expect(describeKey(view).headline).toMatch(/^This key stops working by /)
+    expect(proof(view, 'Key made')).toMatchObject({
+      status: 'unknown', detail: expect.stringMatching(/stops sooner if the AWS session/),
+    })
+    expect(labels(view)).toEqual(['Replace API key', 'Check key'])
+  })
+
+  it('offers only what can be done for a key in Azure Government', () => {
+    const view = bedrockKey({
+      renewal: 'government', keyCheck: 'government', check: null, status: 'renewNow',
+      key: { ...bedrockKey().key!, origin: 'vault', expirySource: 'vaultDate' },
+    })
+    expect(labels(view)).toEqual(['Look for a new version'])
+    expect(describeKey(view).detail).toMatch(/Store a new key in your Key Vault before/)
+    expect(proof(view, 'AWS accepted the key')?.detail).toMatch(/never reads this key/)
+  })
+
+  it('shows the gateway furthest behind when there are several', () => {
+    const [ready] = bedrockKey().gateways
+    const view = bedrockKey({
+      status: 'waitingForGateway',
+      gateways: [ready, { ...ready, gatewayId: 'g2', gatewayName: 'West', readSinceStored: false, readError: 'Forbidden' }],
+    })
+    expect(proof(view, 'Gateway read Key Vault')).toMatchObject({
+      status: 'failed', detail: expect.stringMatching(/West couldn't read Key Vault \(Forbidden\)/),
+    })
+    expect(describeKey(view).headline).toMatch(/West hasn't read/)
+  })
+
+  it('never calls checking a key free', () => {
+    for (const keyCheck of ['available', 'host', 'noModel', 'government'] as const) {
+      expect(text(bedrockKey({ keyCheck, check: null }))).not.toMatch(/\bfree\b|unbilled|no charge/i)
+    }
+  })
+})

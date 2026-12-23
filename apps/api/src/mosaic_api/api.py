@@ -50,6 +50,7 @@ from mosaic_api.domain import (
     ModelApiCandidateList,
     ModelApiCatalogUpdate,
     ModelConnection,
+    ModelEndpoint,
     ModelEndpointCreate,
     ModelEndpointSuggestionView,
     ModelEndpointSyncRun,
@@ -131,6 +132,7 @@ from mosaic_api.services import (
     PublishingService,
     UsageService,
 )
+from mosaic_api.services.bedrock_keys import BedrockKeyService
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.environment_findings import EnvironmentFindingList
 from mosaic_api.services.model_access import (
@@ -157,6 +159,13 @@ def _gateways(request: Request) -> GatewayService:
 
 def _endpoints(request: Request) -> ModelEndpointService:
     return cast(ModelEndpointService, request.app.state.model_endpoint_service)
+
+
+async def _follow_bedrock_key(request: Request, endpoint: ModelEndpoint) -> None:
+    """Look at a Bedrock key that was just stored now, rather than when the worker next does."""
+
+    if endpoint.is_bedrock():
+        await cast(BedrockKeyService, request.app.state.bedrock_key_service).key_changed(endpoint)
 
 
 def _entitlements(request: Request) -> EntitlementService:
@@ -757,7 +766,9 @@ async def list_model_endpoints(request: Request, auth: Admin) -> list[ModelEndpo
 async def register_model_endpoint(
     request: Request, auth: Admin, payload: ModelEndpointCreate
 ) -> ModelEndpointView:
-    return model_endpoint_view(await _endpoints(request).register(_actor(auth), payload))
+    endpoint = await _endpoints(request).register(_actor(auth), payload)
+    await _follow_bedrock_key(request, endpoint)
+    return model_endpoint_view(endpoint)
 
 
 @router.get("/model-endpoints/suggested", response_model=ModelEndpointSuggestionView)
@@ -780,7 +791,10 @@ async def get_model_endpoint(request: Request, auth: Admin, endpoint_id: str) ->
 async def update_model_endpoint(
     request: Request, auth: Admin, endpoint_id: str, payload: ModelEndpointUpdate
 ) -> ModelEndpointView:
-    return model_endpoint_view(await _endpoints(request).update(_actor(auth), endpoint_id, payload))
+    endpoint = await _endpoints(request).update(_actor(auth), endpoint_id, payload)
+    if payload.api_key is not None or payload.credential_secret_uri is not None:
+        await _follow_bedrock_key(request, endpoint)
+    return model_endpoint_view(endpoint)
 
 
 @router.delete("/model-endpoints/{endpoint_id}", status_code=status.HTTP_204_NO_CONTENT)

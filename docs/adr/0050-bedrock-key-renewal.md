@@ -1,0 +1,142 @@
+# ADR 0050: Renewing Bedrock API keys, and saying where a new key has got to
+
+**Status:** Accepted. Built and tested offline. It hasn't been run against a live AWS account or API
+Management gateway.
+
+**Builds on:** [ADR 0021](0021-keys-mosaic-keeps.md) (keys MOSAIC keeps),
+[ADR 0024](0024-model-pools.md) (Bedrock) and
+[ADR 0041](0041-bedrock-from-azure-government.md) (keys in Azure Government).
+
+## Context
+
+AWS recommends short-term API keys for Bedrock in production. One lasts 12 hours at most. MOSAIC
+could only take a key someone pasted, didn't know when it ended, and couldn't say whether a
+replacement had reached the gateway ([#191](https://github.com/microsoft/mosaic-apim/issues/191)).
+
+Facts that shaped the design, from public documentation read on 22 December 2026:
+
+- **AWS has no call that issues a short-term key.** A key is a request to one fixed action, signed in
+  advance with AWS credentials. It works in one region, ends with the AWS session that made it, and
+  can't be revoked on its own. AWS doesn't say that a new key cancels an older one.
+- **API Management reads a changed Key Vault secret within four hours.** There's no setting for that.
+  It can be asked to read the secret now, and Microsoft gives no figure for how soon that lands.
+- **API Management doesn't say which version of a secret it holds.** It says when it last read the
+  secret, and whether that worked.
+
+## Decision
+
+### MOSAIC renews the key, when an administrator turns that on
+
+It's off for every endpoint until someone names an AWS role for it. Then MOSAIC, about four times a
+day:
+
+1. swaps its own Azure identity for a 12-hour session of that role. No AWS secret is stored;
+2. makes the key from the session, and drops the session;
+3. asks AWS whether it accepts the key, where it can. **A key AWS refuses is never stored**, so a
+   broken role can't replace a key that works;
+4. writes the key as the next version of the endpoint's existing Key Vault secret, with its end date;
+5. asks each gateway that uses the key to read Key Vault again.
+
+Nothing published changes, so no plan needs a new review. The work runs in the API, on the same kind
+of leased worker as model onboarding. **Replace API key** works as before, whether renewal is on or
+off.
+
+MOSAIC follows every Bedrock key this way, including those it doesn't renew: it reads the end date,
+asks gateways to read a newer version, and warns.
+
+### When it starts, and how it retries
+
+| | Time left | Why |
+| --- | --- | --- |
+| Renewal starts | 6 h 05 min | The three below, added up |
+| Gateway's own refresh | 4 h | Microsoft's documented figure |
+| Clock allowance | 5 min | How far AWS usually lets a signed request's time be from its own |
+| Retry window | 2 h | The one chosen number: how long an outage can last with no risk |
+
+A failed attempt is retried after 1, 2, 4 and 8 minutes, then every 15. With 4 h 05 min left, the
+gateway's own refresh could miss a new key, so the page says the key is at risk. MOSAIC keeps trying.
+Nothing is unpublished and no access is removed, even after a key ends.
+
+A key's length is read from AWS's answer, never assumed. MOSAIC won't turn renewal on for a role
+whose session is 6 h 05 min or shorter.
+
+### Five proofs, and none stands for the next
+
+| Step | What proves it |
+| --- | --- |
+| Key made | AWS gave MOSAIC a session, with its end |
+| Stored in Key Vault | Key Vault accepted the write, or shows a newer version |
+| Gateway asked to read it | API Management accepted the request |
+| Gateway read Key Vault | API Management's last successful read is later than the write |
+| AWS accepted the key | AWS counted tokens for a request made with it |
+
+The fourth is never worded as "the gateway is using the new key", because API Management doesn't say
+so. The fifth shows that AWS takes the key, not that the gateway is sending it.
+
+### Asking AWS about a key
+
+AWS documents counting tokens with an API key on `bedrock-mantle` hosts. It runs no model. AWS says
+counting isn't charged on `bedrock-runtime` and doesn't say for `bedrock-mantle`, so MOSAIC never
+calls it free. MOSAIC sends a key only when an administrator chooses **Check key**, or when it made
+the key itself with renewal on. It never sends one to a `bedrock-runtime` host for this.
+
+### One role for one endpoint
+
+AWS sees the same MOSAIC identity for every endpoint, so it can't keep them apart. MOSAIC refuses a
+role that another endpoint or a billing connection already uses. The console writes both policies to
+paste in AWS. The trust policy names this tenant's sign-in address, the audience and MOSAIC's identity
+by ID. The permissions policy allows short-term keys, for the declared models, in one region.
+
+### What survives a restart
+
+The key's end date and MOSAIC's own name for it are on the Key Vault version. After a restart, or a
+crash between storing a key and recording it, MOSAIC reads what's there instead of making another.
+Storing takes the same lease as **Replace API key** and removal. If someone stored a key while
+MOSAIC was making one, theirs is kept.
+
+## If something goes wrong
+
+- **MOSAIC's identity is misused.** Someone can call the models the role allows, on the customer's
+  AWS bill, until MOSAIC is removed from the role's trust policy. Keys already made work until they
+  end, unless the role also gets
+  [AWS's deny rule](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-revoke.html).
+- **Key Vault is read.** Keys MOSAIC made stop working within 12 hours. A long-term key can last far
+  longer.
+- **MOSAIC's memory is read during a renewal.** It holds a session that can make keys for up to 12
+  hours.
+
+## Consequences
+
+- The route now depends on MOSAIC. If MOSAIC is down for more than about two hours at the wrong
+  moment, the gateway may miss a renewal. If it's down until the key ends, calls fail.
+- The key format comes from AWS's open-source generators, because the user guide doesn't describe it.
+  If AWS changes it, the check in step 3 stops a bad key from being stored on `bedrock-mantle` hosts.
+  On `bedrock-runtime` hosts there's no such check.
+- A key MOSAIC can't date, such as a long-term one, is never replaced on its own.
+- Keys in a secret the administrator manages, and every key in Azure Government, are followed but not
+  renewed.
+- The previous release ignores the new records. After a rollback nothing renews the key, so paste one.
+
+## Not confirmed
+
+These need an approved test with a non-production AWS account and gateway:
+
+- that AWS accepts MOSAIC's Azure identity for the role, and a key MOSAIC makes;
+- that the permissions policy for `bedrock-mantle` is right, because AWS publishes no example;
+- that API Management takes a key of about 2,000 characters from Key Vault;
+- how soon a requested refresh lands;
+- whether counting tokens on `bedrock-mantle` is charged.
+
+## Alternatives considered
+
+- **The gateway signs in to AWS itself.** It would swap its identity for an AWS session and make the
+  key in policy, as [ADR 0043](0043-token-exchange-for-other-clouds.md) does for Google. No key would
+  be stored and nothing would need renewing. This is the better end state. It isn't done now because
+  the signing would be policy code that can't be tested offline, and every published Bedrock route
+  would need a new review.
+- **The operator renews with a script.** MOSAIC would hold no AWS permission. Every customer would
+  have to build and watch a job.
+- **A separate job renews.** It would keep the role out of the API, and add a second thing to deploy
+  and monitor.
+- **Ask API Management more often instead of starting early.** The four hours is the only documented
+  figure, so it's the only one safe to plan around.

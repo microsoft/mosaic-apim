@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import Protocol
 
 from mosaic_api.appearance import AppearanceSettings
+from mosaic_api.bedrock_key_lifecycle import BedrockKeyRecord
 from mosaic_api.billing_pricing import (
     BillingAcquisitionRun,
     BillingConnection,
@@ -497,6 +498,18 @@ class ModelEndpointRepository(EndpointStateRepository, ModelLifecycleRepository,
     async def save_credential(
         self, credential: CredentialReference, audit_event: AuditEvent
     ) -> CredentialReference: ...
+
+    async def get_bedrock_key(
+        self, tenant_id: str, endpoint_id: str
+    ) -> BedrockKeyRecord | None: ...
+
+    async def list_bedrock_keys(self, tenant_id: str) -> list[BedrockKeyRecord]: ...
+
+    async def save_bedrock_key(
+        self, record: BedrockKeyRecord, audit_event: AuditEvent | None = None
+    ) -> BedrockKeyRecord:
+        """Create the record, or replace the version that was read. A stale one is a conflict."""
+        ...
 
     async def save_endpoint_sync_run(self, run: ModelEndpointSyncRun) -> ModelEndpointSyncRun: ...
 

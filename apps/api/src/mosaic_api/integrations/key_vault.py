@@ -11,6 +11,7 @@ HTTP failure whose frames held it.
 """
 
 import secrets
+from datetime import datetime
 from typing import Protocol
 
 import httpx
@@ -50,6 +51,19 @@ class KeyStore(Protocol):
     async def delete(self, secret: KeyVaultSecretId) -> bool: ...
 
 
+class DatedKeyStore(Protocol):
+    """Where MOSAIC writes a key that ends, with the date it ends."""
+
+    async def put(
+        self,
+        secret: KeyVaultSecretId,
+        value: SecretStr,
+        *,
+        tags: dict[str, str],
+        expires_at: datetime | None = None,
+    ) -> None: ...
+
+
 class KeyVaultSecretWriter:
     """Writes and deletes secrets over the Key Vault REST API with MOSAIC's identity.
 
@@ -87,17 +101,29 @@ class KeyVaultSecretWriter:
         return KeyVaultSecretId.parse(f"{self._vault.vault_uri}/secrets/{name}")
 
     async def put(
-        self, secret: KeyVaultSecretId, value: SecretStr, *, tags: dict[str, str]
+        self,
+        secret: KeyVaultSecretId,
+        value: SecretStr,
+        *,
+        tags: dict[str, str],
+        expires_at: datetime | None = None,
     ) -> None:
-        """Write the value as the secret's newest version, creating the secret if it's new."""
+        """Write the value as the secret's newest version, creating the secret if it's new.
 
+        ``expires_at`` is recorded on the version. Key Vault doesn't delete it then: the date is
+        for whoever reads the vault, MOSAIC included, after a restart.
+        """
+
+        body: dict[str, object] = {"value": value.get_secret_value(), "tags": tags}
+        if expires_at is not None:
+            body["attributes"] = {"enabled": True, "exp": int(expires_at.timestamp())}
         token = await self._token()
         try:
             response = await self._client.put(
                 f"{secret.vault_uri}/secrets/{secret.secret_name}",
                 params={"api-version": KEY_VAULT_API_VERSION},
                 headers={"Authorization": f"Bearer {token}"},
-                json={"value": value.get_secret_value(), "tags": tags},
+                json=body,
             )
         except httpx.HTTPError:
             raise UpstreamError(

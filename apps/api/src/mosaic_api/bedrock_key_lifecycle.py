@@ -1,0 +1,290 @@
+"""What MOSAIC records about a Bedrock API key's life, and when it has to be renewed.
+
+Nothing here is a secret. A record holds times, outcomes and the AWS role's name, never a key, an
+AWS credential or a Key Vault identifier.
+
+A key goes through five steps, and each has its own proof: it was made, stored in Key Vault, the
+gateway was asked to read Key Vault again, the gateway read it, and AWS accepted the key. One is
+never reported as proof of the next.
+"""
+
+from datetime import datetime, timedelta
+from enum import StrEnum
+from typing import Literal
+
+from pydantic import Field, field_validator
+
+from mosaic_api.domain import Entity, MosaicModel
+
+# AWS: a short-term Bedrock key lasts 12 hours, or until the session that made it ends.
+KEY_LIFETIME = timedelta(hours=12)
+# Microsoft: API Management reads a rotated Key Vault secret within four hours. It gives no setting
+# for that, and no figure for how soon a requested refresh lands.
+GATEWAY_REFRESH = timedelta(hours=4)
+# AWS: a signed request must usually arrive within five minutes of its timestamp.
+CLOCK_ALLOWANCE = timedelta(minutes=5)
+# The one chosen number: how long Entra, AWS or Key Vault can be out of reach with no risk.
+RETRY_WINDOW = timedelta(hours=2)
+
+# A key stored with at least this long left on the old one reaches the gateway in time even if
+# every refresh request fails.
+SAFE_MARGIN = GATEWAY_REFRESH + CLOCK_ALLOWANCE
+# Renewal starts when this much is left.
+RENEW_LEAD = SAFE_MARGIN + RETRY_WINDOW
+
+_FIRST_RETRIES = tuple(timedelta(minutes=minutes) for minutes in (1, 2, 4, 8))
+RETRY_INTERVAL = timedelta(minutes=15)
+
+
+def retry_delay(failures: int) -> timedelta:
+    """How long to wait after this many failures in a row: 1, 2, 4 and 8 minutes, then 15."""
+
+    index = max(failures, 1) - 1
+    return _FIRST_RETRIES[index] if index < len(_FIRST_RETRIES) else RETRY_INTERVAL
+
+
+class KeyOrigin(StrEnum):
+    MOSAIC = "mosaic"
+    PASTED = "pasted"
+    VAULT = "vault"
+
+
+class ExpirySource(StrEnum):
+    # AWS's answer when MOSAIC signed in to make the key.
+    AWS_SESSION = "awsSession"
+    # The dates inside the key. The key also ends with its AWS session, which may be sooner.
+    KEY_DATES = "keyDates"
+    # The expiry date set on the Key Vault secret.
+    VAULT_DATE = "vaultDate"
+
+
+class KeyFailureStep(StrEnum):
+    SIGN_IN = "signIn"
+    MAKE = "make"
+    CHECK = "check"
+    STORE = "store"
+
+
+class KeyCheckAnswer(StrEnum):
+    ACCEPTED = "accepted"
+    REFUSED = "refused"
+    # AWS didn't give an answer about the key: it was out of reach, busy, or didn't know the model.
+    NO_ANSWER = "noAnswer"
+
+
+class BedrockKeyFacts(MosaicModel):
+    """One version of an endpoint's key, without the key."""
+
+    # MOSAIC's own name for a key it made, also written on its Key Vault version as a tag, so a
+    # restart between storing a key and recording it can still tell which key is in the vault.
+    renewal_id: str | None = None
+    # The Key Vault version, once MOSAIC has read it. Kept out of every response.
+    version: str | None = None
+    origin: KeyOrigin
+    made_at: datetime | None = None
+    stored_at: datetime | None = None
+    expires_at: datetime | None = None
+    expiry_source: ExpirySource | None = None
+
+
+class GatewayKeyEvidence(MosaicModel):
+    """What one gateway has done about the current key."""
+
+    gateway_id: str
+    named_value: str
+    requested_at: datetime | None = None
+    request_error: str | None = None
+    # When API Management last read the secret successfully. It never says which version it read.
+    last_read_at: datetime | None = None
+    # What API Management said the last time a read failed, such as a permission problem.
+    read_error: str | None = None
+    observed_at: datetime | None = None
+    # Why MOSAIC couldn't ask API Management, when it couldn't.
+    observe_error: str | None = None
+
+    def read_since(self, stored_at: datetime | None) -> bool:
+        return (
+            self.last_read_at is not None
+            and self.read_error is None
+            and (stored_at is None or self.last_read_at >= stored_at)
+        )
+
+
+class KeyCheckEvidence(MosaicModel):
+    answer: KeyCheckAnswer
+    checked_at: datetime
+    status_code: int | None = None
+
+
+class RenewalFailure(MosaicModel):
+    """The current run of failed renewals. Cleared by the next key that gets stored."""
+
+    step: KeyFailureStep
+    # AWS's or Azure's error code, or a status such as ``HTTP 503``. Never a response body.
+    code: str | None = None
+    message: str
+    remedy: str | None = None
+    since: datetime
+    last_attempt_at: datetime
+    attempts: int = Field(ge=1)
+    next_attempt_at: datetime
+
+
+class BedrockKeyRecord(Entity):
+    """One Bedrock endpoint's key, as MOSAIC last saw it, and whether MOSAIC renews it."""
+
+    entity_type: Literal["bedrockKeyLifecycle"] = "bedrockKeyLifecycle"
+    endpoint_id: str
+    renews: bool = False
+    role_arn: str | None = None
+    renews_since: datetime | None = None
+    key: BedrockKeyFacts | None = None
+    # The version before, which a gateway may still be sending until it reads Key Vault again.
+    previous: BedrockKeyFacts | None = None
+    gateways: list[GatewayKeyEvidence] = Field(default_factory=list)
+    check: KeyCheckEvidence | None = None
+    failure: RenewalFailure | None = None
+    observed_at: datetime | None = None
+    observe_error: str | None = None
+
+
+class BedrockKeyStatus(StrEnum):
+    NOT_READ = "notRead"
+    CURRENT = "current"
+    EXPIRY_UNKNOWN = "expiryUnknown"
+    WAITING_FOR_GATEWAY = "waitingForGateway"
+    GATEWAY_LATE = "gatewayLate"
+    RENEW_NOW = "renewNow"
+    RENEWING = "renewing"
+    RETRYING = "retrying"
+    AT_RISK = "atRisk"
+    REFUSED = "refused"
+    EXPIRED = "expired"
+
+
+def renew_at(facts: BedrockKeyFacts | None) -> datetime | None:
+    return facts.expires_at - RENEW_LEAD if facts and facts.expires_at else None
+
+
+def safe_until(facts: BedrockKeyFacts | None) -> datetime | None:
+    return facts.expires_at - SAFE_MARGIN if facts and facts.expires_at else None
+
+
+def pending_gateways(record: BedrockKeyRecord) -> list[GatewayKeyEvidence]:
+    """The gateways not yet known to have read Key Vault since the current key was stored."""
+
+    if record.key is None:
+        return []
+    return [item for item in record.gateways if not item.read_since(record.key.stored_at)]
+
+
+def gateway_deadline(record: BedrockKeyRecord) -> datetime | None:
+    """When API Management's own refresh should have read the current key, at the latest."""
+
+    stored_at = record.key.stored_at if record.key else None
+    return stored_at + SAFE_MARGIN if stored_at else None
+
+
+def key_status(record: BedrockKeyRecord, now: datetime) -> BedrockKeyStatus:
+    """The one thing to say about a key, worst first."""
+
+    key = record.key
+    if key is None:
+        return BedrockKeyStatus.NOT_READ
+    if key.expires_at is not None and now >= key.expires_at:
+        return BedrockKeyStatus.EXPIRED
+    if record.check is not None and record.check.answer == KeyCheckAnswer.REFUSED:
+        return BedrockKeyStatus.REFUSED
+    safe = safe_until(key)
+    if safe is not None and now >= safe:
+        return BedrockKeyStatus.AT_RISK
+    if pending_gateways(record):
+        deadline = gateway_deadline(record)
+        previous_ends = record.previous.expires_at if record.previous else None
+        late = deadline is not None and now >= deadline
+        if late or (previous_ends is not None and now >= previous_ends):
+            return BedrockKeyStatus.GATEWAY_LATE
+        return BedrockKeyStatus.WAITING_FOR_GATEWAY
+    due = renew_at(key)
+    if record.renews and record.failure is not None:
+        return BedrockKeyStatus.RETRYING
+    if due is not None and now >= due:
+        return BedrockKeyStatus.RENEWING if record.renews else BedrockKeyStatus.RENEW_NOW
+    if key.expires_at is None:
+        return BedrockKeyStatus.EXPIRY_UNKNOWN
+    return BedrockKeyStatus.CURRENT
+
+
+class RenewalSwitch(StrEnum):
+    ON = "on"
+    OFF = "off"
+    # MOSAIC never holds a key kept in Azure Government (ADR 0041).
+    GOVERNMENT = "government"
+    # The key is in a secret the administrator manages, which MOSAIC doesn't write to.
+    OWN_SECRET = "ownSecret"
+
+
+class KeyCheckAvailability(StrEnum):
+    AVAILABLE = "available"
+    # AWS documents counting tokens with a key only on bedrock-mantle hosts.
+    HOST = "host"
+    NO_MODEL = "noModel"
+    GOVERNMENT = "government"
+
+
+class BedrockKeyFactsView(MosaicModel):
+    origin: KeyOrigin
+    made_at: datetime | None = None
+    stored_at: datetime | None = None
+    expires_at: datetime | None = None
+    expiry_source: ExpirySource | None = None
+
+
+class GatewayKeyView(MosaicModel):
+    gateway_id: str
+    gateway_name: str
+    requested_at: datetime | None = None
+    request_error: str | None = None
+    last_read_at: datetime | None = None
+    read_since_stored: bool = False
+    read_error: str | None = None
+    observe_error: str | None = None
+
+
+class BedrockKeyView(MosaicModel):
+    """A Bedrock endpoint's key as an administrator sees it. Times and outcomes only."""
+
+    endpoint_id: str
+    status: BedrockKeyStatus
+    checked_at: datetime
+    renewal: RenewalSwitch
+    role_arn: str | None = None
+    key: BedrockKeyFactsView | None = None
+    previous: BedrockKeyFactsView | None = None
+    renew_at: datetime | None = None
+    safe_until: datetime | None = None
+    gateway_by: datetime | None = None
+    gateways: list[GatewayKeyView] = Field(default_factory=list)
+    key_check: KeyCheckAvailability
+    check: KeyCheckEvidence | None = None
+    failure: RenewalFailure | None = None
+    observe_error: str | None = None
+
+
+class RenewalTurnOn(MosaicModel):
+    role_arn: str = Field(min_length=20, max_length=2048)
+
+    @field_validator("role_arn")
+    @classmethod
+    def trim(cls, value: str) -> str:
+        return value.strip()
+
+
+class AwsRoleSetup(MosaicModel):
+    """What to paste in AWS so MOSAIC, and nothing else, can use an endpoint's role."""
+
+    issuer: str
+    audience: str
+    subject: str
+    trust_policy: str
+    permissions_policy: str

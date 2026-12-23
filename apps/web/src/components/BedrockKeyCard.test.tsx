@@ -1,0 +1,171 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { bedrockKey } from '../test/bedrock-key-fixtures'
+import type { ModelEndpoint } from '../types'
+import { BedrockKeyBadge, BedrockKeyCard } from './BedrockKeyCard'
+
+const api = {
+  listBedrockKeys: vi.fn(),
+  refreshBedrockKey: vi.fn(),
+  checkBedrockKey: vi.fn(),
+  renewBedrockKey: vi.fn(),
+  getBedrockKeyRoleSetup: vi.fn(),
+  turnOnBedrockKeyRenewal: vi.fn(),
+  turnOffBedrockKeyRenewal: vi.fn(),
+  updateModelEndpoint: vi.fn(),
+}
+vi.mock('../api', () => ({ useMosaicApi: () => api, ApiError: class extends Error {} }))
+
+const ROLE = 'arn:aws:iam::111122223333:role/mosaic-bedrock-keys'
+const endpoint = {
+  id: 'endpoint_bedrock', name: 'Bedrock US East', provider: 'awsBedrock', keyStoredByMosaic: true,
+} as ModelEndpoint
+
+const onMessage = vi.fn()
+
+function show(target = endpoint) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <QueryClientProvider client={client}>
+      <BedrockKeyBadge endpointId={target.id} fallback={<span>Not checked</span>} />
+      <BedrockKeyCard endpoint={target} onMessage={onMessage} />
+    </QueryClientProvider>,
+  )
+}
+
+describe('BedrockKeyCard', () => {
+  beforeEach(() => { vi.resetAllMocks() })
+
+  it('keeps the proofs folded away while the key is fine', async () => {
+    api.listBedrockKeys.mockResolvedValue([bedrockKey()])
+    show()
+    expect(await screen.findByText(/^This key works until/)).toBeVisible()
+    expect(screen.getAllByText('Current')).toHaveLength(2)
+    expect(screen.getByRole('switch', { name: 'Renew automatically' })).toBeChecked()
+    const proofs = screen.getByRole('button', { name: 'How MOSAIC knows (5 of 5 confirmed)' })
+    expect(proofs).toHaveAttribute('aria-expanded', 'false')
+    await userEvent.setup().click(proofs)
+    expect(screen.getAllByRole('img', { name: 'Confirmed' })).toHaveLength(5)
+  })
+
+  it('opens the proofs, says why and offers a retry when renewal fails', async () => {
+    const failure = {
+      step: 'signIn' as const, code: 'AccessDenied', message: 'AWS refused the sign-in.',
+      remedy: 'Check the trust policy.', since: '2026-12-22T14:35:00Z',
+      lastAttemptAt: '2026-12-22T16:50:00Z', attempts: 13, nextAttemptAt: '2026-12-22T17:05:00Z',
+    }
+    api.listBedrockKeys.mockResolvedValue([
+      bedrockKey({ status: 'atRisk', failure, checkedAt: '2026-12-22T16:50:00Z' }),
+    ])
+    api.renewBedrockKey.mockResolvedValue(bedrockKey())
+    show()
+    expect(await screen.findByText(/^Calls to AWS will fail after/)).toBeVisible()
+    expect(screen.getByText('Check the trust policy.')).toBeVisible()
+    expect(screen.getByRole('button', { name: /How MOSAIC knows/ })).toHaveAttribute('aria-expanded', 'true')
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Try again now' }))
+    expect(api.renewBedrockKey).toHaveBeenCalledWith('endpoint_bedrock')
+    expect(await screen.findByText(/^This key works until/)).toBeVisible()
+  })
+
+  it('turns renewal on only after a role is named, and says what that means first', async () => {
+    const user = userEvent.setup()
+    api.listBedrockKeys.mockResolvedValue([bedrockKey({ renewal: 'off', roleArn: null })])
+    api.turnOnBedrockKeyRenewal.mockResolvedValue(bedrockKey())
+    api.getBedrockKeyRoleSetup.mockResolvedValue({
+      issuer: 'https://sts.windows.net/tenant/', audience: 'aud', subject: 'sub',
+      trustPolicy: '{"trust":1}', permissionsPolicy: '{"permissions":1}',
+    })
+    show()
+    await user.click(await screen.findByRole('switch', { name: 'Renew automatically' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/Send each new key to AWS once/)).toBeVisible()
+    expect(within(dialog).getByText(/on your AWS bill, until you remove/)).toBeVisible()
+    expect(within(dialog).getByText('Not yet proven with a live AWS account')).toBeVisible()
+    expect(api.getBedrockKeyRoleSetup).not.toHaveBeenCalled()
+
+    await user.click(within(dialog).getByRole('button', { name: 'Turn on and make a key' }))
+    expect(within(dialog).getByText(/^Enter a role ARN/)).toBeVisible()
+    expect(api.turnOnBedrockKeyRenewal).not.toHaveBeenCalled()
+
+    await user.type(within(dialog).getByLabelText(/^AWS role/), ROLE)
+    await user.click(within(dialog).getByRole('button', { name: 'Policies to paste in AWS' }))
+    expect(await within(dialog).findByText('{"trust":1}')).toBeVisible()
+    expect(api.getBedrockKeyRoleSetup).toHaveBeenLastCalledWith('endpoint_bedrock', ROLE)
+
+    await user.click(within(dialog).getByRole('button', { name: 'Turn on and make a key' }))
+    expect(api.turnOnBedrockKeyRenewal).toHaveBeenCalledWith('endpoint_bedrock', ROLE)
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(screen.getByRole('switch', { name: 'Renew automatically' })).toBeChecked()
+  })
+
+  it('keeps the dialog open and says why when the role does not work', async () => {
+    const user = userEvent.setup()
+    api.listBedrockKeys.mockResolvedValue([bedrockKey({ renewal: 'off', roleArn: null })])
+    api.turnOnBedrockKeyRenewal.mockRejectedValue(new Error('AWS refused. Nothing was changed.'))
+    show()
+    await user.click(await screen.findByRole('switch', { name: 'Renew automatically' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByLabelText(/^AWS role/), ROLE)
+    await user.click(within(dialog).getByRole('button', { name: 'Turn on and make a key' }))
+    expect(await within(dialog).findByText('Automatic renewal is still off')).toBeVisible()
+    expect(within(dialog).getByText('AWS refused. Nothing was changed.')).toBeVisible()
+  })
+
+  it('turns renewal off from the same switch', async () => {
+    api.listBedrockKeys.mockResolvedValue([bedrockKey()])
+    api.turnOffBedrockKeyRenewal.mockResolvedValue(bedrockKey({ renewal: 'off', roleArn: null }))
+    show()
+    await userEvent.setup().click(await screen.findByRole('switch', { name: 'Renew automatically' }))
+    expect(api.turnOffBedrockKeyRenewal).toHaveBeenCalledWith('endpoint_bedrock')
+    expect(await screen.findByText(/^Nobody renews it automatically\. Paste a new key between/)).toBeVisible()
+  })
+
+  it.each([
+    ['government', /never holds a key kept in Azure Government/],
+    ['ownSecret', /a Key Vault secret you manage/],
+  ] as const)('explains why renewal is not available for %s', async (renewal, reason) => {
+    api.listBedrockKeys.mockResolvedValue([bedrockKey({ renewal, roleArn: null })])
+    show({ ...endpoint, keyStoredByMosaic: false })
+    expect(await screen.findByRole('switch', { name: 'Renew automatically' })).toBeDisabled()
+    expect(screen.getByText(reason)).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Replace API key' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the replace dialog open when the status arrives behind it', async () => {
+    const user = userEvent.setup()
+    let arrive: (keys: unknown[]) => void = () => {}
+    api.listBedrockKeys.mockReturnValue(new Promise((resolve) => { arrive = resolve }))
+    show()
+    await user.click(screen.getByRole('button', { name: 'Replace API key' }))
+    await user.type(within(await screen.findByRole('dialog')).getByLabelText(/^New Bedrock API key/), 'half-typed')
+    arrive([bedrockKey()])
+    await waitFor(() => expect(screen.getAllByText('Current')).toHaveLength(2))
+    expect(within(screen.getByRole('dialog')).getByLabelText(/^New Bedrock API key/)).toHaveValue('half-typed')
+  })
+
+  it.each([
+    ['accepted', 'AWS accepted the key.'],
+    ['refused', 'AWS refused the key.'],
+    ['noAnswer', 'AWS gave no answer about the key. Try again in a few minutes.'],
+  ] as const)('says beside the button that a check was %s', async (answer, said) => {
+    api.listBedrockKeys.mockResolvedValue([bedrockKey({ check: null })])
+    api.checkBedrockKey.mockResolvedValue(bedrockKey({
+      check: { answer, checkedAt: '2026-12-22T11:40:00Z', statusCode: 200 },
+    }))
+    show()
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Check key' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(said))
+    // The time left changes every minute, so it stays out of what's read aloud.
+    expect(screen.getByRole('status')).not.toHaveTextContent(/\d/)
+  })
+
+  it('still lets someone replace the key when its status cannot be loaded', async () => {
+    api.listBedrockKeys.mockRejectedValue(new Error('down'))
+    show()
+    expect(await screen.findByText("MOSAIC couldn't load this key's status")).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Replace API key' })).toBeEnabled()
+    expect(screen.getByText('Not checked')).toBeVisible()
+  })
+})

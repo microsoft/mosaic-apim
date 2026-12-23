@@ -22,7 +22,7 @@ import hashlib
 import json
 import math
 import random
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -152,6 +152,7 @@ from mosaic_api.integrations.email import EmailAccessResult, EmailMessage, Email
 from mosaic_api.integrations.graph import DirectoryPhoto, FakeGroupManagement
 from mosaic_api.integrations.graph.fake import FakeDirectoryLookup
 from mosaic_api.integrations.graph.notifications import AdministratorDiscovery, NotificationContact
+from mosaic_api.integrations.mcp.credentials import SecretVersion
 from mosaic_api.integrations.price_updates import LATEST_URL, PriceUpdateFeed
 from mosaic_api.integrations.teams import (
     TeamsHttpTransport,
@@ -228,6 +229,7 @@ from mosaic_api.services.analytics import AnalyticsService
 from mosaic_api.services.approval_ai import APPROVAL_CONTRACT, AdvisoryContract
 from mosaic_api.services.approval_events import GrantNotificationRecipientResolver
 from mosaic_api.services.attribution import AttributionService
+from mosaic_api.services.bedrock_keys import BedrockKeyService
 from mosaic_api.services.budget_gate import BlockedListGate
 from mosaic_api.services.budgets import BudgetService
 from mosaic_api.services.cost_center_change_requests import CostCenterChangeRequestService
@@ -274,6 +276,7 @@ from scripts.screenshots.demo_fakes import (
     PARTNER_GATEWAY_RESOURCE_ID,
     UNCONFIRMED_AI_RESOURCE_ID,
     DemoApim,
+    DemoAws,
     DemoBotTokens,
     DemoLogs,
     DemoTeamsProvider,
@@ -708,6 +711,14 @@ async def _demo_model_key(_secret_uri: str) -> str:
     return "demo-foundry-key-not-a-real-key"
 
 
+def _demo_key_versions(store: FakeKeyStore) -> Callable[[str], Awaitable[SecretVersion]]:
+    async def read(secret_uri: str) -> SecretVersion:
+        # A secret the estate only names holds the same made-up key, with no dates.
+        return store.newest(secret_uri) or SecretVersion(SecretStr(await _demo_model_key("")))
+
+    return read
+
+
 async def _demo_key_check(_origin: str, _key: str) -> KeyCheckResult:
     # The partner's Foundry resource accepts the key, as its real counterpart would.
     return KeyCheckResult(KeyCheckOutcome.ACCEPTED, 200)
@@ -953,6 +964,8 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         principal_id=MOSAIC_PRINCIPAL_ID,
         environment_repository=state.environment_repository,
     )
+    key_store = build_key_store()
+    demo_aws = DemoAws()
     endpoints = ModelEndpointService(
         state.model_endpoint_repository,
         gateway_repository=state.gateway_repository,
@@ -969,7 +982,18 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         secret_resolver=_demo_model_key,
         key_probe=_demo_key_check,
         vault_locator=KeyVaultLocator(vault_arm, known_vault_ids=[KEY_VAULT_ID]),
-        key_store=build_key_store(),
+        key_store=key_store,
+    )
+    bedrock_keys = BedrockKeyService(
+        state.model_endpoint_repository,
+        state.gateway_repository,
+        secret_reader=_demo_key_versions(key_store),
+        key_store=key_store,
+        sign_in=demo_aws,
+        key_check=demo_aws,
+        client_factory=lambda resource: ApimClient(gateway_client(resource), resource),
+        writer_factory=lambda resource: ApimWriter(gateway_client(resource), resource),
+        tenant_id=TENANT_ID,
     )
     # Every gateway MOSAIC manages holds the list of cost centers whose budgets block their calls.
     blocked_list = BlockedListGate(
@@ -1019,6 +1043,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
     state.directory_service = directory
     state.gateway_service = gateways
     state.model_endpoint_service = endpoints
+    state.bedrock_key_service = bedrock_keys
     state.model_deployment_service = ModelDeploymentService(
         state.model_endpoint_repository,
         gateway_repository=state.gateway_repository,

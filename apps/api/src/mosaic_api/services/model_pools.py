@@ -315,9 +315,9 @@ _KEY_DENY_ASSIGNMENT = (
 # The gateway can read a Bedrock key, but MOSAIC never sends a key to AWS, so only a request
 # through the pool shows whether AWS accepts it.
 _BEDROCK_NOT_CONFIRMED = (
-    "The gateway can read this endpoint's API key from Key Vault, but MOSAIC doesn't send keys to "
-    "AWS, so it can't confirm that AWS accepts it. The first request through the pool shows "
-    "whether it does."
+    "The gateway can read this endpoint's API key from Key Vault. That doesn't show that AWS "
+    "accepts the key: the first request through the pool does, and the endpoint's page says "
+    "whether MOSAIC has asked AWS."
 )
 _NO_KEY_SECRET = (
     "MOSAIC can't find the Key Vault secret this endpoint's API key is in. Set the endpoint's Key "

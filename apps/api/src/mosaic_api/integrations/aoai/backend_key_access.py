@@ -18,6 +18,7 @@ A secret's name and URI never leave this module: results name the vault.
 
 import re
 from dataclasses import dataclass
+from datetime import datetime
 
 import structlog
 
@@ -57,8 +58,19 @@ from mosaic_api.integrations.aoai.runtime_access import (
 )
 from mosaic_api.integrations.apim.client import ArmClient, JsonObject
 from mosaic_api.integrations.bedrock_govcloud import SecretPresence
+from mosaic_api.integrations.mcp.credentials import vault_time
 
 logger = structlog.get_logger()
+
+
+@dataclass(frozen=True)
+class SecretDates:
+    """What Resource Manager says about a secret's newest version, which is never its value."""
+
+    version: str | None
+    stored_at: datetime | None
+    expires_at: datetime | None
+
 
 RESOURCES_API_VERSION = "2021-04-01"
 KEY_VAULT_ACTIONS: tuple[str, ...] = (KEY_VAULT_GET_SECRET_DATA_ACTION,)
@@ -174,6 +186,33 @@ class KeyVaultArmClient:
         if isinstance(attributes, dict) and attributes.get("enabled") is False:
             return SecretPresence.DISABLED
         return SecretPresence.PRESENT
+
+    async def secret_dates(self, secret_name: str) -> SecretDates | None:
+        """When a secret's newest version was stored and ends, without reading its value.
+
+        None when Resource Manager couldn't say. It describes a secret and never returns its
+        value, so this is how MOSAIC follows a key it must never hold (ADR 0041).
+        """
+
+        try:
+            secret = await self._arm.get(
+                f"{self._vault}/secrets/{secret_name}",
+                params={"api-version": KEY_VAULT_API_VERSION},
+                allow_not_found=True,
+            )
+        except (UpstreamAuthorizationError, UpstreamError):
+            return None
+        properties = (secret or {}).get("properties")
+        if not isinstance(properties, dict):
+            return None
+        attributes = properties.get("attributes")
+        attributes = attributes if isinstance(attributes, dict) else {}
+        identifier = properties.get("secretUriWithVersion")
+        return SecretDates(
+            version=identifier.rsplit("/", 1)[-1] if isinstance(identifier, str) else None,
+            stored_at=vault_time(attributes.get("created")),
+            expires_at=vault_time(attributes.get("exp")),
+        )
 
     async def role_assignments_for_principal(self, principal_id: str) -> list[JsonObject] | None:
         """Assignments at, above and below the vault. ``None`` means "could not read"."""

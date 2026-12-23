@@ -1,0 +1,338 @@
+import {
+  Accordion,
+  AccordionHeader,
+  AccordionItem,
+  AccordionPanel,
+  Badge,
+  Button,
+  Dialog,
+  DialogActions,
+  DialogBody,
+  DialogContent,
+  DialogSurface,
+  DialogTitle,
+  Field,
+  Input,
+  MessageBar,
+  MessageBarBody,
+  MessageBarTitle,
+  Switch,
+  Text,
+} from '@fluentui/react-components'
+import {
+  CheckmarkCircleFilled,
+  ClockRegular,
+  ErrorCircleFilled,
+  QuestionCircleRegular,
+  SubtractCircleRegular,
+} from '@fluentui/react-icons'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useMosaicApi } from '../api'
+import { describeKey, keyBadge, type BedrockKey, type KeyAction, type ProofStatus } from '../bedrock-keys'
+import type { ModelEndpoint } from '../types'
+import { ErrorState, Loading } from './AsyncState'
+import styles from './BedrockKeyCard.module.css'
+import { CopyButton } from './CopyButton'
+import { StoredKeyActions } from './KeyEndpoint'
+import { useDialogFocusReturn } from './useDialogFocusReturn'
+
+const BEDROCK_KEYS = ['bedrock-keys'] as const
+
+/** Every Bedrock key's status. Asked for only where a Bedrock endpoint is shown. */
+function useBedrockKeys() {
+  const api = useMosaicApi()
+  return useQuery({
+    queryKey: BEDROCK_KEYS,
+    queryFn: () => api.listBedrockKeys(),
+    // MOSAIC looks once a minute. A gateway usually answers sooner than that while it's waited for.
+    refetchInterval: (query) =>
+      query.state.data?.some((key) => key.status === 'waitingForGateway') ? 15_000 : 60_000,
+  })
+}
+
+/** The key's status in the endpoint list, or `fallback` until it's known. */
+export function BedrockKeyBadge({ endpointId, fallback }: { endpointId: string; fallback: ReactNode }) {
+  const key = useBedrockKeys().data?.find((item) => item.endpointId === endpointId)
+  if (!key) return fallback
+  const { label, tone } = keyBadge(key.status)
+  return <Badge appearance="tint" color={tone}>{label}</Badge>
+}
+
+function ProofIcon({ status }: { status: ProofStatus }) {
+  switch (status) {
+    case 'done': return <CheckmarkCircleFilled className={styles.done} role="img" aria-label="Confirmed" />
+    case 'waiting': return <ClockRegular className={styles.waiting} role="img" aria-label="Waiting" />
+    case 'failed': return <ErrorCircleFilled className={styles.failed} role="img" aria-label="Failed" />
+    case 'notYet': return <SubtractCircleRegular className={styles.unknown} role="img" aria-label="Not yet" />
+    case 'unknown': return <QuestionCircleRegular className={styles.unknown} role="img" aria-label="Not known" />
+  }
+}
+
+function switchHint(view: BedrockKey): string {
+  switch (view.renewal) {
+    case 'on': return `MOSAIC makes a new key from AWS role ${view.roleArn?.split('/').pop() ?? 'you named'}.`
+    case 'off': return 'Off. Someone pastes each new key. Turning this on needs an AWS role.'
+    case 'government': return 'Not available. MOSAIC never holds a key kept in Azure Government.'
+    case 'ownSecret': return "Not available. This key is in a Key Vault secret you manage, and MOSAIC doesn't write to it."
+  }
+}
+
+type CardAction = Exclude<KeyAction, 'replace'> | 'turnOff'
+
+/** What an action came to, shown and announced beside the button that started it. */
+function outcome(view: BedrockKey, action: CardAction): string {
+  if (action === 'turnOff') return 'Automatic renewal is off. The key in use works until it ends.'
+  if (action === 'check') {
+    return view.check?.answer === 'accepted' ? 'AWS accepted the key.'
+      : view.check?.answer === 'refused' ? 'AWS refused the key.'
+        : 'AWS gave no answer about the key. Try again in a few minutes.'
+  }
+  if (action === 'renew') {
+    return view.failure ? "MOSAIC couldn't make a new key." : 'MOSAIC made and stored a new key.'
+  }
+  return view.observeError ? "MOSAIC couldn't see the key in Key Vault."
+    : view.gateways.some((gateway) => !gateway.readSinceStored)
+      ? "MOSAIC looked at the key and asked the gateway. It hasn't read Key Vault yet."
+      : 'MOSAIC looked at the key. There is nothing newer to pass on.'
+}
+
+/** One Bedrock endpoint's API key: when it ends, what happens next, and how MOSAIC knows. */
+export function BedrockKeyCard({
+  endpoint,
+  onMessage,
+}: {
+  endpoint: ModelEndpoint
+  onMessage: (message: string) => void
+}) {
+  const api = useMosaicApi()
+  const queryClient = useQueryClient()
+  const keys = useBedrockKeys()
+  const [settingUp, setSettingUp] = useState(false)
+  // Said beside the buttons: the page's own message is out of sight from here, and so may the proofs be.
+  const [result, setResult] = useState('')
+  const view = keys.data?.find((item) => item.endpointId === endpoint.id)
+
+  function show(updated: BedrockKey) {
+    queryClient.setQueryData<BedrockKey[]>(BEDROCK_KEYS, (current) =>
+      current?.map((item) => (item.endpointId === updated.endpointId ? updated : item)))
+  }
+
+  const act = useMutation({
+    mutationFn: (action: CardAction) =>
+      action === 'renew' ? api.renewBedrockKey(endpoint.id)
+        : action === 'refresh' ? api.refreshBedrockKey(endpoint.id)
+          : action === 'check' ? api.checkBedrockKey(endpoint.id)
+            : api.turnOffBedrockKeyRenewal(endpoint.id),
+    onMutate: () => setResult(''),
+    onSuccess: (updated, action) => {
+      show(updated)
+      setResult(outcome(updated, action))
+    },
+  })
+
+  const said = view ? describeKey(view) : null
+  // Replacing a key stays possible while its status is unknown, and from one place in the tree, so
+  // its dialog survives the status arriving or changing while it's open.
+  const actions = said?.actions
+    ?? (endpoint.keyStoredByMosaic ? [{ action: 'replace' as const, label: 'Replace API key' }] : [])
+
+  return (
+    <section className={styles.section} aria-label="API key">
+      <Text weight="semibold">API key</Text>
+      {view && said ? <>
+        <div className={styles.row}>
+          <Switch
+            label="Renew automatically"
+            checked={view.renewal === 'on'}
+            disabled={view.renewal === 'government' || view.renewal === 'ownSecret' || act.isPending}
+            onChange={(_, data) => { if (data.checked) setSettingUp(true); else act.mutate('turnOff') }}
+          />
+          <Badge appearance="tint" color={said.tone} size="large">{said.badge}</Badge>
+        </div>
+        <Text size={200} className={styles.muted}>{switchHint(view)}</Text>
+        {/* Not a live region: the time left changes every minute. An action's result is announced. */}
+        <div>
+          <Text size={400} weight="semibold" block>{said.headline}</Text>
+          <Text block>{said.detail}</Text>
+        </div>
+        {said.alert && (
+          <MessageBar intent={said.tone === 'danger' ? 'error' : 'warning'} layout="multiline">
+            <MessageBarBody>
+              <MessageBarTitle>{said.alert.title}</MessageBarTitle>
+              {said.alert.body}
+              <ol className={styles.steps}>
+                {said.alert.steps.map((step) => <li key={step}>{step}</li>)}
+              </ol>
+            </MessageBarBody>
+          </MessageBar>
+        )}
+      </> : keys.isError
+        ? <ErrorState title="MOSAIC couldn't load this key's status" error={keys.error} />
+        : <Loading label="Loading the key's status" />}
+      <div className={styles.actions}>
+        {actions.map(({ action, label }, index) => {
+          const appearance = index === 0 ? 'primary' : 'secondary'
+          if (action === 'replace') {
+            return <StoredKeyActions key={action} endpoint={endpoint} appearance={appearance} onReplaced={onMessage} />
+          }
+          const busy = act.isPending && act.variables === action
+          return (
+            <Button key={action} appearance={appearance} disabledFocusable={act.isPending} aria-busy={busy}
+              onClick={() => { if (!act.isPending) act.mutate(action) }}>
+              {busy ? 'Working…' : label}
+            </Button>
+          )
+        })}
+      </div>
+      {view && <Text role="status" size={200} block>{result}</Text>}
+      {act.isError && <ErrorState context="action" title="MOSAIC couldn't do that" error={act.error} announcementKey={act.submittedAt} />}
+      {/* Opened again whenever something starts to need attention. */}
+      {said && <Accordion key={said.tone === 'success' ? 'fine' : 'attention'} collapsible
+        defaultOpenItems={said.tone === 'success' ? [] : ['proofs']}>
+        <AccordionItem value="proofs">
+          <AccordionHeader>How MOSAIC knows ({said.proofs.filter((proof) => proof.status === 'done').length} of {said.proofs.length} confirmed)</AccordionHeader>
+          <AccordionPanel>
+            <ol className={styles.proofs}>
+              {said.proofs.map((proof) => (
+                <li key={proof.label} className={styles.proof}>
+                  <ProofIcon status={proof.status} />
+                  <div>
+                    <Text weight="semibold" block>{proof.label}</Text>
+                    <Text size={200} className={styles.muted} block>{proof.detail}</Text>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </AccordionPanel>
+        </AccordionItem>
+      </Accordion>}
+      {view && <TurnOnDialog endpoint={endpoint} view={view} open={settingUp}
+        onClose={() => setSettingUp(false)}
+        onTurnedOn={(updated) => { show(updated); setResult('Automatic renewal is on, and MOSAIC stored a first key.') }} />}
+    </section>
+  )
+}
+
+/** Which AWS role to use, what MOSAIC will do with it, and what misuse of it would mean. */
+function TurnOnDialog({ endpoint, view, open, onClose, onTurnedOn }: {
+  endpoint: ModelEndpoint
+  view: BedrockKey
+  open: boolean
+  onClose: () => void
+  onTurnedOn: (view: BedrockKey) => void
+}) {
+  const api = useMosaicApi()
+  const surfaceRef = useRef<HTMLDivElement>(null)
+  const motion = useDialogFocusReturn({ open, surfaceRef })
+  const [role, setRole] = useState('')
+  const [touched, setTouched] = useState(false)
+  const [policiesOpen, setPoliciesOpen] = useState(false)
+  const arn = role.trim()
+  const account = /^arn:[a-z-]+:iam::\d{12}:role\/\S+$/.test(arn) ? arn : undefined
+  const setup = useQuery({
+    queryKey: ['bedrock-key-role-setup', endpoint.id, account],
+    queryFn: () => api.getBedrockKeyRoleSetup(endpoint.id, account),
+    enabled: open && policiesOpen,
+    retry: false,
+  })
+  const turnOn = useMutation({
+    mutationFn: (value: string) => api.turnOnBedrockKeyRenewal(endpoint.id, value),
+    onSuccess: (updated) => { onTurnedOn(updated); close() },
+  })
+
+  function close() {
+    setRole('')
+    setTouched(false)
+    setPoliciesOpen(false)
+    turnOn.reset()
+    onClose()
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    setTouched(true)
+    if (!turnOn.isPending && account) turnOn.mutate(account)
+  }
+
+  return (
+    <Dialog open={open} surfaceMotion={motion} onOpenChange={(_, data) => { if (!data.open && !turnOn.isPending) close() }}>
+      <DialogSurface ref={surfaceRef}>
+        {/* The field says what's wrong itself, more plainly than the browser would. */}
+        <form onSubmit={submit} noValidate>
+          <DialogBody>
+            <DialogTitle>Renew the key for {endpoint.name} automatically</DialogTitle>
+            <DialogContent className={styles.form}>
+              {turnOn.isError && <ErrorState context="action" title="Automatic renewal is still off" error={turnOn.error} announcementKey={turnOn.submittedAt} />}
+              <Field label="AWS role" required
+                hint="The ARN of a role you create in AWS for this endpoint only. It needs 12-hour sessions."
+                validationMessage={touched && !account ? 'Enter a role ARN, such as arn:aws:iam::111122223333:role/mosaic-bedrock-keys.' : undefined}>
+                <Input value={role} spellCheck={false} onChange={(_, data) => setRole(data.value)} />
+              </Field>
+              <div>
+                <Text weight="semibold" block>What MOSAIC will do</Text>
+                <ul className={styles.steps}>
+                  <li>Sign in to this role with its own Azure identity. No AWS secret is stored.</li>
+                  <li>Make a new key about four times a day, and store it in MOSAIC’s Key Vault.</li>
+                  <li>Ask each gateway to read Key Vault again.</li>
+                  <li>{view.keyCheck === 'available'
+                    ? 'Send each new key to AWS once before storing it, to count the tokens in a fixed test message. No model runs. AWS doesn’t say whether that is free on this host.'
+                    : view.keyCheck === 'noModel'
+                      ? 'Send each new key to AWS once before storing it, after you declare a model here. No model runs.'
+                      : 'Store each key without checking it with AWS, because there is no way to on this host without running a model.'}</li>
+                </ul>
+              </div>
+              <div>
+                <Text weight="semibold" block>If MOSAIC’s identity were misused</Text>
+                <Text block>
+                  Someone could call the models this role allows, on your AWS bill, until you remove
+                  MOSAIC from the role. Limit the role to this endpoint’s region and models.
+                </Text>
+              </div>
+              <Accordion collapsible openItems={policiesOpen ? ['policies'] : []}
+                onToggle={(_, data) => setPoliciesOpen(data.openItems.includes('policies'))}>
+                <AccordionItem value="policies">
+                  <AccordionHeader>Policies to paste in AWS</AccordionHeader>
+                  <AccordionPanel>
+                    {setup.isPending && <Loading label="Loading the policies" />}
+                    {setup.isError && <ErrorState title="MOSAIC couldn't write the policies" error={setup.error} />}
+                    {setup.data && <>
+                      <Text block className={styles.provider} size={200}>
+                        First add an identity provider in AWS IAM for {setup.data.issuer} with
+                        audience {setup.data.audience}.
+                      </Text>
+                      <Policy title="Trust policy" value={setup.data.trustPolicy} />
+                      <Policy title="Permissions policy" value={setup.data.permissionsPolicy} />
+                    </>}
+                  </AccordionPanel>
+                </AccordionItem>
+              </Accordion>
+              <MessageBar intent="warning" layout="multiline">
+                <MessageBarBody>
+                  <MessageBarTitle>Not yet proven with a live AWS account</MessageBarTitle>
+                  Try it on a non-production endpoint first. Replace API key keeps working either way.
+                </MessageBarBody>
+              </MessageBar>
+            </DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" onClick={close} disabled={turnOn.isPending}>Cancel</Button>
+              <Button appearance="primary" type="submit" disabledFocusable={turnOn.isPending}>
+                {turnOn.isPending ? 'Making a key…' : 'Turn on and make a key'}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </form>
+      </DialogSurface>
+    </Dialog>
+  )
+}
+
+function Policy({ title, value }: { title: string; value: string }) {
+  return (
+    <div className={styles.policy}>
+      <Text weight="semibold">{title}</Text>
+      <pre className={styles.code} tabIndex={0} aria-label={title}>{value}</pre>
+      <CopyButton value={value} label={title.toLowerCase()} />
+    </div>
+  )
+}

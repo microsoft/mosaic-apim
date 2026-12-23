@@ -26,6 +26,7 @@ from mosaic_api.azure_connections import (
     InMemoryAzureConnectionRepository,
 )
 from mosaic_api.azure_connections_api import azure_connections_router
+from mosaic_api.bedrock_keys_api import bedrock_keys_router
 from mosaic_api.billing_pricing import BillingConnector
 from mosaic_api.budgets_api import budgets_router, portal_budgets_router
 from mosaic_api.config import AuthMode, Environment, RepositoryBackend, Settings, get_settings
@@ -52,7 +53,9 @@ from mosaic_api.integrations.aoai.lifecycle_source import AzureAccountLifecycleS
 from mosaic_api.integrations.aoai.writer import ModelDeploymentWriter
 from mosaic_api.integrations.apim import ApimClient, ApimWriter, ArmClient
 from mosaic_api.integrations.apim.credentials import ApimCredentialClient, ApimKeyManager
+from mosaic_api.integrations.aws_federation import AwsRoleSignIn
 from mosaic_api.integrations.azure_connections import AzureClientRegistry
+from mosaic_api.integrations.bedrock_key_check import BedrockKeyCheck
 from mosaic_api.integrations.billing_aws import AwsBillingConnector
 from mosaic_api.integrations.billing_azure import AzureBillingConnector
 from mosaic_api.integrations.billing_gcp import GcpBillingConnector
@@ -155,6 +158,7 @@ from mosaic_api.services.approval_ai import ApprovalAiService, HttpGovernedAppro
 from mosaic_api.services.approval_events import GrantNotificationRecipientResolver
 from mosaic_api.services.approvals import ApprovalService
 from mosaic_api.services.attribution import AttributionService
+from mosaic_api.services.bedrock_keys import BedrockKeyService
 from mosaic_api.services.billing_scheduler import BillingPricingScheduler
 from mosaic_api.services.budget_gate import BlockedListGate
 from mosaic_api.services.budget_notification_bridge import BudgetNotificationBridge
@@ -569,6 +573,35 @@ def create_app(
             ),
             key_store=key_vault_writer,
         )
+        aws_role_sign_in = AwsRoleSignIn(
+            credential, audience=app_settings.aws_federation_audience
+        )
+        bedrock_key_check = BedrockKeyCheck()
+
+        async def billing_role_arns(tenant_id: str) -> set[str]:
+            return {
+                connection.aws_role_arn.strip()
+                for connection in await pricing_repository.list_billing_connections(tenant_id)
+                if connection.aws_role_arn
+            }
+
+        bedrock_key_service = BedrockKeyService(
+            endpoint_repository,
+            gateway_repository,
+            secret_reader=key_vault_reader.read_version,
+            key_store=key_vault_writer,
+            sign_in=aws_role_sign_in,
+            key_check=bedrock_key_check,
+            client_factory=lambda resource: ApimClient(azure_clients.arm_for(resource), resource),
+            writer_factory=lambda resource: ApimWriter(azure_clients.arm_for(resource), resource),
+            vault_locator_factory=lambda context: KeyVaultLocator(
+                azure_clients.arm_for(context),
+                scanner=SubscriptionScanner(azure_clients.arm_for(context)),
+            ),
+            billing_roles=billing_role_arns,
+            tenant_id=app_settings.tenant_id,
+        )
+        app.state.bedrock_key_service = bedrock_key_service
         model_deployment_service = ModelDeploymentService(
             endpoint_repository,
             gateway_repository=gateway_repository,
@@ -1321,6 +1354,16 @@ def create_app(
             interval_seconds=60,
             timeout_seconds=600,
         )
+        # Follows every Bedrock key, and renews only those an administrator turned that on for.
+        bedrock_key_worker = ScheduledFeatureWorker(
+            notification_repository,
+            gateway_repository,
+            bedrock_key_service.run_once,
+            tenant_id=app_settings.tenant_id,
+            name="bedrockKeys",
+            interval_seconds=60,
+            timeout_seconds=300,
+        )
         # Budgets are judged from rolled-up usage, so the check runs only where there is some.
         budget_loop = app_settings.budgets_enabled and uses_rollups
         app.state.authenticator = authenticator
@@ -1382,6 +1425,11 @@ def create_app(
             and app_settings.environment is not Environment.TEST
         ):
             onboarding_worker.start()
+        if (
+            app_settings.bedrock_key_worker_enabled
+            and app_settings.environment is not Environment.TEST
+        ):
+            bedrock_key_worker.start()
         notification_task = (
             asyncio.create_task(
                 notification_service.run(
@@ -1425,7 +1473,7 @@ def create_app(
                 notification_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await notification_task
-            for worker in (*feature_workers, onboarding_worker):
+            for worker in (*feature_workers, onboarding_worker, bedrock_key_worker):
                 await worker.aclose()
             await model_onboarding_service.aclose()
             if approval_task is not None:
@@ -1459,6 +1507,8 @@ def create_app(
             if key_vault_writer is not None:
                 await key_vault_writer.close()
             await endpoint_key_probe.close()
+            await aws_role_sign_in.close()
+            await bedrock_key_check.close()
             await provider_key_probe.close()
             await email_client.close()
             await email_credential.close()
@@ -1599,6 +1649,7 @@ def create_app(
     app.include_router(model_deployments_router)
     app.include_router(model_lifecycle_router)
     app.include_router(model_onboarding_router)
+    app.include_router(bedrock_keys_router)
     app.include_router(directory_router)
     app.include_router(analytics_router)
     app.include_router(pricing_router)

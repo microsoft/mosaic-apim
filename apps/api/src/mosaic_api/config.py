@@ -110,6 +110,22 @@ class Settings(BaseSettings):
         description="Evaluate explicitly enabled approval policies; never applies gateway plans.",
     )
     approval_interval_seconds: int = Field(default=60, ge=10, le=3600)
+    bedrock_key_worker_enabled: bool = Field(
+        default=True,
+        description=(
+            "Run the background worker that follows every Bedrock API key's expiry, asks gateways "
+            "to read a newer key, and renews the keys an administrator turned that on for."
+        ),
+    )
+    aws_federation_audience: str = Field(
+        default="api://AzureADTokenExchange",
+        min_length=1,
+        max_length=512,
+        description=(
+            "The Microsoft Entra audience MOSAIC asks for when it signs in to an AWS role to renew "
+            "a Bedrock API key."
+        ),
+    )
     model_onboarding_enabled: bool = Field(
         default=True,
         description=(

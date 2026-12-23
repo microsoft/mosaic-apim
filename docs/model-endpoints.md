@@ -534,9 +534,9 @@ deployments. MOSAIC reaches Bedrock through its Anthropic Messages API, with a B
 in Key Vault. Requests to these models, prompts included, leave Azure, and AWS processes them.
 [ADR 0024](adr/0024-model-pools.md) records the design.
 
-1. **Provide an operator-managed Bedrock API key.** AWS recommends short-term keys for production
-   (at most 12 hours); long-term keys are for exploration. You own expiry and rotation; MOSAIC
-   does not renew keys. Allow for API Management's Key Vault refresh delay of up to four hours.
+1. **Get a Bedrock API key.** AWS recommends short-term keys for production (at most 12 hours);
+   long-term keys are for exploration. This is the first key. After you register, MOSAIC can
+   [renew it for you](#renew-a-bedrock-key-automatically).
 2. **Register the host.** On the Models page, **Register endpoint** > **AWS Bedrock**. Give the
    Bedrock host for one AWS region: `https://bedrock-runtime.<region>.amazonaws.com`, which AWS
    recommends, or `https://bedrock-mantle.<region>.api.aws`. Then paste the key, which MOSAIC keeps
@@ -562,10 +562,10 @@ What MOSAIC does with it:
   `anthropic.claude-sonnet-5-5` on `https://bedrock-mantle.us-gov-west-1.api.aws`. Other
   model/origin tuples are shown as not publishable with a reason.
   See [standalone Bedrock publication](model-publishing.md#standalone-bedrock).
-- **Registration never sends the key to AWS.** AWS has no unbilled request a Bedrock API key can make, so
-  registration and **Check access** only read the key from Key Vault, and say so. A pool member on
-  the endpoint is never more than *not confirmed*, and the first authorized runtime request is the
-  key's first test. Each gateway's verdict is whether its managed identity can read the key from
+- **Registration never sends the key to AWS.** Registration and **Check access** only read the key
+  from Key Vault, and say so. **Check key** does send it, on hosts where AWS documents a check. See
+  [The key's status](#the-keys-status). A pool member on the endpoint is never more than *not
+  confirmed*, because AWS accepting a key doesn't show that the gateway sends it. Each gateway's verdict is whether its managed identity can read the key from
   Key Vault, as for an Azure key.
 - **It reads capacity from the model ID.** Every ID MOSAIC accepts is pay-as-you-go. An
   `anthropic.` model is regional, a `global.` profile is global, and another geography's profile,
@@ -578,6 +578,66 @@ What MOSAIC does with it:
 - **It warns that token counting may fail on `bedrock-runtime`.** AWS documents the Anthropic
   API's token counting only on `bedrock-mantle` hosts, so a pool's plan says a token count sent to
   a `bedrock-runtime` member may fail. A governed pool doesn't offer token counting.
+
+### The key's status
+
+**API key** on the endpoint's page says when the key stops working and what happens next. The list of
+endpoints shows the same status. **How MOSAIC knows** opens five separate proofs:
+
+| Proof | What it means |
+| --- | --- |
+| Key made | When, by whom, and what says when it ends |
+| Stored in Key Vault | When the newest version was stored |
+| Gateway asked to read it | API Management accepted MOSAIC's request |
+| Gateway read Key Vault | API Management's last successful read is later than the newest version. API Management doesn't say which version it holds, so MOSAIC doesn't either |
+| AWS accepted the key | AWS answered a check made with it. That doesn't show that the gateway is sending it |
+
+- **MOSAIC looks at each key about every 15 minutes**, and at once when you replace it. If there's a
+  newer version, it asks each gateway that uses the key to read it, and asks again every 15 minutes
+  until the gateway has. API Management's own refresh takes up to four hours.
+- **Check key** sends the key to AWS once, to count the tokens in a fixed message. It runs no model.
+  AWS doesn't say whether that's free on `bedrock-mantle` hosts, the only ones where it documents the
+  check with a key. The endpoint needs a declared model.
+- **The end date** comes from AWS for a key MOSAIC made, from the key itself for a short-term key you
+  pasted, or from the expiry date on your Key Vault secret. A pasted key can stop sooner, when the AWS
+  session that made it ends. Long-term keys carry no date.
+- **Replace a key between 6 h 05 min and 4 h 05 min before it ends.** Later than that, the gateway's
+  own refresh may miss it, and the page says **At risk**.
+
+### Renew a Bedrock key automatically
+
+MOSAIC can make the next key itself, from an AWS role you create. It hasn't been proven with a live AWS
+account yet, so try it on a non-production endpoint first.
+[ADR 0050](adr/0050-bedrock-key-renewal.md) explains the design and what misuse of the role would mean.
+
+It's available for a key you pasted into MOSAIC. MOSAIC doesn't write to a Key Vault secret you manage,
+and never holds a key kept in Azure Government.
+
+![How MOSAIC renews a Bedrock key, from its sign-in to AWS to the gateway reading the new key](images/diagrams/sequence-bedrock-key-renewal.png)
+
+1. **Open the endpoint** and turn on **Renew automatically**.
+2. **Open Policies to paste in AWS.** In AWS IAM, add an identity provider for the address and audience
+   shown. Then create a role with the trust policy and permissions policy shown. Set its maximum
+   session duration to **12 hours**. Use a role for this endpoint only.
+3. **Paste the role's ARN** and choose **Turn on and make a key**. MOSAIC makes, checks and stores a first
+   key. If any of that fails, renewal stays off and your current key is untouched.
+
+After that MOSAIC makes a new key when 6 h 05 min are left, about four times a day.
+
+If a renewal fails, the page says why and when it tries again. You can:
+
+- fix what it names, usually the role's trust policy, permissions or session duration, then choose **Try
+  again now**;
+- paste a key you made yourself with **Replace API key**. MOSAIC carries on from that key when it's due;
+- turn **Renew automatically** off. The current key works until it ends.
+
+If a gateway is late, check that its managed identity still has Key Vault Secrets User on the vault and
+that the vault's firewall lets API Management in. Then choose **Ask the gateway again**.
+
+MOSAIC never unpublishes a model or removes access because of a key.
+
+Two settings apply: `MOSAIC_BEDROCK_KEY_WORKER_ENABLED` and `MOSAIC_AWS_FEDERATION_AUDIENCE`. See
+[Development](development.md).
 
 ### For Azure Government gateways
 
@@ -606,8 +666,9 @@ What's different:
 - **MOSAIC never reads the key.** It can't take a pasted key, because its own vault is in commercial
   Azure. **Check access** reports whether the secret exists, is enabled and can be read by each
   gateway. It can't tell whether the value is right.
-- **You rotate the key in the vault.** Add a new version of the same secret, and allow for API
-  Management's refresh delay of up to four hours.
+- **You renew the key in the vault.** Add a new version of the same secret, and set its expiry date.
+  MOSAIC shows that date, warns before it, and asks each gateway to read the new version. Allow up to
+  four hours for that.
 - **You can limit calls, not tokens.** API Management counts Claude tokens only on v2 tiers, which
   Azure Government doesn't have.
 - **AWS bills GovCloud usage through your standard AWS account.** See

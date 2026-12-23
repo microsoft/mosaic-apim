@@ -190,6 +190,17 @@ class ApimWriter:
             )
         return written
 
+    async def refresh_named_value(self, name: str) -> None:
+        """Ask API Management to read a Key Vault-backed named value's secret again now.
+
+        It answers that it accepted the request, never that it finished. Nothing it says is read,
+        logged or repeated.
+        """
+
+        await self._arm.post_action(
+            self.resource_id(f"namedValues/{name}/refreshSecret"), params=self._params
+        )
+
     async def delete_named_value(self, name: str) -> bool:
         return await self._delete(f"namedValues/{name}")
 

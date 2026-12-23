@@ -507,6 +507,11 @@ Earlier internal-managed-group cost centers have an explicit
 production migration or silent member copy. An old image cannot undo real Entra membership edits
 or copied keys. Recreating records, moving charges to General, or deleting data is not rollback.
 
+An API from before [Bedrock key renewal](model-endpoints.md#renew-a-bedrock-key-automatically) ignores
+its records and renews nothing. A key MOSAIC made works for 12 hours at most. After a downgrade, paste a
+key on each endpoint that had **Renew automatically** on. That API takes keys of up to 512 characters, so
+a short-term key made from an AWS role doesn't fit and a long-term key does.
+
 ### Restore state only through a separate recovery procedure
 
 If forward recovery cannot repair corrupted state, use the actual account's supported backup/
