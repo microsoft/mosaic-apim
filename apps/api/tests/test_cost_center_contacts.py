@@ -13,6 +13,7 @@ from test_budgets import OWNERS, Budgets, budgets
 from test_cost import ALICE, BOB, TENANT, Harness, _audit, harness, settings
 from test_cost_center_analytics import GENERAL, RESEARCH
 from test_role_budgets import Roles, _daily, _engineer, _limit, roles
+from test_runtime_usage_reports import Edge, _two_calls
 
 __all__ = ["budgets", "harness", "roles", "settings"]
 
@@ -119,6 +120,7 @@ async def test_each_contact_role_sees_what_an_administrator_sees(
         "requests": month["kpis"]["requests"],
         "totalTokens": month["kpis"]["totalTokens"],
         "cost": month["kpis"]["cost"],
+        "bestEffort": False,
     }
     assert summary["month"]["requests"] > 0
     assert summary["budget"]["amount"] == 50 and summary["budget"]["action"] == "block"
@@ -156,6 +158,39 @@ async def test_a_contact_sees_each_persons_role_budget_and_pooled_use(contacts: 
     assert limit["pool"]["monthlyTokens"] == 1_000_000
     assert limit["usedTokens"] > 0
     assert limit["used"] == round(limit["usedTokens"] / 1_000_000, 4)
+
+
+async def test_a_contact_is_told_which_figures_may_be_missing_calls(contacts: Contacts) -> None:
+    edge = Edge(contacts.budgets)
+    await edge.publish()
+    _two_calls(edge)
+    await edge.roll_up()
+    contacts.admin()
+    # The deployment the self-hosted gateway calls, whose pooled quota it therefore uses.
+    contacts.budgets.budget(50)
+
+    contacts.contact()
+    summary = contacts.view("summary")
+    assert summary["month"]["bestEffort"] and summary["budget"]["bestEffort"]
+    usage = contacts.view("usage", range="30d")
+    assert usage["totals"]["bestEffort"]
+    marked = {row["name"]: row["bestEffort"] for row in usage["resources"]}
+    assert marked.pop("Plant assistant") and marked and not any(marked.values())
+    callers = {row["name"]: row["bestEffort"] for row in usage["callers"]}
+    assert callers["Bob"] and not all(callers.values())
+    assert any("“At least” marks" in note for note in usage["notes"])
+
+
+async def test_a_contact_isnt_sent_to_a_page_only_administrators_have(contacts: Contacts) -> None:
+    edge = Edge(contacts.budgets)
+    edge.sources = []
+    await edge.publish()
+    await edge.roll_up()
+    contacts.contact()
+    for name in ("summary", "usage"):
+        notes = " ".join(contacts.view(name)["notes"])
+        assert "aren't counted yet. An administrator can turn that on." in notes
+        assert "under Gateways" not in notes
 
 
 async def test_nothing_a_contact_reads_names_ids_addresses_or_members(contacts: Contacts) -> None:

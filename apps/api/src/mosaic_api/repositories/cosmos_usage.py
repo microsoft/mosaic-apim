@@ -105,10 +105,13 @@ class CosmosUsageRollupRepository:
     async def _upsert(self, model: BaseModel) -> None:
         await self._container.upsert_item(self._document(model))
 
-    async def get_rollup_state(self, tenant_id: str, gateway_id: str) -> UsageRollupState | None:
+    async def get_rollup_state(
+        self, tenant_id: str, gateway_id: str, runtime_id: str | None = None
+    ) -> UsageRollupState | None:
         try:
             item = await self._container.read_item(
-                item=usage_rollup_state_id(tenant_id, gateway_id), partition_key=tenant_id
+                item=usage_rollup_state_id(tenant_id, gateway_id, runtime_id),
+                partition_key=tenant_id,
             )
         except exceptions.CosmosResourceNotFoundError:
             return None
@@ -116,15 +119,21 @@ class CosmosUsageRollupRepository:
         return state if state.tenant_id == tenant_id else None
 
     async def list_rollup_states(self, tenant_id: str) -> list[UsageRollupState]:
-        return await self._query(UsageRollupState, tenant_id, "usageRollupState")
+        states = await self._query(UsageRollupState, tenant_id, "usageRollupState")
+        return [state for state in states if state.runtime_id is None]
+
+    async def list_runtime_rollup_states(self, tenant_id: str) -> list[UsageRollupState]:
+        states = await self._query(UsageRollupState, tenant_id, "usageRollupState")
+        return [state for state in states if state.runtime_id is not None]
 
     async def update_rollup_state(
         self,
         tenant_id: str,
         gateway_id: str,
         change: Callable[[UsageRollupState], UsageRollupState],
+        runtime_id: str | None = None,
     ) -> UsageRollupState:
-        state_id = usage_rollup_state_id(tenant_id, gateway_id)
+        state_id = usage_rollup_state_id(tenant_id, gateway_id, runtime_id)
         for _ in range(STATE_WRITE_ATTEMPTS):
             try:
                 item = await self._container.read_item(item=state_id, partition_key=tenant_id)
@@ -135,13 +144,16 @@ class CosmosUsageRollupRepository:
             current = (
                 self._model(UsageRollupState, item)
                 if item is not None
-                else UsageRollupState(id=state_id, tenant_id=tenant_id, gateway_id=gateway_id)
+                else UsageRollupState(
+                    id=state_id, tenant_id=tenant_id, gateway_id=gateway_id, runtime_id=runtime_id
+                )
             )
             stored = change(current).model_copy(
                 update={
                     "id": state_id,
                     "tenant_id": tenant_id,
                     "gateway_id": gateway_id,
+                    "runtime_id": runtime_id,
                     "updated_at": utc_now(),
                 }
             )

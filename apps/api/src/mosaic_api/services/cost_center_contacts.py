@@ -36,6 +36,7 @@ from mosaic_api.services.analytics.models import (
     AnalyticsFilters,
     AnalyticsKpis,
 )
+from mosaic_api.services.analytics.service import NOT_COUNTED_NOTE, NOT_READ_NOTE
 from mosaic_api.services.analytics.views import ROW_LIMIT
 from mosaic_api.services.budgets import BudgetService
 from mosaic_api.services.contact_access import contact_roles, shown_name
@@ -54,16 +55,30 @@ _AGENTS = {PrincipalKind.AGENT_IDENTITY, PrincipalKind.AGENT_USER}
 # Notes about the roles themselves. The administrator's view also counts blocked people across
 # every cost center, which is no contact's business.
 _ROLE_NOTES = {CHECKS_OFF, NO_PRICES, READ_FAILED}
+# The administrator's wording sends them to a page a contact can't open.
+_CONTACT_NOTES = {
+    NOT_COUNTED_NOTE: (
+        "Calls through a self-hosted gateway aren't counted yet. An administrator can turn that on."
+    ),
+    NOT_READ_NOTE: "MOSAIC couldn't read a self-hosted gateway's latest calls.",
+}
 
 
 def _share(cost: float | None, total: float | None) -> float | None:
     return round(cost / total, 4) if cost is not None and total else None
 
 
-def _figures(kpis: AnalyticsKpis) -> ContactFigures:
+def _figures(kpis: AnalyticsKpis, *, best_effort: bool) -> ContactFigures:
     return ContactFigures(
-        requests=kpis.requests, total_tokens=kpis.total_tokens, cost=kpis.cost
+        requests=kpis.requests,
+        total_tokens=kpis.total_tokens,
+        cost=kpis.cost,
+        best_effort=best_effort,
     )
+
+
+def _notes(notes: list[str]) -> list[str]:
+    return [_CONTACT_NOTES.get(note, note) for note in notes]
 
 
 def _budget(view: BudgetView | None) -> ContactBudget | None:
@@ -81,6 +96,7 @@ def _budget(view: BudgetView | None) -> ContactBudget | None:
         used=status.used,
         unpriced_tokens=status.unpriced_tokens,
         blocked=status.blocked,
+        best_effort=status.best_effort,
         evaluated_at=status.evaluated_at,
     )
 
@@ -155,11 +171,11 @@ class CostCenterContactService:
         )
         return ContactSummary(
             scope=await self._scope(actor, center.id),
-            month=_figures(month.kpis),
+            month=_figures(month.kpis, best_effort=month.best_effort),
             forecast=month.spend.forecast if month.spend is not None else None,
             budget=_budget(budget),
             data_source=month.data_source,
-            notes=month.notes,
+            notes=_notes(month.notes),
         )
 
     async def usage(
@@ -188,6 +204,7 @@ class CostCenterContactService:
                 requests=row.requests,
                 total_tokens=row.total_tokens,
                 cost=row.cost,
+                best_effort=row.best_effort,
                 cost_share=_share(row.cost, total),
             )
             for row in models.apis
@@ -196,8 +213,12 @@ class CostCenterContactService:
         return ContactUsage(
             scope=await self._scope(actor, center.id),
             range=window,
-            totals=_figures(overview.kpis),
-            previous=_figures(overview.previous) if overview.previous is not None else None,
+            totals=_figures(overview.kpis, best_effort=overview.best_effort),
+            previous=(
+                _figures(overview.previous, best_effort=overview.best_effort)
+                if overview.previous is not None
+                else None
+            ),
             trend=[
                 ContactTrendPoint(
                     start=point.start,
@@ -214,7 +235,7 @@ class CostCenterContactService:
             ),
             resources=sorted(resources, key=lambda row: (-(row.cost or 0), -row.requests)),
             data_source=overview.data_source,
-            notes=overview.notes,
+            notes=_notes(overview.notes),
         )
 
     @staticmethod
@@ -227,6 +248,7 @@ class CostCenterContactService:
             requests=row.requests,
             total_tokens=row.total_tokens,
             cost=row.cost,
+            best_effort=row.best_effort,
             cost_share=_share(row.cost, total),
         )
 
@@ -265,6 +287,7 @@ class CostCenterContactService:
                 calls = metrics.requests if metrics is not None else 0
                 tokens = metrics.total_tokens if metrics is not None else 0
                 limit.used_calls = calls
+                limit.best_effort = metrics is not None and metrics.best_effort
                 if item.resource.kind != EntitlementResourceKind.MCP_SERVER:
                     limit.used_tokens = tokens
                 shares = [

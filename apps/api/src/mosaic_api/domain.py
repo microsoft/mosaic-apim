@@ -122,6 +122,16 @@ _APIM_RESOURCE_ID_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# Names MOSAIC can query. Azure also allows spaces and parentheses, which a query's address can't
+# hold.
+_INSIGHTS_RESOURCE_ID_PATTERN = re.compile(
+    r"^/subscriptions/(?P<subscription>[0-9a-fA-F-]{36})"
+    r"/resourceGroups/(?P<resourceGroup>[-\w.()]{1,90})"
+    r"/providers/Microsoft\.Insights/components"
+    r"/(?P<name>[-\w.]{1,260})$",
+    re.IGNORECASE,
+)
+
 _COGNITIVE_SERVICES_RESOURCE_ID_PATTERN = re.compile(
     r"^/subscriptions/(?P<subscription>[0-9a-fA-F-]{36})"
     r"/resourceGroups/(?P<resourceGroup>[^/]{1,90})"
@@ -205,6 +215,40 @@ class ApimResourceId(BaseModel):
     def dedupe_key(self) -> str:
         key = self.canonical.casefold()
         return key if self.azure_cloud == "commercial" else f"{self.azure_cloud}:{key}"
+
+
+class ApplicationInsightsId(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    subscription_id: str
+    resource_group: str
+    name: str
+
+    @classmethod
+    def parse(cls, value: str) -> "ApplicationInsightsId":
+        candidate = value.strip().rstrip("/")
+        match = _INSIGHTS_RESOURCE_ID_PATTERN.match(
+            candidate if candidate.startswith("/") else f"/{candidate}"
+        )
+        if not match:
+            raise ValueError(
+                "Expected an Application Insights resource ID of the form /subscriptions/"
+                "{subscriptionId}/resourceGroups/{resourceGroup}/providers/"
+                "Microsoft.Insights/components/{name}, with no spaces in the name"
+            )
+        return cls(
+            subscription_id=match.group("subscription").lower(),
+            resource_group=match.group("resourceGroup"),
+            name=match.group("name"),
+        )
+
+    @property
+    def canonical(self) -> str:
+        return (
+            f"/subscriptions/{self.subscription_id}"
+            f"/resourceGroups/{self.resource_group}"
+            f"/providers/Microsoft.Insights/components/{self.name}"
+        )
 
 
 class CognitiveServicesResourceId(BaseModel):
@@ -3207,6 +3251,22 @@ class SelfHostedGatewayCreate(MosaicModel):
     image_digest: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
 
 
+class SelfHostedUsageSource(MosaicModel):
+    """The Application Insights resource a self-hosted gateway's calls are counted from."""
+
+    resource_id: str
+    set_at: datetime
+
+
+class SelfHostedUsageSourceUpdate(MosaicModel):
+    resource_id: str = Field(max_length=600)
+
+    @field_validator("resource_id")
+    @classmethod
+    def validate_resource_id(cls, value: str) -> str:
+        return ApplicationInsightsId.parse(value).canonical
+
+
 class SelfHostedGateway(Entity):
     entity_type: Literal["selfHostedGateway"] = "selfHostedGateway"
     parent_gateway_id: str
@@ -3216,6 +3276,8 @@ class SelfHostedGateway(Entity):
     image_version: str
     image_digest: str | None = None
     mcp_discovery_link: str | None = Field(default=None, exclude_if=_unset)
+    # Where its calls are counted from. None until an administrator chooses. See ADR 0044.
+    usage_source: SelfHostedUsageSource | None = Field(default=None, exclude_if=_unset)
 
 
 class SelfHostedGatewayCandidate(MosaicModel):

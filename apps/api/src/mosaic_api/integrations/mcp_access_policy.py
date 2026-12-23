@@ -60,6 +60,7 @@ from mosaic_api.integrations.access_policy import (
 )
 from mosaic_api.integrations.apim.policy_semantics import analyze_policy
 from mosaic_api.integrations.policy import _serialize
+from mosaic_api.integrations.runtime_usage_policy import add_outcome_traces, place_traces
 
 MAX_FRAGMENT_BYTES = 512 * 1024
 _GUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
@@ -828,10 +829,15 @@ def render_mcp_policy(
         if runtime:
             attrs["authentication-provider"] = "WorkloadIdentity"
         ET.SubElement(fragment, "authentication-managed-identity", attrs)
+    if runtime:
+        place_traces(fragment, publication.api_name, publication.gateway_id)
     fragment_xml = _serialize(fragment)
     if len(fragment_xml.encode("utf-8")) > MAX_FRAGMENT_BYTES:
         raise ValidationError("The MCP policy fragment exceeds APIM's 512 KB UTF-8 size limit.")
     api = _api_policy(publication, key_only=not snapshot.settings.entra_enabled, runtime=runtime)
+    if runtime:
+        place_traces(api, publication.api_name, publication.gateway_id)
+        add_outcome_traces(api, publication.api_name, publication.gateway_id)
     metadata = _metadata_policy(publication, snapshot, runtime=runtime)
     api_policy_xml = _serialize(api)
     metadata_policy_xml = _serialize(metadata)

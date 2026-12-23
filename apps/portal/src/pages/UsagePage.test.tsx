@@ -571,6 +571,65 @@ describe('UsagePage', () => {
     expect(document.body).not.toHaveTextContent('00000000-1111-2222-3333-444444444444')
   })
 
+  describe('with a self-hosted gateway', () => {
+    const local = (selfHosted: 'bestEffort' | 'notReported', overrides: Partial<UsageResourceRow> = {}) =>
+      resourceRow({
+        entitlementId: 'grant-plant', model: 'plant-model', environment: 'development', selfHosted, ...overrides,
+      })
+    const measured = (rows: UsageResourceRow[]) =>
+      usageReport({ dataSource: 'logAnalytics', notes: [], byResource: rows })
+    const card = (title: string) =>
+      screen.getAllByText(title).map((node) => node.closest('.usage-kpi-card')).find(Boolean) as HTMLElement
+
+    it('marks every figure that may be missing calls, and only those', async () => {
+      const report = measured([resourceRow({}), local('bestEffort')])
+      report.costCenters = report.costCenters?.map((item) => ({
+        ...item, bestEffort: true,
+        resources: item.resources.map((resource, index) => ({ ...resource, bestEffort: index === 0 })),
+      }))
+      renderPage(report)
+
+      const table = await screen.findByRole('table', { name: 'Usage by resource' })
+      const [managed, plant] = within(table).getAllByRole('rowheader').map((cell) => cell.closest('tr')!)
+      expect(plant).toHaveTextContent('At least: its gateway can lose calls')
+      expect(plant).toHaveTextContent('Tokens: at least 12,000 of 50,000 this month')
+      expect(managed).not.toHaveTextContent(/at least/i)
+      for (const title of ['Requests', 'Tokens', 'Errors and throttling', 'Estimated cost']) {
+        expect(card(title)).toHaveTextContent(/At least/)
+      }
+      expect(card('Busiest resource')).not.toHaveTextContent(/At least/)
+      expect(screen.getByText(/marks figures that include a gateway whose calls can go unreported/)).toBeVisible()
+
+      await openSection('Usage breakdowns')
+      expect(screen.getByText(/At least 300 requests/)).toBeVisible()
+      expect(screen.getByText('At least 40,000 tokens of 100,000 pooled tokens')).toBeVisible()
+      expect(screen.getByText('50 requests of 1,000 pooled calls')).toBeVisible()
+    })
+
+    it('drops the marks when a filter leaves that gateway out', async () => {
+      renderPage(measured([resourceRow({}), local('bestEffort')]))
+      await screen.findByRole('table', { name: 'Usage by resource' })
+      await userEvent.selectOptions(screen.getByLabelText('Resource'), 'grant-model')
+      expect(card('Requests')).not.toHaveTextContent(/At least/)
+    })
+
+    it('says calls are not counted, never that there were none', async () => {
+      renderPage(measured([local('notReported', {
+        attribution: 'unattributed', requests: null, promptTokens: null, completionTokens: null, totalTokens: null, estimatedCost: null,
+      })]))
+      const table = await screen.findByRole('table', { name: 'Usage by resource' })
+      expect(table).toHaveTextContent("Not counted: its gateway doesn't report calls yet")
+      expect(within(table).getAllByLabelText('Usage unavailable').length).toBeGreaterThan(0)
+      expect(within(table).queryByText(/^0$/)).toBeNull()
+    })
+  })
+
+  it('shows no marks when every gateway keeps complete logs', async () => {
+    renderPage(usageReport({ dataSource: 'logAnalytics', notes: [] }))
+    await screen.findByRole('table', { name: 'Usage by resource' })
+    expect(document.body).not.toHaveTextContent(/at least/i)
+  })
+
   it('shows model use through MCP servers with server, model, cost center, and charge text', async () => {
     renderPage(usageReport({ dataSource: 'logAnalytics', notes: [], onBehalf: [onBehalfRow()] }))
 

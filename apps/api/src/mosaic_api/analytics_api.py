@@ -6,7 +6,7 @@ from typing import Annotated, Literal, cast
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 
 from mosaic_api.api import Admin, _actor
-from mosaic_api.domain import EntitlementSubjectKind
+from mosaic_api.domain import EntitlementSubjectKind, SelfHostedUsageSourceUpdate
 from mosaic_api.errors import ConflictError
 from mosaic_api.services.analytics import (
     AnalyticsConsumers,
@@ -24,6 +24,12 @@ from mosaic_api.services.analytics import (
     AnalyticsUnattributed,
     ExportView,
     TelemetryBackfillRequest,
+)
+from mosaic_api.services.runtime_usage import (
+    RuntimeUsage,
+    RuntimeUsageChecks,
+    RuntimeUsageResources,
+    RuntimeUsageService,
 )
 from mosaic_api.services.telemetry import GatewayTelemetry, TelemetryService
 from mosaic_api.services.usage_rollup import UsageRollupService
@@ -49,6 +55,10 @@ def _rollups(request: Request) -> UsageRollupService:
     if service is None:
         raise ConflictError("This deployment doesn't roll up gateway telemetry")
     return cast(UsageRollupService, service)
+
+
+def _runtime_usage(request: Request) -> RuntimeUsageService:
+    return cast(RuntimeUsageService, request.app.state.runtime_usage_service)
 
 
 def analytics_filters(
@@ -191,3 +201,72 @@ async def backfill_gateway_telemetry(
     actor = _actor(auth)
     await _rollups(request).request_backfill(actor, gateway_id, payload.days)
     return await _analytics(request).gateway(actor, gateway_id)
+
+
+@analytics_router.get(
+    "/gateways/{gateway_id}/self-hosted/{runtime_id}/usage", response_model=RuntimeUsage
+)
+async def runtime_usage(
+    request: Request, auth: Admin, gateway_id: str, runtime_id: str
+) -> RuntimeUsage:
+    """Whether a self-hosted gateway's calls are counted, and what it reported lately."""
+
+    return await _runtime_usage(request).status(_actor(auth), gateway_id, runtime_id)
+
+
+@analytics_router.get(
+    "/gateways/{gateway_id}/self-hosted/{runtime_id}/usage/resources",
+    response_model=RuntimeUsageResources,
+)
+async def runtime_usage_resources(
+    request: Request, auth: Admin, gateway_id: str, runtime_id: str
+) -> RuntimeUsageResources:
+    """The Application Insights resources API Management already sends to."""
+
+    return await _runtime_usage(request).resources(_actor(auth), gateway_id, runtime_id)
+
+
+@analytics_router.post(
+    "/gateways/{gateway_id}/self-hosted/{runtime_id}/usage/check",
+    response_model=RuntimeUsageChecks,
+)
+async def check_runtime_usage(
+    request: Request,
+    auth: Admin,
+    gateway_id: str,
+    runtime_id: str,
+    payload: SelfHostedUsageSourceUpdate,
+) -> RuntimeUsageChecks:
+    """Check that MOSAIC could count calls from a resource. Changes nothing."""
+
+    return await _runtime_usage(request).check(
+        _actor(auth), gateway_id, runtime_id, payload.resource_id
+    )
+
+
+@analytics_router.put(
+    "/gateways/{gateway_id}/self-hosted/{runtime_id}/usage", response_model=RuntimeUsage
+)
+async def count_runtime_usage(
+    request: Request,
+    auth: Admin,
+    gateway_id: str,
+    runtime_id: str,
+    payload: SelfHostedUsageSourceUpdate,
+) -> RuntimeUsage:
+    """Count a self-hosted gateway's calls from an Application Insights resource. Audited."""
+
+    return await _runtime_usage(request).count(
+        _actor(auth), gateway_id, runtime_id, payload.resource_id
+    )
+
+
+@analytics_router.delete(
+    "/gateways/{gateway_id}/self-hosted/{runtime_id}/usage", response_model=RuntimeUsage
+)
+async def stop_runtime_usage(
+    request: Request, auth: Admin, gateway_id: str, runtime_id: str
+) -> RuntimeUsage:
+    """Stop counting a self-hosted gateway's calls, and keep what was counted. Audited."""
+
+    return await _runtime_usage(request).stop(_actor(auth), gateway_id, runtime_id)
