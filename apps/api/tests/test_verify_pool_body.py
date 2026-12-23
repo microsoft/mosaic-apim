@@ -371,6 +371,27 @@ def test_only_a_run_writes_and_cleanup_is_separate() -> None:
         proof_module.parse(["--gateway", RESOURCE_ID, "--run", "--cleanup", NAMES.run])
 
 
+async def test_a_cleanup_doesnt_need_every_list(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    apim = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)
+    await _fixture(apim).create(ORIGIN, KEY)
+
+    @asynccontextmanager
+    async def credential() -> AsyncIterator[FakeCredential]:
+        yield FakeCredential()
+
+    monkeypatch.setattr(proof_module, "HeldCredential", credential)
+    monkeypatch.setattr(proof_module, "ArmClient", lambda _credential: build_arm_client(apim))
+    cleanup = proof_module.parse(["--gateway", RESOURCE_ID, "--cleanup", NAMES.run])
+    apim.fail_always("products", 500)
+    # It can't say that nothing is left, but everything is gone.
+    assert await proof_module.run(cleanup) == 1
+    assert "couldn't list" in capsys.readouterr().out
+    # The fake keeps an API's operations when the API goes. API Management doesn't.
+    assert not [path for path in apim.written if NAMES.pool in path and path.count("/") == 1]
+
+
 @pytest.mark.parametrize("given", [[], [""], ["mosaic"], ["0A1B2C3D"], ["0a1b2c3d-echo"]])
 def test_a_cleanup_has_to_say_which_run(given: list[str]) -> None:
     with pytest.raises(SystemExit):

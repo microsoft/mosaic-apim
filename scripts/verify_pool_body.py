@@ -804,9 +804,9 @@ async def run(args: argparse.Namespace) -> int:
         names = Names(args.cleanup) if args.cleanup else Names.new()
         fixture = Fixture(arm, resource, names)
         if args.cleanup:
-            found = await fixture.existing()
-            print(f"Removing: {', '.join(found)}" if found else f"Nothing is named {names.pool}.")
-            left = await fixture.remove() if found else []
+            # The names are known, so a list that can't be read is no reason to leave them there.
+            print(f"Removing everything named {names.pool}, if there is any.")
+            left = await fixture.remove()
             print(f"Still there: {', '.join(left)}" if left else "Nothing of it is left.")
             return 1 if left else 0
         service = await fixture.client.get_service() or {}
