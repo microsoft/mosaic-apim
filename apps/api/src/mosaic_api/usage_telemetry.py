@@ -214,10 +214,21 @@ class UsageMetrics(MosaicModel):
     # Whether these figures cover a self-hosted gateway, whose calls can go unreported. Set as a
     # report adds them up, and never stored.
     best_effort: bool = Field(default=False, exclude=True)
+    # Whether some of these calls came without their peaks, so the peaks above miss them. Set as a
+    # report splits figures further than peaks are kept, and never stored.
+    peaks_unknown: bool = Field(default=False, exclude=True)
 
     @property
     def errors(self) -> int:
         return self.client_errors + self.server_errors
+
+    @property
+    def known_peaks(self) -> tuple[int | None, int | None]:
+        """The busiest minute's tokens and requests, or None for each when they aren't known."""
+
+        if self.peaks_unknown:
+            return None, None
+        return self.peak_minute_tokens, self.peak_minute_requests
 
     def without_members(self) -> "UsageMetrics":
         """A copy without the member split, for figures that don't price calls."""
@@ -241,6 +252,7 @@ class UsageMetrics(MosaicModel):
         self.inferred_requests += other.inferred_requests
         self.unknown_outcomes += other.unknown_outcomes
         self.best_effort = self.best_effort or other.best_effort
+        self.peaks_unknown = self.peaks_unknown or other.peaks_unknown
         self.total_time_ms += other.total_time_ms
         self.backend_time_ms += other.backend_time_ms
         latency = list(self.latency)

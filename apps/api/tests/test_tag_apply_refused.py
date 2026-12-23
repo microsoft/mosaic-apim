@@ -15,6 +15,7 @@ from mosaic_api.domain import EntitlementSubjectKind, PublishRun, PublishRunStat
 from mosaic_api.repositories import InMemoryGatewayRepository
 from mosaic_api.services import mcp_publishing, model_pools, publishing
 from mosaic_api.services.publishing import DENY_ALL_POLICY
+from mosaic_api.services.self_hosted import same_policy
 from mosaic_api.tags import TagSettings, default_tag_settings
 from test_governed_lifecycle import ACTOR as MODEL_ACTOR
 from test_governed_lifecycle import Harness as ModelHarness
@@ -202,13 +203,18 @@ async def test_a_refused_tag_leaves_what_the_guide_says(tags: Tags, published: P
     tags.enabled = True
     tags.refuse()
     failed = await published.apply()
-    assert failed.status == PublishRunStatus.FAILED
+    assert failed.status == (
+        PublishRunStatus.ROLLED_BACK
+        if isinstance(published, Model)
+        else PublishRunStatus.FAILED
+    )
     assert any("Not allowed." in error for error in failed.errors), failed.errors
     after = published.policies()
     if isinstance(published, Server):
         assert after[1] == DENY_ALL_POLICY
     else:
-        assert after == before
+        # The gateway lays out again whatever it's given, so only the layout can differ.
+        assert all(map(same_policy, after, before))
     # The way back is the same for all three.
     tags.enabled = False
     assert await _applied(published) == before

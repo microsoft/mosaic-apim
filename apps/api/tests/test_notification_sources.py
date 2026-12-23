@@ -16,6 +16,7 @@ from mosaic_api.domain import (
     ModelAccessSettings,
     ModelAccessSnapshot,
     PublishRun,
+    PublishRunStatus,
 )
 from mosaic_api.notifications import NotificationEventType, NotificationWorkerState
 from mosaic_api.repositories.notifications import NotificationDeliveryRepository
@@ -174,7 +175,10 @@ async def test_recovery_requires_a_prior_issue_and_never_uses_an_older_success()
 
 @pytest.mark.parametrize("runtime", ["pending", "applied", "failed"])
 @pytest.mark.parametrize("kind", ["user", "securityGroup"])
-async def test_access_ready_requires_current_derived_applied_state(runtime: str, kind: str) -> None:
+@pytest.mark.parametrize("status", ["succeeded", "failed", "rolledBack"])
+async def test_access_ready_requires_current_derived_applied_state(
+    runtime: str, kind: str, status: str
+) -> None:
     subject = EntitlementSubject(kind=EntitlementSubjectKind(kind), id="person")
     applied = ModelAccessGrant(
         entitlement_id="grant",
@@ -192,7 +196,7 @@ async def test_access_ready_requires_current_derived_applied_state(runtime: str,
         gateway_id="gateway",
         plan_id="plan",
         plan_digest="digest",
-        status="succeeded",
+        status=PublishRunStatus(status),
         started_at=NOW - timedelta(minutes=1),
         completed_at=NOW,
         access_snapshot=ModelAccessSnapshot(
@@ -230,7 +234,15 @@ async def test_access_ready_requires_current_derived_applied_state(runtime: str,
         for call in repository.append_event.await_args_list
         if call.args[0].event_type == NotificationEventType.ACCESS_READY
     ]
-    assert len(personal) == (1 if runtime == "applied" else 0)
+    assert len(personal) == (1 if (status, runtime) == ("succeeded", "applied") else 0)
+    failed = [
+        call.args[0]
+        for call in repository.append_event.await_args_list
+        if call.args[0].event_type == NotificationEventType.ACCESS_APPLY_FAILED
+    ]
+    # After a rollback the earlier access is in force, so only someone still waiting is told.
+    told = {("failed", "failed"), ("rolledBack", "failed"), ("rolledBack", "pending")}
+    assert len(failed) == (1 if (status, runtime) in told else 0)
     if personal:
         assert personal[0].audience.user_object_ids == (["person-object"] if kind == "user" else [])
         assert personal[0].subject.grant_subject == subject
