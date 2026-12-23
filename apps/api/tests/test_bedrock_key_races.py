@@ -34,11 +34,12 @@ from mosaic_api.integrations.key_vault import SecretMaybeStoredError
 from mosaic_api.integrations.mcp.credentials import SecretVersion
 from mosaic_api.model_pools import ModelPool, PoolMember, PoolModel
 from mosaic_api.repositories.memory_pricing import InMemoryPricingRepository
-from mosaic_api.services import bedrock_keys
+from mosaic_api.services import bedrock_keys, pricing
 from mosaic_api.services.aws_roles import ROLE_SCOPE
 from mosaic_api.services.change_review import review_snapshot
 from mosaic_api.services.model_access import SCOPE_LEASE_SECONDS, endpoint_mutation_scope
 from mosaic_api.services.pricing import PricingService
+from pydantic import SecretStr
 from test_bedrock_keys import (
     ACTOR,
     LONG_TERM_KEY,
@@ -919,6 +920,24 @@ class TestWhichKeyItIs:
         assert (await world.view()).revision == after.revision
         assert (await world.service.look(ACTOR, EAST)).revision > after.revision
 
+    async def test_a_view_says_which_record_its_revision_counts_in(
+        self, world: World  # noqa: F811
+    ) -> None:
+        await world.renewing()
+        before = await world.service.look(ACTOR, EAST)
+        assert before.recorded_since == START
+        world.clock.forward(minutes=5)
+        # An endpoint's ID comes from its host, so this is the same one with a record of its own.
+        await world.endpoints.delete_endpoint(await endpoint_of(world), _event("removed"))
+        await world.add(published=False)
+        fresh = await world.view()
+        assert (fresh.renewal, fresh.recorded_since) == (RenewalSwitch.OFF, None)
+        after = await world.service.look(ACTOR, EAST)
+        assert after.recorded_since == START + timedelta(minutes=5)
+        assert after.revision < before.revision
+        world.clock.forward(minutes=5)
+        assert (await world.service.look(ACTOR, EAST)).recorded_since == after.recorded_since
+
     async def test_a_rotation_that_copies_the_tags_is_another_key(
         self, world: World  # noqa: F811
     ) -> None:
@@ -1278,6 +1297,97 @@ class TestOneRoleForOneUse:
         await during(held, billing.create_billing_connection(ACTOR, self.request()), turn_on)
         assert world.vault.made_by_mosaic == 0
         assert (await world.view()).renewal == RenewalSwitch.OFF
+
+    async def save(self, billing: PricingService, how: str, **fields: Any) -> Any:
+        """Give a connection ``ROLE``: a new one, or one that has another role."""
+
+        if how == "create":
+            request = self.request().model_copy(update=fields)
+            return await billing.create_billing_connection(ACTOR, request)
+        [saved] = await billing._repository.list_billing_connections(TENANT)
+        change = BillingConnectionUpdate(aws_role_arn=ROLE, **fields)
+        return await billing.update_billing_connection(ACTOR, saved.id, change)
+
+    @pytest.mark.parametrize("how", ["create", "update"])
+    async def test_a_save_that_outlasts_its_lease_never_shares_a_role(
+        self, world: World, billing: PricingService, how: str,  # noqa: F811
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # The same proportions as the real ones, a hundred times faster.
+        monkeypatch.setattr(pricing, "SCOPE_LEASE_SECONDS", 0.6)
+        monkeypatch.setattr(pricing, "ROLE_SAVE_SECONDS", 0.3, raising=False)
+        await world.add()
+        world.vault.paste(LONG_TERM_KEY)
+        if how == "update":
+            await billing.create_billing_connection(ACTOR, self.request(SECOND_ROLE))
+        name = f"{'create' if how == 'create' else 'save'}_billing_connection"
+        held, write = Held(), getattr(billing._repository, name)
+
+        async def slow(*args: Any, **kwargs: Any) -> Any:
+            await held.wait()
+            return await write(*args, **kwargs)
+
+        monkeypatch.setattr(billing._repository, name, slow)
+
+        async def turn_on() -> None:
+            await asyncio.sleep(0.7)
+            await world.service.turn_on(ACTOR, EAST, ROLE)
+
+        saving = await during(held, self.save(billing, how), turn_on)
+        assert (await world.view()).renewal == RenewalSwitch.ON
+        roles = [
+            item.aws_role_arn for item in await billing._repository.list_billing_connections(TENANT)
+        ]
+        assert ROLE not in roles, "one role does two things"
+        assert isinstance(saving, UpstreamError)
+        assert "couldn't tell whether" in str(saving)
+
+    @pytest.mark.parametrize("how", ["create", "update"])
+    async def test_a_save_whose_answer_is_late_keeps_what_it_may_need(
+        self, world: World, billing: PricingService, how: str,  # noqa: F811
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(pricing, "ROLE_SAVE_SECONDS", 0.05, raising=False)
+        if how == "update":
+            await billing.create_billing_connection(ACTOR, self.request(SECOND_ROLE))
+        name = f"{'create' if how == 'create' else 'save'}_billing_connection"
+        held, write = Held(), getattr(billing._repository, name)
+
+        async def answers_late(*args: Any, **kwargs: Any) -> Any:
+            saved = await write(*args, **kwargs)
+            await held.wait()
+            return saved
+
+        monkeypatch.setattr(billing._repository, name, answers_late)
+        saving = await during(
+            held, self.save(billing, how, credential_secret=SecretStr("a-fictional-credential")),
+            lambda: asyncio.sleep(0.2),
+        )
+        # It was saved, and MOSAIC can't know. So it says that, and keeps the credential.
+        assert isinstance(saving, UpstreamError)
+        assert "couldn't tell whether" in str(saving)
+        [saved] = await billing._repository.list_billing_connections(TENANT)
+        assert saved.aws_role_arn == ROLE
+        assert await billing._default_secret_store.read(saved.credential_secret_uri)
+
+    async def test_a_lease_that_is_slow_to_renew_saves_nothing(
+        self, world: World, billing: PricingService, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        monkeypatch.setattr(pricing, "ROLE_LEASE_SECONDS", 0.05, raising=False)
+        held = Held()
+
+        async def slow(*args: Any, **kwargs: Any) -> None:
+            await held.wait()
+
+        monkeypatch.setattr(world.gateways, "renew_scope_lease", slow)
+        credential = SecretStr("a-fictional-credential")
+        saving = await during(
+            held, self.save(billing, "create", credential_secret=credential),
+            lambda: asyncio.sleep(0.2),
+        )
+        assert isinstance(saving, ConflictError)
+        assert await billing._repository.list_billing_connections(TENANT) == []
+        assert billing._default_secret_store.values == {}
 
     async def test_a_change_to_anything_else_waits_for_nobody(
         self, world: World, billing: PricingService  # noqa: F811

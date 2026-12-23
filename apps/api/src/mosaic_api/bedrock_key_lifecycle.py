@@ -189,8 +189,8 @@ class BedrockKeyRecord(Entity):
 
     entity_type: Literal["bedrockKeyLifecycle"] = "bedrockKeyLifecycle"
     endpoint_id: str
-    # Goes up with every save, so of two views the later one is known. A clock can't tell: a view
-    # can be put together long after its record was read.
+    # Goes up with every save, so of two views of this record the later one is known. A clock can't
+    # tell: a view can be put together long after its record was read.
     revision: int = 0
     renews: bool = False
     role_arn: str | None = None
@@ -400,7 +400,10 @@ class BedrockKeyView(MosaicModel):
     """A Bedrock endpoint's key as an administrator sees it. Times and outcomes only."""
 
     endpoint_id: str
-    # Which save of the record this shows. ``checked_at`` is only the clock that times count from.
+    # Which record this shows, by when it was made, and which save of it. Revisions count within
+    # one record: an endpoint that's removed and registered again starts another. Empty until the
+    # first save. ``checked_at`` is only the clock that times count from.
+    recorded_since: datetime | None = None
     revision: int
     status: BedrockKeyStatus
     checked_at: datetime

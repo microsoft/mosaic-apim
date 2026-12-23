@@ -54,7 +54,13 @@ from mosaic_api.domain import (
     new_id,
     utc_now,
 )
-from mosaic_api.errors import ConflictError, DomainError, NotFoundError, ValidationError
+from mosaic_api.errors import (
+    ConflictError,
+    DomainError,
+    NotFoundError,
+    UpstreamError,
+    ValidationError,
+)
 from mosaic_api.integrations.key_vault import MANAGED_BY, MANAGED_BY_TAG, KeyStore
 from mosaic_api.integrations.mcp.credentials import KeyVaultSecretReader
 from mosaic_api.integrations.price_updates import PriceUpdateFeed
@@ -122,6 +128,10 @@ from mosaic_api.usage_telemetry import RolledUpApi, UsageRollupState
 # The unpriced list shows each deployment's use over this many days.
 UNPRICED_DAYS = 30
 SAVE_ATTEMPTS = 3
+# How long renewing the lease on AWS roles, and then saving a connection that takes one, may last.
+# Together they end before the lease does, so the save is given up while the role is still held.
+ROLE_LEASE_SECONDS = 20.0
+ROLE_SAVE_SECONDS = 30.0
 
 _PROVIDER_LABELS: dict[str, str] = {
     "azure": "Azure",
@@ -129,6 +139,10 @@ _PROVIDER_LABELS: dict[str, str] = {
     "gcp": "GCP",
     "mosaicTemplate": "MOSAIC template",
 }
+
+
+class _MaybeSavedError(UpstreamError):
+    """A save whose outcome isn't known. The connection may be stored, or still may be."""
 
 
 class _InMemoryBillingSecretStore:
@@ -1474,6 +1488,10 @@ class PricingService:
 
         A role that makes a Bedrock key can call models, and one role does one thing (ADR 0050).
         A change that keeps the role waits for nobody.
+
+        The save has to end while the lease holds, or renewal could take the role before the
+        connection is there to see. So it's given up in time, and then nobody can know whether it
+        was stored: that raises ``_MaybeSavedError``.
         """
 
         role = connection.aws_role_arn
@@ -1490,11 +1508,25 @@ class PricingService:
                     "billing, so what each can do stays separate.",
                     details={"field": "awsRoleArn", "reason": "roleInUse"},
                 )
-            # A full minute for the save, however long the look took.
-            await self._gateways.renew_scope_lease(
-                connection.tenant_id, ROLE_SCOPE, owner, lease_seconds=SCOPE_LEASE_SECONDS
-            )
-            yield
+            # However long the look took. An expired lease can't be renewed, so nobody else has
+            # had it since.
+            try:
+                async with asyncio.timeout(ROLE_LEASE_SECONDS):
+                    await self._gateways.renew_scope_lease(
+                        connection.tenant_id, ROLE_SCOPE, owner, lease_seconds=SCOPE_LEASE_SECONDS
+                    )
+            except (ConflictError, TimeoutError):
+                raise ConflictError(
+                    "This took too long, so MOSAIC saved nothing. Try again."
+                ) from None
+            try:
+                async with asyncio.timeout(ROLE_SAVE_SECONDS):
+                    yield
+            except TimeoutError:
+                raise _MaybeSavedError(
+                    "MOSAIC couldn't tell whether this connection was saved. Reload the page "
+                    "before you try again."
+                ) from None
 
     async def create_billing_connection(
         self, actor: Actor, request: BillingConnectionCreate
@@ -1589,6 +1621,9 @@ class PricingService:
                         },
                     ),
                 )
+        except _MaybeSavedError:
+            # If it was, it needs the credential.
+            raise
         except Exception:
             if secret_id is not None:
                 await self._secret_store.delete(secret_id)
@@ -1752,6 +1787,8 @@ class PricingService:
                         },
                     ),
                 )
+        except _MaybeSavedError:
+            raise
         except Exception:
             if new_secret_id is not None:
                 await self._secret_store.delete(new_secret_id)

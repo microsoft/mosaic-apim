@@ -1286,6 +1286,7 @@ class BedrockKeyService:
             id=bedrock_key_id(endpoint.id),
             tenant_id=endpoint.tenant_id,
             endpoint_id=endpoint.id,
+            created_at=self._clock(),
         )
 
     async def _endpoint(self, actor: Actor, endpoint_id: str) -> ModelEndpoint:
@@ -1398,6 +1399,7 @@ class BedrockKeyService:
         others_write = switch in {RenewalSwitch.GOVERNMENT, RenewalSwitch.OWN_SECRET}
         return BedrockKeyView(
             endpoint_id=endpoint.id,
+            recorded_since=record.created_at if record.revision else None,
             revision=record.revision,
             status=key_status(record, now, others_write=others_write),
             checked_at=now,

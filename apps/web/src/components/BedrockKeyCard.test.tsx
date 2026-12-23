@@ -213,6 +213,33 @@ describe('BedrockKeyCard', () => {
     expect(renews).not.toBeChecked()
   })
 
+  it.each([
+    ['before its first look', null, 0],
+    ['after its first look', '2026-12-22T11:30:00Z', 1],
+  ])('shows an endpoint that was removed and registered again, %s', async (_when, recordedSince, revision) => {
+    api.listBedrockKeys.mockResolvedValueOnce([bedrockKey({ revision: 9 })])
+    const client = show()
+    expect(await screen.findByRole('switch', { name: 'Renew automatically' })).toBeChecked()
+    const again = bedrockKey({
+      recordedSince, revision, renewal: 'off', roleArn: null, checkedAt: '2026-12-22T11:41:00Z',
+    })
+    api.listBedrockKeys.mockResolvedValue([again])
+    await client.refetchQueries({ queryKey: ['bedrock-keys'] })
+    expect(client.getQueryData(['bedrock-keys'])).toEqual([again])
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Renew automatically' })).not.toBeChecked())
+  })
+
+  it('never goes back to the record of an endpoint that was removed', async () => {
+    const again = bedrockKey({ recordedSince: '2026-12-22T11:30:00Z', renewal: 'off', roleArn: null })
+    api.listBedrockKeys.mockResolvedValueOnce([again])
+    const client = show()
+    await screen.findByRole('switch', { name: 'Renew automatically' })
+    // Read before the endpoint was removed, and put together after it was registered again.
+    api.listBedrockKeys.mockResolvedValue([bedrockKey({ revision: 9, checkedAt: '2026-12-22T11:41:00Z' })])
+    await client.refetchQueries({ queryKey: ['bedrock-keys'] })
+    expect(client.getQueryData(['bedrock-keys'])).toEqual([again])
+  })
+
   it('turns renewal off from the same switch', async () => {
     api.listBedrockKeys.mockResolvedValue([bedrockKey()])
     api.turnOffBedrockKeyRenewal.mockResolvedValue(bedrockKey({ renewal: 'off', roleArn: null }))

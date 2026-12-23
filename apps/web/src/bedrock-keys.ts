@@ -47,7 +47,9 @@ export interface BedrockKeyFailure {
 
 export interface BedrockKey {
   endpointId: string
-  /** Which save of the key's record this shows. It only goes up. */
+  /** When the key's record was made. An endpoint registered again gets another. Null until the first save. */
+  recordedSince: string | null
+  /** Which save of that record this shows. It only goes up. */
   revision: number
   status: BedrockKeyStatus
   /** The API's clock when it answered, which every "in 3 h" here is counted from. */

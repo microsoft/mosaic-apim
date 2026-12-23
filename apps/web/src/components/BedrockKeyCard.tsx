@@ -43,12 +43,17 @@ const BEDROCK_KEYS = ['bedrock-keys'] as const
 
 /**
  * Answers can arrive in another order than they were given. The record's revision says which is
- * newer, because an answer can be put together long after its record was read. The API's clock only
- * says which of two looks at the same revision to count times from.
+ * newer, because an answer can be put together long after its record was read. Revisions count
+ * within one record, and an endpoint that was removed and registered again has a later one. The
+ * API's clock decides only when neither says: the same save, or no record yet on one side.
  */
 function newer(had: BedrockKey | undefined, found: BedrockKey): BedrockKey {
   if (!had) return found
-  if (had.revision !== found.revision) return had.revision > found.revision ? had : found
+  if (had.recordedSince === found.recordedSince) {
+    if (had.revision !== found.revision) return had.revision > found.revision ? had : found
+  } else if (had.recordedSince && found.recordedSince) {
+    return Date.parse(had.recordedSince) > Date.parse(found.recordedSince) ? had : found
+  }
   return Date.parse(had.checkedAt) > Date.parse(found.checkedAt) ? had : found
 }
 

@@ -113,6 +113,12 @@ AWS sees the same MOSAIC identity for every endpoint, so it can't keep them apar
 role that another endpoint or a billing connection already uses, and refuses a billing connection a role
 that makes keys. Both sides ask under one lease, so neither can slip past the other.
 
+The save that gives a billing connection a role has to end before the lease does. MOSAIC renews the
+lease right before it, which fails if anyone else could have taken it, and gives up on the save after
+30 seconds. It then says that it can't tell whether the connection was saved, and keeps a credential
+stored for it. What's left is a save that the database carries out after MOSAIC gave up on it. If
+renewal takes the role in between, both have it until someone changes one of them.
+
 The console writes both policies to paste in AWS. The trust policy names this tenant's sign-in address,
 the audience and MOSAIC's identity by ID. The permissions policy allows short-term keys, for the declared
 models, in one region.
@@ -138,6 +144,8 @@ Making a key takes a few seconds at AWS, and someone can act meanwhile. Their ch
   it saw only if the record hasn't changed. Otherwise it reads both again.
 - **Each save of the record has a higher revision.** An answer can be put together long after its record
   was read, so its time doesn't say how new it is. The page keeps the answer with the higher revision.
+  Removing an endpoint removes its record, so one registered again starts over. The answer also says when
+  its record was made, and the page compares revisions only within one record.
 - **A key is one Key Vault version.** What MOSAIC gathered about a key, such as AWS's answer or a
   gateway's read, is saved only if that key is still the one on record, and is dropped when another takes
   its place. The time it was stored doesn't decide that, because two keys can share a second. MOSAIC's
