@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
+import pytest
 from aoai_double import AI_RESOURCE_ID, FakeDeploymentServices, role_assignment
 from apim_double import APIM_PRINCIPAL_ID, CONTRIBUTOR_PERMISSIONS, RESOURCE_ID, FakeApim
 from conftest import (
@@ -63,8 +64,11 @@ from mosaic_api.services.publishing import PublishingService
 TENANT = "aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa"
 RUNTIME_CLIENT_ID = "22222222-2222-2222-2222-222222222222"
 ADMIN = Actor(object_id="onboarding-admin", tenant_id=TENANT)
-# A Tuesday morning in New York.
+# A Tuesday morning in New York. The estate's clock starts here, whatever the real date is.
 START = datetime(2026, 12, 22, 15, tzinfo=UTC)
+# A Saturday night, weeks after START. Every estate test runs with this as the real date, so one
+# that reads the real clock fails now, not when its own dates have passed.
+REAL_DATE = datetime(2027, 1, 30, 23, tzinfo=UTC)
 OLD = "2024-11-20"
 NEW = {"name": "gpt-4.1", "version": "2025-04-14"}
 
@@ -88,6 +92,19 @@ def catalog_model(
         ],
         **changes,
     }
+
+
+def set_real_date(monkeypatch: pytest.MonkeyPatch, today: datetime) -> None:
+    """Make ``utc_now`` run on from ``today`` everywhere, as if the tests were run then."""
+
+    shift = today - datetime.now(UTC)
+
+    class Shifted(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return datetime.now(tz) + shift
+
+    monkeypatch.setattr("mosaic_api.domain.datetime", Shifted)
 
 
 async def _yield(_seconds: float) -> None:
@@ -164,6 +181,7 @@ class OnboardingEstate:
             environments=self.environments,
             cost_centers=cost_centers,
             sources=[AzureAccountLifecycleSource(lambda item: CognitiveServicesClient(arm, item))],
+            clock=self.clock,
         )
         self.hosting_verified = hosting_verified
         self.onboarding = self.onboarding_service()
@@ -241,6 +259,8 @@ class OnboardingEstate:
         )
 
     async def discover(self) -> None:
+        # Later than the last read, as it always is, so the newest one is never in doubt.
+        self.clock.move(seconds=1)
         run = await self.lifecycle.discover(ADMIN, self.endpoint_id, uuid4())
         assert run.status == "complete", run.findings
 
