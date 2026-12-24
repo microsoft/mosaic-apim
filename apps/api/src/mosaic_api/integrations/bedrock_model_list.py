@@ -51,7 +51,7 @@ class AwsModel:
     id: str
     name: str | None = None
     status: str | None = None
-    # AWS says requests to the model fail after this day.
+    # The day, in UTC, of the moment AWS says the model is no longer available.
     ends_on: date | None = None
     # The inference profiles AWS says route to it.
     profiles: tuple[str, ...] = ()
@@ -156,7 +156,10 @@ class BedrockCatalogReader:
             if model_id in listed:
                 raise IncompleteModelList("The list repeated a model.")
             lifecycle = entry.get("modelLifecycle")
-            lifecycle = lifecycle if isinstance(lifecycle, dict) else {}
+            if lifecycle is None:
+                lifecycle = {}
+            elif not isinstance(lifecycle, dict):
+                raise IncompleteModelList("The list has a model status MOSAIC couldn't read.")
             listed[model_id] = AwsModel(
                 id=model_id,
                 name=listed_text(entry.get("modelName")),
@@ -165,6 +168,7 @@ class BedrockCatalogReader:
             )
 
         profiles: dict[str, set[str]] = defaultdict(set)
+        profile_ids: set[str] = set()
         # AWS's own profiles. A customer's can't be declared, and its name can say what it's for.
         params = {"maxResults": "1000", "type": "SYSTEM_DEFINED"}
         seen: set[str] = set()
@@ -172,6 +176,9 @@ class BedrockCatalogReader:
             page = await ask("/inference-profiles", LIST_ACTIONS[1], params)
             for entry in _entries(page, "inferenceProfileSummaries"):
                 profile_id = _id(entry, "inferenceProfileId")
+                if profile_id in profile_ids:
+                    raise IncompleteModelList("The list repeated an inference profile.")
+                profile_ids.add(profile_id)
                 for model_id in _routes_to(entry):
                     if model_id.startswith(_ANTHROPIC):
                         profiles[model_id].add(profile_id)
