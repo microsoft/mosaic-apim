@@ -5,7 +5,7 @@ and an API is governed as one kind only.
 """
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from copy import deepcopy
 from datetime import timedelta
 from typing import Any, cast
@@ -1082,6 +1082,8 @@ class Container:
 
     def __init__(self) -> None:
         self.items: dict[str, dict[str, Any]] = {}
+        # How many documents queries have returned, which is what a caller pays for.
+        self.returned = 0
 
     async def execute_item_batch(
         self, *, batch_operations: list[tuple[Any, ...]], partition_key: str
@@ -1123,7 +1125,7 @@ class Container:
         self, *, query: str, parameters: list[dict[str, Any]], partition_key: str, **_: Any
     ) -> AsyncIterator[dict[str, Any]]:
         wanted = {item["name"].lstrip("@"): item["value"] for item in parameters}
-        found: Iterable[dict[str, Any]] = [
+        found = [
             document
             for document in self.items.values()
             if document["tenantId"] == partition_key
@@ -1132,7 +1134,16 @@ class Container:
                 for name in ("entityType", "gatewayId")
                 if name in wanted
             )
+            and ("c.status != @running" not in query or document["status"] != wanted["running"])
         ]
+        if "ORDER BY c.startedAt DESC" in query:
+            found.sort(key=lambda document: document["startedAt"], reverse=True)
+        if "SELECT TOP 1 " in query:
+            found = found[:1]
+        elif "SELECT TOP @limit " in query:
+            found = found[: wanted["limit"]]
+        # A page is sent whole, however few of its rows the caller goes on to use.
+        self.returned += len(found)
 
         async def rows() -> AsyncIterator[dict[str, Any]]:
             for document in found:
@@ -1255,6 +1266,61 @@ async def test_cosmos_removes_a_gateways_records_a_batch_at_a_time() -> None:
     assert list(cosmos.containers["sync"].items) == ["other-run"]
     assert await repository.get_governed_api(ACTOR.tenant_id, "gateway-api") is None
     assert await repository.get_governed_api(ACTOR.tenant_id, "other-api") is not None
+
+
+async def _sync_history(repository: Any, ended: int) -> None:
+    now = utc_now()
+    statuses = [GatewaySyncStatus.SUCCEEDED] * (ended - 1) + [
+        GatewaySyncStatus.FAILED,
+        GatewaySyncStatus.RUNNING,
+    ]
+    for index, status in enumerate(statuses):
+        for gateway_id, late in (("gateway", 0), ("other", 60)):
+            await repository.save_sync_run(
+                GatewaySyncRun(
+                    id=f"{gateway_id}-run-{index}",
+                    tenant_id=ACTOR.tenant_id,
+                    gateway_id=gateway_id,
+                    status=status,
+                    started_at=now + timedelta(minutes=index + late),
+                )
+            )
+
+
+async def test_both_stores_find_the_latest_sync_that_ended() -> None:
+    cosmos = Cosmos()
+    stores = [
+        InMemoryGatewayRepository(),
+        CosmosGatewayRepository(
+            cast(CosmosClient, cosmos), "db", "desired", "audit", "sync", "observed"
+        ),
+    ]
+    for store in stores:
+        assert await store.latest_ended_sync_run(ACTOR.tenant_id, "gateway") is None
+        await _sync_history(store, ended=30)
+        cosmos.containers["sync"].returned = 0
+
+        latest = await store.latest_ended_sync_run(ACTOR.tenant_id, "gateway")
+
+        assert latest is not None
+        assert (latest.id, latest.status) == ("gateway-run-29", GatewaySyncStatus.FAILED)
+        assert await store.latest_ended_sync_run("tenant-other", "gateway") is None
+    # The store picks it. The gateway's whole history isn't read to find one run.
+    assert cosmos.containers["sync"].returned == 1
+
+
+async def test_removing_sync_runs_reads_each_of_them_once() -> None:
+    cosmos = Cosmos()
+    repository = CosmosGatewayRepository(
+        cast(CosmosClient, cosmos), "db", "desired", "audit", "sync", "observed"
+    )
+    await _sync_history(repository, ended=30)
+
+    while await repository.delete_gateway_records(ACTOR.tenant_id, "gateway", limit=4):
+        pass
+
+    assert cosmos.containers["sync"].returned == 31
+    assert all(key.startswith("other") for key in cosmos.containers["sync"].items)
 
 
 async def test_cosmos_replaces_a_catalog_entry_only_while_it_exists() -> None:

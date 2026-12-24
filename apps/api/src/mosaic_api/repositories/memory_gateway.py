@@ -228,6 +228,18 @@ class InMemoryGatewayRepository:
         runs.sort(key=lambda run: run.started_at, reverse=True)
         return runs[:limit]
 
+    async def latest_ended_sync_run(
+        self, tenant_id: str, gateway_id: str
+    ) -> GatewaySyncRun | None:
+        ended = [
+            run
+            for run in self.sync_runs.values()
+            if run.tenant_id == tenant_id
+            and run.gateway_id == gateway_id
+            and run.status != GatewaySyncStatus.RUNNING
+        ]
+        return max(ended, key=lambda run: run.started_at, default=None)
+
     async def list_unfinished_sync_runs(self, tenant_id: str) -> list[GatewaySyncRun]:
         return [
             run

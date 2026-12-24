@@ -249,6 +249,12 @@ class GatewayRepository(Protocol):
         self, tenant_id: str, gateway_id: str, *, limit: int = 20
     ) -> list[GatewaySyncRun]: ...
 
+    async def latest_ended_sync_run(
+        self, tenant_id: str, gateway_id: str
+    ) -> GatewaySyncRun | None:
+        """The last sync that ended, however it ended. One that's running hasn't said anything."""
+        ...
+
     async def list_unfinished_sync_runs(self, tenant_id: str) -> list[GatewaySyncRun]: ...
 
     async def replace_observed(

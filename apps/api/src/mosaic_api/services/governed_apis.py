@@ -70,7 +70,7 @@ class GovernedApiService:
         observed = await self._observed(actor, gateway_id)
         kinds = await governed_kinds(self._repository, actor.tenant_id, gateway_id)
         own = await mosaic_api_names(self._repository, actor.tenant_id, gateway_id)
-        latest = await self._latest_sync(actor, gateway_id)
+        latest = await self._repository.latest_ended_sync_run(actor.tenant_id, gateway_id)
         candidates = [
             GovernedApiCandidate(
                 api_name=api.name,
@@ -123,6 +123,7 @@ class GovernedApiService:
         operations = await self._repository.list_observed(
             ObservedOperation, actor.tenant_id, record.gateway_id, "observedOperation"
         )
+        latest = await self._repository.latest_ended_sync_run(actor.tenant_id, record.gateway_id)
         seen = next(
             (
                 api
@@ -133,7 +134,7 @@ class GovernedApiService:
         )
         return GovernedApiDetail(
             api=record,
-            in_latest_sync=_in_sync(seen, await self._latest_sync(actor, record.gateway_id)),
+            in_latest_sync=_in_sync(seen, latest),
             last_synced_at=gateway.last_synced_at,
             operations=sorted(
                 (item for item in operations if item.api_name.casefold() == name),
@@ -246,12 +247,6 @@ class GovernedApiService:
         if gateway is None:
             raise NotFoundError("Gateway was not found", details={"gatewayId": gateway_id})
         return gateway
-
-    async def _latest_sync(self, actor: Actor, gateway_id: str) -> GatewaySyncRun | None:
-        """The last sync that ended, however it ended. One that's running hasn't said anything."""
-
-        runs = await self._repository.list_sync_runs(actor.tenant_id, gateway_id)
-        return next((run for run in runs if run.status != GatewaySyncStatus.RUNNING), None)
 
     async def _observed(self, actor: Actor, gateway_id: str) -> list[ObservedApi]:
         return await self._repository.list_observed(

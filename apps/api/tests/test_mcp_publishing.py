@@ -579,6 +579,37 @@ async def test_a_server_someone_imported_counts_even_when_a_draft_points_at_it(
         )
 
 
+async def test_a_draft_does_not_take_over_a_server_imported_just_before_it_is_saved(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both are MCP servers, so the kind check alone would let the draft have the record."""
+
+    repository = harness.gateway_repository
+    acquire = repository.acquire_scope_lease
+    imported: list[McpServer] = []
+
+    async def import_first(
+        tenant_id: str, scope: str, owner_id: str, *, lease_seconds: float
+    ) -> None:
+        if scope.startswith("apiKinds:"):
+            monkeypatch.setattr(repository, "acquire_scope_lease", acquire)
+            imported.extend(
+                await harness.gateways.import_mcp_servers(
+                    ACTOR, harness.gateway_id, ImportRequest(api_names=["orders-mcp"])
+                )
+            )
+        await acquire(tenant_id, scope, owner_id, lease_seconds=lease_seconds)
+
+    monkeypatch.setattr(repository, "acquire_scope_lease", import_first)
+
+    with pytest.raises(ConflictError, match="already exists"):
+        await harness.create(api_name="orders-mcp", api_path="orders/tools")
+
+    assert len(imported) == 1
+    assert list(repository.mcp_servers.values()) == imported
+    assert repository.mcp_publications == {}
+
+
 async def test_a_draft_waits_for_whoever_is_filing_apis(harness: Harness) -> None:
     async with api_kinds_lease(harness.gateway_repository, TENANT_ID, harness.gateway_id):
         with pytest.raises(ConflictError, match="Someone else is changing which APIs"):

@@ -624,9 +624,10 @@ class McpPublishingService:
                 "and publish again.",
                 details={"id": existing.id, "status": str(existing.status)},
             )
-        await self._reject_desired_collisions(actor, publication, gateway)
         await self._compatible_runtime(publication)
         async with api_kinds_lease(self._repository, actor.tenant_id, gateway.id) as lease:
+            # Inside the lease, so an import can't add this server between the check and the save.
+            await self._reject_desired_collisions(actor, publication, gateway)
             kinds = await governed_kinds(self._repository, actor.tenant_id, gateway.id)
             refuse_other_kinds([publication.api_name], kinds, "mcpServer")
             async with lease.write():

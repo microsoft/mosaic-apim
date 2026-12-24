@@ -188,25 +188,28 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
     async def delete_gateway_records(
         self, tenant_id: str, gateway_id: str, *, limit: int
     ) -> int:
-        observed: list[str] = []
-        async for item in self._observed.query_items(
-            query=(
-                "SELECT TOP @limit c.id FROM c "
-                "WHERE c.tenantId = @tenantId AND c.gatewayId = @gatewayId"
-            ),
-            parameters=[
-                {"name": "@tenantId", "value": tenant_id},
-                {"name": "@gatewayId", "value": gateway_id},
-                {"name": "@limit", "value": limit},
-            ],
+        query = (
+            "SELECT TOP @limit c.id FROM c "
+            "WHERE c.tenantId = @tenantId AND c.gatewayId = @gatewayId"
+        )
+        parameters: list[dict[str, Any]] = [
+            {"name": "@tenantId", "value": tenant_id},
+            {"name": "@gatewayId", "value": gateway_id},
+            {"name": "@limit", "value": limit},
+        ]
+        observed = self._observed.query_items(
+            query=query, parameters=parameters, partition_key=tenant_id
+        )
+        if found := [item["id"] async for item in observed]:
+            return await self._delete_all(self._observed, tenant_id, found)
+        # Publish runs share this container, so sync runs are asked for by type.
+        runs = self._sync.query_items(
+            query=f"{query} AND c.entityType = @entityType",
+            parameters=[*parameters, {"name": "@entityType", "value": "gatewaySyncRun"}],
             partition_key=tenant_id,
-        ):
-            observed.append(item["id"])
-        if observed:
-            return await self._delete_all(self._observed, tenant_id, observed[:limit])
-        runs = await self.list_sync_runs(tenant_id, gateway_id, limit=limit)
-        if runs:
-            return await self._delete_all(self._sync, tenant_id, [run.id for run in runs])
+        )
+        if found := [item["id"] async for item in runs]:
+            return await self._delete_all(self._sync, tenant_id, found)
         # Adopted records outlive a sync but not the gateway they describe.
         adopted = [
             *await self.list_model_apis(tenant_id, gateway_id=gateway_id),
@@ -279,6 +282,27 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
         )
         runs.sort(key=lambda run: run.started_at, reverse=True)
         return runs[:limit]
+
+    async def latest_ended_sync_run(
+        self, tenant_id: str, gateway_id: str
+    ) -> GatewaySyncRun | None:
+        items = self._sync.query_items(
+            query=(
+                "SELECT TOP 1 * FROM c WHERE c.tenantId = @tenantId "
+                "AND c.entityType = @entityType AND c.gatewayId = @gatewayId "
+                "AND c.status != @running ORDER BY c.startedAt DESC"
+            ),
+            parameters=[
+                {"name": "@tenantId", "value": tenant_id},
+                {"name": "@entityType", "value": "gatewaySyncRun"},
+                {"name": "@gatewayId", "value": gateway_id},
+                {"name": "@running", "value": GatewaySyncStatus.RUNNING.value},
+            ],
+            partition_key=tenant_id,
+        )
+        async for item in items:
+            return self._model(GatewaySyncRun, item)
+        return None
 
     async def list_unfinished_sync_runs(self, tenant_id: str) -> list[GatewaySyncRun]:
         return await self._query_sync_runs(
