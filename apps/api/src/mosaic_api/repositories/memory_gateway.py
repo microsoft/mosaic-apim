@@ -17,6 +17,7 @@ from mosaic_api.domain import (
     utc_now,
 )
 from mosaic_api.errors import ConflictError
+from mosaic_api.governed_apis import GovernedApi
 from mosaic_api.model_pools import ModelPool
 from mosaic_api.observed import ObservedEntity
 from mosaic_api.repositories.observation_writes import GATEWAY_AUTHORED_FIELDS, merge_observation
@@ -35,6 +36,7 @@ class InMemoryGatewayRepository:
         self.observed: dict[str, ObservedEntity] = {}
         self.model_apis: dict[str, ModelApi] = {}
         self.mcp_servers: dict[str, McpServer] = {}
+        self.governed_apis: dict[str, GovernedApi] = {}
         self.publications: dict[str, Publication] = {}
         self.mcp_publications: dict[str, McpPublication] = {}
         self.model_pools: dict[str, ModelPool] = {}
@@ -193,6 +195,12 @@ class InMemoryGatewayRepository:
             if item.tenant_id == gateway.tenant_id and item.gateway_id == gateway.id
         ]:
             self.mcp_servers.pop(mcp_server_id, None)
+        for governed_api_id in [
+            item.id
+            for item in self.governed_apis.values()
+            if item.tenant_id == gateway.tenant_id and item.gateway_id == gateway.id
+        ]:
+            self.governed_apis.pop(governed_api_id, None)
         for publication_key in [
             item.id
             for item in self.publications.values()
@@ -337,6 +345,34 @@ class InMemoryGatewayRepository:
 
     async def delete_mcp_server(self, mcp_server: McpServer, audit_event: AuditEvent) -> None:
         self.mcp_servers.pop(mcp_server.id, None)
+        self.audit_events[audit_event.id] = audit_event
+
+    async def list_governed_apis(
+        self, tenant_id: str, *, gateway_id: str | None = None
+    ) -> list[GovernedApi]:
+        items = [
+            item
+            for item in self.governed_apis.values()
+            if item.tenant_id == tenant_id
+            and (gateway_id is None or item.gateway_id == gateway_id)
+        ]
+        return sorted(items, key=lambda item: item.display_name.casefold())
+
+    async def get_governed_api(self, tenant_id: str, governed_api_id: str) -> GovernedApi | None:
+        item = self.governed_apis.get(governed_api_id)
+        return item if item and item.tenant_id == tenant_id else None
+
+    async def save_governed_api(
+        self, governed_api: GovernedApi, audit_event: AuditEvent
+    ) -> GovernedApi:
+        self.governed_apis[governed_api.id] = governed_api
+        self.audit_events[audit_event.id] = audit_event
+        return governed_api
+
+    async def delete_governed_api(
+        self, governed_api: GovernedApi, audit_event: AuditEvent
+    ) -> None:
+        self.governed_apis.pop(governed_api.id, None)
         self.audit_events[audit_event.id] = audit_event
 
     async def list_publications(

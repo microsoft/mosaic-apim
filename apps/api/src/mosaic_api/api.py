@@ -999,6 +999,12 @@ async def list_importable_mcp_servers(
 async def import_model_apis(
     request: Request, auth: Admin, gateway_id: str, payload: ImportRequest
 ) -> list[ModelApi]:
+    """Record that MOSAIC governs these APIs as models. Nothing changes in API Management.
+
+    Answers 409, and imports none of them, when one is already governed as an ordinary API or an
+    MCP server.
+    """
+
     return await _gateways(request).import_model_apis(_actor(auth), gateway_id, payload)
 
 
@@ -1010,6 +1016,12 @@ async def import_model_apis(
 async def import_mcp_servers(
     request: Request, auth: Admin, gateway_id: str, payload: ImportRequest
 ) -> list[McpServer]:
+    """Record that MOSAIC governs these MCP servers. Nothing changes in API Management.
+
+    Answers 409, and imports none of them, when one is already governed as an ordinary API or a
+    model.
+    """
+
     return await _gateways(request).import_mcp_servers(_actor(auth), gateway_id, payload)
 
 
