@@ -204,6 +204,9 @@ async def test_a_run_confirms_every_check_and_leaves_nothing(
 
     report = json.loads(path.read_text(encoding="utf-8"))
     assert (code, report["checks"]) == (0, dict.fromkeys(proof_module.CHECKS, "confirmed"))
+    assert not [step for step in report["steps"] if step["step"] not in proof_module.STEPS[
+        step["check"]
+    ]]
     assert report["removed"] and report["otherListedItemsUnchanged"] and report["heldTheGateway"]
     marker = f"namedValues/{guard_module.MARKER}"
     # It held the gateway while it ran, wrote only its own items, and let go last.
@@ -244,6 +247,29 @@ async def test_a_gateway_that_does_something_else_never_passes(
     checks = json.loads(path.read_text(encoding="utf-8"))["checks"]
     assert (code, checks[check]) == (1, result)
     assert _left(apim) == []
+
+
+@pytest.mark.parametrize(
+    ("broken", "passed"), [("stops", set()), ("late", {"forwardedUnchanged"})]
+)
+async def test_a_check_with_a_step_the_run_never_got_to_isnt_confirmed(
+    broken: str, passed: set[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    apim, path = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS), tmp_path / "report.json"
+
+    async def never_ready(_self: Any) -> None:
+        raise proof_module.ProofFailed("The gateway never served the APIs.")
+
+    if broken == "stops":
+        monkeypatch.setattr(proof_module.Proof, "ready", never_ready)
+
+    assert await _run(monkeypatch, apim, broken, "--run", "--report", str(path)) == 1
+
+    report = json.loads(path.read_text(encoding="utf-8"))
+    assert {name for name, result in report["checks"].items() if result == "confirmed"} == passed
+    assert {(step["check"], step["step"]) for step in report["steps"]} == {
+        (check, label) for check, labels in proof_module.STEPS.items() for label in labels
+    }
 
 
 @pytest.mark.parametrize("broken", ["no logger", "unread"])

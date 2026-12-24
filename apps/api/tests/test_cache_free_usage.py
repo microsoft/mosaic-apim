@@ -15,7 +15,6 @@ from mosaic_api.usage_telemetry import (
     UsageMetrics,
     UsageSummary,
     combine,
-    content_hash,
     iso_day,
 )
 from test_loganalytics import WINDOW
@@ -161,16 +160,17 @@ def test_earlier_figures_load_add_up_and_hash_as_they_did() -> None:
     }
     old = UsageMetrics.model_validate(before)
     dumped = old.model_dump(mode="json")
-    assert not set(FIELDS) & set(dumped)
-    # So a figure stored before is still taken for unchanged, and isn't written again.
-    assert content_hash(dumped) == content_hash(
-        {name: value for name, value in dumped.items() if not name.startswith("cache_free")}
-    )
+    # Zeros aren't stored, so a figure stored before is still taken for unchanged, and isn't
+    # written again.
+    assert not [name for name in dumped if name.casefold().startswith("cachefree")]
 
     new = UsageMetrics(
         requests=1, prompt_tokens=10, completion_tokens=2, total_tokens=12,
         cache_free_requests=1, cache_free_prompt_tokens=10, cache_free_completion_tokens=2,
     )
+    assert [name for name in new.model_dump(mode="json") if name.startswith("cacheFree")] == [
+        "cacheFreeRequests", "cacheFreePromptTokens", "cacheFreeCompletionTokens",
+    ]
     total = combine([old, new])
     assert (total.requests, total.prompt_tokens, _known(total)) == (4, 40, (1, 10, 2))
     assert UsageMetrics.model_validate(new.model_dump(mode="json", by_alias=True)) == new

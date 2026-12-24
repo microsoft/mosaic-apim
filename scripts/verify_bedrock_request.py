@@ -109,6 +109,14 @@ SAME, EVIDENCE, UNTOUCHED, LARGE, QUERY = CHECKS = (
     "largeBody",
     "usageQuery",
 )
+# What each check needs. One that a run never got to can't count as passed.
+STEPS = {
+    SAME: ("Saved", "Expected answers", "Odd bodies", "Never forwarded"),
+    EVIDENCE: ("Logged", "Recorded"),
+    UNTOUCHED: ("Arrives as sent",),
+    LARGE: ("Arrives", "Recorded", "Time"),
+    QUERY: ("The rollup's query", "Its rule"),
+}
 SIZES = (256 * 1024, 1024 * 1024, 10 * 1024 * 1024)
 # Each size goes to each form this many times, and the middle time counts.
 REPEATS = 3
@@ -887,6 +895,11 @@ async def run(args: argparse.Namespace) -> int:
                 await step(LARGE, "Time", lambda: large_call_times(log, made, guard.lost))
                 await step(QUERY, "The rollup's query", lambda: mosaics_query_runs(log, made))
             await step(QUERY, "Its rule", lambda: the_rule_is_right(log))
+    taken = {(step["check"], step["step"]) for step in report.steps}
+    for check, labels in STEPS.items():
+        for label in labels:
+            if (check, label) not in taken:
+                report.add(check, label, "notRun", "The run didn't get this far.")
     results = {check: report.result(check) for check in CHECKS}
     if args.report:
         write_report(
