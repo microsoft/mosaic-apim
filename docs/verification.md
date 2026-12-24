@@ -238,9 +238,9 @@ Repeat for a pool and an MCP server if you use them. No live result is recorded 
 
 ## One proof run at a time
 
-Four scripts write temporary items to a real gateway: `verify_compatible_chat.py`, `verify_pool_body.py`,
-`measure_body_size.py` and `verify_policy_round_trip.py`. Each one first takes the same marker, a named value
-called `mosaic-proof-running` that holds the run's ID. API Management refuses to create it twice, so a second run
+Five scripts write temporary items to a real gateway: `verify_compatible_chat.py`, `verify_pool_body.py`,
+`measure_body_size.py`, `verify_keyless_sign_in.py` and `verify_policy_round_trip.py`. Each one first takes the
+same marker, a named value called `mosaic-proof-running` that holds the run's ID. API Management refuses to create it twice, so a second run
 of any of them stops before it writes anything, and says which run is using the gateway. A run without `--run`
 only checks for the marker.
 
@@ -251,8 +251,8 @@ only checks for the marker.
 - **When a run ends,** it removes its items and then the marker. If something it wrote is still there, the marker
   stays, so nothing else starts until that's cleaned up.
 - **If a run is cut off,** run the same script with the ID it printed, which the marker also holds:
-  `--remove <ID>` for `verify_compatible_chat.py` and `verify_policy_round_trip.py`, and `--cleanup <ID>` for
-  `verify_pool_body.py`, which also cleans up after `measure_body_size.py`. That works too if only the marker or
+  `--remove <ID>` for `verify_compatible_chat.py`, `verify_keyless_sign_in.py` and `verify_policy_round_trip.py`,
+  and `--cleanup <ID>` for `verify_pool_body.py`, which also cleans up after `measure_body_size.py`. That works too if only the marker or
   only the items are left. It refuses while another run holds the gateway, or if another script wrote the marker.
   Run one cleanup at a time: two for the same ID aren't kept apart.
 - **If the marker is gone,** clean up only with the ID of the latest run that was cut off. With an older ID,
@@ -261,8 +261,8 @@ only checks for the marker.
   same time. The run then doesn't pass, and `verify_pool_body.py` doesn't count the gateway's load. If the marker
   goes in the moment between the run's last look at it and its own delete, the run may not notice, because API
   Management can answer 204 either way. The run prints what the delete was answered.
-- **Names.** `verify_pool_body.py` and `measure_body_size.py` put the ID in the name of everything they write, so
-  they remove their own items even if the marker is lost. The other two use the same names every time, so they
+- **Names.** `verify_pool_body.py`, `measure_body_size.py` and `verify_keyless_sign_in.py` put the ID in the name of
+  everything they write, so they remove their own items even if the marker is lost. The other two use the same names every time, so they
   remove nothing unless the marker holds their ID. They check that before they remove anything, not between items.
 
 Don't delete the marker by hand while a run is going. If a script says that the marker doesn't say which run it is
@@ -329,6 +329,42 @@ changes. It has to show that:
 - the gateway signs in again with the same Entra token once Anthropic's has expired. Azure reuses an
   identity's token for up to 24 hours, so a refused second exchange would end the calls;
 - a gateway that isn't in the rule gets the `502`, and nothing Anthropic said reaches the caller.
+
+`scripts\verify_keyless_sign_in.py` measures all four. **It hasn't been run**, because it needs an Anthropic
+organization. It writes up to three temporary models with MOSAIC's own policies, calls them, and removes them:
+
+- one exactly as MOSAIC publishes it, in front of Anthropic. **Two short messages are billed.** Its other calls
+  count tokens, which is free;
+- one with the same sign-in, in front of an API on the same gateway that answers with what arrived. It returns
+  the names of the headers, and only the kind and the SHA-256 of the credential, so no token leaves the gateway.
+  Its policy also adds a header to the answer that says which identity signed in;
+- one with a rule that doesn't cover the gateway.
+
+Before you run it, make two rules in the Claude Console with the same issuer and audience:
+
+- one that matches only the gateway's system-assigned object ID, with a token lifetime of **one minute**. The
+  script waits for a token to expire, and doesn't wait longer than ten minutes;
+- one that matches some other object ID. Without it, the last check counts as not run.
+
+The script takes IDs only, and no key or token:
+
+```powershell
+python scripts\verify_keyless_sign_in.py `
+  --gateway <API Management resource ID> `
+  --organization-id <organization ID> --rule-id <fdrl_...> --other-rule-id <fdrl_...> `
+  --audience <api://...> --model <Anthropic model ID> --report sign-in.json
+```
+
+Without `--run` it only reads, and says whether the gateway is ready. What it can't show counts as not run, not
+as a pass:
+
+- which identity signs in, on a gateway that has no user-assigned one;
+- signing in again with the same Entra token, if Azure gave the gateway a new one meanwhile;
+- the first and third checks, if the gateway already held a token for that rule. Wait until that token has
+  expired, and run it again.
+
+It can't tell why Anthropic refused the second rule. After the run, check in the Claude Console, on the
+**Workload identity** page's authentication history, that the reason was the object ID.
 
 [Self-hosted vLLM and NVIDIA NIM servers](#self-hosted-model-servers) have checks of their own.
 
@@ -660,7 +696,8 @@ Then it saves a pool whose models have one deployment each, exactly as MOSAIC wr
 One of those deployments always answers `429`, and its caller should get that.
 
 It uses the temporary items of `verify_pool_body.py`, holds the gateway [the same way](#one-proof-run-at-a-time),
-and removes everything at the end. No model runs, so nothing is billed for tokens.
+and removes everything at the end. It lets the gateway go before it reads the log and the load. By then the minutes
+it reads are over, so a later run can't change them. No model runs, so nothing is billed for tokens.
 
 <a id="names-check-cost-2026-12-24"></a>
 

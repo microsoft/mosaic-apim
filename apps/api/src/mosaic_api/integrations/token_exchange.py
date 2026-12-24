@@ -30,7 +30,7 @@ from mosaic_api.integrations.entra_audiences import require_federation_audience
 SUBJECT_VARIABLE = "mosaic-exchange-subject"
 TOKEN_VARIABLE = "mosaic-exchange-token"
 _REPLY_VARIABLE = "mosaic-exchange-reply"
-_KEEP_VARIABLE = "mosaic-exchange-keep"
+KEEP_VARIABLE = "mosaic-exchange-keep"
 CACHE_KEY_PREFIX = "mosaic-exchange:"
 EXCHANGE_TRACE_PREFIX = "mosaic-exchange v=1"
 CALL_TIMEOUT_SECONDS = 10
@@ -191,7 +191,7 @@ def append_token_exchange(inbound: ET.Element, exchange: TokenExchange) -> None:
             "duration": (
                 str(exchange.lifetime_seconds - EXPIRY_MARGIN_SECONDS)
                 if exchange.lifetime_field is None
-                else f'@(context.Variables.GetValueOrDefault<int>("{_KEEP_VARIABLE}", '
+                else f'@(context.Variables.GetValueOrDefault<int>("{KEEP_VARIABLE}", '
                 f"{SHORTEST_CACHE_SECONDS}))"
             ),
             "caching-type": "internal",
@@ -236,7 +236,7 @@ def _append_lifetime(parent: ET.Element, field: str, longest: int) -> None:
         parent,
         "set-variable",
         {
-            "name": _KEEP_VARIABLE,
+            "name": KEEP_VARIABLE,
             "value": "@{"
             f" try {{ var lasts = context.Variables.GetValueOrDefault<IResponse>("
             f'"{_REPLY_VARIABLE}", null).Body.As<JObject>(preserveContent: true)["{field}"];'

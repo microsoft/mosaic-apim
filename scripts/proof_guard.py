@@ -38,6 +38,7 @@ CLEANUPS = {
     "measure_body_size": "verify_pool_body.py --cleanup",
     "verify_pool_body": "verify_pool_body.py --cleanup",
     "verify_compatible_chat": "verify_compatible_chat.py --remove",
+    "verify_keyless_sign_in": "verify_keyless_sign_in.py --remove",
     "verify_policy_round_trip": "verify_policy_round_trip.py --remove",
 }
 ATTEMPTS, WAIT_SECONDS = 4, 15
