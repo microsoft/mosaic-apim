@@ -45,6 +45,7 @@ from mosaic_api.errors import (
     domain_error_handler,
     request_validation_error_handler,
 )
+from mosaic_api.governed_apis_api import governed_apis_router
 from mosaic_api.integrations.aoai import CognitiveServicesClient
 from mosaic_api.integrations.aoai.backend_key_access import KeyVaultLocator
 from mosaic_api.integrations.aoai.client import SubscriptionScanner
@@ -1682,6 +1683,7 @@ def create_app(
     app.include_router(pricing_router)
     app.include_router(cost_centers_router)
     app.include_router(tags_router)
+    app.include_router(governed_apis_router)
     app.include_router(portal_cost_centers_router)
     app.include_router(cost_center_requests_router)
     app.include_router(membership_requests_router)

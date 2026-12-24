@@ -13,6 +13,8 @@ from mosaic_api.domain import (
     AuditEvent,
     ModelEndpoint,
     ModelProvider,
+    PublishedResource,
+    PublishedResourceKind,
     general_cost_center_id,
     utc_now,
 )
@@ -383,9 +385,82 @@ def test_a_pool_that_uses_the_deployment_is_shown(
     assert item["pools"] == [
         {
             "id": pool.id, "displayName": "Shared chat", "gatewayId": "gateway",
-            "drained": True, "appliedBackendRecorded": False,
+            "drained": True, "servesModel": False,
         }
     ]
+
+
+@pytest.mark.parametrize(
+    ("changes", "serves"),
+    [
+        ({}, True),
+        # A first apply that was interrupted leaves the member's backend, and may leave the API.
+        ({"resources": ["backend"], "applied_model_ids": []}, False),
+        ({"applied_model_ids": []}, False),
+        ({"resources": ["backend"]}, False),
+        # The pool serves the model, but not from this deployment.
+        ({"resources": ["api"]}, False),
+        ({"drained": [True, False]}, False),
+        ({"drained": [False, True]}, True),
+        # Two members on this deployment: the drained one has a backend, the other has none yet.
+        ({"drained": [True, False], "same_endpoint": True}, False),
+    ],
+    ids=[
+        "applied", "backendOnly", "noModel", "noApi", "noBackend", "drained", "otherDrained",
+        "split",
+    ],
+)
+def test_a_pool_serves_the_version_only_once_its_apply_finished(
+    discovery: tuple[TestClient, FakeCognitiveServices],
+    monkeypatch: pytest.MonkeyPatch,
+    changes: dict[str, Any],
+    serves: bool,
+) -> None:
+    client, _ = discovery
+    base = register(client)
+    scan(client, base)
+    drained = changes.get("drained", [False, False])
+    kinds = {"api": PublishedResourceKind.API, "backend": PublishedResourceKind.BACKEND}
+
+    def member(endpoint_id: str, backend_name: str, is_drained: bool) -> PoolMember:
+        return PoolMember(
+            model_endpoint_id=endpoint_id, deployment_name="existing-chat",
+            backend_name=backend_name, drained=is_drained,
+        )
+
+    pool = ModelPool(
+        id="pool_shared",
+        tenant_id="tenant", gateway_id="gateway", display_name="Shared chat",
+        api_name="api", api_path="path", fragment_name="fragment", product_name="product",
+        subscription_name="subscription",
+        models=[
+            PoolModel(
+                id="gpt-4o", public_name="gpt-4o", display_name="GPT-4o",
+                backend_pool_name="backend-pool",
+                members=[
+                    member(base.split("/")[4], "backend", drained[0]),
+                    member(
+                        base.split("/")[4] if "same_endpoint" in changes else "another-endpoint",
+                        "other-backend", drained[1],
+                    ),
+                ],
+            )
+        ],
+        applied_model_ids=changes.get("applied_model_ids", ["gpt-4o"]),
+        resources=[
+            PublishedResource(
+                kind=kinds[name], name=name, resource_id=name, created_by_mosaic=True
+            )
+            for name in changes.get("resources", ["api", "backend"])
+        ],
+    )
+
+    async def pools(*_: Any, **__: Any) -> list[ModelPool]:
+        return [pool]
+
+    monkeypatch.setattr(client.app.state.gateway_repository, "list_model_pools", pools)
+    item = client.get(f"{base}/proposals").json()["items"][0]
+    assert [found["servesModel"] for found in item["pools"]] == [serves]
 
 
 def test_another_provider_plugs_in_as_a_source(

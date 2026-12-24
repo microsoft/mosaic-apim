@@ -2,6 +2,9 @@
 
 **Status:** Accepted
 
+**Update:** [ADR 0054](0054-governed-apis.md) adds ordinary APIs as a third kind that can be adopted, and lets an
+API be governed as one kind only. An import refuses an API that's already governed as another kind.
+
 ## Context
 
 After onboarding, MOSAIC could describe a gateway but do nothing with it. The Gateways workspace

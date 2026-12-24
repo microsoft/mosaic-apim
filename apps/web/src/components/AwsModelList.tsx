@@ -84,7 +84,8 @@ export function AwsEvidence({ proposal }: { proposal: ModelProposalDetail }) {
     <h4>Source and freshness</h4>
     <p>AWS&apos;s model catalog · {source.location}{source.readAs && <> · read with AWS role <span className={styles.arn}>{source.readAs}</span></>}</p>
     <p>Read {formatTimestamp(catalogObservedAt)}, when an administrator chose Discover changes.</p>
-    {proposal.retiresOn && <p>AWS says requests to this model fail after {listedDay(proposal.retiresOn)}.</p>}
+    {proposal.retiresOn && <p>AWS says this model&apos;s end of life is {listedDay(proposal.retiresOn)} (UTC). Requests to it can
+      fail on or after that day.</p>}
     <p>{notProof('awsBedrock')} {whatIsKept('awsBedrock')}</p>
   </div>
 }
