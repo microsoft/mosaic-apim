@@ -107,7 +107,10 @@ class GovernedApiCandidate(MosaicModel):
     product_names: list[str] = Field(default_factory=list)
     # The model provider MOSAIC recognizes behind the API. Such an API usually belongs in Models.
     ai_kind: AiBackendKind = AiBackendKind.NONE
+    # The first of them, when records older than the one-kind rule give an API two.
     governed_as: GovernedAs | None = None
+    # True, or null when that sync couldn't say and this is what an earlier one saw.
+    in_latest_sync: bool | None = None
 
 
 class GovernedApiCandidateList(MosaicModel):
@@ -122,7 +125,8 @@ class GovernedApiDetail(MosaicModel):
 
     api: GovernedApi
     # False once the API is gone from API Management. The record stays until someone removes it.
-    in_latest_sync: bool
+    # Null when the latest sync couldn't read everything, so it can't say either way.
+    in_latest_sync: bool | None
     last_synced_at: datetime | None = None
     operations: list[ObservedOperation] = Field(default_factory=list)
 
