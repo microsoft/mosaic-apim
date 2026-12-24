@@ -541,9 +541,10 @@ that their request was wrong. Nothing is forwarded either way. As above, the tra
 message only for the search, which only looks through text and copies names, so its messages can't quote the
 body.
 
-**Cost.** These are the best of seven runs on a workstation. A gateway is much slower. On a Developer-tier one,
-the only 10 MB request sent through a pool with this check took 2.2 seconds of the gateway's own work, along with
-the check for the field the pool sets. This check hasn't been timed there on its own:
+**Cost.** The table has the best of seven runs on a workstation. A gateway is much slower. On a Developer-tier one,
+this check added 0.25 seconds on average to a request with a 10 MB image. Requests differed by more than that, so it
+could be anything from nothing to 0.6 seconds
+([results](../verification.md#names-check-cost-2026-12-24)).
 
 | Body | Reading it as JSON | The check | Reading every character, as it first did |
 | --- | --- | --- | --- |

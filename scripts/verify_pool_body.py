@@ -227,23 +227,25 @@ def route(model: str, *targets: PoolTarget) -> PoolRoute:
     return PoolRoute(model, model, targets, len(targets))
 
 
+def member(names: Names, name: str, *, us: bool = False) -> PoolTarget:
+    return PoolTarget(
+        names.backend(name),
+        f"member-{name}",
+        key_named_value=names.key,
+        anthropic=_US if us else None,
+    )
+
+
 def routes(names: Names) -> list[PoolRoute]:
     """The first two were possible before pull request 274. The others need US processing."""
 
-    def member(name: str, *, us: bool = False) -> PoolTarget:
-        return PoolTarget(
-            names.backend(name),
-            f"member-{name}",
-            key_named_value=names.key,
-            anthropic=_US if us else None,
-        )
-
+    a, b, busy = (member(names, name) for name in MEMBERS)
     return [
-        route(RENAMED, member("a")),
+        route(RENAMED, a),
         # The first member always answers 429, so an answer can only come from the second attempt.
-        route(RETRIED, member("busy"), member("b")),
-        route("proof-us-first", member("busy", us=True), member("b")),
-        route("proof-us-only", member("a", us=True)),
+        route(RETRIED, busy, b),
+        route("proof-us-first", member(names, "busy", us=True), b),
+        route("proof-us-only", member(names, "a", us=True)),
     ]
 
 
@@ -261,6 +263,16 @@ def pool_policy(names: Names, chosen: list[PoolRoute]) -> PublicationPolicy:
 def policies(names: Names) -> tuple[str, str]:
     policy = pool_policy(names, routes(names))
     return policy.fragment_xml, policy.api_policy_xml
+
+
+def without_the_names_check(fragment_xml: str) -> str:
+    """A pool's fragment as it was before it refused a repeated name."""
+
+    fragment = ET.fromstring(fragment_xml)
+    for step in list(fragment):
+        if SCAN_VARIABLE in ET.tostring(step, encoding="unicode"):
+            fragment.remove(step)
+    return ET.tostring(fragment, encoding="unicode")
 
 
 def old_policies(names: Names) -> tuple[str, str]:
@@ -289,12 +301,9 @@ def old_policies(names: Names) -> tuple[str, str]:
             f'body["model"] = {name}; return body.ToString(); }}'
         )
     ET.indent(root)
-    fragment = ET.fromstring(policy.fragment_xml)
     # The check for a repeated name came later still.
-    for step in list(fragment):
-        if SCAN_VARIABLE in ET.tostring(step, encoding="unicode"):
-            fragment.remove(step)
-    return ET.tostring(fragment, encoding="unicode"), ET.tostring(root, encoding="unicode")
+    fragment = without_the_names_check(policy.fragment_xml)
+    return fragment, ET.tostring(root, encoding="unicode")
 
 
 @dataclass(frozen=True)
@@ -1316,44 +1325,70 @@ async def a_whole_minute_since(taken: datetime) -> None:
     await asyncio.sleep(max(0.0, (whole - datetime.now(UTC)).total_seconds()))
 
 
-async def gateway_load(arm: ArmClient, resource: str, at: datetime, since: datetime) -> str:
-    """The gateway's highest memory use, or its capacity figure, around the large call.
+# What Azure Monitor has on a gateway's load: memory on the v2 tiers, and on the others only
+# Capacity, which mixes processor, memory and network queues. Capacity's maximum is always 0 below
+# Premium, so this asks for its average.
+# https://learn.microsoft.com/azure/azure-monitor/reference/supported-metrics/microsoft-apimanagement-service-metrics
+LOAD_METRICS = (
+    ("MemoryPercent_Gateway", "Maximum", "Memory use, at its highest in each minute,"),
+    ("Capacity", "Average", "Capacity, averaged over each minute,"),
+)
 
-    Only from when this run held the gateway, ``since``, so an earlier run's load isn't in it.
+
+async def load_by_minute(
+    arm: ArmClient, resource: str, start: datetime, end: datetime
+) -> tuple[str, dict[datetime, float]]:
+    """The gateway's load in each minute, and what it is in words. Nothing if it has no reading.
+
+    A metric that the tier doesn't have can read 0 the whole time, so only zeros aren't a reading.
     """
 
-    # Azure Monitor has a minute's figures a few minutes after it.
-    await asyncio.sleep(max(0.0, (at + timedelta(minutes=5) - datetime.now(UTC)).total_seconds()))
-    window = f"{(at - timedelta(minutes=10)).isoformat()}/{(at + timedelta(minutes=5)).isoformat()}"
-    for metric in ("MemoryPercent_Gateway", "Capacity"):
+    window = f"{start.isoformat()}/{end.isoformat()}".replace("+00:00", "Z")
+    for metric, aggregation, said in LOAD_METRICS:
         try:
             answer = await arm.get(
                 f"{resource}/providers/Microsoft.Insights/metrics",
                 params={
                     "api-version": "2023-10-01",
                     "metricnames": metric,
-                    "timespan": window.replace("+00:00", "Z"),
+                    "timespan": window,
                     "interval": "PT1M",
-                    "aggregation": "Maximum",
+                    "aggregation": aggregation,
                 },
             )
         except DomainError:
             continue
-        points = [
-            (datetime.fromisoformat(point["timeStamp"]), float(point["maximum"]))
+        load = {
+            datetime.fromisoformat(point["timeStamp"]): float(point[aggregation.lower()])
             for item in (answer or {}).get("value") or []
             for series in item.get("timeseries") or []
             for point in series.get("data") or []
-            if point.get("maximum") is not None
-        ]
-        minute = at.replace(second=0, microsecond=0)
-        before = [value for when, value in points if since <= when < minute]
-        during = [value for when, value in points if when >= minute]
-        if before and during:
-            return (
-                f"{metric} was at most {max(before):.0f}% in the minutes before, and "
-                f"{max(during):.0f}% during the call and the minutes after."
-            )
+            if point.get(aggregation.lower()) is not None
+        }
+        if any(load.values()):
+            return said, load
+    return "", {}
+
+
+async def gateway_load(arm: ArmClient, resource: str, at: datetime, since: datetime) -> str:
+    """The gateway's load around the large call.
+
+    Only from when this run held the gateway, ``since``, so an earlier run's load isn't in it.
+    """
+
+    # Azure Monitor has a minute's figures a few minutes after it.
+    await asyncio.sleep(max(0.0, (at + timedelta(minutes=5) - datetime.now(UTC)).total_seconds()))
+    said, load = await load_by_minute(
+        arm, resource, at - timedelta(minutes=10), at + timedelta(minutes=5)
+    )
+    minute = at.replace(second=0, microsecond=0)
+    before = [value for when, value in load.items() if since <= when < minute]
+    during = [value for when, value in load.items() if when >= minute]
+    if before and during:
+        return (
+            f"{said} was at most {max(before):.1f}% in the minutes before, and "
+            f"{max(during):.1f}% during the call and the minutes after."
+        )
     raise NotMeasured("The gateway reported neither its memory nor its capacity for that time.")
 
 
