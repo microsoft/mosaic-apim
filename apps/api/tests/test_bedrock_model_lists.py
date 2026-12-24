@@ -477,6 +477,8 @@ PROFILE_WITH_NONE = profile("us.x")
             {"modelSummaries": [model(OLD, modelLifecycle={"endOfLifeTime": "soon"})]},
             "date",
         ),
+        ("/foundation-models", {"modelSummaries": [model(OLD, modelLifecycle="LEGACY")]}, "status"),
+        ("/foundation-models", {"modelSummaries": [model(OLD, modelLifecycle=[])]}, "status"),
         ("/foundation-models", b" " * (MAX_PAGE_BYTES + 1), "larger"),
         ("/inference-profiles", b"{}", "wasn't a list"),
         (
@@ -502,7 +504,8 @@ PROFILE_WITH_NONE = profile("us.x")
         ("/inference-profiles", {"inferenceProfileSummaries": [], "nextToken": 7}, "next page"),
     ],
     ids=[
-        "notJson", "noList", "oddEntry", "noId", "repeated", "badDate", "tooLarge", "noProfiles",
+        "notJson", "noList", "oddEntry", "noId", "repeated", "badDate",
+        "textStatus", "listStatus", "tooLarge", "noProfiles",
         "noModels", "emptyModels", "badArn", "loop", "oddToken",
     ],
 )
@@ -527,6 +530,33 @@ async def test_a_list_that_never_ends_is_partial(world: BedrockWorld) -> None:
     run = await world.read(endpoint)
     assert run.status == "partial" and "more pages" in run.findings[0]
     assert len(world.aws.requests) == 1 + MAX_PAGES
+
+
+async def test_a_profile_on_two_pages_makes_the_read_partial(world: BedrockWorld) -> None:
+    """Its two answers can name different models, and neither is known to be the right one."""
+
+    endpoint = await world.endpoint()
+    await world.read(endpoint)
+    before = (await world.listed(endpoint)).items
+    world.aws.page_size = 1
+    world.aws.profiles = [profile(f"us.{SONNET}", SONNET), profile(f"us.{SONNET}", OLD)]
+    run = await world.read(endpoint)
+    assert run.status == "partial" and "repeated an inference profile" in run.findings[0]
+    assert (await world.listed(endpoint)).items == before
+
+
+@pytest.mark.parametrize("changes", [{"modelLifecycle": None}, {}])
+async def test_a_model_without_a_lifecycle_has_an_unknown_status(
+    world: BedrockWorld, changes: dict[str, Any]
+) -> None:
+    entry = {**model(SONNET), **changes}
+    if not changes:
+        del entry["modelLifecycle"]
+    world.aws.models = [entry]
+    endpoint = await world.endpoint()
+    assert (await world.read(endpoint)).status == "complete"
+    row = (await world.rows(endpoint))[SONNET]
+    assert row.listed and (row.lifecycle_status, row.retires_on) == (None, None)
 
 
 async def test_an_id_that_cant_be_declared_is_counted_and_left_out(world: BedrockWorld) -> None:
