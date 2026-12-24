@@ -60,8 +60,8 @@ export function InferenceProfiles({ endpoint, proposal }: { endpoint: ModelEndpo
   if (!proposal.listed && proposal.change !== 'unlisted') {
     return <section>
       <h3>Not on AWS&apos;s list</h3>
-      <p>You declared {proposal.model.modelName}, and AWS listed no model or inference profile with that ID. It may be mistyped,
-        or not offered in this region.</p>
+      <p>You declared {proposal.model.modelName}. AWS&apos;s list has no model or inference profile with that ID. It may be
+        mistyped, no longer offered, or not offered in this region.</p>
     </section>
   }
   return <section>

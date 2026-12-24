@@ -534,7 +534,7 @@ describe('AWS Bedrock, read with the role that renews its key', () => {
     expect(profiles.queryByText(/route to this model\./)).not.toBeInTheDocument()
   })
 
-  it("doesn't say AWS ever listed an ID it never did", async () => {
+  it('says only what the last list says about an ID AWS has no entry for', async () => {
     const user = userEvent.setup()
     const typo = 'us.anthropic.claude-mistyped-v1:0'
     const unknown = model(typo, {
@@ -547,7 +547,9 @@ describe('AWS Bedrock, read with the role that renews its key', () => {
     openWorkbench(bedrock(on, typo))
     await user.click(await screen.findByRole('button', { name: new RegExp(typo) }))
     const section = within((await screen.findByRole('heading', { name: "Not on AWS's list" })).closest('section')!)
-    expect(section.getByText(/AWS listed no model or inference profile with that ID/)).toBeVisible()
+    expect(section.getByText(/AWS's list has no model or inference profile with that ID/)).toBeVisible()
+    // It could have been listed before, so that's one of the reasons given.
+    expect(section.getByText(/mistyped, no longer offered, or not offered in this region/)).toBeVisible()
     for (const claim of [/any more/, /No longer listed/, /model's own/, /routed to it/]) {
       expect(screen.queryByText(claim)).not.toBeInTheDocument()
     }

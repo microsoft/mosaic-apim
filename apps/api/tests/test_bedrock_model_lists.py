@@ -730,6 +730,34 @@ async def test_nothing_new_is_drafted_from_an_earlier_roles_list(world: BedrockW
     await save(1)
 
 
+async def test_a_draft_isnt_saved_if_the_role_changes_while_it_waits(
+    world: BedrockWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    endpoint = await world.endpoint()
+    await world.read(endpoint)
+    row = (await world.rows(endpoint))[SONNET]
+    detail = await world.lifecycle.get_proposal(ACTOR, endpoint.id, row.id)
+    estate = world.lifecycle._estate
+
+    async def slowly(current: ModelEndpoint) -> Any:
+        # After the first check, and before the lease.
+        monkeypatch.setattr(world.lifecycle, "_estate", estate)
+        await world.renew(endpoint, OTHER_ROLE)
+        await world.turn(endpoint, on=True)
+        return await estate(current)
+
+    monkeypatch.setattr(world.lifecycle, "_estate", slowly)
+    with pytest.raises(ConflictError, match="Evidence changed"):
+        await world.lifecycle.save_context(
+            ACTOR, endpoint.id, row.id,
+            ProposalContextUpdate(
+                evidence_run_id=detail.evidence.id, evidence_digest=detail.evidence_digest,
+                expected_revision=0,
+            ),
+        )
+    assert (await world.rows(endpoint))[SONNET].context_status == "notSaved"
+
+
 async def test_turning_it_off_isnt_lost_while_someone_else_turns_it_on(
     world: BedrockWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -35,9 +35,11 @@ QUIET_LOGGERS = (
     "azure.core.pipeline.policies.http_logging_policy",
     "azure.cosmos._cosmos_http_logging_policy",
     "azure.monitor.opentelemetry.exporter",
-    # Its one line for each request has the whole address, which can carry what a provider answered,
-    # such as the token for the next page of a list. MOSAIC logs its own outcome instead.
+    # The HTTP client's line for each request has the whole address, which can carry what a provider
+    # answered, such as the token for the next page of a list. At DEBUG, the library under it logs
+    # every response header. MOSAIC logs its own outcome instead.
     "httpx",
+    "httpcore",
 )
 
 # App Service's health check, the container's HEALTHCHECK and the deployment's smoke checks call

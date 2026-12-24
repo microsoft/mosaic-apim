@@ -57,7 +57,8 @@ turning it off can't be undone by someone who began turning it on earlier.
 **The requests can only go to AWS.** MOSAIC builds the address from the region in the endpoint's own Bedrock
 host, and refuses an endpoint whose stored address isn't one. Redirects aren't followed. The AWS session is held in
 memory for one read. No message, log or audit entry has it, or anything AWS said with a refusal. The HTTP client's
-own log line for each request is turned off, because its address can hold AWS's token for the next page. A refusal names
+own log lines are turned off, because an address can hold AWS's token for the next page, and at the debug level they
+have every response header. A refusal names
 the permission by the request MOSAIC made.
 
 **Only these are kept,** and only for Anthropic's models, because MOSAIC serves only Claude from Bedrock: `modelId`,
@@ -70,8 +71,9 @@ model that the region's list leaves out, the model is shown with no name or stat
 
 **MOSAIC's own automation is locked out twice,** as in ADR 0051. The source isn't in `WATCHED_PATHS`, and it refuses
 MOSAIC's own workers. That doesn't mean a person is signed in. MOSAIC authorizes by app role, so an application that
-someone gave the **Admin** role can turn reading on and ask for a read, as it can for the lists in ADR 0051. The audit
-record names it as the caller.
+someone gave the **Admin** role can turn reading on and ask for a read, as it can for the lists in ADR 0051. The
+maintainer decided to keep that for all three lists: such an application can already do everything else an
+administrator can, and the audit record names it.
 
 ## Alternatives considered
 

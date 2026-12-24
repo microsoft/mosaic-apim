@@ -131,7 +131,7 @@ administrator turns it on for the endpoint.
 | | |
 | --- | --- |
 | **What is sent** | The endpoint's API key, to the provider's own address, in the request [Check key](#check-key) sends. It lists models and runs none. A long list takes more than one request |
-| **When** | Only when an administrator chooses **Discover changes**. Never on a schedule |
+| **When** | Only when an administrator chooses **Discover changes**, or an application with the **Admin** role asks through the API. Never on a schedule |
 | **What MOSAIC keeps from Anthropic** | Each model's ID, name and status, and its release, deprecation and retirement dates |
 | **What MOSAIC keeps from OpenAI** | Each model's ID, and its release and shutdown dates. A fine-tuned model's ID can include your organization's name |
 | **What it doesn't keep** | Anything else in the answer, and every response header |
@@ -178,7 +178,7 @@ stops working, and which model an inference profile you declared reaches. It sig
 | | |
 | --- | --- |
 | **What is sent** | Two kinds of signed request to `bedrock.<region>.amazonaws.com`, in the endpoint's own region. No API key, and no model runs |
-| **When** | Only when an administrator chooses **Discover changes**. Never on a schedule |
+| **When** | Only when an administrator chooses **Discover changes**, or an application with the **Admin** role asks through the API. Never on a schedule |
 | **What MOSAIC keeps** | Each Anthropic model's ID, name and status, the day it stops working, and the IDs of AWS's inference profiles that route to it |
 | **What it doesn't keep** | Anything else in the answers, every response header, the AWS session, and your own application inference profiles |
 

@@ -5,10 +5,11 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-from scripts.screenshots.capture import BEDROCK_DEMO_KEY
 from scripts.screenshots.demo_api import COST_CENTER_MEMBERS, build_demo_app
 
 PORTAL_HEADERS = {"Origin": "http://127.0.0.1:15174"}
+# Not taken from the capture script, which needs Playwright. These tests run without it.
+BEDROCK_KEY = "demo-bedrock-key-not-a-real-key-0001"
 
 
 class ScreenshotEstateTests(unittest.TestCase):
@@ -151,7 +152,7 @@ class ScreenshotEstateTests(unittest.TestCase):
         role = "arn:aws:iam::111122223333:role/fictional-bedrock-keys"
         model = "anthropic.claude-sonnet-5"
         response = self.client.post("/api/v1/model-endpoints", json={
-            "provider": "awsBedrock", "apiKey": BEDROCK_DEMO_KEY, "name": "Fictional Bedrock Test",
+            "provider": "awsBedrock", "apiKey": BEDROCK_KEY, "name": "Fictional Bedrock Test",
             "endpoint": "https://bedrock-mantle.us-east-1.api.aws", "environment": "production",
             "deployments": [{
                 "deploymentName": model, "modelName": "claude-sonnet-5",

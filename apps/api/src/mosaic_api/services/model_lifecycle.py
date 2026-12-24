@@ -1101,8 +1101,16 @@ class ModelLifecycleService:
         audit = self._audit(
             actor, "modelProposal.contextSaved", saved.id, f"{saved.id}:{saved.revision}"
         )
-        await self._save(
-            endpoint,
-            lambda: ([saved, head], audit),
-        )
+
+        async def still_current() -> None:
+            """Under the lease, because reading can be turned on for another role until then."""
+
+            now = await self._endpoint(actor, endpoint_id)
+            _, _, complete, usable = await self._snapshot(now)
+            if not usable or complete is None or complete.id != evidence.id:
+                raise ConflictError(
+                    "Evidence changed or is incomplete; refresh and review it again"
+                )
+
+        await self._save(endpoint, lambda: ([saved, head], audit), confirm=still_current)
         return await self.get_proposal(actor, endpoint_id, proposal_id)
