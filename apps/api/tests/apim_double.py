@@ -102,6 +102,8 @@ _SINGLE_STATEMENT = (
     "    <p>Hello, @user</p>\r\n}}"
 )
 _INVALID_FRAGMENT_EXPRESSION = "The policy fragment contains invalid policy expression."
+# Microsoft's set-header page: these can't be appended, overridden or deleted.
+_KEPT_HEADERS = frozenset({"connection", "content-length", "keep-alive", "transfer-encoding"})
 # Statements whose parenthesized condition, when present, must be followed by a braced body.
 _CONDITIONED_STATEMENTS = frozenset({"if", "for", "foreach", "while", "switch", "lock"})
 _BRACKETS = {"(": ")", "[": "]", "{": "}"}
@@ -343,6 +345,51 @@ def backend_section_error(xml: str) -> tuple[str, int, int, str] | None:
     if held < 2:
         return None
     return "backend", *section, "backend section allows only one policy to be specified."
+
+
+def removed_header_error(xml: str) -> tuple[str, int, int, str] | None:
+    """API Management's refusal of a ``set-header`` that changes a header it keeps, if any.
+
+    A gateway gave this on 24 December 2026, for a fragment that deleted ``Host``. Microsoft doesn't
+    document that one. It does document four that can't be appended, overridden or deleted, and the
+    wording for those is this double's. A document that isn't well-formed XML is not examined.
+    """
+
+    found: list[tuple[str, int, int, str]] = []
+    parser = expat.ParserCreate()
+
+    def start(name: str, attributes: dict[str, str]) -> None:
+        header, action = attributes.get("name", "").casefold(), attributes.get("exists-action")
+        if name == "set-header" and (
+            header in _KEPT_HEADERS or (header == "host" and action == "delete")
+        ):
+            reason = "Header can't be removed." if action == "delete" else "Header can't be set."
+            at = (parser.CurrentLineNumber, parser.CurrentColumnNumber + 2)
+            found.append((name, *at, reason))
+
+    parser.StartElementHandler = start
+    try:
+        parser.Parse(xml, True)
+    except expat.ExpatError:
+        return None
+    return found[0] if found else None
+
+
+def _element_error(element: str, line: int, column: int, reason: str) -> dict[str, Any]:
+    """The error API Management gives for one element of a policy."""
+
+    where = f"Error in element '{element}' on line {line}, column {column}"
+    return {
+        "code": "ValidationError",
+        "message": "One or more fields contain incorrect values:",
+        "details": [
+            {
+                "code": "ValidationError",
+                "target": element,
+                "message": f"{where}: {reason}",
+            }
+        ],
+    }
 
 
 class FakeCredential:
@@ -893,14 +940,17 @@ class FakeApim:
     def _refused_policy(self, body: dict[str, Any]) -> httpx.Response | None:
         """Refuse a policy document API Management wouldn't save, as it does.
 
-        That's one with an expression it can't parse, or with two policies in its backend section.
+        That's one with an expression it can't parse, with two policies in its backend section, or
+        that removes a header API Management keeps.
 
         A policy is validated as it is written, so the PUT itself fails with a ValidationError
         naming the element, and nothing is stored.
         """
 
         xml = self._policy_xml(body)
-        refusal = backend_section_error(xml) or policy_expression_error(xml)
+        refusal = (
+            backend_section_error(xml) or removed_header_error(xml) or policy_expression_error(xml)
+        )
         if refusal is None:
             missing = self._missing_named_value(self._policy_xml(body))
             if missing is None:
@@ -914,37 +964,18 @@ class FakeApim:
                     }
                 },
             )
-        element, line, column, reason = refusal
-        return httpx.Response(
-            400,
-            json={
-                "error": {
-                    "code": "ValidationError",
-                    "message": "One or more fields contain incorrect values:",
-                    "details": [
-                        {
-                            "code": "ValidationError",
-                            "target": element,
-                            "message": (
-                                f"Error in element '{element}' on line {line}, column {column}: "
-                                f"{reason}"
-                            ),
-                        }
-                    ],
-                }
-            },
-        )
+        return httpx.Response(400, json={"error": _element_error(*refusal)})
 
     def _write_fragment(self, suffix: str, body: dict[str, Any]) -> httpx.Response:
         """Accept a policy fragment as API Management does, then validate it.
 
         API Management answers 201, or 200 when replacing, with only a Location header and checks
-        the policy afterwards. A multi-statement expression Razor can't parse, or a
-        ``set-backend-service`` naming a backend that does not exist, fails the operation: the
-        Location poll reports ``Failed`` with the ValidationError Azure returns, and the new content
-        is not stored. A failed create leaves no fragment, and a failed update leaves the previous
-        one in place. A missing backend's error gives the line and column where the element's name
-        starts.
+        the policy afterwards. A multi-statement expression Razor can't parse, a ``set-header`` that
+        removes a header it keeps, or a ``set-backend-service`` naming a backend that does not
+        exist, fails the operation: the Location poll reports ``Failed`` with the ValidationError
+        Azure returns, and the new content is not stored. A failed create leaves no fragment, and a
+        failed update leaves the previous one in place. A header's or a missing backend's error
+        gives the line and column where the element's name starts.
 
         Microsoft documents that ``cache-lookup-value`` isn't supported in a fragment. The refusal
         here follows that page; its wording is this double's, not one a live gateway returned.
@@ -972,6 +1003,11 @@ class FakeApim:
                     "code": "ValidationError",
                     "message": f"{_INVALID_FRAGMENT_EXPRESSION} {refusal[3]}",
                 },
+            }
+        elif (kept := removed_header_error(xml)) is not None:
+            self.location_operations[async_id] = {
+                "status": "Failed",
+                "error": _element_error(*kept),
             }
         elif "<cache-lookup-value" in xml:
             self.location_operations[async_id] = {
@@ -1001,21 +1037,12 @@ class FakeApim:
             column = missing.start() - (xml.rfind("\n", 0, missing.start()) + 1) + 2
             self.location_operations[async_id] = {
                 "status": "Failed",
-                "error": {
-                    "code": "ValidationError",
-                    "message": "One or more fields contain incorrect values:",
-                    "details": [
-                        {
-                            "code": "ValidationError",
-                            "target": "set-backend-service",
-                            "message": (
-                                f"Error in element 'set-backend-service' on line {line}, "
-                                f"column {column}: Backend with id '{backend}' could not be "
-                                "found."
-                            ),
-                        }
-                    ],
-                },
+                "error": _element_error(
+                    "set-backend-service",
+                    line,
+                    column,
+                    f"Backend with id '{backend}' could not be found.",
+                ),
             }
         return httpx.Response(
             200 if existed else 201,

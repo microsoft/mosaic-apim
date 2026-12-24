@@ -1,7 +1,12 @@
 """The API Management double refuses the policy expressions API Management refuses to parse."""
 
 import pytest
-from apim_double import backend_section_error, expression_error, policy_expression_error
+from apim_double import (
+    backend_section_error,
+    expression_error,
+    policy_expression_error,
+    removed_header_error,
+)
 
 
 def _block(code: str) -> str:
@@ -146,3 +151,21 @@ def test_a_backend_section_takes_one_policy() -> None:
     for steps in ("", "<base />", "<retry><set-variable /><forward-request /></retry>"):
         assert backend_section_error(policy(steps)) is None
     assert backend_section_error("<fragment><backend><a /><b /></backend></fragment>") is None
+
+
+def test_a_policy_cannot_remove_a_header_the_gateway_keeps() -> None:
+    def fragment(name: str, action: str) -> str:
+        return (
+            '<fragment>\n  <set-header name="X-Amz-Date" exists-action="delete" />\n'
+            f'  <set-header name="{name}" exists-action="{action}" />\n</fragment>'
+        )
+
+    # What a gateway answered for Host. Nothing says that it can't be set.
+    refused = ("set-header", 3, 4, "Header can't be removed.")
+    assert removed_header_error(fragment("Host", "delete")) == refused
+    assert removed_header_error(fragment("Host", "override")) is None
+    # What Microsoft documents for these.
+    for name in ("Connection", "content-length", "Keep-Alive", "Transfer-Encoding"):
+        assert removed_header_error(fragment(name, "delete")) == refused
+        assert removed_header_error(fragment(name, "override")) is not None
+    assert removed_header_error(fragment("Authorization", "delete")) is None

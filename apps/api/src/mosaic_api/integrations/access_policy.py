@@ -2680,10 +2680,11 @@ def render_governed_policy(
         if is_standalone(publication):
             for header in fragment.findall("set-header[@name='anthropic-version']"):
                 header.set("exists-action", "override")
+            # Not Host: API Management refuses to save a policy that deletes it.
             for name in (
                 "X-Amz-Security-Token", "X-Amz-Date", "X-Amz-Content-Sha256",
                 "X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Signature",
-                "X-Amz-SignedHeaders", "X-Amz-Expires", "Host",
+                "X-Amz-SignedHeaders", "X-Amz-Expires",
                 "X-Amzn-Bedrock-GuardrailIdentifier", "X-Amzn-Bedrock-GuardrailVersion",
                 "X-Amzn-Bedrock-Trace", "X-Amzn-Bedrock-PerformanceConfig-Latency",
                 "X-Amzn-Bedrock-Service-Tier", "anthropic-workspace-id",
