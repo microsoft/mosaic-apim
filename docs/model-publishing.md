@@ -250,6 +250,14 @@ measure and record evidence, and what happens when it expires.
 Two exact routes can be published on their own. Every other Bedrock model needs a
 [pool](model-pools.md#claude-on-aws-bedrock).
 
+> **MOSAIC v0.1.0, v0.2.0 and v0.3.0 write a policy for this route that a real gateway refused.** It
+> [deleted the `Host` header](verification.md#bedrock-request-run-2026-12-24), so Apply fails on a gateway that answers
+> the same way. The fix comes with the next release. After that upgrade, review the publication and apply it again.
+> Bedrock models in a pool aren't affected.
+>
+> A Developer tier gateway [accepted the policy without that line](verification.md#bedrock-request-proof-2026-12-24). No
+> v2 gateway has been tried, and no recorded test of this route has called AWS.
+
 | Gateway | Model | Host | Limits |
 | --- | --- | --- | --- |
 | Azure Commercial, v2 tier | `anthropic.claude-sonnet-5` | `https://bedrock-mantle.us-east-1.api.aws` | Calls and tokens |
@@ -302,6 +310,9 @@ still apply. APIM's streamed/image token accounting can be estimated; thinking c
 tokens. Those safeguards are not a per-request generation cap, exact token counter or hard
 spending ceiling. Administrator and caller cost projections mark this standalone lineage
 incomplete because aggregate logs lack cache read/write counts; unknown cost is not zero.
+The gateway now records which calls [could have used the
+cache](analytics-reference.md#whether-a-bedrock-call-could-have-cached), as a first step toward pricing the
+rest. No cost or budget uses that yet.
 An eligible pool using the same deployment retains its own price. A budget's known priced
 subtotal is a lower bound: it can cross a threshold or block at/above the cap, but cannot lift a
 block, re-arm thresholds on a raised amount or produce a comprehensive forecast.
@@ -326,6 +337,8 @@ least-privilege key custody and rotation, an APIM v2 gateway and Key Vault permi
 dedicated bounded MOSAIC grant, permitted inference spend, rollback and cleanup. BR3 must prove
 real ordinary/streamed calls, first-event timing, credential isolation/no redirects, denial and
 limits, and measured caller/grant/cost-center attribution. No live proof is implied by Apply.
+The check of each request has [a proof of its own](verification.md#the-standalone-bedrock-request-check),
+which calls no model. [It has run on a real gateway](verification.md#bedrock-request-proof-2026-12-24).
 
 For a connection whose grant is applied, this caller-side streaming example uses only MOSAIC
 connection details. Use the complete gateway Messages URL in `MOSAIC_MESSAGES_URL`; remove
@@ -350,6 +363,7 @@ The Government route has the same steps, policy and request rules as the Commerc
 - **Sonnet 5.5 takes `adaptive` or `between_tools` thinking.** AWS documents that it doesn't accept
   `disabled`, so the gateway refuses that before calling AWS.
 - **The gateway reads the key from an Azure Government Key Vault.** MOSAIC never does.
+- **The trace doesn't say whether a call could have cached.** The rules for a request are the same.
 
 This route is tested offline only. Before you rely on it, get approval for a bounded test on a
 non-production gateway and AWS account.

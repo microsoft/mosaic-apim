@@ -23,7 +23,7 @@ from apim_double import _csharp_tokens, expression_error
 
 Scope = dict[str, Any]
 Node = Callable[[Scope], Any]
-_TYPES = {"string", "bool", "int", "char", "Jwt"}
+_TYPES = {"string", "bool", "int", "char", "decimal", "Jwt"}
 _JSON_TYPES: dict[str, type] = {"JObject": dict, "JArray": list}
 _IGNORE_CASE = "OrdinalIgnoreCase"
 _ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f"}
@@ -106,11 +106,12 @@ _LOOSE_JSON = re.compile(
 )
 
 
-def json_net_object(text: str) -> dict[str, Any]:
+def json_net_object(text: str, *, first: bool = False) -> dict[str, Any]:
     """An object as JSON.NET reads it, which is more loosely than the JSON standard allows.
 
     It accepts single quotes, names without quotes, and comments, reads an escaped name as the name
-    it spells, and keeps the last of two members with one name.
+    it spells, and keeps the last of two members with one name. With ``first``, anything after the
+    object is ignored.
     """
 
     def strict(found: re.Match[str]) -> str:
@@ -119,7 +120,8 @@ def json_net_object(text: str) -> dict[str, Any]:
             return quoted
         return "" if single is None and bare is None else json.dumps(single or bare or "")
 
-    value = json.loads(_LOOSE_JSON.sub(strict, text))
+    loose = _LOOSE_JSON.sub(strict, text)
+    value = json.JSONDecoder().raw_decode(loose.lstrip())[0] if first else json.loads(loose)
     if not isinstance(value, dict):
         raise ValueError("JObject reads only an object")
     return value
@@ -139,8 +141,11 @@ class _Json:
     def kind(self) -> str:
         if isinstance(self.value, str) and _moment(self.value):
             return "Date"
-        kinds = {type(None): "Null", bool: "Boolean", dict: "Object", list: "Array", str: "String"}
-        return kinds.get(type(self.value), "Number")
+        kinds = {
+            type(None): "Null", bool: "Boolean", dict: "Object", list: "Array", str: "String",
+            int: "Integer", float: "Float",
+        }
+        return kinds[type(self.value)]
 
     def __getitem__(self, name: str) -> "_Json | None":
         if not isinstance(self.value, dict):
@@ -274,7 +279,10 @@ _STATICS: Scope = {
     "Char": _Named({"IsWhiteSpace": str.isspace}),
     "JObject": _Named({"Parse": _Json.parse_object}),
     "JTokenType": _Named(
-        {kind: kind for kind in ("Null", "Boolean", "Object", "Array", "String", "Date")}
+        {
+            kind: kind
+            for kind in ("Null", "Boolean", "Object", "Array", "String", "Date", "Integer")
+        }
     ),
     "BitConverter": _Named({"ToString": lambda data: data.hex("-").upper()}),
     "System": _Named(
@@ -306,9 +314,13 @@ def _member(target: Any, name: str) -> Any:
     if isinstance(target, Jwt):
         return getattr(target, name)
     if isinstance(target, _Body):
+        # Not documented. A Developer tier gateway showed it on 24 December 2026, in run 22180776 of
+        # ``verify_bedrock_request.py``: a byte-order mark is dropped, and as an object the body is
+        # its first one, whatever comes after that.
+        text = target.text.removeprefix("\ufeff")
         return {
-            "AsJObject": lambda: _Json.parse_object(target.text),
-            "AsText": lambda: target.text,
+            "AsJObject": lambda: _Json(json_net_object(text, first=True)),
+            "AsText": lambda: text,
         }[name]
     if isinstance(target, _Json):
         if name == "Count":

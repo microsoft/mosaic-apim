@@ -1,0 +1,30 @@
+@{
+var version = context.Request.Headers.GetValueOrDefault("anthropic-version", "");
+if (version != "" && version != "2023-06-01") { return true; }
+if (context.Request.Headers.ContainsKey("anthropic-beta")) { return true; }
+try {
+var body = context.Request.Body.As<JObject>(preserveContent: true);
+if (body["anthropic_beta"] != null || body["anthropic_version"] != null) { return true; }
+var maximum = body["max_tokens"];
+if (maximum == null || maximum.Type != JTokenType.Integer ||
+    (decimal)maximum <= 0 || (decimal)maximum > 128000) { return true; }
+var stream = body["stream"];
+if (stream != null && stream.Type != JTokenType.Boolean) { return true; }
+var thinking = body["thinking"];
+if (thinking != null && (!(thinking is JObject) || ((string)thinking["type"] != "adaptive" && (string)thinking["type"] != "THE_OTHER_THINKING_TYPE") || thinking["budget_tokens"] != null)) { return true; }
+var tier = body["service_tier"];
+if (tier != null) { return true; }
+var messages = body["messages"] as JArray;
+if (messages == null || messages.Count == 0) { return true; }
+var tools = body["tools"] as JArray;
+if (body["tools"] != null && tools == null) { return true; }
+if (tools != null) { foreach (var tool in tools) {
+if (!(tool is JObject)) { return true; }
+var type = (string)tool["type"];
+if (type == null || type == "custom") {
+if (!(tool["input_schema"] is JObject)) { return true; }
+} else if (type != "computer_toolset_20260801" && type != "browser_toolset_20260801" && type != "bash_20250124" && type != "text_editor_20250728" && type != "memory_20250818") { return true; }
+} }
+return false;
+} catch { return true; }
+}

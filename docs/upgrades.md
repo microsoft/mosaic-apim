@@ -573,6 +573,11 @@ a policy was ever saved. An older image refuses those records too, and clearing 
 them. So after the first rollup, go back only to an image that includes ADR 0038, or follow the
 [recovery procedure](#restore-state-only-through-a-separate-recovery-procedure).
 
+The same goes for a gateway that serves a [standalone Bedrock model](model-publishing.md#standalone-bedrock) in
+Azure Commercial. Once its access has been applied with this version, the rollup counts the calls that
+[couldn't have used prompt caching](analytics-reference.md#whether-a-bedrock-call-could-have-cached), and an
+image from before that refuses the usage records that hold a count.
+
 An image from before [ADR 0048](adr/0048-tags-from-token-claims.md) refuses to load any record that holds a
 tag from the sign-in token. One such model, pool or MCP server fails the whole list it's in. Before going
 back to an older image:

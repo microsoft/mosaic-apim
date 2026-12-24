@@ -85,6 +85,13 @@ from mosaic_api.integrations.bedrock_govcloud import (
     key_allowed_on_government,
     standalone_contract,
 )
+from mosaic_api.integrations.bedrock_request import (
+    CACHE_KEY,
+    REQUEST_VARIABLE,
+    checked_request,
+    is_request_refused,
+    request_refused,
+)
 from mosaic_api.integrations.body_fields import (
     REPEATED_NAMES,
     TOO_DEEP_BODY,
@@ -771,6 +778,11 @@ def describe_grant_attribution_trace(
             f"Records the MCP call an application's model call names in {ON_BEHALF_HEADER}. "
             "MOSAIC attributes the call to that MCP call's caller only when the MCP server "
             "names this application as its model caller. It never decides access."
+        )
+    if '" p=" + ' in message:
+        facet.details.append(
+            "Records 0 for a call that can't have used prompt caching, and 1 for one that may "
+            "have. Nothing the caller wrote is recorded with it."
         )
     facet.details.append(
         "The trace's Application Insights properties repeat these values, with "
@@ -2546,53 +2558,23 @@ def governed_operations(publication: Publication) -> tuple[OperationSpec, ...]:
     return operations
 
 
-def _bedrock_request_guard(fragment: ET.Element, contract: StandaloneContract) -> None:
-    # The model's documented provider bound is not a MOSAIC generation default.
-    maximum, thinking = contract.max_output_tokens, contract.thinking
+def _bedrock_request_guard(
+    fragment: ET.Element, contract: StandaloneContract, *, records_caching: bool
+) -> None:
+    """Refuse a request outside the contract, and with ``records_caching`` say if it may cache."""
+
+    if records_caching:
+        _variable(fragment, REQUEST_VARIABLE, checked_request(contract))
     _reject(
         fragment,
-        _expression([
-            'var version = context.Request.Headers.GetValueOrDefault("anthropic-version", "");',
-            'if (version != "" && version != "2023-06-01") { return true; }',
-            'if (context.Request.Headers.ContainsKey("anthropic-beta")) { return true; }',
-            "try {",
-            "var body = context.Request.Body.As<JObject>(preserveContent: true);",
-            'if (body["anthropic_beta"] != null || body["anthropic_version"] != null) '
-            "{ return true; }",
-            'var maximum = body["max_tokens"];',
-            "if (maximum == null || maximum.Type != JTokenType.Integer ||",
-            f"    (decimal)maximum <= 0 || (decimal)maximum > {maximum}) {{ return true; }}",
-            'var stream = body["stream"];',
-            "if (stream != null && stream.Type != JTokenType.Boolean) { return true; }",
-            'var thinking = body["thinking"];',
-            'if (thinking != null && (!(thinking is JObject) || '
-            f'((string)thinking["type"] != "{thinking[0]}" && '
-            f'(string)thinking["type"] != "{thinking[1]}") || '
-            'thinking["budget_tokens"] != null)) { return true; }',
-            'var tier = body["service_tier"];',
-            'if (tier != null) { return true; }',
-            'var messages = body["messages"] as JArray;',
-            "if (messages == null || messages.Count == 0) { return true; }",
-            'var tools = body["tools"] as JArray;',
-            'if (body["tools"] != null && tools == null) { return true; }',
-            "if (tools != null) { foreach (var tool in tools) {",
-            'if (!(tool is JObject)) { return true; }',
-            'var type = (string)tool["type"];',
-            'if (type == null || type == "custom") {',
-            'if (!(tool["input_schema"] is JObject)) { return true; }',
-            '} else if (type != "computer_toolset_20260801" && '
-            'type != "browser_toolset_20260801" && type != "bash_20250124" && '
-            'type != "text_editor_20250728" && type != "memory_20250818") { return true; }',
-            "} }",
-            "return false;",
-            "} catch { return true; }",
-        ]),
+        is_request_refused() if records_caching else request_refused(contract),
         reason="request",
         code=400,
         with_caller=True,
         message=(
             "Invalid or unsupported Bedrock Messages request. Use max_tokens from 1 to "
-            f"{maximum}, native client tools, {'/'.join(thinking)} thinking, omit service_tier "
+            f"{contract.max_output_tokens}, native client tools, "
+            f"{'/'.join(contract.thinking)} thinking, omit service_tier "
             "and anthropic-version 2023-06-01 without beta headers."
         ),
     )
@@ -2653,8 +2635,14 @@ def render_governed_policy(
             application_role=application_role,
         )
         _operation_guard(fragment, publication, operations)
+        # An Azure Government gateway can't count Claude's tokens, so this would tell it nothing.
+        records_caching = is_standalone(publication) and snapshot.azure_cloud != "government"
         if is_standalone(publication):
-            _bedrock_request_guard(fragment, standalone_contract(publication.deployment_name))
+            _bedrock_request_guard(
+                fragment,
+                standalone_contract(publication.deployment_name),
+                records_caching=records_caching,
+            )
         if external_chat or vertex:
             _reject(
                 fragment,
@@ -2697,7 +2685,10 @@ def render_governed_policy(
         append_grant_attribution_trace(
             fragment,
             grants,
-            keys=[("r", MCP_CALL, "mosaic-mcp-call")],
+            keys=[
+                ("r", MCP_CALL, "mosaic-mcp-call"),
+                *([CACHE_KEY] if records_caching else []),
+            ],
             tags=snapshot.tags,
         )
         _limits(fragment, publication, snapshot, grants)
@@ -2733,10 +2724,11 @@ def render_governed_policy(
         if is_standalone(publication):
             for header in fragment.findall("set-header[@name='anthropic-version']"):
                 header.set("exists-action", "override")
+            # Not Host: API Management refuses to save a policy that deletes it.
             for name in (
                 "X-Amz-Security-Token", "X-Amz-Date", "X-Amz-Content-Sha256",
                 "X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Signature",
-                "X-Amz-SignedHeaders", "X-Amz-Expires", "Host",
+                "X-Amz-SignedHeaders", "X-Amz-Expires",
                 "X-Amzn-Bedrock-GuardrailIdentifier", "X-Amzn-Bedrock-GuardrailVersion",
                 "X-Amzn-Bedrock-Trace", "X-Amzn-Bedrock-PerformanceConfig-Latency",
                 "X-Amzn-Bedrock-Service-Tier", "anthropic-workspace-id",

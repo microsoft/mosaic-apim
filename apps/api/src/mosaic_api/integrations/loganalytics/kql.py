@@ -193,6 +193,16 @@ _ATTRIBUTION_KEYS = """| extend v = extract(@"(?:^| )v=([^ ]*)", 1, attribution)
 """
 
 
+# A call the gateway saw couldn't use prompt caching, so all its input is ordinary input. Only the
+# standalone Bedrock policy records that, and only a "0" says so: a call traced before it did, or
+# one that may have cached, isn't counted. Nor is one whose log lacks either count, because then it
+# isn't known what the call used.
+_CACHE_FREE = """| extend cacheFree = v == "1"
+    and extract(@"(?:^| )p=([^ ]*)", 1, attribution) == "0"
+    and coalesce(promptTokens, 0) > 0 and coalesce(completionTokens, 0) > 0
+"""
+
+
 def _on_behalf_columns() -> str:
     """Each model call's MCP call, when it names one: found, or why it couldn't be used.
 
@@ -245,7 +255,8 @@ def calls_query(window: QueryWindow, apis: Iterable[str], pool_apis: Iterable[st
 
     Refused calls are left to :func:`denials_query`. 429 is a rate limit, and a 403 raised by a
     token-limit or quota policy is a spent quota. Tokens count only for calls the model deployment
-    served. A model call an MCP server's application made also says which MCP call it served; see
+    served, and those of calls that couldn't use prompt caching are also added up apart. A model
+    call an MCP server's application made also says which MCP call it served; see
     :func:`_on_behalf_columns`. Calls to the ``pool_apis`` are also grouped by the backend that
     served them.
     """
@@ -260,7 +271,8 @@ def calls_query(window: QueryWindow, apis: Iterable[str], pool_apis: Iterable[st
         + f"""gatewayRows
 | where isempty(reason)
 | join kind=leftouter llmRows on CorrelationId
-{_SERVED_TOKENS}{_ATTRIBUTION_KEYS}{_on_behalf_columns()}{pool_columns}| extend status = case(
+{_SERVED_TOKENS}{_ATTRIBUTION_KEYS}{_CACHE_FREE}{_on_behalf_columns()}{pool_columns}\
+| extend status = case(
     ResponseCode == 429, "throttled",
     ResponseCode == 403 and (LastErrorSource contains "token-limit"
         or LastErrorSource contains "quota"), "quota",
@@ -280,6 +292,9 @@ def calls_query(window: QueryWindow, apis: Iterable[str], pool_apis: Iterable[st
     promptTokens = sum(promptTokens),
     completionTokens = sum(completionTokens),
     totalTokens = sum(totalTokens),
+    cacheFreeRequests = countif(cacheFree),
+    cacheFreePromptTokens = sumif(promptTokens, cacheFree),
+    cacheFreeCompletionTokens = sumif(completionTokens, cacheFree),
     totalTime = sum(TotalTime),
     backendTime = sum(BackendTime),
     {_latency_counts()},
