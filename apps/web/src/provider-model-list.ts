@@ -7,6 +7,14 @@ export function listCompany(provider: ModelProvider): string | null {
   return provider === 'awsBedrock' ? 'AWS' : keyCheckCompany(provider)
 }
 
+/** How many gateways serve the model from this endpoint, through its own publications or a pool. */
+export function gatewaysServing(item: ModelProposalSummary): number {
+  return new Set([
+    ...item.publications.filter(publication => publication.appliedApiRecorded),
+    ...item.pools.filter(pool => pool.servesModel),
+  ].map(({ gatewayId }) => gatewayId)).size
+}
+
 export function notProof(provider: ModelProvider): string {
   return `A listed model isn't proof that this ${provider === 'awsBedrock' ? 'account' : 'key'} can call it.`
 }

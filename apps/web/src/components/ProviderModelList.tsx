@@ -4,7 +4,7 @@ import {
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useRef, useState } from 'react'
 import { useMosaicApi } from '../api'
-import { listCompany, listedDay, listedStatus, notProof, whatIsKept } from '../provider-model-list'
+import { gatewaysServing, listCompany, listedDay, listedStatus, notProof, whatIsKept } from '../provider-model-list'
 import type { ModelEndpoint, ModelProposalDetail, ModelProposalSummary, ModelProvider } from '../types'
 import { ErrorState } from './AsyncState'
 import { Fact } from './DiscoveryFact'
@@ -98,9 +98,7 @@ export function ListReadingSwitch({ endpoint, company, on, role, hint, terms, ch
 
 /** A listed or declared model's source, its place on the list, and whether it's published. */
 export function ListedModelFacts({ item, provider }: { item: ModelProposalSummary; provider: ModelProvider }) {
-  // A model's row can have several declared IDs, each published on the same gateway.
-  const applied = new Set(item.publications.filter(publication => publication.appliedApiRecorded)
-    .map(publication => publication.gatewayId)).size
+  const applied = gatewaysServing(item)
   const { state, label, detail } = listedStatus(item, provider)
   return <>
     <td><span className={styles.sources}>

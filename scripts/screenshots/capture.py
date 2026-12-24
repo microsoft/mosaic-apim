@@ -129,6 +129,9 @@ RESOURCE_NAMES = [
     "Fictional Bedrock East",
     "Fictional Bedrock West",
     "Fictional Claude release",
+    "Plant vLLM",
+    "Claude research",
+    "Claude for Government",
 ]
 
 # JavaScript regular expressions, matched case-insensitively against every visible text node and
@@ -1157,6 +1160,9 @@ def _review_declared_release(
             },
         })
     page.reload()
+    # The page opens the first published model. On a phone, its details hide the list.
+    if page.viewport_size and page.viewport_size["width"] <= 640:
+        page.get_by_role("button", name="Back to list", exact=True).click()
     click_button(publication_name)(page)
     selected = page.get_by_role("region", name="Published model details", exact=True).filter(
         has=page.get_by_role("heading", name=publication_name, exact=True)
@@ -2004,7 +2010,7 @@ SHOTS: list[Shot] = [
             fill_textbox("Try a value", "United Kingdom"),
             wait_for_text("united-kingdom"),
         ),
-        height=1250,
+        height=1390,
     ),
     Shot(
         "console-cost-center-detail",
@@ -2663,7 +2669,7 @@ SHOTS: list[Shot] = [
         height=1100,
     ),
     # Tall enough for the budget banner, the figures, the daily trend, and the last 24 hours.
-    Shot("portal-usage", "portal", "/usage", "light", "Busiest resource", height=1400),
+    Shot("portal-usage", "portal", "/usage", "light", "Busiest resource", height=1700),
     Shot(
         "portal-usage-resources",
         "portal",
@@ -2672,7 +2678,7 @@ SHOTS: list[Shot] = [
         "By resource",
         # Each of Megan's cost centers' totals this month, then her own usage by resource.
         actions=(),
-        height=1240,
+        height=1900,
     ),
     Shot(
         "portal-usage-breakdowns",
@@ -2835,7 +2841,7 @@ SHOTS: list[Shot] = [
     # A model server on the same network. The gateway's page, below, lists the approval.
     Shot(
         "console-register-self-hosted", "console", "/models?register=1", "light",
-        "Register model endpoint", actions=(_register_private_server,), height=1900,
+        "Register model endpoint", actions=(_register_private_server,), height=1300,
     ),
     Shot(
         "console-self-hosted-model-review", "console", "/models?tab=published", "light",

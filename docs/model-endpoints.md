@@ -207,8 +207,8 @@ Each row is one exact version, and its facts are kept apart because none implies
 | --- | --- | --- |
 | Provider catalog | The account's catalog | That there is quota or capacity to deploy it |
 | Azure deployment | The account's deployments | That a gateway serves it |
-| Publication | MOSAIC's record of applied publications, and pools with a member on the deployment | That anyone has a grant |
-| Caller access | An applied publication or pool exists, so grants decide | That a particular person can call it |
+| Publication | MOSAIC's record of the gateways that serve the version, through an applied publication or a pool. A pool counts once an apply has finished, while it has a member on the deployment that isn't drained. **In pool** names every pool with a member on it, applied or not | That anyone has a grant |
+| Caller access | A gateway serves it, so grants decide | That a particular person can call it |
 
 The first complete read is the baseline. Later reads mark versions as new, changed or no longer
 listed. **New** and **changed** labels stay on in later reads, so a version you haven't looked at
