@@ -185,10 +185,57 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
             conflict_message="The gateway changed while MOSAIC was recording observations",
         )
 
+    async def delete_gateway_records(
+        self, tenant_id: str, gateway_id: str, *, limit: int
+    ) -> int:
+        query = (
+            "SELECT TOP @limit c.id FROM c "
+            "WHERE c.tenantId = @tenantId AND c.gatewayId = @gatewayId"
+        )
+        parameters: list[dict[str, Any]] = [
+            {"name": "@tenantId", "value": tenant_id},
+            {"name": "@gatewayId", "value": gateway_id},
+            {"name": "@limit", "value": limit},
+        ]
+        observed = self._observed.query_items(
+            query=query, parameters=parameters, partition_key=tenant_id
+        )
+        if found := [item["id"] async for item in observed]:
+            return await self._delete_all(self._observed, tenant_id, found)
+        # Publish runs share this container, so sync runs are asked for by type.
+        runs = self._sync.query_items(
+            query=f"{query} AND c.entityType = @entityType",
+            parameters=[*parameters, {"name": "@entityType", "value": "gatewaySyncRun"}],
+            partition_key=tenant_id,
+        )
+        if found := [item["id"] async for item in runs]:
+            return await self._delete_all(self._sync, tenant_id, found)
+        # Adopted records outlive a sync but not the gateway they describe.
+        adopted = [
+            *await self.list_model_apis(tenant_id, gateway_id=gateway_id),
+            *await self.list_mcp_servers(tenant_id, gateway_id=gateway_id),
+            *await self.list_governed_apis(tenant_id, gateway_id=gateway_id),
+            *await self.list_publications(tenant_id, gateway_id=gateway_id),
+            *await self.list_mcp_publications(tenant_id, gateway_id=gateway_id),
+            *await self.list_model_pools(tenant_id, gateway_id=gateway_id),
+        ]
+        ids = [record.id for record in adopted[:limit]]
+        return await self._delete_all(self._desired, tenant_id, ids)
+
+    @staticmethod
+    async def _delete_all(container: ContainerProxy, tenant_id: str, ids: list[str]) -> int:
+        for item_id in ids:
+            try:
+                await container.delete_item(item=item_id, partition_key=tenant_id)
+            except exceptions.CosmosResourceNotFoundError:
+                continue
+        return len(ids)
+
     async def delete_gateway(self, gateway: Gateway, audit_event: AuditEvent) -> None:
-        await self.delete_observed_for_gateway(gateway.tenant_id, gateway.id)
-        await self._delete_sync_runs(gateway.tenant_id, gateway.id)
-        await self._delete_adopted(gateway.tenant_id, gateway.id)
+        while await self.delete_gateway_records(
+            gateway.tenant_id, gateway.id, limit=OBSERVED_DELETE_BATCH
+        ):
+            pass
         await self._mutate(
             gateway,
             gateway.id,
@@ -196,34 +243,6 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
             "delete",
             conflict_message="The gateway changed; reload it and try again",
         )
-
-    async def _delete_adopted(self, tenant_id: str, gateway_id: str) -> None:
-        """Adopted records outlive a sync but not the gateway they describe."""
-
-        adopted: list[str] = [
-            item.id for item in await self.list_model_apis(tenant_id, gateway_id=gateway_id)
-        ]
-        adopted.extend(
-            item.id for item in await self.list_mcp_servers(tenant_id, gateway_id=gateway_id)
-        )
-        adopted.extend(
-            item.id for item in await self.list_governed_apis(tenant_id, gateway_id=gateway_id)
-        )
-        adopted.extend(
-            item.id for item in await self.list_publications(tenant_id, gateway_id=gateway_id)
-        )
-        adopted.extend(
-            item.id
-            for item in await self.list_mcp_publications(tenant_id, gateway_id=gateway_id)
-        )
-        adopted.extend(
-            item.id for item in await self.list_model_pools(tenant_id, gateway_id=gateway_id)
-        )
-        for item_id in adopted:
-            try:
-                await self._desired.delete_item(item=item_id, partition_key=tenant_id)
-            except exceptions.CosmosResourceNotFoundError:
-                continue
 
     async def save_sync_run(self, run: GatewaySyncRun) -> GatewaySyncRun:
         await self._sync.upsert_item(self._document(run))
@@ -264,19 +283,33 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
         runs.sort(key=lambda run: run.started_at, reverse=True)
         return runs[:limit]
 
+    async def latest_ended_sync_run(
+        self, tenant_id: str, gateway_id: str
+    ) -> GatewaySyncRun | None:
+        items = self._sync.query_items(
+            query=(
+                "SELECT TOP 1 * FROM c WHERE c.tenantId = @tenantId "
+                "AND c.entityType = @entityType AND c.gatewayId = @gatewayId "
+                "AND c.status != @running ORDER BY c.startedAt DESC"
+            ),
+            parameters=[
+                {"name": "@tenantId", "value": tenant_id},
+                {"name": "@entityType", "value": "gatewaySyncRun"},
+                {"name": "@gatewayId", "value": gateway_id},
+                {"name": "@running", "value": GatewaySyncStatus.RUNNING.value},
+            ],
+            partition_key=tenant_id,
+        )
+        async for item in items:
+            return self._model(GatewaySyncRun, item)
+        return None
+
     async def list_unfinished_sync_runs(self, tenant_id: str) -> list[GatewaySyncRun]:
         return await self._query_sync_runs(
             tenant_id,
             " AND c.status = @status",
             [{"name": "@status", "value": GatewaySyncStatus.RUNNING.value}],
         )
-
-    async def _delete_sync_runs(self, tenant_id: str, gateway_id: str) -> None:
-        for run in await self.list_sync_runs(tenant_id, gateway_id, limit=1000):
-            try:
-                await self._sync.delete_item(item=run.id, partition_key=tenant_id)
-            except exceptions.CosmosResourceNotFoundError:
-                continue
 
     async def replace_observed(
         self,
@@ -382,6 +415,16 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
         await self._mutate(model_api, None, audit_event, "upsert")
         return model_api
 
+    async def replace_model_api(self, model_api: ModelApi, audit_event: AuditEvent) -> ModelApi:
+        await self._mutate(
+            model_api,
+            None,
+            audit_event,
+            "replace",
+            conflict_message="The model API changed; reload it and try again",
+        )
+        return model_api
+
     async def delete_model_api(self, model_api: ModelApi, audit_event: AuditEvent) -> None:
         await self._mutate(
             model_api,
@@ -405,6 +448,18 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
         await self._mutate(mcp_server, None, audit_event, "upsert")
         return mcp_server
 
+    async def replace_mcp_server(
+        self, mcp_server: McpServer, audit_event: AuditEvent
+    ) -> McpServer:
+        await self._mutate(
+            mcp_server,
+            None,
+            audit_event,
+            "replace",
+            conflict_message="The MCP server changed; reload it and try again",
+        )
+        return mcp_server
+
     async def delete_mcp_server(self, mcp_server: McpServer, audit_event: AuditEvent) -> None:
         await self._mutate(
             mcp_server,
@@ -422,7 +477,7 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
         return sorted(items, key=lambda item: item.display_name.casefold())
 
     async def get_governed_api(self, tenant_id: str, governed_api_id: str) -> GovernedApi | None:
-        return await self._read(GovernedApi, tenant_id, governed_api_id)
+        return await self._read(GovernedApi, tenant_id, governed_api_id, "governedApi")
 
     async def save_governed_api(
         self, governed_api: GovernedApi, audit_event: AuditEvent

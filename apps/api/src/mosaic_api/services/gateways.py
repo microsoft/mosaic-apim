@@ -88,7 +88,12 @@ from mosaic_api.repositories import (
     GatewayRepository,
     ModelEndpointRepository,
 )
-from mosaic_api.services.api_kinds import api_kinds_lease, governed_kinds, refuse_other_kinds
+from mosaic_api.services.api_kinds import (
+    ApiKindsLease,
+    api_kinds_lease,
+    governed_kinds,
+    refuse_other_kinds,
+)
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.environments import load_environment_catalog
 from mosaic_api.services.model_access import (
@@ -114,6 +119,8 @@ IdentityResolver = Callable[[], Awaitable[str | None]]
 STALE_RUN_MESSAGE = "The API restarted while this sync was running; its result is unknown."
 BOOTSTRAP_ACTOR = "system:bootstrap"
 BOOTSTRAP_TIMEOUT_SECONDS = 60.0
+# How many records go at a time when a gateway is removed. Each batch has one write's time limit.
+GATEWAY_REMOVAL_BATCH = 50
 
 
 def _validate_environment_key(catalog_keys: set[str], value: str) -> None:
@@ -545,9 +552,47 @@ class GatewayService:
                 "API Management resources are removed rather than orphaned.",
                 details={"modelPools": [item.display_name for item in pools]},
             )
-        await self._repository.delete_gateway(
-            gateway, self._audit(actor, "gateway.removed", gateway.id)
-        )
+        # Adopting and importing hold this too, so none can record an API of a removed gateway. It
+        # comes before anything is deleted, so a refusal leaves the gateway as it was.
+        async with api_kinds_lease(self._repository, actor.tenant_id, gateway.id) as lease:
+            await self._remove_records(actor, gateway, lease)
+
+    async def _remove_records(self, actor: Actor, gateway: Gateway, lease: ApiKindsLease) -> None:
+        """Delete everything recorded about a gateway, and the gateway itself last.
+
+        A gateway can have thousands of records, so they go in batches that each fit one leased
+        write. While the gateway's own record is there, removing it again picks up where this
+        stopped.
+        """
+
+        started = False
+        try:
+            while True:
+                async with lease.write():
+                    started = True
+                    if not await self._repository.delete_gateway_records(
+                        actor.tenant_id, gateway.id, limit=GATEWAY_REMOVAL_BATCH
+                    ):
+                        break
+            async with lease.write():
+                await self._repository.delete_gateway(
+                    await self.get_gateway(actor, gateway.id),
+                    self._audit(actor, "gateway.removed", gateway.id),
+                )
+        except Exception as error:
+            if not started:
+                raise
+            logger.warning(
+                "gateway_removal_unfinished",
+                gateway_id=gateway.id,
+                error_type=type(error).__name__,
+                exc_info=not isinstance(error, ConflictError),
+            )
+            raise ConflictError(
+                f"MOSAIC stopped before it finished removing {gateway.name}. Some of what it "
+                "recorded about the gateway may be gone. Remove it again to finish.",
+                details={"reason": "removalUnfinished", "gatewayId": gateway.id},
+            ) from error
 
     async def preflight(self, actor: Actor, gateway_id: str) -> Gateway:
         gateway = await self.get_gateway(actor, gateway_id)
@@ -1094,13 +1139,13 @@ class GatewayService:
                     await stack.enter_async_context(
                         publication_lock(self._repository, actor.tenant_id, publication.id)
                     )
-            await stack.enter_async_context(
+            lease = await stack.enter_async_context(
                 api_kinds_lease(self._repository, actor.tenant_id, gateway_id)
             )
-            return await self._import_model_apis(actor, gateway_id, request)
+            return await self._import_model_apis(actor, gateway_id, request, lease)
 
     async def _import_model_apis(
-        self, actor: Actor, gateway_id: str, request: ImportRequest
+        self, actor: Actor, gateway_id: str, request: ImportRequest, lease: ApiKindsLease
     ) -> list[ModelApi]:
         await self._synced_gateway(actor, gateway_id)
         observed = await self._repository.list_observed(
@@ -1153,12 +1198,9 @@ class GatewayService:
                 imported_from_snapshot_id=api.snapshot_id,
                 imported_by=actor.object_id,
             )
-            imported.append(
-                await self._repository.save_model_api(
-                    record,
-                    self._audit(actor, "modelApi.imported", record.id, resource_type="modelApi"),
-                )
-            )
+            event = self._audit(actor, "modelApi.imported", record.id, resource_type="modelApi")
+            async with lease.write():
+                imported.append(await self._repository.save_model_api(record, event))
         logger.info(
             "model_apis_imported",
             gateway_id=gateway_id,
@@ -1180,13 +1222,13 @@ class GatewayService:
                     await stack.enter_async_context(
                         publication_lock(self._repository, actor.tenant_id, publication.id)
                     )
-            await stack.enter_async_context(
+            lease = await stack.enter_async_context(
                 api_kinds_lease(self._repository, actor.tenant_id, gateway_id)
             )
-            return await self._import_mcp_servers(actor, gateway_id, request)
+            return await self._import_mcp_servers(actor, gateway_id, request, lease)
 
     async def _import_mcp_servers(
-        self, actor: Actor, gateway_id: str, request: ImportRequest
+        self, actor: Actor, gateway_id: str, request: ImportRequest, lease: ApiKindsLease
     ) -> list[McpServer]:
         await self._synced_gateway(actor, gateway_id)
         observed = await self._repository.list_observed(
@@ -1227,12 +1269,9 @@ class GatewayService:
                 publication_id=existing_server.publication_id if existing_server else None,
                 imported_by=actor.object_id,
             )
-            imported.append(
-                await self._repository.save_mcp_server(
-                    record,
-                    self._audit(actor, "mcpServer.imported", record.id, resource_type="mcpServer"),
-                )
-            )
+            event = self._audit(actor, "mcpServer.imported", record.id, resource_type="mcpServer")
+            async with lease.write():
+                imported.append(await self._repository.save_mcp_server(record, event))
         logger.info(
             "mcp_servers_imported",
             gateway_id=gateway_id,
@@ -1324,7 +1363,7 @@ class GatewayService:
                 "updated_at": utc_now(),
             }
         )
-        return await self._repository.save_model_api(
+        return await self._repository.replace_model_api(
             updated,
             self._audit(actor, "modelApi.catalogUpdated", updated.id, resource_type="modelApi"),
         )
@@ -1343,7 +1382,7 @@ class GatewayService:
                 "updated_at": utc_now(),
             }
         )
-        return await self._repository.save_mcp_server(
+        return await self._repository.replace_mcp_server(
             updated,
             self._audit(actor, "mcpServer.catalogUpdated", updated.id, resource_type="mcpServer"),
         )
