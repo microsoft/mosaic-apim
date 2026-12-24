@@ -163,7 +163,7 @@ it('shows a pool that already serves the deployment, and filters versions', asyn
   const pooled = {
     ...proposal, id: 'pooled', change: 'unchanged' as const, deploymentStatus: 'observed' as const,
     model: { ...proposal.model, modelName: 'o3-mini' }, deployments: [{ name: 'o3', provisioningState: 'Succeeded' }],
-    pools: [{ id: 'pool', displayName: 'Shared chat', gatewayId: 'gw_dev', drained: false, appliedBackendRecorded: true }],
+    pools: [{ id: 'pool', displayName: 'Shared chat', gatewayId: 'gw_dev', drained: false, servesModel: true }],
   }
   api.listModelProposals.mockResolvedValue({
     supported: true, latestAttempt: evidence, lastComplete: evidence, evidenceCurrent: true, items: [proposal, pooled],
@@ -171,9 +171,29 @@ it('shows a pool that already serves the deployment, and filters versions', asyn
   openWorkbench()
   expect(await screen.findByText('In pool Shared chat')).toBeVisible()
   expect(screen.getByText('By existing grants')).toBeVisible()
+  expect(screen.getByText('Applied on 1 gateway')).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'New or changed (1)' }))
   expect(screen.queryByText('o3-mini')).not.toBeInTheDocument()
   expect(screen.getByRole('button', versionRow)).toBeVisible()
+})
+
+it("gives no access through a pool that doesn't serve the version yet, and counts a gateway once", async () => {
+  const pool = { id: 'pool', displayName: 'Shared chat', gatewayId: 'gw_dev', drained: false, servesModel: false }
+  const published = (deploymentName: string) => ({ gatewayId: 'gw_dev', deploymentName, status: 'applied', appliedApiRecorded: true })
+  const open = (changes: object) => {
+    cleanup()
+    api.listModelProposals.mockResolvedValue({
+      supported: true, latestAttempt: evidence, lastComplete: evidence, evidenceCurrent: true,
+      items: [{ ...proposal, deploymentStatus: 'observed' as const, deployments: [{ name: 'o3', provisioningState: 'Succeeded' }], ...changes }],
+    })
+    openWorkbench()
+  }
+  open({ pools: [pool] })
+  expect(await screen.findByText('In pool Shared chat')).toBeVisible()
+  expect(screen.getByText('Not published')).toBeVisible()
+  expect(screen.getByText('No access')).toBeVisible()
+  open({ pools: [{ ...pool, servesModel: true }], publications: [published('o3'), published('o3-second')] })
+  expect(await screen.findByText('Applied on 1 gateway')).toBeVisible()
 })
 
 it('labels historical evidence after a partial scan and blocks saving', async () => {
@@ -579,7 +599,7 @@ describe('AWS Bedrock, read with the role that renews its key', () => {
     ['OpenAI', () => ({ ...bedrock({ ...on, roleArn: null }, SONNET), provider: 'openAi' as const, endpoint: 'https://api.openai.com/' })],
   ])("counts a gateway that serves the model only through a pool on %s's list", async (_, registered) => {
     const pool = (gatewayId: string, changes = {}) => ({
-      id: `pool_${gatewayId}`, displayName: `Pool ${gatewayId}`, gatewayId, drained: false, appliedBackendRecorded: true, ...changes,
+      id: `pool_${gatewayId}`, displayName: `Pool ${gatewayId}`, gatewayId, drained: false, servesModel: true, ...changes,
     })
     const open = (overrides: Partial<ModelProposalDetail>) => {
       cleanup()
@@ -596,8 +616,8 @@ describe('AWS Bedrock, read with the role that renews its key', () => {
       publications: [{ gatewayId: 'gateway_a', deploymentName: SONNET, status: 'applied', appliedApiRecorded: true }],
     })
     expect(await screen.findByText('Applied on 2 gateways')).toBeVisible()
-    // A pool that isn't applied, or no longer sends the model any calls, serves nothing.
-    open({ pools: [pool('gateway_a', { appliedBackendRecorded: false }), pool('gateway_b', { drained: true })] })
+    // The API says a pool serves nothing until an apply finishes, and once this deployment is drained.
+    open({ pools: [pool('gateway_a', { servesModel: false }), pool('gateway_b', { drained: true, servesModel: false })] })
     expect(await screen.findByText('Not published')).toBeVisible()
   })
 
