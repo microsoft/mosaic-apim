@@ -516,7 +516,8 @@ describe('AWS Bedrock, read with the role that renews its key', () => {
     expect(profiles.queryByText(/You declared the model's own ID/)).not.toBeInTheDocument()
     // The whole ARN, as in the confirmation.
     expect(screen.getByText(/us-west-2 · read with AWS role/)).toHaveTextContent(ROLE)
-    expect(screen.getByText(/AWS says requests to this model fail after .*2027/)).toBeVisible()
+    // AWS gives a moment and MOSAIC keeps its day, so requests can already fail on that day.
+    expect(screen.getByText(/end of life is .*14.*2027 \(UTC\)\. Requests to it can fail on or after that day/)).toBeVisible()
   })
 
   it("doesn't call a model that left the list current", async () => {
@@ -570,6 +571,34 @@ describe('AWS Bedrock, read with the role that renews its key', () => {
     cleanup()
     row(published(ids[0], 'gateway_a'), published(ids[1], 'gateway_b'))
     expect(await screen.findByText('Applied on 2 gateways')).toBeVisible()
+  })
+
+  it.each([
+    ['AWS', () => bedrock(on, SONNET)],
+    ['Anthropic', () => ({ ...bedrock({ ...on, roleArn: null }, SONNET), provider: 'anthropic' as const, endpoint: 'https://api.anthropic.com/' })],
+    ['OpenAI', () => ({ ...bedrock({ ...on, roleArn: null }, SONNET), provider: 'openAi' as const, endpoint: 'https://api.openai.com/' })],
+  ])("counts a gateway that serves the model only through a pool on %s's list", async (_, registered) => {
+    const pool = (gatewayId: string, changes = {}) => ({
+      id: `pool_${gatewayId}`, displayName: `Pool ${gatewayId}`, gatewayId, drained: false, appliedBackendRecorded: true, ...changes,
+    })
+    const open = (overrides: Partial<ModelProposalDetail>) => {
+      cleanup()
+      show(model(SONNET, { deployments: [{ name: SONNET, provisioningState: null }], publications: [], ...overrides }))
+      renews(ROLE)
+      openWorkbench(registered())
+    }
+    open({ pools: [pool('gateway_a')] })
+    expect(await screen.findByText('Applied on 1 gateway')).toBeVisible()
+    expect(screen.getByText('In pool Pool gateway_a')).toBeVisible()
+    // Its own publication on the same gateway isn't another gateway.
+    open({
+      pools: [pool('gateway_a'), pool('gateway_b')],
+      publications: [{ gatewayId: 'gateway_a', deploymentName: SONNET, status: 'applied', appliedApiRecorded: true }],
+    })
+    expect(await screen.findByText('Applied on 2 gateways')).toBeVisible()
+    // A pool that isn't applied, or no longer sends the model any calls, serves nothing.
+    open({ pools: [pool('gateway_a', { appliedBackendRecorded: false }), pool('gateway_b', { drained: true })] })
+    expect(await screen.findByText('Not published')).toBeVisible()
   })
 
   it("doesn't call the model's own ID a profile", async () => {
