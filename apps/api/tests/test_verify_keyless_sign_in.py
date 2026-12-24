@@ -1,0 +1,429 @@
+"""The keyless sign-in proof script, against a pretend gateway, Entra and Anthropic.
+
+The pretend gateway follows the policies the script wrote, step by step. A pass shows that the
+script measures what it says and cleans up. It isn't evidence about a real gateway or Anthropic.
+"""
+
+import base64
+import hashlib
+import importlib
+import json
+import re
+import sys
+import xml.etree.ElementTree as ET
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+from apim_double import (
+    APIM_PRINCIPAL_ID,
+    CONTRIBUTOR_PERMISSIONS,
+    RESOURCE_ID,
+    FakeApim,
+    FakeCredential,
+)
+from conftest import build_arm_client
+from json_net import Steps, run_expressions
+from mosaic_api.domain import ApimResourceId
+from mosaic_api.integrations.access_policy import render_governed_policy
+from mosaic_api.integrations.anthropic_federation import SIGN_IN_REFUSED_BODY, TOKEN_URL
+from mosaic_api.integrations.token_exchange import KEEP_VARIABLE, SUBJECT_VARIABLE
+from pydantic import SecretStr
+
+# The pytest console entry point doesn't put the repository root on sys.path.
+sys.path.append(str(Path(__file__).parents[3]))
+proof_module = importlib.import_module("scripts.verify_keyless_sign_in")
+guard_module = importlib.import_module("scripts.proof_guard")
+
+RUN = "0a1b2c3d"
+NAMES = proof_module.Names(RUN)
+MODEL = "claude-fictional-1"
+RULE, OTHER_RULE = "fdrl_01Covers", "fdrl_01Another"
+ORGANIZATION = "00000000-1111-2222-3333-444444444444"
+AUDIENCE = "api://00000000-1111-2222-3333-555555555555"
+USER_ASSIGNED = "99999999-8888-7777-6666-555555555555"
+ARGUMENTS = [
+    "--gateway", RESOURCE_ID, "--organization-id", ORGANIZATION, "--rule-id", RULE,
+    "--audience", AUDIENCE, "--model", MODEL,
+]
+BOTH = {
+    "type": "SystemAssigned, UserAssigned",
+    "principalId": APIM_PRINCIPAL_ID,
+    "userAssignedIdentities": {"/fictional": {"principalId": USER_ASSIGNED}},
+}
+
+
+def _hash(text: str) -> str:
+    return base64.b64encode(hashlib.sha256(text.encode()).digest()).decode()
+
+
+def _entra_token(holder: str, number: int) -> str:
+    claims = base64.urlsafe_b64encode(json.dumps({"oid": holder, "n": number}).encode()).decode()
+    return f"eyJhbGciOiJub25lIn0.{claims.rstrip('=')}.signature"
+
+
+class PretendGateway(httpx.AsyncBaseTransport):
+    """Follows the sign-in in the policies the script wrote. ``broken`` names what it gets wrong."""
+
+    def __init__(self, apim: FakeApim, broken: str = "", *, lasts: int = 60) -> None:
+        self.apim, self.broken, self.lasts = apim, broken, lasts
+        self.now = 0.0
+        self.cache: dict[str, tuple[str, float]] = {}
+        # When each of Anthropic's tokens expires, and the Entra tokens it has already traded.
+        self.issued: dict[str, float] = {}
+        self.traded: list[str] = []
+        self.billed = 0
+        self.missing = 2
+
+    async def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+    def _policy(self, name: str) -> ET.Element:
+        value = self.apim.written[f"apis/{name}/policies/policy"]["properties"]["value"]
+        return ET.fromstring(value)
+
+    def _exchange(self, inbound: ET.Element) -> tuple[str, dict[str, Any]] | httpx.Response:
+        """The token to send and what the witness says, or the answer that ends the call."""
+
+        lookup = inbound.find("cache-lookup-value")
+        assert lookup is not None
+        key = lookup.attrib["key"]
+        token, until = self.cache.get(key, ("", 0.0))
+        if token and (self.now < until or self.broken == "stale") and self.broken != "uncached":
+            return token, {"signedIn": False}
+        # Azure gives the same token again for hours.
+        number = len(self.traded) if self.broken == "new subject" else 0
+        holder = USER_ASSIGNED if self.broken == "other identity" else APIM_PRINCIPAL_ID
+        subject = _entra_token(holder, number)
+        body = inbound.findtext(".//send-request/set-body") or ""
+        assert inbound.findtext(".//send-request/set-url") == TOKEN_URL
+        refused = RULE not in body or (self.broken == "once" and subject in self.traded)
+        if refused and self.broken != "covers all":
+            headers = {"request-id": "req_1"} if self.broken == "leaks headers" else {}
+            text = '{"error":"invalid_grant"}' if self.broken == "leaks" else SIGN_IN_REFUSED_BODY
+            return httpx.Response(502, text=text, headers=headers)
+        self.traded.append(subject)
+        token = f"sk-ant-oat01-{len(self.issued)}"
+        self.issued[token] = self.now + self.lasts
+        keep = max(self.lasts // 2 if self.lasts < 600 else self.lasts - 300, 30)
+        self.cache[key] = (token, self.now + keep)
+        return token, {
+            "signedIn": True, "holder": holder, "subject": _hash(subject), "keep": keep,
+        }
+
+    def _anthropic(self, token: str, path: str, sent: dict[str, Any]) -> httpx.Response:
+        if self.issued.get(token, 0.0) <= self.now:
+            return httpx.Response(401, json={"type": "error"})
+        if path.endswith("/count_tokens"):
+            return httpx.Response(200, json={"input_tokens": 9})
+        self.billed += 1
+        if self.broken == "no answer":
+            return httpx.Response(200, json={"type": "error"})
+        if sent.get("stream"):
+            return httpx.Response(200, text='event: message_stop\ndata: {"type":"message_stop"}\n')
+        return httpx.Response(200, json={"type": "message", "usage": {"output_tokens": 3}})
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        name, _, path = request.url.path.strip("/").partition("/")
+        if self.missing:
+            self.missing -= 1
+            return httpx.Response(404 if self.missing else 401)
+        assert request.headers["Ocp-Apim-Subscription-Key"] == f"key of {name}-caller"
+        policy, sent = self._policy(name), json.loads(await request.aread())
+        assert sent["model"] == MODEL
+        inbound = policy.find("inbound")
+        assert inbound is not None
+        signed_in = self._exchange(inbound)
+        if isinstance(signed_in, httpx.Response):
+            return signed_in
+        token, witness = signed_in
+        url = self.apim.written[f"backends/{name}"]["properties"]["url"]
+        if url == "https://api.anthropic.com/v1":
+            return self._anthropic(token, path, sent)
+        assert url.endswith(f"/{NAMES.echo}/v1")
+        credential = f"Bearer {token}"
+        if self.broken == "entra":
+            credential = f"Bearer {self.traded[-1]}"
+        headers = ["Host", "Content-Type", "Authorization", "anthropic-version"]
+        if self.broken == "forwards":
+            headers.append("X-Api-Key")
+        assert policy.find(f"outbound/set-header[@name='{proof_module.WITNESS}']") is not None
+        return httpx.Response(
+            200,
+            json={
+                "kind": "entra" if self.broken == "entra" else "anthropic",
+                "credential": _hash(credential),
+                "headers": headers,
+                "query": request.url.query.decode() if self.broken == "forwards query" else "",
+            },
+            headers={proof_module.WITNESS: json.dumps(witness)},
+        )
+
+
+class FakeKeys:
+    def __init__(self, *_args: object) -> None:
+        pass
+
+    async def read_key(self, subscription: str, _api: str, _which: str) -> SecretStr:
+        return SecretStr(f"key of {subscription}")
+
+
+@asynccontextmanager
+async def _credential() -> AsyncIterator[FakeCredential]:
+    yield FakeCredential()
+
+
+async def _run(
+    monkeypatch: pytest.MonkeyPatch,
+    folder: Path,
+    apim: FakeApim,
+    gateway: PretendGateway,
+    *options: str,
+) -> tuple[int, dict[str, Any]]:
+    client, path = httpx.AsyncClient(transport=gateway), folder / "report.json"
+    monkeypatch.setattr(proof_module, "HeldCredential", _credential)
+    monkeypatch.setattr(proof_module, "ArmClient", lambda _credential: build_arm_client(apim))
+    # Its own client only: the fake API Management is called through another.
+    calls = SimpleNamespace(
+        AsyncClient=lambda **_options: client, HTTPError=httpx.HTTPError, Response=httpx.Response
+    )
+    monkeypatch.setattr(proof_module, "httpx", calls)
+    monkeypatch.setattr(proof_module, "asyncio", SimpleNamespace(sleep=gateway.sleep))
+    monkeypatch.setattr(proof_module, "time", SimpleNamespace(monotonic=lambda: gateway.now))
+    monkeypatch.setattr(proof_module, "ApimCredentialClient", FakeKeys)
+    monkeypatch.setattr(proof_module, "new_run", lambda: RUN)
+    code = await proof_module.run(
+        proof_module.parse([*ARGUMENTS, *options, "--run", "--report", str(path)])
+    )
+    return code, json.loads(path.read_text(encoding="utf-8"))
+
+
+def _gateway(broken: str = "", *, lasts: int = 60) -> tuple[FakeApim, PretendGateway]:
+    apim = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)
+    apim.identity = BOTH
+    return apim, PretendGateway(apim, broken, lasts=lasts)
+
+
+def _left(apim: FakeApim) -> list[str]:
+    # The fake keeps a deleted API's operations, which API Management deletes with it.
+    return [
+        path for path in apim.written
+        if proof_module.PREFIX in path and "/operations/" not in path
+    ]
+
+
+async def test_a_whole_run_confirms_every_check_and_leaves_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    apim, gateway = _gateway()
+
+    code, report = await _run(monkeypatch, tmp_path, apim, gateway, "--other-rule-id", OTHER_RULE)
+
+    assert report["checks"] == dict.fromkeys(proof_module.CHECKS, "confirmed"), report["steps"]
+    assert code == 0
+    assert report["removed"] and report["heldTheGateway"] and report["otherListedItemsUnchanged"]
+    assert _left(apim) == []
+    held = f"namedValues/{guard_module.MARKER}"
+    assert (apim.writes[0], apim.writes[-1]) == (("PUT", held), ("DELETE", held))
+    # What the help says it costs.
+    assert gateway.billed == 2
+    # Neither what it prints nor its report holds a token, a digest or an ID.
+    said = capsys.readouterr().out + json.dumps(report)
+    for private in (
+        "sk-ant-", "eyJ", _hash(gateway.traded[0]), APIM_PRINCIPAL_ID, USER_ASSIGNED,
+        ORGANIZATION, AUDIENCE, RULE, OTHER_RULE, RESOURCE_ID, "gateway.example", "key of",
+    ):
+        assert private not in said, private
+
+
+@pytest.mark.parametrize(
+    ("broken", "check", "says"),
+    [
+        ("other identity", proof_module.SIGNS_IN, "another identity"),
+        ("no answer", proof_module.SIGNS_IN, "isn't a message"),
+        ("entra", proof_module.ONLY_TOKEN, "of kind entra"),
+        ("forwards", proof_module.ONLY_TOKEN, "x-api-key"),
+        ("forwards query", proof_module.ONLY_TOKEN, "in the address"),
+        ("uncached", proof_module.ONLY_TOKEN, "each signed in"),
+        ("once", proof_module.AGAIN, "502"),
+        ("stale", proof_module.AGAIN, "still used the token"),
+        ("covers all", proof_module.NOT_COVERED, "not 502"),
+        ("leaks", proof_module.NOT_COVERED, "another body"),
+        ("leaks headers", proof_module.NOT_COVERED, "request-id"),
+    ],
+)
+async def test_a_gateway_that_gets_one_thing_wrong_fails_its_check(
+    broken: str, check: str, says: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    apim, gateway = _gateway(broken)
+
+    code, report = await _run(monkeypatch, tmp_path, apim, gateway, "--other-rule-id", OTHER_RULE)
+
+    assert (code, report["checks"][check]) == (1, "failed"), report["steps"]
+    failed = [step for step in report["steps"] if step["result"] == "failed"]
+    assert any(step["check"] == check and says in step["detail"] for step in failed), failed
+    assert _left(apim) == []
+
+
+@pytest.mark.parametrize(
+    ("case", "check", "says"),
+    [
+        ("one identity", proof_module.SIGNS_IN, "the only one this gateway has"),
+        ("long token", proof_module.AGAIN, "Use a rule whose tokens last"),
+        ("new subject", proof_module.AGAIN, "a new Entra token"),
+        ("no other rule", proof_module.NOT_COVERED, ""),
+    ],
+)
+async def test_what_a_run_cant_show_is_not_a_pass_or_a_failure(
+    case: str, check: str, says: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    apim, gateway = _gateway(case, lasts=3600 if case == "long token" else 60)
+    if case == "one identity":
+        apim.identity = {"type": "SystemAssigned", "principalId": APIM_PRINCIPAL_ID}
+    options = [] if case == "no other rule" else ["--other-rule-id", OTHER_RULE]
+
+    code, report = await _run(monkeypatch, tmp_path, apim, gateway, *options)
+
+    expected = dict.fromkeys(proof_module.CHECKS, "confirmed")
+    assert (code, report["checks"]) == (1, {**expected, check: "notRun"}), report["steps"]
+    assert says in " ".join(step["detail"] for step in report["steps"] if step["check"] == check)
+
+
+async def test_a_policy_the_gateway_wont_save_stops_the_run_and_is_removed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    apim, gateway = _gateway()
+    apim.fail_write(f"apis/{NAMES.model(proof_module.SEEN)}/policies/policy", 400)
+
+    code, report = await _run(monkeypatch, tmp_path, apim, gateway)
+
+    assert (code, report["checks"][proof_module.SIGNS_IN]) == (1, "failed")
+    assert (gateway.traded, _left(apim)) == ([], [])
+
+
+async def test_without_run_it_only_reads(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    apim, _ = _gateway()
+    monkeypatch.setattr(proof_module, "HeldCredential", _credential)
+    monkeypatch.setattr(proof_module, "ArmClient", lambda _credential: build_arm_client(apim))
+
+    assert await proof_module.run(proof_module.parse(ARGUMENTS)) == 0
+    assert apim.writes == [] and "a user-assigned one too" in capsys.readouterr().out
+
+    apim.identity = {"type": "UserAssigned", "userAssignedIdentities": {}}
+    with pytest.raises(proof_module.ProofFailed, match="no system-assigned identity"):
+        await proof_module.run(proof_module.parse(ARGUMENTS))
+
+
+async def test_a_cut_off_run_is_removed_with_only_its_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    apim, _ = _gateway()
+    arm, resource = build_arm_client(apim), ApimResourceId.parse(RESOURCE_ID)
+    fixture = proof_module.Fixture(arm, resource, NAMES)
+    await guard_module.RunGuard(arm, resource, RUN, proof_module.WHAT).start(fixture.begin)
+    await fixture.create_echo()
+    settings = proof_module.settings_from(proof_module.parse(ARGUMENTS))
+    for kind in settings.kinds:
+        await fixture.create_model("https://gateway.example.com", settings, kind)
+    monkeypatch.setattr(proof_module, "HeldCredential", _credential)
+    monkeypatch.setattr(proof_module, "ArmClient", lambda _credential: build_arm_client(apim))
+
+    def remove(run: str) -> Any:
+        return proof_module.run(proof_module.parse(["--gateway", RESOURCE_ID, "--remove", run]))
+
+    with pytest.raises(proof_module.ProofFailed, match="Another run's items"):
+        await fixture.require_untouched_gateway()
+    with pytest.raises(guard_module.GatewayBusy, match=RUN):
+        await remove("ffffffff")
+    assert _left(apim) != []
+    assert await remove(RUN) == 0
+    assert _left(apim) == [] and f"namedValues/{guard_module.MARKER}" not in apim.written
+
+
+def test_the_model_that_calls_anthropic_has_exactly_mosaics_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rendered = []
+
+    def render(*args: Any) -> Any:
+        rendered.append(render_governed_policy(*args))
+        return rendered[-1]
+
+    monkeypatch.setattr(proof_module, "render_governed_policy", render)
+    settings = proof_module.settings_from(proof_module.parse(ARGUMENTS))
+
+    _, real = proof_module.policies(NAMES, settings, proof_module.REAL)
+    assert real == rendered[-1].api_policy_xml
+    _, seen = proof_module.policies(NAMES, settings, proof_module.SEEN)
+    ours, theirs = ET.fromstring(seen), ET.fromstring(rendered[-1].api_policy_xml)
+    outbound = ours.find("outbound")
+    assert outbound is not None
+    # The one difference is a header on the answer, so what was sent is what MOSAIC sends.
+    outbound.remove(outbound[-1])
+    assert ET.canonicalize(ET.tostring(ours), strip_text=True) == ET.canonicalize(
+        ET.tostring(theirs), strip_text=True
+    )
+
+
+def test_what_the_policies_say_about_a_call_when_they_run_as_csharp(tmp_path: Path) -> None:
+    token = _entra_token(APIM_PRINCIPAL_ID, 7)
+    keep = (KEEP_VARIABLE, "@(30)")
+    witness, arrived = proof_module.WITNESS_EXPRESSION, proof_module.ARRIVED_EXPRESSION
+
+    signed_in, reused, odd, anthropics, entras, none = run_expressions(
+        tmp_path,
+        [
+            Steps("{}", [keep, ("said", witness)], given={SUBJECT_VARIABLE: token}),
+            Steps("{}", [("said", witness)]),
+            Steps("{}", [keep, ("said", witness)], given={SUBJECT_VARIABLE: "not a token"}),
+            Steps(
+                "{}",
+                [("said", arrived)],
+                headers={"Authorization": "Bearer sk-ant-oat01-fictional", "X-Other": "value"},
+                query="?beta=true",
+            ),
+            Steps("{}", [("said", arrived)], headers={"Authorization": f"Bearer {token}"}),
+            Steps("{}", [("said", arrived)]),
+        ],
+    )
+
+    assert json.loads(signed_in[-1]) == {
+        "signedIn": True, "holder": APIM_PRINCIPAL_ID, "subject": _hash(token), "keep": 30,
+    }
+    assert json.loads(reused[-1]) == {"signedIn": False}
+    assert json.loads(odd[-1])["holder"] == ""
+    assert json.loads(anthropics[-1]) == {
+        "kind": "anthropic", "credential": _hash("Bearer sk-ant-oat01-fictional"),
+        "headers": ["Authorization", "X-Other"], "query": "?beta=true",
+    }
+    assert json.loads(entras[-1])["kind"] == "entra"
+    assert json.loads(none[-1])["kind"] == "none"
+    # Only digests come back, never a credential.
+    assert not re.search("sk-ant|eyJ", signed_in[-1] + anthropics[-1] + entras[-1])
+
+
+@pytest.mark.parametrize(("keep", "lasts"), [(30, 60), (299, 599), (300, 600), (3300, 3600)])
+def test_how_long_a_token_lasts_is_never_understated(keep: int, lasts: int) -> None:
+    arrival = proof_module.Arrival("anthropic", "", frozenset(), "", True, keep=keep)
+
+    assert lasts <= arrival.lasts <= lasts + 1
+
+
+@pytest.mark.parametrize(
+    "wrong", [["--rule-id", "nope"], ["--organization-id", "nope"], ["--audience", "https://a"]]
+)
+def test_settings_mosaic_would_refuse_stop_before_anything_is_read(wrong: list[str]) -> None:
+    with pytest.raises(proof_module.ProofFailed, match="Nothing was changed"):
+        proof_module.settings_from(proof_module.parse([*ARGUMENTS, *wrong]))
+
+
+def test_only_a_removal_can_leave_out_the_settings() -> None:
+    with pytest.raises(SystemExit):
+        proof_module.parse(["--gateway", RESOURCE_ID, "--run"])
+    with pytest.raises(SystemExit):
+        proof_module.parse([*ARGUMENTS, "--model", "gpt-5"])
+    assert proof_module.parse(["--gateway", RESOURCE_ID, "--remove", RUN]).remove == RUN

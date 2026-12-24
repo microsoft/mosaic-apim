@@ -29,7 +29,7 @@ if ($PSVersionTable.PSVersion.Major -lt 7 -or $json.GetName().Version.Major -ne 
 $needed = @(
     'System.Runtime', 'System.Collections', 'System.Linq', 'System.Linq.Expressions',
     'System.ObjectModel', 'System.ComponentModel', 'System.ComponentModel.TypeConverter',
-    'System.Text.RegularExpressions', 'netstandard'
+    'System.Text.RegularExpressions', 'System.Security.Cryptography', 'netstandard'
 )
 Add-Type -Path (Join-Path $PSScriptRoot 'Policy.cs') `
     -ReferencedAssemblies ($needed + $json.Location) `
@@ -60,13 +60,24 @@ public sealed class MosaicResponse : IResponse {
     public int StatusCode { get; set; }
     public MosaicBody Body { get; set; }
 }
-public sealed class MosaicRequest { public MosaicBody Body = new MosaicBody(); }
+public sealed class MosaicUrl { public string QueryString = ""; }
+public sealed class MosaicRequest {
+    public MosaicBody Body = new MosaicBody();
+    public MosaicUrl Url = new MosaicUrl();
+    public Dictionary<string, string[]> Headers =
+        new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+}
 public sealed class Jwt { public IReadOnlyDictionary<string, string[]> Claims; }
 public static class MosaicVariables {
     public static T GetValueOrDefault<T>(
         this Dictionary<string, object> variables, string name, T otherwise
     ) {
         return variables.ContainsKey(name) ? (T)variables[name] : otherwise;
+    }
+    public static string GetValueOrDefault(
+        this Dictionary<string, string[]> headers, string name, string otherwise
+    ) {
+        return headers.ContainsKey(name) ? String.Join(",", headers[name]) : otherwise;
     }
 }
 public sealed class MosaicContext {
@@ -86,6 +97,10 @@ public static class MosaicPolicy {
             else {
                 context.Request.Body.Text = Read(call["body"]);
                 context.Request.Body.Unreadable = (bool)call["unreadable"];
+            }
+            context.Request.Url.QueryString = Read(call["query"]);
+            foreach (var item in (JObject)call["headers"]) {
+                context.Request.Headers[item.Key] = new[] { Read(item.Value) };
             }
             foreach (var item in (JObject)call["given"]) {
                 context.Variables[item.Key] = Read(item.Value);
@@ -134,7 +149,8 @@ class Steps:
     ``claims`` are the validated token's, for a call that brought one, and ``given`` is what other
     variables already hold. ``replies`` are the status and body of what ``send-request`` got back,
     by variable. As on a gateway, a body read without keeping it can't be read again. An
-    ``unreadable`` body can be read as JSON but not as text, and the error quotes it.
+    ``unreadable`` body can be read as JSON but not as text, and the error quotes it. The request's
+    own ``headers`` and ``query`` are empty unless a call gives them.
     """
 
     body: str | None
@@ -143,6 +159,8 @@ class Steps:
     given: Mapping[str, str] = field(default_factory=dict)
     replies: Mapping[str, tuple[int, str]] = field(default_factory=dict)
     unreadable: bool = False
+    headers: Mapping[str, str] = field(default_factory=dict)
+    query: str = ""
 
 
 def _method(index: int, expression: str) -> str:
@@ -184,6 +202,8 @@ def run_expressions(folder: Path, calls: Sequence[Steps]) -> list[list[str]]:
                 {
                     "body": None if call.body is None else _encoded(call.body),
                     "unreadable": call.unreadable,
+                    "query": _encoded(call.query),
+                    "headers": {name: _encoded(value) for name, value in call.headers.items()},
                     "given": {name: _encoded(value) for name, value in call.given.items()},
                     "replies": {
                         name: {"status": status, "body": _encoded(text)}
