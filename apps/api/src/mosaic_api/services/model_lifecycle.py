@@ -100,7 +100,8 @@ _UNSUPPORTED_REASONS = {
     ModelProvider.AZURE_OPENAI: _AZURE_KEY_REASON,
     ModelProvider.AZURE_AI_FOUNDRY: _AZURE_KEY_REASON,
     ModelProvider.AWS_BEDROCK: (
-        "MOSAIC doesn't read AWS Bedrock's model list. Declare the model IDs to serve instead."
+        "MOSAIC reads AWS's model list with the AWS role that renews an endpoint's key, and it "
+        "can't renew this one's. Declare the model IDs to serve instead."
     ),
     ModelProvider.GOOGLE_VERTEX: (
         "MOSAIC doesn't read Google Vertex AI's model list. Declare the model IDs to serve instead."
@@ -193,10 +194,14 @@ def _with_declarations(endpoint: ModelEndpoint, row: DiscoveryRow) -> DiscoveryR
 
     if not endpoint.uses_backend_key():
         return row
-    declared = endpoint.declared(row.model.model_name)
+    reached_by = {row.model.model_name, *row.profiles}
     return row.model_copy(
         update={
-            "deployments": [LifecycleDeployment(name=declared.deployment_name)] if declared else []
+            "deployments": [
+                LifecycleDeployment(name=item.deployment_name)
+                for item in endpoint.declared_deployments
+                if item.deployment_name in reached_by
+            ]
         }
     )
 
@@ -276,6 +281,7 @@ def compare_reading(
         candidate.released_on = listing.released_on
         candidate.deprecated_on = listing.deprecated_on
         candidate.retires_on = listing.retires_on
+        candidate.profiles = listing.profiles
         old = previous.get(candidate.proposal_id)
         if old is not None and old.listed:
             if old.catalog_digest != candidate.catalog_digest:
@@ -295,7 +301,11 @@ def compare_reading(
         current[candidate.proposal_id] = candidate
         by_triple[_triple(listing.model)].append(candidate)
 
+    listed_profiles = {profile for listing in catalog for profile in listing.profiles}
     for old in previous.values():
+        if old.change == "deploymentOnly" and old.model.model_name in listed_profiles:
+            # It was only a declaration, and the list now says which model it reaches.
+            continue
         if old.proposal_id not in current:
             missing = row(
                 old.model,
@@ -303,6 +313,8 @@ def compare_reading(
                 change="deploymentOnly" if old.change == "deploymentOnly" else "unlisted",
             )
             missing.display_name = old.display_name
+            # Still says what a declared profile used to reach, unless the list says it moved.
+            missing.profiles = [item for item in old.profiles if item not in listed_profiles]
             current[missing.proposal_id] = missing
             by_triple[_triple(old.model)].append(missing)
 
@@ -316,6 +328,11 @@ def compare_reading(
         model = deployment.model
         if model is None:
             unknown_deployment = True
+            continue
+        routed = [item for item in current.values() if deployment.name in item.profiles]
+        if routed:
+            for item in routed:
+                item.deployments.append(LifecycleDeployment(name=deployment.name))
             continue
         possible = [item for item in by_triple[_triple(model)] if _could_match(model, item.model)]
         if len(possible) > 1 or any(not _same_model(model, item.model) for item in possible):
@@ -684,6 +701,7 @@ class ModelLifecycleService:
             baseline_run
             and baseline_run.source.provider == run.source.provider
             and baseline_run.source.location == run.source.location
+            and baseline_run.source.read_as == run.source.read_as
             and baseline_run.rules_revision == run.rules_revision
         )
         baseline = (
@@ -774,6 +792,8 @@ class ModelLifecycleService:
             and latest.id == complete.id
             and complete.status == "complete"
             and complete.rules_revision == DISCOVERY_RULES_REVISION
+            # An earlier AWS role's list is still shown, but nothing new is drafted from it.
+            and complete.source.read_as == self._described(endpoint).read_as
         )
         return head, latest, complete, current
 
@@ -852,6 +872,7 @@ class ModelLifecycleService:
             deprecated_on=row.deprecated_on,
             retires_on=row.retires_on,
             retirement_added=row.retirement_added,
+            profiles=row.profiles,
         )
 
     def _context_status(
@@ -1080,8 +1101,16 @@ class ModelLifecycleService:
         audit = self._audit(
             actor, "modelProposal.contextSaved", saved.id, f"{saved.id}:{saved.revision}"
         )
-        await self._save(
-            endpoint,
-            lambda: ([saved, head], audit),
-        )
+
+        async def still_current() -> None:
+            """Under the lease, because reading can be turned on for another role until then."""
+
+            now = await self._endpoint(actor, endpoint_id)
+            _, _, complete, usable = await self._snapshot(now)
+            if not usable or complete is None or complete.id != evidence.id:
+                raise ConflictError(
+                    "Evidence changed or is incomplete; refresh and review it again"
+                )
+
+        await self._save(endpoint, lambda: ([saved, head], audit), confirm=still_current)
         return await self.get_proposal(actor, endpoint_id, proposal_id)

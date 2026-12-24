@@ -641,6 +641,8 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
       selfHosted?: import('./types').SelfHostedProtectionUpdate
       /** Whether MOSAIC may read the provider's model list. Sent on its own. */
       readModelList?: boolean
+      /** The AWS role the administrator was shown. Sent only to turn on a Bedrock endpoint's list. */
+      modelListRole?: string
     },
   ): Promise<ModelEndpoint>
   deleteModelEndpoint(endpointId: string): Promise<void>

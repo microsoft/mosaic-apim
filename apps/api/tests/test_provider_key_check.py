@@ -377,6 +377,8 @@ def test_the_button_is_the_only_route_that_sends_a_provider_key(
         "mosaic_api.services.model_endpoints",
         "mosaic_api.integrations.provider_list_source",
         "mosaic_api.integrations.provider_model_list",
+        "mosaic_api.integrations.bedrock_list_source",
+        "mosaic_api.integrations.bedrock_model_list",
     ],
 )
 def test_each_module_can_be_the_first_one_loaded(module: str) -> None:

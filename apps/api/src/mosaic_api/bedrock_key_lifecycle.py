@@ -10,7 +10,7 @@ never reported as proof of the next.
 
 from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from pydantic import Field, field_validator
 
@@ -218,6 +218,21 @@ class BedrockKeyRecord(Entity):
         """
 
         return self.renews or self.turning_on is not None
+
+
+class RenewalInUse(NamedTuple):
+    """The AWS role that renews a key now, and which turning-on of renewal that is."""
+
+    role_arn: str
+    renewal_id: str | None
+
+    @classmethod
+    def of(cls, record: "BedrockKeyRecord | None") -> "RenewalInUse | None":
+        """None if no role renews the key now."""
+
+        if record is None or not record.renews or record.role_arn is None:
+            return None
+        return cls(record.role_arn, record.setting_id)
 
 
 class BedrockKeyStatus(StrEnum):
@@ -442,6 +457,8 @@ class BedrockKeyView(MosaicModel):
     checked_at: datetime
     renewal: RenewalSwitch
     role_arn: str | None = None
+    # Changes each time renewal is turned on, so what was agreed to for one time doesn't carry over.
+    renewal_id: str | None = None
     key: BedrockKeyFactsView | None = None
     renew_at: datetime | None = None
     safe_until: datetime | None = None

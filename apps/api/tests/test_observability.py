@@ -128,6 +128,21 @@ def test_the_azure_sdk_logs_no_call_and_the_exporter_no_upload(
     assert capsys.readouterr().out == ""
 
 
+@pytest.mark.parametrize("name", ["httpx", "httpcore.connection", "httpcore.http11"])
+def test_what_a_provider_answered_isnt_logged_even_at_debug(
+    startup: Startup, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    """The HTTP client logs whole addresses, and at DEBUG its library logs response headers."""
+
+    startup.run("DEBUG")
+
+    logging.getLogger(name).info("HTTP Request: GET https://example.com/?nextToken=secret")
+    logging.getLogger(name).debug("receive_response_headers.complete return_value=secret")
+
+    assert startup.exported.messages() == []
+    assert "secret" not in capsys.readouterr().out
+
+
 def test_mosaic_logs_still_reach_application_insights_and_stdout(
     startup: Startup, capsys: pytest.CaptureFixture[str]
 ) -> None:

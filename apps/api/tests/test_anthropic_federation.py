@@ -235,7 +235,7 @@ async def test_without_a_key_theres_no_model_list_to_read() -> None:
 
     lists = ListWorld()
     saved = await lists.keys.service.register(ACTOR, _create())
-    with pytest.raises(ValidationError, match="with a key has a model list"):
+    with pytest.raises(ValidationError, match="has a model list MOSAIC can read"):
         await lists.turn(saved, on=True)
     edited = await _overwrite(
         lists.keys,

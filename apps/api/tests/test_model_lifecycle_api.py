@@ -255,6 +255,7 @@ def test_unsupported_registration_does_not_read_azure(
 
 def test_every_provider_says_why_it_cannot_be_read() -> None:
     """A new provider names its reason here, or gets a source."""
+    # Bedrock has both: only an endpoint whose key MOSAIC can renew has a list it can read.
     assert set(_UNSUPPORTED_REASONS) | set(MODEL_LISTS) == set(ModelProvider)
 
 

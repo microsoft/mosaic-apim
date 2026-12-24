@@ -48,10 +48,26 @@ catalog from public prices, from another cloud, or from a gateway that already w
 | Path | Now | What it's waiting for |
 | --- | --- | --- |
 | Anthropic API, OpenAI API | Read when an administrator asks, on endpoints where that is turned on. Not watched | Nothing. See [Reading a provider's model list](0051-provider-model-lists.md) |
-| Azure reached with an API key | Declared | The same rule, in a slice of its own. A key lists the models a resource offers, not its deployments ([ADR 0018](0018-key-authenticated-backends.md)) |
-| AWS Bedrock | Declared | A source that uses AWS permissions. MOSAIC holds a key for calling models, which doesn't list them |
+| Azure reached with an API key | Declared | Nothing. [Decided against](#azure-reached-with-an-api-key-stays-declared) |
+| AWS Bedrock | Read with the AWS role that renews an endpoint's key, when an administrator asks and turned that on. Not watched | Nothing. See [Reading AWS's model list](0052-bedrock-model-lists.md) |
 | Google Vertex AI | Declared | The live proof its publishing waits for ([#130](https://github.com/microsoft/mosaic-apim/issues/130)) |
 | OpenAI-compatible | Declared | Nothing. MOSAIC never contacts these endpoints |
+
+### Azure reached with an API key stays declared
+
+The maintainer decided on 23 December 2026 not to read a list for these endpoints. MOSAIC publishes
+deployments, and what the key can read doesn't describe them:
+
+- `GET /openai/models` lists the models a resource could deploy, and its fine-tuned ones. Its documentation
+  never mentions deployments.
+- An entry has no version field, and the documented examples are years old. Tying an entry to a declared
+  deployment would be a guess, and a deployment can upgrade its version by itself.
+- No list a key can read was found for Claude or the other models a Foundry resource serves, which is the case
+  [ADR 0018](0018-key-authenticated-backends.md) was written for.
+- These resources are usually in another tenant, so the administrator couldn't deploy a new model there anyway.
+
+A retirement date would be useful, but it would rest on the same guess, and a wrong "not retiring" is worse than
+none.
 
 ## Alternatives considered
 
