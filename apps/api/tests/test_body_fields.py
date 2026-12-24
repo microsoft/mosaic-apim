@@ -21,6 +21,7 @@ from mosaic_api.integrations.anthropic import AnthropicTarget
 from mosaic_api.integrations.body_fields import (
     AMBIGUOUS_BODY,
     CONFIRMING,
+    READING,
     REFUSE,
     REPEATED_NAMES,
     SCAN_VARIABLE,
@@ -28,6 +29,7 @@ from mosaic_api.integrations.body_fields import (
     UNFINISHED_BODY,
     WALKING,
     at_step,
+    repeated_names,
 )
 from mosaic_api.integrations.policy import PublicationPolicy, render_publication_policy
 from mosaic_api.integrations.pool_policy import (
@@ -692,6 +694,24 @@ def test_a_check_that_stops_is_not_blamed_on_the_callers_json(
     assert send('{"model":').status == 400
 
 
+def test_json_that_cant_be_read_as_text_is_not_blamed_on_the_caller(tmp_path: Path) -> None:
+    """Run as C#, for the three policies that read a body as JSON and then as text, and for the
+    check for a repeated name, which reads only the text."""
+
+    checks = [
+        _pool_expressions(_pool(RENAMED), 1)[0],
+        _published_expressions(_anthropic_policy())[0],
+        *_stream_expressions(),
+        ("names", "@{\n" + "\n".join(repeated_names()) + "\n}"),
+    ]
+    body = f'{{"model":"{MODEL}","stream":true,"messages":[]}}'
+
+    given = run_expressions(tmp_path, [Steps(body, checks, unreadable=True)])
+
+    # The number .NET gives an OutOfMemoryException. Its message, which has the body, isn't there.
+    assert given == [["unfinished step=read ms=0 code=-2147024882"] * 4]
+
+
 def test_the_log_says_where_a_check_stopped_and_why_but_never_quotes_the_body() -> None:
     pool = ET.fromstring(_pool(RENAMED).api_policy_xml)
     [trace] = pool.findall("inbound/choose/when/trace")
@@ -700,6 +720,9 @@ def test_the_log_says_where_a_check_stopped_and_why_but_never_quotes_the_body() 
     code = check.get("value", "")
     # JSON.NET runs before the walk and after it, and its messages can quote what the caller sent.
     walk = code.index(at_step(WALKING)), code.index(at_step(CONFIRMING))
-    assert code.index("As<JObject>") < walk[0] < walk[1] < code.index("JObject.Parse")
+    assert code.index("As<JObject>") < code.index(at_step(READING)) < code.index("As<string>")
+    assert code.index("As<string>") < walk[0] < walk[1] < code.index("JObject.Parse")
     assert code.count("error.Message") == 1
     assert 'step == "walk" ? " reason=" + error.Message : ""' in code
+    # Every step says what kind of failure it was, as a number.
+    assert '" code=" + error.HResult + (step == "walk"' in code

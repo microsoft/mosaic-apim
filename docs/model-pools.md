@@ -131,7 +131,7 @@ because the gateway and the provider could each read a different one. So does on
 top-level field twice, or whose JSON has comments or single quotes. The same applies to a pool with a
 member that [requires US processing](model-endpoints.md#require-us-processing). Bodies written by an SDK
 or a JSON library aren't affected. If the gateway can't finish checking a request, it answers `500` and
-logs a `mosaic-unfinished` trace that says where it stopped.
+logs a `mosaic-unfinished` trace that says where it stopped, with a number for the kind of failure.
 
 Every pool of Foundry or Claude models also refuses a
 [field repeated deeper down](model-publishing.md#requests-with-a-repeated-field), such as in a tool, because
