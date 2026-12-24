@@ -311,7 +311,9 @@ Claude Sonnet 5 has no implicit caching. So a call without it used no cache, and
 - **The search and the request check share one read of the body.** The check used to read the body as
   `JObject`. It now reads the text once and parses that, because a body can be 10 MB. Its rules are the same.
   API Management doesn't document whether it reads the two alike when a body is empty, starts with a
-  byte-order mark or has text after the object, so the gateway proof compares them.
+  byte-order mark or has text after the object, so the gateway proof compares them. A gateway showed one
+  difference: read as an object, it ignores text after the first one. The check for repeated names refuses such a
+  body before either reads it.
 - **The review says so**, in the list of what each call's trace records.
 - **An Azure Government gateway keeps the check it had, byte for byte.** It can't count Claude's tokens, so
   `p=` would tell it nothing, and there's no Government gateway to prove a change on. Both forms are written
@@ -323,6 +325,7 @@ Claude Sonnet 5 has no implicit caching. So a call without it used no cache, and
 - **Nothing is priced from this yet.** No report, budget or price changes. That is a separate change.
 
 The policy still never reads an answer, forwards once and unbuffered, and records nothing a caller wrote.
-[The gateway proof](../verification.md#the-standalone-bedrock-request-check) has no result yet: its first run
-stopped when API Management [refused the route's policy](../verification.md#bedrock-request-run-2026-12-24)
-for deleting the `Host` header, which it had done since the route was added.
+[The gateway proof](../verification.md#bedrock-request-proof-2026-12-24) ran on 24 December 2026, before this change
+was merged with the check for repeated names. An earlier run found that API Management
+[refused the route's policy](../verification.md#bedrock-request-run-2026-12-24) for deleting the `Host` header, which
+it had done since the route was added.

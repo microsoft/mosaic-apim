@@ -104,8 +104,8 @@ An OpenAI-compatible server can be anywhere, so the review says MOSAIC can't tel
 Vertex AI and self-hosted model servers can't be used from a Government gateway.
 [ADR 0041](adr/0041-bedrock-from-azure-government.md) explains the design. This has been tested offline,
 not against a live Government gateway. MOSAIC v0.1.0 to v0.3.0 write a policy for a Bedrock model published on
-its own that [a commercial gateway refused](verification.md#bedrock-request-run-2026-12-24), so use a later
-version for that.
+its own that [a commercial gateway refused](verification.md#bedrock-request-run-2026-12-24). The fix comes with
+the next release.
 
 ## Discover model changes
 
