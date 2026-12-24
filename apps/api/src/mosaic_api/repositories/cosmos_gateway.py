@@ -24,6 +24,7 @@ from mosaic_api.domain import (
     utc_now,
 )
 from mosaic_api.errors import ConflictError
+from mosaic_api.governed_apis import GovernedApi
 from mosaic_api.model_pools import MODEL_POOL_ENTITY, ModelPool
 from mosaic_api.observed import ObservedEntity
 from mosaic_api.repositories.cosmos import CosmosRepositoryBase
@@ -204,6 +205,9 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
         ]
         adopted.extend(
             item.id for item in await self.list_mcp_servers(tenant_id, gateway_id=gateway_id)
+        )
+        adopted.extend(
+            item.id for item in await self.list_governed_apis(tenant_id, gateway_id=gateway_id)
         )
         adopted.extend(
             item.id for item in await self.list_publications(tenant_id, gateway_id=gateway_id)
@@ -408,6 +412,33 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
             audit_event,
             "delete",
             conflict_message="The MCP server changed; reload it and try again",
+        )
+
+    async def list_governed_apis(
+        self, tenant_id: str, *, gateway_id: str | None = None
+    ) -> list[GovernedApi]:
+        extra, parameters = self._gateway_filter(gateway_id)
+        items = await self._query(GovernedApi, tenant_id, "governedApi", extra, parameters)
+        return sorted(items, key=lambda item: item.display_name.casefold())
+
+    async def get_governed_api(self, tenant_id: str, governed_api_id: str) -> GovernedApi | None:
+        return await self._read(GovernedApi, tenant_id, governed_api_id)
+
+    async def save_governed_api(
+        self, governed_api: GovernedApi, audit_event: AuditEvent
+    ) -> GovernedApi:
+        await self._mutate(governed_api, None, audit_event, "upsert")
+        return governed_api
+
+    async def delete_governed_api(
+        self, governed_api: GovernedApi, audit_event: AuditEvent
+    ) -> None:
+        await self._mutate(
+            governed_api,
+            governed_api.id,
+            audit_event,
+            "delete",
+            conflict_message="The API changed; reload it and try again",
         )
 
     async def list_publications(

@@ -99,6 +99,8 @@ administrator can, and the audit record names it.
 - that AWS answers as its reference says, or that the two actions are enough;
 - whether the model IDs a `bedrock-mantle` host takes are the ones in AWS's list. If not, a model declared there
   shows as **Not on the list as written**;
+- whether requests already fail on a model's end date. AWS's API reference gives the moment it's no longer
+  available, and its guide says requests fail after the date. The page says they can fail on or after that day;
 - whether an account may call a listed model. AWS has a separate call for availability, and its page doesn't say
   that it answers this.
 

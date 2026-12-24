@@ -6,7 +6,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { useMosaicApi } from '../api'
 import { endpointKeyCompany } from '../provider-key-check'
-import { declaredSince, hasRecord, listChange, notProof } from '../provider-model-list'
+import { declaredSince, gatewaysServing, hasRecord, listChange, notProof } from '../provider-model-list'
 import { formatTimestamp } from '../publication-state'
 import type { ModelEndpoint, ModelProposalDetail, ModelProposalSummary } from '../types'
 import { EmptyState, ErrorState, Loading } from './AsyncState'
@@ -51,8 +51,7 @@ const filters: { key: Filter; label: string; listLabel?: string; test: (item: Mo
 ]
 
 function VersionFacts({ item }: { item: ModelProposalSummary }) {
-  const applied = item.publications.filter(publication => publication.appliedApiRecorded).length
-  const pooled = item.pools.some(pool => pool.appliedBackendRecorded && !pool.drained)
+  const applied = gatewaysServing(item)
   const unconfirmed = item.deploymentStatus === 'unconfirmed'
   return <>
     <td><Fact state={item.listed ? 'yes' : 'gone'}
@@ -66,8 +65,8 @@ function VersionFacts({ item }: { item: ModelProposalSummary }) {
       detail={item.pools.length > 0 && `In ${item.pools.length === 1 ? 'pool' : 'pools'} ${item.pools.map(pool => pool.displayName).join(', ')}`}>
       {applied ? `Applied on ${applied} gateway${applied === 1 ? '' : 's'}`
         : unconfirmed ? 'Not confirmed' : item.publications.length ? 'Saved, not applied' : 'Not published'}</Fact></td>
-    <td><Fact state={applied || pooled ? 'yes' : unconfirmed ? 'unknown' : 'no'}>
-      {applied || pooled ? 'By existing grants' : unconfirmed ? 'Not confirmed' : 'No access'}</Fact></td>
+    <td><Fact state={applied ? 'yes' : unconfirmed ? 'unknown' : 'no'}>
+      {applied ? 'By existing grants' : unconfirmed ? 'Not confirmed' : 'No access'}</Fact></td>
   </>
 }
 

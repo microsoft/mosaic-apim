@@ -48,6 +48,7 @@ from mosaic_api.domain import (
     SelfHostedGateway,
 )
 from mosaic_api.environments import EnvironmentCatalog, EnvironmentUsage
+from mosaic_api.governed_apis import GovernedApi
 from mosaic_api.model_deployments import ModelDeploymentPlan, ModelDeploymentRun
 from mosaic_api.model_lifecycle import (
     DeletedLists,
@@ -286,6 +287,22 @@ class GatewayRepository(Protocol):
     ) -> McpServer: ...
 
     async def delete_mcp_server(self, mcp_server: McpServer, audit_event: AuditEvent) -> None: ...
+
+    async def list_governed_apis(
+        self, tenant_id: str, *, gateway_id: str | None = None
+    ) -> list[GovernedApi]: ...
+
+    async def get_governed_api(
+        self, tenant_id: str, governed_api_id: str
+    ) -> GovernedApi | None: ...
+
+    async def save_governed_api(
+        self, governed_api: GovernedApi, audit_event: AuditEvent
+    ) -> GovernedApi: ...
+
+    async def delete_governed_api(
+        self, governed_api: GovernedApi, audit_event: AuditEvent
+    ) -> None: ...
 
     async def list_publications(
         self, tenant_id: str, *, gateway_id: str | None = None
