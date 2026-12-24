@@ -540,8 +540,9 @@ that their request was wrong. Nothing is forwarded either way. As above, the tra
 message only for the search, which only looks through text and copies names, so its messages can't quote the
 body.
 
-**Cost.** These are the best of seven runs on a workstation. Nobody has measured this check on a gateway,
-which is much slower:
+**Cost.** These are the best of seven runs on a workstation. A gateway is much slower. On a Developer-tier one,
+the only 10 MB request sent through a pool with this check took 2.2 seconds of the gateway's own work, along with
+the check for the field the pool sets. This check hasn't been timed there on its own:
 
 | Body | Reading it as JSON | The check | Reading every character, as it first did |
 | --- | --- | --- | --- |
@@ -552,9 +553,9 @@ which is much slower:
 
 **How it was checked.** The first version's C# ran beside JSON.NET 13 on 1.5 million random bodies. It let no
 repeated name through, and refused no strict JSON except for the reasons above. The version that searches
-gave the same answers on 30,000 random bodies, and the tests run it beside JSON.NET on 4,500 more. That isn't
-a gateway: [the gateway checks](../verification.md#policies-that-check-a-body-for-repeated-names) say what's
-still to run.
+gave the same answers on 30,000 random bodies, and the tests run it beside JSON.NET on 4,500 more. A pool and two
+governed models then [ran it on a gateway](../verification.md#pool-body-proof-2026-12-24) on 24 December 2026. The
+[gateway checks](../verification.md#policies-that-check-a-body-for-repeated-names) say what's still to run.
 
 **Still not covered.** The check compares names within one object. It can't know that a provider also
 accepts a field under another name.
