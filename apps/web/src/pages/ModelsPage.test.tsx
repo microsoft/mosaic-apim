@@ -1559,7 +1559,8 @@ describe('ModelsPage model endpoints', () => {
     ['the Anthropic API', { azureResourceId: null, authMode: 'apiKey', provider: 'anthropic' }, true],
     ['the OpenAI API', { azureResourceId: null, authMode: 'apiKey', provider: 'openAi' }, true],
     ['the Anthropic API, with its key in Azure Government', { azureResourceId: null, authMode: 'apiKey', provider: 'anthropic', azureCloud: 'government' }, false],
-    ['AWS Bedrock', { azureResourceId: null, authMode: 'apiKey', provider: 'awsBedrock' }, false],
+    ['AWS Bedrock', { azureResourceId: null, authMode: 'apiKey', provider: 'awsBedrock' }, true],
+    ['Google Vertex AI', { azureResourceId: null, authMode: 'apiKey', provider: 'googleVertex' }, false],
   ] as const)('offers model discovery only where MOSAIC can read the catalog: %s', async (_, overrides, offered) => {
     api.listModelEndpoints.mockResolvedValue([modelEndpoint(overrides)])
     renderPage('/models?tab=endpoints&selected=endpoint_1')

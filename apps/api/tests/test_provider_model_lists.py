@@ -1398,7 +1398,9 @@ def test_the_app_reads_lists_only_through_this_source(endpoint_client: TestClien
     """The real wiring, so a list can't be reached any other way. Nothing here sends anything."""
 
     sources = endpoint_client.app.state.model_lifecycle_service._sources  # type: ignore[attr-defined]
-    assert [source.kind for source in sources] == ["azureAccount", "providerModelList"]
+    assert [source.kind for source in sources] == [
+        "azureAccount", "providerModelList", "bedrockCatalog",
+    ]
 
 
 async def test_cosmos_deletes_every_discovery_record_of_one_endpoint() -> None:

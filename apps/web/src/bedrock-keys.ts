@@ -65,6 +65,8 @@ export interface BedrockKey {
   checkedAt: string
   renewal: 'on' | 'off' | 'government' | 'ownSecret'
   roleArn: string | null
+  /** Changes each time renewal is turned on. Null while it's off. */
+  renewalId?: string | null
   key: BedrockKeyFacts | null
   renewAt: string | null
   safeUntil: string | null

@@ -2,10 +2,10 @@ import {
   Badge, Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Switch,
 } from '@fluentui/react-components'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
+import { type ReactNode, useRef, useState } from 'react'
 import { useMosaicApi } from '../api'
-import { LISTED_IS_NOT_PROOF, listedDay, listedStatus, whatIsKept } from '../provider-model-list'
-import type { ModelEndpoint, ModelProposalDetail, ModelProposalSummary } from '../types'
+import { listCompany, listedDay, listedStatus, notProof, whatIsKept } from '../provider-model-list'
+import type { ModelEndpoint, ModelProposalDetail, ModelProposalSummary, ModelProvider } from '../types'
 import { ErrorState } from './AsyncState'
 import { Fact } from './DiscoveryFact'
 import { formatTimestamp } from '../publication-state'
@@ -17,31 +17,58 @@ export function DeclaredByYou() {
   return <Badge appearance="tint" color="informative">Declared by you</Badge>
 }
 
-/**
- * Whether MOSAIC may read a provider's model list with this endpoint's key. Turning it on says what
- * is sent and kept, and is confirmed. Turning it off isn't, because it only stops something.
- */
+/** The switch for a provider whose list is read with the endpoint's API key. */
 export function ModelListSwitch({ endpoint, company }: { endpoint: ModelEndpoint; company: string }) {
+  const on = endpoint.modelList?.enabled === true
+  const proof = notProof(endpoint.provider)
+  return <ListReadingSwitch endpoint={endpoint} company={company} on={on}
+    hint={on
+      ? `On since ${formatTimestamp(endpoint.modelList?.changedAt)}. MOSAIC sends the key to ${company} for this only when you choose Discover changes. ${proof}`
+      : `Off. MOSAIC sends the key to ${company} only for Check key, and reads only whether it was accepted.`}
+    terms={<>
+      <li>When you choose <strong>Discover changes</strong>, MOSAIC sends this endpoint&apos;s API key
+        to {new URL(endpoint.endpoint).host} in a request that lists models. It&apos;s the request Check
+        key sends, and it runs no model. A long list takes more than one.</li>
+      <li>{whatIsKept(endpoint.provider)}</li>
+      <li>{proof}</li>
+      <li>MOSAIC never sends it on a schedule. What it finds doesn&apos;t appear under New models, and no
+        onboarding policy acts on it.</li>
+    </>} />
+}
+
+/**
+ * Whether MOSAIC may read a provider's model list. Turning it on says what is sent and kept, and is
+ * confirmed. Turning it off isn't, because it only stops something.
+ */
+export function ListReadingSwitch({ endpoint, company, on, role, hint, terms, children }: {
+  endpoint: ModelEndpoint
+  company: string
+  on: boolean
+  /** The AWS role the page names. The API refuses it if another renews the key by then. */
+  role?: string
+  hint: string
+  terms: ReactNode
+  children?: ReactNode
+}) {
   const api = useMosaicApi()
   const cache = useQueryClient()
   const surfaceRef = useRef<HTMLDivElement>(null)
   const [confirming, setConfirming] = useState(false)
   const motion = useDialogFocusReturn({ open: confirming, surfaceRef })
-  const on = endpoint.modelList?.enabled === true
   const save = useMutation({
-    mutationFn: (readModelList: boolean) => api.updateModelEndpoint(endpoint.id, { readModelList }),
+    mutationFn: (readModelList: boolean) => api.updateModelEndpoint(
+      endpoint.id, readModelList && role ? { readModelList, modelListRole: role } : { readModelList }),
     onSuccess: async saved => {
       cache.setQueryData<ModelEndpoint[]>(['model-endpoints'], current =>
         current?.map(item => (item.id === saved.id ? saved : item)))
       setConfirming(false)
       await cache.invalidateQueries({ queryKey: ['model-endpoints'] })
+      await cache.invalidateQueries({ queryKey: ['model-discovery', endpoint.id] })
     },
   })
   const label = `Let MOSAIC read ${company}'s model list`
   return <section className={styles.setting} aria-label={`Reading ${company}'s model list`}>
-    <Field hint={on
-      ? `On since ${formatTimestamp(endpoint.modelList?.changedAt)}. MOSAIC sends the key to ${company} for this only when you choose Discover changes. ${LISTED_IS_NOT_PROOF}`
-      : `Off. MOSAIC sends the key to ${company} only for Check key, and reads only whether it was accepted.`}>
+    <Field hint={hint}>
       <Switch checked={on} label={label} disabled={save.isPending} onChange={(_, data) => {
         save.reset()
         if (data.checked) setConfirming(true)
@@ -56,15 +83,8 @@ export function ModelListSwitch({ endpoint, company }: { endpoint: ModelEndpoint
         <DialogTitle>Let MOSAIC read {company}&apos;s model list for {endpoint.name}?</DialogTitle>
         <DialogContent>
           {save.isError && <ErrorState title="MOSAIC didn't save this setting" error={save.error} />}
-          <ul className={styles.terms}>
-            <li>When you choose <strong>Discover changes</strong>, MOSAIC sends this endpoint&apos;s API key
-              to {new URL(endpoint.endpoint).host} in a request that lists models. It&apos;s the request Check
-              key sends, and it runs no model. A long list takes more than one.</li>
-            <li>{whatIsKept(endpoint.provider)}</li>
-            <li>{LISTED_IS_NOT_PROOF}</li>
-            <li>MOSAIC never sends it on a schedule. What it finds doesn&apos;t appear under New models, and no
-              onboarding policy acts on it.</li>
-          </ul>
+          <ul className={styles.terms}>{terms}</ul>
+          {children}
         </DialogContent>
         <DialogActions>
           <Button appearance="secondary" disabledFocusable={save.isPending} onClick={() => setConfirming(false)}>Cancel</Button>
@@ -77,12 +97,14 @@ export function ModelListSwitch({ endpoint, company }: { endpoint: ModelEndpoint
 }
 
 /** A listed or declared model's source, its place on the list, and whether it's published. */
-export function ListedModelFacts({ item, company }: { item: ModelProposalSummary; company: string }) {
-  const applied = item.publications.filter(publication => publication.appliedApiRecorded).length
-  const { state, label, detail } = listedStatus(item)
+export function ListedModelFacts({ item, provider }: { item: ModelProposalSummary; provider: ModelProvider }) {
+  // A model's row can have several declared IDs, each published on the same gateway.
+  const applied = new Set(item.publications.filter(publication => publication.appliedApiRecorded)
+    .map(publication => publication.gatewayId)).size
+  const { state, label, detail } = listedStatus(item, provider)
   return <>
     <td><span className={styles.sources}>
-      {item.listed && <Badge appearance="tint" color="brand">Listed by {company}</Badge>}
+      {item.listed && <Badge appearance="tint" color="brand">Listed by {listCompany(provider)}</Badge>}
       {item.deployments.length > 0 && <DeclaredByYou />}
     </span></td>
     <td><Fact state={state} detail={detail}>{label}</Fact></td>
@@ -114,6 +136,6 @@ export function ListEvidence({ proposal, company }: { proposal: ModelProposalDet
     <p>{company}&apos;s model list · {evidence.source.accountScope}</p>
     {dates.length > 0 && <p>{dates.join('. ')}.</p>}
     <p>Read {formatTimestamp(evidence.catalogObservedAt)}, when an administrator chose Discover changes.</p>
-    <p>{LISTED_IS_NOT_PROOF} {whatIsKept(evidence.source.provider)}</p>
+    <p>{notProof(evidence.source.provider)} {whatIsKept(evidence.source.provider)}</p>
   </div>
 }
