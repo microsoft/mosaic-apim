@@ -222,6 +222,12 @@ measure and record evidence, and what happens when it expires.
 Two exact routes can be published on their own. Every other Bedrock model needs a
 [pool](model-pools.md#claude-on-aws-bedrock).
 
+> **No real gateway is known to have accepted this route's policy.** On 24 December 2026 one refused it,
+> because it deleted the `Host` header. MOSAIC v0.1.0 to v0.3.0 write that policy, so Apply fails there on a gateway
+> that answers the same way. This version no longer deletes the header, but
+> [no gateway has shown yet](verification.md#bedrock-request-run-2026-12-24) that the rest is accepted.
+> After an upgrade, review the publication and apply it again. Bedrock models in a pool aren't affected.
+
 | Gateway | Model | Host | Limits |
 | --- | --- | --- | --- |
 | Azure Commercial, v2 tier | `anthropic.claude-sonnet-5` | `https://bedrock-mantle.us-east-1.api.aws` | Calls and tokens |
@@ -302,7 +308,7 @@ dedicated bounded MOSAIC grant, permitted inference spend, rollback and cleanup.
 real ordinary/streamed calls, first-event timing, credential isolation/no redirects, denial and
 limits, and measured caller/grant/cost-center attribution. No live proof is implied by Apply.
 The check of each request has [a proof of its own](verification.md#the-standalone-bedrock-request-check),
-which calls no model and hasn't been run yet.
+which calls no model and has no result yet.
 
 For a connection whose grant is applied, this caller-side streaming example uses only MOSAIC
 connection details. Use the complete gateway Messages URL in `MOSAIC_MESSAGES_URL`; remove

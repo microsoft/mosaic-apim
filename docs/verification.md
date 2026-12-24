@@ -538,7 +538,9 @@ For a Claude model on Bedrock [published on its own](model-publishing.md#standal
 refuses a request outside the reviewed contract. It now also records
 [whether the call could have used prompt caching](analytics-reference.md#whether-a-bedrock-call-could-have-cached).
 To do both from one read of the body, the check was written another way, so a gateway has to show that it
-still refuses and accepts the same requests. **It hasn't been run yet.**
+still refuses and accepts the same requests. **No check has a result yet.**
+[The one run so far](#bedrock-request-run-2026-12-24) stopped before its first call, because API Management
+refused the policy. MOSAIC has changed that policy since.
 
 `scripts\verify_bedrock_request.py` runs it. It puts the check from before and today's side by side, in front
 of an API on the same gateway that returns the body it received. No model runs, AWS is never called, and
@@ -576,6 +578,39 @@ documentation of
 [Anthropic](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) and
 [AWS](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5.html). Only a
 billed call to AWS could show it.
+
+<a id="bedrock-request-run-2026-12-24"></a>
+
+### A refused Bedrock policy, 24 December 2026
+
+`scripts\verify_bedrock_request.py`, at commit `dad6697`, ran against one non-production API Management gateway
+on the Developer tier, as run `a0b83f7e`. The read-only check said the gateway was ready. The run then stopped
+35 seconds after it started, and measured nothing:
+
+- **API Management refused to save the first policy,** the one from before the request check changed: `Error in
+  element 'set-header' on line 221, column 4: Header can't be removed.` That line deleted the `Host` header.
+- **No test call was sent,** so none of the checks above has a result.
+- **Nothing was left behind.** Everything it wrote was removed, the gateway's 32 other items were as before, it
+  held the gateway throughout, and its marker's delete was answered `200`.
+
+**What it means.** MOSAIC's policy for a standalone Bedrock model had deleted `Host` since the route was added
+(#194), so v0.1.0, v0.2.0 and v0.3.0 can't publish such a model on a gateway that answers as this one did. All
+three standalone Bedrock policies had the line: the one for Azure Commercial, and both for Azure Government. No
+other policy MOSAIC writes had it, pools with a Bedrock member included. The offline tests expected the line,
+and [Microsoft's list](https://learn.microsoft.com/en-us/azure/api-management/set-header-policy) of headers a
+policy can't delete doesn't have `Host`. MOSAIC no longer deletes it, and the tests' stand-in for API Management
+now refuses a policy that does.
+
+**Which host AWS is sent.** The policy leaves that to API Management. Microsoft
+[documents](https://learn.microsoft.com/en-us/azure/architecture/best-practices/host-name-preservation) that by
+default it replaces the caller's host with the one in the API's service URL. It doesn't say so for an API like
+MOSAIC's, which has a backend and no service URL. The policy for an OpenAI-compatible endpoint also has a backend and
+leaves `Host` alone, and [its calls reached the approved host](#compatible-chat-proof-2026-12-22). For Bedrock, only
+a call to AWS can show it.
+
+**What it doesn't show.** API Management named one line, so it may refuse another after it. A Developer tier
+gateway refused the policy, and no v2 gateway, which MOSAIC asks for on this route in Azure Commercial, has been
+tried. No gateway has saved the policy as it is now.
 
 ## Putting a policy back
 

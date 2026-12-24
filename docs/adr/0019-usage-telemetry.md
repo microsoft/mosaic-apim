@@ -322,4 +322,6 @@ Claude Sonnet 5 has no implicit caching. So a call without it used no cache, and
 - **Nothing is priced from this yet.** No report, budget or price changes. That is a separate change.
 
 The policy still never reads an answer, forwards once and unbuffered, and records nothing a caller wrote.
-[The gateway proof](../verification.md#the-standalone-bedrock-request-check) hasn't been run yet.
+[The gateway proof](../verification.md#the-standalone-bedrock-request-check) has no result yet: its first run
+stopped when API Management [refused the route's policy](../verification.md#bedrock-request-run-2026-12-24)
+for deleting the `Host` header, which it had done since the route was added.

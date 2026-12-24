@@ -214,10 +214,11 @@ def policies(names: Names, form: str) -> tuple[str, str]:
 
 
 def before(fragment_xml: str) -> str:
-    """The same fragment as MOSAIC wrote it before this change.
+    """The same fragment with the request check as it was before this change.
 
     The check goes back into the condition of its refusal, in the form an Azure Government gateway
-    still gets, and the trace loses its record.
+    still gets, and the trace loses its record. What MOSAIC v0.3.0 wrote had one more line, which
+    deleted ``Host``, and API Management refuses to save that.
     """
 
     root = ET.fromstring(fragment_xml)

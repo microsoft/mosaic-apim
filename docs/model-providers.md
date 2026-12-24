@@ -17,7 +17,7 @@ providers are built. [ADR 0034](adr/0034-next-model-providers.md) records which 
 | --- | --- | --- | --- | --- |
 | Azure OpenAI | Yes | Yes | Yes | Yes |
 | Microsoft Foundry | Yes | Yes | Yes | Yes |
-| AWS Bedrock, Claude only | Yes | [Two exact routes](model-publishing.md#standalone-bedrock) | Yes | No |
+| AWS Bedrock, Claude only | Yes | [Two exact routes](model-publishing.md#standalone-bedrock), with no live result yet | Yes | No |
 | Anthropic API, Claude only | Yes | [Yes](model-publishing.md#claude-from-the-anthropic-api) | Yes | No |
 | Anthropic API, [without a key](model-endpoints.md#sign-in-to-anthropic-without-a-key) | Yes | Built, waiting for proof | No | No |
 | OpenAI API | Yes | [Yes](model-publishing.md#models-from-the-openai-api) | No | No |
