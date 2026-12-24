@@ -1,16 +1,20 @@
-"""Measure on a real API Management gateway how large a body a pool's check can read.
+"""Measure on a real API Management gateway what a pool's checks of a body cost.
 
-On 23 December 2026 a gateway answered 400 to a valid 10 MB request, and nothing said why. This
-sends bodies of several sizes through two policies and keeps every answer:
+``--compare names`` sends a 10 MB image through today's policy without its check for a repeated
+name, then with it, then without it again, so a gateway that got slower or faster meanwhile shows.
 
-- the one MOSAIC wrote before pull request 274, which had no check of the body;
-- today's, as MOSAIC publishes it.
+``--compare sizes`` sends bodies of several sizes through the policy MOSAIC wrote before pull
+request 274, which had no check of the body, and through today's. On 23 December 2026 a gateway
+answered 400 to a valid 10 MB request, and nothing said why. If a check stops partway, the
+gateway's log says where and why, and that's kept too.
 
-If the check stops partway, the gateway's log says where and why, and that's kept too.
+Both keep every answer, and the gateway's load in the minutes of each policy. Both end with a pool
+that has one deployment for each model, exactly as MOSAIC writes it, and call each model once it
+works. API Management refused such a pool before pull request 295.
 
-This only measures. It uses the temporary items of ``verify_pool_body.py``, named for this run, and
-removes them. That script's ``--cleanup`` removes what a run that was cut off left behind. No model
-is called. Without ``--run`` it only reads.
+It uses the temporary items of ``verify_pool_body.py``, named for this run, and removes them. That
+script's ``--cleanup`` removes what a run that was cut off left behind. No model is called. Without
+``--run`` it only reads.
 """
 
 from __future__ import annotations
@@ -20,11 +24,12 @@ import asyncio
 import json
 import re
 import secrets
+import statistics
 import sys
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -47,11 +52,22 @@ IMAGE_SIZES = (256 * KB, 1024 * KB, 2048 * KB, 4096 * KB, 10_240 * KB)
 CODE_SIZE = 4096 * KB
 LOG_WAIT_SECONDS, LOG_PAUSE_SECONDS = 20 * 60, 30
 POLICY_HEADER = "x-mosaic-proof-policy"
-BEFORE, TODAY = "before 274", "today"
+BEFORE, WITHOUT, TODAY = "before 274", "no names check", "today"
 OTHER_POLICY = "Another policy answered this call."
 UNNAMED_POLICY = "Nothing says which policy answered this call."
-# How often each body is sent. One call says nothing about how steady the times are.
-TIMES = {BEFORE: 1, TODAY: 5}
+# The policies in turn, and how often each body is sent. One call says nothing about how steady the
+# times are.
+COMPARISONS = {
+    "names": ((WITHOUT, 5), (TODAY, 5), (WITHOUT, 5)),
+    "sizes": ((BEFORE, 1), (TODAY, 5)),
+}
+IDLE = "no calls"
+# Azure Monitor has a minute's figures a few minutes after it.
+LOAD_DELAY = timedelta(minutes=5)
+# The models of a pool with one deployment for each. The last one's is always too busy.
+ONE_EACH = (("proof-one-a", "a"), ("proof-one-b", "b"))
+ONE_BUSY = ("proof-one-busy", "busy")
+ONE_CHECK = "oneDeploymentEach"
 
 # Neither belongs in what a person reads or a report keeps.
 _PRIVATE = (
@@ -83,10 +99,22 @@ def named(written: tuple[str, str], label: str) -> tuple[str, str]:
 
 
 def policies(names: proof.Names) -> dict[str, tuple[str, str]]:
+    fragment, api_policy = proof.policies(names)
     return {
         BEFORE: named(proof.old_policies(names), BEFORE),
-        TODAY: named(proof.policies(names), TODAY),
+        WITHOUT: named((proof.without_the_names_check(fragment), api_policy), WITHOUT),
+        TODAY: named((fragment, api_policy), TODAY),
     }
+
+
+def one_deployment_each(names: proof.Names) -> tuple[str, str]:
+    """A pool that never has a second attempt, as MOSAIC publishes it."""
+
+    chosen = [
+        proof.route(model, proof.member(names, name)) for model, name in (*ONE_EACH, ONE_BUSY)
+    ]
+    policy = proof.pool_policy(names, chosen)
+    return policy.fragment_xml, policy.api_policy_xml
 
 
 def image_rest(size: int) -> str:
@@ -118,6 +146,48 @@ class Measured:
     gateway_ms: int | None = None
     own_ms: int | None = None
     stopped: str = ""
+
+
+@dataclass
+class Turn:
+    """The whole minutes in which one policy was measured, and the calls made in them."""
+
+    policy: str
+    begun: datetime
+    ended: datetime
+    calls: list[Measured]
+    # The highest of its minutes, once Azure has them.
+    load: float | None = None
+
+    @property
+    def minutes(self) -> int:
+        return round((self.ended - self.begun).total_seconds() / 60)
+
+    def own_ms(self) -> dict[str, float]:
+        """The middle of the gateway's own times for each body."""
+
+        times: dict[str, list[int]] = {}
+        for call in self.calls:
+            if call.own_ms is not None:
+                times.setdefault(call.body, []).append(call.own_ms)
+        return {body: statistics.median(found) for body, found in times.items()}
+
+    def report(self) -> dict[str, Any]:
+        return {
+            "policy": self.policy,
+            "minutes": self.minutes,
+            "loadPercent": self.load,
+            "middleOwnMs": self.own_ms(),
+        }
+
+
+async def next_minute() -> datetime:
+    """Wait for a minute to start. Azure has the load by the minute, so a turn needs whole ones."""
+
+    now = datetime.now(UTC)
+    start = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    await asyncio.sleep((start - now).total_seconds())
+    return start
 
 
 def told(text: str) -> str:
@@ -181,28 +251,52 @@ class Measurement:
             await asyncio.sleep(10)
         return False
 
-    async def measure(self, policy: str) -> None:
+    async def measure(self, policy: str, times: int, compare: str) -> None:
         """Each size in turn. Once an image doesn't arrive, a larger one isn't sent."""
 
-        for size in IMAGE_SIZES:
-            if not await self.several(policy, f"image, {size // KB} KB", image_rest(size)):
+        for size in IMAGE_SIZES if compare == "sizes" else IMAGE_SIZES[-1:]:
+            if not await self.several(policy, times, f"image, {size // KB} KB", image_rest(size)):
                 break
-        await self.several(policy, f"code, {CODE_SIZE // KB} KB", code_rest(CODE_SIZE))
+        if compare == "sizes":
+            await self.several(policy, times, f"code, {CODE_SIZE // KB} KB", code_rest(CODE_SIZE))
 
-    async def several(self, policy: str, label: str, rest: str) -> bool:
+    async def several(self, policy: str, times: int, label: str, rest: str) -> bool:
         """Send one body as often as its policy is measured, and say whether every one arrived."""
 
         arrived = True
-        for _ in range(TIMES[policy]):
+        for _ in range(times):
             result = await self.send(policy, label, rest)
             show(result)
             arrived = arrived and result.arrived
         return arrived
 
 
+async def one_deployment_works(fixture: proof.Fixture, calls: proof.Proof) -> str:
+    """Save such a pool and call each model. None of them is in a policy measured before."""
+
+    await fixture.use(one_deployment_each(fixture.names), ONE_CHECK)
+
+    async def arrives(model: str, name: str) -> None:
+        expected = f'{{"model":"member-{name}",{proof.REST}}}'.encode()
+        reply = await calls.until(
+            lambda reply: reply.content == expected,
+            lambda: calls.pool(f'{{"model":"{model}",{proof.REST}}}'),
+        )
+        proof.require(reply is not None, "A call didn't arrive as it should.")
+
+    for model, name in ONE_EACH:
+        await arrives(model, name)
+    busy = await calls.pool(f'{{"model":"{ONE_BUSY[0]}",{proof.REST}}}')
+    proof.require(busy.status_code == 429, f"The busy one's caller got {busy.status_code}.")
+    return (
+        "API Management saved the pool. A call to each of two models arrived as sent, except for "
+        "the model the pool sets. The caller of a model whose one deployment is busy got its 429."
+    )
+
+
 def show(result: Measured) -> None:
     print(
-        f"{result.policy:10}  {result.body:15}  {result.status}  "
+        f"{result.policy:14}  {result.body:15}  {result.status}  "
         f"{'arrived' if result.arrived else 'did not arrive'}  {result.seconds} s  {result.answer}",
         flush=True,
     )
@@ -216,17 +310,34 @@ LOG_QUERY = f"""ApiManagementGatewayLogs
     stopped = extract(@"{UNFINISHED_TRACE_PREFIX} ([^""\\\\]*)", 1, tostring(TraceRecords))"""
 
 
-def add_gateway_times(made: list[Measured], rows: list[list[Any]]) -> bool:
+def add_gateway_times(made: list[Measured], rows: list[list[Any]], answers: list[int]) -> bool:
     """Put the gateway's own times beside the calls, if the log holds exactly those calls.
 
-    A call without an answer never matches. It may have a record or not, so none could be told.
+    ``answers`` has the status of every call to the pool: the measured ones, and then those that
+    only check a policy. Calls from before the first answer may be in the log or not, so they
+    aren't compared and get no times (``proof.settled``). A call without an answer never matches.
     """
 
-    if not proof.told_apart(rows) or [row[2] for row in rows] != [call.status for call in made]:
+    codes = [row[2] for row in rows]
+    early, late = proof.settled(answers), proof.settled(codes)
+    if not proof.told_apart(rows) or 0 in answers or codes[late:] != answers[early:]:
         return False
-    for result, (_, _, _, total, own, stopped) in zip(made, rows, strict=True):
+    for result, (_, _, _, total, own, stopped) in zip(made[early:], rows[late:], strict=False):
         result.gateway_ms, result.own_ms, result.stopped = total, own, told(stopped)
     return True
+
+
+async def add_loads(arm: ArmClient, resource: str, turns: list[Turn]) -> str:
+    """Each turn's load, and what that is in words. Every one of its minutes has to be there."""
+
+    ready = turns[-1].ended + LOAD_DELAY
+    await asyncio.sleep(max(0.0, (ready - datetime.now(UTC)).total_seconds()))
+    said, load = await proof.load_by_minute(arm, resource, turns[0].begun, turns[-1].ended)
+    for turn in turns:
+        found = [value for when, value in load.items() if turn.begun <= when < turn.ended]
+        if found and len(found) == turn.minutes:
+            turn.load = max(found)
+    return said if all(turn.load is not None for turn in turns) else ""
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -249,10 +360,21 @@ async def run(args: argparse.Namespace) -> int:
             rows = await proof.log_rows(http, credential, resource.canonical, query)
             readable = rows is not None and await fixture.can_log()
             print("The gateway's log can be read." if readable else "Its log can't be read.")
+            said, load = await proof.load_by_minute(
+                arm, resource.canonical, started - timedelta(hours=1), started
+            )
+            print(
+                f"{said} was {min(load.values()):.1f}% to {max(load.values()):.1f}% in the last "
+                "hour."
+                if load
+                else "Azure has no reading of its load for the last hour."
+            )
             print("Ready. The gateway has none of the temporary items. Nothing was changed.")
             return 0
         key, measurement = secrets.token_urlsafe(32), None
         notes: list[str] = []
+        turns: list[Turn] = []
+        report = proof.Report()
         print(f"This run's items are named {names.pool}.", flush=True)
         await guard.start(fixture.begin)
         try:
@@ -263,9 +385,10 @@ async def run(args: argparse.Namespace) -> int:
             calls = proof.Proof(http, origin, subscription.get_secret_value(), key, names)
             await calls.echo_is_exact()
             measurement = Measurement(calls)
-            for label, written in policies(names).items():
+            turns.append(Turn(IDLE, await next_minute(), await next_minute(), []))
+            for label, times in COMPARISONS[args.compare]:
                 try:
-                    await fixture.use(written)
+                    await fixture.use(policies(names)[label], label)
                 except proof.ProofFailed as error:
                     notes.append(f"{label}: {error}")
                     print(notes[-1], flush=True)
@@ -274,7 +397,10 @@ async def run(args: argparse.Namespace) -> int:
                     notes.append(f"{label}: the gateway never answered with it.")
                     print(notes[-1], flush=True)
                     continue
-                await measurement.measure(label)
+                begun, first = await next_minute(), len(measurement.made)
+                await measurement.measure(label, times, args.compare)
+                turns.append(Turn(label, begun, await next_minute(), measurement.made[first:]))
+            await report.step(ONE_CHECK, "Works", lambda: one_deployment_works(fixture, calls))
         except (proof.ProofFailed, DomainError, httpx.HTTPError) as error:
             notes.append(f"Stopped: {told(str(error))}")
             print(notes[-1], file=sys.stderr)
@@ -292,31 +418,51 @@ async def run(args: argparse.Namespace) -> int:
         if "couldn't be compared" in fixture.others:
             notes.append(f"The gateway's other items: {fixture.others}")
         made = measurement.made if measurement else []
+        answers = measurement.calls.answers if measurement else []
+        if report.result(ONE_CHECK) != "confirmed":
+            notes.append("The pool with one deployment for each model wasn't confirmed.")
         if any(call.answered_by != call.policy for call in made if call.body != "settling"):
             notes.append("The policy being measured didn't answer some of its calls.")
         missing = "" if fixture.logged else proof.NOT_LOGGED
-        if not missing and not all(call.status for call in made):
+        if not missing and 0 in answers:
             missing = proof.UNANSWERED
         matched, deadline = False, time.monotonic() + LOG_WAIT_SECONDS
         while made and not missing and not matched and time.monotonic() < deadline:
             await asyncio.sleep(LOG_PAUSE_SECONDS)
             rows = await proof.log_rows(http, credential, resource.canonical, query)
-            matched = add_gateway_times(made, rows or [])
+            matched = add_gateway_times(made, rows or [], answers)
         if made and not matched:
             notes.append(f"The gateway's own times are missing. {missing or proof.NEVER_HELD}")
+        measured = ""
+        if len(turns) > 1:
+            measured = await add_loads(arm, resource.canonical, turns)
+            if not measured:
+                notes.append("Azure doesn't have the gateway's load for all of those minutes.")
     print("The gateway's own times:" if matched else "There are no times from the gateway's log.")
     for result in made:
         if matched and result.body != "settling":
             print(
-                f"{result.policy:10}  {result.body:15}  {result.gateway_ms} ms in all, "
+                f"{result.policy:14}  {result.body:15}  {result.gateway_ms} ms in all, "
                 f"{result.own_ms} ms of it the gateway's own work  {result.stopped}"
             )
+    for turn in turns:
+        for body, middle in turn.own_ms().items():
+            print(f"{turn.policy:14}  {body:15}  {middle:.0f} ms of its own work, in the middle")
+    if measured:
+        print(f"{measured} was at most:")
+        for turn in turns:
+            print(f"{turn.policy:14}  {turn.load:.1f}%")
     if args.report:
         proof.write_report(
             Path(args.report),
             {
                 "startedAt": started.isoformat(timespec="seconds"),
+                "compared": args.compare,
                 "calls": [asdict(result) for result in made],
+                "load": measured,
+                "turns": [turn.report() for turn in turns],
+                "steps": report.steps,
+                "policies": fixture.accepted,
                 "notes": notes,
                 "removed": not left,
                 "heldTheGateway": not guard.lost,
@@ -330,6 +476,12 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("--gateway", required=True, help="API Management resource ID")
     parser.add_argument("--report", help="Write the measurements to this JSON file")
+    parser.add_argument(
+        "--compare",
+        choices=sorted(COMPARISONS),
+        default="names",
+        help="What to measure: the check for a repeated name, or several sizes",
+    )
     parser.add_argument(
         "--run", action="store_true", help="Write to the gateway. Without it, only read"
     )

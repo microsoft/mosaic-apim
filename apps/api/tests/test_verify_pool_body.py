@@ -1186,18 +1186,38 @@ async def test_the_load_step_compares_the_call_with_the_minutes_before() -> None
     points = {"14:56": 90, "14:57": 80, "14:58": 20, "14:59": 24, "15:00": 41, "15:01": 30}
 
     class Metrics:
+        """As Azure documents them. What a tier doesn't have reads 0, or is refused."""
+
+        def __init__(self, tier: str) -> None:
+            self.tier = tier
+
         async def get(self, _url: str, *, params: dict[str, str]) -> dict[str, Any]:
-            if params["metricnames"] != "Capacity":
+            asked = params["metricnames"], params["aggregation"]
+            if self.tier == "refused" and asked[0] != "Capacity":
                 raise proof_module.DomainError("This tier has no such metric.")
+            has = ("Capacity", "Average")
+            if self.tier == "StandardV2":
+                has = ("MemoryPercent_Gateway", "Maximum")
             data = [
-                {"timeStamp": f"2026-12-23T{minute}:00Z", "maximum": value}
+                {
+                    "timeStamp": f"2026-12-23T{minute}:00Z",
+                    asked[1].lower(): value if asked == has else 0,
+                }
                 for minute, value in points.items()
             ]
             return {"value": [{"timeseries": [{"data": data}]}]}
 
-    assert "24% in the minutes before, and 41%" in await proof_module.gateway_load(
-        Metrics(), RESOURCE_ID, at, since
-    )
+    for tier, said in (
+        ("Developer", "Capacity, averaged"), ("refused", "Capacity, averaged"),
+        ("StandardV2", "Memory use"),
+    ):
+        load = await proof_module.gateway_load(Metrics(tier), RESOURCE_ID, at, since)
+        assert load.startswith(said)
+        assert "24.0% in the minutes before, and 41.0%" in load
+    # Azure shows 0 for a figure it doesn't have, so 0 all the time isn't a reading.
+    points.update(dict.fromkeys(points, 0))
+    with pytest.raises(proof_module.NotMeasured):
+        await proof_module.gateway_load(Metrics("Developer"), RESOURCE_ID, at, since)
     points.clear()
     with pytest.raises(proof_module.NotMeasured):
-        await proof_module.gateway_load(Metrics(), RESOURCE_ID, at, since)
+        await proof_module.gateway_load(Metrics("Developer"), RESOURCE_ID, at, since)

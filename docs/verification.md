@@ -530,8 +530,10 @@ policy MOSAIC writes at `8dfdfd0`:
 MOSAIC's own check gives. So the check refused a body it should have let through. Why isn't known yet, and
 neither is the size at which it starts. The check went through the body a character at a time, which took a
 quarter of a second on a workstation. Streamed calls to the OpenAI API go through the body the same way and
-haven't been tried with a large one. The gateway's capacity metric read 0% throughout, so it says nothing
-about the cost. The next section measures it. The check has been made faster since.
+haven't been tried with a large one. The gateway's load wasn't measured. The script said 0% because it asked
+for the capacity metric's maximum, which Azure [always shows as 0](https://learn.microsoft.com/azure/azure-monitor/reference/supported-metrics/microsoft-apimanagement-service-metrics)
+below the Premium tier. It asks for the average since 24 December. The next section measures the check's time.
+The check has been made faster since.
 
 **The two refused bodies.** The script only counts refusals, and the large body was refused too, so its own
 check couldn't show this. Each call's record was read from the log after the run. Three calls got a `400`, and
@@ -542,8 +544,8 @@ the order the script sends them in. The log keeps no body or label, so the match
 API Management refused to save a pool policy in which no model could be retried: `backend section allows
 only one policy to be specified`. MOSAIC wrote that policy for a pool whose models have one active
 deployment each, so such a pool couldn't be published. MOSAIC now always puts those steps inside one
-`retry`. The gateway accepted that form for a pool that can retry. A pool that can't hasn't been tried on
-a real gateway since the fix.
+`retry`. The gateway accepted that form for a pool that can retry. On 24 December it also
+[saved a pool that can't](#names-check-cost-2026-12-24), and calls to it worked.
 
 After both runs, everything the script added was gone. The gateway held the same 32 items as before, and
 none had changed.
@@ -553,8 +555,9 @@ processing on a published model outside a pool uses the same code, but wasn't ru
 
 ### How large a request the check can read
 
-`scripts\measure_body_size.py` sends bodies of several sizes through the policy from before the check and
-today's, and keeps every answer. It uses the same temporary items, and removes them.
+`scripts\measure_body_size.py --compare sizes` sends bodies of several sizes through the policy from before the
+check and today's, and keeps every answer. It uses the same temporary items, and removes them. The runs below were
+made before the script had `--compare`.
 
 Two runs on 23 December 2026 used the same Developer-tier gateway. The first, from 15:51 to 15:53 UTC, timed
 the check as it was then, which read every character. The second, from 16:58 to 17:01 UTC, ran at commit
@@ -643,8 +646,9 @@ so this shows that API Management saves and returns the text, not how soon or ho
 
 ## Policies that check a body for repeated names
 
-**The first three checks below [passed on one gateway on 24 December 2026](#pool-body-proof-2026-12-24).** A
-policy that decides from a request's body first refuses one that names a field twice
+**The first three checks below [passed on one gateway on 24 December 2026](#pool-body-proof-2026-12-24),** and
+the fourth was [measured there the same day](#names-check-cost-2026-12-24). A policy that decides from a
+request's body first refuses one that names a field twice
 ([ADR 0024](adr/0024-model-pools.md#checking-a-body-before-deciding-from-it)). Offline tests run the policy's
 own C# beside the real JSON library. It's the first MOSAIC expression to use
 `Stack`, `HashSet`, `StringComparer` and an array of characters that it fills in. The first three are on
@@ -661,12 +665,64 @@ Record each result here with its date.
 | A governed model | API Management saves the policy. A request with tools arrives exactly as sent, except for the field MOSAIC sets. A tool that has `type` twice gets a `400` and never reaches the backend | Merging the change | [Confirmed, 24 December 2026](#pool-body-proof-2026-12-24) |
 | A pool | The same three things. The check is the same text, but the policy around it differs | Merging the change | [Confirmed, 24 December 2026](#pool-body-proof-2026-12-24) |
 | Nesting | In the pool and both models, a request exactly 64 levels deep arrives as it should. One 65 levels deep gets a `400` that says it's too deep, and never reaches the backend | Merging the change | [Confirmed, 24 December 2026](#pool-body-proof-2026-12-24) |
-| A large body | The time and gateway memory for a request of about 10 MB, with and without the check | Promotion to `staging` | Partly run. One 10 MB request arrived with the check. It hasn't been timed without it, and the memory isn't known |
+| A large body | The time for a request of about 10 MB, and the gateway's load, with and without the check. [How](#what-the-check-costs) | Promotion to `staging` | [Measured, 24 December 2026](#names-check-cost-2026-12-24). The check added about a quarter of a second on average, and at most about 0.6. What it does to the load isn't clear |
 | A self-hosted gateway | The first three checks, on a gateway in a cluster | Promotion to `staging` | Not run |
 
 If API Management refused the policy, an Apply to a governed model or pool that's already live would block its
 callers until an Apply succeeds, because recovery writes the same check. That's why the first three ran before the
 change merged.
+
+### What the check costs
+
+`scripts\measure_body_size.py` sends a 10 MB image through a pool five times without the check for
+a repeated name, five times with it, and five times without it again. The last five show whether the gateway got
+slower or faster meanwhile. Nothing else in the policy changes. The calls go one at a time, and the times are the
+gateway's own, from its log.
+
+```powershell
+python scripts\measure_body_size.py --gateway <api-management-resource-id>
+python scripts\measure_body_size.py --gateway <api-management-resource-id> --run --report result.json
+```
+
+It also records the gateway's load in the minutes of each five, and in one minute without calls. What that says
+[depends on the tier](https://learn.microsoft.com/azure/azure-monitor/reference/supported-metrics/microsoft-apimanagement-service-metrics):
+
+- **On the v2 tiers,** it's the gateway's memory use.
+- **On Developer, Basic, Standard and Premium,** Azure has no figure for memory alone. It's the
+  [capacity metric](https://learn.microsoft.com/azure/api-management/api-management-capacity), which mixes
+  processor, memory and network queues, averaged over each minute.
+
+Then it saves a pool whose models have one deployment each, exactly as MOSAIC writes it, and calls every model.
+One of those deployments always answers `429`, and its caller should get that.
+
+It uses the temporary items of `verify_pool_body.py`, holds the gateway [the same way](#one-proof-run-at-a-time),
+and removes everything at the end. No model runs, so nothing is billed for tokens.
+
+<a id="names-check-cost-2026-12-24"></a>
+
+**The result, 24 December 2026.** The script ran once against a Developer-tier gateway, from 14:15 to 14:24 UTC, at
+commit `f62e5e37`. All 15 requests arrived as sent, and the gateway's log had a time for each one. Each time below is
+the middle one of five, with the shortest and longest after it:
+
+| | The gateway's own work | The whole request | Load, in one minute |
+| --- | --- | --- | --- |
+| Before any call | | | 28% |
+| Without the check | 1.4 s (1.2 to 1.8) | 4.0 s (3.5 to 4.2) | 28% |
+| With the check | 1.5 s (1.2 to 1.8) | 4.3 s (4.1 to 4.7) | 64% |
+| Without it again | 1.3 s (0.6 to 1.6) | 4.2 s (3.8 to 4.4) | 46% |
+
+- **Time.** On average, a request with the check took 0.25 seconds more of the gateway's own work. Requests with the
+  same policy differed by more than that, so five are too few for an exact figure. With 95% confidence, the check adds
+  between nothing and 0.6 seconds to a 10 MB image.
+- **Load.** It was highest in the minute with the check, but each figure is from a single minute. In the hour before,
+  when another proof run also used the gateway, the average for a minute was anywhere from 45% to 100%. So this doesn't
+  show whether the check adds load.
+- **A pool whose models have one deployment each works.** API Management saved it. A call to each of two models
+  arrived as sent, except for the model the pool sets. The caller of a model whose one deployment was busy got its `429`.
+
+Everything the script added was gone afterward. The gateway held the same 32 other items as before, and none had
+changed. The run doesn't show the cost of a body with many fields, which takes the check longer than one long image,
+of several large requests at once, or on another tier.
 
 <a id="pool-body-proof-2026-12-24"></a>
 
@@ -684,7 +740,7 @@ Every check passed:
 | A repeated name | In the pool and both models, a tool that named `type` twice got a `400`, in either order. So did a body that named `model` twice, which only the pool was sent. The gateway's log has a record of each, and none shows a backend |
 | Nesting | In the pool and both models, a body 64 levels deep arrived as it should. One 65 levels deep got the `400` that says so, and its record shows no backend |
 | The old behavior, the fix and a retry | As on [23 December](#results-23-december-2026) |
-| A large body | 10 MB arrived as sent through the pool, in 4.5 seconds from end to end. The gateway spent 4.2 seconds on it, 2.2 of them on its own work |
+| A large body | 10 MB arrived as sent through the pool, in 4.5 seconds from end to end. The gateway spent 4.2 seconds on it, 2.2 of them on its own work. **The 0% load it reported wasn't a reading**, as explained below |
 | The marker | API Management returned its version. It refused a delete that named another version with a `412`, and the marker stayed |
 
 Everything the script added was gone afterward. The gateway held the same 32 other items as before, and none had
@@ -702,7 +758,10 @@ changed.
 
 - **What a caller gets, or what is logged, when a check stops partway.** The policies that handle it were saved,
   and calls passed through them, but no check stopped.
-- **What the check costs.** The 10 MB time is from one call, and the gateway's capacity metric read 0% throughout.
+- **What the check costs.** The 10 MB time is from one call. The gateway's load wasn't measured. The script said 0%
+  because it asked for the capacity metric's maximum, which Azure
+  [always shows as 0](https://learn.microsoft.com/azure/azure-monitor/reference/supported-metrics/microsoft-apimanagement-service-metrics)
+  below the Premium tier. [A later run](#names-check-cost-2026-12-24) measured both.
 - **A token limit, or MOSAIC's shared budget lists.** The two governed models had no token limit, and an empty list
   in place of each shared one. So the gateway didn't compile those parts together with this check.
 - **A real provider, another tier, a self-hosted gateway, or a gateway under load.** Every call went to an API on

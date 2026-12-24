@@ -63,10 +63,20 @@ class CosmosRepositoryBase:
         payload["etag"] = etag
         return model_type.model_validate(payload)
 
-    async def _read(self, model_type: type[ModelT], tenant_id: str, item_id: str) -> ModelT | None:
+    async def _read(
+        self,
+        model_type: type[ModelT],
+        tenant_id: str,
+        item_id: str,
+        entity_type: str | None = None,
+    ) -> ModelT | None:
+        """Read one record by ID. With ``entity_type``, another kind of record isn't found."""
+
         try:
             item = await self._desired.read_item(item=item_id, partition_key=tenant_id)
         except exceptions.CosmosResourceNotFoundError:
+            return None
+        if entity_type is not None and item.get("entityType") != entity_type:
             return None
         model = self._model(model_type, item)
         document_tenant_id = getattr(model, "tenant_id", None)

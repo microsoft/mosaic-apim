@@ -113,7 +113,8 @@ An ordinary API, one that fronts no model, can be [adopted as an API](apis.md) i
 one kind only, so importing one that's already adopted as an ordinary API is refused, and imports nothing.
 
 Record IDs are deterministic, so re-importing after a sync refreshes a record in place instead of
-duplicating it. Deleting a gateway deletes what was imported from it.
+duplicating it. Deleting a gateway deletes what was imported from it. If a removal stops partway, MOSAIC says so and
+the gateway stays registered; remove it again to finish.
 
 MCP servers are detected too. API Management models an MCP server as an API with `type: mcp`, which
 is only visible from management API version `2025-09-01-preview`, so MOSAIC issues that one call

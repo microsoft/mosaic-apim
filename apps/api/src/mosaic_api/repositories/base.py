@@ -197,7 +197,19 @@ class GatewayRepository(Protocol):
         """Merge observation results, preserving authored fields; return None if deleted."""
         ...
 
-    async def delete_gateway(self, gateway: Gateway, audit_event: AuditEvent) -> None: ...
+    async def delete_gateway_records(
+        self, tenant_id: str, gateway_id: str, *, limit: int
+    ) -> int:
+        """Delete up to ``limit`` records about a gateway, but never the gateway's own.
+
+        Returns how many went, so 0 says none are left. What an administrator recorded goes after
+        what syncs did.
+        """
+        ...
+
+    async def delete_gateway(self, gateway: Gateway, audit_event: AuditEvent) -> None:
+        """Delete a gateway and any records about it that are left."""
+        ...
 
     async def list_self_hosted_gateways(
         self, tenant_id: str, parent_gateway_id: str
@@ -237,6 +249,12 @@ class GatewayRepository(Protocol):
         self, tenant_id: str, gateway_id: str, *, limit: int = 20
     ) -> list[GatewaySyncRun]: ...
 
+    async def latest_ended_sync_run(
+        self, tenant_id: str, gateway_id: str
+    ) -> GatewaySyncRun | None:
+        """The last sync that ended, however it ended. One that's running hasn't said anything."""
+        ...
+
     async def list_unfinished_sync_runs(self, tenant_id: str) -> list[GatewaySyncRun]: ...
 
     async def replace_observed(
@@ -274,6 +292,10 @@ class GatewayRepository(Protocol):
         """Upsert, because re-importing an already-adopted API must refresh it, not duplicate it."""
         ...
 
+    async def replace_model_api(self, model_api: ModelApi, audit_event: AuditEvent) -> ModelApi:
+        """Save an edit. Raises a conflict when the record is gone or has changed since."""
+        ...
+
     async def delete_model_api(self, model_api: ModelApi, audit_event: AuditEvent) -> None: ...
 
     async def list_mcp_servers(
@@ -285,6 +307,12 @@ class GatewayRepository(Protocol):
     async def save_mcp_server(
         self, mcp_server: McpServer, audit_event: AuditEvent
     ) -> McpServer: ...
+
+    async def replace_mcp_server(
+        self, mcp_server: McpServer, audit_event: AuditEvent
+    ) -> McpServer:
+        """Save an edit. Raises a conflict when the record is gone or has changed since."""
+        ...
 
     async def delete_mcp_server(self, mcp_server: McpServer, audit_event: AuditEvent) -> None: ...
 

@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from typing import Any
 
 from mosaic_api.domain import (
     AuditEvent,
@@ -173,52 +174,36 @@ class InMemoryGatewayRepository:
     async def _before_observation_replace(self) -> None:
         return None
 
-    async def delete_gateway(self, gateway: Gateway, audit_event: AuditEvent) -> None:
-        await self.delete_observed_for_gateway(gateway.tenant_id, gateway.id)
-        for run_id in [
-            run.id
-            for run in self.sync_runs.values()
-            if run.tenant_id == gateway.tenant_id and run.gateway_id == gateway.id
-        ]:
-            self.sync_runs.pop(run_id, None)
+    async def delete_gateway_records(
+        self, tenant_id: str, gateway_id: str, *, limit: int
+    ) -> int:
         # Adopted records describe a gateway that no longer exists, so they go with it rather than
         # lingering as intent MOSAIC can never reconcile.
-        for model_api_id in [
-            item.id
-            for item in self.model_apis.values()
-            if item.tenant_id == gateway.tenant_id and item.gateway_id == gateway.id
-        ]:
-            self.model_apis.pop(model_api_id, None)
-        for mcp_server_id in [
-            item.id
-            for item in self.mcp_servers.values()
-            if item.tenant_id == gateway.tenant_id and item.gateway_id == gateway.id
-        ]:
-            self.mcp_servers.pop(mcp_server_id, None)
-        for governed_api_id in [
-            item.id
-            for item in self.governed_apis.values()
-            if item.tenant_id == gateway.tenant_id and item.gateway_id == gateway.id
-        ]:
-            self.governed_apis.pop(governed_api_id, None)
-        for publication_key in [
-            item.id
-            for item in self.publications.values()
-            if item.tenant_id == gateway.tenant_id and item.gateway_id == gateway.id
-        ]:
-            self.publications.pop(publication_key, None)
-        for publication_key in [
-            item.id
-            for item in self.mcp_publications.values()
-            if item.tenant_id == gateway.tenant_id and item.gateway_id == gateway.id
-        ]:
-            self.mcp_publications.pop(publication_key, None)
-        for pool_id in [
-            item.id
-            for item in self.model_pools.values()
-            if item.tenant_id == gateway.tenant_id and item.gateway_id == gateway.id
-        ]:
-            self.model_pools.pop(pool_id, None)
+        stores: list[dict[str, Any]] = [
+            self.observed,
+            self.sync_runs,
+            self.model_apis,
+            self.mcp_servers,
+            self.governed_apis,
+            self.publications,
+            self.mcp_publications,
+            self.model_pools,
+        ]
+        for store in stores:
+            found = [
+                key
+                for key, item in store.items()
+                if item.tenant_id == tenant_id and item.gateway_id == gateway_id
+            ][:limit]
+            for key in found:
+                store.pop(key, None)
+            if found:
+                return len(found)
+        return 0
+
+    async def delete_gateway(self, gateway: Gateway, audit_event: AuditEvent) -> None:
+        while await self.delete_gateway_records(gateway.tenant_id, gateway.id, limit=1000):
+            pass
         self.gateways.pop(gateway.id, None)
         self._gateway_versions.pop(gateway.id, None)
         self._deleted_gateways.add(gateway.id)
@@ -242,6 +227,18 @@ class InMemoryGatewayRepository:
         ]
         runs.sort(key=lambda run: run.started_at, reverse=True)
         return runs[:limit]
+
+    async def latest_ended_sync_run(
+        self, tenant_id: str, gateway_id: str
+    ) -> GatewaySyncRun | None:
+        ended = [
+            run
+            for run in self.sync_runs.values()
+            if run.tenant_id == tenant_id
+            and run.gateway_id == gateway_id
+            and run.status != GatewaySyncStatus.RUNNING
+        ]
+        return max(ended, key=lambda run: run.started_at, default=None)
 
     async def list_unfinished_sync_runs(self, tenant_id: str) -> list[GatewaySyncRun]:
         return [
@@ -319,6 +316,11 @@ class InMemoryGatewayRepository:
         self.audit_events[audit_event.id] = audit_event
         return model_api
 
+    async def replace_model_api(self, model_api: ModelApi, audit_event: AuditEvent) -> ModelApi:
+        if model_api.id not in self.model_apis:
+            raise ConflictError("The model API changed; reload it and try again")
+        return await self.save_model_api(model_api, audit_event)
+
     async def delete_model_api(self, model_api: ModelApi, audit_event: AuditEvent) -> None:
         self.model_apis.pop(model_api.id, None)
         self.audit_events[audit_event.id] = audit_event
@@ -342,6 +344,13 @@ class InMemoryGatewayRepository:
         self.mcp_servers[mcp_server.id] = mcp_server
         self.audit_events[audit_event.id] = audit_event
         return mcp_server
+
+    async def replace_mcp_server(
+        self, mcp_server: McpServer, audit_event: AuditEvent
+    ) -> McpServer:
+        if mcp_server.id not in self.mcp_servers:
+            raise ConflictError("The MCP server changed; reload it and try again")
+        return await self.save_mcp_server(mcp_server, audit_event)
 
     async def delete_mcp_server(self, mcp_server: McpServer, audit_event: AuditEvent) -> None:
         self.mcp_servers.pop(mcp_server.id, None)

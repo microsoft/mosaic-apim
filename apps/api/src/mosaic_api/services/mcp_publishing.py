@@ -106,6 +106,7 @@ from mosaic_api.repositories import (
     GatewayRepository,
     McpEndpointRepository,
 )
+from mosaic_api.services.api_kinds import api_kinds_lease, governed_kinds, refuse_other_kinds
 from mosaic_api.services.automatic_keys import (
     ApimInitialKeyManager,
     owns_key,
@@ -623,12 +624,17 @@ class McpPublishingService:
                 "and publish again.",
                 details={"id": existing.id, "status": str(existing.status)},
             )
-        await self._reject_desired_collisions(actor, publication, gateway)
         await self._compatible_runtime(publication)
-        saved = await self._repository.save_mcp_publication(
-            publication, self._audit(actor, "mcpPublication.created", publication.id)
-        )
-        await self._materialize_mcp_server(actor, saved)
+        async with api_kinds_lease(self._repository, actor.tenant_id, gateway.id) as lease:
+            # Inside the lease, so an import can't add this server between the check and the save.
+            await self._reject_desired_collisions(actor, publication, gateway)
+            kinds = await governed_kinds(self._repository, actor.tenant_id, gateway.id)
+            refuse_other_kinds([publication.api_name], kinds, "mcpServer")
+            async with lease.write():
+                saved = await self._repository.save_mcp_publication(
+                    publication, self._audit(actor, "mcpPublication.created", publication.id)
+                )
+                await self._materialize_mcp_server(actor, saved)
         return saved
 
     async def update(
