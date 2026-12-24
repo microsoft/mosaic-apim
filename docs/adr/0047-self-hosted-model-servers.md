@@ -77,6 +77,10 @@ These servers leave token counts out of a stream unless the request asks, so the
 the same narrow edit it makes for the OpenAI API. If a server still reports none, usage is unknown,
 never zero.
 
+It also refuses a body that names a field twice in any object, as every policy that decides from the body
+does ([ADR 0024](0024-model-pools.md#checking-a-body-before-deciding-from-it)). That matters more here,
+because these servers use many different JSON readers.
+
 ### Its calls are counted like the gateway's others
 
 The policy writes the traces and token metric in [ADR 0044](0044-self-hosted-usage.md). This path has one

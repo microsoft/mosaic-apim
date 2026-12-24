@@ -231,7 +231,8 @@ the gateway asks the server for its token counts, by setting `stream_options.inc
 documentation doesn't mention that field. If a server reports no counts, that call's usage is unknown, not
 zero.
 
-Nothing else in the request changes. The gateway refuses a call with a `400` if it names a field twice, or
+Nothing else in the request changes. The gateway refuses a call with a `400` if it
+[names a field twice](model-publishing.md#requests-with-a-repeated-field), or
 if its JSON has comments, single quotes or names without quotes, because the server could read it
 differently. Bodies written by an SDK or a JSON library aren't affected.
 

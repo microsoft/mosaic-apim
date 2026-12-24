@@ -80,7 +80,8 @@ public static class MosaicPolicy {
         var sent = new JArray();
         foreach (var call in JArray.Parse(File.ReadAllText(from))) {
             var context = new MosaicContext();
-            context.Request.Body.Text = Read(call["body"]);
+            if (call["body"].Type == JTokenType.Null) { context.Request.Body = null; }
+            else { context.Request.Body.Text = Read(call["body"]); }
             foreach (var item in (JObject)call["given"]) {
                 context.Variables[item.Key] = Read(item.Value);
             }
@@ -123,12 +124,14 @@ public static class MosaicPolicy {
 class Steps:
     """A request body, and the expressions to run on it, each kept in the variable it names.
 
+    ``body`` is None for a call that has none.
+
     ``claims`` are the validated token's, for a call that brought one, and ``given`` is what other
     variables already hold. ``replies`` are the status and body of what ``send-request`` got back,
     by variable. As on a gateway, a body read without keeping it can't be read again.
     """
 
-    body: str
+    body: str | None
     expressions: Sequence[tuple[str, str]]
     claims: Mapping[str, Sequence[str]] | None = None
     given: Mapping[str, str] = field(default_factory=dict)
@@ -172,7 +175,7 @@ def run_expressions(folder: Path, calls: Sequence[Steps]) -> list[list[str]]:
         json.dumps(
             [
                 {
-                    "body": _encoded(call.body),
+                    "body": None if call.body is None else _encoded(call.body),
                     "given": {name: _encoded(value) for name, value in call.given.items()},
                     "replies": {
                         name: {"status": status, "body": _encoded(text)}

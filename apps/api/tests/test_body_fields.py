@@ -11,7 +11,6 @@ import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
 
 import policy_double
 import pytest
@@ -23,6 +22,8 @@ from mosaic_api.integrations.body_fields import (
     AMBIGUOUS_BODY,
     CONFIRMING,
     REFUSE,
+    REPEATED_NAMES,
+    SCAN_VARIABLE,
     UNFINISHED,
     UNFINISHED_BODY,
     WALKING,
@@ -134,7 +135,9 @@ def _anthropic_policy() -> PublicationPolicy:
 
 def _only_choices(fragment: ET.Element) -> ET.Element:
     steps = ET.Element("fragment")
-    steps.extend(fragment.findall("choose"))
+    steps.extend(
+        step for step in fragment if step.tag == "choose" or step.get("name") == SCAN_VARIABLE
+    )
     return _end(steps)
 
 
@@ -324,10 +327,13 @@ def test_a_published_model_refuses_a_body_it_could_misread(template: str) -> Non
     assert answer.status == 400
     error = json.loads(answer.body)
     assert (error["type"], error["error"]["type"]) == ("error", "invalid_request_error")
-    if template.startswith("{"):
-        # A body that isn't an object is refused by the check for the published model instead.
-        assert error["error"]["message"] in {AMBIGUOUS_BODY, "Send a JSON body whose model is the "
-                                             "one this API publishes."}
+    # Most are refused by the check for repeated names. It allows an escaped name, which setting a
+    # field doesn't, and a body that isn't an object is left to the check for the published model.
+    assert error["error"]["message"] in {
+        REPEATED_NAMES,
+        AMBIGUOUS_BODY,
+        "Send a JSON body whose model is the one this API publishes.",
+    }
 
 
 @pytest.mark.parametrize(
@@ -660,8 +666,14 @@ def test_a_large_body_is_searched_and_not_read_a_character_at_a_time(
 def test_a_check_that_stops_is_not_blamed_on_the_callers_json(
     surface: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def stops(*_args: Any) -> int:
-        raise TimeoutError("The time allowed ran out.")
+    search = policy_double._STRING["IndexOfAny"]
+
+    def stops(text: str, marks: list[str], *start: int) -> int:
+        # In a body without a list, only the check for repeated names looks for a colon. It runs
+        # first, and ``test_repeated_names`` has what happens when that one stops.
+        if "(" in marks and ":" not in marks:
+            raise TimeoutError("The time allowed ran out.")
+        return int(search(text, marks, *start))
 
     send: Callable[[str], Answer] = {
         "pool": lambda body: _attempts(RENAMED, body)[0],
@@ -670,11 +682,12 @@ def test_a_check_that_stops_is_not_blamed_on_the_callers_json(
     }[surface]
     monkeypatch.setitem(policy_double._STRING, "IndexOfAny", stops)
 
-    answer = send(f'{{"model":"{MODEL}","stream":true,"messages":[]}}')
+    answer = send(f'{{"model":"{MODEL}","stream":true,"more":{{"a":1}}}}')
 
     assert answer.status == 500
     assert UNFINISHED_BODY in answer.body
     assert "ran out" not in answer.body
+    assert f" step={WALKING} " in answer.messages[0] and "ran out" in answer.messages[0]
     # A body that isn't JSON is still the caller's to fix.
     assert send('{"model":').status == 400
 

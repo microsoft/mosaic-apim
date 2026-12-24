@@ -133,6 +133,10 @@ member that [requires US processing](model-endpoints.md#require-us-processing). 
 or a JSON library aren't affected. If the gateway can't finish checking a request, it answers `500` and
 logs a `mosaic-unfinished` trace that says where it stopped.
 
+Every pool of Foundry or Claude models also refuses a
+[field repeated deeper down](model-publishing.md#requests-with-a-repeated-field), such as in a tool, because
+the gateway picks the model from the body. Azure OpenAI pools pick it from the address, so they don't check.
+
 Pools applied before this rule keep changing more of the request until they're
 [applied again](upgrades.md#apply-pools-and-us-only-models-again).
 

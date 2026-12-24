@@ -351,12 +351,14 @@ changes can change reported spend and budget decisions. Missing/unpriced evidenc
 
 ### Apply pools and US-only models again
 
-An upgrade doesn't change a policy that's already on a gateway. One change in December 2026 matters
-enough to apply again. Until then, a policy that set `model` or `inference_geo` could alter the rest of
-the request. For example, a message that was only `2026-12-22T10:00:00.000Z` reached the model as
-`2026-12-22T10:00:00Z`.
+An upgrade doesn't change a policy that's already on a gateway. Two changes in December 2026 matter enough
+to apply again, and MOSAIC doesn't flag what needs it.
 
-MOSAIC doesn't flag the ones that need it. Review and apply each of these once:
+**Requests are forwarded as they were written.** Until then, a policy that set `model` or `inference_geo`
+could alter the rest of the request. For example, a message that was only `2026-12-22T10:00:00.000Z` reached
+the model as `2026-12-22T10:00:00Z`.
+
+Review and apply each of these once:
 
 - a pool of Claude or Foundry models where a deployment's name differs from the name callers use. Open
   the pool and compare the two;
@@ -366,6 +368,22 @@ Azure OpenAI pools take the model from the address, so they never changed the re
 
 After you apply one, it refuses a request that names a field twice, or whose JSON has comments or single
 quotes. [What changes in a request](model-pools.md#runtime-request-handling) has the details.
+
+**A repeated field is refused at any depth.** The gateway used to check one of two fields with the same name
+and forward both. Review and apply each of these once to close that:
+
+- every published model with governed access;
+- every model from the Anthropic API;
+- every pool of Foundry or Claude models.
+
+> **This can break a client.** After an Apply, including one made only to change access, a request such as
+> `{"model":"m","tools":[{"type":"web_search","type":"function"}]}` gets a `400` that says to "name each
+> field only once in an object". SDKs and JSON libraries don't write that, but a hand-written client could.
+> A request with more than 64 objects and lists inside each other also gets a `400`, which says that it's
+> too deep. [The rules are here](model-publishing.md#requests-with-a-repeated-field). Apply one outside
+> production first, and call it with your own client.
+
+A governed Azure OpenAI model that gets a body which isn't JSON now answers `400` instead of `403`.
 
 Checking a request takes the gateway time, and more for a larger one: 1 to 2 seconds for a 10 MB image on a
 Developer-tier gateway, and usually under 0.05 seconds for 1 MB or less.
