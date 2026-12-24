@@ -156,10 +156,11 @@ REFUSED: dict[str, Request] = {
 # documented. The check used to read it with ``Body.As<JObject>()``. It now reads the text and
 # parses that, so a gateway has to answer each of them as it did before.
 #
-# A gateway showed on 24 December 2026 that the two don't read alike. ``Body.As<JObject>()`` takes
-# the first object and ignores what comes after it, and ``JObject.Parse`` refuses that. No caller
-# can tell since the check for repeated names, which refuses anything after the first object before
-# either reads the body. It refuses comments, single quotes and repeated names too.
+# A gateway showed on 24 December 2026, in run 22180776, that the two don't read alike.
+# ``Body.As<JObject>()`` takes the first object and ignores what comes after it, and
+# ``JObject.Parse`` refuses that. No caller can tell since the check for repeated names, which
+# refuses anything after the first object before either reads the body. It refuses comments, single
+# quotes and repeated names too.
 COMPARED: dict[str, Request] = {
     "nothing": Request("", answer=403),
     "text after the request": Request(f"{START}{MESSAGE}}} and more"),

@@ -4,8 +4,9 @@
 knew. This compiles the expressions MOSAIC wrote and runs them with the JSON.NET that PowerShell 7
 ships, which is version 13. It still isn't a gateway: API Management runs its own version of both.
 How it reads a body isn't documented, so this does what a Developer tier gateway showed on
-24 December 2026: a byte-order mark is dropped, and as a ``JObject`` the body is its first object,
-whatever comes after that. ``JObject.Parse`` refuses text after the object.
+24 December 2026, in run 22180776 of ``verify_bedrock_request.py``: a byte-order mark is dropped,
+and as a ``JObject`` the body is its first object, whatever comes after that. ``JObject.Parse``
+refuses text after the object.
 
 Without PowerShell 7 a test that needs this is skipped, and says why. In CI it fails instead, so a
 skip there can't be taken for proof.

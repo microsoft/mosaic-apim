@@ -314,8 +314,9 @@ def _member(target: Any, name: str) -> Any:
     if isinstance(target, Jwt):
         return getattr(target, name)
     if isinstance(target, _Body):
-        # Not documented. A Developer tier gateway showed it on 24 December 2026: a byte-order mark
-        # is dropped, and as an object the body is its first one, whatever comes after that.
+        # Not documented. A Developer tier gateway showed it on 24 December 2026, in run 22180776 of
+        # ``verify_bedrock_request.py``: a byte-order mark is dropped, and as an object the body is
+        # its first one, whatever comes after that.
         text = target.text.removeprefix("\ufeff")
         return {
             "AsJObject": lambda: _Json(json_net_object(text, first=True)),

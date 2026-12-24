@@ -638,6 +638,8 @@ that isn't JSON, and one that is cut short.
 - **A v2 gateway,** which MOSAIC asks for on this route in Azure Commercial, or an Azure Government one. No Government
   policy has been saved by a gateway.
 - **A call to AWS.** Every call went to an API on the same gateway that returns what it's sent.
+- **The check for repeated names on a body with a byte-order mark.** It reads the body as text, as the new check here
+  did, so it shouldn't see the mark either. No run has sent it one.
 - **A 10 MB request with many small fields.** The large bodies here hold one long image. A JSON reader has more to do
   for many fields.
 
