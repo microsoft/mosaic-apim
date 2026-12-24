@@ -189,22 +189,53 @@ under their name. MOSAIC refuses a report that:
   the [proof run](e2e/self-hosted-proof.md) it served a revoked caller for as long as it was cut off.
   So disable the grants, apply, then run `--stage fence` with the token of someone whose grant you
   disabled. Only the grant lookup's own refusal counts: a spent quota or a blocked budget can lift by
-  itself. Unpublish within an hour of recording it. Any apply in between voids it.
+  itself. Unpublish within an hour of recording it. Any apply in between voids it. If the runtime no
+  longer exists, [report it as gone](#if-the-runtime-is-gone) instead.
 
 An apply still needs MOSAIC's write access to API Management and a service-level policy this profile
 supports, even when it only closes the API. If you can't apply, stop the runtime in your cluster.
 
 ### If the runtime is gone
 
-Unpublishing needs the runtime to answer, so **MOSAIC can't unpublish from a runtime that no longer
-exists**. Start one again at the registered address, with the same image, and run the fence stage
-against it. If you can't:
+Unpublishing normally needs the runtime to answer. If it no longer exists, for example because its cluster was
+deleted, report it as gone instead. **Do this only if no copy of it is running.** A copy that's only cut off keeps
+serving the people it last knew, and MOSAIC can't see it or stop it.
 
-- Disable every grant and apply, so that nobody has access if the runtime comes back.
-- The API, its binding and its link to the gateway stay in API Management. MOSAIC keeps the
-  publication, and you can't forget the runtime while a publication selects it.
-- If the gateway resource itself was deleted from API Management, MOSAIC can't plan the publication,
-  so it can't close it either.
+There's no page for this in the console yet, so steps 2 and 4 use MOSAIC's own API, as an administrator.
+
+1. **Close it.** Disable every grant on each of its publications and apply. Skip this if the gateway was deleted
+   from API Management, because MOSAIC can't plan an apply there any more.
+2. **Report it as gone.** Look for connected instances under **Gateways** in the Azure portal's API Management
+   service first, and in the cluster. Then send this to
+   `POST /api/v1/gateways/{gatewayId}/self-hosted/{runtimeId}/gone`:
+
+   ```json
+   {"gatewayName": "plant-edge", "cause": "clusterDeleted", "noCopyRunning": true, "noInstanceInPortal": true}
+   ```
+
+   `cause` is `removed`, `clusterDeleted` or `lost`. `gatewayName` has to match exactly. Leave out
+   `noInstanceInPortal` if API Management no longer has the gateway.
+3. **Recover** any publication whose last run was cut off. The report allows that straight away.
+4. **Wait 24 hours, then unpublish** each publication. If it's too early, MOSAIC says when it will be possible.
+5. Remove the saved publications, then select **Forget runtime**.
+
+The 24 hours count from when the last of its publications was closed or recovered. If the gateway was deleted from
+API Management without being closed first, they count from your report.
+
+**MOSAIC refuses the report** while a caller is still enabled, or if a proof run or a counted call shows that the
+runtime was running after you closed it. A refused call counts too. If it's gone now, apply again with every grant
+disabled, and the wait starts again. The same signs, or an apply, end a report you already made: withdraw it, with
+`DELETE` on the same address, and report again.
+
+**What MOSAIC can't check.** Calls only count as a sign if you [count the runtime's usage](#count-its-usage). A
+runtime that has lost contact with Azure can't send them. So if you're not sure:
+
+- stop the runtime in its cluster
+- remove its workload identity's access to the model or MCP server
+
+While a report stands, nobody can be given access on that runtime and connection details are withheld. The report,
+its withdrawal and what each unpublish relied on are recorded in the audit log.
+[ADR 0053](adr/0053-runtimes-that-are-gone.md) explains the rule.
 
 ### If a published API answers 404
 

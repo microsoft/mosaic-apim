@@ -7,6 +7,7 @@
 - [Models outside Azure](#models-outside-azure)
 - [Pools and US-only models that set a field](#pools-and-us-only-models-that-set-a-field)
 - [Putting a policy back](#putting-a-policy-back)
+- [A self-hosted gateway that was deleted](#a-self-hosted-gateway-that-was-deleted)
 - [Verifying a promotion](#verifying-a-promotion)
 - [Verifying a self-hosted runtime](#verifying-a-self-hosted-runtime)
 - [Entra-backed center evidence](#entra-backed-center-evidence)
@@ -238,8 +239,8 @@ Repeat for a pool and an MCP server if you use them. No live result is recorded 
 
 ## One proof run at a time
 
-Four scripts write temporary items to a real gateway: `verify_compatible_chat.py`, `verify_pool_body.py`,
-`measure_body_size.py` and `verify_policy_round_trip.py`. Each one first takes the same marker, a named value
+Five scripts write temporary items to a real gateway: `verify_compatible_chat.py`, `verify_pool_body.py`,
+`measure_body_size.py`, `verify_policy_round_trip.py` and `verify_deleted_gateway.py`. Each one first takes the same marker, a named value
 called `mosaic-proof-running` that holds the run's ID. API Management refuses to create it twice, so a second run
 of any of them stops before it writes anything, and says which run is using the gateway. A run without `--run`
 only checks for the marker.
@@ -251,7 +252,7 @@ only checks for the marker.
 - **When a run ends,** it removes its items and then the marker. If something it wrote is still there, the marker
   stays, so nothing else starts until that's cleaned up.
 - **If a run is cut off,** run the same script with the ID it printed, which the marker also holds:
-  `--remove <ID>` for `verify_compatible_chat.py` and `verify_policy_round_trip.py`, and `--cleanup <ID>` for
+  `--remove <ID>` for `verify_compatible_chat.py`, `verify_policy_round_trip.py` and `verify_deleted_gateway.py`, and `--cleanup <ID>` for
   `verify_pool_body.py`, which also cleans up after `measure_body_size.py`. That works too if only the marker or
   only the items are left. It refuses while another run holds the gateway, or if another script wrote the marker.
   Run one cleanup at a time: two for the same ID aren't kept apart.
@@ -262,7 +263,7 @@ only checks for the marker.
   goes in the moment between the run's last look at it and its own delete, the run may not notice, because API
   Management can answer 204 either way. The run prints what the delete was answered.
 - **Names.** `verify_pool_body.py` and `measure_body_size.py` put the ID in the name of everything they write, so
-  they remove their own items even if the marker is lost. The other two use the same names every time, so they
+  they remove their own items even if the marker is lost. The other three use the same names every time, so they
   remove nothing unless the marker holds their ID. They check that before they remove anything, not between items.
 
 Don't delete the marker by hand while a run is going. If a script says that the marker doesn't say which run it is
@@ -607,6 +608,35 @@ gateway on the Developer tier, from 15:28 to 15:33 UTC. The three checks it had 
 
 **What this doesn't show.** It was one gateway on one tier. No call went through a policy that was put back,
 so this shows that API Management saves and returns the text, not how soon or how well it serves it.
+
+## A self-hosted gateway that was deleted
+
+**Not run yet.** To [unpublish from a gateway that's gone](self-hosted-gateways.md#if-the-runtime-is-gone), MOSAIC
+reads and removes the gateway's link to an API. If the gateway was also deleted from API Management, that works only
+if API Management answers that the link isn't there, instead of with an error.
+`scripts\verify_deleted_gateway.py` checks that on a real service:
+
+| Check | What has to happen once the gateway is deleted |
+| --- | --- |
+| `linkGone` | Reading the gateway's links says there are none |
+| `removalAccepted` | Removing the link is accepted |
+| `apiStays` | The API is still there, for MOSAIC to remove |
+| `madeAgainIsEmpty` | A new gateway with the same name has no link to the API |
+
+It adds one self-hosted gateway and one API, both named `mosaic-proof-deleted-gateway`, and deletes them. The
+gateway is only an entry in API Management: nothing runs anywhere, and no model or API is called. It refuses to
+start if either exists, if the service isn't on the Developer tier, or while
+[another proof run](#one-proof-run-at-a-time) holds the service.
+
+Sign in with `az login` as someone who can write to the service. Without `--run`, the script only reads:
+
+```powershell
+python scripts\verify_deleted_gateway.py --gateway <api-management-resource-id>
+python scripts\verify_deleted_gateway.py --gateway <api-management-resource-id> --run --report result.json
+```
+
+If it's killed before it finishes, run it with `--remove` and the ID it printed in place of `--run`. Record the
+result here with its date.
 
 ## Policies that check a body for repeated names
 

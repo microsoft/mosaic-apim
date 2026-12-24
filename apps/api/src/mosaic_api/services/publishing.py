@@ -59,6 +59,7 @@ from mosaic_api.domain import (
     PublishAction,
     PublishedResource,
     PublishedResourceKind,
+    PublishFenceBasis,
     PublishPlan,
     PublishPlanStep,
     PublishRun,
@@ -217,6 +218,7 @@ from mosaic_api.services.policy_capabilities import (
 )
 from mosaic_api.services.self_hosted import (
     RUNTIME_ACTIONS,
+    CountedCalls,
     EvidenceReader,
     applied_runtime_snapshot,
     binding_name,
@@ -231,7 +233,7 @@ from mosaic_api.services.self_hosted import (
     qualify,
     refuses_every_call,
     require_chat_profile,
-    require_fenced_ingress,
+    require_fenced_or_gone,
     require_private_chat_profile,
     require_runtime,
     runtime_fingerprint,
@@ -750,6 +752,7 @@ class PublishingService:
         cost_center_repository: CostCenterRepository | None = None,
         blocked_list: BlockedListGate | None = None,
         self_hosted_evidence: EvidenceReader | None = None,
+        counted_calls: CountedCalls | None = None,
     ) -> None:
         self._repository = repository
         self._cost_centers = cost_center_repository
@@ -757,6 +760,7 @@ class PublishingService:
         # the budget check writes it.
         self._blocked_list = blocked_list
         self._self_hosted_evidence = self_hosted_evidence
+        self._counted_calls = counted_calls
         self._endpoints = endpoint_repository
         self._client_factory = client_factory
         self._writer_factory = writer_factory
@@ -1868,7 +1872,7 @@ class PublishingService:
         qualification = await qualify(
             self._self_hosted_evidence, publication, snapshot, actor_object_id, scope,
             rules=runtime_rules(publication),
-            limits=policy_limits(policy.fragment_xml, policy.api_policy_xml),
+            limits=policy_limits(policy.fragment_xml, policy.api_policy_xml), gone=runtime.gone,
         )
         blockers = list(qualification.blockers)
         private = publication.private_backend
@@ -1963,7 +1967,8 @@ class PublishingService:
                 continue
             if await client.get_gateway_api(child.gateway_name, publication.api_name) is not None:
                 raise ConflictError("This API is also attached to a different or unowned runtime.")
-        if not selected_seen:
+        # A gateway resource that was deleted took its links with it.
+        if not selected_seen and runtime.gone is None:
             raise ConflictError("The APIM gateway inventory does not include the selected runtime.")
 
     @staticmethod
@@ -2978,17 +2983,26 @@ class PublishingService:
                 "before you unpublish.",
                 details={"planId": plan.id, "reason": "stalePlan"},
             )
+        run = self._claim(actor, publication, plan, owner)
         if publication.is_self_hosted() and publication.runtime_target is not None:
-            # Refused before the run is claimed, so a missing proof never leaves a lock to recover.
-            await require_fenced_ingress(
-                self._self_hosted_evidence, publication,
+            # Refused before the run is saved, so a missing proof never leaves a lock to recover.
+            run.fence_basis = await self._require_fence(
+                publication, self._client_factory(gateway.arm_resource()),
                 await require_runtime(self._repository, gateway, publication.runtime_target),
             )
-        run = self._claim(actor, publication, plan, owner)
         await self._repository.save_publish_run(run)
         await self._mark_applying(publication, run.id)
         self._spawn(self._run_unpublish(publication, gateway, plan, run))
         return run
+
+    async def _require_fence(
+        self, publication: Publication, client: ApimClient, runtime: SelfHostedGateway, *,
+        recovering: bool = False,
+    ) -> PublishFenceBasis:
+        return await require_fenced_or_gone(
+            self._repository, self._self_hosted_evidence, self._counted_calls, client,
+            publication, runtime, recovering=recovering,
+        )
 
     @staticmethod
     def _unpublish_removals(publication: Publication) -> list[PublishedResource]:
@@ -3418,6 +3432,7 @@ class PublishingService:
             or approved.runtime_id != current.id
             or approved.ingress_origin != current.ingress_origin
             or approved.runtime_fingerprint != runtime_fingerprint(current)
+            or (current.gone is not None and approved.stage != "closed")
             or approved.evidence_scope != scope
             or not simple_service_policy(inherited)
             or await missing_evidence(
@@ -4291,9 +4306,7 @@ class PublishingService:
                         self._repository, gateway, publication.runtime_target
                     )
                     await self._reject_foreign_links(publication, gateway, runtime, client)
-                    await require_fenced_ingress(
-                        self._self_hosted_evidence, publication, runtime
-                    )
+                    await self._require_fence(publication, client, runtime)
                     await self._check_chat_operations(publication, client, remaining)
                     marker = await client.get_named_value(binding_name(publication))
                     if marker is not None and not matching_binding(
@@ -4980,7 +4993,9 @@ class PublishingService:
             runtime = await require_runtime(
                 self._repository, gateway, publication.runtime_target
             )
-            await require_fenced_ingress(self._self_hosted_evidence, publication, runtime)
+            run.fence_basis = await self._require_fence(
+                publication, client, runtime, recovering=True
+            )
         # A visible resource never resolves an unconfirmed association or binding create.
         resources = list(publication.resources)
         for step in run.steps:

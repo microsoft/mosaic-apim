@@ -39,7 +39,6 @@ from mosaic_api.domain import (
     ImportRequest,
     ImportSelection,
     ManagementMode,
-    McpPublication,
     McpServer,
     McpServerCandidate,
     McpServerCandidateList,
@@ -47,7 +46,6 @@ from mosaic_api.domain import (
     ModelApiCandidate,
     ModelApiCandidateList,
     ModelApiCatalogUpdate,
-    Publication,
     PublicationStatus,
     SelfHostedEvidence,
     SelfHostedEvidenceCreate,
@@ -55,6 +53,8 @@ from mosaic_api.domain import (
     SelfHostedGateway,
     SelfHostedGatewayCandidate,
     SelfHostedGatewayCreate,
+    SelfHostedGone,
+    SelfHostedGoneCreate,
     deterministic_id,
     mcp_server_id,
     model_api_id,
@@ -104,11 +104,16 @@ from mosaic_api.services.model_access import (
 )
 from mosaic_api.services.policy_capabilities import resolve_resource_policy_capabilities
 from mosaic_api.services.self_hosted import (
+    GONE_QUIET_PERIOD,
+    CountedCalls,
     child_candidate,
     evidence_record,
     ingress_origin,
     publication_evidence,
     recorded_evidence,
+    refuse_unless_shut,
+    review_gone,
+    runtime_publications,
 )
 
 logger = structlog.get_logger()
@@ -156,8 +161,11 @@ class GatewayService:
         environment_repository: EnvironmentRepository | None = None,
         connection_validator: ConnectionValidator | None = None,
         endpoint_repository: ModelEndpointRepository | None = None,
+        counted_calls: CountedCalls | None = None,
     ) -> None:
         self._repository = repository
+        # None only in tests that count no usage from self-hosted gateways.
+        self._counted_calls = counted_calls
         # None only in tests that register no self-hosted model servers.
         self._endpoints = endpoint_repository
         self._client_factory = client_factory
@@ -195,7 +203,8 @@ class GatewayService:
 
     @staticmethod
     def _audit(
-        actor: Actor, action: str, resource_id: str, resource_type: str = "gateway"
+        actor: Actor, action: str, resource_id: str, resource_type: str = "gateway",
+        details: dict[str, Any] | None = None,
     ) -> AuditEvent:
         return AuditEvent(
             id=new_id("audit"),
@@ -204,6 +213,7 @@ class GatewayService:
             resource_type=resource_type,
             resource_id=resource_id,
             actor_object_id=actor.object_id,
+            details=details or {},
         )
 
     async def list_gateways(self, actor: Actor) -> list[Gateway]:
@@ -315,20 +325,92 @@ class GatewayService:
             raise NotFoundError("The self-hosted gateway was not found on this APIM service.")
         return runtime
 
-    async def _runtime_publications(
-        self, actor: Actor, runtime: SelfHostedGateway
-    ) -> list[Publication | McpPublication]:
-        models = await self._repository.list_publications(
-            actor.tenant_id, gateway_id=runtime.parent_gateway_id
-        )
-        servers = await self._repository.list_mcp_publications(
-            actor.tenant_id, gateway_id=runtime.parent_gateway_id
-        )
-        found: list[Publication | McpPublication] = [*models, *servers]
-        return [
-            item for item in found
-            if item.runtime_target is not None and item.runtime_target.runtime_id == runtime.id
-        ]
+    async def mark_self_hosted_gone(
+        self, actor: Actor, gateway_id: str, runtime_id: str, payload: SelfHostedGoneCreate
+    ) -> SelfHostedGateway:
+        """Record that a self-hosted gateway no longer exists. See ADR 0053.
+
+        It writes nothing to API Management. It lets an interrupted run be recovered, and what's
+        published there be removed after a quiet day, without a proof run nothing is left to make.
+        """
+
+        async with publication_lock(
+            self._repository, actor.tenant_id, gateway_mutation_scope(gateway_id)
+        ):
+            runtime = await self._registered_runtime(actor, gateway_id, runtime_id)
+            if runtime.gone is not None:
+                raise ConflictError(
+                    "This gateway is already reported as gone.",
+                    details={
+                        "reason": "goneAlreadyReported",
+                        "declaredAt": runtime.gone.declared_at.isoformat(),
+                    },
+                )
+            if payload.gateway_name != runtime.gateway_name:
+                raise ValidationError("Type the gateway's name exactly as it's shown.")
+            gateway = await self.get_gateway(actor, gateway_id)
+            client = self._client_factory(gateway.arm_resource())
+            present = await client.get_self_hosted_gateway(runtime.gateway_name) is not None
+            if present and not payload.no_instance_in_portal:
+                raise ValidationError(
+                    "API Management still has this gateway. Check that the Azure portal shows no "
+                    "connected instance of it, and say so, before you report it as gone."
+                )
+            now = utc_now()
+            review = await review_gone(self._repository, client, self._counted_calls, runtime, now)
+            refuse_unless_shut(review)
+            gone = SelfHostedGone(
+                cause=payload.cause,
+                statements=[
+                    "noCopyRunning", *(["noInstanceInPortal"] if present else []),
+                ],
+                declared_by=actor.object_id, declared_at=now, gateway_in_apim=present,
+            )
+            reported = runtime.model_copy(update={"gone": gone})
+            proof, call = review.last_proof_run, review.last_counted_call
+            await self._repository.save_self_hosted_gateway(reported, self._audit(
+                actor, "gateway.runtimeMarkedGone", runtime.id, details={
+                    "gatewayName": runtime.gateway_name,
+                    "cause": gone.cause,
+                    "statements": gone.statements,
+                    "gatewayInApim": present,
+                    "publications": [
+                        {
+                            "publicationId": wait.publication.id, "state": wait.state,
+                            "since": wait.since.isoformat() if wait.since else None,
+                        }
+                        for wait in review.waits
+                    ],
+                    "lastProofRunAt": proof.isoformat() if proof else None,
+                    "callsCounted": runtime.usage_source is not None,
+                    "lastCountedCallAt": call.isoformat() if call else None,
+                    "quietHours": int(GONE_QUIET_PERIOD.total_seconds() // 3600),
+                },
+            ))
+            return reported
+
+    async def withdraw_self_hosted_gone(
+        self, actor: Actor, gateway_id: str, runtime_id: str
+    ) -> None:
+        """End a report that a self-hosted gateway is gone. A new one counts from its own time."""
+
+        async with publication_lock(
+            self._repository, actor.tenant_id, gateway_mutation_scope(gateway_id)
+        ):
+            runtime = await self._registered_runtime(actor, gateway_id, runtime_id)
+            if runtime.gone is None:
+                raise ConflictError(
+                    "This gateway hasn't been reported as gone.",
+                    details={"reason": "goneNotReported"},
+                )
+            await self._repository.save_self_hosted_gateway(
+                runtime.model_copy(update={"gone": None}),
+                self._audit(actor, "gateway.runtimeGoneWithdrawn", runtime.id, details={
+                    "gatewayName": runtime.gateway_name,
+                    "declaredBy": runtime.gone.declared_by,
+                    "declaredAt": runtime.gone.declared_at.isoformat(),
+                }),
+            )
 
     async def self_hosted_evidence(
         self, actor: Actor, gateway_id: str, runtime_id: str
@@ -344,7 +426,7 @@ class GatewayService:
             runtime_id=runtime.id,
             publications=[
                 await publication_evidence(reader, item)
-                for item in await self._runtime_publications(actor, runtime)
+                for item in await runtime_publications(self._repository, runtime)
             ],
             records=records[::-1][:50],
         )
@@ -356,7 +438,7 @@ class GatewayService:
 
         runtime = await self._registered_runtime(actor, gateway_id, runtime_id)
         publication = next(
-            (item for item in await self._runtime_publications(actor, runtime)
+            (item for item in await runtime_publications(self._repository, runtime)
              if item.id == payload.publication_id), None,
         )
         if publication is None:

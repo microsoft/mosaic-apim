@@ -1,0 +1,104 @@
+# ADR 0053: Unpublish from a self-hosted gateway that no longer exists
+
+**Status:** Accepted for the rule and MOSAIC's own API, which is what's built. The console steps come next.
+Tested offline against a test double of API Management, not on a live gateway.
+
+**Amends:** [ADR 0035](0035-self-hosted-evidence.md), which lets MOSAIC unpublish only after a proof run
+shows that former callers are refused.
+**Builds on:** [ADR 0044](0044-self-hosted-usage.md), which counts a self-hosted gateway's calls.
+
+## Context
+
+A self-hosted gateway that has lost contact with Azure keeps serving the configuration it last had. So before
+MOSAIC removes anything, ADR 0035 asks for a proof run from the last hour in which a former caller was refused.
+That needs a running gateway. If the cluster was deleted, nobody can make the proof run, and the publication, its
+API and the gateway's record could never be removed
+([#266](https://github.com/microsoft/mosaic-apim/issues/266)).
+
+The danger is the opposite mistake: a gateway that's only cut off is taken for one that's gone. Everything that
+could close it is removed while it still serves the people it last knew.
+
+**Nothing in Azure shows that a gateway stopped.** Read in Microsoft's documentation on 24 December 2026, unless
+it says otherwise:
+
+| Question | Answer |
+| --- | --- |
+| Does a cut-off gateway keep serving? | [Yes, from the configuration in its memory](https://learn.microsoft.com/azure/api-management/self-hosted-gateway-overview#connectivity-to-azure). Ours served a revoked caller for all ten minutes it was cut off, and refused within six seconds of reconnecting ([proof record](../e2e/self-hosted-proof.md)) |
+| Is there a limit on how long? | Not documented |
+| Does it stop when its token expires, after 30 days at most? | Not documented. It loses its connection and can't fetch configuration |
+| Does it stop when its key is regenerated, or its gateway is deleted from API Management? | Not documented |
+| Can MOSAIC read whether it's connected? | Not through a documented API. The Azure portal shows connected instances and their last heartbeat |
+
+So cutting a gateway off from Azure doesn't make it safer, and MOSAIC doesn't ask for that. A gateway that
+reconnects after its API was removed stops serving it. One that never reconnects keeps what it had.
+
+## Decision
+
+**An administrator reports the gateway as gone.** This is its own action on the gateway. Nothing else sets it, and
+a failed or refused unpublish never leads to it. The administrator types the gateway's name, says what happened to
+it, and states that no copy of it is running. While API Management still has the gateway, they also state that the
+portal shows no connected instance. The choices are fixed, so nothing private can be typed into the audit record.
+
+**The report stands in for the proof run after 24 hours without a sign of life.** The wait is counted for every
+publication on the gateway, and the latest one decides:
+
+| The publication | Its 24 hours start |
+| --- | --- |
+| Closed: applied with no caller enabled | When it was closed |
+| Its last apply or unpublish failed | When that run ended, because it may have let someone in for a moment |
+| Its last run was cut off, for example by a restart | When it was recovered |
+| API Management no longer links its API to this gateway | When the gateway was reported as gone, unless it was closed first and nothing was heard since |
+| Still allows a caller, and still linked | Never. Close it first |
+
+A day turns "cut off when it was closed" into "reconnected and closed" for any outage shorter than that.
+
+**A sign of life is a proof run or a counted call,** and it's looked for from the time the publication was closed,
+not from the report. A refused call counts too, because the gateway was there to refuse it. A sign refuses the
+report, and ends one already made. Then the publication has to be closed again, which starts a new wait.
+
+**A report can only close access.** It allows two things: recovering a run that was cut off, at once, because
+recovery refuses every call and enables nobody; and unpublishing, after the wait. An apply needs the same proof as
+before. While a report stands, no plan can enable a caller on that gateway, a plan reviewed earlier can't either,
+and connection details are withheld.
+
+**Reporting again can't shorten the wait.** A second report is refused while one stands. A withdrawn report is
+over, and a new one counts from its own time. Closing and recovering keep their own times either way. An apply
+after the report ends it.
+
+**A valid proof run still comes first.** If there's one from the last hour, the unpublish goes by that, and the
+wait doesn't matter.
+
+**MOSAIC removes only what it created,** in the order it always did, starting with a policy that refuses every
+call. If the gateway was deleted from API Management, its link to the API went with it, and that step counts as
+done. MOSAIC never deletes the gateway from API Management, its keys, or anything in the cluster.
+
+**It's audited.** `gateway.runtimeMarkedGone` holds what was stated, each publication and when its wait started,
+the last proof run, the last counted call or that calls aren't counted, and the hours required.
+`gateway.runtimeGoneWithdrawn` records a withdrawal. The unpublish run records whether a proof run or a report
+allowed it.
+
+## Consequences
+
+- **The statement carries the risk that's left.** If it's wrong, and a copy was cut off for the whole day and still
+  runs, that copy serves the callers it last knew until someone stops it. MOSAIC can't see it or stop it. If the
+  gateway was deleted from API Management before it was closed, the wait helps less: no copy ever received a close.
+- **Without usage reporting, a proof run is the only sign of life MOSAIC can see.** The audit event says whether
+  calls were counted.
+- A gateway deleted from API Management and made again with the same name has no link to the API. Until now nothing
+  could recover or remove that publication. The same report covers it.
+- A publication whose last run was cut off on a gateway that's gone could never be recovered either, because
+  recovery needs the same proof. Now a report allows it.
+- API Management's answers about a deleted gateway's links are assumed from how it treats other missing resources.
+  `scripts/verify_deleted_gateway.py` checks them on a real service.
+  [It hasn't been run](../verification.md#a-self-hosted-gateway-that-was-deleted).
+
+## Alternatives considered
+
+- **The statement alone, with no wait.** A gateway that was cut off for a few minutes while it was closed could be
+  forgotten while it still serves everyone.
+- **Thirty days,** the longest a gateway token lasts. It costs a month and covers only outages longer than a day.
+  Nothing documents that a gateway stops serving when its token expires.
+- **No wait once the gateway is deleted from API Management.** Nothing documents that a running gateway stops then.
+- **Regenerate the gateway's keys first.** It cuts the gateway off from the very update that would close it.
+- **Let unpublish go ahead with a warning.** One wrong click would be enough. A gateway that can't be reached from
+  the administrator's computer looks the same as one that's gone.
