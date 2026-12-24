@@ -28,13 +28,35 @@ that adopts holds no Azure client. It decides from what the last sync read, so i
 
 **An API is governed as one kind only:** a model, an MCP server or an ordinary API. Two records for one API would
 let two sets of grants and limits describe the same calls. Each import refuses an API that's already governed as
-another kind, names it, and imports nothing. Both imports and adoption hold one lease per gateway while they check
-and record, so two administrators can't file one API two ways at the same moment.
+another kind, names it, and imports nothing. That includes a name that has two records from before this rule: neither
+kind can be imported again until one record is removed.
+
+**One lease per gateway guards the rule.** Both imports, adoption, a new draft MCP publication and removing the
+gateway each hold it while they check and record. The lease runs out by itself, so a crash can't block a gateway.
+A holder therefore renews it before every write, and gives up on a write that takes longer than the lease is sure to
+last. If it lost the lease it starts no more writes. What it had already recorded stays, so a request that stalled can
+be left partly done, and says so.
+
+**Removing a gateway holds the same lease,** so nothing adopts or imports an API of a gateway that's going away. It
+takes the lease before it deletes anything, so a refusal leaves the gateway as it was. The gateway's records go in
+batches, each its own leased write, and the gateway's own record goes last. A removal that stops partway says so, and
+removing the gateway again finishes it.
 
 **MOSAIC's own APIs aren't offered.** An API MOSAIC created for a model, a pool or an MCP server is left out, going
-by what each apply recorded and not by the name. MCP servers aren't offered either.
+by what each apply recorded and not by a name that looks like MOSAIC's. An apply records an API only once it exists,
+so while one is running, or its outcome is unknown, the names it would create are left out too. Once an apply or a
+cleanup has settled, only the APIs it recorded are. MCP servers aren't offered either.
 
-**Adoption follows ADR 0005 otherwise.** One name the last sync didn't see refuses the whole request. Adopting an
+**A draft doesn't govern an API.** An MCP publication has a server record before anything is on the gateway. Until it's
+applied, that record doesn't stop anyone adopting the API that has its name, because MOSAIC won't publish over an API
+it didn't create. A server that someone imported counts even when a draft points at it. A new draft can't take the
+name of an API that's already governed as another kind.
+
+**Adoption follows ADR 0005 otherwise.** One name MOSAIC hasn't observed refuses the whole request. As with the
+imports, that's judged by what MOSAIC still has on record: a sync that couldn't read something keeps what an earlier
+one saw ([ADR 0004](0004-gateway-onboarding-and-policy-abstraction.md)). So an API deleted in Azure can be adopted
+after such a sync. `inLatestSync` says what is known: true when the latest sync saw the API, false when a sync that
+read everything didn't, and null when the latest sync failed or missed something, so nobody can say. Adopting an
 API again refreshes what the gateway says and keeps what administrators wrote. Removing the record leaves the API as
 it is, and removing a gateway removes its records.
 
@@ -86,6 +108,17 @@ These change what the product does, so the maintainer decides them. **None is de
 
 *Recommendation: show and link.*
 
+## Known limits
+
+- **A write that was already sent can land late.** A holder that gives up on a write lets the lease go, but Cosmos may
+  still be working on what it was sent. If that write lands after the next holder has decided, an API can end up with two
+  records, or a record can outlive its gateway. It takes a write that stalls for 30 seconds and then succeeds.
+  Checking who holds the lease in the same Cosmos transaction as the record would close this. The two are in one
+  container and one partition, so that's possible, but every write under the lease would have to carry the check.
+- **Applying a publication doesn't check for a governed API's record,** and neither does creating a draft for a model
+  or a pool. MOSAIC never publishes over an API that exists, but if an adopted API is deleted in Azure and MOSAIC then
+  publishes under the same name, both records remain until someone removes the older one.
+
 ## Consequences
 
 - Adoption carries no risk to a running API and needs no Azure role beyond reading the gateway.
@@ -93,8 +126,7 @@ These change what the product does, so the maintainer decides them. **None is de
   `governedAsAnotherKind`. Before, no API had a third kind to conflict with.
 - A record can outlive its API, as ADR 0005 accepts for models. Reading one API says whether the latest sync still
   saw it.
-- Publishing doesn't check for a governed API's record. MOSAIC never publishes over an API that exists, but if an
-  adopted API is deleted in Azure and MOSAIC later publishes under the same name, both records remain until someone
-  removes the older one.
+- Editing a model's or an MCP server's catalog entry answers `409` when someone removed or changed the record
+  meanwhile. Before, the edit could bring a removed record back.
 - Changing an API from a model to an ordinary API means removing one record and adopting the other. A grant names the
   record, so grants don't follow.
