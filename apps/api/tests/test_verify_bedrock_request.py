@@ -212,10 +212,10 @@ async def test_a_run_confirms_every_check_and_leaves_nothing(
     assert _left(apim) == [] and marker not in apim.written
     assert apim.dangling_references == []
     # Each odd body is reported as it was answered before and now, and none differs from what the
-    # offline tests assume, because this gateway is the double they run in.
+    # offline tests expect, because this gateway is the double they run in.
     [odd] = [step["detail"] for step in report["steps"] if step["step"] == "Odd bodies"]
-    assert "text after the request: 403 before, 403 now;" in odd
-    assert "a byte-order mark: 403 before, 403 now;" in odd and "assumed" not in odd
+    assert "text after the request: 400 before, 400 now;" in odd
+    assert "a byte-order mark: 200 before, 200 now;" in odd and "expected" not in odd
     # Neither a key nor an address is in what gets published.
     text = path.read_text(encoding="utf-8")
     assert "https://" not in text and "key-" not in text

@@ -3,14 +3,18 @@
 A pool can set ``model`` in a request, and US-only processing sets ``inference_geo``. This writes a
 small pool with MOSAIC's own policy renderer and writer, calls it, compares what arrived with what
 was sent, and removes everything it wrote. The pool's members are an API on the same gateway that
-answers with the body it received, so no model runs and nothing outside the gateway is called. See
-"Pools and US-only models that set a field" in docs/verification.md.
+answers with the body it received, so no model runs and nothing outside the gateway is called. Two
+published models with governed access are in front of the same API, because their policies check a
+body too. See "Pools and US-only models that set a field" and "Policies that check a body for
+repeated names" in docs/verification.md.
 
 Each run gives its resources a name of its own, ``mosaic-proof-body-`` and eight characters, so two
 runs can't write over or remove each other's. It refuses to start while another run's are there, or
 while another proof run holds the gateway (``proof_guard.py``).
 Without ``--run`` it only reads, and ``--cleanup`` with those eight characters removes what a run
 that was cut off left behind. The report holds results only: no key, no address and no resource ID.
+It also has a digest of each policy the gateway saved. ``--digests`` prints those of the policies
+this version of MOSAIC writes, without a gateway, so a later version can be compared with a run.
 
 Before and after, it compares the gateway's APIs, backends, policy fragments, named values,
 subscriptions and products as Azure lists them. It doesn't read what is inside an API or a product,
@@ -38,23 +42,47 @@ import httpx
 from azure.core.credentials import AccessToken
 from azure.core.exceptions import AzureError
 from azure.identity.aio import AzureCliCredential
-from mosaic_api.domain import ApimResourceId, ApiShape
-from mosaic_api.errors import DomainError
+from mosaic_api.budgets import NONE_BLOCKED
+from mosaic_api.domain import (
+    ApimResourceId,
+    ApiShape,
+    EntitlementSubject,
+    ModelAccessGrant,
+    ModelAccessSettings,
+    ModelAccessSnapshot,
+    ModelProvider,
+    Publication,
+)
+from mosaic_api.errors import DomainError, UpstreamConflictError
+from mosaic_api.integrations.access_policy import render_governed_policy
 from mosaic_api.integrations.anthropic import AnthropicTarget
 from mosaic_api.integrations.apim import ApimClient, ApimWriter
 from mosaic_api.integrations.apim.client import APIM_API_VERSION, ArmClient
 from mosaic_api.integrations.apim.credentials import ApimCredentialClient
 from mosaic_api.integrations.apim.diagnostics import AZURE_MONITOR, api_diagnostic_payload
+from mosaic_api.integrations.apim.model_apis import operations_for
+from mosaic_api.integrations.body_fields import (
+    AMBIGUOUS_BODY,
+    DEEPEST,
+    REPEATED_NAMES,
+    SCAN_VARIABLE,
+    TOO_DEEP_BODY,
+    UNFINISHED_BODY,
+)
+from mosaic_api.integrations.chat_policy import CHAT_REQUEST_REFUSED
 from mosaic_api.integrations.policy import PublicationPolicy
 from mosaic_api.integrations.pool_policy import (
-    AMBIGUOUS_REQUEST_BODY,
     BODY_VARIABLE,
+    REPEATED_NAMES_BODY,
+    TOO_DEEP_REQUEST_BODY,
     PoolRoute,
     PoolTarget,
     pool_operations,
     render_pool_policy,
 )
+from mosaic_api.integrations.stream_usage import STREAM_USAGE_REFUSED
 from mosaic_api.model_pools import BreakerPreset
+from mosaic_api.services.budget_gate import GATE_NAMED_VALUES
 
 try:
     from scripts.proof_guard import MARKER, GatewayBusy, RunGuard
@@ -88,14 +116,20 @@ LOST = (
 )
 REMOVAL_ATTEMPTS = 4
 LARGE_BYTES = 10 * 1024 * 1024
-OLD, ACCEPTED, FIXED, RETRY, REFUSED, LARGE = CHECKS = (
+OLD, ACCEPTED, FIXED, RETRY, REFUSED, REPEATED, GOVERNED, DEPTH, LARGE, MARKED = CHECKS = (
     "oldBehavior",
     "policyAccepted",
     "unchangedBody",
     "retry",
     "refusedBody",
+    "repeatedName",
+    "governedModel",
+    "nestingLimit",
     "largeBody",
+    "marker",
 )
+# Only measured, so it isn't one of the checks.
+REMOVAL = "markerRemoval"
 SENT_TIME, CHANGED_TIME = "2026-12-22T10:00:00.000Z", "2026-12-22T10:00:00Z"
 # Everything reading JSON and writing it back would change: a message that is only a timestamp,
 # numbers, escapes and spacing.
@@ -106,6 +140,48 @@ REST = (
 _US = AnthropicTarget(us_processing=True)
 # The two models a refused body names.
 RENAMED, RETRIED = "proof-renamed", "proof-retried"
+# A tool in each format. Two names that differ only in case are fine below the top level.
+_SCHEMA = '{"type":"object","properties":{"id":{"type":"string"},"ID":{"type":"number"}}}'
+CHAT_TOOL = f'{{"type":"function" , "function":{{"name":"look","parameters":{_SCHEMA}}}}}'
+CLAUDE_TOOL = f'{{"type":"custom" , "name":"look","input_schema":{_SCHEMA}}}'
+# Which check gave each of MOSAIC's own answers to a body. The first two also give theirs when the
+# gateway can't read the body as JSON, so a body that names its model can still get one.
+ANSWERS = {
+    "This API has no such model.": "the check for a model the pool has",
+    "The request must name this publication's model deployment.": "the check for the model's name",
+    REPEATED_NAMES: "the check for a repeated name",
+    TOO_DEEP_BODY: "the limit on nesting",
+    AMBIGUOUS_BODY: "the check that sets a field",
+    STREAM_USAGE_REFUSED: "the check that asks for token counts",
+    CHAT_REQUEST_REFUSED: "the check of a chat request's fields",
+    UNFINISHED_BODY: "a check that couldn't finish",
+}
+# A version the marker never had, in the form API Management writes one.
+OTHER_VERSION = '"AAAAAAAAAAA="'
+
+
+def doubled(tool: str) -> tuple[str, str]:
+    """The tool with a second type: the one the gateway wouldn't see comes first, then last."""
+
+    return (
+        tool.replace('{"type":', '{"type":"web_search","type":', 1),
+        tool.replace(" , ", ' , "type":"web_search", ', 1),
+    )
+
+
+def nested(body: str, levels: int) -> str:
+    """The body with its tool's schema nested, so that the whole body goes down ``levels``."""
+
+    before = body[: body.index(_SCHEMA)]
+    left = levels - sum(before.count(mark) for mark in "{[") + sum(map(before.count, "}]"))
+    return body.replace(_SCHEMA, '{"a":' * left + "1" + "}" * left)
+
+
+def answered_by(reply: httpx.Response) -> str:
+    """A refusal's status, and which check gave it. A status alone could be another check's."""
+
+    by = [check for text, check in ANSWERS.items() if text in reply.text]
+    return f"{reply.status_code} from {by[0] if by else 'something other than a check of the body'}"
 
 
 @dataclass(frozen=True)
@@ -132,6 +208,16 @@ class Names:
 
     def backend(self, member: str) -> str:
         return f"{self.pool}-{member}"
+
+    def model(self, kind: str) -> str:
+        """A governed model's API, backend and policy fragment."""
+
+        return f"{self.pool}-{kind}"
+
+    def caller(self, kind: str) -> str:
+        """The key of the one caller who may use that model."""
+
+        return f"{self.pool}-{kind}-caller"
 
     def owns(self, name: str) -> bool:
         return name == self.pool or name.startswith(f"{self.pool}-")
@@ -203,11 +289,135 @@ def old_policies(names: Names) -> tuple[str, str]:
             f'body["model"] = {name}; return body.ToString(); }}'
         )
     ET.indent(root)
-    return policy.fragment_xml, ET.tostring(root, encoding="unicode")
+    fragment = ET.fromstring(policy.fragment_xml)
+    # The check for a repeated name came later still.
+    for step in list(fragment):
+        if SCAN_VARIABLE in ET.tostring(step, encoding="unicode"):
+            fragment.remove(step)
+    return ET.tostring(fragment, encoding="unicode"), ET.tostring(root, encoding="unicode")
+
+
+@dataclass(frozen=True)
+class Model:
+    """A published model with governed access. ``kind`` is in the names of what it's made of."""
+
+    kind: str
+    title: str
+    provider: ModelProvider
+    shape: ApiShape
+    path: str
+    tool: str
+    us: bool = False
+
+    @property
+    def name(self) -> str:
+        return f"proof-{self.kind}"
+
+    def body(self, tool: str = "", first: str = "", model: str = "") -> str:
+        """A call with a tool in it. ``first`` is what comes before the model."""
+
+        named = f'{first}"model":"{model or self.name}",'
+        return f'{{{named}{REST},"tools":[{tool or self.tool}]}}'
+
+
+# Between them they use every check of a body that a pool's policy doesn't: the one for a chat
+# call, and the one that asks a stream to count its tokens.
+CHAT = Model(
+    "chat",
+    "OpenAI",
+    ModelProvider.OPENAI,
+    ApiShape.OPENAI_CHAT,
+    "/v1/chat/completions",
+    CHAT_TOOL,
+)
+CLAUDE = Model(
+    "claude", "US-only Claude", ModelProvider.ANTHROPIC, SHAPE, PATH, CLAUDE_TOOL, us=True
+)
+MODELS = (CHAT, CLAUDE)
+
+
+def published(names: Names, model: Model) -> Publication:
+    name = names.model(model.kind)
+    return Publication(
+        id="proof",
+        tenant_id="proof",
+        gateway_id="proof",
+        model_endpoint_id="proof",
+        deployment_name=model.name,
+        provider=model.provider,
+        api_shape=model.shape,
+        shape_version="1.0",
+        display_name=name,
+        api_name=name,
+        api_path=name,
+        backend_name=name,
+        backend_key_name=names.key,
+        fragment_name=name,
+        product_name=name,
+        subscription_name=name,
+        us_processing_only=model.us,
+    )
+
+
+def model_policies(names: Names, model: Model) -> tuple[str, str]:
+    """MOSAIC's own policy for one caller, with an empty budget list in place of each shared one.
+
+    API Management puts a named value's text in a policy before it compiles it, so this is what a
+    gateway with nobody blocked runs. It has no token limit, because the echo API reports none.
+    """
+
+    grant = ModelAccessGrant(
+        entitlement_id="proof",
+        subject=EntitlementSubject(kind="user", id="proof"),
+        object_id="00000001-0000-0000-0000-000000000000",
+        display_name="proof",
+        enabled=True,
+        intent_digest="proof",
+        subscription_name=names.caller(model.kind),
+        cost_center_id="proof",
+        cost_center_code="PROOF",
+    )
+    policy = render_governed_policy(
+        published(names, model),
+        ModelAccessSnapshot(
+            version=1,
+            settings=ModelAccessSettings(keys_enabled=True, entra_enabled=False),
+            grants=[grant],
+        ),
+    )
+    fragment = policy.fragment_xml
+    for name in GATE_NAMED_VALUES:
+        fragment = fragment.replace("{{" + name + "}}", NONE_BLOCKED)
+    return fragment, policy.api_policy_xml
+
+
+def digest(names: Names, written: tuple[str, str]) -> dict[str, str]:
+    """The SHA-256 of a policy's two texts, with zeros in place of the run's own characters.
+
+    Without those two runs, or a run and another version of MOSAIC, could never be compared.
+    """
+
+    return {
+        part: hashlib.sha256(text.replace(names.run, "0" * 8).encode()).hexdigest()
+        for part, text in zip(("fragment", "apiPolicy"), written, strict=True)
+    }
+
+
+def digests() -> dict[str, dict[str, str]]:
+    """Those of every policy this version of MOSAIC writes here."""
+
+    names = Names("0" * 8)
+    return {
+        "pool": digest(names, policies(names)),
+        **{model.kind: digest(names, model_policies(names, model)) for model in MODELS},
+    }
 
 
 def echo_policy(names: Names) -> str:
-    """Answers with the body it received, or 429 for the busy member. It needs the run's key."""
+    """Answers with the body it received, or 429 for the busy member. It needs the run's key.
+
+    A chat backend gets its key as a bearer token, and the others get it in a header of its own.
+    """
 
     policies = ET.Element("policies")
     inbound = ET.SubElement(policies, "inbound")
@@ -218,7 +428,11 @@ def echo_policy(names: Names) -> str:
         return response
 
     choose = ET.SubElement(inbound, "choose")
-    key = f'context.Request.Headers.GetValueOrDefault("x-api-key", "") != "{{{{{names.key}}}}}"'
+    held = f"{{{{{names.key}}}}}"
+    key = (
+        f'context.Request.Headers.GetValueOrDefault("x-api-key", "") != "{held}" && '
+        f'context.Request.Headers.GetValueOrDefault("Authorization", "") != "Bearer {held}"'
+    )
     answer(ET.SubElement(choose, "when", {"condition": f"@({key})"}), 401, "Unauthorized")
     busy = 'context.Request.MatchedParameters["member"] == "busy"'
     answer(ET.SubElement(choose, "when", {"condition": f"@({busy})"}), 429, "Too Many Requests")
@@ -270,16 +484,24 @@ def compared(before: dict[str, str], after: dict[str, str]) -> tuple[bool, str]:
 
 
 class Fixture:
-    """The echo API and the one pool a run writes, and their removal."""
+    """The echo API, the pool and the governed models a run writes, and their removal."""
 
     def __init__(self, arm: ArmClient, resource: ApimResourceId, names: Names) -> None:
         self.arm, self.resource, self.names = arm, resource, names
         self.client, self.writer = ApimClient(arm, resource), ApimWriter(arm, resource)
-        # Whether the gateway's log gets this run's calls.
-        self.logged = False
+        # The APIs whose calls the gateway's log gets.
+        self.logs: set[str] = set()
+        # A digest of each policy the gateway saved.
+        self.accepted: dict[str, dict[str, str]] = {}
         # What else was on the gateway, whether it stayed the same, and that in words.
         self.before: dict[str, str] = {}
         self.unchanged, self.others = False, "not compared"
+
+    @property
+    def logged(self) -> bool:
+        """Whether the gateway's log gets the calls to this run's pool."""
+
+        return self.names.pool in self.logs
 
     async def inventory(self) -> dict[str, str]:
         """The gateway's top-level items, each with a digest of how Azure lists it.
@@ -321,6 +543,20 @@ class Fixture:
             ("policy fragment", names.pool, client.get_policy_fragment_resource),
             ("named value", names.key, client.get_named_value),
             ("subscription", names.pool, client.get_subscription),
+            *(
+                (kind, name, read)
+                for model in MODELS
+                for kind, name, read in (
+                    ("API", names.model(model.kind), client.get_api),
+                    ("backend", names.model(model.kind), client.get_backend),
+                    (
+                        "policy fragment",
+                        names.model(model.kind),
+                        client.get_policy_fragment_resource,
+                    ),
+                    ("subscription", names.caller(model.kind), client.get_subscription),
+                )
+            ),
         ):
             if await read(name) is not None:
                 found.add(f"{kind} {name}")
@@ -429,17 +665,8 @@ class Fixture:
             description="Temporary. Removed when the proof ends.",
             use_default_subscription_key_names=True,
         )
-        if await self.can_log():
-            # Its own setting, because a gateway may log only the APIs that have one. The checks of
-            # the body don't need the log, so they go on without it.
-            logger = writer.resource_id(f"loggers/{AZURE_MONITOR}")
-            payload = api_diagnostic_payload(logger, llm=False)
-            try:
-                await writer.put_api_diagnostic(names.pool, payload)
-                self.logged = True
-            except DomainError as error:
-                print(f"This run's calls won't be logged: {type(error).__name__}", flush=True)
-        await self.use(old_policies(names))
+        await self.log_calls(names.pool)
+        await self.use(old_policies(names), "poolBeforeTheChange")
         for operation in pool_operations(SHAPE):
             await writer.put_api_operation(
                 names.pool,
@@ -453,11 +680,62 @@ class Fixture:
             names.pool, display_name=names.pool, api_name=names.pool, state="active"
         )
 
-    async def use(self, written: tuple[str, str]) -> str:
-        """Put a policy on the pool. One API Management won't save is a failed check."""
+    async def log_calls(self, name: str) -> None:
+        """Turn on the gateway's log for one of this run's APIs, if the gateway can.
+
+        Its own setting, because a gateway may log only the APIs that have one. The checks of the
+        body don't need the log, so they go on without it.
+        """
+
+        if not await self.can_log():
+            return
+        logger = self.writer.resource_id(f"loggers/{AZURE_MONITOR}")
+        try:
+            await self.writer.put_api_diagnostic(name, api_diagnostic_payload(logger, llm=False))
+            self.logs.add(name)
+        except DomainError as error:
+            print(f"This run's calls won't be logged: {type(error).__name__}", flush=True)
+
+    async def put_model(self, origin: str, model: Model) -> str:
+        """Publish a governed model in front of the echo API, as MOSAIC does. It takes a key."""
+
+        writer, name = self.writer, self.names.model(model.kind)
+        await writer.put_verified_backend(
+            name, url=f"{origin}/{self.names.echo}/{MEMBERS[0]}", title="MOSAIC body proof"
+        )
+        await writer.put_api(
+            name,
+            display_name=name,
+            path=name,
+            subscription_required=True,
+            description="Temporary. Removed when the proof ends.",
+            use_default_subscription_key_names=True,
+        )
+        await self.log_calls(name)
+        said = await self.use(model_policies(self.names, model), model.kind, name)
+        for operation in operations_for(published(self.names, model)):
+            await writer.put_api_operation(
+                name,
+                operation.name,
+                display_name=operation.display_name,
+                method=operation.method,
+                url_template=operation.url_template,
+                description=operation.description,
+            )
+        caller = self.names.caller(model.kind)
+        await writer.put_api_subscription(
+            caller, display_name=caller, api_name=name, state="active"
+        )
+        return said
+
+    async def use(self, written: tuple[str, str], label: str = "pool", name: str = "") -> str:
+        """Put a policy on the pool, or on the API ``name``.
+
+        One that API Management won't save is a failed check.
+        """
 
         fragment, api_policy = written
-        name = self.names.pool
+        name = name or self.names.pool
         try:
             await self.writer.put_policy_fragment(name, fragment, description="Temporary proof")
             await self.writer.put_api_policy(name, api_policy)
@@ -469,6 +747,7 @@ class Fixture:
                 print(f"API Management's reason: {error.message}", file=sys.stderr)
                 raise ProofFailed("API Management refused to save the policy.") from None
             raise
+        self.accepted[label] = digest(self.names, written)
         return "API Management saved the fragment and the API policy."
 
     async def remove(self) -> list[str]:
@@ -480,6 +759,17 @@ class Fixture:
 
         writer, names = self.writer, self.names
         deletes: list[tuple[Callable[[str], Any], str]] = [
+            *(
+                (delete, name)
+                for model in MODELS
+                for delete, name in (
+                    (writer.delete_subscription, names.caller(model.kind)),
+                    (writer.delete_api_policy, names.model(model.kind)),
+                    (writer.delete_api, names.model(model.kind)),
+                    (writer.delete_policy_fragment, names.model(model.kind)),
+                    (writer.delete_backend, names.model(model.kind)),
+                )
+            ),
             (writer.delete_subscription, names.pool),
             (writer.delete_api_policy, names.pool),
             (writer.delete_api, names.pool),
@@ -534,6 +824,8 @@ class Proof:
         # that's how a call's own record is found.
         self.answers: list[int] = []
         self.refused: list[int] = []
+        self.repeated: list[int] = []
+        self.deep: list[int] = []
         self.large: int | None = None
 
     async def pool(self, body: str) -> httpx.Response:
@@ -653,8 +945,40 @@ class Proof:
             self.refused.append(len(self.answers) - 1)
             require(reply.status_code == 400, f"A doubled model got {reply.status_code}.")
             answer = as_json(reply, "The answer to a doubled model")
-            require(answer == json.loads(AMBIGUOUS_REQUEST_BODY), "Another error came back.")
+            require(answer == json.loads(REPEATED_NAMES_BODY), "Another error came back.")
         return "A body that named model twice was refused, in either order."
+
+    def with_tool(self, model: str, tool: str) -> str:
+        return CLAUDE.body(tool, model=model)
+
+    async def tools_arrive(self) -> str:
+        await self.answered(
+            self.with_tool(RENAMED, CLAUDE_TOOL), self.with_tool("member-a", CLAUDE_TOOL)
+        )
+        return "A request with a tool arrived as sent, except for the model the pool sets."
+
+    async def a_doubled_type_is_refused(self) -> str:
+        for tool in doubled(CLAUDE_TOOL):
+            reply = await self.pool(self.with_tool(RENAMED, tool))
+            self.repeated.append(len(self.answers) - 1)
+            require(reply.status_code == 400, f"A doubled type got {reply.status_code}.")
+            answer = as_json(reply, "The answer to a doubled type")
+            require(answer == json.loads(REPEATED_NAMES_BODY), "Another error came back.")
+        return "A tool that named its type twice was refused, in either order."
+
+    async def nesting_stops_at_the_limit(self) -> str:
+        sent = self.with_tool(RENAMED, CLAUDE_TOOL)
+        expected = nested(self.with_tool("member-a", CLAUDE_TOOL), DEEPEST)
+        reply = await self.pool(nested(sent, DEEPEST))
+        arrived_at_the_limit(reply, expected)
+        reply = await self.pool(nested(sent, DEEPEST + 1))
+        self.deep.append(len(self.answers) - 1)
+        refused_past_the_limit(reply)
+        require(
+            as_json(reply, "The answer to a body too deep") == json.loads(TOO_DEEP_REQUEST_BODY),
+            "Another error came back.",
+        )
+        return AT_THE_LIMIT
 
     async def a_large_body_arrives(self) -> str:
         image = '{"type":"image","source":{"type":"base64","media_type":"image/png","data":"'
@@ -673,7 +997,167 @@ class Proof:
         return f"{LARGE_BYTES // 2**20} MB arrived as sent. The call took {took:.1f} s end to end."
 
 
-# One row for each call to the pool, in order.
+AT_THE_LIMIT = (
+    f"A body {DEEPEST} levels deep arrived as it should. One {DEEPEST + 1} levels deep got a 400 "
+    "that says so."
+)
+
+
+def arrived_at_the_limit(reply: httpx.Response, expected: str) -> None:
+    """What the check lets through has to be read by every later step too, and by the gateway."""
+
+    said = f"A body {DEEPEST} levels deep"
+    require(reply.status_code == 200, f"{said} got {answered_by(reply)}.")
+    require(reply.content == expected.encode(), f"{said} didn't arrive as it should.")
+
+
+def refused_past_the_limit(reply: httpx.Response) -> None:
+    require(
+        reply.status_code == 400 and TOO_DEEP_BODY in reply.text,
+        f"A body {DEEPEST + 1} levels deep got {answered_by(reply)}.",
+    )
+
+
+class ModelCalls:
+    """Calls to one governed model, and how each was answered."""
+
+    def __init__(
+        self, http: httpx.AsyncClient, origin: str, key: str, names: Names, model: Model
+    ) -> None:
+        self.http, self.key, self.model = http, key, model
+        self.api = names.model(model.kind)
+        self.url = f"{origin}/{self.api}{model.path}"
+        self.answers: list[int] = []
+        self.refused: list[int] = []
+        self.deep: list[int] = []
+
+    async def send(self, body: str) -> httpx.Response:
+        self.answers.append(0)
+        reply = await self.http.post(
+            self.url,
+            content=body.encode(),
+            headers={"Ocp-Apim-Subscription-Key": self.key, "Content-Type": "application/json"},
+        )
+        self.answers[-1] = reply.status_code
+        return reply
+
+    def cases(self) -> dict[str, tuple[str, str]]:
+        """What a caller sends, and what has to arrive."""
+
+        body = self.model.body()
+        if self.model.us:
+            return {
+                "with a tool in it": (
+                    self.model.body(first='"inference_geo" : "global",'),
+                    self.model.body(first='"inference_geo":"us",'),
+                )
+            }
+        return {
+            "with a tool in it": (body, body),
+            "that is streamed": (
+                self.model.body(first='"stream" : true, '),
+                self.model.body(
+                    first='"stream_options":{"include_usage":true},"stream" : true, '
+                ),
+            ),
+        }
+
+    async def bodies_arrive(self) -> str:
+        cases = self.cases()
+        [(first, _), *_rest] = cases.values()
+        ready = await Proof.until(lambda reply: reply.status_code == 200, lambda: self.send(first))
+        require(ready is not None, "The model never answered.")
+        for label, (sent, expected) in cases.items():
+            reply = await self.send(sent)
+            require(reply.status_code == 200, f"A call {label} got {reply.status_code}.")
+            require(
+                reply.content == expected.encode(), f"A call {label} didn't arrive as it should."
+            )
+        if self.model.us:
+            return "A call with a tool in it arrived as sent, except for inference_geo us."
+        return (
+            "A call with a tool in it arrived as sent. A streamed one arrived with the request for "
+            "token counts and nothing else changed."
+        )
+
+    async def a_doubled_type_is_refused(self) -> str:
+        for tool in doubled(self.model.tool):
+            reply = await self.send(self.model.body(tool))
+            self.refused.append(len(self.answers) - 1)
+            require(reply.status_code == 400, f"A doubled type got {reply.status_code}.")
+            require(reply.text == REPEATED_NAMES, "Another error came back.")
+        return "A tool that named its type twice was refused, in either order."
+
+    async def nesting_stops_at_the_limit(self) -> str:
+        # One whose field the gateway sets, so every later check reads it too.
+        [(sent, expected), *_rest] = reversed(self.cases().values())
+        arrived_at_the_limit(await self.send(nested(sent, DEEPEST)), nested(expected, DEEPEST))
+        reply = await self.send(nested(sent, DEEPEST + 1))
+        self.deep.append(len(self.answers) - 1)
+        refused_past_the_limit(reply)
+        return AT_THE_LIMIT
+
+
+class MarkerArm:
+    """The guard's client. It remembers what Azure answered to each of the guard's deletes."""
+
+    def __init__(self, arm: ArmClient) -> None:
+        self._arm = arm
+        self.deletes: list[int | None] = []
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._arm, name)
+
+    async def write_once(self, method: str, url: str, **options: Any) -> int | None:
+        status = await self._arm.write_once(method, url, **options)
+        if method == "DELETE":
+            self.deletes.append(status)
+        return status
+
+
+async def marker_keeps_its_version(fixture: Fixture, guard: RunGuard) -> str:
+    """The guard removes only the version it read, so API Management has to go by the version.
+
+    This run's items are gone by now. If the marker goes too, the run has lost the gateway.
+    """
+
+    holder = await guard.holder()
+    if holder is None or holder.run != guard.run:
+        raise NotMeasured(LOST)
+    require(
+        holder.etag not in {None, "", OTHER_VERSION}, "The marker came back without its version."
+    )
+    writer = fixture.writer
+    try:
+        status = await fixture.arm.write_once(
+            "DELETE",
+            writer.resource_id(f"namedValues/{MARKER}"),
+            params=writer._params,
+            if_match=OTHER_VERSION,
+        )
+    except UpstreamConflictError:
+        pass
+    else:
+        if status is None:
+            raise NotMeasured(LOST)
+        raise ProofFailed("API Management took a delete that named another version of the marker.")
+    require(await guard.is_held_after_all(), "The marker was gone after a delete that was refused.")
+    return (
+        "The marker came back with its version. A delete that named another version got a 412, and "
+        "the marker stayed."
+    )
+
+
+async def how_the_marker_went(arm: MarkerArm) -> str:
+    """The guard counts any success as the marker being gone, so the status is only measured."""
+
+    if not arm.deletes:
+        raise NotMeasured("No delete of the marker was answered.")
+    said = ", then ".join(str(status or 404) for status in arm.deletes)
+    return f"The guard's own delete of the marker was answered {said}."
+
+
+# One row for each call to one API, in order.
 CALLS_QUERY = """ApiManagementGatewayLogs
 | where TimeGenerated >= datetime({started}) and ApiId == "{api}"
 | order by TimeGenerated asc
@@ -729,8 +1213,18 @@ def told_apart(rows: list[list[Any]]) -> bool:
     )
 
 
+def settled(codes: list[int]) -> int:
+    """How many calls came before the first that was answered, or none if no call was.
+
+    Until then the gateway may not know the API or its key yet, and those calls may be in its log
+    or not. Every call that a check needs comes later.
+    """
+
+    return codes.index(200) if 200 in codes else 0
+
+
 class CallLog:
-    """The gateway's own record of each call to this run's pool."""
+    """The gateway's own record of each call to one of this run's APIs."""
 
     def __init__(
         self,
@@ -760,6 +1254,7 @@ class CallLog:
         """Each call's record, once the log holds exactly these calls in this order.
 
         A call that got no answer may or may not have a record, so then none can be told apart.
+        Calls from before the first answer aren't compared (``settled``), and have no times.
         """
 
         if 0 in answers:
@@ -768,9 +1263,11 @@ class CallLog:
             self.missing = NEVER_HELD
             deadline = time.monotonic() + LOG_WAIT_SECONDS
             while time.monotonic() < deadline:
-                found = await self.read()
-                if found is not None and [call.code for call in found] == answers:
-                    self.held = found
+                found, early = await self.read(), settled(answers)
+                codes = [call.code for call in found or []]
+                if found is not None and codes[settled(codes) :] == answers[early:]:
+                    before = [Logged(code, False, None, None) for code in answers[:early]]
+                    self.held = [*before, *found[settled(codes) :]]
                     break
                 await asyncio.sleep(LOG_PAUSE_SECONDS)
         if self.held is None:
@@ -778,14 +1275,26 @@ class CallLog:
         return self.held
 
 
-async def refused_calls_stopped(log: CallLog, proof: Proof) -> str:
-    calls = await log.of(proof.answers)
-    require(len(proof.refused) == 2, "The two bodies weren't both sent.")
-    for number, index in enumerate(proof.refused, 1):
+async def refused_calls_stopped(
+    log: CallLog, made: Proof | ModelCalls, refused: list[int] | None = None
+) -> str:
+    calls = await log.of(made.answers)
+    refused = made.refused if refused is None else refused
+    require(len(refused) == 2, "The two bodies weren't both sent.")
+    for number, index in enumerate(refused, 1):
         call = calls[index]
         require(call.code == 400, f"Refused body {number} is logged with {call.code}.")
         require(not call.reached, f"Refused body {number} reached the backend.")
     return "The log's record of each of the two refused bodies shows no backend."
+
+
+async def deep_call_stopped(log: CallLog, made: Proof | ModelCalls) -> str:
+    calls = await log.of(made.answers)
+    require(len(made.deep) == 1, "The body past the limit wasn't sent.")
+    call = calls[made.deep[0]]
+    require(call.code == 400, f"The body past the limit is logged with {call.code}.")
+    require(not call.reached, "The body past the limit reached the backend.")
+    return "The log's record of the body past the limit shows no backend."
 
 
 async def large_call_times(log: CallLog, proof: Proof) -> str:
@@ -861,7 +1370,8 @@ async def run(args: argparse.Namespace) -> int:
         fixture = Fixture(arm, resource, names)
         # measure_body_size.py has no cleanup of its own. Its items have the same names.
         also = ("measure_body_size",) if args.cleanup else ()
-        guard = RunGuard(arm, resource, names.run, "verify_pool_body", also=also)
+        marker_arm = MarkerArm(arm)
+        guard = RunGuard(marker_arm, resource, names.run, "verify_pool_body", also=also)
         if args.cleanup:
             await guard.take_over()
             # The names are known, so a list that can't be read is no reason to leave them there.
@@ -888,6 +1398,7 @@ async def run(args: argparse.Namespace) -> int:
             )
             return 0
         key, proof = secrets.token_urlsafe(32), None
+        models: list[ModelCalls] = []
         print(f"This run's items are named {names.pool}.", flush=True)
         await guard.start(fixture.begin)
         step = report.step
@@ -896,10 +1407,12 @@ async def run(args: argparse.Namespace) -> int:
             """The gateway is held until its load is read, so no other run's load is in it."""
 
             left = await fixture.end()
-            if proof is None or (at := proof.large_at) is None:
+            if proof is None:
                 return left
+            at = proof.large_at
 
             async def load() -> str:
+                assert at is not None
                 if guard.lost:
                     raise NotMeasured(LOST)
                 print("Reading the gateway's load, which can take five minutes.", flush=True)
@@ -909,8 +1422,31 @@ async def run(args: argparse.Namespace) -> int:
                     raise NotMeasured(LOST)
                 return said
 
-            await step(LARGE, "Load", load)
+            if at is not None:
+                await step(LARGE, "Load", load)
+            # Last, because the marker would go if API Management didn't look at the version.
+            await step(MARKED, "Version", lambda: marker_keeps_its_version(fixture, guard))
             return left
+
+        async def prove(model: Model) -> None:
+            """A model that isn't saved is a failed check, and the others go on without it."""
+
+            title, keys = model.title, []
+
+            async def publish() -> str:
+                said = await fixture.put_model(origin, model)
+                caller, api = names.caller(model.kind), names.model(model.kind)
+                keys.append((await reader.read_key(caller, api, "primary")).get_secret_value())
+                return said
+
+            await step(GOVERNED, f"{title}: saved", publish)
+            if not keys:
+                return
+            calls = ModelCalls(http, origin, keys[0], names, model)
+            await step(GOVERNED, f"{title}: bodies arrive", calls.bodies_arrive)
+            await step(GOVERNED, f"{title}: answered 400", calls.a_doubled_type_is_refused)
+            await step(DEPTH, title, calls.nesting_stops_at_the_limit)
+            models.append(calls)
 
         arrived = False
         try:
@@ -931,6 +1467,11 @@ async def run(args: argparse.Namespace) -> int:
             await step(RETRY, "Own model", proof.a_retry_starts_from_the_callers_body)
             await step(RETRY, "US processing", proof.us_processing_stays_with_its_member)
             await step(REFUSED, "Answered 400", proof.a_doubled_model_is_refused)
+            await step(REPEATED, "Tools arrive", proof.tools_arrive)
+            await step(REPEATED, "Answered 400", proof.a_doubled_type_is_refused)
+            await step(DEPTH, "Pool", proof.nesting_stops_at_the_limit)
+            for model in MODELS:
+                await prove(model)
             await a_whole_minute_since(guard.taken)
             await step(LARGE, "Arrives", proof.a_large_body_arrives)
             arrived = report.result(LARGE) == "confirmed"
@@ -948,14 +1489,32 @@ async def run(args: argparse.Namespace) -> int:
             print(LOST, file=sys.stderr)
             # The loss may only have shown when the marker was removed, after the load was read.
             report.withdraw(LARGE, "Load", LOST)
-        # The log outlives what it describes, and has this run's own calls by name.
-        if proof is not None and proof.large_at is not None:
-            log = CallLog(http, credential, resource.canonical, names.pool, started)
-            log.missing = "" if fixture.logged else NOT_LOGGED
-            made = proof
-            await step(REFUSED, "Never forwarded", lambda: refused_calls_stopped(log, made))
+
+        def log_of(api: str) -> CallLog:
+            log = CallLog(http, credential, resource.canonical, api, started)
+            log.missing = "" if api in fixture.logs else NOT_LOGGED
+            return log
+
+        async def pool_log(made: Proof) -> None:
+            log, stopped = log_of(names.pool), refused_calls_stopped
+            await step(REFUSED, "Never forwarded", lambda: stopped(log, made))
+            await step(REPEATED, "Never forwarded", lambda: stopped(log, made, made.repeated))
+            await step(DEPTH, "Pool: never forwarded", lambda: deep_call_stopped(log, made))
             if arrived:
                 await step(LARGE, "Time", lambda: large_call_times(log, made))
+
+        async def model_log(calls: ModelCalls) -> None:
+            log, title = log_of(calls.api), calls.model.title
+            await step(
+                GOVERNED, f"{title}: never forwarded", lambda: refused_calls_stopped(log, calls)
+            )
+            await step(DEPTH, f"{title}: never forwarded", lambda: deep_call_stopped(log, calls))
+
+        if proof is not None:
+            await step(REMOVAL, "Status", lambda: how_the_marker_went(marker_arm))
+        # The log outlives what it describes, and has this run's own calls by name.
+        if proof is not None and proof.large_at is not None:
+            await asyncio.gather(pool_log(proof), *(model_log(calls) for calls in models))
     results = {check: report.result(check) for check in CHECKS}
     if args.report:
         write_report(
@@ -965,6 +1524,7 @@ async def run(args: argparse.Namespace) -> int:
                 "gatewaySku": sku,
                 "checks": results,
                 "steps": report.steps,
+                "policies": fixture.accepted,
                 "removed": not left,
                 "heldTheGateway": not guard.lost,
                 # Only what Azure lists: not what is inside an API or a product.
@@ -986,7 +1546,7 @@ def run_name(text: str) -> str:
 
 def parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
-    parser.add_argument("--gateway", required=True, help="API Management resource ID")
+    parser.add_argument("--gateway", help="API Management resource ID")
     parser.add_argument("--report", help="Write the results to this JSON file")
     action = parser.add_mutually_exclusive_group()
     action.add_argument(
@@ -998,11 +1558,23 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
         metavar="RUN",
         help=f"Only remove what the run {PREFIX}-RUN left when it was cut off",
     )
-    return parser.parse_args(argv)
+    action.add_argument(
+        "--digests",
+        action="store_true",
+        help="Only print the digests of the policies this version writes, without a gateway",
+    )
+    args = parser.parse_args(argv)
+    if not args.gateway and not args.digests:
+        parser.error("--gateway is needed, except with --digests")
+    return args
 
 
 if __name__ == "__main__":
     try:
-        sys.exit(asyncio.run(run(parse())))
+        given = parse()
+        if given.digests:
+            print(json.dumps(digests(), indent=2))
+            sys.exit(0)
+        sys.exit(asyncio.run(run(given)))
     except (ProofFailed, GatewayBusy) as error:
         sys.exit(str(error))

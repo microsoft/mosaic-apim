@@ -21,7 +21,7 @@ class Request:
     """A body as a caller wrote it, and what the gateway must do with it.
 
     ``may_cache`` says whether the call could read or write the prompt cache. ``answer`` is the
-    status a refused one gets, or for :data:`COMPARED` the one that is assumed.
+    status a refused one gets, or any of :data:`COMPARED`.
     """
 
     body: str
@@ -108,8 +108,6 @@ ACCEPTED: dict[str, Request] = {
     ),
     "an escaped letter": _with(r'"\u0063ache_control":{"type":"ephemeral"}', may_cache=True),
     "an escaped last letter": _with(r'"cache_contro\u006c":{"type":"ephemeral"}', may_cache=True),
-    "twice, first without": _with(f'"cache_control":null,{_MARK}', may_cache=True),
-    "twice, last without": _with(f'{_MARK},"cache_control":null', may_cache=True),
     # These probably don't, but the gateway can't be sure, so it says they may.
     "the name in capitals": _with('"CACHE_CONTROL":{"type":"ephemeral"}', may_cache=True),
     "a question about it": _content('"What does cache_control do?"', may_cache=True),
@@ -145,31 +143,32 @@ REFUSED: dict[str, Request] = {
         '"tools":[{"type":"web_search_20250305","name":"web_search"}]'
     ),
     "a refused request that caches": _with(f'"service_tier":"default",{_MARK}'),
-    # The gateway reads the model before anything else, and can't in these.
+    # The check for repeated names comes before every other, and refuses these.
+    "twice, first without": _with(f'"cache_control":null,{_MARK}'),
+    "twice, last without": _with(f'{_MARK},"cache_control":null'),
+    "not JSON": Request("hello"),
+    "cut short": Request(f"{START}{MESSAGE}"),
+    # It has no model, which is checked next.
     "a list": Request("[]", answer=403),
-    "not JSON": Request("hello", answer=403),
-    "cut short": Request(f"{START}{MESSAGE}", answer=403),
 }
 
 # What the gateway does with these depends on how API Management reads a body, which isn't
 # documented. The check used to read it with ``Body.As<JObject>()``. It now reads the text and
 # parses that, so a gateway has to answer each of them as it did before.
 #
-# ``answer`` is what the offline runners assume it is: that ``Body.As<JObject>()`` reads a body
-# just as ``JObject.Parse`` reads its text. That refuses anything but white space after the object,
-# a byte-order mark, and an empty body, and accepts comments, single quotes and repeated names. A
-# 403 is the model check's, which reads the body first. The proof says where a gateway differs.
+# A gateway showed on 24 December 2026 that the two don't read alike. ``Body.As<JObject>()`` takes
+# the first object and ignores what comes after it, and ``JObject.Parse`` refuses that. No caller
+# can tell since the check for repeated names, which refuses anything after the first object before
+# either reads the body. It refuses comments, single quotes and repeated names too.
 COMPARED: dict[str, Request] = {
     "nothing": Request("", answer=403),
-    "text after the request": Request(f"{START}{MESSAGE}}} and more", answer=403),
-    "two requests": Request(f"{START}{MESSAGE}}}{START}{MESSAGE}}}", answer=403),
+    "text after the request": Request(f"{START}{MESSAGE}}} and more"),
+    "two requests": Request(f"{START}{MESSAGE}}}{START}{MESSAGE}}}"),
     "a line after the request": Request(f"{START}{MESSAGE}}}\n\n", answer=200),
-    "a byte-order mark": Request(f"\ufeff{START}{MESSAGE}}}", answer=403),
-    "a comment": Request(f"{START}/* cache */{MESSAGE}}}", answer=200),
-    "single quotes": Request(f"{START}'stream':true,{MESSAGE}}}", answer=200),
-    "a limit given twice": Request(
-        f'{{{MODEL}"max_tokens":0,"max_tokens":5,{MESSAGE}}}', answer=200
-    ),
+    "a byte-order mark": Request(f"\ufeff{START}{MESSAGE}}}", answer=200),
+    "a comment": Request(f"{START}/* cache */{MESSAGE}}}"),
+    "single quotes": Request(f"{START}'stream':true,{MESSAGE}}}"),
+    "a limit given twice": Request(f'{{{MODEL}"max_tokens":0,"max_tokens":5,{MESSAGE}}}'),
     "a limit written as 1e3": _limited("1e3"),
     "an enormous limit": _limited("9" * 40),
     "accents and an emoji": Request(

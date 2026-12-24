@@ -3,9 +3,9 @@
 ``policy_double`` copies what it knows of C# and JSON.NET, so it can only show what somebody already
 knew. This compiles the expressions MOSAIC wrote and runs them with the JSON.NET that PowerShell 7
 ships, which is version 13. It still isn't a gateway: API Management runs its own version of both.
-How it reads a body as a ``JObject`` isn't documented. This assumes it's as ``JObject.Parse`` reads
-its text, which refuses an empty body, a byte-order mark, and anything but white space after the
-object.
+How it reads a body isn't documented, so this does what a Developer tier gateway showed on
+24 December 2026: a byte-order mark is dropped, and as a ``JObject`` the body is its first object,
+whatever comes after that. ``JObject.Parse`` refuses text after the object.
 
 Without PowerShell 7 a test that needs this is skipped, and says why. In CI it fails instead, so a
 skip there can't be taken for proof.
@@ -50,10 +50,16 @@ using Newtonsoft.Json.Linq;
 
 public sealed class MosaicBody {
     public string Text;
+    public bool Unreadable;
     public T As<T>(bool preserveContent = false) {
+        if (Unreadable && typeof(T) == typeof(string)) { throw new OutOfMemoryException(Text); }
         var text = Text;
         if (!preserveContent) { Text = null; }
-        return typeof(T) == typeof(JObject) ? (T)(object)JObject.Parse(text) : (T)(object)text;
+        if (text != null && text.StartsWith("\\uFEFF", StringComparison.Ordinal)) {
+            text = text.Substring(1);
+        }
+        if (typeof(T) != typeof(JObject)) { return (T)(object)text; }
+        return (T)(object)JObject.Load(new JsonTextReader(new StringReader(text)));
     }
 }
 public interface IResponse { int StatusCode { get; } MosaicBody Body { get; } }
@@ -92,7 +98,11 @@ public static class MosaicPolicy {
         var sent = new JArray();
         foreach (var call in JArray.Parse(File.ReadAllText(from))) {
             var context = new MosaicContext();
-            context.Request.Body.Text = Read(call["body"]);
+            if (call["body"].Type == JTokenType.Null) { context.Request.Body = null; }
+            else {
+                context.Request.Body.Text = Read(call["body"]);
+                context.Request.Body.Unreadable = (bool)call["unreadable"];
+            }
             foreach (var item in (JObject)call["headers"]) {
                 context.Request.Headers[item.Key] = new[] { Read(item.Value) };
             }
@@ -138,17 +148,21 @@ public static class MosaicPolicy {
 class Steps:
     """A request body, and the expressions to run on it, each kept in the variable it names.
 
+    ``body`` is None for a call that has none.
+
     ``claims`` are the validated token's, for a call that brought one, and ``given`` is what other
     variables already hold. ``replies`` are the status and body of what ``send-request`` got back,
-    by variable. As on a gateway, a body read without keeping it can't be read again.
+    by variable. As on a gateway, a body read without keeping it can't be read again. An
+    ``unreadable`` body can be read as JSON but not as text, and the error quotes it.
     """
 
-    body: str
+    body: str | None
     expressions: Sequence[tuple[str, str]]
     claims: Mapping[str, Sequence[str]] | None = None
     given: Mapping[str, str] = field(default_factory=dict)
     replies: Mapping[str, tuple[int, str]] = field(default_factory=dict)
     headers: Mapping[str, str] = field(default_factory=dict)
+    unreadable: bool = False
 
 
 def _method(index: int, expression: str) -> str:
@@ -188,7 +202,8 @@ def run_expressions(folder: Path, calls: Sequence[Steps]) -> list[list[str]]:
         json.dumps(
             [
                 {
-                    "body": _encoded(call.body),
+                    "body": None if call.body is None else _encoded(call.body),
+                    "unreadable": call.unreadable,
                     "given": {name: _encoded(value) for name, value in call.given.items()},
                     "headers": {name: _encoded(value) for name, value in call.headers.items()},
                     "replies": {

@@ -173,9 +173,9 @@ async def test_a_run_keeps_every_answer_and_leaves_nothing(
     if broken == "lost":
         use = measure.proof.Fixture.use
 
-        async def then_taken(self: Any, written: tuple[str, str]) -> Any:
+        async def then_taken(self: Any, *written: Any) -> Any:
             apim.written[held]["properties"]["value"] = "eeeeeeee another_script now"
-            return await use(self, written)
+            return await use(self, *written)
 
         monkeypatch.setattr(measure.proof.Fixture, "use", then_taken)
 

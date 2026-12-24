@@ -271,6 +271,15 @@ gateway. A run without `--run` only checks for the marker.
 Don't delete the marker by hand while a run is going. If a script says that the marker doesn't say which run it is
 from, look at its value in API Management, and delete it there once you're sure that none of these scripts is running.
 
+This relies on two things API Management does. `verify_pool_body.py` checks them at the end of its run, once its
+own items are gone. **[Confirmed on one gateway, 24 December 2026](#pool-body-proof-2026-12-24):**
+
+- it returns the marker's version, its `ETag`, when the marker is read;
+- it refuses a delete that names another version with a `412`, and keeps the marker.
+
+The run also reports which status the marker's own delete got. Any success counts, so that isn't a check. In that
+run it was `200`.
+
 ## Models outside Azure
 
 Apply opens for the OpenAI API, an OpenAI-compatible endpoint, Vertex AI or an Anthropic API endpoint
@@ -419,11 +428,14 @@ covers it.
 ## Pools and US-only models that set a field
 
 A pool can set `model` in a request, and US-only processing sets `inference_geo`
-([ADR 0024](adr/0024-model-pools.md#setting-a-field-in-a-request-body)). **Five of the six checks below
-passed on a real gateway on 23 December 2026, and the last one failed:** a valid 10 MB request was refused.
+([ADR 0024](adr/0024-model-pools.md#setting-a-field-in-a-request-body)). **All six checks below
+[passed on a real gateway on 24 December 2026](#pool-body-proof-2026-12-24).** A day earlier the first five passed
+and the last one failed: a valid 10 MB request was refused.
 
 `scripts\verify_pool_body.py` runs them. It needs a non-production gateway, and puts a pool in front of
-an API that returns the body it received. No model runs, so nothing is billed for tokens. Without `--run`
+an API that returns the body it received. It also runs the checks of
+[a repeated name](#policies-that-check-a-body-for-repeated-names), for which it adds two governed models in front
+of the same API. No model runs, so nothing is billed for tokens. Without `--run`
 it only reads. With it, it adds items, removes them, and compares the gateway's other items before and
 after. The comparison covers the APIs, backends, policy fragments, named values, subscriptions and products as
 Azure lists them. It doesn't look inside an API or a product, at its operations or policy for example.
@@ -441,12 +453,22 @@ python scripts\verify_pool_body.py --gateway <api-management-resource-id> --clea
 ```
 
 The script succeeds only if every check passed, all its items are gone, and the comparison found no change.
-Two of its steps read the gateway's log. It turns logging on for its own temporary API, which needs the
-gateway's `azuremonitor` logger and a Log Analytics workspace. Without them, those steps are "not run".
+Some of its steps read the gateway's log. It turns logging on for its own temporary pool and models, which needs
+the gateway's `azuremonitor` logger and a Log Analytics workspace. Without them, those steps are "not run".
 
-**Changed since the results below.** They're from an earlier version, which used the same names for every run.
-It counted the refused calls in the log. The script now finds each call's own record, by the order of the
-calls. No gateway has run this version yet.
+**Comparing a run with a later version.** The report has the SHA-256 of each policy the gateway saved, with zeros
+in place of the run's own characters. `--digests` prints the same for the policies your copy of MOSAIC writes, and
+needs no gateway. If they match, the gateway has already accepted those exact policies:
+
+```powershell
+python scripts\verify_pool_body.py --digests
+```
+
+**Changed since the results of 23 December.** Those are from an earlier version, which used the same names for
+every run. It counted the refused calls in the log. The script now finds each call's own record, by the order of
+the calls. A body that names `model` twice is now refused by
+[a check that runs first](#policies-that-check-a-body-for-repeated-names), and the script expects its answer.
+[The run of 24 December](#pool-body-proof-2026-12-24) used this version.
 
 | Check | What to look for |
 | --- | --- |
@@ -665,6 +687,73 @@ gateway on the Developer tier, from 15:28 to 15:33 UTC. The three checks it had 
 
 **What this doesn't show.** It was one gateway on one tier. No call went through a policy that was put back,
 so this shows that API Management saves and returns the text, not how soon or how well it serves it.
+
+## Policies that check a body for repeated names
+
+**The first three checks below [passed on one gateway on 24 December 2026](#pool-body-proof-2026-12-24).** A
+policy that decides from a request's body first refuses one that names a field twice
+([ADR 0024](adr/0024-model-pools.md#checking-a-body-before-deciding-from-it)). Offline tests run the policy's
+own C# beside the real JSON library. It's the first MOSAIC expression to use
+`Stack`, `HashSet`, `StringComparer` and an array of characters that it fills in. The first three are on
+[Microsoft's list of allowed types](https://learn.microsoft.com/azure/api-management/api-management-policy-expressions#CLRTypes),
+and so is `Char`.
+
+[`scripts\verify_pool_body.py`](#pools-and-us-only-models-that-set-a-field) runs the first three checks. It publishes
+two governed models: one from the OpenAI API, whose streamed calls are asked to count their tokens, and a US-only
+one from the Anthropic API. Between them and the pool, they use every check MOSAIC makes of a body it changes.
+Record each result here with its date.
+
+| Check | What to look for | Needed before | Result |
+| --- | --- | --- | --- |
+| A governed model | API Management saves the policy. A request with tools arrives exactly as sent, except for the field MOSAIC sets. A tool that has `type` twice gets a `400` and never reaches the backend | Merging the change | [Confirmed, 24 December 2026](#pool-body-proof-2026-12-24) |
+| A pool | The same three things. The check is the same text, but the policy around it differs | Merging the change | [Confirmed, 24 December 2026](#pool-body-proof-2026-12-24) |
+| Nesting | In the pool and both models, a request exactly 64 levels deep arrives as it should. One 65 levels deep gets a `400` that says it's too deep, and never reaches the backend | Merging the change | [Confirmed, 24 December 2026](#pool-body-proof-2026-12-24) |
+| A large body | The time and gateway memory for a request of about 10 MB, with and without the check | Promotion to `staging` | Partly run. One 10 MB request arrived with the check. It hasn't been timed without it, and the memory isn't known |
+| A self-hosted gateway | The first three checks, on a gateway in a cluster | Promotion to `staging` | Not run |
+
+If API Management refused the policy, an Apply to a governed model or pool that's already live would block its
+callers until an Apply succeeds, because recovery writes the same check. That's why the first three ran before the
+change merged.
+
+<a id="pool-body-proof-2026-12-24"></a>
+
+### Results, 24 December 2026
+
+The script ran once against a Developer-tier gateway, from 11:46 to 11:53 UTC. It ran the policies of two pull
+requests together: [#290](https://github.com/microsoft/mosaic-apim/pull/290) at `cb6f5dcf`, which adds this check,
+and [#305](https://github.com/microsoft/mosaic-apim/pull/305) at `aaa4fda0`, which logs more when a check stops.
+Every check passed:
+
+| Check | Result |
+| --- | --- |
+| The policies are accepted | API Management saved the fragment and the API policy of the pool and of both governed models, and calls went through each |
+| Tools | In the pool and both models, a request with a tool arrived as sent, except for the field MOSAIC sets. For the OpenAI API model, that's the request for token counts on a streamed call. For the US-only Claude model, it's `inference_geo` |
+| A repeated name | In the pool and both models, a tool that named `type` twice got a `400`, in either order. So did a body that named `model` twice, which only the pool was sent. The gateway's log has a record of each, and none shows a backend |
+| Nesting | In the pool and both models, a body 64 levels deep arrived as it should. One 65 levels deep got the `400` that says so, and its record shows no backend |
+| The old behavior, the fix and a retry | As on [23 December](#results-23-december-2026) |
+| A large body | 10 MB arrived as sent through the pool, in 4.5 seconds from end to end. The gateway spent 4.2 seconds on it, 2.2 of them on its own work |
+| The marker | API Management returned its version. It refused a delete that named another version with a `412`, and the marker stayed |
+
+Everything the script added was gone afterward. The gateway held the same 32 other items as before, and none had
+changed.
+
+**The policies it accepted**, as `--digests` prints them. If your copy prints the same, this run covers its policies:
+
+| | Fragment | API policy |
+| --- | --- | --- |
+| Pool | `ddab684275efc5d25738de09a5d33481450aa174a36eb3b342a5530164b76862` | `ab00c9015a22757e2508a2b1f8eee655367953acafb2e57edbed2b6795e9f77b` |
+| OpenAI API model | `4a29afa885c7e43bbf9849099676c1315a581bb0dcd3c01b971ca12f212d2640` | `5adbe17ab49b179aab654f2146a3d89bdf052dc7f2c82413fb8fd6d7534ee196` |
+| US-only Claude model | `59f38d95ae01dc7f1e236f3e2d938c10ee22b9bac327f500c6ca33f2127ffe52` | `b38725740999038691c41ee1d7036243e3f93a00c8c6b04c916ff81e00a40ae0` |
+
+**What this doesn't show.**
+
+- **What a caller gets, or what is logged, when a check stops partway.** The policies that handle it were saved,
+  and calls passed through them, but no check stopped.
+- **What the check costs.** The 10 MB time is from one call, and the gateway's capacity metric read 0% throughout.
+- **A token limit, or MOSAIC's shared budget lists.** The two governed models had no token limit, and an empty list
+  in place of each shared one. So the gateway didn't compile those parts together with this check.
+- **A real provider, another tier, a self-hosted gateway, or a gateway under load.** Every call went to an API on
+  the same gateway that returns what it's sent.
 
 ## Verifying a promotion
 

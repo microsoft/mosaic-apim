@@ -48,7 +48,9 @@ records for their own runtime and which expires. A publication can need both.
 
 It is always a governed publication. After MOSAIC's authorization and limits, the policy:
 
-1. requires the body's `model` to be exactly the declared model;
+1. requires the body's `model` to be exactly the declared model. Before that, it refuses a body that names
+   a field twice in any object
+   ([ADR 0024](0024-model-pools.md#checking-a-body-before-deciding-from-it));
 2. accepts only standard Chat Completions fields, text and inline PNG or JPEG images, and function
    tools the caller's application runs. A provider's own fields can start searches or tools that
    the provider runs, so unknown fields are refused rather than passed on. Some servers ignore case

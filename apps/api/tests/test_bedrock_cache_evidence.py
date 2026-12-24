@@ -32,6 +32,7 @@ from mosaic_api.integrations.bedrock_request import (
     REQUEST_REFUSED,
     REQUEST_VARIABLE,
 )
+from mosaic_api.integrations.body_fields import CLEAR, REFUSE, SCAN_VARIABLE
 from mosaic_api.integrations.policy import PublicationPolicy
 from policy_double import Answer, Call, run_policy
 from test_access_policy import _anthropic, _snapshot, _unmetered
@@ -134,29 +135,40 @@ def test_a_search_that_fails_says_the_call_may_have_cached_and_lets_it_through()
 
 
 def test_the_two_offline_runners_agree_on_every_request(tmp_path: Path) -> None:
-    policies = {"merged": _merged_check(_commercial()), "government": _government_check(
-        _government()
-    )}
+    """The real JSON.NET gives each request the answer that the policy double does.
+
+    The check for repeated names runs first, as it does in the policy.
+    """
+
+    [first] = ET.fromstring(_commercial().fragment_xml).findall(
+        f"set-variable[@name='{SCAN_VARIABLE}']"
+    )
+    steps = (
+        (SCAN_VARIABLE, first.attrib["value"]),
+        ("merged", _merged_check(_commercial())),
+        ("government", _government_check(_government())),
+    )
+    requests = {**EVERY, **COMPARED}
     results = run_expressions(
         tmp_path,
-        [
-            Steps(request.body, tuple(policies.items()), headers=request.headers)
-            for request in (*EVERY.values(), *COMPARED.values())
-        ],
+        [Steps(request.body, steps, headers=request.headers) for request in requests.values()],
     )
 
-    for name, (merged, government) in zip(COMPARED, results[len(EVERY) :], strict=True):
-        # The check's own answer to each, by the real JSON.NET, is the assumed one.
-        refused = COMPARED[name].answer != 200
-        assert ((merged == REQUEST_REFUSED), government) == (
-            refused, "true" if refused else "false"
-        ), name
-    for (name, request), (merged, government) in zip(EVERY.items(), results, strict=False):
-        if name in REFUSED:
-            assert (merged, government) == (REQUEST_REFUSED, "true"), name
-        else:
+    apart = set()
+    for (name, request), (scanned, merged, government) in zip(
+        requests.items(), results, strict=True
+    ):
+        lets_through = name in ACCEPTED or request.answer == 200
+        assert (scanned == CLEAR and merged != REQUEST_REFUSED) is lets_through, name
+        assert (scanned == CLEAR and government == "false") is lets_through, name
+        if name in ACCEPTED:
             assert merged == (MAY_CACHE if request.may_cache else NEVER_CACHES), name
-            assert government == "false", name
+        if (merged == REQUEST_REFUSED) != (government == "true"):
+            apart.add(name)
+            # So the two forms can differ alone without any call being answered another way.
+            assert scanned == REFUSE, name
+    # What a gateway showed on 24 December 2026, when the check for repeated names wasn't there yet.
+    assert apart == {"text after the request", "two requests"}
 
 
 # -- what is refused ------------------------------------------------------------------------------
@@ -176,7 +188,7 @@ def test_the_two_forms_refuse_and_accept_the_same_requests(name: str) -> None:
 
 @pytest.mark.parametrize("name", COMPARED)
 def test_the_two_forms_answer_odd_bodies_alike(name: str) -> None:
-    """How API Management reads these isn't known, so this is what's assumed until one shows it."""
+    """How API Management reads these isn't documented. The doubles read them as a gateway did."""
 
     old, new = (_send(policy, COMPARED[name]) for policy in (_government(), _commercial()))
     assert (old.status, old.body) == (new.status, new.body)

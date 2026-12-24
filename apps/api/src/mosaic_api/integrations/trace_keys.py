@@ -72,6 +72,7 @@ TRACE_KEYS: Mapping[TraceKind, Mapping[str, str]] = {
         "v": "version",
         "step": "what the check was doing",
         "ms": "milliseconds into the call",
+        "code": "number of the kind of failure",
         "reason": "what stopped it",
     },
 }

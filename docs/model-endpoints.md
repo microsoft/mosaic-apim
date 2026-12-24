@@ -361,7 +361,8 @@ a query or a credential. The same address can be registered once in each environ
 
 **What callers can send.** Standard Chat Completions requests, with text, inline PNG or JPEG
 images, and function tools that the caller's own application runs. Remote images, audio, files,
-tools the provider runs, and fields outside the standard are refused with a 400. A text part, an image
+tools the provider runs, and fields outside the standard are refused with a 400. So is a request that
+[names a field twice](model-publishing.md#requests-with-a-repeated-field). A text part, an image
 or a tool can hold only its usual fields. A message's `content` must be text, a list of parts, or null.
 A message can have other fields, but it can't write one the gateway checks in another case, such as
 `Content`, because some servers would read that one instead. The Responses API and embeddings aren't

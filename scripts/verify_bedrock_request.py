@@ -217,8 +217,9 @@ def before(fragment_xml: str) -> str:
     """The same fragment with the request check as it was before this change.
 
     The check goes back into the condition of its refusal, in the form an Azure Government gateway
-    still gets, and the trace loses its record. What MOSAIC v0.3.0 wrote had one more line, which
-    deleted ``Host``, and API Management refuses to save that.
+    still gets, and the trace loses its record. Everything else is today's. So it isn't what MOSAIC
+    v0.3.0 wrote: that had no check for repeated names, and it deleted ``Host``, which API
+    Management refuses to save.
     """
 
     root = ET.fromstring(fragment_xml)
@@ -592,12 +593,12 @@ class Proof:
         )
 
     async def odd_bodies_are_read_as_before(self) -> str:
-        """Each is reported as before and now, and whether that is what the tests assume."""
+        """Each is reported as before and now, and whether that is what the tests expect."""
 
         pairs = await self.both(COMPARED.items())
         said = "; ".join(
             f"{new.label}: {old.status} before, {new.status} now"
-            + ("" if new.status == new.request.answer else f" (assumed {new.request.answer})")
+            + ("" if new.status == new.request.answer else f" (expected {new.request.answer})")
             for old, new in pairs
         )
         require(
