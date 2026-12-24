@@ -613,7 +613,7 @@ The policy was the whole one MOSAIC writes for Azure Commercial, with the
 | Odd bodies | All 12 got the expected answer, the same from both checks. One that starts with a byte-order mark was accepted, so the check for repeated names doesn't refuse it |
 | What is recorded | The log had all 156 calls, each with the status the caller got. 13 requests were recorded as `p=1` and 14 as `p=0`, as expected. A refused call recorded nothing |
 | Nothing else changes | All 54 accepted bodies arrived character for character |
-| A large body | Bodies of 256 KB, 1 MB and 10 MB arrived and were recorded correctly. **The gateway's own time wasn't measured:** the log had no time for some of these calls |
+| A large body | Bodies of 256 KB, 1 MB and 10 MB arrived and were recorded correctly. **The gateway's own time wasn't measured:** the log had no time for some of these calls, so the script reports this check as `notRun` |
 | The usage query | The workspace ran the rollup's whole query and counted all 41 calls that were let through. On eight made-up calls, the rule picked the right two and added up their tokens |
 
 Everything the script added was gone afterward. The gateway held the same 32 other items as before, and none had
@@ -621,9 +621,12 @@ changed. The run held the gateway throughout, and its marker's delete was answer
 
 **What this doesn't show.**
 
-- **How long the gateway takes over a large body** with both checks in the policy. An
-  [earlier run](#bedrock-request-earlier-2026-12-24) timed the policy without the check for repeated names. The report
-  doesn't say which calls had no time in the log, or why.
+- **How long the gateway takes over a large body** with both checks in the policy. No run has measured that. The 0.09
+  seconds of an [earlier run](#bedrock-request-earlier-2026-12-24) is for the policy without the check for repeated
+  names. The report doesn't say which calls had no time in the log, or why.
+- **What a caller gets when the gateway itself fails to read a body,** for example because it's out of memory. This
+  check refuses the call with `400`, as it did before and as several other checks do. The check for repeated names
+  answers `500` and logs where it stopped. The others are to do the same in a later change.
 - **A v2 gateway,** which MOSAIC asks for on this route in Azure Commercial, or an Azure Government one. No Government
   policy has been saved by a gateway.
 - **A call to AWS.** Every call went to an API on the same gateway that returns what it's sent.
