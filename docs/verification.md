@@ -583,7 +583,7 @@ own two APIs, removes everything, and compares the gateway's other items before 
 | Check | What to look for | Result |
 | --- | --- | --- |
 | The same answers | Every request the offline tests send gets the same answer from both checks, and no refused one reaches the backend | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
-| Odd bodies | 12 bodies get the answer they got before: among them an empty one, one with text after the request, and one with a byte-order mark. How API Management reads those isn't documented | **Failed for two of the 12**, [24 December 2026](#bedrock-request-proof-2026-12-24). A later check now refuses both first |
+| Odd bodies | 12 bodies get the expected answer, the same one as before: among them an empty one, one with text after the request, and one with a byte-order mark. How API Management reads those isn't documented | **Failed for two of the 12**, [24 December 2026](#bedrock-request-proof-2026-12-24). A later check now refuses both first |
 | What is recorded | The gateway's log has `p=0` or `p=1` for each accepted call, as expected, and nothing for a refused one | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
 | Nothing else changes | Every accepted body arrives character for character | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
 | A large body | Bodies of 256 KB, 1 MB and 10 MB arrive and are recorded correctly, with the gateway's own time for both checks | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |

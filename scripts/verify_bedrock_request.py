@@ -601,7 +601,7 @@ class Proof:
         )
 
     async def odd_bodies_are_read_as_before(self) -> str:
-        """Each is reported as before and now, and whether that is what the tests expect."""
+        """Each is reported as before and now, and has to be what the tests expect."""
 
         pairs = await self.both(COMPARED.items())
         said = "; ".join(
@@ -613,7 +613,12 @@ class Proof:
             all((old.status, old.answer) == (new.status, new.answer) for old, new in pairs),
             f"Some got another answer than before. {said}.",
         )
-        return f"Each got the answer it got before. {said}."
+        # Two wrong answers can be alike, for one if the check for repeated names did nothing.
+        require(
+            all(new.status == new.request.answer for _, new in pairs),
+            f"Some got an answer that isn't the expected one. {said}.",
+        )
+        return f"Each got the expected answer, the same as before. {said}."
 
     async def bodies_arrive_as_sent(self) -> str:
         # Not the odd ones: the echo API reads a body too, and may change one of those itself.
@@ -802,10 +807,15 @@ async def mosaics_query_runs(log: CallLog, proof: Proof) -> str:
     made = 1 + sum(call.form == NOW and call.status == 200 for call in proof.sent)
     counted = sum(int(row[0] or 0) for row in rows)
     require(counted == made, f"It counted {counted} of {made} calls.")
-    known = sum(int(row[1] or 0) for row in rows)
+    known = [sum(int(row[column] or 0) for row in rows) for column in (1, 2, 3)]
+    require(
+        known == [0, 0, 0],
+        f"The echo API reports no tokens, but it found {known[0]} calls that used no cache, with "
+        f"{known[1]} prompt and {known[2]} completion tokens.",
+    )
     return (
-        f"It counted all {made} calls. {known} of them have the token counts it needs, because the "
-        "echo API reports none."
+        f"It counted all {made} calls, and none as known to have used no cache, because the echo "
+        "API reports no tokens."
     )
 
 

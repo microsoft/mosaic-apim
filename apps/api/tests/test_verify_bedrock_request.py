@@ -76,6 +76,8 @@ class FakeGateway(httpx.AsyncBaseTransport):
                 recorded = "0"
             if self.broken == "says nothing":
                 recorded = ""
+        if self.broken == "both read loosely" and _label(body) == "single quotes":
+            status, recorded = 200, "0" if form == NOW else ""
         reached = status == 200 or (self.broken == "forwards" and status == 400)
         self.ok += form == NOW and status == 200
         if (case := request.headers.get("x-mosaic-proof-case")) is not None:
@@ -92,7 +94,7 @@ class FakeGateway(httpx.AsyncBaseTransport):
         if text.startswith("datatable"):
             return [[2, 30, 12]]
         if "cacheFreeRequests = countif" in text:
-            return [[self.ok, 0, 0, 0]]
+            return [[self.ok, *((1, 10, 2) if self.broken == "makes up tokens" else (0, 0, 0))]]
         if self.broken == "unread":
             return None
         rows = self.rows[:-1] if self.broken == "late" else self.rows
@@ -218,7 +220,7 @@ async def test_a_run_confirms_every_check_and_leaves_nothing(
     # offline tests expect, because this gateway is the double they run in.
     [odd] = [step["detail"] for step in report["steps"] if step["step"] == "Odd bodies"]
     assert "text after the request: 400 before, 400 now;" in odd
-    assert "a byte-order mark: 200 before, 200 now;" in odd and "expected" not in odd
+    assert "a byte-order mark: 200 before, 200 now;" in odd and "(expected" not in odd
     # Neither a key nor an address is in what gets published.
     text = path.read_text(encoding="utf-8")
     assert "https://" not in text and "key-" not in text
@@ -229,10 +231,12 @@ async def test_a_run_confirms_every_check_and_leaves_nothing(
     [
         ("refuses more", "sameAnswers", "failed"),
         ("reads loosely", "sameAnswers", "failed"),
+        ("both read loosely", "sameAnswers", "failed"),
         ("forwards", "sameAnswers", "failed"),
         ("respaces", "forwardedUnchanged", "failed"),
         ("says never", "cacheEvidence", "failed"),
         ("says nothing", "cacheEvidence", "failed"),
+        ("makes up tokens", "usageQuery", "failed"),
         ("drops", "sameAnswers", "notRun"),
         ("late", "cacheEvidence", "notRun"),
     ],
