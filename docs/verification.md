@@ -696,7 +696,8 @@ Then it saves a pool whose models have one deployment each, exactly as MOSAIC wr
 One of those deployments always answers `429`, and its caller should get that.
 
 It uses the temporary items of `verify_pool_body.py`, holds the gateway [the same way](#one-proof-run-at-a-time),
-and removes everything at the end. No model runs, so nothing is billed for tokens.
+and removes everything at the end. It lets the gateway go before it reads the log and the load. By then the minutes
+it reads are over, so a later run can't change them. No model runs, so nothing is billed for tokens.
 
 <a id="names-check-cost-2026-12-24"></a>
 
