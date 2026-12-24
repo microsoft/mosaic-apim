@@ -16,9 +16,14 @@ export function keyCheckCompany(provider: ModelProvider): string | null {
   return COMPANIES[provider] ?? null
 }
 
-/** The company **Check key** asks about this endpoint, or null when it has no key to check. */
+/**
+ * The company **Check key** asks about this endpoint, or null when MOSAIC has no key to send it:
+ * the gateway signs in without one, or the key is in Azure Government, where MOSAIC never reads it.
+ */
 export function endpointKeyCompany(endpoint: ModelEndpoint): string | null {
-  return isKeylessAnthropic(endpoint) ? null : keyCheckCompany(endpoint.provider)
+  return isKeylessAnthropic(endpoint) || endpoint.azureCloud === 'government'
+    ? null
+    : keyCheckCompany(endpoint.provider)
 }
 
 /** Whether the key was stored and read, and nobody has asked the provider about it yet. */

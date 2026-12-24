@@ -8,8 +8,8 @@ from mosaic_api.notifications import (
     NotificationSubject,
     NotificationTemplateData,
 )
+from mosaic_api.services.apply_recovery import APPLY_FAILED
 from mosaic_api.services.notification_events import build_notification_event
-from mosaic_api.services.publishing import APPLY_FAILED
 
 _PUBLISH_FAILURES = {"failed", "rolledBack", "rollbackFailed", "interrupted"}
 

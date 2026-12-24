@@ -23,9 +23,10 @@ from apim_double import _csharp_tokens, expression_error
 
 Scope = dict[str, Any]
 Node = Callable[[Scope], Any]
-_TYPES = {"string", "bool", "int", "Jwt"}
+_TYPES = {"string", "bool", "int", "char", "Jwt"}
 _JSON_TYPES: dict[str, type] = {"JObject": dict, "JArray": list}
 _IGNORE_CASE = "OrdinalIgnoreCase"
+_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f"}
 
 
 class _Return(Exception):
@@ -170,6 +171,31 @@ class _Body:
     text: str
 
 
+class _Names:
+    """A ``HashSet<string>``, whose ``Add`` says whether the name is new."""
+
+    def __init__(self, how: str = "Ordinal") -> None:
+        self._how = how
+        self._held: set[str] = set()
+
+    def add(self, name: str) -> bool:
+        name = _ordinal(name) if self._how == _IGNORE_CASE else name
+        new = name not in self._held
+        self._held.add(name)
+        return new
+
+
+class _Stack(list[Any]):
+    pass
+
+
+def _text(letters: Sequence[str]) -> str:
+    """Characters as one string. C# holds one outside the basic plane as two, and Python as one."""
+
+    joined = "".join(letters)
+    return joined.encode("utf-16", "surrogatepass").decode("utf-16", "surrogatepass")
+
+
 def _same(left: str | None, right: str | None, how: str = "Ordinal") -> bool:
     if left is None or right is None:
         return left is right
@@ -212,6 +238,11 @@ _DICT: dict[str, Callable[..., Any]] = {
     "ContainsKey": lambda items, key: key in items,
     "GetValueOrDefault": lambda items, key, default="": _first(items, key, default),
 }
+_STACK: dict[str, Callable[..., Any]] = {
+    "Push": lambda items, item: items.append(item),
+    "Pop": lambda items: items.pop(),
+    "Peek": lambda items: items[-1],
+}
 
 
 def _first(items: Mapping[str, Any], key: str, default: str | int) -> Any:
@@ -239,6 +270,7 @@ _STATICS: Scope = {
         }
     ),
     "StringComparison": _Named({"Ordinal": "Ordinal", _IGNORE_CASE: _IGNORE_CASE}),
+    "StringComparer": _Named({"Ordinal": "Ordinal", _IGNORE_CASE: _IGNORE_CASE}),
     "Char": _Named({"IsWhiteSpace": str.isspace}),
     "JObject": _Named({"Parse": _Json.parse_object}),
     "JTokenType": _Named(
@@ -288,11 +320,15 @@ def _member(target: Any, name: str) -> Any:
             "Properties": target.properties,
             "Any": lambda test: _LIST["Any"](target, test),
         }[name]
-    if name == "Length":
+    if name == "Length" or (name == "Count" and isinstance(target, _Stack)):
         return len(target)
+    if isinstance(target, _Names):
+        return {"Add": target.add}[name]
     if name == "ToString":
         return lambda: str(target)
-    methods = {str: _STRING, list: _LIST, dict: _DICT, _Headers: _DICT}[type(target)]
+    methods = {str: _STRING, list: _LIST, dict: _DICT, _Headers: _DICT, _Stack: _STACK}[
+        type(target)
+    ]
     return lambda *args: methods[name](target, *args)
 
 
@@ -321,6 +357,8 @@ def _truth(value: Any) -> bool:
 
 
 def _added(left: Any, right: Any) -> Any:
+    if isinstance(left, int) and isinstance(right, int):
+        return left + right
     if isinstance(left, str) and type(right) is int:
         # C# writes a number after text as text.
         right = str(right)
@@ -523,6 +561,20 @@ class _Parser:
         if self._peek() in {"var", *_TYPES} and self._peek(1) not in {".", "("}:
             self._next()
         name = self._next()
+        if self._peek() in {".", "("}:
+            # A call made for what it does, such as ``open.Pop()``.
+            self._at -= 1
+            return self._postfix(self._primary())
+        if self._take("["):
+            index = self.expression()
+            self._need("]")
+            self._need("=")
+            item = self.expression()
+
+            def put(scope: Scope) -> None:
+                scope[name][index(scope)] = item(scope)
+
+            return put
         for symbol, by in (("+", 1), ("-", -1)):
             if self._take(symbol, symbol):
 
@@ -591,14 +643,20 @@ class _Parser:
         return left
 
     def _sum(self) -> Node:
-        left = self._unary()
+        left = self._product()
         while True:
             if self._take("+"):
-                left = _joined(left, self._unary(), lambda a, b: _added(a(), b()))
+                left = _joined(left, self._product(), lambda a, b: _added(a(), b()))
             elif self._take("-"):
-                left = _joined(left, self._unary(), lambda a, b: a() - b())
+                left = _joined(left, self._product(), lambda a, b: a() - b())
             else:
                 return left
+
+    def _product(self) -> Node:
+        left = self._unary()
+        while self._take("*"):
+            left = _joined(left, self._unary(), lambda a, b: a() * b())
+        return left
 
     def _unary(self) -> Node:
         if self._peek() == "!" and self._peek(1) != "=":
@@ -609,8 +667,11 @@ class _Parser:
             operand = self._unary()
             return lambda scope: -operand(scope)
         if self._peek() == "(" and self._peek(1) in _TYPES and self._peek(2) == ")":
+            kind = self._peek(1)
             self._at += 3
             operand = self._unary()
+            if kind == "char":
+                return lambda scope: chr(operand(scope))
             return lambda scope: _cast(operand(scope))
         if self._peek() == "(" and self._peek(1) in _JSON_TYPES and self._peek(2) == ")":
             kind = self._peek(1)
@@ -646,8 +707,23 @@ class _Parser:
             return value
         token = self._next()
         if token == "new":
-            if self._peek() != "[":
-                self._next()
+            kind = "" if self._peek() == "[" else self._next()
+            if kind in {"Stack", "HashSet"}:
+                while self._peek() != "(":
+                    self._next()
+            if self._take("("):
+                given = self._arguments(")")
+                make = {
+                    "Stack": _Stack,
+                    "HashSet": _Names,
+                    "String": lambda letters, start, size: _text(letters[start : start + size]),
+                }[kind]
+                return lambda scope: make(*(value(scope) for value in given))
+            if kind == "char" and self._peek(1) != "]":
+                self._need("[")
+                room = self.expression()
+                self._need("]")
+                return lambda scope: [""] * room(scope)
             self._need("[")
             self._need("]")
             self._need("{")
@@ -659,15 +735,16 @@ class _Parser:
                 lambda found: (
                     chr(int(found[1][1:], 16))
                     if len(found[1]) == 5
-                    else {"n": "\n", "t": "\t", "r": "\r"}.get(found[1], found[1])
+                    else _ESCAPES.get(found[1], found[1])
                 ),
                 token[1:-1],
             )
             # A character outside the basic plane is written as two escapes.
-            text = text.encode("utf-16", "surrogatepass").decode("utf-16", "surrogatepass")
+            text = _text(text)
             return lambda _scope: text
-        if token.isdigit():
-            return lambda _scope: int(token)
+        if token[0].isdigit():
+            number = int(token, 0)
+            return lambda _scope: number
         if token in {"true", "false", "null"}:
             constant = {"true": True, "false": False, "null": None}[token]
             return lambda _scope: constant
@@ -730,6 +807,8 @@ class Answer:
     message: str = ""
     # The request body as the steps that ran left it.
     forwarded: str = ""
+    # Every trace before a refusal, exactly as it was written.
+    messages: list[str] = field(default_factory=list)
 
     @property
     def allowed(self) -> bool:
@@ -789,6 +868,7 @@ def run_policy(
     )
     values = {**_NAMED_VALUES, **(named_values or {})}
     trace: dict[str, str] = {}
+    messages: list[str] = []
 
     def text(element: ET.Element | None) -> str:
         return "" if element is None else str(evaluate(element.text or "", context, values))
@@ -812,6 +892,7 @@ def run_policy(
                         break
             case "trace":
                 message = text(element.find("message"))
+                messages.append(message)
                 trace.clear()
                 for part in message.split(" "):
                     key, given, value = part.partition("=")
@@ -847,6 +928,7 @@ def run_policy(
                         },
                         dict(trace),
                         variables,
+                        messages=messages,
                     )
                 )
             case "validate-azure-ad-token":
@@ -855,9 +937,7 @@ def run_policy(
                 variables[element.attrib["output-token-variable-name"]] = Jwt(
                     {name: list(items) for name, items in call.claims.items()}
                 )
-            case (
-                "set-header" | "set-query-parameter" | "include-fragment" | "set-backend-service"
-            ):
+            case "set-header" | "set-query-parameter" | "include-fragment" | "set-backend-service":
                 pass
             case _:
                 raise NotImplementedError(f"policy_double doesn't run <{element.tag}>")

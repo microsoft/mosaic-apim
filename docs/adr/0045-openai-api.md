@@ -72,7 +72,9 @@ that MOSAIC doesn't edit a request body, so it's kept narrow:
   as `Stream`. Single quotes, bare names and comments aren't accepted.
 
 The check is the one pools and US-only processing use. It's described in
-[ADR 0024](0024-model-pools.md#setting-a-field-in-a-request-body).
+[ADR 0024](0024-model-pools.md#setting-a-field-in-a-request-body). Since 23 December 2026 the policy also
+refuses a name that's repeated deeper down, such as in a tool, before any of its checks read the body
+([the same ADR](0024-model-pools.md#checking-a-body-before-deciding-from-it)).
 
 **Apply waits for proof of that step.** The [recorded gateway run](../verification.md#compatible-chat-proof-2026-12-22)
 confirmed forwarding, key safety and token counting, with bodies forwarded unchanged. It didn't cover
@@ -114,8 +116,8 @@ prices for them.
 - **Token exchange** instead of a key. It should be built once for Google, OpenAI and Anthropic.
 - **OpenAI's usage and cost reports.** They need the administrator key, which has to stay away from the
   gateway.
-- **Gateways in Azure Government.** MOSAIC uses a backend key there only for AWS Bedrock
-  ([ADR 0041](0041-bedrock-from-azure-government.md)).
+- **Gateways in Azure Government.** Added on 23 December 2026
+  ([ADR 0041](0041-bedrock-from-azure-government.md#amendment-2026-12-23-anthropic-and-openai-endpoints)).
 
 ## Sources
 

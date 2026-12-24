@@ -232,6 +232,47 @@
     </when>
   </choose>
   <choose>
+    <when condition="@(context.Operation.Id == &quot;responses&quot;)">
+      <set-variable name="mosaic-body-check" value="@{&#10;var step = &quot;read&quot;;&#10;try {&#10;if (context.Request.Body == null) { return &quot;clear&quot;; }&#10;var text = context.Request.Body.As&lt;string&gt;(preserveContent: true);&#10;step = &quot;names&quot;;&#10;if (String.IsNullOrEmpty(text)) { return &quot;clear&quot;; }&#10;var open = new Stack&lt;HashSet&lt;string&gt;&gt;();&#10;var expect = false; var ended = false;&#10;var ends = new char[] { '&quot;', '\\' };&#10;var marks = new char[] { '&quot;', '\'', '/', '(', ')', '[', ']', '\u007b', '\u007d', ':', ',' };&#10;var inList = new char[] { '&quot;', '\'', '/', '(', ')', '[', ']', '\u007b', '\u007d' };&#10;for (var i = 0; i &lt; text.Length; i++) {&#10;if (ended) {&#10;return String.IsNullOrWhiteSpace(text.Substring(i)) ? &quot;clear&quot; : &quot;refuse&quot;;&#10;}&#10;i = text.IndexOfAny(open.Count &gt; 0 &amp;&amp; open.Peek() == null ? inList : marks, i);&#10;if (i &lt; 0) { return &quot;refuse&quot;; }&#10;var c = text[i];&#10;if (c == '&quot;') {&#10;var from = i + 1;&#10;i = text.IndexOfAny(ends, from);&#10;while (i &gt;= 0 &amp;&amp; text[i] == '\\') {&#10;i = i + 2 &lt; text.Length ? text.IndexOfAny(ends, i + 2) : -1;&#10;}&#10;if (i &lt; 0) { return &quot;refuse&quot;; }&#10;if (expect) {&#10;expect = false;&#10;var name = text.Substring(from, i - from);&#10;if (name.IndexOf('\\') &gt;= 0) {&#10;var letters = new char[name.Length]; var size = 0; var half = false;&#10;for (var k = 0; k &lt; name.Length; k++) {&#10;var letter = name[k]; var first = false; var second = false;&#10;if (letter == '\\') {&#10;k++;&#10;if (k &gt;= name.Length) { return &quot;refuse&quot;; }&#10;if (name[k] == 'u') {&#10;if (k + 4 &gt;= name.Length) { return &quot;refuse&quot;; }&#10;var code = 0;&#10;for (var h = 1; h &lt;= 4; h++) {&#10;var digit = &quot;0123456789ABCDEFabcdef&quot;.IndexOf(name[k + h]);&#10;if (digit &lt; 0) { return &quot;refuse&quot;; }&#10;code = code * 16 + (digit &gt; 15 ? digit - 6 : digit);&#10;}&#10;k = k + 4;&#10;letter = (char)code;&#10;first = code &gt;= 0xD800 &amp;&amp; code &lt;= 0xDBFF; second = code &gt;= 0xDC00 &amp;&amp; code &lt;= 0xDFFF;&#10;} else {&#10;var at = &quot;\&quot;\\/'bfnrt&quot;.IndexOf(name[k]);&#10;if (at &lt; 0) { return &quot;refuse&quot;; }&#10;letter = &quot;\&quot;\\/'\b\f\n\r\t&quot;[at];&#10;} }&#10;if (second != half) { return &quot;refuse&quot;; }&#10;half = first;&#10;letters[size] = letter; size++;&#10;}&#10;if (half) { return &quot;refuse&quot;; }&#10;name = new String(letters, 0, size);&#10;}&#10;if (!open.Peek().Add(open.Count == 1 ? name.Replace(&quot;\u017f&quot;, &quot;s&quot;).Replace(&quot;\u212a&quot;, &quot;k&quot;) : name)) { return &quot;refuse&quot;; }&#10;}&#10;} else if (c == '\'' || c == '/' || c == '(' || c == ')') { return &quot;refuse&quot;; }&#10;else if (c == ':') { if (expect) { return &quot;refuse&quot;; } }&#10;else if (c == ',') {&#10;if (open.Count == 0) { return &quot;refuse&quot;; }&#10;expect = open.Peek() != null;&#10;} else if (c == '\u007b' || c == '[') {&#10;if (open.Count &gt;= 64) { return &quot;deep&quot;; }&#10;open.Push(c == '[' ? null : new HashSet&lt;string&gt;(&#10;open.Count == 0 ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal));&#10;expect = c != '[';&#10;} else {&#10;if (open.Count == 0 || (open.Peek() == null) != (c == ']')) { return &quot;refuse&quot;; }&#10;open.Pop();&#10;expect = false; ended = open.Count == 0;&#10;}&#10;}&#10;return ended ? &quot;clear&quot; : &quot;refuse&quot;;&#10;} catch (Exception error) { return step == &quot;&quot; ? &quot;refuse&quot; : &quot;unfinished&quot; + &quot; step=&quot; + step + &quot; ms=&quot; + (int)context.Elapsed.TotalMilliseconds + &quot; code=&quot; + error.HResult + (step == &quot;names&quot; ? &quot; reason=&quot; + error.Message : &quot;&quot;); }&#10;}" />
+      <choose>
+        <when condition="@((string)context.Variables[&quot;mosaic-body-check&quot;] == &quot;refuse&quot;)">
+          <trace source="mosaic" severity="information">
+            <message>@("mosaic-deny v=1 r=request o=" + (string)context.Variables["mosaic-caller"] + " a=" + (string)context.Variables["mosaic-client"])</message>
+          </trace>
+          <return-response>
+            <set-status code="400" reason="Bad Request" />
+            <set-body>The gateway couldn't be sure how to read this request. Send strict JSON, without comments or single quotes, and name each field only once in an object.</set-body>
+          </return-response>
+        </when>
+      </choose>
+      <choose>
+        <when condition="@((string)context.Variables[&quot;mosaic-body-check&quot;] == &quot;deep&quot;)">
+          <trace source="mosaic" severity="information">
+            <message>@("mosaic-deny v=1 r=request o=" + (string)context.Variables["mosaic-caller"] + " a=" + (string)context.Variables["mosaic-client"])</message>
+          </trace>
+          <return-response>
+            <set-status code="400" reason="Bad Request" />
+            <set-body>This request's JSON is more than 64 levels deep. The gateway accepts at most 64 objects and lists inside each other.</set-body>
+          </return-response>
+        </when>
+      </choose>
+      <choose>
+        <when condition="@((string)context.Variables[&quot;mosaic-body-check&quot;] != &quot;clear&quot;)">
+          <trace source="mosaic" severity="error">
+            <message>@("mosaic-unfinished v=1 " + (string)context.Variables["mosaic-body-check"])</message>
+          </trace>
+          <trace source="mosaic" severity="information">
+            <message>@("mosaic-deny v=1 r=unfinished o=" + (string)context.Variables["mosaic-caller"] + " a=" + (string)context.Variables["mosaic-client"])</message>
+          </trace>
+          <return-response>
+            <set-status code="500" reason="Internal Server Error" />
+            <set-body>The gateway couldn't finish checking this request. It isn't a problem with your JSON. Try again, or send a smaller request.</set-body>
+          </return-response>
+        </when>
+      </choose>
+    </when>
+  </choose>
+  <choose>
     <when condition="@{&#10;if (!(context.Operation.Id == &quot;responses&quot;)) { return false; }&#10;if (context.Request.Body == null) { return true; }&#10;try {&#10;    var body = context.Request.Body.As&lt;JObject&gt;(preserveContent: true);&#10;    var model = body == null ? null : body[&quot;model&quot;];&#10;    return model == null || model.Type != JTokenType.String ||&#10;        !String.Equals((string)model, &quot;gpt-4o-prod&quot;, StringComparison.Ordinal);&#10;} catch { return true; }&#10;}">
       <trace source="mosaic" severity="information">
         <message>@("mosaic-deny v=1 r=model o=" + (string)context.Variables["mosaic-caller"] + " a=" + (string)context.Variables["mosaic-client"])</message>

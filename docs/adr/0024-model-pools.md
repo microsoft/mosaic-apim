@@ -433,7 +433,10 @@ Deletes run after every create and update, in reverse. Removing a member updates
 first, and only then deletes the member's backend. A key member's named value is deleted last,
 after the API policy that names it.
 
-Plans, runs, ownership, rollback, and recovery follow ADR 0010 and ADR 0011, unchanged. A plan
+Plans, runs, ownership, rollback, and recovery follow ADR 0010 and ADR 0011. When a governed apply
+fails, the pool goes back to
+[what was live](0011-governed-model-access.md#amendment-2026-12-23-a-failed-apply-puts-back-what-was-live),
+members included. A plan
 resolves anything derived from observed state that shapes a written resource, so apply writes what
 was reviewed. For example, a member's priority comes from its capacity type.
 
@@ -488,8 +491,93 @@ and a `mosaic-unfinished` trace says where it stopped and after how long. The tr
 exception's `HResult`, a number that tells one kind of failure from another. It has the exception's
 message only for the walk, because JSON.NET's own messages can quote the body.
 
-**Not covered.** A policy that sets no field still decides from API Management's reading, which keeps
-the last of two fields with one name, and forwards both.
+**Not covered.** A policy that sets no field also decides from the body. The next section covers those.
+
+#### Checking a body before deciding from it
+
+*Added 23 December 2026.*
+
+Most policies decide something from a body they don't change, such as which model it names or which tools
+it uses. They read it with API Management's JSON library, which keeps the last of two fields with one name.
+The gateway then forwards both. A tool written as `"type":"web_search","type":"function"` looks like a
+function to the gateway, and a provider that keeps the first would see a web search. No provider was
+tested. The check exists because MOSAIC can't know which of the two each one keeps.
+
+So every policy that decides from the body first checks that no object in it names a field twice, at any
+depth. A policy that decides nothing from the body has no check: Azure models without governed access, and
+Azure OpenAI pools, whose address names the model. A governed Azure OpenAI model checks only the calls whose
+address doesn't name the deployment.
+
+The check, `repeated_names` in `integrations/body_fields.py`, goes through the caller's text once. Like the
+check above, it searches for the next character that matters. It refuses with `400`:
+
+- two fields with one name in one object, after their escapes are read;
+- two top-level names that differ only in case. The long s (`ſ`) and the Kelvin sign count as `s` and `k`,
+  because Go's JSON library reads them that way and .NET's comparison doesn't. Deeper down case counts,
+  because a tool's schema can have both `id` and `ID`;
+- comments, single quotes, parentheses and names without quotes, outside a string;
+- an unfinished string, brackets that don't match, or anything after the body;
+- half of an emoji's two-part escape in a name, because the library reads it as another character.
+
+**Nesting.** A body with more than 64 objects and lists open at once gets a `400` of its own, which names the
+limit. JSON.NET reads that deep by default and no deeper. Without this rule, each later step would answer for a
+body it couldn't read as if something else were wrong: a pool would say it has no such model, and a governed
+model that the request must name its deployment. If a gateway's library read deeper, a policy that sets a field
+would answer `500`, because it reads back what it built with the default limit. No gateway has shown which it does.
+The cost is that a deeper body is refused even by a policy that could have forwarded it. The maintainer chose the
+limit on 23 December 2026.
+
+It's more lenient than the check for a field MOSAIC sets, which also refuses escapes in top-level names. An
+escaped name on its own is fine here: Python writes `größe` that way. Loose JSON that changes no name, such
+as a comma after the last field, still gets through for the provider to answer. So does a call with no body,
+which the policy's other checks answer as before.
+
+**Order.** It runs right before the first step that reads the body as JSON. In a governed pool that's before
+the caller's grant is looked up, because the grant depends on the model the body names.
+
+**If the check stops**, the call gets the same `500` and `mosaic-unfinished` trace as above. The step is
+`read` while the check gets the body's text, and `names` while it searches it. A `400` would tell every caller
+that their request was wrong. Nothing is forwarded either way. As above, the trace has the exception's
+message only for the search, which only looks through text and copies names, so its messages can't quote the
+body.
+
+**Cost.** These are the best of seven runs on a workstation. A gateway is much slower. On a Developer-tier one,
+the only 10 MB request sent through a pool with this check took 2.2 seconds of the gateway's own work, along with
+the check for the field the pool sets. This check hasn't been timed there on its own:
+
+| Body | Reading it as JSON | The check | Reading every character, as it first did |
+| --- | --- | --- | --- |
+| 12 KB, 6 tools | 0.10 ms | 0.08 ms | 0.09 ms |
+| 173 KB, 40 tools | 1.3 ms | 0.6 ms | 1.0 ms |
+| 4 MB of source code in one message | 21 ms | 7 ms | 20 ms |
+| 10 MB, one image | 35 ms | 1.6 ms | 50 ms |
+
+**How it was checked.** The first version's C# ran beside JSON.NET 13 on 1.5 million random bodies. It let no
+repeated name through, and refused no strict JSON except for the reasons above. The version that searches
+gave the same answers on 30,000 random bodies, and the tests run it beside JSON.NET on 4,500 more. A pool and two
+governed models then [ran it on a gateway](../verification.md#pool-body-proof-2026-12-24) on 24 December 2026. The
+[gateway checks](../verification.md#policies-that-check-a-body-for-repeated-names) say what's still to run.
+
+**Still not covered.** The check compares names within one object. It can't know that a provider also
+accepts a field under another name.
+
+- **One name in another case.** Some checks act only when a field has its usual name. If a provider ignored
+  case, it would act on a field the gateway never looked at. No provider was tested.
+
+  | Check | Where | Names it looks for |
+  | --- | --- | --- |
+  | Governed Bedrock | top level | `anthropic_beta`, `anthropic_version`, `service_tier`, `thinking`, `tools`, `stream` |
+  | Governed Bedrock | `thinking` | `budget_tokens` |
+  | Governed Bedrock | a tool | `type`. A tool without it is taken for a custom tool |
+  | Governed Vertex AI | `generationConfig` | `speechConfig`, `responseModalities` |
+  | OpenAI, OpenAI-compatible and self-hosted servers | a message | `audio`, `video`, `input_audio`, `file`, `attachments`, and `content`, whose parts are checked only when it's there |
+
+- **Two names in different cases, below the top level.** To the gateway,
+  `{"type":"text","Type":"image_url","image_url":{"url":"..."}}` is a text part, so it never checks the
+  address. A server that ignores case, as Go's standard library does, could read an image. Listing the
+  names a tool and a message part may have would close this.
+- **The token limit's own reading.** API Management's `llm-token-limit` reads the body itself when it
+  estimates a prompt. Where a policy has the check, the check runs first.
 
 On the way in, after authorization, the policy removes what a caller sent that could authenticate
 to or steer the backend:
@@ -1053,8 +1141,10 @@ Phase 3:
 - That `llm-token-limit`, `llm-emit-token-metric`, and `ApiManagementGatewayLlmLog` read the usage
   in a Bedrock response, streamed and not, on every tier that runs them.
 - Whether API Management refuses a policy that names a named value that doesn't exist. After a
-  governed apply fails, MOSAIC restores a policy for the planned members, and the run may not have
-  created their named values. If it's refused, the pool stays denied until the next apply.
+  governed apply that removes someone fails, MOSAIC first tries a policy for the planned members, and
+  the run may not have created their named values. If it's refused, what was live goes back.
+- Whether API Management takes back a backend's circuit breaker as it returned it. If it doesn't, and
+  an apply that changed one fails, the old policy can't go back.
 - That both Bedrock hosts accept the request the gateway forwards, with the member's key in
   `x-api-key` and its model ID in the body, streamed and not.
 

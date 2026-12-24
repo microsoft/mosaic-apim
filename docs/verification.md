@@ -3,6 +3,7 @@
 [Documentation](README.md) | [MOSAIC](../README.md)
 
 - [Verifying a real gateway](#verifying-a-real-gateway)
+- [One proof run at a time](#one-proof-run-at-a-time)
 - [Models outside Azure](#models-outside-azure)
 - [Pools and US-only models that set a field](#pools-and-us-only-models-that-set-a-field)
 - [Putting a policy back](#putting-a-policy-back)
@@ -235,6 +236,47 @@ Use a caller whose access token holds the claim. These are model calls and cost 
 
 Repeat for a pool and an MCP server if you use them. No live result is recorded for this yet.
 
+## One proof run at a time
+
+Four scripts write temporary items to a real gateway: `verify_compatible_chat.py`, `verify_pool_body.py`,
+`measure_body_size.py` and `verify_policy_round_trip.py`. Each one first takes the same marker, a named value
+called `mosaic-proof-running` that holds the run's ID. API Management refuses to create it twice, so a second run
+of any of them stops before it writes anything, and says which run is using the gateway. A run without `--run`
+only checks for the marker.
+
+- **While a run holds the marker,** no other can start, from before its first look at what's on the gateway until it
+  has compared that again at the end. `verify_pool_body.py` holds it a few minutes longer, until it has read the
+  gateway's load, so that no other run's load is in the result.
+- **Earlier versions of these scripts don't take the marker,** so don't run one next to a current one.
+- **When a run ends,** it removes its items and then the marker. If something it wrote is still there, the marker
+  stays, so nothing else starts until that's cleaned up.
+- **If a run is cut off,** run the same script with the ID it printed, which the marker also holds:
+  `--remove <ID>` for `verify_compatible_chat.py` and `verify_policy_round_trip.py`, and `--cleanup <ID>` for
+  `verify_pool_body.py`, which also cleans up after `measure_body_size.py`. That works too if only the marker or
+  only the items are left. It refuses while another run holds the gateway, or if another script wrote the marker.
+  Run one cleanup at a time: two for the same ID aren't kept apart.
+- **If the marker is gone,** clean up only with the ID of the latest run that was cut off. With an older ID,
+  `--remove` takes away whatever has its names, even if a later run left it.
+- **If a run loses the marker,** for example because someone deleted it, another run may have used the gateway at the
+  same time. The run then doesn't pass, and `verify_pool_body.py` doesn't count the gateway's load. If the marker
+  goes in the moment between the run's last look at it and its own delete, the run may not notice, because API
+  Management can answer 204 either way. The run prints what the delete was answered.
+- **Names.** `verify_pool_body.py` and `measure_body_size.py` put the ID in the name of everything they write, so
+  they remove their own items even if the marker is lost. The other two use the same names every time, so they
+  remove nothing unless the marker holds their ID. They check that before they remove anything, not between items.
+
+Don't delete the marker by hand while a run is going. If a script says that the marker doesn't say which run it is
+from, look at its value in API Management, and delete it there once you're sure that none of these scripts is running.
+
+This relies on two things API Management does. `verify_pool_body.py` checks them at the end of its run, once its
+own items are gone. **[Confirmed on one gateway, 24 December 2026](#pool-body-proof-2026-12-24):**
+
+- it returns the marker's version, its `ETag`, when the marker is read;
+- it refuses a delete that names another version with a `412`, and keeps the marker.
+
+The run also reports which status the marker's own delete got. Any success counts, so that isn't a check. In that
+run it was `200`.
+
 ## Models outside Azure
 
 Apply opens for the OpenAI API, an OpenAI-compatible endpoint, Vertex AI or an Anthropic API endpoint
@@ -256,7 +298,7 @@ and removes it at the end. It needs:
   that step, calls no other server, and reports the check that contains it as not run.
 
 Without `--run` it only reads, and says whether the gateway is ready. Remove the pretend model
-afterward.
+afterward. Only [one proof run](#one-proof-run-at-a-time) can use a gateway at a time.
 
 Add `--provider openAi` to run them for the OpenAI API, along with the check only it needs: **Streamed
 calls report their tokens**. It still calls the pretend model, and nothing reaches OpenAI. It confirms
@@ -383,13 +425,47 @@ covers it.
 ## Pools and US-only models that set a field
 
 A pool can set `model` in a request, and US-only processing sets `inference_geo`
-([ADR 0024](adr/0024-model-pools.md#setting-a-field-in-a-request-body)). **Five of the six checks below
-passed on a real gateway on 23 December 2026, and the last one failed:** a valid 10 MB request was refused.
+([ADR 0024](adr/0024-model-pools.md#setting-a-field-in-a-request-body)). **All six checks below
+[passed on a real gateway on 24 December 2026](#pool-body-proof-2026-12-24).** A day earlier the first five passed
+and the last one failed: a valid 10 MB request was refused.
 
 `scripts\verify_pool_body.py` runs them. It needs a non-production gateway, and puts a pool in front of
-an API that returns the body it received. No model runs, so nothing is billed for tokens. Without `--run`
-it only reads. With it, it adds items named `mosaic-proof-body`, removes them, and compares everything
-else on the gateway before and after.
+an API that returns the body it received. It also runs the checks of
+[a repeated name](#policies-that-check-a-body-for-repeated-names), for which it adds two governed models in front
+of the same API. No model runs, so nothing is billed for tokens. Without `--run`
+it only reads. With it, it adds items, removes them, and compares the gateway's other items before and
+after. The comparison covers the APIs, backends, policy fragments, named values, subscriptions and products as
+Azure lists them. It doesn't look inside an API or a product, at its operations or policy for example.
+
+Each run names its items `mosaic-proof-body-` and eight characters of its own, so two runs can't write over or
+remove each other's. Only one [proof run](#one-proof-run-at-a-time) can hold the gateway at a time. A run also
+stops if it finds another run's items, which one that was cut off can leave. If one was cut off, give its eight
+characters to `--cleanup`, which removes only that run's items. Earlier versions wrote items without those
+characters. If any of those are left, the script names them, and you delete them in the Azure portal:
+
+```powershell
+python scripts\verify_pool_body.py --gateway <api-management-resource-id>
+python scripts\verify_pool_body.py --gateway <api-management-resource-id> --run --report result.json
+python scripts\verify_pool_body.py --gateway <api-management-resource-id> --cleanup <eight-characters>
+```
+
+The script succeeds only if every check passed, all its items are gone, and the comparison found no change.
+Some of its steps read the gateway's log. It turns logging on for its own temporary pool and models, which needs
+the gateway's `azuremonitor` logger and a Log Analytics workspace. Without them, those steps are "not run".
+
+**Comparing a run with a later version.** The report has the SHA-256 of each policy the gateway saved, with zeros
+in place of the run's own characters. `--digests` prints the same for the policies your copy of MOSAIC writes, and
+needs no gateway. If they match, the gateway has already accepted those exact policies:
+
+```powershell
+python scripts\verify_pool_body.py --digests
+```
+
+**Changed since the results of 23 December.** Those are from an earlier version, which used the same names for
+every run. It counted the refused calls in the log. The script now finds each call's own record, by the order of
+the calls. A body that names `model` twice is now refused by
+[a check that runs first](#policies-that-check-a-body-for-repeated-names), and the script expects its answer.
+[The run of 24 December](#pool-body-proof-2026-12-24) used this version.
 
 | Check | What to look for |
 | --- | --- |
@@ -485,11 +561,12 @@ only if API Management accepts the text it returned and then returns the same te
 | Check | What has to happen |
 | --- | --- |
 | `modelRoundTrip`, `poolRoundTrip` | A governed model's policy, and a governed pool's, are saved and read. A policy that refuses every call replaces each one, then the text that was read goes back. API Management accepts it, and a second read equals the first, character for character |
+| `memberRoundTrip` | A pool member with a circuit breaker, and the backend pool that shares calls with it, are saved and read. Both are changed, then what was read goes back. API Management accepts it, and a second read equals the first. **Not run** |
 | `refusal` | API Management refuses a fragment that can't compile. Under a new name it keeps nothing, and as an update it leaves the previous fragment as it was |
 
-It calls no model and no API. It writes two APIs, three backends and two policy fragments, tries a third
+It calls no model and no API. It writes two APIs, five backends and two policy fragments, tries a third
 fragment that should be refused, and deletes them all. Every name starts with `mosaic-proof-recovery`, and
-it refuses to start if one exists. The APIs have no operations and no subscription, so nobody can call
+it refuses to start if one exists, or while [another proof run](#one-proof-run-at-a-time) holds the gateway. The APIs have no operations and no subscription, so nobody can call
 them, and the backends' address can't exist. If the gateway has MOSAIC's budget lists, the temporary
 policies refer to them, and the script never changes them.
 
@@ -501,7 +578,9 @@ python scripts\verify_policy_round_trip.py --gateway <api-management-resource-id
 python scripts\verify_policy_round_trip.py --gateway <api-management-resource-id> --run --report result.json
 ```
 
-If it's killed before it finishes, run it with `--remove` in place of `--run`. The report has no policy
+Add `--members` to run only `memberRoundTrip`, which writes two backends and nothing else.
+
+If it's killed before it finishes, run it with `--remove` and the ID it printed in place of `--run`. The report has no policy
 text and no identifiers, but what it prints can contain them. Record each result here with its date.
 
 <a id="policy-round-trip-proof-2026-12-23"></a>
@@ -509,7 +588,7 @@ text and no identifiers, but what it prints can contain them. Record each result
 ### Putting a policy back, 23 December 2026
 
 `scripts\verify_policy_round_trip.py`, at commit `097c0d3`, ran against one non-production API Management
-gateway on the Developer tier, from 15:28 to 15:33 UTC. All three checks passed:
+gateway on the Developer tier, from 15:28 to 15:33 UTC. The three checks it had then all passed:
 
 | Check | What the gateway did |
 | --- | --- |
@@ -525,6 +604,73 @@ gateway on the Developer tier, from 15:28 to 15:33 UTC. All three checks passed:
 
 **What this doesn't show.** It was one gateway on one tier. No call went through a policy that was put back,
 so this shows that API Management saves and returns the text, not how soon or how well it serves it.
+
+## Policies that check a body for repeated names
+
+**The first three checks below [passed on one gateway on 24 December 2026](#pool-body-proof-2026-12-24).** A
+policy that decides from a request's body first refuses one that names a field twice
+([ADR 0024](adr/0024-model-pools.md#checking-a-body-before-deciding-from-it)). Offline tests run the policy's
+own C# beside the real JSON library. It's the first MOSAIC expression to use
+`Stack`, `HashSet`, `StringComparer` and an array of characters that it fills in. The first three are on
+[Microsoft's list of allowed types](https://learn.microsoft.com/azure/api-management/api-management-policy-expressions#CLRTypes),
+and so is `Char`.
+
+[`scripts\verify_pool_body.py`](#pools-and-us-only-models-that-set-a-field) runs the first three checks. It publishes
+two governed models: one from the OpenAI API, whose streamed calls are asked to count their tokens, and a US-only
+one from the Anthropic API. Between them and the pool, they use every check MOSAIC makes of a body it changes.
+Record each result here with its date.
+
+| Check | What to look for | Needed before | Result |
+| --- | --- | --- | --- |
+| A governed model | API Management saves the policy. A request with tools arrives exactly as sent, except for the field MOSAIC sets. A tool that has `type` twice gets a `400` and never reaches the backend | Merging the change | [Confirmed, 24 December 2026](#pool-body-proof-2026-12-24) |
+| A pool | The same three things. The check is the same text, but the policy around it differs | Merging the change | [Confirmed, 24 December 2026](#pool-body-proof-2026-12-24) |
+| Nesting | In the pool and both models, a request exactly 64 levels deep arrives as it should. One 65 levels deep gets a `400` that says it's too deep, and never reaches the backend | Merging the change | [Confirmed, 24 December 2026](#pool-body-proof-2026-12-24) |
+| A large body | The time and gateway memory for a request of about 10 MB, with and without the check | Promotion to `staging` | Partly run. One 10 MB request arrived with the check. It hasn't been timed without it, and the memory isn't known |
+| A self-hosted gateway | The first three checks, on a gateway in a cluster | Promotion to `staging` | Not run |
+
+If API Management refused the policy, an Apply to a governed model or pool that's already live would block its
+callers until an Apply succeeds, because recovery writes the same check. That's why the first three ran before the
+change merged.
+
+<a id="pool-body-proof-2026-12-24"></a>
+
+### Results, 24 December 2026
+
+The script ran once against a Developer-tier gateway, from 11:46 to 11:53 UTC. It ran the policies of two pull
+requests together: [#290](https://github.com/microsoft/mosaic-apim/pull/290) at `cb6f5dcf`, which adds this check,
+and [#305](https://github.com/microsoft/mosaic-apim/pull/305) at `aaa4fda0`, which logs more when a check stops.
+Every check passed:
+
+| Check | Result |
+| --- | --- |
+| The policies are accepted | API Management saved the fragment and the API policy of the pool and of both governed models, and calls went through each |
+| Tools | In the pool and both models, a request with a tool arrived as sent, except for the field MOSAIC sets. For the OpenAI API model, that's the request for token counts on a streamed call. For the US-only Claude model, it's `inference_geo` |
+| A repeated name | In the pool and both models, a tool that named `type` twice got a `400`, in either order. So did a body that named `model` twice, which only the pool was sent. The gateway's log has a record of each, and none shows a backend |
+| Nesting | In the pool and both models, a body 64 levels deep arrived as it should. One 65 levels deep got the `400` that says so, and its record shows no backend |
+| The old behavior, the fix and a retry | As on [23 December](#results-23-december-2026) |
+| A large body | 10 MB arrived as sent through the pool, in 4.5 seconds from end to end. The gateway spent 4.2 seconds on it, 2.2 of them on its own work |
+| The marker | API Management returned its version. It refused a delete that named another version with a `412`, and the marker stayed |
+
+Everything the script added was gone afterward. The gateway held the same 32 other items as before, and none had
+changed.
+
+**The policies it accepted**, as `--digests` prints them. If your copy prints the same, this run covers its policies:
+
+| | Fragment | API policy |
+| --- | --- | --- |
+| Pool | `ddab684275efc5d25738de09a5d33481450aa174a36eb3b342a5530164b76862` | `ab00c9015a22757e2508a2b1f8eee655367953acafb2e57edbed2b6795e9f77b` |
+| OpenAI API model | `4a29afa885c7e43bbf9849099676c1315a581bb0dcd3c01b971ca12f212d2640` | `5adbe17ab49b179aab654f2146a3d89bdf052dc7f2c82413fb8fd6d7534ee196` |
+| US-only Claude model | `59f38d95ae01dc7f1e236f3e2d938c10ee22b9bac327f500c6ca33f2127ffe52` | `b38725740999038691c41ee1d7036243e3f93a00c8c6b04c916ff81e00a40ae0` |
+
+**What this doesn't show.**
+
+- **What a caller gets, or what is logged, when a check stops partway.** The policies that handle it were saved,
+  and calls passed through them, but no check stopped.
+- **What the check costs.** The 10 MB time is from one call, and the gateway's capacity metric read 0% throughout.
+- **A token limit, or MOSAIC's shared budget lists.** The two governed models had no token limit, and an empty list
+  in place of each shared one. So the gateway didn't compile those parts together with this check.
+- **A real provider, another tier, a self-hosted gateway, or a gateway under load.** Every call went to an API on
+  the same gateway that returns what it's sent.
 
 ## Verifying a promotion
 

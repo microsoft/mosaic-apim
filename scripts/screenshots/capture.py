@@ -758,6 +758,21 @@ def register_for_government_gateways(page: Page) -> None:
     fill_text("Model 1 ID", "anthropic.claude-sonnet-5-5")(page)
 
 
+def register_anthropic_for_government_gateways(page: Page) -> None:
+    """Fill the Anthropic API tab for the fictional Government gateway, and never submit it."""
+
+    page.get_by_role("radio", name=re.compile(r"^Azure Government gateways")).check()
+    page.get_by_role("combobox", name=re.compile(r"^Azure Government connection")).select_option(
+        label="Government management"
+    )
+    fill_textbox(
+        "Key Vault secret URI",
+        "https://kv-contoso-gov.vault.usgovcloudapi.net/secrets/demo-anthropic-key",
+    )(page)
+    fill_text("Model 1 ID", "claude-sonnet-5-6")(page)
+    fill_textbox("Display name", "Claude for Government")(page)
+
+
 def open_custom_colors(page: Page) -> None:
     """Open the portal's own-colors dialog from the account menu. Nothing in it reaches the API."""
 
@@ -2660,7 +2675,13 @@ SHOTS: list[Shot] = [
             fill_text("Model 2 ID", "claude-sonnet-5-6"),
             fill_textbox("Display name", "Claude research"),
         ),
-        height=1340,
+        height=1500,
+    ),
+    Shot(
+        "console-register-anthropic-government", "console", "/models?register=1", "light",
+        "Register model endpoint",
+        actions=(click_tab("Anthropic API"), register_anthropic_for_government_gateways),
+        height=1500,
     ),
     Shot(
         "console-register-anthropic-keyless", "console", "/models?register=1", "light",
@@ -2676,15 +2697,15 @@ SHOTS: list[Shot] = [
             fill_text("Model 1 ID", "claude-opus-5-6"),
             fill_textbox("Display name", "Claude research"),
         ),
-        height=1600,
+        height=1760,
     ),
     Shot(
         "console-register-openai", "console", "/models?register=1", "light",
-        "Register model endpoint", actions=REGISTER_OPENAI, height=1240,
+        "Register model endpoint", actions=REGISTER_OPENAI, height=1400,
     ),
     Shot(
         "console-register-openai-mobile", "console", "/models?register=1", "dark",
-        "Register model endpoint", actions=REGISTER_OPENAI, width=390, height=1900,
+        "Register model endpoint", actions=REGISTER_OPENAI, width=390, height=2100,
     ),
     Shot(
         "console-register-vertex", "console", "/models?register=1", "light",

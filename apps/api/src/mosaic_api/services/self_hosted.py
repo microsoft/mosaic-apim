@@ -448,8 +448,10 @@ def same_policy(live: str | None, reviewed: str) -> bool:
 def refuses_every_call(document: str | None) -> bool:
     """Whether a policy or a fragment answers every call itself, whatever it answers.
 
-    An administrator who shuts an API by hand doesn't have to use MOSAIC's wording. A
-    ``return-response`` that no condition guards ends every call before it's routed.
+    An administrator who shuts an API by hand doesn't have to use MOSAIC's wording, or put it
+    where MOSAIC does. A ``return-response`` that no condition guards ends every call before it's
+    routed in ``inbound``, instead of calling the model in ``backend``, and instead of giving the
+    caller its answer in ``outbound``. In ``on-error`` it only answers a call that already failed.
     """
 
     if document is None:
@@ -458,8 +460,12 @@ def refuses_every_call(document: str | None) -> bool:
         root = ET.fromstring(document)
     except ET.ParseError:
         return False
-    inbound = root if root.tag == "fragment" else root.find("inbound")
-    return inbound is not None and inbound.find("return-response") is not None
+    if root.tag == "fragment":
+        return root.find("return-response") is not None
+    return any(
+        root.find(f"{section}/return-response") is not None
+        for section in ("inbound", "backend", "outbound")
+    )
 
 
 def fingerprint(value: object) -> str:

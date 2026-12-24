@@ -339,7 +339,7 @@ The Limits tab's **Throttled** counts only the gateway's. The portal, and the ot
 count every 429 as throttled. The APIs and deployments exports have a **Backend throttled** column
 to tell them apart.
 
-**Denials by reason** use these labels. The first twelve come from MOSAIC's policy:
+**Denials by reason** use these labels. The first fourteen come from MOSAIC's policy:
 
 | Label | The call was refused because |
 | --- | --- |
@@ -354,6 +354,8 @@ to tell them apart.
 | Key and token name different grants | it brought a key and a token, and they matched different grants |
 | Operation not allowed | the operation isn't one governed access allows |
 | Model not allowed | the request didn't name the publication's model deployment |
+| Request the gateway doesn't accept | its body asked for something the gateway doesn't allow, or [named a field twice](model-publishing.md#requests-with-a-repeated-field) |
+| Gateway couldn't finish checking the request | the gateway's own check stopped. The caller got a 500, and the request may have been fine |
 | Access is turned off | the publication has both keys and Entra sign-in turned off |
 | Not signed in | the gateway answered 401 without MOSAIC's trace, and not from a token check |
 | Invalid or expired token | the gateway answered 401 without MOSAIC's trace, from a token check, for example because the token had expired |

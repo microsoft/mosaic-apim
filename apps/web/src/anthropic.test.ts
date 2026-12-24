@@ -51,6 +51,12 @@ describe('the Anthropic API', () => {
     expect(keyCheckCompany('anthropic')).toBe('Anthropic')
     expect(keyCheckCompany('awsBedrock')).toBeNull()
   })
+
+  it('answers no key check for Azure Government, where MOSAIC never reads the key', () => {
+    const endpoint = { provider: 'anthropic', authMode: 'apiKey', azureCloud: 'commercial' } as ModelEndpoint
+    expect(endpointKeyCompany(endpoint)).toBe('Anthropic')
+    expect(endpointKeyCompany({ ...endpoint, azureCloud: 'government' })).toBeNull()
+  })
 })
 
 describe('signing in to Anthropic without a key', () => {
@@ -62,7 +68,6 @@ describe('signing in to Anthropic without a key', () => {
     workspaceId: ' ',
     entraAudience: ' api://fictional-anthropic ',
     gateways: [{ gatewayId: 'gateway_1', objectId: IDENTITY }],
-    azureCloud: 'commercial' as const,
   }
   const covered = {
     id: 'gateway_1',

@@ -11,7 +11,6 @@ import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
 
 import policy_double
 import pytest
@@ -24,10 +23,13 @@ from mosaic_api.integrations.body_fields import (
     CONFIRMING,
     READING,
     REFUSE,
+    REPEATED_NAMES,
+    SCAN_VARIABLE,
     UNFINISHED,
     UNFINISHED_BODY,
     WALKING,
     at_step,
+    repeated_names,
 )
 from mosaic_api.integrations.policy import PublicationPolicy, render_publication_policy
 from mosaic_api.integrations.pool_policy import (
@@ -135,7 +137,9 @@ def _anthropic_policy() -> PublicationPolicy:
 
 def _only_choices(fragment: ET.Element) -> ET.Element:
     steps = ET.Element("fragment")
-    steps.extend(fragment.findall("choose"))
+    steps.extend(
+        step for step in fragment if step.tag == "choose" or step.get("name") == SCAN_VARIABLE
+    )
     return _end(steps)
 
 
@@ -325,10 +329,13 @@ def test_a_published_model_refuses_a_body_it_could_misread(template: str) -> Non
     assert answer.status == 400
     error = json.loads(answer.body)
     assert (error["type"], error["error"]["type"]) == ("error", "invalid_request_error")
-    if template.startswith("{"):
-        # A body that isn't an object is refused by the check for the published model instead.
-        assert error["error"]["message"] in {AMBIGUOUS_BODY, "Send a JSON body whose model is the "
-                                             "one this API publishes."}
+    # Most are refused by the check for repeated names. It allows an escaped name, which setting a
+    # field doesn't, and a body that isn't an object is left to the check for the published model.
+    assert error["error"]["message"] in {
+        REPEATED_NAMES,
+        AMBIGUOUS_BODY,
+        "Send a JSON body whose model is the one this API publishes.",
+    }
 
 
 @pytest.mark.parametrize(
@@ -661,8 +668,14 @@ def test_a_large_body_is_searched_and_not_read_a_character_at_a_time(
 def test_a_check_that_stops_is_not_blamed_on_the_callers_json(
     surface: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def stops(*_args: Any) -> int:
-        raise TimeoutError("The time allowed ran out.")
+    search = policy_double._STRING["IndexOfAny"]
+
+    def stops(text: str, marks: list[str], *start: int) -> int:
+        # In a body without a list, only the check for repeated names looks for a colon. It runs
+        # first, and ``test_repeated_names`` has what happens when that one stops.
+        if "(" in marks and ":" not in marks:
+            raise TimeoutError("The time allowed ran out.")
+        return int(search(text, marks, *start))
 
     send: Callable[[str], Answer] = {
         "pool": lambda body: _attempts(RENAMED, body)[0],
@@ -671,29 +684,32 @@ def test_a_check_that_stops_is_not_blamed_on_the_callers_json(
     }[surface]
     monkeypatch.setitem(policy_double._STRING, "IndexOfAny", stops)
 
-    answer = send(f'{{"model":"{MODEL}","stream":true,"messages":[]}}')
+    answer = send(f'{{"model":"{MODEL}","stream":true,"more":{{"a":1}}}}')
 
     assert answer.status == 500
     assert UNFINISHED_BODY in answer.body
     assert "ran out" not in answer.body
+    assert f" step={WALKING} " in answer.messages[0] and "ran out" in answer.messages[0]
     # A body that isn't JSON is still the caller's to fix.
     assert send('{"model":').status == 400
 
 
 def test_json_that_cant_be_read_as_text_is_not_blamed_on_the_caller(tmp_path: Path) -> None:
-    """Run as C#, for each of the three policies that read a body as JSON and then as text."""
+    """Run as C#, for the three policies that read a body as JSON and then as text, and for the
+    check for a repeated name, which reads only the text."""
 
     checks = [
         _pool_expressions(_pool(RENAMED), 1)[0],
         _published_expressions(_anthropic_policy())[0],
         *_stream_expressions(),
+        ("names", "@{\n" + "\n".join(repeated_names()) + "\n}"),
     ]
     body = f'{{"model":"{MODEL}","stream":true,"messages":[]}}'
 
     given = run_expressions(tmp_path, [Steps(body, checks, unreadable=True)])
 
     # The number .NET gives an OutOfMemoryException. Its message, which has the body, isn't there.
-    assert given == [["unfinished step=read ms=0 code=-2147024882"] * 3]
+    assert given == [["unfinished step=read ms=0 code=-2147024882"] * 4]
 
 
 def test_the_log_says_where_a_check_stopped_and_why_but_never_quotes_the_body() -> None:

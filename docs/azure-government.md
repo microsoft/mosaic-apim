@@ -18,7 +18,7 @@ transferring restricted data.
 | Browser to MOSAIC | Existing commercial Entra sign-in and MOSAIC `Admin` or `User` role |
 | MOSAIC to Government management APIs and logs | Service principal in the Government tenant, using its Government authority and scoped Azure role assignments |
 | Client to Government APIM | APIM subscription key owned by the exact applied direct MOSAIC grant and its cost center |
-| Government APIM to a Government model backend | The gateway's own Government managed identity and backend role. For [Claude on AWS Bedrock](model-endpoints.md#for-azure-government-gateways) only, an API key the gateway reads from an Azure Government Key Vault |
+| Government APIM to a Government model backend | The gateway's own Government managed identity and backend role. For [a provider outside Azure](#models-outside-azure), an API key the gateway reads from an Azure Government Key Vault |
 
 A commercial control-plane token is not a Government gateway credential. Entering a Government
 email address does not prove ownership of a Government account, and MOSAIC does not look it up or
@@ -65,10 +65,45 @@ backend vault, not either commercial MOSAIC vault.
 **Current limits:** Government gateways are registered by their explicit ARM resource ID.
 A Government gateway reaches Azure backends with its managed identity only: an Azure backend with an
 API key is refused, and so is Claude on an Azure endpoint, which isn't verified there. No commercial
-credential or hostname is substituted. The one backend a Government gateway reaches with a key is
-[Claude on AWS Bedrock](model-endpoints.md#for-azure-government-gateways), from an Azure Government
-Key Vault that MOSAIC checks but never reads. Its requests leave Azure Government, and every review
-says so.
+credential or hostname is substituted. Only [a provider outside Azure](#models-outside-azure) is
+reached with a key.
+
+## Models outside Azure
+
+A Government gateway can call these with an API key. Requests to them can leave Azure Government. Every
+review says so, and MOSAIC doesn't stop you: check that it's allowed for your data.
+
+| Provider | Published on its own | In a model pool | What a grant can limit |
+| --- | --- | --- | --- |
+| [Claude on AWS Bedrock](model-endpoints.md#for-azure-government-gateways) | Two models | Yes | Calls |
+| [Anthropic API](model-endpoints.md#anthropic-api-endpoints) | Yes | Yes | Calls |
+| [OpenAI API](model-endpoints.md#openai-api-endpoints) | Yes | No | Calls and tokens |
+| [OpenAI-compatible endpoint](model-endpoints.md#openai-compatible-endpoints) | Yes | No | Calls and tokens |
+
+To set one up:
+
+1. **Store the key** as a secret in an Azure Government Key Vault. MOSAIC never reads it, so it can't
+   warn you about an administrator key. Use one that can only call models.
+2. **Assign two roles on that vault.** Give each gateway's managed identity **Key Vault Secrets User**.
+   Give the connection's service principal **Reader**, so MOSAIC can check that the secret exists.
+3. **Register the endpoint.** On the provider's tab, answer **Which gateways will call this endpoint?**
+   with **Azure Government gateways**. Choose the connection and give the secret's URI. Through the API,
+   send `POST /api/v1/model-endpoints` with that provider's usual fields, and add `azureCloud` set to
+   `government`, `azureConnectionId` and `credentialSecretUri`. An OpenAI-compatible endpoint also needs
+   `compatibleChat` set to `true`.
+4. **Choose Check access** on the endpoint. It says whether the secret exists and which gateways can read
+   it. It can't tell whether the provider accepts the key. **Check key** and
+   [reading the provider's model list](model-endpoints.md#read-a-providers-model-list) aren't offered,
+   because MOSAIC would have to read the key.
+5. **Publish it** as you would for a commercial gateway, with keys as the only way to sign in.
+
+To change the key, add a new version of the same secret. API Management can take up to four hours to use
+it.
+
+An OpenAI-compatible server can be anywhere, so the review says MOSAIC can't tell where it runs. Google
+Vertex AI and self-hosted model servers can't be used from a Government gateway.
+[ADR 0041](adr/0041-bedrock-from-azure-government.md) explains the design. This has been tested offline,
+not against a live Government gateway.
 
 ## Discover model changes
 
@@ -87,8 +122,8 @@ This has been tested with test doubles, not against a live Government account.
 ## Publish and grant access
 
 Register Government gateways and backends with the Government connection and classify their
-environment independently. Keep the model backend in the same cloud as its gateway. For AWS Bedrock,
-which isn't in an Azure cloud, that means the cloud its API key's vault is in. MOSAIC's
+environment independently. Keep the model backend in the same cloud as its gateway. For a provider
+outside Azure, that means the cloud its API key's vault is in. MOSAIC's
 reviewed plan/apply gate and observe/manage distinction still apply.
 
 Government runtime verification requires operations to inherit the reviewed API policy. An

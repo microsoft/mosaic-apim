@@ -1502,7 +1502,7 @@ class AnthropicSignIn(MosaicModel):
 
     organization_id: str = Field(pattern=GUID_PATTERN)
     rule_id: str = Field(pattern=r"^fdrl_[A-Za-z0-9]{1,64}$")
-    # Only for a rule that covers more than one workspace.
+    # Required for a rule that covers all workspaces, or more than one.
     workspace_id: str | None = Field(
         default=None, pattern=r"^wrkspc_[A-Za-z0-9]{1,64}$", exclude_if=_unset
     )
@@ -4679,9 +4679,9 @@ class ModelEndpointCreate(MosaicModel):
                 admit_custom_chat_url,
             )
 
-            if (
-                self.azure_resource_id or self.azure_connection_id
-                or self.azure_cloud != "commercial"
+            if self.azure_resource_id or (
+                (self.azure_connection_id or self.azure_cloud != "commercial")
+                and (self.provider == ModelProvider.GOOGLE_VERTEX or not self._for_government())
             ):
                 raise ValueError("External registration takes no Azure resource or connection")
             if self.endpoint is None or self.api_key is not None:
@@ -4856,6 +4856,15 @@ class ModelEndpointCreate(MosaicModel):
         validate_declarations(self.deployments or [], self.provider)
         return self
 
+    def _for_government(self) -> bool:
+        """Whether Azure Government gateways call this endpoint.
+
+        A provider outside Azure has no Azure resource. For Azure Government it still needs a
+        connection, because that's how MOSAIC checks the vault its key is in (ADR 0041).
+        """
+
+        return self.azure_cloud == "government"
+
     def _names_anthropic_api(self) -> bool:
         """Whether this registers the Anthropic API.
 
@@ -4883,7 +4892,7 @@ class ModelEndpointCreate(MosaicModel):
             is_admin_key,
         )
 
-        if self.azure_resource_id or self.azure_connection_id:
+        if self.azure_resource_id or (self.azure_connection_id and not self._for_government()):
             raise ValueError("The Anthropic API takes no Azure resource or connection")
         federation = self.anthropic.federation if self.anthropic is not None else None
         if federation is not None:
@@ -4948,7 +4957,7 @@ class ModelEndpointCreate(MosaicModel):
             is_admin_key,
         )
 
-        if self.azure_resource_id or self.azure_connection_id:
+        if self.azure_resource_id or (self.azure_connection_id and not self._for_government()):
             raise ValueError("The OpenAI API takes no Azure resource or connection")
         if self.credential_secret_uri is None and self.api_key is None:
             raise ValueError(

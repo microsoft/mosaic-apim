@@ -59,7 +59,9 @@ so usage stays in the workspace the administrator chose. A key scoped to the who
 that header, so it doesn't work here.
 
 **A published model's key can't be used for another model.** The gateway refuses a request that names
-any other model, or whose body it can't read. Governed access and pools already checked the model.
+any other model, or whose body it can't read. Governed access and pools already checked the model. It also
+refuses a body that names a field twice, so Anthropic can't read another model than the gateway did
+([ADR 0024](0024-model-pools.md#checking-a-body-before-deciding-from-it)).
 
 **US processing is a requirement on the endpoint, off by default.**
 - The gateway sets it on every message, over whatever the caller sent.
@@ -110,8 +112,8 @@ no prices for it.
 
 - **Token exchange** instead of a key. It was added later, and
   [ADR 0043](0043-token-exchange-for-other-clouds.md#anthropic) records it.
-- **Gateways in Azure Government, with a key.** MOSAIC uses a backend key there only for AWS Bedrock
-  ([ADR 0041](0041-bedrock-from-azure-government.md)).
+- **Gateways in Azure Government, with a key.** Added on 23 December 2026
+  ([ADR 0041](0041-bedrock-from-azure-government.md#amendment-2026-12-23-anthropic-and-openai-endpoints)).
 - **Anthropic's usage and cost reports.** They need the administrator key, which has to stay away from
   the gateway.
 

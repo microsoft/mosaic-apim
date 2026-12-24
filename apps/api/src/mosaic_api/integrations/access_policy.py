@@ -86,9 +86,18 @@ from mosaic_api.integrations.bedrock_govcloud import (
     standalone_contract,
 )
 from mosaic_api.integrations.body_fields import (
+    REPEATED_NAMES,
+    TOO_DEEP_BODY,
     UNFINISHED_BODY,
     UNFINISHED_TRACE_PREFIX,
+    append_scan,
     append_unfinished_trace,
+    scan_facet,
+    scan_refused,
+    scan_result,
+    scan_too_deep,
+    scan_unfinished,
+    scans_body,
 )
 from mosaic_api.integrations.chat_policy import (
     CHAT_REDIRECT_BODY,
@@ -404,6 +413,31 @@ def _reject(
 ) -> None:
     when = ET.SubElement(ET.SubElement(parent, "choose"), "when", {"condition": condition})
     _deny(when, reason=reason, with_caller=with_caller, code=code, message=message, named=named)
+
+
+def reject_repeated_names(parent: ET.Element, *, with_caller: bool = False) -> None:
+    """Refuse a body two servers could read differently, before the policy decides from it.
+
+    A check that stops answers 500, so a caller isn't told that a sound request is wrong.
+    """
+
+    append_scan(parent)
+    for condition, message in ((scan_refused(), REPEATED_NAMES), (scan_too_deep(), TOO_DEEP_BODY)):
+        _reject(
+            parent,
+            condition,
+            reason="request",
+            code=400,
+            with_caller=with_caller,
+            message=message,
+        )
+    stopped = ET.SubElement(
+        ET.SubElement(parent, "choose"), "when", {"condition": scan_unfinished()}
+    )
+    append_unfinished_trace(stopped, scan_result())
+    _deny(
+        stopped, reason="unfinished", code=500, with_caller=with_caller, message=UNFINISHED_BODY
+    )
 
 
 def _initialize_caller(parent: ET.Element) -> None:
@@ -815,7 +849,7 @@ def classify_traces(
             denial_described = True
             describe_denial_trace(facet)
         elif UNFINISHED_TRACE_PREFIX in message:
-            # The facet for the rule that sets the field says when this is logged.
+            # The facet for the rule that checks the body says when this is logged.
             continue
         elif OUTCOME_TRACE_PREFIX in message:
             if outcome_described:
@@ -843,7 +877,7 @@ def _validate(publication: Publication, snapshot: ModelAccessSnapshot) -> None:
     if (
         snapshot.azure_cloud == "government"
         and publication.backend_key_name is not None
-        and not key_allowed_on_government(publication.provider, publication.api_shape)
+        and not key_allowed_on_government(publication)
     ):
         raise ValidationError("Government model backends require Government managed identity.")
     validate_cloud_access(
@@ -1898,6 +1932,7 @@ def _operation_guard(
         ),
     )
     if publication.api_shape == ApiShape.VERTEX_GEMINI:
+        reject_repeated_names(fragment, with_caller=True)
         bindings = " || ".join(
             f"(context.Operation.Id == {_literal(op.name)} && "
             f"context.Request.OriginalUrl.Path.EndsWith({_literal(op.url_template)}, "
@@ -1928,6 +1963,13 @@ def _operation_guard(
     unscoped = [op for op in operations if not op.url_template.startswith("/openai/deployments/")]
     if unscoped:
         needs_model = " || ".join(f"context.Operation.Id == {_literal(op.name)}" for op in unscoped)
+        reads_body = fragment
+        if len(unscoped) < len(operations):
+            # Nothing is decided from the body of a call that names its deployment in the address.
+            reads_body = ET.SubElement(
+                ET.SubElement(fragment, "choose"), "when", {"condition": f"@({needs_model})"}
+            )
+        reject_repeated_names(reads_body, with_caller=True)
         _reject(
             fragment,
             _expression(
@@ -2439,6 +2481,8 @@ def _facets(
         ),
         _operations_facet(publication, operations),
     ]
+    if scans_body(fragment):
+        facets.append(scan_facet(PolicySection.INBOUND))
     limit_elements = iter(
         element
         for element in fragment.iter()

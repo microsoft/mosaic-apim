@@ -7,7 +7,7 @@ export const BEDROCK_FIPS_REASON =
   "MOSAIC doesn't use Bedrock's FIPS hosts. AWS documents the Anthropic Messages API only on " +
   "bedrock-runtime and bedrock-mantle, and doesn't say whether a FIPS host serves it."
 
-function hostOf(url: string): string {
+export function hostOf(url: string): string {
   try {
     return new URL(url.trim()).hostname.toLowerCase().replace(/\.$/, '')
   } catch {

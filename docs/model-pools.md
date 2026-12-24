@@ -133,6 +133,10 @@ member that [requires US processing](model-endpoints.md#require-us-processing). 
 or a JSON library aren't affected. If the gateway can't finish checking a request, it answers `500` and
 logs a `mosaic-unfinished` trace that says where it stopped, with a number for the kind of failure.
 
+Every pool of Foundry or Claude models also refuses a
+[field repeated deeper down](model-publishing.md#requests-with-a-repeated-field), such as in a tool, because
+the gateway picks the model from the body. Azure OpenAI pools pick it from the address, so they don't check.
+
 Pools applied before this rule keep changing more of the request until they're
 [applied again](upgrades.md#apply-pools-and-us-only-models-again).
 
@@ -188,8 +192,9 @@ cloud and adds a [price](analytics-reference.md#pricing).
 A pool on an Azure Government gateway can have Bedrock members too, once their endpoints are
 [registered for Azure Government](model-endpoints.md#for-azure-government-gateways). The plan says
 that requests leave Azure Government and which AWS region they go to. All the pool's Claude
-members have to be on Bedrock, because calling Claude with a gateway's managed identity isn't
-verified in Azure Government. Its grants can limit calls, not tokens.
+members have to be on Bedrock or the [Anthropic API](azure-government.md#models-outside-azure), because
+calling Claude with a gateway's managed identity isn't verified in Azure Government. Its grants can limit
+calls, not tokens.
 
 ## Claude on the Anthropic API
 
@@ -268,9 +273,25 @@ General is exempt from the mandatory group; Government is excluded from the new 
 A governed apply first denies every call. It then writes the pool's
 backends, API, operations, product, and fragment, and reopens the pool on the reviewed policy. Keys
 are suspended while it runs and reactivated only for grants still in force. Unpublishing and
-recovery also deny calls before they touch a key. If an apply fails, MOSAIC restricts the pool to
-its last safe access snapshot, which admits only grants both the previous and the reviewed policy
-allowed. Keys are kept for a reviewed retry, and none is rotated.
+recovery also deny calls before they touch a key. Keys are kept for a reviewed retry, and none is
+rotated.
+
+**If an apply fails, people the plan doesn't remove keep the access they had,** by the same rules as
+[a published model](model-publishing.md#when-a-governed-apply-fails). A pool adds two things:
+
+- **Its members go back too.** Before its first write, MOSAIC reads each member's address, circuit
+  breaker and key reference, and how the pool shares calls between them. All of that goes back before
+  the old policy does. A member the failed apply added stays in API Management, unused, for the next
+  apply to use or remove.
+- **One key can serve several models.** If the old policy goes back while a plan was removing someone,
+  their key comes back only if they keep another model in the pool that still takes keys, or they'd
+  lose that one too. Until an apply succeeds, it also works for the model being removed. The run and
+  the pool say so. If the plan also turns keys off for what they keep, their key stays suspended, and
+  the run and the pool say what that stops.
+
+If someone has to lose access now and the apply keeps failing, block their sign-in in Microsoft Entra
+and delete their key with `DELETE /api/v1/entitlements/{id}/keys`. That ends the key for every model it
+serves. To stop every call, unpublish the pool.
 
 - A model with applied grants can't leave its pool until they're revoked and the revocation is
   applied. A grant whose revocation isn't applied yet can't be deleted.

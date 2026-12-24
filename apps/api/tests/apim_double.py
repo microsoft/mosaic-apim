@@ -4,6 +4,7 @@ Tests drive the real ``ArmClient``/``ApimClient``/``InventoryCollector`` against
 paging, error mapping, policy parsing, and AI detection are all covered by the same fixture.
 """
 
+import hashlib
 import json
 import re
 import time
@@ -605,7 +606,7 @@ class FakeApim:
             stored = self._written_resource(suffix)
             if request.url.params.get("format") == "rawxml":
                 stored = self._reindented(stored)
-            return httpx.Response(200, json=stored)
+            return httpx.Response(200, json=stored, headers={"ETag": self._etag(suffix)})
         product_apis = self._written_product_apis(suffix)
         if product_apis is not None:
             return product_apis
@@ -693,6 +694,12 @@ class FakeApim:
             ]
         )
 
+    def _etag(self, suffix: str) -> str:
+        """Another one whenever the content is, however it got there."""
+
+        content = json.dumps(self.written[suffix], sort_keys=True).encode()
+        return f'"{hashlib.sha256(content).hexdigest()[:16]}"'
+
     def _written_resource(self, suffix: str) -> dict[str, Any]:
         stored = self.written[suffix]
         properties = stored.get("properties")
@@ -750,6 +757,9 @@ class FakeApim:
                         }
                     },
                 )
+            expected = request.headers.get("If-Match")
+            if suffix in self.written and expected not in {None, "*", self._etag(suffix)}:
+                return httpx.Response(412, json={"error": {"message": "another version"}})
             existed = self.written.pop(suffix, None) is not None
             return httpx.Response(200 if existed else 204)
         try:
@@ -759,7 +769,7 @@ class FakeApim:
         body = body if isinstance(body, dict) else {}
         exact_create = (
             suffix.startswith("gateways/") and "/apis/" in suffix
-        ) or suffix.startswith("namedValues/mosaic-binding-")
+        ) or suffix.startswith(("namedValues/mosaic-binding-", "namedValues/mosaic-proof-running"))
         status = 200
         if exact_create:
             if request.headers.get("If-None-Match") == "*" and suffix in self.written:

@@ -2423,8 +2423,11 @@ def test_a_safeguard_limits_and_meters_each_pool_model() -> None:
         ),
     )
 
-    when = fragment.find("choose/when")
-    assert when is not None
+    [when] = [
+        when
+        for when in fragment.findall("choose/when")
+        if when.find("llm-token-limit") is not None
+    ]
     limit = when.find("llm-token-limit")
     assert limit is not None
     assert limit.attrib == {
