@@ -26,7 +26,10 @@ arriving. Its catalog is invented, and doesn't say which models Azure Government
 
 The model-list shots use the fictional Claude endpoint and a stand-in for Anthropic's list, with invented
 models and dates. The demo has no client that could reach Anthropic. They turn reading on and read the
-list twice, so one model is new and one gains a retirement date. **Check key** is still never chosen.
+list twice, so one model is new and one gains a retirement date. **Check key** is still never chosen. Only a
+plainly invented model gets a date or a new label, so nobody takes one for a fact about a real model.
+
+The AWS model-list shots do the same for the fictional Bedrock endpoint, with the demo's own stand-in for AWS.
 
 The new-models shots use the real onboarding service over the same fictional accounts. It finds the
 models, applies two policies and prepares two plans. One finished plan is recorded, not run: deploying
@@ -489,6 +492,8 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-model-list` | Console | The same page after two reads of an invented list, with listed and declared models, a new one and a retirement date | Light | Listed and declared models |
 | `console-register-openai` | Console | `/models?register=1`, **OpenAI API** tab with the Europe region, a pasted, masked key and two model IDs, filled in and never submitted | Light | Register the OpenAI API |
 | `console-register-openai-mobile` | Console | The same OpenAI registration at 390px | Dark | Register the OpenAI API on a phone |
+| `console-bedrock-model-list-turn-on` | Console | The fictional Bedrock endpoint → **Model discovery**, asked to turn on reading AWS's model list with the role that renews its key, and not yet confirmed | Light | Read AWS's model list |
+| `console-bedrock-model-list` | Console | The same page after two reads of an invented list, with one model open to show its inference profiles | Light | Models AWS lists |
 | `console-bedrock-key` | Console | `/models?tab=endpoints`, fictional Bedrock endpoint saved through the loopback demo API, its **API key** section with renewal on and the five proofs open; the demo's own stand-in answers for AWS | Light | Bedrock API key |
 | `console-register-vertex` | Console | `/models?register=1`, **Google Vertex AI**, the data-leaves-Azure warning and fictional sign-in fields; never submitted | Light | Register Google Vertex AI |
 | `console-register-vertex-mobile` | Console | The same Vertex registration at 390px | Dark | Register on a phone |

@@ -12,6 +12,7 @@ import base64
 import json
 import re
 import xml.etree.ElementTree as ET
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -155,10 +156,23 @@ class AwsRoleSignIn:
             ) from None
         return found
 
-    async def session(self, role: AwsRole, *, region: str, name: str) -> AwsRoleSession:
-        """A 12-hour session of the role, the longest AWS gives and the longest a key can last."""
+    async def session(
+        self,
+        role: AwsRole,
+        *,
+        region: str,
+        name: str,
+        allow: Callable[[], Awaitable[None]] | None = None,
+    ) -> AwsRoleSession:
+        """A 12-hour session of the role, the longest AWS gives and the longest a key can last.
+
+        ``allow`` is awaited once Microsoft Entra has answered, immediately before the request to
+        AWS, and raises to stop it.
+        """
 
         token = await self._token()
+        if allow is not None:
+            await allow()
         try:
             response = await self._client.post(
                 f"https://sts.{region}.amazonaws.com/",

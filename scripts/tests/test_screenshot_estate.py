@@ -1,12 +1,15 @@
 import ast
 import unittest
 from pathlib import Path
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
 from scripts.screenshots.demo_api import COST_CENTER_MEMBERS, build_demo_app
 
 PORTAL_HEADERS = {"Origin": "http://127.0.0.1:15174"}
+# Not taken from the capture script, which needs Playwright. These tests run without it.
+BEDROCK_KEY = "demo-bedrock-key-not-a-real-key-0001"
 
 
 class ScreenshotEstateTests(unittest.TestCase):
@@ -143,6 +146,46 @@ class ScreenshotEstateTests(unittest.TestCase):
             # The portal's ordinary fictional user isn't a contact.
             self.assertEqual(client.get(f"{base}/summary", headers=PORTAL_HEADERS).status_code, 404)
 
+    def test_fictional_aws_list_can_be_turned_on_and_read_twice(self) -> None:
+        """What the two AWS list shots do, without a browser."""
+
+        role = "arn:aws:iam::111122223333:role/fictional-bedrock-keys"
+        model = "anthropic.claude-sonnet-5"
+        response = self.client.post("/api/v1/model-endpoints", json={
+            "provider": "awsBedrock", "apiKey": BEDROCK_KEY, "name": "Fictional Bedrock Test",
+            "endpoint": "https://bedrock-mantle.us-east-1.api.aws", "environment": "production",
+            "deployments": [{
+                "deploymentName": model, "modelName": "claude-sonnet-5",
+                "apiShape": "anthropicMessages",
+            }],
+        })
+        response.raise_for_status()
+        endpoint_id = response.json()["id"]
+        endpoint = f"/api/v1/model-endpoints/{endpoint_id}"
+        self.addCleanup(self.client.delete, endpoint)
+        self.client.put(
+            f"/api/v1/bedrock-keys/{endpoint_id}/renewal", json={"roleArn": role}
+        ).raise_for_status()
+        self.client.patch(
+            endpoint, json={"readModelList": True, "modelListRole": role}
+        ).raise_for_status()
+        for _ in range(2):
+            response = self.client.post(
+                f"{endpoint}/model-lifecycle/discoveries", json={"requestId": str(uuid4())}
+            )
+            response.raise_for_status()
+            self.assertEqual(response.json()["status"], "complete")
+            self.assertEqual(response.json()["source"]["readAs"], role)
+        items = self.client.get(f"{endpoint}/model-lifecycle/proposals").json()["items"]
+        self.assertEqual(
+            {item["model"]["modelName"]: item["change"] for item in items},
+            {
+                model: "unchanged",
+                "anthropic.claude-example-3": "changed",
+                "anthropic.claude-example-4": "new",
+            },
+        )
+
     def test_unapplied_model_review_is_captured_last(self) -> None:
         capture = Path(__file__).parents[1] / "screenshots" / "capture.py"
         source = ast.parse(capture.read_text(encoding="utf-8"))
@@ -160,7 +203,7 @@ class ScreenshotEstateTests(unittest.TestCase):
         assert isinstance(last.args[0], ast.Constant)
         self.assertEqual(last.args[0].value, "console-model-change-review")
         mutation_actions = {
-            "confirm_model_list", "read_model_list",
+            "confirm_model_list", "read_model_list", "confirm_aws_list", "read_aws_list",
             "review_demo_changes", "review_vertex_release", "review_compatible_release",
             "review_bedrock_release",
             "open_anthropic_endpoint",

@@ -1,9 +1,10 @@
-"""One AWS role for one use (ADR 0050).
+"""One AWS role for one endpoint (ADR 0050, amended by ADR 0052).
 
-AWS sees the same MOSAIC identity whatever MOSAIC signs in for, so it can't keep two uses of one
-role apart. A role that makes one endpoint's keys is therefore never used for another endpoint, or
-to read billing data. Whoever takes a role asks here first, and holds ``ROLE_SCOPE`` until it's
-saved.
+AWS sees the same MOSAIC identity whatever MOSAIC signs in for, so it can't keep two endpoints that
+share a role apart. A role that makes one endpoint's keys is therefore never used for another
+endpoint, or to read billing data. The same endpoint may also have AWS's model list read with it,
+once an administrator turns that on. Whoever takes a role asks here first, and holds ``ROLE_SCOPE``
+until it's saved.
 """
 
 from mosaic_api.repositories.base import ModelEndpointRepository

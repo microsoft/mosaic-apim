@@ -157,8 +157,8 @@ A self-hosted model costs GPU time, not tokens, so MOSAIC takes only a
 - **Where:** `integrations/aoai/`, `services/model_deployments.py`, and
   `services/model_lifecycle.py` for [new versions](model-endpoints.md#discover-model-changes).
 - **Today:** only Azure has both. MOSAIC can
-  [show what the Anthropic API and the OpenAI API list](model-endpoints.md#read-a-providers-model-list)
-  when an administrator asks. For every provider but Azure, an administrator declares each model by its
+  [show what the Anthropic API and the OpenAI API list](model-endpoints.md#read-a-providers-model-list),
+  and [what AWS lists](model-endpoints.md#read-awss-model-list), when an administrator asks. For every provider but Azure, an administrator declares each model by its
   exact name.
 - **A new provider needs:** nothing. Declared models are enough. Listing models through
   `GET /v1/models` is a useful extra, but a listed model isn't proof that the key may call it.
@@ -174,7 +174,8 @@ A self-hosted model costs GPU time, not tokens, so MOSAIC takes only a
 - **If it lists models to an API key,** it needs no source of its own. Describe the list beside its key
   check, as `integrations/openai_key_check.py` does, and add it to `MODEL_LISTS` in
   `integrations/provider_list_source.py`. Parse only what MOSAIC may keep
-  ([ADR](adr/0051-provider-model-lists.md)).
+  ([ADR](adr/0051-provider-model-lists.md)). A list read another way gets a source of its own, as AWS's does in
+  `integrations/bedrock_list_source.py` ([ADR](adr/0052-bedrock-model-lists.md)).
 - **To read it on a schedule and report new models,** also add its `kind` and cloud to `WATCHED_PATHS`
   in `model_onboarding.py`. That turns on [new-model events, notifications and
   policies](model-onboarding.md) for it, so it's a decision of its own

@@ -6,13 +6,15 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { useMosaicApi } from '../api'
 import { endpointKeyCompany } from '../provider-key-check'
-import { declaredSince, hasRecord, LISTED_IS_NOT_PROOF, listChange } from '../provider-model-list'
+import { declaredSince, hasRecord, listChange, notProof } from '../provider-model-list'
 import { formatTimestamp } from '../publication-state'
 import type { ModelEndpoint, ModelProposalDetail, ModelProposalSummary } from '../types'
 import { EmptyState, ErrorState, Loading } from './AsyncState'
+import { AwsEvidence, AwsListSetting, InferenceProfiles } from './AwsModelList'
 import { Fact } from './DiscoveryFact'
 import { ModelDiscoveryDraft } from './ModelDiscoveryDraft'
 import { DeclaredSinceFacts, ListedModelFacts, ListEvidence, ModelListSwitch } from './ProviderModelList'
+import { useAwsListRole } from './useAwsListRole'
 import { WorkspaceLeaveGuard } from './WorkspaceLeaveGuard'
 import styles from './ModelDiscoveryWorkbench.module.css'
 
@@ -35,6 +37,10 @@ const drafts = {
 } as const
 // Azure's value when there is nothing to warn about. Preview, Deprecated and the rest are shown.
 const GENERALLY_AVAILABLE = 'GenerallyAvailable'
+
+function count(items: number, name: string): string {
+  return `${items} ${name}${items === 1 ? '' : 's'}`
+}
 
 type Filter = 'all' | 'review' | 'deployed' | 'unlisted'
 const filters: { key: Filter; label: string; listLabel?: string; test: (item: ModelProposalSummary) => boolean }[] = [
@@ -122,9 +128,13 @@ export function ModelDiscoveryWorkbench({ endpoint, onClose }: { endpoint: Model
   const latest = list.data?.latestAttempt
   const historical = Boolean(list.data?.lastComplete && !list.data.evidenceCurrent)
   const busy = discover.isPending
-  // A provider reached with its own API key has a list to read, not an account.
-  const company = endpointKeyCompany(endpoint)
-  const reads = !company || endpoint.modelList?.enabled === true
+  // These providers have a list to read, not an account.
+  const bedrock = endpoint.provider === 'awsBedrock'
+  const company = bedrock ? 'AWS' : endpointKeyCompany(endpoint)
+  const aws = useAwsListRole(endpoint)
+  const reads = !company || (bedrock ? aws.reads : endpoint.modelList?.enabled === true)
+  // Whether there's a switch to turn on. Without a role, the page says what to do first.
+  const canTurnOn = !bedrock || aws.role !== null
   const recorded = list.data?.items ?? []
   const items = company && list.data?.lastComplete ? [...recorded, ...declaredSince(endpoint, recorded)] : recorded
   const columns = company ? 6 : 7
@@ -140,26 +150,29 @@ export function ModelDiscoveryWorkbench({ endpoint, onClose }: { endpoint: Model
     <header className={styles.header}>
       <div>
         <h2 id="model-discovery-title">Discover model changes</h2>
-        <p>{endpoint.name} · {company ? `${company} API` : endpoint.provider === 'azureAiFoundry' ? 'Azure AI Foundry' : endpoint.provider === 'azureOpenAi' ? 'Azure OpenAI' : 'Registered endpoint'}.
+        <p>{endpoint.name} · {bedrock ? 'AWS Bedrock' : company ? `${company} API` : endpoint.provider === 'azureAiFoundry' ? 'Azure AI Foundry' : endpoint.provider === 'azureOpenAi' ? 'Azure OpenAI' : 'Registered endpoint'}.
           {' '}Discovery and drafts never {company ? 'declare' : 'deploy'}, publish, or give anyone access.</p>
       </div>
       {list.data?.supported && reads && <Button appearance="primary" icon={<ArrowSyncRegular />} aria-busy={busy} disabled={busy}
         onClick={() => requestLeave(startDiscovery)}
       >{busy ? 'Discovering changes…' : latest?.status === 'running' ? 'Check discovery status' : 'Discover changes'}</Button>}
     </header>
-    {company && <ModelListSwitch endpoint={endpoint} company={company} />}
+    {bedrock ? list.data?.supported && <AwsListSetting endpoint={endpoint} aws={aws} />
+      : company && <ModelListSwitch endpoint={endpoint} company={company} />}
     {list.isPending && <Loading label="Loading saved discovery" />}
     {list.isError && <ErrorState error={list.error} />}
     {discover.isError && <ErrorState context="action" title="MOSAIC could not complete discovery" error={discover.error} />}
     {latest && <MessageBar intent={latest.status === 'complete' ? 'info' : 'warning'} layout="multiline">
       <MessageBarBody><MessageBarTitle>{outcomes[latest.status]}</MessageBarTitle>
         {formatTimestamp(latest.startedAt)}. {historical && 'Showing the last complete read. Drafts can’t be saved until discovery completes.'}
-        {company && list.data?.lastComplete && (reads ? LISTED_IS_NOT_PROOF
-          : `Reading is turned off, so this is the last list MOSAIC read. ${LISTED_IS_NOT_PROOF}`)}
+        {bedrock && list.data?.lastComplete && `AWS listed ${count(recorded.filter(item => item.listed).length, 'Anthropic model')} and ${
+          count(new Set(recorded.flatMap(item => item.listed ? item.profiles ?? [] : [])).size, 'inference profile')} in ${list.data.lastComplete.source.location}. `}
+        {company && list.data?.lastComplete && (reads ? notProof(endpoint.provider)
+          : `Reading is turned off, so this is the last list MOSAIC read. ${notProof(endpoint.provider)}`)}
         {latest.findings.map(finding => <p key={finding}>{finding}</p>)}
       </MessageBarBody>
     </MessageBar>}
-    {list.data && !items.length && <EmptyState title={!list.data.supported ? 'Discovery unsupported' :
+    {list.data && !items.length && (!list.data.supported || reads || canTurnOn) && <EmptyState title={!list.data.supported ? 'Discovery unsupported' :
       !reads ? "MOSAIC doesn't read this endpoint's model list" :
       list.data.lastComplete ? 'No model versions observed' : latest ? 'No complete discovery yet' : 'No discovery recorded'}>
       {!list.data.supported ? list.data.unsupportedReason ?? 'Use an Azure OpenAI or Foundry endpoint registered by resource ID.' :
@@ -197,8 +210,8 @@ export function ModelDiscoveryWorkbench({ endpoint, onClose }: { endpoint: Model
                     {open ? <ChevronDownRegular aria-hidden /> : <ChevronRightRegular aria-hidden />}
                     <VersionName item={item} company={company} />
                   </button> : <VersionName item={item} company={company} />}</th>
-                  <td><Badge appearance="tint" color={changeColors[item.change]}>{company ? listChange(item) : changes[item.change]}</Badge></td>
-                  {!company ? <VersionFacts item={item} /> : hasRecord(item) ? <ListedModelFacts item={item} company={company} />
+                  <td><Badge appearance="tint" color={changeColors[item.change]}>{company ? listChange(item, endpoint.provider) : changes[item.change]}</Badge></td>
+                  {!company ? <VersionFacts item={item} /> : hasRecord(item) ? <ListedModelFacts item={item} provider={endpoint.provider} />
                     : <DeclaredSinceFacts />}
                   <DraftCell item={item} />
                 </tr>
@@ -207,6 +220,7 @@ export function ModelDiscoveryWorkbench({ endpoint, onClose }: { endpoint: Model
                   {detail.isError && <ErrorState error={detail.error} />}
                   {detail.data && <>
                     <div>
+                      {bedrock && <InferenceProfiles endpoint={endpoint} proposal={detail.data} />}
                       <h3>Onboarding draft</h3>
                       <p>{company
                         ? 'Record what you intend for this model, then save it. Someone still has to declare it, publish it, and grant access.'
@@ -217,7 +231,7 @@ export function ModelDiscoveryWorkbench({ endpoint, onClose }: { endpoint: Model
                           void cache.invalidateQueries({ queryKey: listKey, exact: true })
                         }} />
                     </div>
-                    {company ? <ListEvidence proposal={detail.data} company={company} /> : <Evidence proposal={detail.data} />}
+                    {bedrock ? <AwsEvidence proposal={detail.data} /> : company ? <ListEvidence proposal={detail.data} company={company} /> : <Evidence proposal={detail.data} />}
                   </>}
                 </div></td></tr>}
               </Fragment>
