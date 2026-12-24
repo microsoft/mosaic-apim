@@ -88,6 +88,7 @@ from mosaic_api.repositories import (
     GatewayRepository,
     ModelEndpointRepository,
 )
+from mosaic_api.services.api_kinds import api_kinds_lease, governed_kinds, refuse_other_kinds
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.environments import load_environment_catalog
 from mosaic_api.services.model_access import (
@@ -1093,6 +1094,9 @@ class GatewayService:
                     await stack.enter_async_context(
                         publication_lock(self._repository, actor.tenant_id, publication.id)
                     )
+            await stack.enter_async_context(
+                api_kinds_lease(self._repository, actor.tenant_id, gateway_id)
+            )
             return await self._import_model_apis(actor, gateway_id, request)
 
     async def _import_model_apis(
@@ -1112,6 +1116,10 @@ class GatewayService:
                 "models instead.",
                 details={"apiNames": refused},
             )
+
+        # ADR 0054: an API is governed as one kind only.
+        kinds = await governed_kinds(self._repository, actor.tenant_id, gateway_id)
+        refuse_other_kinds((api.name for api in selected), kinds, "modelApi")
 
         imported: list[ModelApi] = []
         for api in selected:
@@ -1172,6 +1180,9 @@ class GatewayService:
                     await stack.enter_async_context(
                         publication_lock(self._repository, actor.tenant_id, publication.id)
                     )
+            await stack.enter_async_context(
+                api_kinds_lease(self._repository, actor.tenant_id, gateway_id)
+            )
             return await self._import_mcp_servers(actor, gateway_id, request)
 
     async def _import_mcp_servers(
@@ -1184,6 +1195,9 @@ class GatewayService:
         selected = self._match_requested(
             request.api_names, observed, lambda server: server.name, "MCP server"
         )
+
+        kinds = await governed_kinds(self._repository, actor.tenant_id, gateway_id)
+        refuse_other_kinds((server.name for server in selected), kinds, "mcpServer")
 
         imported: list[McpServer] = []
         for server in selected:

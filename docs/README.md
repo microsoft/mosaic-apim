@@ -26,6 +26,7 @@ to understand the boundaries, then follow the guide for the task you need to per
 | Design administrator-owned private endpoints, VNet/subnets and DNS | [Private-network reference](private-networking.md) |
 | Upgrade an existing environment, verify it, or recover safely | [Upgrades and recovery](upgrades.md) |
 | Register gateways, inspect APIs, import resources, or register an MCP server | [Gateway onboarding and inventory](gateways.md) |
+| Put the ordinary APIs in a gateway on record | [Ordinary APIs](apis.md) |
 | Register endpoints, check runtime readiness, or explicitly create an Azure model deployment | [Model endpoints](model-endpoints.md) |
 | Watch for new models, and deploy them by policy with or without asking | [Onboard new models](model-onboarding.md) |
 | See which providers work today, or add one | [Model providers](model-providers.md) |
