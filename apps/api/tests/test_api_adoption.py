@@ -24,6 +24,8 @@ from mosaic_api.domain import (
     CatalogVisibility,
     Gateway,
     GatewayCreate,
+    GatewaySyncRun,
+    GatewaySyncStatus,
     GatewayUpdate,
     ImportRequest,
     ManagementMode,
@@ -40,10 +42,10 @@ from mosaic_api.domain import (
 )
 from mosaic_api.errors import ConflictError, NotFoundError, ValidationError
 from mosaic_api.governed_apis import GovernedApi, GovernedApiUpdate, governed_api_id
-from mosaic_api.observed import AiBackendKind
+from mosaic_api.observed import AiBackendKind, ObservedApi
 from mosaic_api.repositories import InMemoryGatewayRepository
 from mosaic_api.repositories.cosmos_gateway import CosmosGatewayRepository
-from mosaic_api.services import GatewayService, api_kinds
+from mosaic_api.services import GatewayService, api_kinds, gateways
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.governed_apis import GovernedApiService
 from pydantic import ValidationError as PydanticValidationError
@@ -359,6 +361,87 @@ async def test_an_apply_in_flight_or_unconfirmed_may_own_its_api(
         await governed_apis.adopt(ACTOR, gateway.id, ImportRequest(api_names=["chat-api"]))
 
 
+async def test_a_leftover_backend_does_not_reserve_the_name_of_an_api(
+    gateway_service: GatewayService,
+    governed_apis: GovernedApiService,
+    gateway_repository: InMemoryGatewayRepository,
+) -> None:
+    """A failed cleanup is settled: what it recorded says exactly what MOSAIC still owns."""
+
+    gateway = await _synced(gateway_service)
+    gateway_repository.publications["publication"] = _publication(
+        gateway, "echo-api", applied=False
+    ).model_copy(
+        update={
+            "status": PublicationStatus.FAILED,
+            "resources": [
+                PublishedResource(
+                    kind=PublishedResourceKind.BACKEND,
+                    name="backend",
+                    resource_id=f"{RESOURCE_ID}/backends/backend",
+                    created_by_mosaic=True,
+                )
+            ],
+        }
+    )
+
+    assert await governed_apis.adopt(ACTOR, gateway.id, ECHO)
+
+
+def _mcp_publication(gateway: Gateway, **changes: Any) -> McpPublication:
+    return McpPublication(
+        id="mcp",
+        tenant_id=ACTOR.tenant_id,
+        gateway_id=gateway.id,
+        mcp_endpoint_id="endpoint",
+        display_name="Orders",
+        api_name="mosaic-mcp-orders",
+        api_path="mosaic/mcp/orders",
+        backend_name="backend",
+        fragment_name="fragment",
+        metadata_api_name="mosaic-mcp-orders-prm",
+        mcp_server_id="server",
+        **changes,
+    )
+
+
+@pytest.mark.parametrize(
+    ("created", "status", "offered"),
+    [
+        # Its first apply is running, and hasn't recorded the shared API yet.
+        ((), PublicationStatus.APPLYING, False),
+        # Applied before the shared API existed, so it has a metadata API of its own.
+        (("mosaic-mcp-orders", "mosaic-mcp-orders-prm"), PublicationStatus.PUBLISHED, True),
+        (("mosaic-mcp-orders", "mosaic-mcp-orders-prm"), PublicationStatus.APPLYING, True),
+    ],
+    ids=["first apply", "older layout", "older layout applying"],
+)
+async def test_the_shared_sign_in_api_is_reserved_only_by_a_publication_that_uses_it(
+    gateway_service: GatewayService,
+    governed_apis: GovernedApiService,
+    gateway_repository: InMemoryGatewayRepository,
+    created: tuple[str, ...],
+    status: PublicationStatus,
+    offered: bool,
+) -> None:
+    gateway = await _synced(gateway_service)
+    echo = next(
+        item
+        for item in await gateway_service.list_apis(ACTOR, gateway.id)
+        if item.name == "echo-api"
+    )
+    gateway_repository.observed["shared"] = echo.model_copy(
+        update={"id": "shared", "name": MCP_METADATA_API_NAME, "path": ""}
+    )
+    gateway_repository.mcp_publications["mcp"] = _mcp_publication(
+        gateway, resources=_api_resources(*created), status=status
+    )
+
+    candidates = (await governed_apis.list_candidates(ACTOR, gateway.id)).candidates
+
+    assert (MCP_METADATA_API_NAME in {item.api_name for item in candidates}) is offered
+
+
 async def test_a_name_with_two_records_from_before_the_rule_takes_neither_kind_again(
     gateway_service: GatewayService,
     governed_apis: GovernedApiService,
@@ -406,19 +489,8 @@ async def test_the_shared_mcp_sign_in_api_is_not_offered(
     gateway_repository.observed["shared"] = echo.model_copy(
         update={"id": "shared", "name": MCP_METADATA_API_NAME, "path": ""}
     )
-    gateway_repository.mcp_publications["mcp"] = McpPublication(
-        id="mcp",
-        tenant_id=ACTOR.tenant_id,
-        gateway_id=gateway.id,
-        mcp_endpoint_id="endpoint",
-        display_name="Orders",
-        api_name="mosaic-mcp-orders",
-        api_path="mosaic/mcp/orders",
-        backend_name="backend",
-        fragment_name="fragment",
-        metadata_api_name="mosaic-mcp-orders-prm",
-        mcp_server_id="server",
-        resources=_api_resources("mosaic-mcp-orders", MCP_METADATA_API_NAME),
+    gateway_repository.mcp_publications["mcp"] = _mcp_publication(
+        gateway, resources=_api_resources("mosaic-mcp-orders", MCP_METADATA_API_NAME)
     )
 
     offered = await governed_apis.list_candidates(ACTOR, gateway.id)
@@ -581,6 +653,102 @@ async def test_a_gateway_removed_meanwhile_leaves_no_record(change: Change, afte
     assert repository.model_apis == {}
 
 
+async def test_a_refused_gateway_removal_leaves_everything_as_it_was(
+    gateway_service: GatewayService,
+    governed_apis: GovernedApiService,
+    gateway_repository: InMemoryGatewayRepository,
+) -> None:
+    gateway = await _synced(gateway_service)
+    await governed_apis.adopt(ACTOR, gateway.id, ECHO)
+    observed = dict(gateway_repository.observed)
+    runs = dict(gateway_repository.sync_runs)
+
+    async with api_kinds.api_kinds_lease(gateway_repository, ACTOR.tenant_id, gateway.id):
+        with pytest.raises(ConflictError, match="Someone else is changing which APIs"):
+            await gateway_service.delete(ACTOR, gateway.id)
+
+    assert observed and gateway_repository.observed == observed
+    assert runs and gateway_repository.sync_runs == runs
+    assert len(gateway_repository.governed_apis) == 1
+    assert list(gateway_repository.gateways) == [gateway.id]
+
+
+class CutOff(InMemoryGatewayRepository):
+    """Stops a gateway's removal after a few batches: the lease is lost, or the store fails."""
+
+    batches_left: int | None = None
+    lose_lease = False
+
+    async def delete_gateway_records(
+        self, tenant_id: str, gateway_id: str, *, limit: int
+    ) -> int:
+        if self.batches_left is not None:
+            self.batches_left -= 1
+            if self.batches_left == 0:
+                if not self.lose_lease:
+                    raise RuntimeError("The store is throttled")
+                for key in self.scope_leases:
+                    self.scope_leases[key] = ("someone-else", utc_now() + timedelta(minutes=1))
+        return await super().delete_gateway_records(tenant_id, gateway_id, limit=limit)
+
+
+@pytest.mark.parametrize("lose_lease", [True, False])
+async def test_a_gateway_removal_cut_off_partway_finishes_when_tried_again(
+    monkeypatch: pytest.MonkeyPatch, lose_lease: bool
+) -> None:
+    monkeypatch.setattr(gateways, "GATEWAY_REMOVAL_BATCH", 3)
+    repository = CutOff()
+    gateway_service = build_gateway_service(FakeApim(), repository)
+    gateway = await _synced(gateway_service)
+    await GovernedApiService(repository).adopt(ACTOR, gateway.id, ECHO)
+    before = len(repository.observed)
+    repository.batches_left, repository.lose_lease = 3, lose_lease
+
+    with pytest.raises(ConflictError, match="Remove it again to finish") as stopped:
+        await gateway_service.delete(ACTOR, gateway.id)
+
+    assert stopped.value.details["reason"] == "removalUnfinished"
+    assert 0 < len(repository.observed) < before
+    assert list(repository.gateways) == [gateway.id]
+    # Records go only after everything observed, so none is lost while the gateway may stay.
+    assert len(repository.governed_apis) == 1
+
+    repository.scope_leases.clear()
+    repository.batches_left = None
+    await gateway_service.delete(ACTOR, gateway.id)
+
+    assert repository.gateways == {}
+    assert repository.observed == {}
+    assert repository.sync_runs == {}
+    assert repository.governed_apis == {}
+
+
+async def test_a_large_gateway_is_not_held_to_the_time_of_one_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Slow(InMemoryGatewayRepository):
+        batches = 0
+
+        async def delete_gateway_records(
+            self, tenant_id: str, gateway_id: str, *, limit: int
+        ) -> int:
+            self.batches += 1
+            await asyncio.sleep(0.06)
+            return await super().delete_gateway_records(tenant_id, gateway_id, limit=limit)
+
+    monkeypatch.setattr(gateways, "GATEWAY_REMOVAL_BATCH", 2)
+    monkeypatch.setattr(api_kinds, "LEASED_WRITE_SECONDS", 0.5)
+    repository = Slow()
+    gateway_service = build_gateway_service(FakeApim(), repository)
+    gateway = await _synced(gateway_service)
+
+    await gateway_service.delete(ACTOR, gateway.id)
+
+    # Longer in all than one write may take.
+    assert repository.batches * 0.06 > 0.5
+    assert repository.gateways == {}
+
+
 class RemovedMeanwhile(InMemoryGatewayRepository):
     """Someone else removes a record just after an edit has read it for the last time."""
 
@@ -714,6 +882,63 @@ async def test_a_partial_sync_still_confirms_the_apis_it_did_read(
         "echo-api": True,
         "old-api": None,
     }
+
+
+async def test_a_failed_sync_confirms_nothing(
+    gateway_service: GatewayService,
+    governed_apis: GovernedApiService,
+    gateway_repository: InMemoryGatewayRepository,
+) -> None:
+    gateway = await _synced(gateway_service)
+    record = (await governed_apis.adopt(ACTOR, gateway.id, ECHO))[0]
+    assert (await governed_apis.get_api(ACTOR, record.id)).in_latest_sync is True
+    failed = GatewaySyncRun(
+        id="failed",
+        tenant_id=ACTOR.tenant_id,
+        gateway_id=gateway.id,
+        status=GatewaySyncStatus.FAILED,
+    )
+    await gateway_repository.save_sync_run(failed)
+
+    assert (await governed_apis.get_api(ACTOR, record.id)).in_latest_sync is None
+    offered = await governed_apis.list_candidates(ACTOR, gateway.id)
+    assert {item.in_latest_sync for item in offered.candidates} == {None}
+
+    # One that's still running hasn't said anything yet.
+    await gateway_repository.save_sync_run(
+        failed.model_copy(update={"status": GatewaySyncStatus.RUNNING})
+    )
+    assert (await governed_apis.get_api(ACTOR, record.id)).in_latest_sync is True
+
+
+async def test_an_api_is_gone_only_when_the_latest_sync_established_it(
+    fake_apim: FakeApim, gateway_service: GatewayService, governed_apis: GovernedApiService
+) -> None:
+    """It could have been made again since, and a sync that read nothing wouldn't know."""
+
+    fake_apim.extra_apis.append(
+        (
+            {
+                "id": f"{RESOURCE_ID}/apis/old-api",
+                "name": "old-api",
+                "properties": {"displayName": "Old", "path": "old", "protocols": ["https"]},
+            },
+            [],
+            None,
+        )
+    )
+    gateway = await _synced(gateway_service)
+    record = (
+        await governed_apis.adopt(ACTOR, gateway.id, ImportRequest(api_names=["old-api"]))
+    )[0]
+    fake_apim.extra_apis.clear()
+    await gateway_service.sync_now(ACTOR, gateway.id)
+    assert (await governed_apis.get_api(ACTOR, record.id)).in_latest_sync is False
+
+    fake_apim.fail_always("apis", 500)
+    await gateway_service.sync_now(ACTOR, gateway.id)
+
+    assert (await governed_apis.get_api(ACTOR, record.id)).in_latest_sync is None
 
 
 async def test_an_update_changes_only_what_it_names(
@@ -881,6 +1106,9 @@ class Container:
         self.items[body["id"]] = body
         return body
 
+    async def upsert_item(self, body: dict[str, Any]) -> dict[str, Any]:
+        return await self.create_item(body)
+
     async def read_item(self, *, item: str, partition_key: str) -> dict[str, Any]:
         document = self.items.get(item)
         if document is None or document["tenantId"] != partition_key:
@@ -984,6 +1212,49 @@ async def test_cosmos_keeps_lists_and_removes_a_governed_api() -> None:
     await repository.delete_gateway(gateway, _event("forgotten"))
     left = await repository.list_governed_apis(ACTOR.tenant_id)
     assert [item.api_name for item in left] == ["c"]
+
+
+async def test_cosmos_removes_a_gateways_records_a_batch_at_a_time() -> None:
+    cosmos = Cosmos()
+    repository = CosmosGatewayRepository(
+        cast(CosmosClient, cosmos), "db", "desired", "audit", "sync", "observed"
+    )
+    for gateway_id in ("gateway", "other"):
+        common: dict[str, Any] = {"tenant_id": ACTOR.tenant_id, "gateway_id": gateway_id}
+        for index in range(3):
+            api = ObservedApi(
+                id=f"{gateway_id}-{index}",
+                name=f"api-{index}",
+                display_name="API",
+                path="api",
+                snapshot_id="snapshot",
+                **common,
+            )
+            await cosmos.containers["observed"].upsert_item(
+                api.model_dump(mode="json", by_alias=True)
+            )
+        await repository.save_sync_run(GatewaySyncRun(id=f"{gateway_id}-run", **common))
+        await repository.save_governed_api(
+            GovernedApi(
+                id=f"{gateway_id}-api",
+                api_name="echo-api",
+                display_name="Echo",
+                path="echo",
+                adopted_from_snapshot_id="snapshot",
+                **common,
+            ),
+            _event(f"adopted-{gateway_id}"),
+        )
+
+    removed = []
+    while count := await repository.delete_gateway_records(ACTOR.tenant_id, "gateway", limit=2):
+        removed.append(count)
+
+    assert removed == [2, 1, 1, 1]
+    assert set(cosmos.containers["observed"].items) == {"other-0", "other-1", "other-2"}
+    assert list(cosmos.containers["sync"].items) == ["other-run"]
+    assert await repository.get_governed_api(ACTOR.tenant_id, "gateway-api") is None
+    assert await repository.get_governed_api(ACTOR.tenant_id, "other-api") is not None
 
 
 async def test_cosmos_replaces_a_catalog_entry_only_while_it_exists() -> None:

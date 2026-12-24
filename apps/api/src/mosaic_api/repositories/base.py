@@ -197,7 +197,19 @@ class GatewayRepository(Protocol):
         """Merge observation results, preserving authored fields; return None if deleted."""
         ...
 
-    async def delete_gateway(self, gateway: Gateway, audit_event: AuditEvent) -> None: ...
+    async def delete_gateway_records(
+        self, tenant_id: str, gateway_id: str, *, limit: int
+    ) -> int:
+        """Delete up to ``limit`` records about a gateway, but never the gateway's own.
+
+        Returns how many went, so 0 says none are left. What an administrator recorded goes after
+        what syncs did.
+        """
+        ...
+
+    async def delete_gateway(self, gateway: Gateway, audit_event: AuditEvent) -> None:
+        """Delete a gateway and any records about it that are left."""
+        ...
 
     async def list_self_hosted_gateways(
         self, tenant_id: str, parent_gateway_id: str

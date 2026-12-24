@@ -45,7 +45,7 @@ All need the MOSAIC administrator role. Paths are under `/api/v1`.
 | GET | `/gateways/{id}/api-candidates` | The gateway's APIs. `governedAs` is `api`, `modelApi`, `mcpServer` or null. `aiKind` names the model provider MOSAIC recognizes, if any; such an API usually belongs in Models. `inLatestSync` is null when the latest sync couldn't confirm the API. |
 | POST | `/gateways/{id}/adopt-apis` | Adopts the APIs in `apiNames`. `409` with `governedAsAnotherKind` or `createdByMosaic` when one can't be. |
 | GET | `/apis` | Every governed API. `?gateway=` limits it to one gateway. |
-| GET | `/apis/{id}` | One API with its operations. `inLatestSync` is false once it's gone from API Management, and null when the latest sync couldn't say. |
+| GET | `/apis/{id}` | One API with its operations. `inLatestSync` is false once a complete sync no longer finds it, and null when the latest sync failed or couldn't read everything. |
 | PATCH | `/apis/{id}` | Changes `summary`, `visibility`, `owningTeam` or `contactUrl`. Omitted fields stay; empty text clears one. |
 | DELETE | `/apis/{id}` | Removes MOSAIC's record. |
 

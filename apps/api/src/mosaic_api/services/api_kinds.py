@@ -12,6 +12,7 @@ from mosaic_api.domain import (
     MCP_METADATA_API_NAME,
     McpPublication,
     Publication,
+    PublicationStatus,
     PublishedResourceKind,
 )
 from mosaic_api.errors import ConflictError
@@ -86,13 +87,14 @@ async def governed_kinds(
 
     More than one only when both records are older than the rule. A draft MCP publication has a
     server record before anything is on the gateway, and may never be applied. It doesn't govern
-    the API that has its name, which MOSAIC wouldn't publish over.
+    the API that has its name, which MOSAIC wouldn't publish over. A server someone imported
+    counts, even when a draft points at it.
     """
 
     drafts = {
         publication.id
         for publication in await repository.list_mcp_publications(tenant_id, gateway_id=gateway_id)
-        if not publication.may_own_gateway_state()
+        if not _unsettled(publication) and not publication.has_applied_api()
     }
     models = await repository.list_model_apis(tenant_id, gateway_id=gateway_id)
     servers = await repository.list_mcp_servers(tenant_id, gateway_id=gateway_id)
@@ -101,11 +103,20 @@ async def governed_kinds(
     for model in models:
         kinds.setdefault(model.api_name.casefold(), []).append("modelApi")
     for server in servers:
-        if server.publication_id not in drafts:
+        if server.imported_from_snapshot_id is not None or server.publication_id not in drafts:
             kinds.setdefault(server.api_name.casefold(), []).append("mcpServer")
     for api in apis:
         kinds.setdefault(api.api_name.casefold(), []).append("api")
     return kinds
+
+
+def _unsettled(owner: Publication | McpPublication | ModelPool) -> bool:
+    """Whether an apply is running or its outcome is unknown, so its record may be behind."""
+
+    return owner.status == PublicationStatus.APPLYING or owner.access_state in {
+        "applying",
+        "unknown",
+    }
 
 
 async def mosaic_api_names(
@@ -114,8 +125,8 @@ async def mosaic_api_names(
     """The case-folded names of the APIs MOSAIC created on a gateway, or may have.
 
     From what each apply recorded, never from a name that looks like MOSAIC's. An apply records an
-    API once it exists, so one that's running, or whose outcome is unknown, counts by the names it
-    would create. A draft that was never applied owns nothing.
+    API once it exists, so one that's running, or whose outcome is unknown, also counts by the
+    names it would create. For any other, the record is complete.
     """
 
     owners: list[Publication | McpPublication | ModelPool] = [
@@ -125,16 +136,20 @@ async def mosaic_api_names(
     ]
     names: set[str] = set()
     for owner in owners:
-        if not owner.may_own_gateway_state():
-            continue
-        names.add(owner.api_name.casefold())
-        if isinstance(owner, McpPublication):
-            names.add(MCP_METADATA_API_NAME)
-        names.update(
+        created = {
             resource.name.casefold()
             for resource in owner.created_resources()
             if resource.kind == PublishedResourceKind.API
-        )
+        }
+        names |= created
+        if _unsettled(owner):
+            names.add(owner.api_name.casefold())
+            # A publication from before the shared metadata API keeps one of its own (ADR 0017).
+            if (
+                isinstance(owner, McpPublication)
+                and owner.metadata_api_name.casefold() not in created
+            ):
+                names.add(MCP_METADATA_API_NAME)
     return names
 
 

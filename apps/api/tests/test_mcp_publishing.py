@@ -562,6 +562,23 @@ async def test_a_draft_that_was_never_applied_does_not_govern_an_api(harness: Ha
     assert [item.api_name for item in adopted] == ["echo-api"]
 
 
+async def test_a_server_someone_imported_counts_even_when_a_draft_points_at_it(
+    harness: Harness,
+) -> None:
+    """Importing keeps the publication a server has, so only the snapshot says it was imported."""
+
+    await harness.create(api_name="echo-api", api_path="orders/tools")
+    server = next(iter(harness.gateway_repository.mcp_servers.values()))
+    harness.gateway_repository.mcp_servers[server.id] = server.model_copy(
+        update={"imported_from_snapshot_id": "snapshot"}
+    )
+
+    with pytest.raises(ConflictError, match="echo-api is already governed as an MCP server"):
+        await GovernedApiService(harness.gateway_repository).adopt(
+            ACTOR, harness.gateway_id, ImportRequest(api_names=["echo-api"])
+        )
+
+
 async def test_a_draft_waits_for_whoever_is_filing_apis(harness: Harness) -> None:
     async with api_kinds_lease(harness.gateway_repository, TENANT_ID, harness.gateway_id):
         with pytest.raises(ConflictError, match="Someone else is changing which APIs"):
