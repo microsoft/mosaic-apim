@@ -32,8 +32,8 @@ the Anthropic API, the OpenAI API and OpenAI-compatible endpoints work with a ke
 "Built, waiting for proof" means MOSAIC can write the policy that forwards calls. Apply opens for a
 format outside Azure only when a real gateway has
 [shown that it works](verification.md#models-outside-azure).
-[#130](https://github.com/microsoft/mosaic-apim/issues/130) tracks that work. The OpenAI API has a policy
-and is held back by one check, on how MOSAIC gets token counts for streamed calls.
+[#130](https://github.com/microsoft/mosaic-apim/issues/130) tracks that work. The OpenAI API has passed all
+of its checks, the last of them [on 23 December 2026](verification.md#openai-stream-usage-proof-2026-12-23).
 
 MOSAIC doesn't determine whether an OpenAI address or project is inside OpenAI's FedRAMP boundary.
 Confirm that with OpenAI if it matters to you.
