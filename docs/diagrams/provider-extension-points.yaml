@@ -25,7 +25,7 @@ boxes:
   - {id: b25, x: 428, y: 762, w: 344, h: 98, heading: "OpenAI Chat", text: "OpenAI, compatible hosts", size: 22, style: green}
   - {id: b31, x: 828, y: 290, w: 344, h: 98, heading: "Managed identity", text: "Azure", size: 22, style: green}
   - {id: b32, x: 828, y: 408, w: 344, h: 98, heading: "API key in Key Vault", text: "Azure and other providers", size: 22, style: green}
-  - {id: b33, x: 828, y: 526, w: 344, h: 98, heading: "Token exchange", text: "Google; waiting for proof", size: 22, style: chip}
+  - {id: b33, x: 828, y: 526, w: 344, h: 98, heading: "Token exchange", text: "Google, Anthropic; unproven", size: 22, style: chip}
   - {id: b34, x: 828, y: 644, w: 344, h: 98, heading: "No key", text: "NIM; waiting for proof", size: 22, style: chip}
   - {id: b41, x: 1228, y: 290, w: 344, h: 98, text: "Gateway token logs", size: 22, style: green}
   - {id: b42, x: 1228, y: 408, w: 344, h: 98, heading: "Price list", text: "Public or entered by hand", size: 22, style: green}
@@ -34,7 +34,7 @@ boxes:
   - {id: b51, x: 1628, y: 290, w: 344, h: 98, text: "Azure inventory", size: 22, style: green}
   - {id: b52, x: 1628, y: 408, w: 344, h: 98, heading: "Azure deployments", text: "Reviewed creation", size: 22, style: green}
   - {id: b53, x: 1628, y: 526, w: 344, h: 98, heading: "Declared by name", text: "Every other provider", size: 22, style: green}
-  - {id: b54, x: 1628, y: 644, w: 344, h: 98, heading: "Listing models", text: "From other providers", size: 22, style: chip}
+  - {id: b54, x: 1628, y: 644, w: 344, h: 98, heading: "Listed on request", text: "OpenAI, Anthropic, AWS", size: 22, style: green}
   - {id: l1, x: 640, y: 920, w: 340, h: 56, text: Works today, size: 22, style: green}
   - {id: l2, x: 1020, y: 920, w: 340, h: 56, text: Not available yet, size: 22, style: chip}
 
