@@ -192,6 +192,7 @@ not. The domain distinguishes:
 - `GatewaySyncRun`: the outcome of one inventory synchronisation
 - `ModelApi`: an API Management API an administrator adopted as a governed model endpoint
 - `McpServer`: an API Management MCP server an administrator adopted
+- `GovernedApi`: an ordinary API Management API an administrator adopted ([ADR 0054](adr/0054-governed-apis.md))
 - `McpEndpoint`: a registered MCP server MOSAIC connects to and reads tools from
 - `Publication`: intent to expose one model deployment through one gateway, plus the API Management
   resources an apply created and whether MOSAIC created each one

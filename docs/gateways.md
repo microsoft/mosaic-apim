@@ -109,6 +109,9 @@ recent snapshot is rejected outright rather than skipped, because importing four
 APIs and reporting success would leave an administrator believing they had governed something they
 had not.
 
+An ordinary API, one that fronts no model, can be [adopted as an API](apis.md) instead. An API is governed as
+one kind only, so importing one that's already adopted as an ordinary API is refused, and imports nothing.
+
 Record IDs are deterministic, so re-importing after a sync refreshes a record in place instead of
 duplicating it. Deleting a gateway deletes what was imported from it.
 
