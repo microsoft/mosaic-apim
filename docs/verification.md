@@ -626,7 +626,8 @@ changed. The run held the gateway throughout, and its marker's delete was answer
 
 - **How long the gateway takes over a large body** with both checks in the policy. No run has measured that. The 0.09
   seconds of an [earlier run](#bedrock-request-earlier-2026-12-24) is for the policy without the check for repeated
-  names. The report doesn't say which calls had no time in the log, or why.
+  names. That check was [timed on its own](#names-check-cost-2026-12-24) the same day, in a pool's policy. The report
+  here doesn't say which calls had no time in the log, or why.
 - **What a caller gets when the gateway itself fails to read a body,** for example because it's out of memory. This
   check refuses the call with `400`, as it did before and as several other checks do. The check for repeated names
   answers `500` and logs where it stopped. The others are to do the same in a later change.
