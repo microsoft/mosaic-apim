@@ -110,8 +110,9 @@ published. Gemini waits until the gateway's part has been proven.
 [self-hosted gateway](docs/self-hosted-gateways.md) in your own network. MOSAIC attaches each API
 while it refuses everyone, and opens it once recorded proof runs confirm the runtime. The
 [gallery](docs/gallery.md#estate-administration) shows each stage with fictional evidence, and the
-[hybrid architecture](docs/architecture.md#gateways-outside-azure) shows where everything runs. No
-live runtime has been proven yet. Models you run yourself on
+[hybrid architecture](docs/architecture.md#gateways-outside-azure) shows where everything runs. One
+runtime, on Azure Kubernetes Service, was
+[proven in December 2026](docs/e2e/self-hosted-proof.md). Models you run yourself on
 [vLLM or NVIDIA NIM](docs/self-hosted-models.md) can be registered and reviewed the same way.
 
 <table>

@@ -162,6 +162,18 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
+      <img src="images/screenshots/console-register-self-hosted.png" alt="The Self-hosted tab of the Register model endpoint editor, with a fictional vLLM server, its gateway, and its exact address approved">
+      <p><b>Register a self-hosted model.</b> Give the address of a vLLM or NVIDIA NIM
+      server on your own network, and approve that one address for one self-hosted gateway.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-self-hosted-model-review.png" alt="A review of a model on a self-hosted server, with the approved address, how the gateway signs in, and checks that are not proven yet">
+      <p><b>Self-hosted model review.</b> See which address the gateway may call, how it
+      signs in to the server, and what has to be proven before Apply opens.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
       <img src="images/screenshots/console-gateways.png" alt="A compact registered-gateway list beside the selected gateway's overview and inventory counts">
       <p><b>Gateways.</b> A compact list selects an existing API Management service and opens its
       overview in the same workspace. The selected gateway shows its cloud, environment, read/manage mode,
@@ -183,7 +195,7 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
     <td width="50%" valign="top">
       <img src="images/screenshots/console-models.png" alt="A compact published-model list beside selected publication details, saved catalog summary, and edit action">
       <p><b>Models.</b> A compact publication list opens the selected model's gateway state,
-      API path, access settings, and catalog summary with an explicit summary editor. Publishing changes APIM only when a reviewed plan is
+      API path, access state, and catalog summary with an explicit summary editor. Publishing changes APIM only when a reviewed plan is
       applied, and only on a gateway in manage mode.</p>
     </td>
   </tr>
@@ -259,13 +271,19 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
     </td>
   </tr>
   <tr>
+    <td colspan="2" valign="top">
+      <img src="images/screenshots/console-register-openai-mobile.png" alt="The OpenAI API registration form at 390 pixels in dark mode">
+      <p><b>Register the OpenAI API on a phone.</b> The same region, key and model fields in one column.</p>
+    </td>
+  </tr>
+  <tr>
     <td width="50%" valign="top">
       <img src="images/screenshots/console-model-list-turn-on.png" alt="A dialog asking whether to let MOSAIC read Anthropic's model list, saying what is sent, what is kept, and that it is never sent on a schedule">
       <p><b>Read a provider's model list.</b> It's off for each endpoint until an administrator reads what
       is sent and kept, and turns it on.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-model-list.png" alt="Table of Claude models labelled as listed by Anthropic, declared by you, or both, with one new model and one with a retirement date">
+      <img src="images/screenshots/console-model-list.png" alt="Table of Claude models labelled as listed by Anthropic, some of them declared by you as well, with one new model and one with a retirement date">
       <p><b>Listed and declared models.</b> See which models the provider lists and which you declared,
       what is new, and what is being retired.</p>
     </td>
@@ -287,7 +305,7 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
     <td width="50%" valign="top">
       <img src="images/screenshots/console-bedrock-model-list.png" alt="Table of Anthropic models that AWS lists, one open to show its inference profiles, with one new model and one that stops working on a set day">
       <p><b>Models AWS lists.</b> See which models AWS offers in the endpoint's region, when each stops
-      working, and which one a declared inference profile reaches.</p>
+      working, and which inference profiles reach it.</p>
     </td>
   </tr>
   <tr>
@@ -473,7 +491,7 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-mcps.png" alt="A published MCP server selected beside a compact list, with gateway state, authentication, and its model-calling identity">
+      <img src="images/screenshots/console-mcps.png" alt="A published MCP server selected beside a compact list, with its gateway state, tools, tags, and model-calling identity">
       <p><b>MCP servers.</b> Selected server details show gateway state, tools, and the
       model-calling identity, with separate sections for imported and registered
       servers. MOSAIC reads what a server offers and never calls a tool.</p>
@@ -547,14 +565,13 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
     <td width="50%" valign="top">
       <img src="images/screenshots/console-cost-centers.png" alt="A selectable cost-center list and selected center detail, with a separate New cost center action">
       <p><b>Cost centers.</b> A compact list selects a charge scope and shows its setup state,
-      dedicated Entra group, responsible contacts, key setting, and budget. General is the explicit
+      responsible contacts, and key setting, with members, access, and budget in their own sections. General is the explicit
       exception to custom centers' group requirement.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-cost-center-detail.png" alt="A cost center's real Entra direct members, directory capabilities, and operation history">
+      <img src="images/screenshots/console-cost-center-detail.png" alt="A cost center's direct Entra members, with a form that adds one to its Entra group">
       <p><b>Cost center members.</b> Add or remove real direct Entra relationships rather than
-      editing a MOSAIC-local roster. Operation outcomes distinguish directory updates from token
-      propagation and pending individual-key revoke/apply work.</p>
+      editing a MOSAIC-local roster.</p>
     </td>
   </tr>
   <tr>
@@ -563,6 +580,18 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       <p><b>Who pays without the header.</b> One tab decides where a call that names no cost center is
       charged: whether the header is optional, the order of cost centers, priorities for people and
       groups, and exceptions. <b>Who pays?</b> says what the gateway does for one caller, and why.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-tags.png" alt="The Tags tab with fictional tags read from the token and set by hand, and the form for a new Region tag filled in">
+      <p><b>Tags.</b> Label calls with what your organization already knows, such as
+      department or project, read from the caller's token or set by hand. A tag never changes who gets in or who pays.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-analytics-tags.png" alt="Analytics split by the Department tag, with calls, tokens and cost for each value">
+      <p><b>Usage by tag.</b> Compare calls, tokens and cost for each value of one tag, and
+      see which calls have no value.</p>
     </td>
   </tr>
   <tr>
@@ -589,16 +618,16 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-mcp-publish.png" alt="An MCP review separating intended configuration changes from operational impact and collapsed technical execution">
-      <p><b>MCP publish review.</b> See pending changes and the batch's operational impact without
-      reading unchanged grants. Expand Technical execution for the full target and ordered gateway writes.</p>
+      <img src="images/screenshots/console-mcp-publish.png" alt="An MCP review that says no configuration changes are intended, lists the impact of applying anyway, and keeps technical execution collapsed">
+      <p><b>MCP publish review.</b> See whether anything would change, and what applying would still
+      do on the gateway, before you choose it. Expand Technical execution for the full target and ordered gateway writes.</p>
     </td>
     <td width="50%" valign="top">
       <img src="images/screenshots/console-analytics.png" alt="Analytics with request, token, cost, caller, error, and latency figures, a daily trend, and the top models, callers, and cost centers">
       <p><b>Analytics.</b> Real gateway usage rolled up from Log Analytics, filtered by time range,
-      cloud, gateway, environment, resource, cost center, and kind of subject. The overview compares the
-      headline figures, cost among them, with the previous period and ranks the top models,
-      callers, cost centers, and APIs, and each report has a CSV export.</p>
+      cloud, gateway, environment, resource, cost center, and kind of subject. The overview compares
+      requests and tokens with the previous period, estimates cost, and ranks the top models,
+      callers, and cost centers. Each report has a CSV export.</p>
     </td>
   </tr>
   <tr>
@@ -625,7 +654,7 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       grant, by cost center, and by client application.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-analytics-limits.png" alt="The Limits section showing each grant's cost center and its quota and rate-limit use with reached, near-limit, and OK badges">
+      <img src="images/screenshots/console-analytics-limits.png" alt="The Limits section showing each grant's cost center and its quota and rate-limit use with reached and OK badges">
       <p><b>Grant limits.</b> How close each grant is to its quotas and rate limits, busiest first,
       with its cost center and the calls the gateway throttled or refused for quota. A grant is
       near its limit at 80% and has reached it once the gateway refuses its calls.</p>
@@ -814,11 +843,11 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
 </table>
 
 <p>
-  <img src="images/screenshots/console-model-change-review.png" width="720" alt="A model review separating the current authentication edit from a previously saved grant, with before and after values, impact, and collapsed execution">
+  <img src="images/screenshots/console-model-change-review.png" width="720" alt="A model review separating the current authentication edit from a previously saved grant, with before and after values and the impact of applying">
 </p>
 <p><b>Model change review.</b> See the current edit separately from an earlier saved grant, with
 before-and-after values and the impact of applying the whole batch. Unchanged settings stay out
-of the main review; Technical execution retains the complete target and resource writes.</p>
+of the main review.</p>
 
 ### Billing data and rate review
 
@@ -856,8 +885,7 @@ appearance menu; connection drawers and dialogs remain solid for readability.
     <td width="50%" valign="top">
       <img src="images/screenshots/portal-mcp-connection.png" alt="Automatic cost-center MCP access with Entra sign-in and VS Code mcp.json connection details">
       <p><b>MCP connection.</b> Automatic cost-center access shows the server URL, Entra sign-in
-      guidance, VS Code <code>mcp.json</code> snippet, and call limits. It offers no inherited
-      subscription key.</p>
+      guidance, VS Code <code>mcp.json</code> snippet, and the header that picks the cost center.</p>
     </td>
   </tr>
   <tr>
@@ -891,9 +919,9 @@ appearance menu; connection drawers and dialogs remain solid for readability.
       last 24 hours show when they used their resources, and anyone with a role sees their own budget.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="images/screenshots/portal-usage-resources.png" alt="Usage by granted resource with requests, tokens, estimated cost, quotas, rate limits, and usage tracking">
-      <p><b>Usage by resource.</b> A scrollable table retains each offering and shows its grant's
-      requests, tokens, estimated cost or <b>No price</b>, quota use, busiest minute, and attribution.
+      <img src="images/screenshots/portal-usage-resources.png" alt="Usage by granted resource with environment, how it was granted, requests, tokens, estimated cost, and quotas">
+      <p><b>Usage by resource.</b> A table shows each grant's requests, tokens, estimated cost
+      or <b>No price</b>, and quotas. Scroll it sideways for rate limits and usage tracking.
       Overview and breakdowns share the same period and cloud/resource/environment filters.</p>
     </td>
   </tr>
