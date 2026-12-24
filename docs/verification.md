@@ -560,8 +560,9 @@ For a Claude model on Bedrock [published on its own](model-publishing.md#standal
 refuses a request outside the reviewed contract. It now also records
 [whether the call could have used prompt caching](analytics-reference.md#whether-a-bedrock-call-could-have-cached).
 To do both from one read of the body, the check was written another way, so a gateway has to show that it
-still refuses and accepts the same requests. **[It ran on 24 December 2026](#bedrock-request-proof-2026-12-24).
-Every check passed but one,** and the policy has changed since. An earlier run that day
+still refuses and accepts the same requests. **[It did on 24 December 2026](#bedrock-request-proof-2026-12-24),**
+though that run couldn't measure the gateway's time on large bodies. Of two earlier runs that day, one
+[failed for two odd bodies](#bedrock-request-earlier-2026-12-24), and one
 [was refused at its first save](#bedrock-request-run-2026-12-24).
 
 `scripts\verify_bedrock_request.py` runs it. It puts the check from before and today's side by side, in front
@@ -583,10 +584,10 @@ own two APIs, removes everything, and compares the gateway's other items before 
 | Check | What to look for | Result |
 | --- | --- | --- |
 | The same answers | Every request the offline tests send gets the same answer from both checks, and no refused one reaches the backend | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
-| Odd bodies | 12 bodies get the expected answer, the same one as before: among them an empty one, one with text after the request, and one with a byte-order mark. How API Management reads those isn't documented | **Failed for two of the 12**, [24 December 2026](#bedrock-request-proof-2026-12-24). A later check now refuses both first |
+| Odd bodies | 12 bodies get the expected answer, the same one as before: among them an empty one, one with text after the request, and one with a byte-order mark. How API Management reads those isn't documented | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
 | What is recorded | The gateway's log has `p=0` or `p=1` for each accepted call, as expected, and nothing for a refused one | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
 | Nothing else changes | Every accepted body arrives character for character | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
-| A large body | Bodies of 256 KB, 1 MB and 10 MB arrive and are recorded correctly, with the gateway's own time for both checks | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
+| A large body | Bodies of 256 KB, 1 MB and 10 MB arrive and are recorded correctly, with the gateway's own time for both checks | Arrival and recording: [confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24). **Time: not measured** for this version |
 | The usage query | The workspace runs MOSAIC's query over these calls, and its rule gives the right answer on made-up ones | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
 | Claude's token counts | **Not in this script.** Whether the gateway's log has them for this route, and what its prompt count means when some input was cached. It needs a v2 gateway | No script yet |
 
@@ -601,47 +602,52 @@ billed call to AWS could show it.
 
 ### Results, 24 December 2026, Bedrock request check
 
-The script, at commit `dea653e5`, ran as run `22180776` against the same Developer tier gateway as the
-[refused run](#bedrock-request-run-2026-12-24), from 12:32 to 12:36 UTC:
+The script, at commit `1c33ca2a`, ran as run `9172bf77` against a Developer tier gateway, from 14:11 to 14:14 UTC.
+The policy was the whole one MOSAIC writes for Azure Commercial, with the
+[check for repeated names](#policies-that-check-a-body-for-repeated-names) and this one together:
 
 | Check | Result |
 | --- | --- |
-| The policy is accepted | API Management saved the fragment and the API policy, with the `Host` line gone |
-| The same answers | 29 requests were accepted and 28 refused by both checks, each with the expected answer. None of the 28 reached the backend |
-| Odd bodies | **Failed.** A request with text after it, and two requests in one body, got `200` from the check from before and `400` from today's. The other ten got the answer they got before |
-| What is recorded | The log had all 156 calls, each with the status the caller got. 15 requests were recorded as `p=1` and 14 as `p=0`, as expected. A refused call recorded nothing |
-| Nothing else changes | All 58 accepted bodies arrived character for character |
-| A large body | Bodies of 256 KB, 1 MB and 10 MB arrived and were recorded correctly. The gateway's own work on 10 MB took 0.09 seconds with either check, the middle of three calls |
-| The usage query | The workspace ran the rollup's whole query and counted all 46 calls that were let through. On eight made-up calls, the rule picked the right two and added up their tokens |
+| The policy is accepted | API Management saved the fragment and the API policy |
+| The same answers | 27 requests were accepted and 30 refused by both checks, each with the expected answer. None of the 30 reached the backend |
+| Odd bodies | All 12 got the expected answer, the same from both checks. One that starts with a byte-order mark was accepted, so the check for repeated names doesn't refuse it |
+| What is recorded | The log had all 156 calls, each with the status the caller got. 13 requests were recorded as `p=1` and 14 as `p=0`, as expected. A refused call recorded nothing |
+| Nothing else changes | All 54 accepted bodies arrived character for character |
+| A large body | Bodies of 256 KB, 1 MB and 10 MB arrived and were recorded correctly. **The gateway's own time wasn't measured:** the log had no time for some of these calls |
+| The usage query | The workspace ran the rollup's whole query and counted all 41 calls that were let through. On eight made-up calls, the rule picked the right two and added up their tokens |
 
 Everything the script added was gone afterward. The gateway held the same 32 other items as before, and none had
 changed. The run held the gateway throughout, and its marker's delete was answered `200`.
 
-**What the failure means.** Read as a JSON object, a body is its first object to API Management, which ignores
-whatever comes after. The check from before looked at that object, and the gateway forwarded the whole body. The new
-check parses the text, and that refuses anything after the object. No caller can tell the two apart now: the
-[check for repeated names](#policies-that-check-a-body-for-repeated-names) came to this route after the run, runs
-first, and answers `400` to both bodies. That was shown offline, with the real JSON library, and not on a gateway.
-
-The run also showed that API Management drops a byte-order mark, which the offline tests had assumed it refuses. They
-now read a body as this gateway did.
-
-**The policy isn't the one that ran.** This version's policy for Azure Commercial is the one the gateway saved, with
-the check for repeated names added in one place and nothing else changed. That check is word for word the one in the
-OpenAI API model's policy, which [the same gateway saved](#pool-body-proof-2026-12-24) earlier that day. No gateway has
-saved the two together, and these answers came from the policy without it. That check also answers `400` to seven of the
-69 requests that both checks here let through or answered `403`: a comment, single quotes, a field named twice, a body
-that isn't JSON, and one that is cut short.
-
 **What this doesn't show.**
 
+- **How long the gateway takes over a large body** with both checks in the policy. An
+  [earlier run](#bedrock-request-earlier-2026-12-24) timed the policy without the check for repeated names. The report
+  doesn't say which calls had no time in the log, or why.
 - **A v2 gateway,** which MOSAIC asks for on this route in Azure Commercial, or an Azure Government one. No Government
   policy has been saved by a gateway.
 - **A call to AWS.** Every call went to an API on the same gateway that returns what it's sent.
-- **The check for repeated names on a body with a byte-order mark.** It reads the body as text, as the new check here
-  did, so it shouldn't see the mark either. No run has sent it one.
+- **Whether a byte-order mark is forwarded.** The script doesn't compare the odd bodies when they arrive.
 - **A 10 MB request with many small fields.** The large bodies here hold one long image. A JSON reader has more to do
   for many fields.
+
+<a id="bedrock-request-earlier-2026-12-24"></a>
+
+### Before the check for repeated names, 24 December 2026
+
+Run `22180776`, at commit `dea653e5`, used the same gateway from 12:32 to 12:36 UTC. Its policy didn't have the check
+for repeated names yet. Every check passed but one:
+
+- **It failed for two of the 12 odd bodies.** A request with text after it, and two requests in one body, got `200`
+  from the check from before and `400` from today's. Read as a JSON object, a body is its first object to API
+  Management, which ignores whatever comes after, and the gateway forwarded the whole body. The new check parses the
+  text, and that refuses anything after the object. The check for repeated names now runs first and answers `400` to
+  both, as the later run showed.
+- **API Management drops a byte-order mark,** which the offline tests had assumed it refuses. They now read a body as
+  this gateway did.
+- **The gateway's own work on 10 MB took 0.09 seconds** with either check, the middle of three calls.
+
+It removed everything it wrote, and the gateway's 32 other items were as before.
 
 <a id="bedrock-request-run-2026-12-24"></a>
 

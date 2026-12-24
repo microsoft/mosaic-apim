@@ -338,7 +338,7 @@ dedicated bounded MOSAIC grant, permitted inference spend, rollback and cleanup.
 real ordinary/streamed calls, first-event timing, credential isolation/no redirects, denial and
 limits, and measured caller/grant/cost-center attribution. No live proof is implied by Apply.
 The check of each request has [a proof of its own](verification.md#the-standalone-bedrock-request-check),
-which calls no model. [It ran once on a real gateway](verification.md#bedrock-request-proof-2026-12-24).
+which calls no model. [It has run on a real gateway](verification.md#bedrock-request-proof-2026-12-24).
 
 For a connection whose grant is applied, this caller-side streaming example uses only MOSAIC
 connection details. Use the complete gateway Messages URL in `MOSAIC_MESSAGES_URL`; remove
