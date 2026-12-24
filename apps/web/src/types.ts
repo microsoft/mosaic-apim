@@ -2043,7 +2043,8 @@ export interface ModelProposalSummary {
     displayName: string
     gatewayId: string
     drained: boolean
-    appliedBackendRecorded: boolean
+    /** Whether the gateway serves the model from this deployment through the pool. */
+    servesModel: boolean
   }[]
   contextRevision: number
   contextStatus: 'notSaved' | 'incomplete' | 'recorded' | 'outOfDate'

@@ -821,7 +821,7 @@ class ModelLifecycleService:
         pools = []
         for pool in estate.pools if names else []:
             members = [
-                member
+                (model, member)
                 for model in pool.models
                 for member in model.members
                 if member.model_endpoint_id == endpoint.id
@@ -834,9 +834,13 @@ class ModelLifecycleService:
                         id=pool.id,
                         display_name=pool.display_name,
                         gateway_id=pool.gateway_id,
-                        drained=all(member.drained for member in members),
-                        applied_backend_recorded=any(
-                            member.backend_name in owned for member in members
+                        drained=all(member.drained for _, member in members),
+                        # A backend alone isn't enough: an interrupted first apply leaves one.
+                        serves_model=any(
+                            member.backend_name in owned
+                            and not member.drained
+                            and pool.serves_model(model.id)
+                            for model, member in members
                         ),
                     )
                 )

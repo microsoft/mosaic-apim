@@ -223,7 +223,8 @@ class LifecyclePool(MosaicModel):
     display_name: str
     gateway_id: str
     drained: bool
-    applied_backend_recorded: bool
+    # Whether the gateway serves the model from one of these members, by the last finished apply.
+    serves_model: bool
 
 
 ContextStatus = Literal["notSaved", "incomplete", "recorded", "outOfDate"]
