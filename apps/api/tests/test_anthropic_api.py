@@ -45,6 +45,7 @@ from mosaic_api.integrations.anthropic import (
 )
 from mosaic_api.integrations.anthropic_key_check import ANTHROPIC_KEY_CHECK
 from mosaic_api.integrations.apim.model_apis import shape_operations
+from mosaic_api.integrations.body_fields import SCAN_VARIABLE
 from mosaic_api.integrations.key_vault import STORED_KEY_PREFIX
 from pydantic import SecretStr
 from pydantic import ValidationError as SchemaError
@@ -424,7 +425,9 @@ async def test_a_key_cant_be_used_for_a_model_that_isnt_published() -> None:
     harness = await _harness()
     _, fragment = await _published(harness, await harness.publish(SONNET))
 
-    guard = fragment[0]
+    # First the check that the body names each field once, and the step with its three refusals.
+    scan, refusals, guard = fragment[:3]
+    assert (scan.get("name"), len(refusals.findall("when"))) == (SCAN_VARIABLE, 3)
     assert guard.tag == "choose"
     [when] = guard
     condition = when.get("condition") or ""

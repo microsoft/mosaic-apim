@@ -187,6 +187,34 @@ before the backend it routes to. A publication that still owns API Management re
 deleted, and a gateway with published models cannot be removed, so intent is never dropped while
 the resources it created keep running.
 
+### Requests with a repeated field
+
+JSON lets an object name a field twice, and readers disagree about which one counts. The gateway could check
+one while the provider uses the other. So where the gateway decides something from a request's body, it
+answers `400` to a body that names a field twice in one object, at any depth:
+
+```json
+{"model": "gpt-5.4", "tools": [{"type": "web_search", "type": "function"}]}
+```
+
+It also refuses JSON that readers treat differently: comments, single quotes, names without quotes, text
+after the body, two top-level names that differ only in case, and half of an emoji's escape in a name. Bodies
+written by an SDK or a JSON library aren't affected.
+
+A body with more than 64 objects and lists inside each other gets a `400` that says it's too deep. That's as far
+as the gateway's JSON library reads by default. An ordinary chat or tool request is only a few levels deep, but a
+tool that takes deeply nested data could reach the limit.
+
+| Checked | Not checked, because the address names the model |
+| --- | --- |
+| Every model with governed access, except Azure OpenAI calls whose address names the deployment | Azure models without governed access |
+| Models from the Anthropic API, with or without governed access | Azure OpenAI pools |
+| Pools of Foundry or Claude models | |
+
+If the gateway can't finish the check, the caller gets a `500` that says it isn't a problem with their JSON,
+and the gateway's log says where it stopped. Models and pools applied before this check
+[don't have it yet](upgrades.md#apply-pools-and-us-only-models-again).
+
 ## Publication targets
 
 Choose the **APIM service** that owns the API, then its **Gateway runtime**. Azure-managed is the
@@ -343,7 +371,8 @@ Claude on Foundry.
 - **The path is mapped.** Callers send `/anthropic/v1/messages`, and the gateway sends
   `https://api.anthropic.com/v1/messages`. Token counting is mapped the same way.
 - **Only the published model can be called.** One key reaches every model in its Anthropic workspace,
-  so the gateway answers `400` to a request that names another model, or whose body it can't read.
+  so the gateway answers `400` to a request that names another model, whose body it can't read, or that
+  [names a field twice](#requests-with-a-repeated-field).
 - **Callers can't choose the workspace.** The gateway removes their `anthropic-workspace-id` header, and
   any key they send.
 - **US processing follows the endpoint.** When the endpoint
@@ -384,11 +413,11 @@ else in the call, including the prompt and any other stream options, is sent on 
 > list isn't empty first.
 
 A streamed call whose body the gateway can't add the field to, such as one whose `stream_options` isn't
-an object, is refused with a `400`. It's never sent on uncounted. So is any call that names a field twice,
-writes `stream` or `stream_options` in another case, or whose JSON has comments, single quotes or names
-without quotes, because OpenAI could read it differently from the gateway. Bodies written by an SDK or a
-JSON library aren't affected. If the gateway can't finish checking a call, it answers `500` and logs where
-it stopped.
+an object, is refused with a `400`. It's never sent on uncounted. So is any call that
+[names a field twice](#requests-with-a-repeated-field), writes `stream` or `stream_options` in another case,
+or whose JSON has comments, single quotes or names without quotes, because OpenAI could read it differently
+from the gateway. Bodies written by an SDK or a JSON library aren't affected. If the gateway can't finish
+checking a call, it answers `500` and logs where it stopped.
 
 The review also says where requests go: outside Azure, to OpenAI, and what the chosen
 [region](model-endpoints.md#regions) promises. Until **Check key** shows that OpenAI accepts the key, it

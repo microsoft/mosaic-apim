@@ -1,4 +1,5 @@
 import hashlib
+import json
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -11,6 +12,7 @@ from mosaic_api.domain import (
     PolicyFacet,
     PolicyPreview,
     PolicyPreviewRequest,
+    PolicySection,
     Publication,
     TokenEnforcement,
 )
@@ -20,6 +22,7 @@ from mosaic_api.integrations.anthropic import (
     append_publication_route,
     keyless_sign_in,
     publication_facets,
+    serves_from_anthropic,
 )
 from mosaic_api.integrations.anthropic_federation import (
     append_anthropic_sign_in,
@@ -31,6 +34,15 @@ from mosaic_api.integrations.backend_keys import (
     is_backend_key_facet,
     set_backend_key,
     strip_caller_credentials,
+)
+from mosaic_api.integrations.body_fields import (
+    REPEATED_NAMES,
+    TOO_DEEP_BODY,
+    UNFINISHED_BODY,
+    append_scan,
+    append_scan_refusals,
+    scan_facet,
+    scans_body,
 )
 
 
@@ -247,6 +259,12 @@ class PublicationPolicy:
     unrecognized_elements: list[str]
 
 
+def _anthropic_error(kind: str, message: str) -> str:
+    return json.dumps(
+        {"type": "error", "error": {"type": kind, "message": message}}, separators=(",", ":")
+    )
+
+
 def render_publication_policy(
     publication: Publication,
     *,
@@ -272,6 +290,15 @@ def render_publication_policy(
             "MOSAIC writes no forwarding policy without it."
         )
     fragment = ET.Element("fragment")
+    if serves_from_anthropic(publication):
+        # The guard after it decides from the body, so the body has to mean one thing only.
+        append_scan(fragment)
+        append_scan_refusals(
+            fragment,
+            refused=_anthropic_error("invalid_request_error", REPEATED_NAMES),
+            too_deep=_anthropic_error("invalid_request_error", TOO_DEEP_BODY),
+            unfinished=_anthropic_error("api_error", UNFINISHED_BODY),
+        )
     append_model_guard(fragment, publication)
     key_name = publication.backend_key_name
     sign_in = keyless_sign_in(publication)
@@ -330,6 +357,7 @@ def render_publication_policy(
         api_policy_xml=api_policy_xml,
         content_sha256=combined,
         facets=[
+            *([scan_facet(PolicySection.INBOUND)] if scans_body(fragment) else []),
             *publication_facets(analysis.facets, publication),
             *(
                 include_analysis.facets if sign_in is None

@@ -59,7 +59,9 @@ so usage stays in the workspace the administrator chose. A key scoped to the who
 that header, so it doesn't work here.
 
 **A published model's key can't be used for another model.** The gateway refuses a request that names
-any other model, or whose body it can't read. Governed access and pools already checked the model.
+any other model, or whose body it can't read. Governed access and pools already checked the model. It also
+refuses a body that names a field twice, so Anthropic can't read another model than the gateway did
+([ADR 0024](0024-model-pools.md#checking-a-body-before-deciding-from-it)).
 
 **US processing is a requirement on the endpoint, off by default.**
 - The gateway sets it on every message, over whatever the caller sent.
