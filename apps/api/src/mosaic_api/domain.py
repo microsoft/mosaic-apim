@@ -3546,6 +3546,38 @@ class SelfHostedUsageSourceUpdate(MosaicModel):
         return ApplicationInsightsId.parse(value).canonical
 
 
+# What an administrator says became of a self-hosted gateway, and what they checked. Fixed codes, so
+# nothing private can be typed into the audit.
+SelfHostedGoneCause = Literal["removed", "clusterDeleted", "lost"]
+SelfHostedGoneStatement = Literal["noCopyRunning", "noInstanceInPortal"]
+
+
+class SelfHostedGoneCreate(MosaicModel):
+    """An administrator's report that a self-hosted gateway no longer exists. See ADR 0053."""
+
+    # Typed by hand, so nobody reports the wrong gateway with one click.
+    gateway_name: str = Field(min_length=1, max_length=80)
+    cause: SelfHostedGoneCause
+    no_copy_running: Literal[True]
+    # The Azure portal shows no connected instance. Needed while the gateway resource exists.
+    no_instance_in_portal: bool = False
+
+
+class SelfHostedGone(MosaicModel):
+    """A standing report that a self-hosted gateway no longer exists.
+
+    It allows recovering an interrupted run, and unpublishing after a quiet day. It never lets
+    anyone in.
+    """
+
+    cause: SelfHostedGoneCause
+    statements: list[SelfHostedGoneStatement]
+    declared_by: str
+    declared_at: datetime
+    # Whether API Management still had the gateway resource then.
+    gateway_in_apim: bool
+
+
 class SelfHostedGateway(Entity):
     entity_type: Literal["selfHostedGateway"] = "selfHostedGateway"
     parent_gateway_id: str
@@ -3557,6 +3589,8 @@ class SelfHostedGateway(Entity):
     mcp_discovery_link: str | None = Field(default=None, exclude_if=_unset)
     # Where its calls are counted from. None until an administrator chooses. See ADR 0044.
     usage_source: SelfHostedUsageSource | None = Field(default=None, exclude_if=_unset)
+    # Set while an administrator's report that this gateway no longer exists stands. See ADR 0053.
+    gone: SelfHostedGone | None = Field(default=None, exclude_if=_unset)
 
 
 class SelfHostedGatewayCandidate(MosaicModel):
@@ -5470,6 +5504,19 @@ class PublishStepResult(MosaicModel):
     )
 
 
+class PublishFenceBasis(MosaicModel):
+    """Why a self-hosted gateway's callers were taken to be refused, so cleaning up could start.
+
+    Either a proof run saw the gateway refuse them, or an administrator reported it as gone.
+    """
+
+    basis: Literal["proofRun", "markedGone"]
+    declared_at: datetime | None = Field(default=None, exclude_if=_unset)
+    declared_by: str | None = Field(default=None, exclude_if=_unset)
+    # What the quiet period was counted from. A recovery doesn't wait for one.
+    quiet_since: datetime | None = Field(default=None, exclude_if=_unset)
+
+
 class PublishRun(Entity):
     """The audited result of one apply, including what a rollback did or failed to do."""
 
@@ -5494,6 +5541,8 @@ class PublishRun(Entity):
     mcp_access_snapshot: McpAccessSnapshot | None = None
     pool_access_snapshot: PoolAccessSnapshot | None = None
     runtime_snapshot: AppliedSelfHostedRuntime | None = Field(default=None, exclude_if=_unset)
+    # Only on an unpublish from a self-hosted gateway, or a run recovered on one.
+    fence_basis: PublishFenceBasis | None = Field(default=None, exclude_if=_unset)
 
 
 class PublicationCreate(MosaicModel):

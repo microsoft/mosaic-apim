@@ -6,7 +6,7 @@ import re
 import xml.etree.ElementTree as ET
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Literal, cast
 from urllib.parse import urlsplit
 
@@ -26,12 +26,17 @@ from mosaic_api.domain import (
     ModelEndpoint,
     ModelProvider,
     Publication,
+    PublicationStatus,
+    PublishFenceBasis,
+    PublishRun,
+    PublishRunStatus,
     SelfHostedCheckName,
     SelfHostedCheckState,
     SelfHostedEvidence,
     SelfHostedEvidenceCreate,
     SelfHostedGateway,
     SelfHostedGatewayCandidate,
+    SelfHostedGone,
     SelfHostedLimitKind,
     SelfHostedPublicationEvidence,
     SelfHostedStage,
@@ -41,7 +46,11 @@ from mosaic_api.domain import (
 )
 from mosaic_api.errors import ConflictError, ValidationError
 from mosaic_api.integrations.access_policy import governed_operations
-from mosaic_api.integrations.apim.client import JsonObject, self_hosted_gateway_segment
+from mosaic_api.integrations.apim.client import (
+    ApimClient,
+    JsonObject,
+    self_hosted_gateway_segment,
+)
 from mosaic_api.integrations.private_hosts import PrivateAddress, admit_private_chat_url
 from mosaic_api.repositories import GatewayRepository
 
@@ -93,6 +102,15 @@ LIMIT_LABELS = {
 EVIDENCE_LIFETIME = timedelta(days=30)
 # A fence only has to outlast the cleanup it permits.
 FENCE_LIFETIME = timedelta(hours=1)
+# How long a gateway reported as gone must have shown no sign of life before its publications can be
+# removed without a proof run. See ADR 0053.
+GONE_QUIET_PERIOD = timedelta(hours=24)
+# How far back MOSAIC looks for the last counted call, so a report can say when it was.
+GONE_CALLS_SHOWN = timedelta(days=30)
+GONE_BLOCKS_ACCESS = (
+    "This gateway is reported as gone, so nobody can be given access on it. Withdraw the report "
+    "first if it's running."
+)
 REPORT_MAX_AGE = timedelta(hours=1)
 CLOCK_SKEW = timedelta(minutes=2)
 RUNTIME_ACTIONS = (
@@ -475,10 +493,10 @@ def fingerprint(value: object) -> str:
 
 
 def runtime_fingerprint(runtime: SelfHostedGateway) -> str:
-    # Where usage is counted from changes nothing a proof run measured.
-    return fingerprint(
-        runtime.model_dump(mode="json", exclude={"mcp_discovery_link", "usage_source", "etag"})
-    )
+    # Where usage is counted from, and a report that it's gone, change nothing a proof run measured.
+    return fingerprint(runtime.model_dump(
+        mode="json", exclude={"mcp_discovery_link", "usage_source", "gone", "etag"}
+    ))
 
 
 @dataclass(frozen=True)
@@ -662,7 +680,7 @@ def required_checks(stage: str, rules: str) -> list[SelfHostedCheckName]:
 async def qualify(
     reader: EvidenceReader | None, publication: Publication | McpPublication,
     snapshot: AccessSnapshot | None, actor_object_id: str, scope: str, *,
-    rules: str, limits: list[SelfHostedLimitKind],
+    rules: str, limits: list[SelfHostedLimitKind], gone: SelfHostedGone | None = None,
 ) -> Qualification:
     stage = publication_stage(snapshot, actor_object_id)
     narrowing = stage != "closed" and only_narrows(publication, snapshot, scope, limits)
@@ -675,7 +693,10 @@ async def qualify(
             else [kind for kind in limits if kind in evidence.limits]
         ),
         checks=check_states(evidence, rules),
-        blockers=missing_checks(evidence, scope, required, rules=rules, limits=limits),
+        blockers=[
+            *([GONE_BLOCKS_ACCESS] if gone is not None and stage != "closed" else []),
+            *missing_checks(evidence, scope, required, rules=rules, limits=limits),
+        ],
     )
 
 
@@ -769,6 +790,243 @@ async def require_fenced_ingress(
             "that shows the gateway refuses its former callers, then try again.",
             details={"reason": "localGatewayNotFenced"},
         )
+
+
+# When a self-hosted gateway last had a call counted, by lowercased API name, from a day on.
+CountedCalls = Callable[[SelfHostedGateway, datetime], Awaitable[Mapping[str, datetime]]]
+WaitState = Literal["closed", "recovered", "notAttached", "enabled", "answered", "interrupted",
+                    "running"]
+
+
+@dataclass(frozen=True)
+class PublicationWait:
+    """What one publication's quiet period is counted from, or why it hasn't started."""
+
+    publication: Publication | McpPublication
+    state: WaitState
+    since: datetime | None = None
+    # The latest sign after ``since`` that the gateway still ran.
+    answered_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class GoneReview:
+    """What MOSAIC's records say about a gateway reported as gone."""
+
+    waits: list[PublicationWait]
+    last_proof_run: datetime | None
+    last_counted_call: datetime | None
+    # The latest start of any publication's wait, or None when no wait has started.
+    quiet_since: datetime | None
+    # Why a report made at the reviewed time no longer counts.
+    voided: str | None
+
+    def named(self, state: WaitState) -> list[PublicationWait]:
+        return [wait for wait in self.waits if wait.state == state]
+
+
+async def runtime_publications(
+    repo: GatewayRepository, runtime: SelfHostedGateway
+) -> list[Publication | McpPublication]:
+    models = await repo.list_publications(runtime.tenant_id, gateway_id=runtime.parent_gateway_id)
+    servers = await repo.list_mcp_publications(
+        runtime.tenant_id, gateway_id=runtime.parent_gateway_id
+    )
+    found: list[Publication | McpPublication] = [*models, *servers]
+    return [
+        item for item in found
+        if item.runtime_target is not None and item.runtime_target.runtime_id == runtime.id
+    ]
+
+
+def _wait(
+    publication: Publication | McpPublication, run: PublishRun | None, declared_at: datetime
+) -> PublicationWait:
+    """When a publication was last shut to everyone, going by its last run."""
+
+    if publication.access_state == "unknown":
+        return PublicationWait(publication, "interrupted")
+    basis = run.fence_basis if run is not None else None
+    if basis is not None and basis.quiet_since and basis.declared_at == declared_at:
+        # An unpublish this same report allowed. It only takes access away, so one that stopped
+        # partway, or is still going, doesn't start the wait again.
+        return PublicationWait(publication, "closed", basis.quiet_since)
+    if publication.access_state == "applying" or publication.status == PublicationStatus.APPLYING:
+        return PublicationWait(publication, "running")
+    if serves_callers(publication.applied_access):
+        return PublicationWait(publication, "enabled")
+    if run is None or run.status == PublishRunStatus.SUCCEEDED:
+        since = publication.last_applied_at
+    else:
+        # A run that failed may have let someone in before it was put back.
+        since = run.completed_at
+    if since is None:
+        return PublicationWait(publication, "enabled")
+    recovered = run is not None and run.status == PublishRunStatus.INTERRUPTED
+    return PublicationWait(publication, "recovered" if recovered else "closed", since)
+
+
+async def review_gone(
+    repo: GatewayRepository, client: ApimClient, calls: CountedCalls | None,
+    runtime: SelfHostedGateway, declared_at: datetime,
+    publication: Publication | McpPublication | None = None,
+) -> GoneReview:
+    """Read when each publication on a runtime was shut, and any sign of life since.
+
+    Nothing in Azure shows that a gateway stopped, so this only looks for signs that it didn't: a
+    proof run reached it, or it answered a call that was counted. ``publication`` is used in place
+    of its stored record, which a run in progress has already changed.
+    """
+
+    waits: list[PublicationWait] = []
+    applied: str | None = None
+    for item in await runtime_publications(repo, runtime):
+        if publication is not None and item.id == publication.id:
+            item = publication
+        run = (
+            await repo.get_publish_run(item.tenant_id, item.last_run_id)
+            if item.last_run_id else None
+        )
+        if run is not None and run.fence_basis is None and run.started_at > declared_at:
+            applied = item.display_name
+        wait = _wait(item, run, declared_at)
+        if item.created_resources() or wait.state in {"interrupted", "running"}:
+            waits.append(wait)
+
+    proofs = [
+        (max(record.created_at, record.checked_at), record.publication_id)
+        for record in await repo.list_self_hosted_evidence(
+            runtime.tenant_id, runtime_id=runtime.id
+        )
+    ]
+    earliest = min([declared_at, *(wait.since for wait in waits if wait.since)])
+    counted = (
+        dict(await calls(runtime, earliest - GONE_CALLS_SHOWN)) if calls is not None else {}
+    )
+    last_proof = max((at for at, _ in proofs), default=None)
+    last_call = max(counted.values(), default=None)
+    last_sign = max((at for at in (last_proof, last_call) if at), default=None)
+
+    settled: list[PublicationWait] = []
+    for wait in waits:
+        item, since = wait.publication, wait.since
+        own = [at for at, owner in proofs if owner == item.id]
+        own += [at for api, at in counted.items() if api == item.api_name.casefold()]
+        later = since is not None and last_sign is not None and last_sign > since
+        if (wait.state == "enabled" or later) and (
+            await client.get_gateway_api(runtime.gateway_name, item.api_name) is None
+        ):
+            # It can't be closed again without the gateway resource, and nobody knows when that
+            # went, so only the report gives a time to count from.
+            wait = PublicationWait(item, "notAttached", declared_at)
+        elif since is not None and own and max(own) > since:
+            wait = PublicationWait(item, "answered", since, max(own))
+        settled.append(wait)
+    starts = [wait.since for wait in settled if wait.since]
+    quiet_since = max(starts, default=None)
+    if (
+        quiet_since is not None and len(starts) == len(settled)
+        and last_sign is not None and last_sign > quiet_since
+    ):
+        # Something on this gateway answered after the last of these was closed.
+        settled = [
+            PublicationWait(wait.publication, "answered", quiet_since, last_sign)
+            if wait.since == quiet_since else wait for wait in settled
+        ]
+    voided = None
+    if applied is not None:
+        voided = f"{applied} was applied after this gateway was reported as gone"
+    elif last_sign is not None and last_sign > declared_at:
+        voided = (
+            f"This gateway was still running on {_when(last_sign)}, after it was reported as gone"
+        )
+    return GoneReview(settled, last_proof, last_call, quiet_since, voided)
+
+
+def _when(at: datetime) -> str:
+    at = at.astimezone(UTC)
+    return f"{at.day} {at:%B %Y at %H:%M} UTC"
+
+
+def _names(waits: Iterable[PublicationWait]) -> list[str]:
+    return sorted(wait.publication.display_name for wait in waits)
+
+
+def refuse_unless_shut(review: GoneReview) -> None:
+    """Refuse a gateway that still lets someone in, or showed it was running after it was closed."""
+
+    if enabled := review.named("enabled"):
+        names = _names(enabled)
+        raise ConflictError(
+            f"This gateway still allows callers on {', '.join(names)}. Disable every grant there "
+            "and apply, then report the gateway as gone.",
+            details={"reason": "goneCallersEnabled", "publications": names},
+        )
+    if answered := review.named("answered"):
+        names = _names(answered)
+        at = max(wait.answered_at for wait in answered if wait.answered_at)
+        raise ConflictError(
+            f"This gateway was still running on {_when(at)}, after it was closed for "
+            f"{', '.join(names)}. If it's gone now, apply there again with every grant disabled. "
+            "The wait starts again from then.",
+            details={"reason": "goneAnswered", "publications": names, "at": at.isoformat()},
+        )
+
+
+async def require_fenced_or_gone(
+    repo: GatewayRepository, reader: EvidenceReader | None, calls: CountedCalls | None,
+    client: ApimClient, publication: Publication | McpPublication, runtime: SelfHostedGateway, *,
+    recovering: bool = False,
+) -> PublishFenceBasis:
+    """Refuse cleanup until former callers were seen refused, or the gateway is taken to be gone.
+
+    ``recovering`` is for a run that was cut off. Recovery only closes: it refuses every call and
+    enables nobody, so a standing report allows it without the quiet period.
+    """
+
+    try:
+        await require_fenced_ingress(reader, publication, runtime)
+    except ConflictError:
+        if runtime.gone is None:
+            raise
+    else:
+        return PublishFenceBasis(basis="proofRun")
+    gone = runtime.gone
+    review = await review_gone(repo, client, calls, runtime, gone.declared_at, publication)
+    if review.voided is not None:
+        raise ConflictError(
+            f"{review.voided}, so the report no longer counts. Withdraw the report. If the "
+            "gateway is gone now, report it again.",
+            details={"reason": "goneReportVoided"},
+        )
+    basis = PublishFenceBasis(
+        basis="markedGone", declared_at=gone.declared_at, declared_by=gone.declared_by
+    )
+    if recovering:
+        return basis
+    refuse_unless_shut(review)
+    if running := review.named("running"):
+        names = _names(running)
+        raise ConflictError(
+            f"A run on {', '.join(names)} hasn't finished. Wait for it. If it was cut off, recover "
+            "it first: the report allows that now.",
+            details={"reason": "goneRunActive", "publications": names},
+        )
+    if interrupted := review.named("interrupted"):
+        names = _names(interrupted)
+        raise ConflictError(
+            f"Recover the interrupted run on {', '.join(names)} first. The report allows that now.",
+            details={"reason": "goneNeedsRecovery", "publications": names},
+        )
+    quiet_since = review.quiet_since or gone.declared_at
+    ready_at = quiet_since + GONE_QUIET_PERIOD
+    if utc_now() < ready_at:
+        raise ConflictError(
+            "This gateway is reported as gone, but it might only be cut off. MOSAIC waits until "
+            f"{_when(ready_at)} for a sign that it's still running, then you can unpublish.",
+            details={"reason": "goneWaiting", "readyAt": ready_at.isoformat()},
+        )
+    return basis.model_copy(update={"quiet_since": quiet_since})
 
 
 def evidence_record(
@@ -917,6 +1175,7 @@ async def require_applied_ingress(
         or applied.ingress_origin == str(gateway.capabilities.gateway_url).rstrip("/").lower()
         or applied.runtime_fingerprint != runtime_fingerprint(runtime)
         or not expected <= owned
+        or runtime.gone is not None
         # A closed publication serves nobody; a qualifying one, only whoever is proving it.
         or applied.stage == "closed"
         or (

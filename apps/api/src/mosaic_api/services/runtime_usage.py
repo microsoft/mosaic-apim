@@ -49,6 +49,7 @@ from mosaic_api.integrations.loganalytics import (
 from mosaic_api.repositories import GatewayRepository, UsageRollupRepository
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.model_access import gateway_mutation_scope, publication_lock
+from mosaic_api.services.self_hosted import CountedCalls
 from mosaic_api.services.telemetry import (
     CheckStatus,
     ClientFactory,
@@ -145,6 +146,34 @@ def usage_sources(repository: GatewayRepository) -> RuntimeSources:
             for runtime in await repository.list_self_hosted_gateways(tenant_id, gateway.id)
             if runtime.usage_source is not None
         ]
+
+    return read
+
+
+def counted_calls(repository: UsageRollupRepository) -> CountedCalls:
+    """When a self-hosted gateway last had a call counted, for each API, from a day on.
+
+    A refused call counts too: the gateway was there to refuse it. This reads what's stored even
+    after an administrator stops counting the gateway.
+    """
+
+    async def read(runtime: SelfHostedGateway, since: datetime) -> dict[str, datetime]:
+        latest: dict[str, datetime] = {}
+        for summary in await repository.list_summaries(
+            runtime.tenant_id,
+            period="day",
+            start=iso_day(since.astimezone(UTC).date()),
+            end=iso_day(utc_now().astimezone(UTC).date()),
+            dimensions=["api"],
+            gateway_ids=[runtime.parent_gateway_id],
+        ):
+            if summary.runtime_id != runtime.id:
+                continue
+            for entry in summary.entries:
+                seen, api = entry.metrics.last_seen, entry.key.casefold()
+                if seen is not None and (api not in latest or seen > latest[api]):
+                    latest[api] = seen
+        return latest
 
     return read
 

@@ -6,7 +6,7 @@ from datetime import timedelta
 
 import httpx
 import pytest
-from aoai_double import AI_RESOURCE_ID
+from aoai_double import AI_RESOURCE_ID, FakeCognitiveServices
 from apim_double import RESOURCE_ID
 from mosaic_api.domain import (
     ApiShape,
@@ -50,8 +50,8 @@ async def verified(_tenant_id: str, scope: str) -> RuntimeEvidence:
     )
 
 
-async def prepare(*, qualified: bool = True):
-    harness = Harness()
+async def prepare(*, qualified: bool = True, cognitive: FakeCognitiveServices | None = None):
+    harness = Harness(cognitive)
     harness.apim.seed_self_hosted("plant-edge")
     harness.apim.seed_self_hosted("other-edge")
     harness.apim.seed("policies/policy", {"properties": {"value": SERVICE_POLICY}})

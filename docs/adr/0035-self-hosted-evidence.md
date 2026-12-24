@@ -66,9 +66,9 @@ MOSAIC checks this before it claims the run, so a refusal leaves nothing to reco
   by closing the publication, because a report must match what's applied.
 - A proof run covers kinds of limit, not kinds of caller. A run made with the administrator's user
   grant also opens an MCP server to applications. Security-group grants stay outside this profile.
-- MOSAIC can't unpublish from a runtime that no longer exists, because nothing is left to show that
-  its former callers are refused. An administrator can close the publication, but its API Management
-  resources and MOSAIC's record stay. This is a known gap.
+- Nothing is left to show that former callers are refused by a runtime that no longer exists. For that
+  case [ADR 0053](0053-runtimes-that-are-gone.md) lets an administrator's report stand in for the proof
+  run after a quiet day.
 - This decision left usage and spending on self-hosted gateways unmeasured, because
   [ADR 0019](0019-usage-telemetry.md) reads resource logs that these gateways don't send.
   [ADR 0044](0044-self-hosted-usage.md) counts them from Application Insights.

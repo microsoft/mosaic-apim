@@ -48,6 +48,7 @@ from mosaic_api.domain import (
     PublishAction,
     PublishedResource,
     PublishedResourceKind,
+    PublishFenceBasis,
     PublishPlan,
     PublishPlanStep,
     PublishRun,
@@ -141,6 +142,7 @@ from mosaic_api.services.self_hosted import (
     MCP_RUNTIME_RULES,
     RUNTIME_ACTIONS,
     SELF_HOSTED_IMAGE,
+    CountedCalls,
     EvidenceReader,
     applied_runtime_snapshot,
     binding_name,
@@ -150,7 +152,7 @@ from mosaic_api.services.self_hosted import (
     matching_binding,
     policy_limits,
     qualify,
-    require_fenced_ingress,
+    require_fenced_or_gone,
     require_runtime,
     runtime_fingerprint,
     same_policy,
@@ -477,11 +479,13 @@ class McpPublishingService:
         cost_center_repository: CostCenterRepository | None = None,
         blocked_list: BlockedListGate | None = None,
         self_hosted_evidence: EvidenceReader | None = None,
+        counted_calls: CountedCalls | None = None,
     ) -> None:
         self._repository = repository
         self._cost_centers = cost_center_repository
         self._blocked_list = blocked_list
         self._self_hosted_evidence = self_hosted_evidence
+        self._counted_calls = counted_calls
         self._endpoints = mcp_endpoint_repository
         self._entitlements = entitlement_repository
         self._directory = directory_repository
@@ -1083,13 +1087,13 @@ class McpPublishingService:
                     "plan before you unpublish.",
                     details={"planId": plan.id, "reason": "stalePlan"},
                 )
+            run = self._claim(actor, publication, plan, owner)
             if publication.is_self_hosted() and publication.runtime_target is not None:
-                # Refused before the run is claimed, so no lock is left to recover.
-                await require_fenced_ingress(
-                    self._self_hosted_evidence, publication,
+                # Refused before the run is saved, so no lock is left to recover.
+                run.fence_basis = await self._require_fence(
+                    publication, self._client_factory(gateway.arm_resource()),
                     await require_runtime(self._repository, gateway, publication.runtime_target),
                 )
-            run = self._claim(actor, publication, plan, owner)
             await self._repository.save_publish_run(run)
             await self._mark_applying(publication, run.id)
             self._spawn(self._run_unpublish(publication, gateway, plan, run))
@@ -1178,7 +1182,9 @@ class McpPublishingService:
         if self_hosted:
             resources = await self._recover_discovery_resources(publication, client, run)
             publication = publication.model_copy(update={"resources": resources})
-        runtime = await self._teardown_runtime(publication, gateway, client)
+        runtime, run.fence_basis = await self._teardown_runtime(
+            publication, gateway, client, recovering=True
+        )
         for step in run.steps:
             if step.kind in _EXACT_KINDS:
                 if runtime is None:
@@ -1487,7 +1493,8 @@ class McpPublishingService:
                     continue
                 if await client.get_gateway_api(candidate.gateway_name, name) is not None:
                     raise ConflictError("Another gateway attachment prevents safe MCP publication.")
-        if not selected_seen:
+        # A gateway resource that was deleted took its links with it.
+        if not selected_seen and runtime.gone is None:
             raise ConflictError("APIM inventory does not include the selected MCP runtime.")
 
     @staticmethod
@@ -1595,7 +1602,7 @@ class McpPublishingService:
         qualification = await qualify(
             self._self_hosted_evidence, publication, snapshot, actor_object_id, scope,
             rules=MCP_RUNTIME_RULES,
-            limits=policy_limits(policy.fragment_xml, policy.api_policy_xml),
+            limits=policy_limits(policy.fragment_xml, policy.api_policy_xml), gone=runtime.gone,
         )
         blockers = list(qualification.blockers)
         if not simple_service_policy(inherited):
@@ -3144,7 +3151,7 @@ class McpPublishingService:
         )
         try:
             await self._assert_lock(publication, run)
-            runtime = await self._teardown_runtime(publication, gateway, client)
+            runtime, _ = await self._teardown_runtime(publication, gateway, client)
             denied, guard_errors = await self._establish_deny(publication, client, writer)
             errors.extend(guard_errors)
             if not denied:
@@ -3236,16 +3243,26 @@ class McpPublishingService:
         finally:
             self._active.discard(publication.id)
 
+    async def _require_fence(
+        self, publication: McpPublication, client: ApimClient, runtime: SelfHostedGateway, *,
+        recovering: bool = False,
+    ) -> PublishFenceBasis:
+        return await require_fenced_or_gone(
+            self._repository, self._self_hosted_evidence, self._counted_calls, client,
+            publication, runtime, recovering=recovering,
+        )
+
     async def _teardown_runtime(
-        self, publication: McpPublication, gateway: Gateway, client: ApimClient,
-    ) -> SelfHostedGateway | None:
+        self, publication: McpPublication, gateway: Gateway, client: ApimClient, *,
+        recovering: bool = False,
+    ) -> tuple[SelfHostedGateway | None, PublishFenceBasis | None]:
         if not publication.is_self_hosted() or publication.runtime_target is None:
-            return None
+            return None, None
         runtime = await require_runtime(self._repository, gateway, publication.runtime_target)
         await self._check_runtime_links(publication, gateway, runtime, client)
-        await require_fenced_ingress(self._self_hosted_evidence, publication, runtime)
+        basis = await self._require_fence(publication, client, runtime, recovering=recovering)
         await self._check_discovery_operations(publication, runtime, client)
-        return runtime
+        return runtime, basis
 
     async def _remove_runtime_step(
         self, publication: McpPublication, runtime: SelfHostedGateway, client: ApimClient,
