@@ -274,6 +274,10 @@ class GatewayRepository(Protocol):
         """Upsert, because re-importing an already-adopted API must refresh it, not duplicate it."""
         ...
 
+    async def replace_model_api(self, model_api: ModelApi, audit_event: AuditEvent) -> ModelApi:
+        """Save an edit. Raises a conflict when the record is gone or has changed since."""
+        ...
+
     async def delete_model_api(self, model_api: ModelApi, audit_event: AuditEvent) -> None: ...
 
     async def list_mcp_servers(
@@ -285,6 +289,12 @@ class GatewayRepository(Protocol):
     async def save_mcp_server(
         self, mcp_server: McpServer, audit_event: AuditEvent
     ) -> McpServer: ...
+
+    async def replace_mcp_server(
+        self, mcp_server: McpServer, audit_event: AuditEvent
+    ) -> McpServer:
+        """Save an edit. Raises a conflict when the record is gone or has changed since."""
+        ...
 
     async def delete_mcp_server(self, mcp_server: McpServer, audit_event: AuditEvent) -> None: ...
 

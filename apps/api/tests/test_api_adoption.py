@@ -5,8 +5,9 @@ and an API is governed as one kind only.
 """
 
 import asyncio
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from copy import deepcopy
+from datetime import timedelta
 from typing import Any, cast
 
 import pytest
@@ -19,6 +20,7 @@ from mosaic_api.approvals import ApprovalPolicyScope
 from mosaic_api.domain import (
     MCP_METADATA_API_NAME,
     AuditEvent,
+    CatalogEntryUpdate,
     CatalogVisibility,
     Gateway,
     GatewayCreate,
@@ -28,17 +30,20 @@ from mosaic_api.domain import (
     McpPublication,
     McpServer,
     ModelApi,
+    ModelApiCatalogUpdate,
     ModelProvider,
     Publication,
+    PublicationStatus,
     PublishedResource,
     PublishedResourceKind,
+    utc_now,
 )
 from mosaic_api.errors import ConflictError, NotFoundError, ValidationError
 from mosaic_api.governed_apis import GovernedApi, GovernedApiUpdate, governed_api_id
 from mosaic_api.observed import AiBackendKind
 from mosaic_api.repositories import InMemoryGatewayRepository
 from mosaic_api.repositories.cosmos_gateway import CosmosGatewayRepository
-from mosaic_api.services import GatewayService
+from mosaic_api.services import GatewayService, api_kinds
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.governed_apis import GovernedApiService
 from pydantic import ValidationError as PydanticValidationError
@@ -326,6 +331,67 @@ async def test_an_api_mosaic_created_is_neither_offered_nor_adopted(
         await governed_apis.adopt(ACTOR, gateway.id, ImportRequest(api_names=["chat-api"]))
 
 
+@pytest.mark.parametrize(
+    "state",
+    [
+        {"status": PublicationStatus.APPLYING},
+        {"access_state": "applying"},
+        {"access_state": "unknown", "status": PublicationStatus.FAILED},
+    ],
+)
+async def test_an_apply_in_flight_or_unconfirmed_may_own_its_api(
+    gateway_service: GatewayService,
+    governed_apis: GovernedApiService,
+    gateway_repository: InMemoryGatewayRepository,
+    state: dict[str, Any],
+) -> None:
+    """What an apply created is recorded after it exists, so a sync can see the API first."""
+
+    gateway = await _synced(gateway_service)
+    gateway_repository.publications["publication"] = _publication(
+        gateway, "Chat-API", applied=False
+    ).model_copy(update=state)
+
+    offered = await governed_apis.list_candidates(ACTOR, gateway.id)
+
+    assert [item.api_name for item in offered.candidates] == ["echo-api"]
+    with pytest.raises(ConflictError, match="MOSAIC created chat-api"):
+        await governed_apis.adopt(ACTOR, gateway.id, ImportRequest(api_names=["chat-api"]))
+
+
+async def test_a_name_with_two_records_from_before_the_rule_takes_neither_kind_again(
+    gateway_service: GatewayService,
+    governed_apis: GovernedApiService,
+    gateway_repository: InMemoryGatewayRepository,
+) -> None:
+    gateway = await _synced(gateway_service)
+    await gateway_service.import_model_apis(ACTOR, gateway.id, ECHO)
+    await gateway_service.import_mcp_servers(
+        ACTOR, gateway.id, ImportRequest(api_names=["orders-mcp"])
+    )
+    model = next(iter(gateway_repository.model_apis.values()))
+    server = next(iter(gateway_repository.mcp_servers.values()))
+    gateway_repository.model_apis["second"] = model.model_copy(
+        update={"id": "second", "api_name": "orders-mcp"}
+    )
+    gateway_repository.mcp_servers["second"] = server.model_copy(
+        update={"id": "second", "api_name": "echo-api"}
+    )
+
+    with pytest.raises(ConflictError, match="echo-api is already governed as an MCP server"):
+        await gateway_service.import_model_apis(ACTOR, gateway.id, ECHO)
+    with pytest.raises(ConflictError, match="orders-mcp is already governed as a model"):
+        await gateway_service.import_mcp_servers(
+            ACTOR, gateway.id, ImportRequest(api_names=["orders-mcp"])
+        )
+    with pytest.raises(ConflictError) as refused:
+        await governed_apis.adopt(ACTOR, gateway.id, ECHO)
+    assert refused.value.details["apis"] == [
+        {"apiName": "echo-api", "governedAs": "modelApi"},
+        {"apiName": "echo-api", "governedAs": "mcpServer"},
+    ]
+
+
 async def test_the_shared_mcp_sign_in_api_is_not_offered(
     gateway_service: GatewayService,
     governed_apis: GovernedApiService,
@@ -392,6 +458,11 @@ class SlowRepository(InMemoryGatewayRepository):
         await asyncio.sleep(0.01)
         return found
 
+    async def get_governed_api(self, tenant_id: str, governed_api_id: str) -> GovernedApi | None:
+        found = await super().get_governed_api(tenant_id, governed_api_id)
+        await asyncio.sleep(0.01)
+        return found
+
 
 async def test_two_administrators_cannot_file_one_api_as_two_kinds() -> None:
     repository = SlowRepository()
@@ -407,6 +478,156 @@ async def test_two_administrators_cannot_file_one_api_as_two_kinds() -> None:
 
     assert sum(isinstance(result, ConflictError) for result in results) == 1
     assert len(repository.model_apis) + len(repository.governed_apis) == 1
+
+
+class OvertakenRepository(InMemoryGatewayRepository):
+    """Loses the lease after the first record is saved, as a holder that stalled would."""
+
+    saved = 0
+
+    def _overtake(self) -> None:
+        self.saved += 1
+        for key in self.scope_leases:
+            self.scope_leases[key] = ("someone-else", utc_now() + timedelta(minutes=1))
+
+    async def save_governed_api(
+        self, governed_api: GovernedApi, audit_event: AuditEvent
+    ) -> GovernedApi:
+        self._overtake()
+        return await super().save_governed_api(governed_api, audit_event)
+
+    async def save_model_api(self, model_api: ModelApi, audit_event: AuditEvent) -> ModelApi:
+        self._overtake()
+        return await super().save_model_api(model_api, audit_event)
+
+    async def save_mcp_server(self, mcp_server: McpServer, audit_event: AuditEvent) -> McpServer:
+        self._overtake()
+        return await super().save_mcp_server(mcp_server, audit_event)
+
+
+@pytest.mark.parametrize("kind", ["api", "model", "mcp"])
+async def test_a_holder_that_lost_the_lease_records_nothing_more(kind: str) -> None:
+    repository = OvertakenRepository()
+    gateway_service = build_gateway_service(FakeApim(), repository)
+    gateway = await _synced(gateway_service)
+    apis = ImportRequest(api_names=["chat-api", "echo-api"])
+    servers = ImportRequest(api_names=["orders-mcp", "weather-mcp"])
+
+    with pytest.raises(ConflictError, match="took too long"):
+        if kind == "api":
+            await GovernedApiService(repository).adopt(ACTOR, gateway.id, apis)
+        elif kind == "model":
+            await gateway_service.import_model_apis(ACTOR, gateway.id, apis)
+        else:
+            await gateway_service.import_mcp_servers(ACTOR, gateway.id, servers)
+
+    assert repository.saved == 1
+
+
+async def test_a_write_gives_up_before_its_lease_can_run_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Stalled(InMemoryGatewayRepository):
+        async def save_governed_api(
+            self, governed_api: GovernedApi, audit_event: AuditEvent
+        ) -> GovernedApi:
+            await asyncio.sleep(5)
+            return await super().save_governed_api(governed_api, audit_event)
+
+    monkeypatch.setattr(api_kinds, "LEASED_WRITE_SECONDS", 0.01)
+    repository = Stalled()
+    gateway = await _synced(build_gateway_service(FakeApim(), repository))
+
+    with pytest.raises(ConflictError, match="took too long"):
+        await GovernedApiService(repository).adopt(ACTOR, gateway.id, ECHO)
+
+    assert repository.governed_apis == {}
+
+
+Change = Callable[[GatewayService, GovernedApiService, Gateway, GovernedApi], Awaitable[Any]]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda _, governed, gateway, __: governed.adopt(ACTOR, gateway.id, ECHO),
+        lambda _, governed, __, record: governed.update(
+            ACTOR, record.id, GovernedApiUpdate(summary="Echoes")
+        ),
+        lambda gateways, _, gateway, __: gateways.import_model_apis(
+            ACTOR, gateway.id, ImportRequest(api_names=["chat-api"])
+        ),
+    ],
+    ids=["adopt", "edit", "import a model"],
+)
+@pytest.mark.parametrize("after", [0.005, 0.015])
+async def test_a_gateway_removed_meanwhile_leaves_no_record(change: Change, after: float) -> None:
+    repository = SlowRepository()
+    gateway_service = build_gateway_service(FakeApim(), repository)
+    governed = GovernedApiService(repository)
+    gateway = await _synced(gateway_service)
+    record = (await governed.adopt(ACTOR, gateway.id, ECHO))[0]
+
+    async def remove_soon() -> None:
+        await asyncio.sleep(after)
+        await gateway_service.delete(ACTOR, gateway.id)
+
+    await asyncio.gather(
+        change(gateway_service, governed, gateway, record), remove_soon(), return_exceptions=True
+    )
+
+    assert repository.gateways == {}
+    assert repository.governed_apis == {}
+    assert repository.model_apis == {}
+
+
+class RemovedMeanwhile(InMemoryGatewayRepository):
+    """Someone else removes a record just after an edit has read it for the last time."""
+
+    reads_left = 0
+
+    def _last_read(self) -> bool:
+        self.reads_left -= 1
+        return self.reads_left == 0
+
+    async def get_model_api(self, tenant_id: str, model_api_id: str) -> ModelApi | None:
+        found = await super().get_model_api(tenant_id, model_api_id)
+        if self._last_read():
+            self.model_apis.clear()
+        return found
+
+    async def get_mcp_server(self, tenant_id: str, mcp_server_id: str) -> McpServer | None:
+        found = await super().get_mcp_server(tenant_id, mcp_server_id)
+        if self._last_read():
+            self.mcp_servers.clear()
+        return found
+
+
+async def test_editing_a_catalog_entry_never_brings_a_removed_record_back() -> None:
+    repository = RemovedMeanwhile()
+    gateway_service = build_gateway_service(FakeApim(), repository)
+    gateway = await _synced(gateway_service)
+    model = (await gateway_service.import_model_apis(ACTOR, gateway.id, ECHO))[0]
+    server = (
+        await gateway_service.import_mcp_servers(
+            ACTOR, gateway.id, ImportRequest(api_names=["orders-mcp"])
+        )
+    )[0]
+
+    # Once to find its publication, and once more inside that publication's lock.
+    repository.reads_left = 2
+    with pytest.raises(ConflictError, match="reload it"):
+        await gateway_service.update_model_api_catalog(
+            ACTOR, model.id, ModelApiCatalogUpdate(summary="Back again")
+        )
+    repository.reads_left = 1
+    with pytest.raises(ConflictError, match="reload it"):
+        await gateway_service.update_mcp_server_catalog(
+            ACTOR, server.id, CatalogEntryUpdate(summary="Back again")
+        )
+
+    assert repository.model_apis == {}
+    assert repository.mcp_servers == {}
 
 
 # ---------------------------------------------------------------------------
@@ -445,6 +666,54 @@ async def test_an_api_deleted_in_azure_stays_on_record_and_says_so(
     assert detail.api == record
     assert detail.in_latest_sync is False
     assert detail.operations == []
+
+
+async def test_a_sync_that_could_not_read_the_apis_is_not_evidence_about_them(
+    fake_apim: FakeApim, gateway_service: GatewayService, governed_apis: GovernedApiService
+) -> None:
+    """An unread API is neither present nor gone. MOSAIC keeps what it saw last and says so."""
+
+    gateway = await _synced(gateway_service)
+    record = (await governed_apis.adopt(ACTOR, gateway.id, ECHO))[0]
+    fake_apim.fail_always("apis", 500)
+    await gateway_service.sync_now(ACTOR, gateway.id)
+
+    assert (await governed_apis.get_api(ACTOR, record.id)).in_latest_sync is None
+    offered = await governed_apis.list_candidates(ACTOR, gateway.id)
+    assert {item.api_name: item.in_latest_sync for item in offered.candidates} == {
+        "chat-api": None,
+        "echo-api": None,
+    }
+
+
+async def test_a_partial_sync_still_confirms_the_apis_it_did_read(
+    fake_apim: FakeApim, gateway_service: GatewayService, governed_apis: GovernedApiService
+) -> None:
+    """A failed product read keeps every older API record, including one deleted in Azure."""
+
+    fake_apim.extra_apis.append(
+        (
+            {
+                "id": f"{RESOURCE_ID}/apis/old-api",
+                "name": "old-api",
+                "properties": {"displayName": "Old", "path": "old", "protocols": ["https"]},
+            },
+            [],
+            None,
+        )
+    )
+    gateway = await _synced(gateway_service)
+    fake_apim.extra_apis.clear()
+    fake_apim.fail_always("products", 500)
+    await gateway_service.sync_now(ACTOR, gateway.id)
+
+    offered = await governed_apis.list_candidates(ACTOR, gateway.id)
+
+    assert {item.api_name: item.in_latest_sync for item in offered.candidates} == {
+        "chat-api": True,
+        "echo-api": True,
+        "old-api": None,
+    }
 
 
 async def test_an_update_changes_only_what_it_names(
@@ -593,10 +862,18 @@ class Container:
         self, *, batch_operations: list[tuple[Any, ...]], partition_key: str
     ) -> list[dict[str, Any]]:
         for operation in batch_operations:
+            if operation[0] == "replace" and operation[1][0] not in self.items:
+                raise exceptions.CosmosBatchOperationError(
+                    error_index=0,
+                    headers={},
+                    status_code=404,
+                    message="The batch failed",
+                    operation_responses=[{"statusCode": 404}, {"statusCode": 424}],
+                )
             if operation[0] == "delete":
                 del self.items[operation[1][0]]
             else:
-                document = deepcopy(operation[1][0])
+                document = deepcopy(operation[1][-1])
                 self.items[document["id"]] = {**document, "_etag": "etag"}
         return [{"statusCode": 200} for _ in batch_operations]
 
@@ -701,9 +978,40 @@ async def test_cosmos_keeps_lists_and_removes_a_governed_api() -> None:
     assert await repository.get_governed_api(ACTOR.tenant_id, records[0].id) is None
 
     await repository.create_gateway(gateway, _event("registered"))
+    # Every kind of record shares one container, so an ID can name something else.
+    assert await repository.get_governed_api(ACTOR.tenant_id, gateway.id) is None
+
     await repository.delete_gateway(gateway, _event("forgotten"))
     left = await repository.list_governed_apis(ACTOR.tenant_id)
     assert [item.api_name for item in left] == ["c"]
+
+
+async def test_cosmos_replaces_a_catalog_entry_only_while_it_exists() -> None:
+    cosmos = Cosmos()
+    repository = CosmosGatewayRepository(
+        cast(CosmosClient, cosmos), "db", "desired", "audit", "sync", "observed"
+    )
+    common: dict[str, Any] = {
+        "tenant_id": ACTOR.tenant_id,
+        "gateway_id": "gateway",
+        "api_name": "echo-api",
+        "display_name": "Echo",
+        "path": "echo",
+        "imported_from_snapshot_id": "snapshot",
+    }
+    model, server = ModelApi(id="model", **common), McpServer(id="server", **common)
+
+    with pytest.raises(ConflictError, match="reload it"):
+        await repository.replace_model_api(model, _event("edited"))
+    with pytest.raises(ConflictError, match="reload it"):
+        await repository.replace_mcp_server(server, _event("edited"))
+    assert cosmos.containers["desired"].items == {}
+
+    await repository.save_model_api(model, _event("imported"))
+    edited = model.model_copy(update={"summary": "Echoes"})
+    await repository.replace_model_api(edited, _event("edited"))
+    stored = await repository.get_model_api(ACTOR.tenant_id, "model")
+    assert stored is not None and stored.summary == "Echoes"
 
 
 # ---------------------------------------------------------------------------

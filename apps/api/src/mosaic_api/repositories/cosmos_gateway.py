@@ -382,6 +382,16 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
         await self._mutate(model_api, None, audit_event, "upsert")
         return model_api
 
+    async def replace_model_api(self, model_api: ModelApi, audit_event: AuditEvent) -> ModelApi:
+        await self._mutate(
+            model_api,
+            None,
+            audit_event,
+            "replace",
+            conflict_message="The model API changed; reload it and try again",
+        )
+        return model_api
+
     async def delete_model_api(self, model_api: ModelApi, audit_event: AuditEvent) -> None:
         await self._mutate(
             model_api,
@@ -405,6 +415,18 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
         await self._mutate(mcp_server, None, audit_event, "upsert")
         return mcp_server
 
+    async def replace_mcp_server(
+        self, mcp_server: McpServer, audit_event: AuditEvent
+    ) -> McpServer:
+        await self._mutate(
+            mcp_server,
+            None,
+            audit_event,
+            "replace",
+            conflict_message="The MCP server changed; reload it and try again",
+        )
+        return mcp_server
+
     async def delete_mcp_server(self, mcp_server: McpServer, audit_event: AuditEvent) -> None:
         await self._mutate(
             mcp_server,
@@ -422,7 +444,7 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
         return sorted(items, key=lambda item: item.display_name.casefold())
 
     async def get_governed_api(self, tenant_id: str, governed_api_id: str) -> GovernedApi | None:
-        return await self._read(GovernedApi, tenant_id, governed_api_id)
+        return await self._read(GovernedApi, tenant_id, governed_api_id, "governedApi")
 
     async def save_governed_api(
         self, governed_api: GovernedApi, audit_event: AuditEvent

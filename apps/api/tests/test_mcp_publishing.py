@@ -79,7 +79,9 @@ from mosaic_api.repositories import (
     InMemoryModelEndpointRepository,
 )
 from mosaic_api.services import McpEndpointService
+from mosaic_api.services.api_kinds import api_kinds_lease
 from mosaic_api.services.directory import Actor, DirectoryService
+from mosaic_api.services.governed_apis import GovernedApiService
 from mosaic_api.services.model_access import cost_center_intent, entitlement_intent_digest
 from mosaic_api.services.publishing import DENY_ALL_FRAGMENT, DENY_ALL_POLICY
 
@@ -522,6 +524,50 @@ async def test_create_refuses_existing_server_observed_path_and_long_name(
 
     with pytest.raises(ValidationError, match="76"):
         await harness.create(api_name="a" * 77)
+
+
+@pytest.mark.parametrize("kind", ["an API", "a model"])
+async def test_a_draft_cannot_take_the_name_of_an_api_governed_as_another_kind(
+    harness: Harness, kind: str
+) -> None:
+    """Its path is its own, so only the name says that the two would be one API."""
+
+    request = ImportRequest(api_names=["echo-api"])
+    if kind == "an API":
+        await GovernedApiService(harness.gateway_repository).adopt(
+            ACTOR, harness.gateway_id, request
+        )
+    else:
+        await harness.gateways.import_model_apis(ACTOR, harness.gateway_id, request)
+
+    with pytest.raises(ConflictError, match=f"echo-api is already governed as {kind}"):
+        await harness.create(api_name="echo-api", api_path="orders/tools")
+
+    assert harness.gateway_repository.mcp_publications == {}
+    assert harness.gateway_repository.mcp_servers == {}
+
+
+async def test_a_draft_that_was_never_applied_does_not_govern_an_api(harness: Harness) -> None:
+    """MOSAIC won't publish over an API it didn't create, so this draft can't ever own it."""
+
+    await harness.create(api_name="echo-api", api_path="orders/tools")
+    governed = GovernedApiService(harness.gateway_repository)
+
+    offered = await governed.list_candidates(ACTOR, harness.gateway_id)
+    assert {item.api_name: item.governed_as for item in offered.candidates}["echo-api"] is None
+    adopted = await governed.adopt(
+        ACTOR, harness.gateway_id, ImportRequest(api_names=["echo-api"])
+    )
+
+    assert [item.api_name for item in adopted] == ["echo-api"]
+
+
+async def test_a_draft_waits_for_whoever_is_filing_apis(harness: Harness) -> None:
+    async with api_kinds_lease(harness.gateway_repository, TENANT_ID, harness.gateway_id):
+        with pytest.raises(ConflictError, match="Someone else is changing which APIs"):
+            await harness.create()
+
+    assert harness.gateway_repository.mcp_publications == {}
 
 
 async def test_create_materializes_mcp_server_record(harness: Harness) -> None:

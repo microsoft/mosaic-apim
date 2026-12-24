@@ -4,9 +4,18 @@ This service reads and writes MOSAIC's records only. It holds no Azure client, s
 can reach a gateway, whatever that gateway's management mode.
 """
 
+from datetime import datetime
+
 import structlog
 
-from mosaic_api.domain import AuditEvent, Gateway, ImportRequest, new_id, utc_now
+from mosaic_api.domain import (
+    AuditEvent,
+    Gateway,
+    GatewaySyncStatus,
+    ImportRequest,
+    new_id,
+    utc_now,
+)
 from mosaic_api.errors import ConflictError, NotFoundError, ValidationError
 from mosaic_api.governed_apis import (
     GovernedApi,
@@ -19,6 +28,7 @@ from mosaic_api.governed_apis import (
 from mosaic_api.observed import ObservedApi, ObservedOperation
 from mosaic_api.repositories import GatewayRepository
 from mosaic_api.services.api_kinds import (
+    ApiKindsLease,
     api_kinds_lease,
     governed_kinds,
     mosaic_api_names,
@@ -27,6 +37,16 @@ from mosaic_api.services.api_kinds import (
 from mosaic_api.services.directory import Actor
 
 logger = structlog.get_logger()
+
+
+def _seen_since(api: ObservedApi, sync_started: datetime | None) -> bool | None:
+    """True when that sync saw the API, None when all MOSAIC has is an earlier sighting.
+
+    A sync that can't read something keeps what was there, so an old sighting doesn't say whether
+    the API still exists. ADR 0004 has the rule.
+    """
+
+    return True if sync_started is not None and api.observed_at >= sync_started else None
 
 
 class GovernedApiService:
@@ -45,6 +65,7 @@ class GovernedApiService:
         observed = await self._observed(actor, gateway_id)
         kinds = await governed_kinds(self._repository, actor.tenant_id, gateway_id)
         own = await mosaic_api_names(self._repository, actor.tenant_id, gateway_id)
+        sync_started = await self._latest_sync_start(actor, gateway_id)
         candidates = [
             GovernedApiCandidate(
                 api_name=api.name,
@@ -56,7 +77,8 @@ class GovernedApiService:
                 operation_count=api.operation_count,
                 product_names=api.product_names,
                 ai_kind=api.ai_kind,
-                governed_as=kinds.get(api.name.casefold()),
+                governed_as=next(iter(kinds.get(api.name.casefold(), [])), None),
+                in_latest_sync=_seen_since(api, sync_started),
             )
             for api in observed
             if api.name.casefold() not in own
@@ -74,16 +96,16 @@ class GovernedApiService:
     ) -> list[GovernedApi]:
         """Govern the named APIs, or none of them when any can't be."""
 
-        gateway = await self._gateway(actor, gateway_id)
-        if gateway.last_synced_at is None:
-            raise ValidationError(
-                "Synchronise this gateway before adopting its APIs, so MOSAIC records what the "
-                "gateway actually contains.",
-                details={"gatewayId": gateway_id},
-            )
-        async with api_kinds_lease(self._repository, actor.tenant_id, gateway_id):
+        async with api_kinds_lease(self._repository, actor.tenant_id, gateway_id) as lease:
+            gateway = await self._gateway(actor, gateway_id)
+            if gateway.last_synced_at is None:
+                raise ValidationError(
+                    "Synchronise this gateway before adopting its APIs, so MOSAIC records what "
+                    "the gateway actually contains.",
+                    details={"gatewayId": gateway_id},
+                )
             selected = await self._select(actor, gateway_id, request.api_names)
-            adopted = [await self._record(actor, api) for api in selected]
+            adopted = [await self._record(actor, api, lease) for api in selected]
         logger.info(
             "apis_adopted", gateway_id=gateway_id, count=len(adopted), tenant_id=actor.tenant_id
         )
@@ -96,11 +118,21 @@ class GovernedApiService:
         operations = await self._repository.list_observed(
             ObservedOperation, actor.tenant_id, record.gateway_id, "observedOperation"
         )
+        seen = next(
+            (
+                api
+                for api in await self._observed(actor, record.gateway_id)
+                if api.name.casefold() == name
+            ),
+            None,
+        )
         return GovernedApiDetail(
             api=record,
-            in_latest_sync=any(
-                api.name.casefold() == name
-                for api in await self._observed(actor, record.gateway_id)
+            # A sync removes what it's sure is gone, so an API with no record of it left is gone.
+            in_latest_sync=(
+                _seen_since(seen, await self._latest_sync_start(actor, record.gateway_id))
+                if seen
+                else False
             ),
             last_synced_at=gateway.last_synced_at,
             operations=sorted(
@@ -117,7 +149,7 @@ class GovernedApiService:
         if changes.get("visibility") is None:
             changes.pop("visibility", None)
         # The lease keeps this edit and an adoption that refreshes the record from losing either.
-        async with api_kinds_lease(self._repository, actor.tenant_id, gateway_id):
+        async with api_kinds_lease(self._repository, actor.tenant_id, gateway_id) as lease:
             record = await self._load(actor, governed_api_record_id)
             updated = GovernedApi.model_validate(
                 {
@@ -127,19 +159,21 @@ class GovernedApiService:
                     "updated_at": utc_now(),
                 }
             )
-            return await self._repository.save_governed_api(
-                updated, self._audit(actor, "governedApi.updated", updated.id)
-            )
+            async with lease.write():
+                return await self._repository.save_governed_api(
+                    updated, self._audit(actor, "governedApi.updated", updated.id)
+                )
 
     async def remove(self, actor: Actor, governed_api_record_id: str) -> None:
         """Forget the record. The API stays as it is in API Management."""
 
         gateway_id = (await self._load(actor, governed_api_record_id)).gateway_id
-        async with api_kinds_lease(self._repository, actor.tenant_id, gateway_id):
+        async with api_kinds_lease(self._repository, actor.tenant_id, gateway_id) as lease:
             record = await self._load(actor, governed_api_record_id)
-            await self._repository.delete_governed_api(
-                record, self._audit(actor, "governedApi.removed", record.id)
-            )
+            async with lease.write():
+                await self._repository.delete_governed_api(
+                    record, self._audit(actor, "governedApi.removed", record.id)
+                )
 
     async def _select(
         self, actor: Actor, gateway_id: str, names: list[str]
@@ -164,7 +198,9 @@ class GovernedApiService:
         refuse_other_kinds(names, kinds, "api")
         return [observed[name.casefold()] for name in names]
 
-    async def _record(self, actor: Actor, api: ObservedApi) -> GovernedApi:
+    async def _record(
+        self, actor: Actor, api: ObservedApi, lease: ApiKindsLease
+    ) -> GovernedApi:
         record_id = governed_api_id(actor.tenant_id, api.gateway_id, api.name)
         existing = await self._repository.get_governed_api(actor.tenant_id, record_id)
         authored = (
@@ -194,9 +230,10 @@ class GovernedApiService:
             adopted_by=actor.object_id,
             **authored,
         )
-        return await self._repository.save_governed_api(
-            record, self._audit(actor, "governedApi.adopted", record.id)
-        )
+        async with lease.write():
+            return await self._repository.save_governed_api(
+                record, self._audit(actor, "governedApi.adopted", record.id)
+            )
 
     async def _load(self, actor: Actor, governed_api_record_id: str) -> GovernedApi:
         record = await self._repository.get_governed_api(actor.tenant_id, governed_api_record_id)
@@ -209,6 +246,19 @@ class GovernedApiService:
         if gateway is None:
             raise NotFoundError("Gateway was not found", details={"gatewayId": gateway_id})
         return gateway
+
+    async def _latest_sync_start(self, actor: Actor, gateway_id: str) -> datetime | None:
+        """When the last sync that recorded anything began, or None when that isn't known."""
+
+        runs = await self._repository.list_sync_runs(actor.tenant_id, gateway_id)
+        return next(
+            (
+                run.started_at
+                for run in runs
+                if run.status in {GatewaySyncStatus.SUCCEEDED, GatewaySyncStatus.PARTIAL}
+            ),
+            None,
+        )
 
     async def _observed(self, actor: Actor, gateway_id: str) -> list[ObservedApi]:
         return await self._repository.list_observed(

@@ -319,6 +319,11 @@ class InMemoryGatewayRepository:
         self.audit_events[audit_event.id] = audit_event
         return model_api
 
+    async def replace_model_api(self, model_api: ModelApi, audit_event: AuditEvent) -> ModelApi:
+        if model_api.id not in self.model_apis:
+            raise ConflictError("The model API changed; reload it and try again")
+        return await self.save_model_api(model_api, audit_event)
+
     async def delete_model_api(self, model_api: ModelApi, audit_event: AuditEvent) -> None:
         self.model_apis.pop(model_api.id, None)
         self.audit_events[audit_event.id] = audit_event
@@ -342,6 +347,13 @@ class InMemoryGatewayRepository:
         self.mcp_servers[mcp_server.id] = mcp_server
         self.audit_events[audit_event.id] = audit_event
         return mcp_server
+
+    async def replace_mcp_server(
+        self, mcp_server: McpServer, audit_event: AuditEvent
+    ) -> McpServer:
+        if mcp_server.id not in self.mcp_servers:
+            raise ConflictError("The MCP server changed; reload it and try again")
+        return await self.save_mcp_server(mcp_server, audit_event)
 
     async def delete_mcp_server(self, mcp_server: McpServer, audit_event: AuditEvent) -> None:
         self.mcp_servers.pop(mcp_server.id, None)
