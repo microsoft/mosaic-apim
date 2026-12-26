@@ -29,7 +29,7 @@ from mosaic_api.integrations.entra_audiences import require_federation_audience
 
 SUBJECT_VARIABLE = "mosaic-exchange-subject"
 TOKEN_VARIABLE = "mosaic-exchange-token"
-_REPLY_VARIABLE = "mosaic-exchange-reply"
+REPLY_VARIABLE = "mosaic-exchange-reply"
 KEEP_VARIABLE = "mosaic-exchange-keep"
 CACHE_KEY_PREFIX = "mosaic-exchange:"
 EXCHANGE_TRACE_PREFIX = "mosaic-exchange v=1"
@@ -209,7 +209,7 @@ def _append_request(parent: ET.Element, step: ExchangeStep) -> None:
         "send-request",
         {
             "mode": "new",
-            "response-variable-name": _REPLY_VARIABLE,
+            "response-variable-name": REPLY_VARIABLE,
             "timeout": str(CALL_TIMEOUT_SECONDS),
             "ignore-error": "true",
         },
@@ -239,7 +239,7 @@ def _append_lifetime(parent: ET.Element, field: str, longest: int) -> None:
             "name": KEEP_VARIABLE,
             "value": "@{"
             f" try {{ var lasts = context.Variables.GetValueOrDefault<IResponse>("
-            f'"{_REPLY_VARIABLE}", null).Body.As<JObject>(preserveContent: true)["{field}"];'
+            f'"{REPLY_VARIABLE}", null).Body.As<JObject>(preserveContent: true)["{field}"];'
             f" if (lasts == null || lasts.Type != JTokenType.Integer) {{ return {shortest}; }}"
             f" var seconds = (int)Math.Max(0L, Math.Min((long)lasts, {longest}L));"
             f" return Math.Max(seconds < {2 * margin} ? seconds / 2 : seconds - {margin},"
@@ -257,7 +257,7 @@ def _append_token(parent: ET.Element, step: ExchangeStep) -> None:
             "name": TOKEN_VARIABLE,
             "value": "@{"
             "var reply = context.Variables.GetValueOrDefault<IResponse>("
-            f'"{_REPLY_VARIABLE}", null);'
+            f'"{REPLY_VARIABLE}", null);'
             ' if (reply == null || reply.StatusCode != 200) { return ""; }'
             " try { return (string)reply.Body.As<JObject>()"
             f'["{step.token_field}"] ?? ""; }}'

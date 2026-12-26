@@ -793,6 +793,9 @@ class Call:
     body: str = "{}"
     # The gateway that serves it: the one Azure runs, or a self-hosted one's name.
     gateway: str = "managed"
+    # The key itself, for a call with a subscription, and the address's own parameters.
+    key: str = "key"
+    query: Mapping[str, Sequence[str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -839,7 +842,7 @@ def run_policy(
     if call.claims is not None:
         headers["authorization"] = ["Bearer token"]
     if call.subscription is not None:
-        headers["ocp-apim-subscription-key"] = ["key"]
+        headers["ocp-apim-subscription-key"] = [call.key]
     variables: dict[str, Any] = {}
     request_body = _Body(call.body)
     context = _Named(
@@ -858,7 +861,7 @@ def run_policy(
                     "Headers": headers,
                     "Method": "POST",
                     "Body": request_body,
-                    "Url": _Named({"Query": {}}),
+                    "Url": _Named({"Query": dict(call.query)}),
                     "OriginalUrl": _Named(
                         {"Scheme": "https", "Host": "gateway.example", "Port": 443}
                     ),

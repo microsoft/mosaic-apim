@@ -1101,6 +1101,12 @@ class FakeApim:
             ),
             "backends": lambda: self._collection([*self._backends(), *self.extra_backends]),
             "namedValues": lambda: self._collection(self._named_values()),
+            # The settings for all APIs. A test adds them as ``written["diagnostics/<name>"]``.
+            "diagnostics": lambda: self._collection([
+                self._written_resource(key)
+                for key in sorted(self.written)
+                if key.startswith("diagnostics/")
+            ]),
             "policyFragments": lambda: self._collection(
                 [{"name": "mosaic-rate-standard", "properties": {"description": "MOSAIC"}}]
             ),

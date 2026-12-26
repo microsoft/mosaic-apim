@@ -60,7 +60,10 @@ public sealed class MosaicResponse : IResponse {
     public int StatusCode { get; set; }
     public MosaicBody Body { get; set; }
 }
-public sealed class MosaicUrl { public string QueryString = ""; }
+public sealed class MosaicUrl {
+    public Dictionary<string, string[]> Query =
+        new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+}
 public sealed class MosaicRequest {
     public MosaicBody Body = new MosaicBody();
     public MosaicUrl Url = new MosaicUrl();
@@ -98,7 +101,9 @@ public static class MosaicPolicy {
                 context.Request.Body.Text = Read(call["body"]);
                 context.Request.Body.Unreadable = (bool)call["unreadable"];
             }
-            context.Request.Url.QueryString = Read(call["query"]);
+            foreach (var item in (JObject)call["query"]) {
+                context.Request.Url.Query[item.Key] = new[] { Read(item.Value) };
+            }
             foreach (var item in (JObject)call["headers"]) {
                 context.Request.Headers[item.Key] = new[] { Read(item.Value) };
             }
@@ -160,7 +165,7 @@ class Steps:
     replies: Mapping[str, tuple[int, str]] = field(default_factory=dict)
     unreadable: bool = False
     headers: Mapping[str, str] = field(default_factory=dict)
-    query: str = ""
+    query: Mapping[str, str] = field(default_factory=dict)
 
 
 def _method(index: int, expression: str) -> str:
@@ -202,7 +207,7 @@ def run_expressions(folder: Path, calls: Sequence[Steps]) -> list[list[str]]:
                 {
                     "body": None if call.body is None else _encoded(call.body),
                     "unreadable": call.unreadable,
-                    "query": _encoded(call.query),
+                    "query": {name: _encoded(value) for name, value in call.query.items()},
                     "headers": {name: _encoded(value) for name, value in call.headers.items()},
                     "given": {name: _encoded(value) for name, value in call.given.items()},
                     "replies": {

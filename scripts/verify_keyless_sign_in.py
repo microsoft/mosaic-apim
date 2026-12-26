@@ -2,18 +2,23 @@
 
 The gateway trades its own Azure identity's token for a short-lived one of Anthropic's (ADR 0043).
 This writes temporary models with MOSAIC's own policy renderer and writer, calls them, and removes
-everything it wrote. See "Signing in to Anthropic without a key" in docs/verification.md.
+everything it wrote. See "Models outside Azure" in docs/verification.md.
 
 It needs an Anthropic organization with a sign-in rule that covers this gateway. **It calls
-Anthropic, and two short messages are billed.** Its other calls to Anthropic are free: they count
-tokens or sign in.
+Anthropic, and two short messages are billed.** Signing in is free, and every other call ends on the
+gateway.
 
 Up to three temporary models are written:
 
-- one exactly as MOSAIC publishes it, which calls Anthropic;
+- one that calls Anthropic;
 - one with the same sign-in in front of an API on this gateway, which answers with what arrived. A
   credential comes back only as its kind and its SHA-256, so none leaves the gateway;
-- with ``--other-rule-id``, one whose rule doesn't cover this gateway.
+- with ``--other-rule-id``, one whose rule doesn't cover this gateway. It's in front of that API
+  too, so a rule that does cover the gateway after all bills nothing.
+
+Each has MOSAIC's own policy, with one header added to its answers that says how the gateway signed
+in. The script refuses a gateway whose settings for all APIs log the ``Authorization`` header,
+because they would write Anthropic's token to the log.
 
 Every name starts with ``mosaic-proof-signin-`` and the run's ID. The script refuses to start while
 another run's items are there, or while another proof run holds the gateway (``proof_guard.py``).
@@ -37,6 +42,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 from mosaic_api.budgets import NONE_BLOCKED
@@ -45,11 +51,13 @@ from mosaic_api.domain import (
     ApimResourceId,
     ApiShape,
     EntitlementSubject,
+    GatewayTier,
     ModelAccessGrant,
     ModelAccessSettings,
     ModelAccessSnapshot,
     ModelProvider,
     Publication,
+    gateway_tier,
 )
 from mosaic_api.errors import DomainError
 from mosaic_api.integrations.access_policy import render_governed_policy
@@ -59,10 +67,15 @@ from mosaic_api.integrations.apim import ApimClient, ApimWriter
 from mosaic_api.integrations.apim.client import APIM_API_VERSION, ArmClient
 from mosaic_api.integrations.apim.credentials import ApimCredentialClient
 from mosaic_api.integrations.apim.model_apis import operations_for
+from mosaic_api.integrations.entra_audiences import require_federation_audience
 from mosaic_api.integrations.token_exchange import (
     EXPIRY_MARGIN_SECONDS,
     KEEP_VARIABLE,
+    NO_CACHE_MESSAGE,
+    REPLY_VARIABLE,
+    SHORTEST_CACHE_SECONDS,
     SUBJECT_VARIABLE,
+    TOKEN_VARIABLE,
 )
 from mosaic_api.services.budget_gate import GATE_NAMED_VALUES
 from pydantic import ValidationError as SchemaError
@@ -98,12 +111,15 @@ PREFIX = "mosaic-proof-signin"
 WHAT = "verify_keyless_sign_in"
 REAL, SEEN, OUTSIDE = "real", "seen", "outside"
 MESSAGES = "/anthropic/v1/messages"
-COUNT = f"{MESSAGES}/count_tokens"
 WITNESS = "x-mosaic-proof-witness"
 SETTLE_SECONDS = 180
 REMOVAL_ATTEMPTS = 4
-# The longest this waits for one of Anthropic's tokens to expire. A rule can give one minute.
+# The longest this waits for one of Anthropic's tokens to expire. A rule can give two minutes.
 LONGEST_WAIT_SECONDS = 600
+# API Management stores a token in its cache a moment after the call that got it has gone on.
+REUSE_CALLS, REUSE_PAUSE_SECONDS = 10, 2
+# What a streamed message has at least, in the order it comes.
+STREAM_EVENTS = ("message_start", "content_block_start", "message_stop")
 SIGNS_IN, ONLY_TOKEN, AGAIN, NOT_COVERED = CHECKS = (
     "signsIn",
     "onlyAnthropicsToken",
@@ -121,6 +137,7 @@ CALLER_HEADERS = {
     "anthropic-workspace-id": "caller-workspace",
 }
 FORBIDDEN = {*CALLER_HEADERS, "ocp-apim-subscription-key"}
+KEY_PARAMETERS = {"subscription-key", "api-key"}
 
 
 @dataclass(frozen=True)
@@ -195,7 +212,7 @@ def policies(names: Names, settings: Settings, kind: str) -> tuple[str, str]:
     """MOSAIC's own policy for one caller, with an empty budget list in place of each shared one.
 
     API Management puts a named value's text in a policy before it compiles it, so this is what a
-    gateway with nobody blocked runs. The model that shows what arrived also says how it signed in.
+    gateway with nobody blocked runs. Its answers also say how the gateway signed in.
     """
 
     grant = ModelAccessGrant(
@@ -220,44 +237,68 @@ def policies(names: Names, settings: Settings, kind: str) -> tuple[str, str]:
     fragment = policy.fragment_xml
     for name in GATE_NAMED_VALUES:
         fragment = fragment.replace("{{" + name + "}}", NONE_BLOCKED)
-    api_policy = policy.api_policy_xml
-    return fragment, with_witness(api_policy) if kind == SEEN else api_policy
+    return fragment, with_witness(policy.api_policy_xml)
 
 
+_HASH = (
+    "System.Security.Cryptography.SHA256.Create().ComputeHash(System.Text.Encoding.UTF8.GetBytes"
+)
 # Runs after the answer has come back, so it can't change what was sent. A call that reused the
-# gateway's stored token never asked Entra for one, so it says only that.
+# gateway's stored token never asked Entra for one, so it says only which token it used.
 WITNESS_EXPRESSION = (
     "@{"
+    f' var used = context.Variables.GetValueOrDefault<string>("{TOKEN_VARIABLE}", "");'
     f' var token = context.Variables.GetValueOrDefault<string>("{SUBJECT_VARIABLE}", "");'
-    ' if (String.IsNullOrEmpty(token)) { return "{\\"signedIn\\":false}"; }'
+    ' var said = new JObject(new JProperty("signedIn", !String.IsNullOrEmpty(token)),'
+    f' new JProperty("credential", Convert.ToBase64String({_HASH}("Bearer " + used)))));'
+    " if (!String.IsNullOrEmpty(token)) {"
     " var parts = token.Split('.');"
     " var body = parts.Length == 3 ? parts[1].Replace('-', '+').Replace('_', '/') : \"\";"
     " body = body.PadRight(body.Length + (4 - body.Length % 4) % 4, '=');"
     ' var holder = "";'
     " try { holder = (string)JObject.Parse(System.Text.Encoding.UTF8.GetString("
     'Convert.FromBase64String(body)))["oid"] ?? ""; } catch { }'
-    ' return new JObject(new JProperty("signedIn", true), new JProperty("holder", holder),'
-    ' new JProperty("subject", Convert.ToBase64String('
-    "System.Security.Cryptography.SHA256.Create().ComputeHash("
-    "System.Text.Encoding.UTF8.GetBytes(token)))),"
-    f' new JProperty("keep", context.Variables.GetValueOrDefault<int>("{KEEP_VARIABLE}", 0)))'
+    ' said["holder"] = holder;'
+    f' said["subject"] = Convert.ToBase64String({_HASH}(token)));'
+    f' said["keep"] = context.Variables.GetValueOrDefault<int>("{KEEP_VARIABLE}", 0); }}'
+    " return said.ToString(Newtonsoft.Json.Formatting.None); }"
+)
+# Which step of the sign-in ended the call, and the status Anthropic answered it with. It's 0 when
+# there was no answer.
+REFUSED_EXPRESSION = (
+    "@{"
+    f' var reply = context.Variables.GetValueOrDefault<IResponse>("{REPLY_VARIABLE}", null);'
+    ' return new JObject(new JProperty("step", STEP),'
+    ' new JProperty("status", reply == null ? 0 : reply.StatusCode))'
     ".ToString(Newtonsoft.Json.Formatting.None); }"
 )
 
 
 def with_witness(api_policy: str) -> str:
-    """The same policy, with a response header that says how this call signed in.
+    """The same policy, with a header on each answer that says how the sign-in went.
 
-    It holds the identity's object ID and the SHA-256 of its Entra token, and goes only to this
-    script. Nothing before the answer changes.
+    It holds the identity's object ID and the SHA-256 of its Entra token and of the credential that
+    was sent, or the step that failed. It goes only to this script. What is sent doesn't change.
     """
 
     policy = ET.fromstring(api_policy)
-    outbound = policy.find("outbound")
-    assert outbound is not None
-    header = ET.SubElement(outbound, "set-header", {"name": WITNESS, "exists-action": "override"})
-    ET.SubElement(header, "value").text = WITNESS_EXPRESSION
+    inbound, outbound = policy.find("inbound"), policy.find("outbound")
+    assert inbound is not None and outbound is not None
+    _add_witness(outbound, len(outbound), WITNESS_EXPRESSION)
+    for ended in inbound.iter("when"):
+        answer = ended.find("return-response")
+        if answer is None:
+            continue
+        step = (ended.findtext("trace/message") or "").rpartition("step=")[2]
+        assert step.isdecimal(), "Each failed sign-in step records its number."
+        _add_witness(answer, 1, REFUSED_EXPRESSION.replace("STEP", step))
     return ET.tostring(policy, encoding="unicode")
+
+
+def _add_witness(parent: ET.Element, position: int, expression: str) -> None:
+    header = ET.Element("set-header", {"name": WITNESS, "exists-action": "override"})
+    ET.SubElement(header, "value").text = expression
+    parent.insert(position, header)
 
 
 ARRIVED_EXPRESSION = (
@@ -266,17 +307,15 @@ ARRIVED_EXPRESSION = (
     ' var kind = sent == "" ? "none" : sent.StartsWith("Bearer sk-ant-oat") ? "anthropic"'
     ' : sent.StartsWith("Bearer eyJ") ? "entra" : "other";'
     ' return new JObject(new JProperty("kind", kind),'
-    ' new JProperty("credential", Convert.ToBase64String('
-    "System.Security.Cryptography.SHA256.Create().ComputeHash("
-    "System.Text.Encoding.UTF8.GetBytes(sent)))),"
+    f' new JProperty("credential", Convert.ToBase64String({_HASH}(sent)))),'
     ' new JProperty("headers", new JArray(context.Request.Headers.Keys.ToArray())),'
-    ' new JProperty("query", context.Request.Url.QueryString)'
+    ' new JProperty("query", new JArray(context.Request.Url.Query.Keys.ToArray()))'
     ").ToString(Newtonsoft.Json.Formatting.None); }"
 )
 
 
 def echo_policy() -> str:
-    """Answers with what arrived: header names, and the kind and SHA-256 of the credential."""
+    """Answers with what arrived: names of headers and parameters, and the credential's SHA-256."""
 
     policies = ET.Element("policies")
     inbound = ET.SubElement(policies, "inbound")
@@ -359,10 +398,30 @@ class Fixture:
             f"{PREFIX}-.",
         )
 
+    async def require_private_logs(self) -> None:
+        """Stop if the gateway's settings for all APIs would log Anthropic's token.
+
+        An API without settings of its own uses those. They name each header they log.
+        """
+
+        settings = await self.arm.list(
+            f"{self.resource.canonical}/diagnostics",
+            params={"api-version": APIM_API_VERSION},
+            require_complete=True,
+        )
+        logging = sorted(str(item.get("name")) for item in settings if _logs_credentials(item))
+        require(
+            not logging,
+            f"This gateway's settings for all APIs ({', '.join(logging)}) log the Authorization "
+            "header, so Anthropic's token would be written to the log. Use another gateway, or "
+            "take that header out of those settings first. Nothing was changed.",
+        )
+
     async def begin(self) -> None:
         """Look at the gateway once this run holds it, so no other run can change what it sees."""
 
         await self.require_untouched_gateway()
+        await self.require_private_logs()
         self.before = await self.inventory()
 
     async def end(self) -> list[str]:
@@ -403,10 +462,11 @@ class Fixture:
         writer, name = self.writer, self.names.model(kind)
         publication = published(self.names, settings, kind)
         fragment, api_policy = policies(self.names, settings, kind)
+        # Only one can reach Anthropic, so nothing but its two messages can be billed.
         url = (
-            f"{origin}/{self.names.echo}/v1"
-            if kind == SEEN
-            else prefixed_backend_url(ANTHROPIC_ORIGIN)
+            prefixed_backend_url(ANTHROPIC_ORIGIN)
+            if kind == REAL
+            else f"{origin}/{self.names.echo}/v1"
         )
         await writer.put_verified_backend(name, url=url, title="MOSAIC sign-in proof")
         await writer.put_api(
@@ -487,6 +547,18 @@ class Fixture:
         return left
 
 
+def _logs_credentials(setting: dict[str, Any]) -> bool:
+    """Whether a log setting names the header that carries a token, on either side."""
+
+    properties = setting.get("properties") or {}
+    return any(
+        str(name).strip().casefold() == "authorization"
+        for side in ("frontend", "backend")
+        for way in ("request", "response")
+        for name in ((properties.get(side) or {}).get(way) or {}).get("headers") or []
+    )
+
+
 @dataclass(frozen=True)
 class Identity:
     """The gateway's identities, as far as this proof needs them."""
@@ -501,28 +573,72 @@ class Identity:
 
 
 @dataclass(frozen=True)
-class Arrival:
-    """One call to the model that shows what arrived."""
+class SignIn:
+    """How the gateway signed in for one call, as its policy said."""
 
-    kind: str
     credential: str
-    headers: frozenset[str]
-    query: str
     signed_in: bool
     holder: str = ""
     subject: str = ""
     keep: int = 0
 
     @property
-    def lasts(self) -> int:
-        """How long Anthropic's token lasts, worked out from how long the gateway keeps it.
+    def lasts(self) -> int | None:
+        """At most how long Anthropic's token lasts, from how long the gateway keeps it.
 
         The gateway keeps one for five minutes less than its life, or for half its life when that is
-        under ten minutes.
+        under ten minutes. The shortest it keeps one says nothing: it does that too when Anthropic
+        doesn't say how long a token lasts.
         """
 
         margin = EXPIRY_MARGIN_SECONDS
+        if self.keep <= SHORTEST_CACHE_SECONDS:
+            return None
         return self.keep * 2 + 1 if self.keep < margin else self.keep + margin
+
+
+@dataclass(frozen=True)
+class Arrival:
+    """What reached the API behind a temporary model, and how the gateway had signed in."""
+
+    kind: str
+    headers: frozenset[str]
+    query: frozenset[str]
+    sign_in: SignIn
+
+
+@dataclass(frozen=True)
+class Reply:
+    """A temporary model's answer. A stream's events are kept in the order they came."""
+
+    status: int
+    headers: httpx.Headers
+    text: str = ""
+    events: tuple[str, ...] = ()
+
+    def witness(self) -> dict[str, Any]:
+        """What the policy said about the sign-in. Empty if the call never got that far."""
+
+        try:
+            said = json.loads(self.headers.get(WITNESS, "{}"))
+        except ValueError:
+            said = None
+        if not isinstance(said, dict):
+            raise ProofFailed("The gateway's answer doesn't say how it signed in.")
+        return said
+
+    def sign_in(self) -> SignIn:
+        said = self.witness()
+        try:
+            return SignIn(
+                credential=said["credential"],
+                signed_in=said["signedIn"],
+                holder=said.get("holder", ""),
+                subject=said.get("subject", ""),
+                keep=said.get("keep", 0),
+            )
+        except KeyError:
+            raise ProofFailed("The gateway's answer doesn't say how it signed in.") from None
 
 
 class Proof:
@@ -539,71 +655,104 @@ class Proof:
         self.identity, self.keys = identity, keys
         # The models the gateway has begun to serve.
         self.served: set[str] = set()
-        # The sign-in that the later steps are compared with.
-        self.first: Arrival | None = None
+        # The sign-in that the later steps are compared with, and every credential since.
+        self.first: SignIn | None = None
+        self.used: set[str] = set()
+
+    async def _send(self, url: str, body: dict[str, Any], headers: dict[str, str]) -> Reply:
+        async with self.http.stream("POST", url, json=body, headers=headers) as reply:
+            kind = reply.headers.get("content-type", "")
+            if reply.status_code != 200 or not kind.startswith("text/event-stream"):
+                await reply.aread()
+                return Reply(reply.status_code, reply.headers, reply.text)
+            events = [
+                line.removeprefix("event:").strip()
+                async for line in reply.aiter_lines()
+                if line.startswith("event:")
+            ]
+            return Reply(reply.status_code, reply.headers, events=tuple(events))
 
     async def call(
         self,
         kind: str,
-        path: str = MESSAGES,
+        query: str = "",
         headers: dict[str, str] | None = None,
         **body: Any,
-    ) -> httpx.Response:
+    ) -> Reply:
         """Call a temporary model, waiting the first time until the gateway serves it.
 
-        A new API answers 404 and a new key 401 until the whole gateway has them. Neither reaches a
-        model, so repeating them bills nothing.
+        A new API answers 404 and a new key 401 until the whole gateway has them. Those answers come
+        from the gateway itself and don't say how it signed in, so repeating them bills nothing.
         """
 
         deadline = time.monotonic() + SETTLE_SECONDS
         while True:
-            reply = await self.http.post(
-                f"{self.origin}/{self.names.model(kind)}{path}",
-                json={
+            reply = await self._send(
+                f"{self.origin}/{self.names.model(kind)}{MESSAGES}{query}",
+                {
                     "model": self.settings.model,
                     "messages": [{"role": "user", "content": "Reply with the word ready."}],
-                    **({} if path.startswith(COUNT) else {"max_tokens": 16}),
+                    "max_tokens": 16,
                     **body,
                 },
-                headers={**(headers or {}), "Ocp-Apim-Subscription-Key": self.keys[kind]},
+                {**(headers or {}), "Ocp-Apim-Subscription-Key": self.keys[kind]},
             )
-            waiting = kind not in self.served and reply.status_code in (401, 404)
+            waiting = (
+                kind not in self.served
+                and reply.status in (401, 404)
+                and WITNESS not in reply.headers
+            )
             if not waiting or time.monotonic() >= deadline:
                 self.served.add(kind)
                 return reply
             await asyncio.sleep(5)
 
-    async def arrival(self, headers: dict[str, str] | None = None, query: str = "") -> Arrival:
-        reply = await self.call(SEEN, MESSAGES + query, headers)
-        require(reply.status_code == 200, f"The call ended with {reply.status_code}.")
-        try:
-            seen, witness = reply.json(), json.loads(reply.headers.get(WITNESS, ""))
-            return Arrival(
-                kind=seen["kind"],
-                credential=seen["credential"],
-                headers=frozenset(name.lower() for name in seen["headers"]),
-                query=seen["query"],
-                signed_in=witness["signedIn"],
-                holder=witness.get("holder", ""),
-                subject=witness.get("subject", ""),
-                keep=witness.get("keep", 0),
+    async def echo_is_served(self) -> None:
+        """Before any model calls it, or the first sign-in would be lost to its 404."""
+
+        deadline = time.monotonic() + SETTLE_SECONDS
+        while True:
+            url = f"{self.origin}/{self.names.echo}/v1/messages"
+            reply = await self._send(url, {}, {})
+            if reply.status == 200:
+                return
+            require(
+                time.monotonic() < deadline,
+                f"The API that says what arrived still answers {reply.status}.",
             )
-        except (KeyError, TypeError, ValueError):
-            raise ProofFailed("The gateway's answer didn't say what arrived.") from None
+            await asyncio.sleep(5)
+
+    async def arrival(self, query: str = "", headers: dict[str, str] | None = None) -> Arrival:
+        reply = await self.call(SEEN, query, headers)
+        require(reply.status == 200, f"The call ended with {reply.status}.")
+        sign_in, seen = reply.sign_in(), _as_object(reply)
+        try:
+            arrived = Arrival(
+                kind=seen["kind"],
+                headers=frozenset(name.lower() for name in seen["headers"]),
+                query=frozenset(name.lower() for name in seen["query"]),
+                sign_in=sign_in,
+            )
+            credential = seen["credential"]
+        except (AttributeError, KeyError, TypeError):
+            raise ProofFailed("The gateway's answer doesn't say what arrived.") from None
+        require(arrived.kind == "anthropic", f"The model got a credential of kind {arrived.kind}.")
+        require(credential == sign_in.credential, "Another token arrived than the one it got.")
+        return arrived
 
     # -- signs in -----------------------------------------------------------------------------
 
     async def the_system_identity_signs_in(self) -> str:
         """Has to be the first call that signs in with this rule, so the gateway asks Entra."""
 
-        first = await self.arrival()
+        first = (await self.arrival()).sign_in
         if not first.signed_in:
             raise NotMeasured(
                 "The gateway already held a token for this rule, so this call didn't sign in. Run "
                 "it again once that token has expired."
             )
         self.first = first
-        require(first.kind == "anthropic", f"The model got a credential of kind {first.kind}.")
+        self.used.add(first.credential)
         require(
             bool(first.holder) and first.holder.casefold() == self.identity.system.casefold(),
             "The gateway signed in with another identity than its system-assigned one.",
@@ -616,74 +765,98 @@ class Proof:
         return "It used the system-assigned identity, on a gateway that has a user-assigned one."
 
     async def anthropic_answers(self) -> str:
-        counted = await self.call(REAL, COUNT)
-        require(counted.status_code == 200, f"Counting tokens got {counted.status_code}.")
+        """The first of the two billed messages."""
+
         reply = await self.call(REAL)
-        require(reply.status_code == 200, f"A message got {reply.status_code}.")
+        require(reply.status == 200, f"A message got {reply.status}.")
+        self.used.add(reply.sign_in().credential)
         said = _as_object(reply)
         require(
             said.get("type") == "message" and bool((said.get("usage") or {}).get("output_tokens")),
             "The answer isn't a message.",
         )
-        streamed = await self.call(REAL, stream=True)
-        require(
-            streamed.status_code == 200 and "event: message_stop" in streamed.text,
-            f"A streamed message got {streamed.status_code}, or never finished.",
-        )
-        return "Counting tokens, a message and a streamed message each got an answer."
+        return "A message got an answer."
 
     # -- what arrives -------------------------------------------------------------------------
 
     async def only_anthropics_token_arrives(self) -> str:
-        seen = await self.arrival(CALLER_HEADERS, "?subscription-key=caller&api-key=caller")
-        require(seen.kind == "anthropic", f"The model got a credential of kind {seen.kind}.")
+        """The key goes in both places a caller may put it. They have to match to be let in.
+
+        A gateway can log an address, and this key with it. It opens only this temporary model, and
+        is deleted with it.
+        """
+
+        query = urlencode({"subscription-key": self.keys[SEEN], "api-key": "caller-azure-key"})
+        seen = await self.arrival(f"?{query}", CALLER_HEADERS)
+        self.used.add(seen.sign_in.credential)
         leaked = sorted(FORBIDDEN & seen.headers)
         require(not leaked, f"Caller headers were forwarded: {', '.join(leaked)}.")
-        require("caller" not in seen.query, "A caller's key was forwarded in the address.")
+        leaked = sorted(KEY_PARAMETERS & seen.query)
+        require(not leaked, f"Keys in the address were forwarded: {', '.join(leaked)}.")
         return "Anthropic's token arrived, and none of the caller's keys did."
 
     async def the_token_is_reused(self) -> str:
-        before, after = await self.arrival(), await self.arrival()
-        if after.signed_in and not before.signed_in:
-            # The stored token ran out between them, so the second is the first of a new pair.
-            before, after = after, await self.arrival()
-        require(not after.signed_in, "Two calls in a row each signed in.")
-        require(before.credential == after.credential, "Two calls carried different tokens.")
-        return "The second of two calls reused the first one's token."
+        """Repeated for a while, because a token isn't in the cache at once."""
+
+        if self.first is None:
+            raise NotMeasured("The first sign-in wasn't measured, so there's nothing to compare.")
+        for number in range(REUSE_CALLS):
+            if number:
+                await asyncio.sleep(REUSE_PAUSE_SECONDS)
+            sign_in = (await self.arrival()).sign_in
+            if not sign_in.signed_in:
+                require(sign_in.credential in self.used, "It used a token this run never got.")
+                return "A later call used a token that an earlier one had got."
+            self.used.add(sign_in.credential)
+        raise ProofFailed(f"{REUSE_CALLS} calls in a row each signed in.")
 
     # -- signs in again -----------------------------------------------------------------------
 
     async def signs_in_again(self) -> str:
+        """The second of the two billed messages, once every earlier token has expired."""
+
         first = self.first
         if first is None:
             raise NotMeasured("The first sign-in wasn't measured, so there's nothing to compare.")
+        minutes = LONGEST_WAIT_SECONDS // 60
+        if first.lasts is None:
+            raise NotMeasured(
+                "The gateway keeps Anthropic's token for the shortest time it can, which doesn't "
+                "say when the token expires. Use a rule whose tokens last two minutes."
+            )
         if first.lasts > LONGEST_WAIT_SECONDS:
             raise NotMeasured(
                 f"Anthropic's token lasts about {first.lasts} seconds. Use a rule whose tokens "
-                f"last {LONGEST_WAIT_SECONDS // 60} minutes or less."
+                f"last {minutes} minutes or less."
             )
         print(f"Waiting {first.lasts} seconds for Anthropic's token to expire.", flush=True)
         await asyncio.sleep(first.lasts)
-        again = await self.arrival()
+        reply = await self.call(REAL, stream=True)
+        require(reply.status == 200, f"After the token expired, a message got {reply.status}.")
+        # This call's own sign-in, so what Anthropic accepted is the token compared here.
+        again = reply.sign_in()
         require(again.signed_in, "The gateway still used the token it had stored.")
-        require(again.kind == "anthropic", f"The model got a credential of kind {again.kind}.")
-        require(again.credential != first.credential, "Anthropic's expired token arrived again.")
-        counted = await self.call(REAL, COUNT)
-        require(counted.status_code == 200, f"Anthropic answered {counted.status_code} after it.")
+        require(again.credential not in self.used, "An expired token was sent again.")
+        require(
+            tuple(name for name in reply.events if name in STREAM_EVENTS[::2]) == STREAM_EVENTS[::2]
+            and STREAM_EVENTS[1] in reply.events[1:-1],
+            "The streamed answer isn't a whole message.",
+        )
         if again.subject != first.subject:
             raise NotMeasured(
                 "It signed in again, but Azure had given the gateway a new Entra token by then, so "
                 "this doesn't show that one can be used twice."
             )
-        return "The same Entra token got a second Anthropic token, and Anthropic accepted it."
+        return (
+            "The same Entra token got a second Anthropic token, and Anthropic streamed an answer "
+            "to it."
+        )
 
     # -- a rule that doesn't cover the gateway ------------------------------------------------
 
     async def an_uncovered_gateway_is_refused(self) -> str:
-        """The same audience worked just before, so what's refused is the sign-in at Anthropic."""
-
         reply = await self.call(OUTSIDE)
-        require(reply.status_code == 502, f"The call got {reply.status_code}, not 502.")
+        require(reply.status == 502, f"The call got {reply.status}, not 502.")
         require(reply.text == SIGN_IN_REFUSED_BODY, "The 502 has another body than MOSAIC's.")
         told = sorted(
             name
@@ -691,17 +864,25 @@ class Proof:
             if name.startswith("anthropic-") or name in {"request-id", "cf-ray"}
         )
         require(not told, f"Headers of Anthropic's reached the caller: {', '.join(told)}.")
-        again = await self.arrival()
-        require(again.kind == "anthropic", "The covered rule stopped working too.")
+        said = reply.witness()
+        if said.get("step") != 1:
+            raise NotMeasured("The gateway got no token from Entra, so Anthropic was never asked.")
+        if said.get("status") != 401:
+            raise NotMeasured(
+                f"Anthropic answered the sign-in with {said.get('status') or 'nothing'}, not with "
+                "the 401 it gives a token its rule doesn't match."
+            )
+        if self.first is None:
+            raise NotMeasured("The rule that covers the gateway didn't work either.")
         return (
-            "The caller got MOSAIC's 502 and nothing of Anthropic's. The sign-in history in the "
-            "Claude Console says why Anthropic refused it."
+            "Anthropic answered the sign-in with 401. The caller got MOSAIC's 502 and nothing of "
+            "Anthropic's. The sign-in history in the Claude Console says why it was refused."
         )
 
 
-def _as_object(reply: httpx.Response) -> dict[str, Any]:
+def _as_object(reply: Reply) -> dict[str, Any]:
     try:
-        said = reply.json()
+        said = json.loads(reply.text)
     except ValueError:
         said = None
     if not isinstance(said, dict):
@@ -731,12 +912,13 @@ async def measure(
     """Each step in turn. The first sign-in comes before anything else that signs in."""
 
     step, settings = report.step, proof.settings
+    await proof.echo_is_served()
     await step(SIGNS_IN, "Saved", lambda: publish(SEEN))
     require(report.result(SIGNS_IN) == "confirmed", "The policy isn't on the gateway.")
     await step(SIGNS_IN, "System-assigned identity", proof.the_system_identity_signs_in)
     await step(ONLY_TOKEN, "Caller's keys stay behind", proof.only_anthropics_token_arrives)
     await step(ONLY_TOKEN, "Token is reused", proof.the_token_is_reused)
-    if await _worked(report, SIGNS_IN, "Saved as MOSAIC publishes it", lambda: publish(REAL)):
+    if await _worked(report, SIGNS_IN, "Saved for Anthropic", lambda: publish(REAL)):
         await step(SIGNS_IN, "Anthropic answers", proof.anthropic_answers)
         await step(AGAIN, "After the token expires", proof.signs_in_again)
     if settings.other is not None and await _worked(
@@ -771,12 +953,14 @@ async def run(args: argparse.Namespace) -> int:
         origin = str(properties.get("gatewayUrl") or "").rstrip("/")
         require(origin.startswith("https://"), "The gateway's address couldn't be read.")
         sku = (service.get("sku") or {}).get("name")
+        require(gateway_tier(sku) != GatewayTier.CONSUMPTION, NO_CACHE_MESSAGE)
         identity = Identity.of(service)
         require(
             bool(identity.system), "The gateway has no system-assigned identity to sign in with."
         )
         await guard.require_free()
         await fixture.require_untouched_gateway()
+        await fixture.require_private_logs()
         if not args.run:
             both = "a user-assigned one too" if identity.has_user_assigned else "no other"
             print(
@@ -842,6 +1026,7 @@ def settings_from(args: argparse.Namespace) -> Settings:
         )
 
     try:
+        require_federation_audience(args.audience)
         return Settings(
             model=args.model,
             covered=sign_in(args.rule_id),
@@ -850,6 +1035,8 @@ def settings_from(args: argparse.Namespace) -> Settings:
     except SchemaError as error:
         wrong = ", ".join(sorted({str(item["loc"][0]) for item in error.errors()}))
         raise ProofFailed(f"These don't look right: {wrong}. Nothing was changed.") from None
+    except DomainError as error:
+        raise ProofFailed(f"{error.message} Nothing was changed.") from None
 
 
 def _model(text: str) -> str:

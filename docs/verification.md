@@ -331,19 +331,30 @@ changes. It has to show that:
 - a gateway that isn't in the rule gets the `502`, and nothing Anthropic said reaches the caller.
 
 `scripts\verify_keyless_sign_in.py` measures all four. **It hasn't been run**, because it needs an Anthropic
-organization. It writes up to three temporary models with MOSAIC's own policies, calls them, and removes them:
+organization. It writes up to three temporary models, calls them, and removes them:
 
-- one exactly as MOSAIC publishes it, in front of Anthropic. **Two short messages are billed.** Its other calls
-  count tokens, which is free;
+- one in front of Anthropic. **Two short messages are billed, and never more.** Signing in is free;
 - one with the same sign-in, in front of an API on the same gateway that answers with what arrived. It returns
-  the names of the headers, and only the kind and the SHA-256 of the credential, so no token leaves the gateway.
-  Its policy also adds a header to the answer that says which identity signed in;
-- one with a rule that doesn't cover the gateway.
+  the names of the headers and of the address's parameters, and only the kind and the SHA-256 of the credential,
+  so no token leaves the gateway;
+- one with a rule that doesn't cover the gateway. It's in front of that API too, so nothing is billed if the rule
+  covers the gateway after all.
+
+Each has MOSAIC's own policy, plus one header on its answers. It says which identity signed in and which token was
+used, as a SHA-256, or which step of the sign-in failed and the status Anthropic gave. What the gateway sends doesn't
+change.
+
+It needs a gateway:
+
+- on any tier but Consumption, which has no cache to keep a token in;
+- whose log settings for all APIs don't include the `Authorization` header. They would write Anthropic's token to
+  the log. The script reads those settings, refuses such a gateway, and never changes them.
 
 Before you run it, make two rules in the Claude Console with the same issuer and audience:
 
-- one that matches only the gateway's system-assigned object ID, with a token lifetime of **one minute**. The
-  script waits for a token to expire, and doesn't wait longer than ten minutes;
+- one that matches only the gateway's system-assigned object ID, with a token lifetime of **two minutes**. The
+  script waits for a token to expire, and doesn't wait longer than ten minutes. With one minute it can't tell when
+  the token expires, because the gateway keeps a token just as long when Anthropic doesn't say how long it lasts;
 - one that matches some other object ID. Without it, the last check counts as not run.
 
 The script takes IDs only, and no key or token:
@@ -360,6 +371,7 @@ as a pass:
 
 - which identity signs in, on a gateway that has no user-assigned one;
 - signing in again with the same Entra token, if Azure gave the gateway a new one meanwhile;
+- the refusal, if the gateway got no token from Entra, or if Anthropic answered anything but `401`;
 - the first and third checks, if the gateway already held a token for that rule. Wait until that token has
   expired, and run it again.
 

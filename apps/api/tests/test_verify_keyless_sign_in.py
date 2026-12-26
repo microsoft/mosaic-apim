@@ -31,7 +31,13 @@ from json_net import Steps, run_expressions
 from mosaic_api.domain import ApimResourceId
 from mosaic_api.integrations.access_policy import render_governed_policy
 from mosaic_api.integrations.anthropic_federation import SIGN_IN_REFUSED_BODY, TOKEN_URL
-from mosaic_api.integrations.token_exchange import KEEP_VARIABLE, SUBJECT_VARIABLE
+from mosaic_api.integrations.token_exchange import (
+    KEEP_VARIABLE,
+    REPLY_VARIABLE,
+    SUBJECT_VARIABLE,
+    TOKEN_VARIABLE,
+)
+from policy_double import Call, run_policy
 from pydantic import SecretStr
 
 # The pytest console entry point doesn't put the repository root on sys.path.
@@ -69,15 +75,17 @@ def _entra_token(holder: str, number: int) -> str:
 class PretendGateway(httpx.AsyncBaseTransport):
     """Follows the sign-in in the policies the script wrote. ``broken`` names what it gets wrong."""
 
-    def __init__(self, apim: FakeApim, broken: str = "", *, lasts: int = 60) -> None:
+    def __init__(self, apim: FakeApim, broken: str = "", *, lasts: int | None = 120) -> None:
         self.apim, self.broken, self.lasts = apim, broken, lasts
         self.now = 0.0
-        self.cache: dict[str, tuple[str, float]] = {}
+        # A token, when a later call can first find it, and when it leaves the cache.
+        self.cache: dict[str, tuple[str, float, float]] = {}
         # When each of Anthropic's tokens expires, and the Entra tokens it has already traded.
         self.issued: dict[str, float] = {}
         self.traded: list[str] = []
         self.billed = 0
-        self.missing = 2
+        # How often a new API answers as if it weren't there yet.
+        self.missing = {NAMES.echo: 2, **{NAMES.model(kind): 2 for kind in ("real", "seen")}}
 
     async def sleep(self, seconds: float) -> None:
         self.now += seconds
@@ -86,81 +94,177 @@ class PretendGateway(httpx.AsyncBaseTransport):
         value = self.apim.written[f"apis/{name}/policies/policy"]["properties"]["value"]
         return ET.fromstring(value)
 
+    def _operation(self, name: str, path: str) -> str | None:
+        """The operation of a published API that serves this address."""
+
+        prefix = f"apis/{name}/operations/"
+        for key, item in self.apim.written.items():
+            if key.startswith(prefix) and item["properties"]["urlTemplate"] == f"/{path}":
+                return key.removeprefix(prefix)
+        return None
+
+    def _refused(
+        self, name: str, operation: str, request: httpx.Request, body: str
+    ) -> httpx.Response | None:
+        """What MOSAIC's own policy answers, if it doesn't let the call through."""
+
+        value = self.apim.written[f"policyFragments/{name}"]["properties"]["value"]
+        steps, traces = ET.Element("fragment"), []
+        for step in ET.fromstring(value):
+            if step.tag == "trace":
+                traces.append(step)
+            elif step.tag in {"set-variable", "choose"} and step.find("when/rewrite-uri") is None:
+                steps.append(step)
+        # The double stops here, once every check has let the call through.
+        steps.append(traces[-1])
+        query: dict[str, list[str]] = {}
+        for key, value in request.url.params.multi_items():
+            query.setdefault(key, []).append(value)
+        answer = run_policy(
+            steps,
+            Call(
+                subscription=f"{name}-caller",
+                key=request.headers["Ocp-Apim-Subscription-Key"],
+                query=query,
+                headers=dict(request.headers),
+                operation=operation,
+                body=body,
+            ),
+        )
+        return None if answer.allowed else httpx.Response(answer.status, text=answer.body)
+
+    def _ended(self, inbound: ET.Element, step: int, status: int) -> httpx.Response:
+        """The answer the policy gives when that step of the sign-in fails."""
+
+        [answer] = [
+            when.find("return-response")
+            for when in inbound.iter("when")
+            if (when.findtext("trace/message") or "").endswith(f"step={step}")
+        ]
+        assert answer is not None
+        said = answer.find(f"set-header[@name='{proof_module.WITNESS}']/value")
+        assert said is not None and f'"step", {step})' in (said.text or "")
+        text = answer.findtext("set-body") or ""
+        assert text == SIGN_IN_REFUSED_BODY
+        headers = {proof_module.WITNESS: json.dumps({"step": step, "status": status})}
+        if self.broken == "leaks headers":
+            headers["request-id"] = "req_1"
+        if self.broken == "leaks":
+            text = '{"error":"invalid_grant"}'
+        return httpx.Response(502, text=text, headers=headers)
+
     def _exchange(self, inbound: ET.Element) -> tuple[str, dict[str, Any]] | httpx.Response:
         """The token to send and what the witness says, or the answer that ends the call."""
 
         lookup = inbound.find("cache-lookup-value")
         assert lookup is not None
         key = lookup.attrib["key"]
-        token, until = self.cache.get(key, ("", 0.0))
-        if token and (self.now < until or self.broken == "stale") and self.broken != "uncached":
-            return token, {"signedIn": False}
+        token, since, until = self.cache.get(key, ("", 0.0, 0.0))
+        held = since <= self.now < until or self.broken == "stale"
+        if token and held and self.broken != "uncached":
+            return token, {"signedIn": False, "credential": _hash(f"Bearer {token}")}
+        body = inbound.findtext(".//send-request/set-body") or ""
+        covered = RULE in body
+        if not covered and self.broken == "no entra":
+            return self._ended(inbound, 0, 0)
         # Azure gives the same token again for hours.
         number = len(self.traded) if self.broken == "new subject" else 0
         holder = USER_ASSIGNED if self.broken == "other identity" else APIM_PRINCIPAL_ID
         subject = _entra_token(holder, number)
-        body = inbound.findtext(".//send-request/set-body") or ""
         assert inbound.findtext(".//send-request/set-url") == TOKEN_URL
-        refused = RULE not in body or (self.broken == "once" and subject in self.traded)
-        if refused and self.broken != "covers all":
-            headers = {"request-id": "req_1"} if self.broken == "leaks headers" else {}
-            text = '{"error":"invalid_grant"}' if self.broken == "leaks" else SIGN_IN_REFUSED_BODY
-            return httpx.Response(502, text=text, headers=headers)
+        if not covered and self.broken in {"silent", "malformed"}:
+            return self._ended(inbound, 1, 0 if self.broken == "silent" else 400)
+        used_up = self.broken == "once" and subject in self.traded
+        if used_up or not (covered or self.broken == "covers all"):
+            return self._ended(inbound, 1, 401)
         self.traded.append(subject)
         token = f"sk-ant-oat01-{len(self.issued)}"
-        self.issued[token] = self.now + self.lasts
-        keep = max(self.lasts // 2 if self.lasts < 600 else self.lasts - 300, 30)
-        self.cache[key] = (token, self.now + keep)
+        self.issued[token] = self.now + (self.lasts or 3600)
+        lasts = self.lasts or 0
+        keep = max(lasts // 2 if lasts < 600 else lasts - 300, 30)
+        # API Management stores it a moment after the call has gone on.
+        self.cache[key] = (token, self.now + 1.5, self.now + keep)
         return token, {
-            "signedIn": True, "holder": holder, "subject": _hash(subject), "keep": keep,
+            "signedIn": True, "credential": _hash(f"Bearer {token}"), "holder": holder,
+            "subject": _hash(subject), "keep": keep,
         }
 
-    def _anthropic(self, token: str, path: str, sent: dict[str, Any]) -> httpx.Response:
+    def _anthropic(
+        self, token: str, sent: dict[str, Any], headers: dict[str, str]
+    ) -> httpx.Response:
         if self.issued.get(token, 0.0) <= self.now:
-            return httpx.Response(401, json={"type": "error"})
-        if path.endswith("/count_tokens"):
-            return httpx.Response(200, json={"input_tokens": 9})
+            return httpx.Response(401, json={"type": "error"}, headers=headers)
         self.billed += 1
         if self.broken == "no answer":
-            return httpx.Response(200, json={"type": "error"})
-        if sent.get("stream"):
-            return httpx.Response(200, text='event: message_stop\ndata: {"type":"message_stop"}\n')
-        return httpx.Response(200, json={"type": "message", "usage": {"output_tokens": 3}})
+            return httpx.Response(200, json={"type": "error"}, headers=headers)
+        if not sent.get("stream"):
+            message = {"type": "message", "usage": {"output_tokens": 3}}
+            return httpx.Response(200, json=message, headers=headers)
+        events = [
+            "message_start", "ping", "content_block_start", "content_block_delta",
+            "content_block_stop", "message_delta", "message_stop",
+        ]
+        if self.broken == "only the end":
+            events = events[-1:]
+        if self.broken == "cut off":
+            events = events[:-1]
+        if self.broken == "empty":
+            events = ["message_start", "message_delta", "message_stop"]
+        text = "".join(f'event: {name}\ndata: {{"type":"{name}"}}\n\n' for name in events)
+        kind = {"Content-Type": "text/event-stream; charset=utf-8"}
+        return httpx.Response(200, text=text, headers={**headers, **kind})
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         name, _, path = request.url.path.strip("/").partition("/")
-        if self.missing:
-            self.missing -= 1
-            return httpx.Response(404 if self.missing else 401)
-        assert request.headers["Ocp-Apim-Subscription-Key"] == f"key of {name}-caller"
-        policy, sent = self._policy(name), json.loads(await request.aread())
+        body = (await request.aread()).decode()
+        if self.missing.get(name):
+            self.missing[name] -= 1
+            return httpx.Response(404 if self.missing[name] else 401)
+        if name == NAMES.echo:
+            # Called on its own, before anything signs in.
+            assert "authorization" not in request.headers
+            return httpx.Response(200, json={"kind": "none"})
+        policy, sent = self._policy(name), json.loads(body)
         assert sent["model"] == MODEL
+        operation = self._operation(name, path)
+        if operation is None:
+            return httpx.Response(404)
+        refused = self._refused(name, operation, request, body)
+        if refused is not None:
+            return refused
         inbound = policy.find("inbound")
         assert inbound is not None
         signed_in = self._exchange(inbound)
         if isinstance(signed_in, httpx.Response):
             return signed_in
         token, witness = signed_in
+        assert policy.find(f"outbound/set-header[@name='{proof_module.WITNESS}']") is not None
+        said = {proof_module.WITNESS: json.dumps(witness)}
         url = self.apim.written[f"backends/{name}"]["properties"]["url"]
         if url == "https://api.anthropic.com/v1":
-            return self._anthropic(token, path, sent)
+            return self._anthropic(token, sent, said)
         assert url.endswith(f"/{NAMES.echo}/v1")
+        if self.missing[NAMES.echo]:
+            # The gateway has signed in by now, so the first sign-in is spent on this answer.
+            return httpx.Response(404, headers=said)
         credential = f"Bearer {token}"
         if self.broken == "entra":
             credential = f"Bearer {self.traded[-1]}"
+        if self.broken == "swaps":
+            credential = "Bearer sk-ant-oat01-another"
         headers = ["Host", "Content-Type", "Authorization", "anthropic-version"]
         if self.broken == "forwards":
             headers.append("X-Api-Key")
-        assert policy.find(f"outbound/set-header[@name='{proof_module.WITNESS}']") is not None
+        query = request.url.params.keys() if self.broken == "forwards query" else []
         return httpx.Response(
             200,
             json={
                 "kind": "entra" if self.broken == "entra" else "anthropic",
                 "credential": _hash(credential),
                 "headers": headers,
-                "query": request.url.query.decode() if self.broken == "forwards query" else "",
+                "query": list(query),
             },
-            headers={proof_module.WITNESS: json.dumps(witness)},
+            headers=said,
         )
 
 
@@ -189,7 +293,7 @@ async def _run(
     monkeypatch.setattr(proof_module, "ArmClient", lambda _credential: build_arm_client(apim))
     # Its own client only: the fake API Management is called through another.
     calls = SimpleNamespace(
-        AsyncClient=lambda **_options: client, HTTPError=httpx.HTTPError, Response=httpx.Response
+        AsyncClient=lambda **_options: client, HTTPError=httpx.HTTPError, Headers=httpx.Headers
     )
     monkeypatch.setattr(proof_module, "httpx", calls)
     monkeypatch.setattr(proof_module, "asyncio", SimpleNamespace(sleep=gateway.sleep))
@@ -202,7 +306,7 @@ async def _run(
     return code, json.loads(path.read_text(encoding="utf-8"))
 
 
-def _gateway(broken: str = "", *, lasts: int = 60) -> tuple[FakeApim, PretendGateway]:
+def _gateway(broken: str = "", *, lasts: int | None = 120) -> tuple[FakeApim, PretendGateway]:
     apim = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)
     apim.identity = BOTH
     return apim, PretendGateway(apim, broken, lasts=lasts)
@@ -246,12 +350,16 @@ async def test_a_whole_run_confirms_every_check_and_leaves_nothing(
         ("other identity", proof_module.SIGNS_IN, "another identity"),
         ("no answer", proof_module.SIGNS_IN, "isn't a message"),
         ("entra", proof_module.ONLY_TOKEN, "of kind entra"),
+        ("swaps", proof_module.ONLY_TOKEN, "Another token arrived"),
         ("forwards", proof_module.ONLY_TOKEN, "x-api-key"),
-        ("forwards query", proof_module.ONLY_TOKEN, "in the address"),
+        ("forwards query", proof_module.ONLY_TOKEN, "api-key, subscription-key"),
         ("uncached", proof_module.ONLY_TOKEN, "each signed in"),
-        ("once", proof_module.AGAIN, "502"),
-        ("stale", proof_module.AGAIN, "still used the token"),
-        ("covers all", proof_module.NOT_COVERED, "not 502"),
+        ("once", proof_module.AGAIN, "got 502"),
+        ("stale", proof_module.AGAIN, "got 401"),
+        ("only the end", proof_module.AGAIN, "isn't a whole message"),
+        ("cut off", proof_module.AGAIN, "isn't a whole message"),
+        ("empty", proof_module.AGAIN, "isn't a whole message"),
+        ("covers all", proof_module.NOT_COVERED, "got 200, not 502"),
         ("leaks", proof_module.NOT_COVERED, "another body"),
         ("leaks headers", proof_module.NOT_COVERED, "request-id"),
     ],
@@ -267,6 +375,8 @@ async def test_a_gateway_that_gets_one_thing_wrong_fails_its_check(
     failed = [step for step in report["steps"] if step["result"] == "failed"]
     assert any(step["check"] == check and says in step["detail"] for step in failed), failed
     assert _left(apim) == []
+    # Whatever the gateway does, no more is billed than the help says.
+    assert gateway.billed <= 2
 
 
 @pytest.mark.parametrize(
@@ -274,14 +384,21 @@ async def test_a_gateway_that_gets_one_thing_wrong_fails_its_check(
     [
         ("one identity", proof_module.SIGNS_IN, "the only one this gateway has"),
         ("long token", proof_module.AGAIN, "Use a rule whose tokens last"),
+        # Kept for 30 seconds, as one is when Anthropic doesn't say how long it lasts.
+        ("one minute", proof_module.AGAIN, "doesn't say when the token expires"),
+        ("no lifetime", proof_module.AGAIN, "doesn't say when the token expires"),
         ("new subject", proof_module.AGAIN, "a new Entra token"),
+        ("no entra", proof_module.NOT_COVERED, "Anthropic was never asked"),
+        ("silent", proof_module.NOT_COVERED, "with nothing, not with the 401"),
+        ("malformed", proof_module.NOT_COVERED, "with 400, not with the 401"),
         ("no other rule", proof_module.NOT_COVERED, ""),
     ],
 )
 async def test_what_a_run_cant_show_is_not_a_pass_or_a_failure(
     case: str, check: str, says: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    apim, gateway = _gateway(case, lasts=3600 if case == "long token" else 60)
+    lasts = {"long token": 3600, "one minute": 60, "no lifetime": None}
+    apim, gateway = _gateway(case, lasts=lasts.get(case, 120))
     if case == "one identity":
         apim.identity = {"type": "SystemAssigned", "principalId": APIM_PRINCIPAL_ID}
     options = [] if case == "no other rule" else ["--other-rule-id", OTHER_RULE]
@@ -344,8 +461,38 @@ async def test_a_cut_off_run_is_removed_with_only_its_id(monkeypatch: pytest.Mon
     assert _left(apim) == [] and f"namedValues/{guard_module.MARKER}" not in apim.written
 
 
-def test_the_model_that_calls_anthropic_has_exactly_mosaics_policy(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("side", ["frontend", "backend"])
+@pytest.mark.parametrize("options", [[], ["--run"]])
+async def test_a_gateway_that_would_log_the_token_is_refused_before_it_writes(
+    side: str, options: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    apim, _ = _gateway()
+    logged = {"request": {"headers": ["Accept"]}, "response": {"headers": []}}
+    apim.written["diagnostics/applicationinsights"] = {"properties": {side: logged}}
+    monkeypatch.setattr(proof_module, "HeldCredential", _credential)
+    monkeypatch.setattr(proof_module, "ArmClient", lambda _credential: build_arm_client(apim))
+
+    assert await proof_module.run(proof_module.parse(ARGUMENTS)) == 0
+    logged["request"]["headers"].append("AUTHORIZATION")
+    with pytest.raises(proof_module.ProofFailed, match=r"\(applicationinsights\) log the Auth"):
+        await proof_module.run(proof_module.parse([*ARGUMENTS, *options]))
+    assert apim.writes == []
+
+
+async def test_a_gateway_without_a_token_cache_is_refused_before_it_writes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    apim, gateway = _gateway()
+    apim.sku_name = "Consumption"
+
+    with pytest.raises(proof_module.ProofFailed, match="no built-in cache"):
+        await _run(monkeypatch, tmp_path, apim, gateway)
+    assert (apim.writes, gateway.traded) == ([], [])
+
+
+@pytest.mark.parametrize("kind", ["real", "seen", "outside"])
+def test_each_model_has_mosaics_policy_and_one_more_header_on_its_answers(
+    kind: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     rendered = []
 
@@ -354,67 +501,88 @@ def test_the_model_that_calls_anthropic_has_exactly_mosaics_policy(
         return rendered[-1]
 
     monkeypatch.setattr(proof_module, "render_governed_policy", render)
-    settings = proof_module.settings_from(proof_module.parse(ARGUMENTS))
+    settings = proof_module.settings_from(
+        proof_module.parse([*ARGUMENTS, "--other-rule-id", OTHER_RULE])
+    )
 
-    _, real = proof_module.policies(NAMES, settings, proof_module.REAL)
-    assert real == rendered[-1].api_policy_xml
-    _, seen = proof_module.policies(NAMES, settings, proof_module.SEEN)
-    ours, theirs = ET.fromstring(seen), ET.fromstring(rendered[-1].api_policy_xml)
-    outbound = ours.find("outbound")
-    assert outbound is not None
-    # The one difference is a header on the answer, so what was sent is what MOSAIC sends.
-    outbound.remove(outbound[-1])
+    _, written = proof_module.policies(NAMES, settings, kind)
+    ours, theirs = ET.fromstring(written), ET.fromstring(rendered[-1].api_policy_xml)
+    added = f"set-header[@name='{proof_module.WITNESS}']"
+    # On what comes back, and on the answers that end a call. Never on what is sent.
+    assert len(ours.findall(f".//{added}")) == 3
+    assert ours.find(f"inbound/{added}") is None and ours.find(f"backend/{added}") is None
+    for parent in ours.iter():
+        for header in parent.findall(added):
+            parent.remove(header)
     assert ET.canonicalize(ET.tostring(ours), strip_text=True) == ET.canonicalize(
         ET.tostring(theirs), strip_text=True
     )
 
 
 def test_what_the_policies_say_about_a_call_when_they_run_as_csharp(tmp_path: Path) -> None:
-    token = _entra_token(APIM_PRINCIPAL_ID, 7)
-    keep = (KEEP_VARIABLE, "@(30)")
-    witness, arrived = proof_module.WITNESS_EXPRESSION, proof_module.ARRIVED_EXPRESSION
+    subject, token = _entra_token(APIM_PRINCIPAL_ID, 7), "sk-ant-oat01-fictional"
+    keep, witness = (KEEP_VARIABLE, "@(60)"), proof_module.WITNESS_EXPRESSION
+    arrived = proof_module.ARRIVED_EXPRESSION
+    refused = proof_module.REFUSED_EXPRESSION.replace("STEP", "1")
+    got = {TOKEN_VARIABLE: token}
 
-    signed_in, reused, odd, anthropics, entras, none = run_expressions(
+    signed_in, reused, odd, anthropics, entras, none, denied, silent = run_expressions(
         tmp_path,
         [
-            Steps("{}", [keep, ("said", witness)], given={SUBJECT_VARIABLE: token}),
-            Steps("{}", [("said", witness)]),
-            Steps("{}", [keep, ("said", witness)], given={SUBJECT_VARIABLE: "not a token"}),
+            Steps("{}", [keep, ("said", witness)], given={SUBJECT_VARIABLE: subject, **got}),
+            Steps("{}", [("said", witness)], given=got),
+            Steps("{}", [keep, ("said", witness)], given={SUBJECT_VARIABLE: "no token", **got}),
             Steps(
                 "{}",
                 [("said", arrived)],
-                headers={"Authorization": "Bearer sk-ant-oat01-fictional", "X-Other": "value"},
-                query="?beta=true",
+                headers={"Authorization": f"Bearer {token}", "X-Other": "value"},
+                query={"beta": "true", "subscription-key": "a-key"},
             ),
-            Steps("{}", [("said", arrived)], headers={"Authorization": f"Bearer {token}"}),
+            Steps("{}", [("said", arrived)], headers={"Authorization": f"Bearer {subject}"}),
             Steps("{}", [("said", arrived)]),
+            Steps("{}", [("said", refused)], replies={REPLY_VARIABLE: (401, "{}")}),
+            Steps("{}", [("said", refused)]),
         ],
     )
 
+    credential = _hash(f"Bearer {token}")
     assert json.loads(signed_in[-1]) == {
-        "signedIn": True, "holder": APIM_PRINCIPAL_ID, "subject": _hash(token), "keep": 30,
+        "signedIn": True, "credential": credential, "holder": APIM_PRINCIPAL_ID,
+        "subject": _hash(subject), "keep": 60,
     }
-    assert json.loads(reused[-1]) == {"signedIn": False}
+    assert json.loads(reused[-1]) == {"signedIn": False, "credential": credential}
     assert json.loads(odd[-1])["holder"] == ""
     assert json.loads(anthropics[-1]) == {
-        "kind": "anthropic", "credential": _hash("Bearer sk-ant-oat01-fictional"),
-        "headers": ["Authorization", "X-Other"], "query": "?beta=true",
+        "kind": "anthropic", "credential": credential,
+        "headers": ["Authorization", "X-Other"], "query": ["beta", "subscription-key"],
     }
     assert json.loads(entras[-1])["kind"] == "entra"
     assert json.loads(none[-1])["kind"] == "none"
-    # Only digests come back, never a credential.
-    assert not re.search("sk-ant|eyJ", signed_in[-1] + anthropics[-1] + entras[-1])
-
-
-@pytest.mark.parametrize(("keep", "lasts"), [(30, 60), (299, 599), (300, 600), (3300, 3600)])
-def test_how_long_a_token_lasts_is_never_understated(keep: int, lasts: int) -> None:
-    arrival = proof_module.Arrival("anthropic", "", frozenset(), "", True, keep=keep)
-
-    assert lasts <= arrival.lasts <= lasts + 1
+    assert json.loads(denied[-1]) == {"step": 1, "status": 401}
+    assert json.loads(silent[-1]) == {"step": 1, "status": 0}
+    # Only digests and names come back, never a credential.
+    everything = "".join(said[-1] for said in (signed_in, reused, anthropics, entras))
+    assert not re.search("sk-ant|eyJ|a-key", everything)
 
 
 @pytest.mark.parametrize(
-    "wrong", [["--rule-id", "nope"], ["--organization-id", "nope"], ["--audience", "https://a"]]
+    ("keep", "lasts"), [(30, None), (31, 62), (60, 120), (299, 599), (300, 600), (3300, 3600)]
+)
+def test_how_long_a_token_lasts_is_never_understated(keep: int, lasts: int | None) -> None:
+    said = proof_module.SignIn("", True, keep=keep).lasts
+
+    assert said is None if lasts is None else lasts <= said <= lasts + 1
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        ["--rule-id", "nope"],
+        ["--organization-id", "nope"],
+        ["--audience", "https://a"],
+        # It has the right shape, but no other service may be sent a token for it.
+        ["--audience", "api://AzureADTokenExchange"],
+    ],
 )
 def test_settings_mosaic_would_refuse_stop_before_anything_is_read(wrong: list[str]) -> None:
     with pytest.raises(proof_module.ProofFailed, match="Nothing was changed"):
