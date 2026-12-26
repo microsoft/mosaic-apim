@@ -65,10 +65,10 @@ earlier answer says nothing about the time after it.
 **A report can only close access.** It allows two things: recovering a run that was cut off, at once, because
 recovery refuses every call and enables nobody; and unpublishing, after the wait. An apply needs the same proof as
 before. While a report stands, no plan can enable a caller on that gateway, a plan reviewed earlier can't either,
-and connection details are withheld. An apply that's already running can't end with a caller enabled: it looks for a
-report as it records its result, and closes the publication again if there is one. If it records its result first,
-while the report is being made, the report is refused. A run whose process died doesn't hold up a report, because
-recovering it can need one.
+and connection details are withheld. An apply that's already running can't succeed with a caller enabled: it looks for
+a report as it records its result, and closes the publication again if there is one. If it records its result
+first, while the report is being made, the report is refused. A run whose process died doesn't hold up a report,
+because recovering it can need one.
 
 **Reporting again can't shorten the wait.** A second report is refused while one stands. A withdrawn report is
 over, and a new one counts from its own time. Closing and recovering keep their own times either way. An apply

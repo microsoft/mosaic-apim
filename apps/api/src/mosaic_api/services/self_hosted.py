@@ -1087,7 +1087,8 @@ async def recording_access(
         runtime = await repo.get_self_hosted_gateway(tenant_id, applied.runtime_id)
         if runtime is not None and runtime.gone is not None:
             raise ConflictError(
-                "This gateway was reported as gone while the apply ran, so nobody was let in.",
+                "This gateway was reported as gone while the apply ran, so MOSAIC stopped the "
+                "apply to close the publication again.",
                 details={"reason": "goneReported"},
             )
         await keep_lease(repo, tenant_id, scope, owner)
