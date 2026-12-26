@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import mosaic_api.domain as domain
+import mosaic_api.services.gateways as gateways_module
 import pytest
 from aoai_double import FakeCognitiveServices
 from fastapi.testclient import TestClient
@@ -31,14 +32,18 @@ from mosaic_api.domain import (
 from mosaic_api.errors import ConflictError, ValidationError
 from mosaic_api.repositories import InMemoryUsageRollupRepository
 from mosaic_api.services.publishing import DENY_ALL_POLICY
-from mosaic_api.services.runtime_usage import counted_calls
+from mosaic_api.services.runtime_usage import calls_counted, counted_calls
 from mosaic_api.services.self_hosted import (
     GONE_QUIET_PERIOD,
     recorded_evidence,
     refuses_every_call,
     runtime_fingerprint,
 )
-from mosaic_api.usage_telemetry import UsageMetrics, UsageSummary, UsageSummaryEntry
+from mosaic_api.usage_telemetry import (
+    UsageMetrics,
+    UsageSummary,
+    UsageSummaryEntry,
+)
 from pydantic import ValidationError as SchemaError
 from test_governed_lifecycle import ACTOR, PUBLICATION_ENFORCEMENT, USER
 from test_mcp_publishing import ACTOR as MCP_ACTOR
@@ -47,7 +52,7 @@ from test_self_hosted_evidence import CLOSED, EVERYTHING, OTHER_ADMIN, Runtime
 from test_self_hosted_mcp_publishing import DISCOVERY, NATIVE, SERVER, apply_local, local_endpoint
 from test_self_hosted_mcp_publishing import prepare as prepare_mcp
 from test_self_hosted_mcp_publishing import verified as mcp_verified
-from test_self_hosted_publishing import prepare
+from test_self_hosted_publishing import prepare, verified
 
 EDGE = "gateways/plant-edge"
 API = "mosaic-local-chat"
@@ -151,6 +156,36 @@ class Edge(Runtime):
             runtime_target=GatewayRuntimeChoice(kind="selfHosted", runtime_id=self.runtime.id),
         ))
 
+    async def apply_closed(self, publication: Publication) -> None:
+        """Publish another model here that nobody may call yet."""
+
+        self.harness.publication_id = publication.id
+        run = await self.harness.apply()
+        self.harness.publication_id = self.publication_id
+        assert run.status == PublishRunStatus.SUCCEEDED, run.errors
+
+    async def disown_resources(self) -> None:
+        """Record the publication's resources as ones MOSAIC found, not made."""
+
+        stored = await self.publication()
+        await self.harness.gateways.record_publication_state(stored.model_copy(update={
+            "resources": [
+                item.model_copy(update={"created_by_mosaic": False}) for item in stored.resources
+            ],
+        }))
+
+    async def cut_off_an_unpublish(self, monkeypatch: pytest.MonkeyPatch) -> PublishRun:
+        """Stop the process that was removing the publication, partway."""
+
+        async def cut_off(*_args: object, **_kwargs: object) -> None:
+            raise asyncio.CancelledError
+
+        with monkeypatch.context() as patched:
+            patched.setattr(self.harness.service, "_remove", cut_off)
+            run = await self.unpublish()
+        assert run.status == PublishRunStatus.INTERRUPTED
+        return run
+
     async def unpublish(self, publication_id: str | None = None) -> PublishRun:
         service, target = self.harness.service, publication_id or self.publication_id
         plan = await service.plan_unpublish(ACTOR, target)
@@ -160,6 +195,14 @@ class Edge(Runtime):
 
     async def counted(self, at: datetime, api: str = API) -> None:
         await count_call(self.rollups, self.runtime, api, at)
+
+    async def counting_job(self, **state: object) -> None:
+        """Record how the job that counts this gateway's calls last went."""
+
+        await self.rollups.update_rollup_state(
+            ACTOR.tenant_id, self.gateway_id,
+            lambda current: current.model_copy(update=state), self.runtime.id,
+        )
 
     async def interrupt_an_apply(self, monkeypatch: pytest.MonkeyPatch) -> PublishRun:
         """Cut an apply off after it wrote its resources, before anyone was let in."""
@@ -191,6 +234,7 @@ async def edge(clock: Clock) -> Edge:
     harness.service._self_hosted_evidence = recorded_evidence(harness.gateways)
     harness.service._counted_calls = counted_calls(rollups)
     harness.gateway_service._counted_calls = counted_calls(rollups)
+    harness.gateway_service._calls_counted = calls_counted(rollups, running=True)
     harness.publication_id = publication.id
     edge = Edge(harness, gateway.id, registered, publication.id)
     edge.rollups = rollups
@@ -337,6 +381,59 @@ async def test_a_removal_that_stopped_partway_can_be_finished_without_another_wa
     assert run.fence_basis and run.fence_basis.quiet_since == closed_at
 
 
+async def test_a_call_counted_late_is_seen_when_a_stopped_removal_is_tried_again(
+    edge: Edge, clock: Clock
+) -> None:
+    """The gateway's wait started later than this publication's, and mustn't hide the call."""
+
+    second = await edge.add_second_publication()
+    await edge.opened_then_closed()
+    closed_at = (await edge.publication()).last_applied_at
+    assert closed_at is not None
+    clock.advance(hours=10)
+    await edge.apply_closed(second)
+    await edge.report_gone()
+    clock.advance(hours=25)
+    edge.harness.apim.fail_delete(f"backends/{(await edge.publication()).backend_name}")
+    stopped = await edge.unpublish()
+    assert stopped.status == PublishRunStatus.FAILED
+    assert LINK not in edge.harness.apim.written, "it stopped after its link was removed"
+    assert stopped.fence_basis and stopped.fence_basis.closed_at == closed_at
+    other = await edge.harness.service.get_publication(ACTOR, second.id)
+    assert stopped.fence_basis.quiet_since == other.last_applied_at
+    edge.harness.apim.delete_failures.clear()
+
+    await edge.counted(closed_at + timedelta(hours=5))
+    details = await refused(edge.unpublish, "after it was closed", "goneAnswered")
+    assert details["publications"] == [(await edge.publication()).display_name]
+
+    # MOSAIC removed that link itself, so closing the publication again still works.
+    await edge.withdraw()
+    await edge.apply()
+    assert LINK in edge.harness.apim.written
+    await edge.report_gone()
+    clock.advance(hours=25)
+    assert (await edge.unpublish()).status == PublishRunStatus.SUCCEEDED
+
+
+async def test_a_stopped_removal_isnt_stuck_when_the_gateway_resource_goes_too(
+    edge: Edge, clock: Clock
+) -> None:
+    await edge.opened_then_closed()
+    closed_at = (await edge.publication()).last_applied_at
+    assert closed_at is not None
+    clock.advance(hours=10)
+    await edge.report_gone()
+    clock.advance(hours=25)
+    edge.harness.apim.fail_delete(f"backends/{(await edge.publication()).backend_name}")
+    assert (await edge.unpublish()).status == PublishRunStatus.FAILED
+    edge.harness.apim.delete_failures.clear()
+    await edge.counted(closed_at + timedelta(hours=5))
+    edge.harness.apim.delete_self_hosted("plant-edge")
+    run = await edge.unpublish()
+    assert run.status == PublishRunStatus.SUCCEEDED, run.errors
+
+
 async def test_a_new_report_doesnt_reuse_the_wait_an_earlier_one_passed(
     edge: Edge, clock: Clock
 ) -> None:
@@ -391,6 +488,33 @@ async def test_a_gateway_with_an_enabled_caller_cant_be_reported(edge: Edge) -> 
     details = await refused(edge.report_gone, "still allows callers", "goneCallersEnabled")
     assert details["publications"] == [(await edge.publication()).display_name]
     assert (await edge.record_now()).gone is None
+
+
+async def test_callers_let_in_by_resources_mosaic_didnt_create_count_too(edge: Edge) -> None:
+    second = await edge.add_second_publication()
+    await edge.open_to_me()
+    await edge.apply_closed(second)
+    await edge.disown_resources()
+    details = await refused(edge.report_gone, "still allows callers", "goneCallersEnabled")
+    assert details["publications"] == [(await edge.publication()).display_name]
+    assert (await edge.record_now()).gone is None
+
+
+async def test_closing_what_mosaic_didnt_create_starts_the_gateways_wait_too(
+    edge: Edge, clock: Clock
+) -> None:
+    second = await edge.add_second_publication()
+    await edge.open_to_me()
+    await edge.apply_closed(second)
+    clock.advance(hours=20)
+    await edge.close()
+    closed_at = (await edge.publication()).last_applied_at
+    await edge.disown_resources()
+    await edge.report_gone()
+    clock.advance(hours=5)
+    details = await refused(lambda: edge.unpublish(second.id), "until .* UTC", "goneWaiting")
+    assert closed_at is not None
+    assert datetime.fromisoformat(details["readyAt"]) == closed_at + timedelta(hours=24)
 
 
 async def test_the_report_has_to_name_the_gateway_and_say_no_copy_runs(edge: Edge) -> None:
@@ -609,6 +733,42 @@ async def test_a_proof_run_is_used_when_there_is_one(edge: Edge, clock: Clock) -
     assert run.fence_basis.declared_at is None and run.fence_basis.quiet_since is None
 
 
+async def test_the_run_says_what_allowed_it_when_it_started_removing(
+    edge: Edge, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A proof run can arrive between the request and the first removal."""
+
+    await edge.opened_then_closed()
+    await edge.report_gone()
+    clock.advance(hours=25)
+    service = edge.harness.service
+    start = service._run_unpublish
+
+    async def proven_first(*args: Any, **kwargs: Any) -> None:
+        service._self_hosted_evidence = verified
+        await start(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_run_unpublish", proven_first)
+    run = await edge.unpublish()
+    assert run.status == PublishRunStatus.SUCCEEDED, run.errors
+    assert run.fence_basis and run.fence_basis.basis == "proofRun"
+
+
+async def test_without_a_report_a_run_is_stored_as_it_always_was(
+    edge: Edge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """So an older MOSAIC still reads the history of a gateway nobody reported."""
+
+    await edge.opened_then_closed()
+    edge.harness.service._self_hosted_evidence = verified
+    recovered = await edge.recover(await edge.cut_off_an_unpublish(monkeypatch))
+    done = await edge.unpublish()
+    assert done.status == PublishRunStatus.SUCCEEDED, done.errors
+    for run in (recovered, done):
+        assert run.fence_basis is None
+        assert "fenceBasis" not in run.model_dump(mode="json", by_alias=True)
+
+
 # -- a report opens nothing ----------------------------------------------------------------------
 
 
@@ -667,6 +827,52 @@ async def test_a_report_made_while_an_apply_runs_stops_it_letting_anyone_in(
     assert refuses_every_call(
         edge.harness.apim.written[f"apis/{API}/policies/policy"]["properties"]["value"]
     )
+
+
+async def test_a_report_made_as_an_apply_finishes_stops_it_letting_anyone_in(
+    edge: Edge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The apply has passed its last look at the gateway, and only has its result to record."""
+
+    await edge.apply()
+    await edge.record(CLOSED)
+    await edge.harness.grant(ACTOR.object_id)
+    service = edge.harness.service
+    finish = service._finish_success
+
+    async def report_then_finish(*args: Any, **kwargs: Any) -> None:
+        await edge.report_gone()
+        await finish(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_finish_success", report_then_finish)
+    run = await edge.harness.apply()
+    assert run.status == PublishRunStatus.FAILED
+    assert "reported as gone" in run.errors[0]
+    applied = (await edge.publication()).applied_access
+    assert applied is None or not any(grant.enabled for grant in applied.grants)
+    assert refuses_every_call(
+        edge.harness.apim.written[f"apis/{API}/policies/policy"]["properties"]["value"]
+    )
+
+
+async def test_an_apply_that_finishes_during_a_report_refuses_it(
+    edge: Edge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await edge.opened_then_closed()
+    mine = (await edge.harness.grants.list_entitlements(ACTOR))[0]
+    await edge.harness.grants.update_entitlement(ACTOR, mine.id, EntitlementUpdate(enabled=True))
+    review = gateways_module.review_gone
+
+    async def review_then_apply(*args: Any, **kwargs: Any) -> Any:
+        found = await review(*args, **kwargs)
+        await edge.apply()
+        return found
+
+    with monkeypatch.context() as patched:
+        patched.setattr(gateways_module, "review_gone", review_then_apply)
+        await refused(edge.report_gone, "while it was being reported", "goneRunActive")
+    assert (await edge.record_now()).gone is None
+    await refused(edge.report_gone, "still allows callers", "goneCallersEnabled")
 
 
 async def test_without_a_report_a_deleted_gateway_resource_still_stops_an_unpublish(
@@ -751,6 +957,60 @@ async def test_a_report_lets_recovery_close_an_interrupted_apply_at_once(
     assert datetime.fromisoformat(details["readyAt"]) == ready
     clock.advance(hours=25)
     assert (await edge.unpublish()).status == PublishRunStatus.SUCCEEDED
+
+
+async def test_recovering_a_removal_keeps_what_allowed_it_and_the_wait_it_passed(
+    edge: Edge, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await edge.opened_then_closed()
+    closed_at = (await edge.publication()).last_applied_at
+    await edge.report_gone()
+    clock.advance(hours=25)
+    run = await edge.cut_off_an_unpublish(monkeypatch)
+    allowed = run.fence_basis
+    assert allowed and allowed.quiet_since == allowed.closed_at == closed_at
+    recovered = await edge.recover(run)
+    assert recovered.fence_basis == allowed
+    done = await edge.unpublish()
+    assert done.status == PublishRunStatus.SUCCEEDED, done.errors
+    assert done.fence_basis == allowed
+
+
+async def test_recovering_a_removal_still_needs_a_report_that_stands(
+    edge: Edge, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await edge.opened_then_closed()
+    await edge.report_gone()
+    clock.advance(hours=25)
+    run = await edge.cut_off_an_unpublish(monkeypatch)
+    await edge.withdraw()
+    await refused(lambda: edge.recover(run), "not confirmed fenced", "localGatewayNotFenced")
+    await edge.report_gone()
+    recovered = await edge.recover(run)
+    assert recovered.fence_basis == run.fence_basis and recovered.completed_at
+    details = await refused(edge.unpublish, "until .* UTC", "goneWaiting")
+    ready = recovered.completed_at + timedelta(hours=24)
+    assert datetime.fromisoformat(details["readyAt"]) == ready
+
+
+async def test_a_call_counted_as_recovery_reads_stops_it_before_it_writes(
+    edge: Edge, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = await edge.interrupt_an_apply(monkeypatch)
+    clock.advance(minutes=1)
+    await edge.report_gone()
+    clock.advance(minutes=1)
+    service = edge.harness.service
+    exists = service._exists
+
+    async def called_while_reading(*args: Any, **kwargs: Any) -> bool:
+        await edge.counted(utc_now())
+        return await exists(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_exists", called_while_reading)
+    written = list(edge.harness.apim.writes)
+    await refused(lambda: edge.recover(run), "no longer counts", "goneReportVoided")
+    assert edge.harness.apim.writes == written
 
 
 async def test_a_run_whose_process_died_can_be_recovered_after_a_report(
@@ -1021,6 +1281,113 @@ async def test_a_report_lets_recovery_close_an_interrupted_mcp_apply(
     assert done.status == PublishRunStatus.SUCCEEDED, done.errors
 
 
+async def test_a_report_made_as_an_mcp_apply_finishes_stops_it_letting_anyone_in(
+    mcp: McpEdge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = mcp.harness.service
+    publication_id = await mcp.publish()
+    server = (await mcp.publication(publication_id)).mcp_server_id
+    person = await mcp.harness.principal("caller", USER)
+    await mcp.harness.entitlement("grant", "user", person.id, server)
+    service._self_hosted_evidence = mcp_verified
+    finish = service._finish_success
+
+    async def report_then_finish(*args: Any, **kwargs: Any) -> None:
+        await mcp.report_gone()
+        await finish(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_finish_success", report_then_finish)
+    plan = await service.plan(MCP_ACTOR, publication_id)
+    run = await service.apply(MCP_ACTOR, publication_id, plan.id)
+    await service.wait_for_idle()
+    run = await service.get_run(MCP_ACTOR, publication_id, run.id)
+    assert run.status == PublishRunStatus.FAILED
+    assert "reported as gone" in run.errors[0]
+    applied = (await mcp.publication(publication_id)).applied_access
+    assert applied is None or not any(grant.enabled for grant in applied.grants)
+    assert refuses_every_call(
+        mcp.harness.apim.written[f"apis/{SERVER}/policies/policy"]["properties"]["value"]
+    )
+
+
+async def test_recovering_an_mcp_removal_keeps_what_allowed_it(
+    mcp: McpEdge, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = mcp.harness.service
+    publication_id = await mcp.publish()
+    closed_at = (await mcp.publication(publication_id)).last_applied_at
+    await mcp.report_gone()
+    clock.advance(hours=25)
+
+    async def cut_off(*_args: object, **_kwargs: object) -> bool:
+        raise asyncio.CancelledError
+
+    with monkeypatch.context() as patched:
+        patched.setattr(service, "_remove", cut_off)
+        run = await mcp.unpublish(publication_id)
+    assert run.status == PublishRunStatus.INTERRUPTED and run.fence_basis
+    assert run.fence_basis.quiet_since == run.fence_basis.closed_at == closed_at
+    recovered = await service.recover_interrupted(
+        MCP_ACTOR, publication_id, run_id=run.id, confirm_quiesced=True
+    )
+    assert recovered.fence_basis == run.fence_basis
+    done = await mcp.unpublish(publication_id)
+    assert done.status == PublishRunStatus.SUCCEEDED, done.errors
+
+
+async def test_a_call_counted_as_an_mcp_recovery_reads_stops_it_before_it_writes(
+    mcp: McpEdge, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = mcp.harness.service
+    publication_id = await mcp.publish()
+    api_name = (await mcp.publication(publication_id)).api_name
+    reported = await mcp.report_gone()
+    clock.advance(hours=25)
+
+    async def cut_off(*_args: object, **_kwargs: object) -> bool:
+        raise asyncio.CancelledError
+
+    with monkeypatch.context() as patched:
+        patched.setattr(service, "_remove", cut_off)
+        run = await mcp.unpublish(publication_id)
+    assert run.status == PublishRunStatus.INTERRUPTED
+    check = service._require_fence
+
+    async def called_after_the_check(*args: Any, **kwargs: Any) -> Any:
+        basis = await check(*args, **kwargs)
+        await count_call(mcp.rollups, reported, api_name, utc_now())
+        return basis
+
+    monkeypatch.setattr(service, "_require_fence", called_after_the_check)
+    written = list(mcp.harness.apim.writes)
+    await refused(
+        lambda: service.recover_interrupted(
+            MCP_ACTOR, publication_id, run_id=run.id, confirm_quiesced=True
+        ),
+        "no longer counts", "goneReportVoided",
+    )
+    assert mcp.harness.apim.writes == written
+
+
+async def test_an_mcp_run_says_what_allowed_it_when_it_started_removing(
+    mcp: McpEdge, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = mcp.harness.service
+    publication_id = await mcp.publish()
+    await mcp.report_gone()
+    clock.advance(hours=25)
+    start = service._run_unpublish
+
+    async def proven_first(*args: Any, **kwargs: Any) -> None:
+        service._self_hosted_evidence = mcp_verified
+        await start(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_run_unpublish", proven_first)
+    run = await mcp.unpublish(publication_id)
+    assert run.status == PublishRunStatus.SUCCEEDED, run.errors
+    assert run.fence_basis and run.fence_basis.basis == "proofRun"
+
+
 async def test_no_mcp_caller_can_be_let_in_while_a_report_stands(mcp: McpEdge) -> None:
     publication_id = await mcp.publish()
     await mcp.report_gone()
@@ -1053,6 +1420,7 @@ async def test_the_audit_says_what_was_stated_and_what_mosaic_checked(
     records[edge.runtime.id] = records[edge.runtime.id].model_copy(update={
         "usage_source": SelfHostedUsageSource(resource_id=INSIGHTS, set_at=utc_now()),
     })
+    await edge.counting_job(last_run_at=utc_now(), last_success_at=utc_now())
     reported = await edge.report_gone()
     await edge.withdraw()
     marked, withdrawn = [
@@ -1082,6 +1450,39 @@ async def test_the_audit_says_what_was_stated_and_what_mosaic_checked(
         "gatewayName": "plant-edge", "declaredBy": ACTOR.object_id,
         "declaredAt": reported.gone.declared_at.isoformat(),
     }
+
+
+@pytest.mark.parametrize(
+    ("running", "chosen", "state", "expected"),
+    [
+        (True, True, {"last_run_at": 1, "last_success_at": 1}, True),
+        (False, True, {"last_run_at": 1, "last_success_at": 1}, False),
+        (True, False, {"last_run_at": 1, "last_success_at": 1}, False),
+        (True, True, None, False),
+        (True, True, {}, False),
+        (
+            True, True,
+            {"last_run_at": 2, "last_success_at": 1, "last_error_at": 2, "last_error": "Denied"},
+            False,
+        ),
+    ],
+    ids=["counted", "jobOff", "notChosen", "neverRead", "notReadYet", "failing"],
+)
+async def test_calls_count_only_while_the_job_reads_them(
+    edge: Edge, running: bool, chosen: bool, state: dict[str, Any] | None, expected: bool
+) -> None:
+    """Choosing where to count from doesn't mean that a call would be seen."""
+
+    runtime = edge.runtime.model_copy(update={
+        "usage_source": SelfHostedUsageSource(resource_id=INSIGHTS, set_at=utc_now())
+        if chosen else None,
+    })
+    if state is not None:
+        await edge.counting_job(**{
+            key: utc_now() - timedelta(minutes=5 - value) if isinstance(value, int) else value
+            for key, value in state.items()
+        })
+    assert await calls_counted(edge.rollups, running=running)(runtime) is expected
 
 
 async def test_a_report_leaves_stored_records_and_the_measured_gateway_as_they_were(

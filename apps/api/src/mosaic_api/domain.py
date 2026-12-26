@@ -5513,8 +5513,10 @@ class PublishFenceBasis(MosaicModel):
     basis: Literal["proofRun", "markedGone"]
     declared_at: datetime | None = Field(default=None, exclude_if=_unset)
     declared_by: str | None = Field(default=None, exclude_if=_unset)
-    # What the quiet period was counted from. A recovery doesn't wait for one.
+    # What the gateway's quiet period was counted from. A recovery doesn't wait for one.
     quiet_since: datetime | None = Field(default=None, exclude_if=_unset)
+    # When this publication itself was last shut to everyone. It can be earlier than that.
+    closed_at: datetime | None = Field(default=None, exclude_if=_unset)
 
 
 class PublishRun(Entity):
@@ -5541,7 +5543,8 @@ class PublishRun(Entity):
     mcp_access_snapshot: McpAccessSnapshot | None = None
     pool_access_snapshot: PoolAccessSnapshot | None = None
     runtime_snapshot: AppliedSelfHostedRuntime | None = Field(default=None, exclude_if=_unset)
-    # Only on an unpublish from a self-hosted gateway, or a run recovered on one.
+    # What allowed an unpublish, or the recovery of another run, while its self-hosted gateway was
+    # reported as gone. Unset without a report: only a proof run can have allowed it then.
     fence_basis: PublishFenceBasis | None = Field(default=None, exclude_if=_unset)
 
 

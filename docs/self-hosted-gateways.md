@@ -222,10 +222,10 @@ There's no page for this in the console yet, so steps 2 and 4 use MOSAIC's own A
 The 24 hours count from when the last of its publications was closed or recovered. If the gateway was deleted from
 API Management without being closed first, they count from your report.
 
-**MOSAIC refuses the report** while a caller is still enabled, or if a proof run or a counted call shows that the
-runtime was running after you closed it. A refused call counts too. If it's gone now, apply again with every grant
-disabled, and the wait starts again. The same signs, or an apply, end a report you already made: withdraw it, with
-`DELETE` on the same address, and report again.
+**MOSAIC refuses the report** while a caller is still enabled, if a run starts or finishes while you're reporting, or
+if a proof run or a counted call shows that the runtime was running after you closed it. A refused call counts too.
+If it's gone now, apply again with every grant disabled, and the wait starts again. The same signs, or an apply, end
+a report you already made: withdraw it, with `DELETE` on the same address, and report again.
 
 **What MOSAIC can't check.** Calls only count as a sign if you [count the runtime's usage](#count-its-usage). A
 runtime that has lost contact with Azure can't send them. So if you're not sure:

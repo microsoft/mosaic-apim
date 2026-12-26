@@ -152,6 +152,7 @@ from mosaic_api.services.self_hosted import (
     matching_binding,
     policy_limits,
     qualify,
+    recording_access,
     require_fenced_or_gone,
     require_runtime,
     runtime_fingerprint,
@@ -1182,9 +1183,11 @@ class McpPublishingService:
         if self_hosted:
             resources = await self._recover_discovery_resources(publication, client, run)
             publication = publication.model_copy(update={"resources": resources})
-        runtime, run.fence_basis = await self._teardown_runtime(
+        runtime, basis = await self._teardown_runtime(
             publication, gateway, client, recovering=True
         )
+        # An unpublish keeps what allowed it, and with that the wait it already passed.
+        run.fence_basis = run.fence_basis or basis
         for step in run.steps:
             if step.kind in _EXACT_KINDS:
                 if runtime is None:
@@ -1216,6 +1219,13 @@ class McpPublishingService:
                 )
         actual = publication.model_copy(update={"resources": resources})
         journal = self._recovery_journal(actual, writer, run, list(run.steps), resources)
+        if runtime is not None and publication.runtime_target is not None:
+            # Reading what's there took a while, so look again before callers are denied.
+            await self._require_fence(
+                publication, client,
+                await require_runtime(self._repository, gateway, publication.runtime_target),
+                recovering=True,
+            )
         denied, errors = await self._establish_deny(actual, client, writer, journal)
         if not denied:
             await self._interrupted(
@@ -3151,7 +3161,8 @@ class McpPublishingService:
         )
         try:
             await self._assert_lock(publication, run)
-            runtime, _ = await self._teardown_runtime(publication, gateway, client)
+            # A proof run can expire, or arrive, after the request was accepted.
+            runtime, run.fence_basis = await self._teardown_runtime(publication, gateway, client)
             denied, guard_errors = await self._establish_deny(publication, client, writer)
             errors.extend(guard_errors)
             if not denied:
@@ -3246,7 +3257,7 @@ class McpPublishingService:
     async def _require_fence(
         self, publication: McpPublication, client: ApimClient, runtime: SelfHostedGateway, *,
         recovering: bool = False,
-    ) -> PublishFenceBasis:
+    ) -> PublishFenceBasis | None:
         return await require_fenced_or_gone(
             self._repository, self._self_hosted_evidence, self._counted_calls, client,
             publication, runtime, recovering=recovering,
@@ -3385,17 +3396,18 @@ class McpPublishingService:
                          and result.name == MCP_METADATA_API_NAME)
             ],
         )
-        await self._record_state(
-            publication,
-            status=PublicationStatus.PUBLISHED,
-            resources=resources,
-            run_id=run.id,
-            error=None,
-            applied=True,
-            access_snapshot=access_snapshot,
-            access_state="applied",
-            applied_runtime=run.runtime_snapshot,
-        )
+        async with recording_access(self._repository, publication, run.runtime_snapshot):
+            await self._record_state(
+                publication,
+                status=PublicationStatus.PUBLISHED,
+                resources=resources,
+                run_id=run.id,
+                error=None,
+                applied=True,
+                access_snapshot=access_snapshot,
+                access_state="applied",
+                applied_runtime=run.runtime_snapshot,
+            )
         await self._project_bindings(publication, access_snapshot, run)
         gateway = await self._repository.get_gateway(publication.tenant_id, publication.gateway_id)
         current = await self._repository.get_mcp_publication(publication.tenant_id, publication.id)

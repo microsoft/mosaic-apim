@@ -105,12 +105,15 @@ from mosaic_api.services.model_access import (
 from mosaic_api.services.policy_capabilities import resolve_resource_policy_capabilities
 from mosaic_api.services.self_hosted import (
     GONE_QUIET_PERIOD,
+    CallsCounted,
     CountedCalls,
+    access_records,
     child_candidate,
     evidence_record,
     ingress_origin,
     publication_evidence,
     recorded_evidence,
+    recording_gone,
     refuse_unless_shut,
     review_gone,
     runtime_publications,
@@ -162,10 +165,12 @@ class GatewayService:
         connection_validator: ConnectionValidator | None = None,
         endpoint_repository: ModelEndpointRepository | None = None,
         counted_calls: CountedCalls | None = None,
+        calls_counted: CallsCounted | None = None,
     ) -> None:
         self._repository = repository
         # None only in tests that count no usage from self-hosted gateways.
         self._counted_calls = counted_calls
+        self._calls_counted = calls_counted
         # None only in tests that register no self-hosted model servers.
         self._endpoints = endpoint_repository
         self._client_factory = client_factory
@@ -356,6 +361,7 @@ class GatewayService:
                     "API Management still has this gateway. Check that the Azure portal shows no "
                     "connected instance of it, and say so, before you report it as gone."
                 )
+            before = await access_records(self._repository, runtime)
             now = utc_now()
             review = await review_gone(self._repository, client, self._counted_calls, runtime, now)
             refuse_unless_shut(review)
@@ -368,25 +374,27 @@ class GatewayService:
             )
             reported = runtime.model_copy(update={"gone": gone})
             proof, call = review.last_proof_run, review.last_counted_call
-            await self._repository.save_self_hosted_gateway(reported, self._audit(
-                actor, "gateway.runtimeMarkedGone", runtime.id, details={
-                    "gatewayName": runtime.gateway_name,
-                    "cause": gone.cause,
-                    "statements": gone.statements,
-                    "gatewayInApim": present,
-                    "publications": [
-                        {
-                            "publicationId": wait.publication.id, "state": wait.state,
-                            "since": wait.since.isoformat() if wait.since else None,
-                        }
-                        for wait in review.waits
-                    ],
-                    "lastProofRunAt": proof.isoformat() if proof else None,
-                    "callsCounted": runtime.usage_source is not None,
-                    "lastCountedCallAt": call.isoformat() if call else None,
-                    "quietHours": int(GONE_QUIET_PERIOD.total_seconds() // 3600),
-                },
-            ))
+            audit = self._audit(actor, "gateway.runtimeMarkedGone", runtime.id, details={
+                "gatewayName": runtime.gateway_name,
+                "cause": gone.cause,
+                "statements": gone.statements,
+                "gatewayInApim": present,
+                "publications": [
+                    {
+                        "publicationId": wait.publication.id, "state": wait.state,
+                        "since": wait.since.isoformat() if wait.since else None,
+                    }
+                    for wait in review.waits
+                ],
+                "lastProofRunAt": proof.isoformat() if proof else None,
+                "callsCounted": (
+                    self._calls_counted is not None and await self._calls_counted(runtime)
+                ),
+                "lastCountedCallAt": call.isoformat() if call else None,
+                "quietHours": int(GONE_QUIET_PERIOD.total_seconds() // 3600),
+            })
+            async with recording_gone(self._repository, runtime, before):
+                await self._repository.save_self_hosted_gateway(reported, audit)
             return reported
 
     async def withdraw_self_hosted_gone(

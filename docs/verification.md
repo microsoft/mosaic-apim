@@ -619,9 +619,12 @@ if API Management answers that the link isn't there, instead of with an error.
 | Check | What has to happen once the gateway is deleted |
 | --- | --- |
 | `linkGone` | Reading the gateway's links says there are none |
-| `removalAccepted` | Removing the link is accepted |
 | `apiStays` | The API is still there, for MOSAIC to remove |
 | `madeAgainIsEmpty` | A new gateway with the same name has no link to the API |
+| `removalAccepted` | With that gateway deleted too, removing the link is accepted |
+
+The removal comes last. Any earlier, it would clear a link that API Management had kept, and `madeAgainIsEmpty`
+would pass when it shouldn't.
 
 It adds one self-hosted gateway and one API, both named `mosaic-proof-deleted-gateway`, and deletes them. The
 gateway is only an entry in API Management: nothing runs anywhere, and no model or API is called. It refuses to

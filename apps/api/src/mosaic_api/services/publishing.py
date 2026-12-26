@@ -231,6 +231,7 @@ from mosaic_api.services.self_hosted import (
     missing_evidence,
     policy_limits,
     qualify,
+    recording_access,
     refuses_every_call,
     require_chat_profile,
     require_fenced_or_gone,
@@ -2998,7 +2999,7 @@ class PublishingService:
     async def _require_fence(
         self, publication: Publication, client: ApimClient, runtime: SelfHostedGateway, *,
         recovering: bool = False,
-    ) -> PublishFenceBasis:
+    ) -> PublishFenceBasis | None:
         return await require_fenced_or_gone(
             self._repository, self._self_hosted_evidence, self._counted_calls, client,
             publication, runtime, recovering=recovering,
@@ -4306,7 +4307,8 @@ class PublishingService:
                         self._repository, gateway, publication.runtime_target
                     )
                     await self._reject_foreign_links(publication, gateway, runtime, client)
-                    await self._require_fence(publication, client, runtime)
+                    # A proof run can expire, or arrive, after the request was accepted.
+                    run.fence_basis = await self._require_fence(publication, client, runtime)
                     await self._check_chat_operations(publication, client, remaining)
                     marker = await client.get_named_value(binding_name(publication))
                     if marker is not None and not matching_binding(
@@ -4529,17 +4531,18 @@ class PublishingService:
                 and not is_blocked_list(result.kind, result.name)
             ],
         )
-        await self._record_state(
-            publication,
-            status=PublicationStatus.PUBLISHED,
-            resources=resources,
-            run_id=run.id,
-            error=None,
-            applied=True,
-            access_snapshot=access_snapshot,
-            access_state="applied" if access_snapshot else None,
-            applied_runtime=run.runtime_snapshot,
-        )
+        async with recording_access(self._repository, publication, run.runtime_snapshot):
+            await self._record_state(
+                publication,
+                status=PublicationStatus.PUBLISHED,
+                resources=resources,
+                run_id=run.id,
+                error=None,
+                applied=True,
+                access_snapshot=access_snapshot,
+                access_state="applied" if access_snapshot else None,
+                applied_runtime=run.runtime_snapshot,
+            )
         current = await self._repository.get_publication(publication.tenant_id, publication.id)
         if current is None:
             raise ConflictError("The publication disappeared while applying")
@@ -4993,9 +4996,9 @@ class PublishingService:
             runtime = await require_runtime(
                 self._repository, gateway, publication.runtime_target
             )
-            run.fence_basis = await self._require_fence(
-                publication, client, runtime, recovering=True
-            )
+            basis = await self._require_fence(publication, client, runtime, recovering=True)
+            # An unpublish keeps what allowed it, and with that the wait it already passed.
+            run.fence_basis = run.fence_basis or basis
         # A visible resource never resolves an unconfirmed association or binding create.
         resources = list(publication.resources)
         for step in run.steps:
@@ -5051,6 +5054,13 @@ class PublishingService:
         recovery_steps = list(run.steps)
         if governed:
             journal = self._recovery_journal(actual, writer, run, recovery_steps, resources)
+            if runtime is not None and publication.runtime_target is not None:
+                # Reading what's there took a while, so look again before anything is written.
+                await self._require_fence(
+                    publication, client,
+                    await require_runtime(self._repository, gateway, publication.runtime_target),
+                    recovering=True,
+                )
             denied, errors = await self._establish_deny(actual, client, writer, journal)
             errors.extend(await self._suspend_owned_subscriptions(actual, client, writer, journal))
             if not denied or errors:

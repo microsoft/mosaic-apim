@@ -4,7 +4,8 @@ import hashlib
 import json
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Literal, cast
@@ -27,6 +28,7 @@ from mosaic_api.domain import (
     ModelProvider,
     Publication,
     PublicationStatus,
+    PublishedResourceKind,
     PublishFenceBasis,
     PublishRun,
     PublishRunStatus,
@@ -53,6 +55,7 @@ from mosaic_api.integrations.apim.client import (
 )
 from mosaic_api.integrations.private_hosts import PrivateAddress, admit_private_chat_url
 from mosaic_api.repositories import GatewayRepository
+from mosaic_api.services.model_access import keep_lease, scope_lease
 
 SELF_HOSTED_IMAGE = "2.13.2"
 # Version 2 added the traces and token metric MOSAIC counts usage from. See ADR 0044.
@@ -794,6 +797,8 @@ async def require_fenced_ingress(
 
 # When a self-hosted gateway last had a call counted, by lowercased API name, from a day on.
 CountedCalls = Callable[[SelfHostedGateway, datetime], Awaitable[Mapping[str, datetime]]]
+# Whether a self-hosted gateway's calls are being counted, so a call would show it's running.
+CallsCounted = Callable[[SelfHostedGateway], Awaitable[bool]]
 WaitState = Literal["closed", "recovered", "notAttached", "enabled", "answered", "interrupted",
                     "running"]
 
@@ -847,10 +852,11 @@ def _wait(
     if publication.access_state == "unknown":
         return PublicationWait(publication, "interrupted")
     basis = run.fence_basis if run is not None else None
-    if basis is not None and basis.quiet_since and basis.declared_at == declared_at:
+    if basis is not None and basis.closed_at and basis.declared_at == declared_at:
         # An unpublish this same report allowed. It only takes access away, so one that stopped
-        # partway, or is still going, doesn't start the wait again.
-        return PublicationWait(publication, "closed", basis.quiet_since)
+        # partway, or is still going, doesn't start the wait again. It keeps its own start: the
+        # gateway's may be later, and would hide a call that was counted late.
+        return PublicationWait(publication, "closed", basis.closed_at)
     if publication.access_state == "applying" or publication.status == PublicationStatus.APPLYING:
         return PublicationWait(publication, "running")
     if serves_callers(publication.applied_access):
@@ -864,6 +870,22 @@ def _wait(
         return PublicationWait(publication, "enabled")
     recovered = run is not None and run.status == PublishRunStatus.INTERRUPTED
     return PublicationWait(publication, "recovered" if recovered else "closed", since)
+
+
+async def _cant_be_closed(
+    client: ApimClient, runtime: SelfHostedGateway, publication: Publication | McpPublication
+) -> bool:
+    """Whether API Management lost the link that another apply would need to close it again.
+
+    An apply makes a link again only if MOSAIC removed it, so it's no longer on record, and only
+    while the gateway is there to link to.
+    """
+
+    if await client.get_gateway_api(runtime.gateway_name, publication.api_name) is not None:
+        return False
+    return any(
+        item.kind == PublishedResourceKind.GATEWAY_API for item in publication.resources
+    ) or await client.get_self_hosted_gateway(runtime.gateway_name) is None
 
 
 async def review_gone(
@@ -889,9 +911,9 @@ async def review_gone(
         )
         if run is not None and run.fence_basis is None and run.started_at > declared_at:
             applied = item.display_name
-        wait = _wait(item, run, declared_at)
-        if item.created_resources() or wait.state in {"interrupted", "running"}:
-            waits.append(wait)
+        # Callers can be served through resources MOSAIC didn't create, so those count too.
+        if item.may_own_gateway_state() or item.applied_runtime is not None:
+            waits.append(_wait(item, run, declared_at))
 
     proofs = [
         (max(record.created_at, record.checked_at), record.publication_id)
@@ -913,11 +935,8 @@ async def review_gone(
         own = [at for at, owner in proofs if owner == item.id]
         own += [at for api, at in counted.items() if api == item.api_name.casefold()]
         later = since is not None and last_sign is not None and last_sign > since
-        if (wait.state == "enabled" or later) and (
-            await client.get_gateway_api(runtime.gateway_name, item.api_name) is None
-        ):
-            # It can't be closed again without the gateway resource, and nobody knows when that
-            # went, so only the report gives a time to count from.
+        if (wait.state == "enabled" or later) and await _cant_be_closed(client, runtime, item):
+            # Nobody knows when the link went, so only the report gives a time to count from.
             wait = PublicationWait(item, "notAttached", declared_at)
         elif since is not None and own and max(own) > since:
             wait = PublicationWait(item, "answered", since, max(own))
@@ -977,11 +996,14 @@ async def require_fenced_or_gone(
     repo: GatewayRepository, reader: EvidenceReader | None, calls: CountedCalls | None,
     client: ApimClient, publication: Publication | McpPublication, runtime: SelfHostedGateway, *,
     recovering: bool = False,
-) -> PublishFenceBasis:
+) -> PublishFenceBasis | None:
     """Refuse cleanup until former callers were seen refused, or the gateway is taken to be gone.
 
     ``recovering`` is for a run that was cut off. Recovery only closes: it refuses every call and
     enables nobody, so a standing report allows it without the quiet period.
+
+    Returns which of the two it went by, for the run to keep. Without a report it can only have been
+    a proof run, so that's None, and an older MOSAIC still reads the run.
     """
 
     try:
@@ -990,7 +1012,7 @@ async def require_fenced_or_gone(
         if runtime.gone is None:
             raise
     else:
-        return PublishFenceBasis(basis="proofRun")
+        return None if runtime.gone is None else PublishFenceBasis(basis="proofRun")
     gone = runtime.gone
     review = await review_gone(repo, client, calls, runtime, gone.declared_at, publication)
     if review.voided is not None:
@@ -1026,7 +1048,79 @@ async def require_fenced_or_gone(
             f"{_when(ready_at)} for a sign that it's still running, then you can unpublish.",
             details={"reason": "goneWaiting", "readyAt": ready_at.isoformat()},
         )
-    return basis.model_copy(update={"quiet_since": quiet_since})
+    closed_at = next(
+        (wait.since for wait in review.waits if wait.publication.id == publication.id), None
+    )
+    return basis.model_copy(update={"quiet_since": quiet_since, "closed_at": closed_at})
+
+
+# How long an apply waits to record who it let in, while a report or another apply is being saved.
+_RECORD_ATTEMPTS = 20
+
+
+def _records_scope(runtime_id: str) -> str:
+    """Held to save a report that a gateway is gone, or who an apply let in on it."""
+
+    return f"selfHosted:{runtime_id}"
+
+
+_RECORDS_BUSY = "Another change to this self-hosted gateway is being saved. Try again in a moment."
+
+
+@asynccontextmanager
+async def recording_access(
+    repo: GatewayRepository, publication: Publication | McpPublication,
+    applied: AppliedSelfHostedRuntime | None,
+) -> AsyncIterator[None]:
+    """Hold off a report that the gateway is gone while an apply records who it let in.
+
+    A report saved first is found here, so the apply fails and closes the publication again.
+    """
+
+    if applied is None or applied.stage == "closed":
+        yield
+        return
+    tenant_id, scope = publication.tenant_id, _records_scope(applied.runtime_id)
+    async with scope_lease(
+        repo, tenant_id, scope, busy_message=_RECORDS_BUSY, attempts=_RECORD_ATTEMPTS
+    ) as owner:
+        runtime = await repo.get_self_hosted_gateway(tenant_id, applied.runtime_id)
+        if runtime is not None and runtime.gone is not None:
+            raise ConflictError(
+                "This gateway was reported as gone while the apply ran, so nobody was let in.",
+                details={"reason": "goneReported"},
+            )
+        await keep_lease(repo, tenant_id, scope, owner)
+        yield
+
+
+async def access_records(
+    repo: GatewayRepository, runtime: SelfHostedGateway
+) -> dict[str, tuple[object, ...]]:
+    """What changes on each publication when a run starts, or records who it let in."""
+
+    return {
+        item.id: (item.last_run_id, item.access_state, item.last_applied_at)
+        for item in await runtime_publications(repo, runtime)
+    }
+
+
+@asynccontextmanager
+async def recording_gone(
+    repo: GatewayRepository, runtime: SelfHostedGateway, reviewed: Mapping[str, tuple[object, ...]]
+) -> AsyncIterator[None]:
+    """Save a report only if nobody was let in since its review. ``reviewed`` is from before it."""
+
+    scope = _records_scope(runtime.id)
+    async with scope_lease(repo, runtime.tenant_id, scope, busy_message=_RECORDS_BUSY) as owner:
+        if await access_records(repo, runtime) != reviewed:
+            raise ConflictError(
+                "A run on this gateway started or finished while it was being reported. Check what "
+                "changed, then report the gateway again.",
+                details={"reason": "goneRunActive"},
+            )
+        await keep_lease(repo, runtime.tenant_id, scope, owner)
+        yield
 
 
 def evidence_record(

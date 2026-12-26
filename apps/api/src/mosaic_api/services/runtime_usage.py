@@ -49,7 +49,7 @@ from mosaic_api.integrations.loganalytics import (
 from mosaic_api.repositories import GatewayRepository, UsageRollupRepository
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.model_access import gateway_mutation_scope, publication_lock
-from mosaic_api.services.self_hosted import CountedCalls
+from mosaic_api.services.self_hosted import CallsCounted, CountedCalls
 from mosaic_api.services.telemetry import (
     CheckStatus,
     ClientFactory,
@@ -174,6 +174,24 @@ def counted_calls(repository: UsageRollupRepository) -> CountedCalls:
                 if seen is not None and (api not in latest or seen > latest[api]):
                     latest[api] = seen
         return latest
+
+    return read
+
+
+def calls_counted(repository: UsageRollupRepository, *, running: bool) -> CallsCounted:
+    """Whether a self-hosted gateway's calls reach MOSAIC now, by the job's last reading of them.
+
+    ``running`` is whether this deployment runs that job. Choosing a resource isn't enough: the job
+    may be off, may not have read it yet, or may be failing.
+    """
+
+    async def read(runtime: SelfHostedGateway) -> bool:
+        if not running or runtime.usage_source is None:
+            return False
+        stored = await repository.get_rollup_state(
+            runtime.tenant_id, runtime.parent_gateway_id, runtime.id
+        )
+        return stored is not None and stored.last_run_at is not None and not rollup_failing(stored)
 
     return read
 

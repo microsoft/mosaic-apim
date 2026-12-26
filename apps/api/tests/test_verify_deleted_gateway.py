@@ -4,6 +4,7 @@ A pass here shows that the script measures what it says, notices a service that 
 and cleans up. It isn't evidence about a real service.
 """
 
+import asyncio
 import importlib
 import json
 import sys
@@ -39,10 +40,16 @@ class Service(FakeApim):
     def __init__(self, broken: str = "") -> None:
         super().__init__(permissions=CONTRIBUTOR_PERMISSIONS)
         self.broken, self.deleted = broken, False
+        # A link this service still holds while its gateway is absent, and doesn't list.
+        self.held = False
+        self.order: list[tuple[str, str]] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         suffix = request.url.path.removeprefix(RESOURCE_ID).strip("/")
+        if request.method != "GET":
+            self.order.append((request.method, suffix))
         if request.method == "DELETE" and suffix == GATEWAY and GATEWAY in self.written:
+            self.held = self.broken == "hidesTheLink" and LINK in self.written
             self.delete_self_hosted(proof.NAME)
             self.deleted = True
             if self.broken == "takesTheApi":
@@ -52,9 +59,11 @@ class Service(FakeApim):
             return httpx.Response(400, json={"error": {"code": "Bad", "message": "Refused."}})
         if self.deleted and self.broken == "refusesTheRemoval" and suffix == LINK:
             return httpx.Response(400, json={"error": {"code": "Bad", "message": "Refused."}})
-        if request.method == "PUT" and suffix == GATEWAY and self.broken == "keepsTheLink":
+        if request.method == "DELETE" and suffix == LINK:
+            self.held = False
+        if request.method == "PUT" and suffix == GATEWAY:
             answer = super().handler(request)
-            if self.deleted:
+            if self.held or (self.deleted and self.broken == "keepsTheLink"):
                 self.written[LINK] = {"properties": {}}
             return answer
         return super().handler(request)
@@ -79,6 +88,18 @@ async def test_it_confirms_each_check_and_removes_what_it_wrote(tmp_path: Path) 
     assert RESOURCE_ID not in report.read_text(encoding="utf-8")
 
 
+async def test_the_removal_is_tried_while_the_gateway_is_absent() -> None:
+    """That's when MOSAIC does it, and the check in between puts the gateway back."""
+
+    service = Service()
+    assert await run(service, "--run") == 0
+    calls = [call for call in service.order if call[1] in {GATEWAY, LINK}]
+    linked = max(index for index, call in enumerate(calls) if call == ("PUT", LINK))
+    assert calls[linked + 1:linked + 5] == [
+        ("DELETE", GATEWAY), ("PUT", GATEWAY), ("DELETE", GATEWAY), ("DELETE", LINK),
+    ]
+
+
 @pytest.mark.parametrize(
     ("broken", "expected"),
     [
@@ -87,6 +108,8 @@ async def test_it_confirms_each_check_and_removes_what_it_wrote(tmp_path: Path) 
         ("refusesTheRemoval", {"removalAccepted": "error"}),
         ("takesTheApi", {"apiStays": "failed"}),
         ("keepsTheLink", {"madeAgainIsEmpty": "failed"}),
+        # Removing the link first would clear it, and this would pass.
+        ("hidesTheLink", {"madeAgainIsEmpty": "failed"}),
     ],
 )
 async def test_it_notices_a_service_that_behaves_otherwise(
@@ -119,9 +142,14 @@ async def test_it_removes_what_a_killed_run_left(monkeypatch: pytest.MonkeyPatch
     async def killed(self: object, *_args: object, **_kwargs: object) -> list[str]:
         return ["killed"]
 
+    async def killed_midway(self: object) -> bool:
+        raise asyncio.CancelledError
+
     with monkeypatch.context() as patched:
+        patched.setattr(proof.Fixture, "is_linked", killed_midway)
         patched.setattr(proof.Fixture, "remove", killed)
-        assert await run(service, "--run") == 1
+        with pytest.raises(asyncio.CancelledError):
+            await run(service, "--run")
     assert {GATEWAY, API, MARKER} <= set(service.written)
     assert await run(service, "--remove", RUN) == 0
     assert not left_behind(service)

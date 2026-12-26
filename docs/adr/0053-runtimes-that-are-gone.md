@@ -40,26 +40,35 @@ it, and states that no copy of it is running. While API Management still has the
 portal shows no connected instance. The choices are fixed, so nothing private can be typed into the audit record.
 
 **The report stands in for the proof run after 24 hours without a sign of life.** The wait is counted for every
-publication on the gateway, and the latest one decides:
+publication on the gateway, also one that uses only resources MOSAIC didn't create, and the latest one decides:
 
 | The publication | Its 24 hours start |
 | --- | --- |
 | Closed: applied with no caller enabled | When it was closed |
 | Its last apply or unpublish failed | When that run ended, because it may have let someone in for a moment |
 | Its last run was cut off, for example by a restart | When it was recovered |
-| API Management no longer links its API to this gateway | When the gateway was reported as gone, unless it was closed first and nothing was heard since |
+| API Management lost its API's link to this gateway | When the gateway was reported as gone, unless it was closed first and nothing was heard since |
 | Still allows a caller, and still linked | Never. Close it first |
+
+An unpublish that this report allowed doesn't start a new wait if it stops partway, or is cut off and recovered,
+because it only takes access away. The publication keeps the time it was closed, so a call to it that's counted late
+still shows. A link that MOSAIC removed itself isn't lost while the gateway is there: another apply makes it again.
 
 A day turns "cut off when it was closed" into "reconnected and closed" for any outage shorter than that.
 
 **A sign of life is a proof run or a counted call,** and it's looked for from the time the publication was closed,
 not from the report. A refused call counts too, because the gateway was there to refuse it. A sign refuses the
-report, and ends one already made. Then the publication has to be closed again, which starts a new wait.
+report, and ends one already made. Then the publication has to be closed again, which starts a new wait. If another
+publication answers and is closed after that, the report is accepted: the wait counts from the latest close, and an
+earlier answer says nothing about the time after it.
 
 **A report can only close access.** It allows two things: recovering a run that was cut off, at once, because
 recovery refuses every call and enables nobody; and unpublishing, after the wait. An apply needs the same proof as
 before. While a report stands, no plan can enable a caller on that gateway, a plan reviewed earlier can't either,
-and connection details are withheld.
+and connection details are withheld. An apply that's already running can't end with a caller enabled: it looks for a
+report as it records its result, and closes the publication again if there is one. If it records its result first,
+while the report is being made, the report is refused. A run whose process died doesn't hold up a report, because
+recovering it can need one.
 
 **Reporting again can't shorten the wait.** A second report is refused while one stands. A withdrawn report is
 over, and a new one counts from its own time. Closing and recovering keep their own times either way. An apply
@@ -73,9 +82,10 @@ call. If the gateway was deleted from API Management, its link to the API went w
 done. MOSAIC never deletes the gateway from API Management, its keys, or anything in the cluster.
 
 **It's audited.** `gateway.runtimeMarkedGone` holds what was stated, each publication and when its wait started,
-the last proof run, the last counted call or that calls aren't counted, and the hours required.
-`gateway.runtimeGoneWithdrawn` records a withdrawal. The unpublish run records whether a proof run or a report
-allowed it.
+the last proof run, the last counted call, whether calls were really being counted then, and the hours required.
+`gateway.runtimeGoneWithdrawn` records a withdrawal. While a report stands, an unpublish records whether that or a
+proof run allowed it, and recovering it doesn't change that. Without a report it can only have been a proof run, so
+the run is stored as it was before this decision.
 
 ## Consequences
 
@@ -84,6 +94,10 @@ allowed it.
   gateway was deleted from API Management before it was closed, the wait helps less: no copy ever received a close.
 - **Without usage reporting, a proof run is the only sign of life MOSAIC can see.** The audit event says whether
   calls were counted.
+- **Changing where usage is counted from can hide a call.** If the newly chosen Application Insights resource has
+  at least as many calls and tokens for a day, its figures replace that day's, even when its last call was
+  earlier. Daily figures are kept for at least 62 days, so expiry can only hide a call that was followed by far
+  more than a quiet day.
 - A gateway deleted from API Management and made again with the same name has no link to the API. Until now nothing
   could recover or remove that publication. The same report covers it.
 - A publication whose last run was cut off on a gateway that's gone could never be recovered either, because

@@ -3,7 +3,8 @@
 To unpublish from a gateway that's gone, MOSAIC reads and removes that gateway's link to an API
 (ADR 0053). If the gateway was deleted from API Management too, that works only if API Management
 answers that the link isn't there, instead of with an error. This adds a throwaway gateway and API,
-links them, deletes the gateway, and then does what MOSAIC would.
+links them, deletes the gateway, and makes it again to see whether the link comes back. Then it
+deletes the gateway once more and does what MOSAIC would.
 
 No model or API is called, and nothing runs anywhere: the gateway is only an entry in API
 Management. The API has no operations and no address behind it. Both are named
@@ -37,7 +38,7 @@ except ModuleNotFoundError:  # Run as a file, the scripts folder itself is on th
     from proof_guard import GatewayBusy, RunGuard, new_run, run_id  # type: ignore[no-redef]
 
 NAME = "mosaic-proof-deleted-gateway"
-CHECKS = ("linkGone", "removalAccepted", "apiStays", "madeAgainIsEmpty")
+CHECKS = ("linkGone", "apiStays", "madeAgainIsEmpty", "removalAccepted")
 REMOVAL_ROUNDS = 4
 REMOVAL_WAIT_SECONDS = 15
 
@@ -133,10 +134,6 @@ async def measure(fixture: Fixture) -> dict[str, str]:
         require(not await fixture.is_linked(), "The link is still listed.")
         return "MOSAIC reads that there's no link."
 
-    async def removal_accepted() -> str:
-        removed = await fixture.writer.detach_gateway_api(NAME, NAME)
-        return f"It answered that the link {'was removed' if removed else 'was already gone'}."
-
     async def api_stays() -> str:
         live = await fixture.client.get_api(NAME)
         require(live is not None, "The API went with the gateway.")
@@ -147,8 +144,14 @@ async def measure(fixture: Fixture) -> dict[str, str]:
         require(not await fixture.is_linked(), "The new gateway has the old one's link.")
         return "A new gateway with the same name has no link to the API."
 
+    async def removal_accepted() -> str:
+        # Last, because it would clear a link that the service kept and the check above looks for.
+        await fixture.delete_gateway()
+        removed = await fixture.writer.detach_gateway_api(NAME, NAME)
+        return f"It answered that the link {'was removed' if removed else 'was already gone'}."
+
     actions: tuple[Callable[[], Awaitable[str]], ...] = (
-        link_gone, removal_accepted, api_stays, made_again_is_empty,
+        link_gone, api_stays, made_again_is_empty, removal_accepted,
     )
     results: dict[str, str] = {}
     for check, action in zip(CHECKS, actions, strict=True):
