@@ -372,6 +372,17 @@ class Fixture:
         except DomainError:
             return False
 
+    async def save(self, origin: str, key: str) -> str:
+        """Everything the run needs. A refusal of either policy is a result, not an accident."""
+
+        try:
+            await self.create(origin, key)
+            return await self.create_form(NOW)
+        except (DomainError, httpx.HTTPError) as error:
+            # The reason can name the resource, so it's for the person here, not the report.
+            print(f"What the run needs couldn't be written: {error}", file=sys.stderr)
+            raise
+
     async def create(self, origin: str, key: str) -> None:
         writer, names = self.writer, self.names
         await self.arm.put(
@@ -419,7 +430,7 @@ class Fixture:
         )
         diagnostic["properties"]["frontend"]["request"]["headers"] = [CASE_HEADER]
         await writer.put_api_diagnostic(name, diagnostic)
-        await self.use(name, policies(self.names, form))
+        await self.use(form, policies(self.names, form))
         for operation in operations_for(published):
             await writer.put_api_operation(
                 name,
@@ -430,12 +441,12 @@ class Fixture:
                 description=operation.description,
             )
         await writer.put_api_subscription(name, display_name=name, api_name=name, state="active")
-        return "API Management saved the fragment and the API policy."
+        return "API Management saved the fragment and the API policy, before and now."
 
-    async def use(self, name: str, written: tuple[str, str]) -> None:
+    async def use(self, form: str, written: tuple[str, str]) -> None:
         """Put a policy on an API. One API Management won't save is a failed check."""
 
-        fragment, api_policy = written
+        name, (fragment, api_policy) = self.names.form(form), written
         try:
             await self.writer.put_policy_fragment(name, fragment, description="Temporary proof")
             await self.writer.put_api_policy(name, api_policy)
@@ -444,7 +455,8 @@ class Fixture:
             if details.get("statusCode") == 400 or details.get("code") == "ValidationError":
                 # Its reason can name the resource, so it's for the person here, not the report.
                 print(f"API Management's reason: {error.message}", file=sys.stderr)
-                raise ProofFailed("API Management refused to save the policy.") from None
+                said = "the policy from before" if form == BEFORE else "today's policy"
+                raise ProofFailed(f"API Management refused to save {said}.") from None
             raise
 
     async def remove(self) -> list[str]:
@@ -505,12 +517,28 @@ class Sent:
     answer: bytes = b""
 
 
+# The gateway's own time is the first without the other two. The log can lack any of them.
+TIMES = ("TotalTime", "BackendTime", "ClientTime")
+
+
 @dataclass(frozen=True)
 class Logged:
     code: int
     reached: bool
-    own_ms: int | None
+    times: tuple[int | None, ...]
     recorded: str
+
+    @property
+    def own_ms(self) -> int | None:
+        total, backend, client = self.times
+        if total is None or backend is None or client is None:
+            return None
+        return total - backend - client
+
+    @property
+    def missing(self) -> str:
+        named = zip(TIMES, self.times, strict=True)
+        return " and ".join(name for name, value in named if value is None)
 
 
 @dataclass
@@ -622,13 +650,16 @@ class Proof:
 
     async def bodies_arrive_as_sent(self) -> str:
         # Not the odd ones: the echo API reads a body too, and may change one of those itself.
-        calls = [call for form in FORMS for call in self.of(form, ACCEPTED) if call.status == 200]
-        require(len(calls) == len(FORMS) * len(ACCEPTED), "Some calls weren't let through.")
+        # A call without a status was never answered, and one that wasn't sent isn't here at all.
+        calls = [call for form in FORMS for call in self.of(form, ACCEPTED) if call.status]
         for call in calls:
+            require(call.status == 200, f"{call.form}: {call.label!r} wasn't let through.")
             require(
                 call.answer == call.request.body.encode(),
                 f"{call.label!r} didn't arrive as it was sent.",
             )
+        if len(calls) != len(FORMS) * len(ACCEPTED):
+            raise NotMeasured("Not every accepted request was sent and answered.")
         return f"All {len(calls)} accepted bodies arrived character for character."
 
     async def large_bodies_arrive(self) -> str:
@@ -660,7 +691,7 @@ CALLS_QUERY = """ApiManagementGatewayLogs
 | extend trace = extract(@"mosaic-attribution ([^""\\\\]*)", 1, tostring(TraceRecords))
 | project found, CorrelationId, code = toint(ResponseCode),
     reached = isnotnull(BackendResponseCode),
-    own = tolong(TotalTime - BackendTime - ClientTime),
+    total = tolong(TotalTime), backend = tolong(BackendTime), client = tolong(ClientTime),
     recorded = extract(@"(?:^| )p=([^ ]*)", 1, trace)"""
 # MOSAIC's own rule for a call known to have used no cache, run on made-up calls: the workspace
 # gives the right answer or it doesn't, without a model that reports its tokens.
@@ -710,8 +741,8 @@ class CallLog:
             if rows is not None:
                 # Azure can store a record twice, so one call is one ID and not one row.
                 found = {
-                    int(case): Logged(code, bool(reached), own, str(recorded or ""))
-                    for case, _, code, reached, own, recorded in rows
+                    int(case): Logged(code, bool(reached), tuple(times), str(recorded or ""))
+                    for case, _, code, reached, *times, recorded in rows
                 }
                 calls = {(case, correlation) for case, correlation, *_ in rows}
                 if len(calls) == len(found) and found.keys() == {call.case for call in sent}:
@@ -738,21 +769,24 @@ async def refused_calls_never_left(log: CallLog, proof: Proof) -> str:
 
 
 async def each_call_is_recorded(log: CallLog, proof: Proof) -> str:
-    for call in proof.of(NOW, ACCEPTED):
-        expected = MAY_CACHE if call.request.may_cache else NEVER_CACHES
-        recorded = log.held[call.case].recorded
-        require(recorded == expected, f"{call.label!r} is recorded as {recorded or 'nothing'!r}.")
+    """Each call's record against its own request, the odd and the large ones included."""
+
+    asked = []
     for call in proof.sent:
-        logged = log.held[call.case]
         silent = call.form == BEFORE or call.status != 200
+        expected = "" if silent else MAY_CACHE if call.request.may_cache else NEVER_CACHES
+        recorded = log.held[call.case].recorded
         require(
-            logged.recorded == "" if silent else logged.recorded in {NEVER_CACHES, MAY_CACHE},
-            f"{call.form}: {call.label!r} is recorded as {logged.recorded or 'nothing'!r}.",
+            recorded == expected,
+            f"{call.form}: {call.label!r} is recorded as {recorded or 'nothing'!r}, not "
+            f"{expected or 'nothing'!r}.",
         )
-    asked = sum(request.may_cache for request in ACCEPTED.values())
+        if not silent:
+            asked.append(call.request.may_cache)
     return (
-        f"{asked} requests are recorded as 1 and {len(ACCEPTED) - asked} as 0, as expected. A "
-        "refused call and the check from before record nothing."
+        f"All {len(asked)} calls that today's check let through are recorded as their requests "
+        f"should be, {sum(asked)} as 1 and {len(asked) - sum(asked)} as 0. A refused call and the "
+        "check from before record nothing."
     )
 
 
@@ -768,19 +802,29 @@ async def large_call_times(log: CallLog, proof: Proof, lost: bool) -> str:
     if lost:
         # Another run may have slowed these. What the calls were answered is still this run's own.
         raise NotMeasured(LOST)
-    said = []
+    said, untimed = [], []
     for size in SIZES:
         middle = []
         for form in FORMS:
-            times = sorted(
-                own
-                for call in proof.of(form, [f"{size} bytes"])
-                if (own := log.held[call.case].own_ms) is not None
-            )
+            times = []
+            for number, call in enumerate(proof.of(form, [f"{size} bytes"]), 1):
+                logged = log.held[call.case]
+                if logged.own_ms is None:
+                    untimed.append(f"{_size(size)}, call {number}, {form}: {logged.missing}")
+                else:
+                    times.append(logged.own_ms)
             if len(times) != REPEATS:
-                raise NotMeasured("The log has no time for some of the large calls.")
+                continue
+            times.sort()
             middle.append(f"{times[len(times) // 2] / 1000:.2f} s {form}")
         said.append(f"{_size(size)}: {', '.join(middle)}")
+    if untimed:
+        # Which call, and which of the log's columns, because nothing else shows why.
+        large = len(SIZES) * len(FORMS) * REPEATS
+        raise NotMeasured(
+            f"The log has no time for {len(untimed)} of the {large} large calls. "
+            f"{'; '.join(untimed)}."
+        )
     return f"The gateway's own work, middle of {REPEATS}. {'; '.join(said)}."
 
 
@@ -869,9 +913,10 @@ async def run(args: argparse.Namespace) -> int:
         await guard.start(fixture.begin)
         step = report.step
         try:
-            await fixture.create(origin, key)
-            await step(SAME, "Saved", lambda: fixture.create_form(NOW))
-            require(report.result(SAME) == "confirmed", "Today's policy isn't on the gateway.")
+            await step(SAME, "Saved", lambda: fixture.save(origin, key))
+            require(
+                report.result(SAME) == "confirmed", "The policies aren't both on the gateway."
+            )
             reader = ApimCredentialClient(arm, resource)
             keys = {
                 form: (
