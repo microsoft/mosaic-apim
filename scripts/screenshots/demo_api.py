@@ -254,7 +254,12 @@ from mosaic_api.services.pool_health import PoolHealthService
 from mosaic_api.services.portal_access import PortalAccessService
 from mosaic_api.services.pricing import PricingService
 from mosaic_api.services.role_budgets import RoleBudgetService
-from mosaic_api.services.runtime_usage import RuntimeUsageService, usage_sources
+from mosaic_api.services.runtime_usage import (
+    RuntimeUsageService,
+    calls_counted,
+    counted_calls,
+    usage_sources,
+)
 from mosaic_api.services.self_hosted import RUNTIME_RULES, recorded_evidence
 from mosaic_api.services.tags import TagService
 from mosaic_api.services.teams import TeamsChannelDispatcher, TeamsPersonalDispatcher, TeamsService
@@ -971,6 +976,9 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         connection_validator=connections.validate_resource,
         principal_id=MOSAIC_PRINCIPAL_ID,
         environment_repository=state.environment_repository,
+        endpoint_repository=state.model_endpoint_repository,
+        counted_calls=counted_calls(state.usage_rollup_repository),
+        calls_counted=calls_counted(state.usage_rollup_repository, running=True),
     )
     key_store = build_key_store()
     demo_aws = DemoAws()
@@ -1010,6 +1018,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
     publishing = PublishingService(
         state.gateway_repository,
         self_hosted_evidence=recorded_evidence(state.gateway_repository),
+        counted_calls=counted_calls(state.usage_rollup_repository),
         endpoint_repository=state.model_endpoint_repository,
         client_factory=lambda resource: ApimClient(gateway_client(resource), resource),
         writer_factory=lambda resource: ApimWriter(gateway_client(resource), resource),
@@ -1023,6 +1032,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
     mcp_publishing = McpPublishingService(
         state.gateway_repository,
         self_hosted_evidence=recorded_evidence(state.gateway_repository),
+        counted_calls=counted_calls(state.usage_rollup_repository),
         mcp_endpoint_repository=state.mcp_endpoint_repository,
         entitlement_repository=state.entitlement_repository,
         directory_repository=state.repository,
