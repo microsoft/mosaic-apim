@@ -614,6 +614,27 @@ async def test_a_private_vllm_server_is_published_through_its_gateway(
     assert HOST.split(":")[0] not in info.model_dump_json()
 
 
+async def test_a_model_cant_leave_its_server_while_its_record_holds_a_wait(
+    plant: Plant, confirmed: None
+) -> None:
+    """Its record says when callers were turned off, which the gateway's other models wait for."""
+
+    endpoint = await plant.register(VLLM)
+    runtime = await plant.publish(endpoint)
+    await runtime.apply()
+    gateways = plant.harness.gateways
+    stored = await plant.harness.service.get_publication(ACTOR, runtime.publication_id)
+    await gateways.record_publication_state(stored.model_copy(update={
+        "resources": [
+            item.model_copy(update={"created_by_mosaic": False}) for item in stored.resources
+        ],
+    }))
+    with pytest.raises(ConflictError, match="Remove the record of") as refusal:
+        await plant.harness.endpoint_service.remove_declared_deployment(ACTOR, endpoint.id, MODEL)
+    assert refusal.value.details["reason"] == "recordHoldsAWait"
+    assert await gateways.get_publication(ACTOR.tenant_id, runtime.publication_id)
+
+
 async def test_a_nim_server_is_called_with_the_gateways_certificate(
     plant: Plant, confirmed: None
 ) -> None:

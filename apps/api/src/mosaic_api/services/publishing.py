@@ -43,7 +43,6 @@ from mosaic_api.domain import (
     GatewayPolicyCapabilities,
     GatewayTier,
     KeyVaultSecretId,
-    ManagementMode,
     ModelAccessGrant,
     ModelAccessSettings,
     ModelAccessSnapshot,
@@ -236,7 +235,9 @@ from mosaic_api.services.self_hosted import (
     require_chat_profile,
     require_fenced_or_gone,
     require_private_chat_profile,
+    require_removable_record,
     require_runtime,
+    require_writable,
     runtime_fingerprint,
     runtime_rules,
     same_policy,
@@ -859,22 +860,7 @@ class PublishingService:
             raise NotFoundError("Model endpoint was not found", details={"id": endpoint_id})
         return endpoint
 
-    @staticmethod
-    def _require_writable(gateway: Gateway) -> None:
-        if gateway.management_mode != ManagementMode.MANAGE:
-            raise ConflictError(
-                "This gateway is in observe mode. Switch it to managed before publishing to it.",
-                details={"gatewayId": gateway.id, "managementMode": str(gateway.management_mode)},
-            )
-        if not gateway.access.can_write:
-            raise ConflictError(
-                "MOSAIC cannot write to this gateway. Grant the role shown on the gateway and "
-                "re-run the access check.",
-                details={
-                    "gatewayId": gateway.id,
-                    "missingActions": gateway.access.missing_actions,
-                },
-            )
+    _require_writable = staticmethod(require_writable)
 
     async def create(self, actor: Actor, request: PublicationCreate) -> Publication:
         target = publication_id(
@@ -1284,6 +1270,10 @@ class PublishingService:
                     "resources": [item.name for item in publication.created_resources()],
                 },
             )
+        await require_removable_record(
+            self._repository, self._self_hosted_evidence, self._counted_calls,
+            self._client_factory, publication,
+        )
         await self._repository.delete_publication(
             publication, self._audit(actor, "publication.removed", publication.id)
         )

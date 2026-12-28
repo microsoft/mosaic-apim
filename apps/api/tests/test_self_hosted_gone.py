@@ -804,6 +804,20 @@ async def test_a_proof_run_is_used_when_there_is_one(edge: Edge, clock: Clock) -
     assert run.fence_basis.declared_at is None and run.fence_basis.quiet_since is None
 
 
+async def test_a_proof_run_from_before_the_report_counts_even_if_its_saved_after_it(
+    edge: Edge, clock: Clock
+) -> None:
+    """It isn't later than the report, so it doesn't end it. It still shows the gateway answered."""
+
+    await edge.opened_then_closed()
+    clock.advance(hours=2)
+    await edge.report_gone()
+    clock.advance(minutes=-10)
+    await edge.record({}, fence="confirmed")
+    clock.advance(hours=26)
+    await refused(edge.unpublish, "still running on", "goneAnswered")
+
+
 async def test_the_run_says_what_allowed_it_when_it_started_removing(
     edge: Edge, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:

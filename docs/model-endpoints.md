@@ -622,7 +622,10 @@ publication blocks when it:
 - recorded resources it created, including a failed apply that left some behind;
 - is applying, or its access change is applying or was interrupted (`accessState` unknown);
 - still has an enabled grant applied at the gateway;
-- is locked by a run in progress.
+- is locked by a run in progress;
+- was served on a [self-hosted gateway](self-hosted-gateways.md) through resources MOSAIC didn't create, and its
+  record hasn't been removed. That record holds when callers were turned off, which the gateway's other
+  publications wait for. Remove it first, from the gateway's **Retire this gateway** page.
 
 The refusal lists the blocking publications (id, display name, status) in `details`, and the dialog
 shows them. Unpublish those models first. Publication records that own nothing — drafts, planned or

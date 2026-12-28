@@ -1348,6 +1348,77 @@ export interface SelfHostedGateway extends SelfHostedGatewayCreate {
   parentGatewayId: string
   parentResourceId: string
   createdAt: string
+  /** Set while an administrator's report that it no longer exists stands. */
+  gone?: SelfHostedGone | null
+}
+
+/** What an administrator says became of a self-hosted gateway. */
+export type SelfHostedGoneCause = 'removed' | 'clusterDeleted' | 'lost'
+
+export interface SelfHostedGone {
+  cause: SelfHostedGoneCause
+  statements: ('noCopyRunning' | 'noInstanceInPortal')[]
+  declaredBy: string
+  declaredAt: string
+  gatewayInApim: boolean
+}
+
+export interface SelfHostedGoneCreate {
+  gatewayName: string
+  cause: SelfHostedGoneCause
+  noCopyRunning: true
+  noInstanceInPortal?: boolean
+}
+
+/** All but `notPublished` may still hold something in API Management. */
+export type SelfHostedRetirementState = 'enabled' | 'running' | 'unpublishing' | 'interrupted' | 'answered'
+  | 'closed' | 'recovered' | 'notAttached' | 'notPublished'
+
+export interface SelfHostedRetirementPublication {
+  publicationId: string
+  target: 'model' | 'mcp'
+  displayName: string
+  state: SelfHostedRetirementState
+  /** When it was shut to everyone, so what its wait counts from. */
+  since?: string | null
+  /** The latest sign after `since` that the gateway still ran. */
+  answeredAt?: string | null
+  /** When a run that hasn't finished started. Nothing marks one whose process died. */
+  runStartedAt?: string | null
+  /** Who can call it, or once it's closed, who could. */
+  callers: string[]
+  /** MOSAIC made nothing in API Management for it, so there's only its saved record to remove. */
+  recordOnly: boolean
+  /** An MCP server's grants, disabled ones too. They go before its record can. */
+  grants: number
+  canUnpublish: boolean
+  canRemove: boolean
+  /** Why MOSAIC would refuse the next of those two now, in the words it would use. */
+  blockedReason?: string | null
+  blockedMessage?: string | null
+}
+
+/** How far a self-hosted gateway is from being forgotten, and what's in the way. */
+export interface SelfHostedRetirement {
+  runtimeId: string
+  gone?: SelfHostedGone | null
+  /** Why a standing report no longer counts. */
+  voided?: string | null
+  /** Null when nothing is left on it, because then MOSAIC doesn't ask Azure. */
+  gatewayInApim?: boolean | null
+  /** Why MOSAIC can't change anything in its API Management service now. */
+  readOnly?: string | null
+  publications: SelfHostedRetirementPublication[]
+  /** When the wait ends, or would if it were reported now. Null while something has nothing to count from. */
+  readyAt?: string | null
+  quietHours: number
+  lastProofRunAt?: string | null
+  /** Whether a call would be seen at all. */
+  callsCounted: boolean
+  lastCountedCallAt?: string | null
+  approvedModelServers: string[]
+  /** MOSAIC's sign-in API for MCP servers is on record as attached here. */
+  mcpSignInAttached: boolean
 }
 
 export type SelfHostedCheckName = 'ingress' | 'topology' | 'backend' | 'boundary' | 'policy' | 'telemetry' | 'discovery'

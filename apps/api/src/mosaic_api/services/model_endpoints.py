@@ -187,7 +187,7 @@ from mosaic_api.services.model_access import (
     publication_lock,
     scope_lease,
 )
-from mosaic_api.services.self_hosted import refuse_gateway_address
+from mosaic_api.services.self_hosted import refuse_gateway_address, refuse_while_a_record_waits
 
 logger = structlog.get_logger()
 
@@ -2071,6 +2071,7 @@ class ModelEndpointService:
                 else:
                     forgettable.append(current)
             self._refuse_while_published(endpoint, blocking)
+            refuse_while_a_record_waits(forgettable)
             pools, pool_blocking = await self._lock_pools(stack, actor, endpoint)
             self._refuse_while_pooled(endpoint, pool_blocking)
             if endpoint.key_stored_by_mosaic:
@@ -2424,6 +2425,7 @@ class ModelEndpointService:
                         ],
                     },
                 )
+            refuse_while_a_record_waits(forgettable)
             pools, pool_blocking = await self._lock_pools(stack, actor, endpoint, deployment_name)
             self._refuse_while_pooled(endpoint, pool_blocking, deployment_name)
             await self._forget_pool_members(
