@@ -608,6 +608,20 @@ reported as gone. Before going back to one, withdraw every report, and recover a
 or a recovery made while a report stood keeps what allowed it, so on the older image the run history of that model or
 MCP server doesn't load. Gateways that were never reported, and their history, aren't affected.
 
+An image from before [pull request 301](https://github.com/microsoft/mosaic-apim/pull/301) refuses to load two kinds of
+record that this version saves, and one such record fails the whole list it's in:
+
+- **Any gateway that has a managed identity, once this version has read it.** Its record then says which identity a
+  policy signs in with, whether or not anyone uses Anthropic. No step in MOSAIC removes that, so the older image can't
+  list your gateways at all. This applies even where usage was never rolled up.
+- **An Anthropic endpoint that [signs in without a key](model-endpoints.md#sign-in-to-anthropic-without-a-key), and a
+  publication saved for one.** Anthropic endpoints with a key aren't affected.
+
+So once a gateway has been read, go back only to an image that includes that change, or follow the
+[recovery procedure](#restore-state-only-through-a-separate-recovery-procedure). The older source refused each of these
+records when it was given one this version wrote. That was a check of the source on 28 December 2026, not a rollback of
+a deployment.
+
 Earlier internal-managed-group cost centers have an explicit
 [old-MVP reconfiguration boundary](development.md#cost-center-development-and-old-mvp-data), not a
 production migration or silent member copy. An old image cannot undo real Entra membership edits
