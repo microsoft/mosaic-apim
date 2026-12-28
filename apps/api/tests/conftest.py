@@ -2,13 +2,16 @@ from collections.abc import Iterator
 from typing import Any, cast
 
 import httpx
+import network_guard
 import pytest
 from aoai_double import FakeCognitiveServices
 from apim_double import RESOURCE_ID, FakeApim, FakeCredential
 from azure.core.credentials_async import AsyncTokenCredential
+from azure.identity.aio import ManagedIdentityCredential
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from mcp_double import FakeMcpServer, build_http_client
+from mosaic_api import main
 from mosaic_api.config import AuthMode, Environment, RepositoryBackend, Settings
 from mosaic_api.domain import (
     ApimResourceId,
@@ -52,6 +55,15 @@ from mosaic_api.services.directory import Actor
 from mosaic_api.services.mcp_endpoints import build_mcp_client_factory
 from mosaic_api.services.mcp_publishing import McpPublishingService
 from mosaic_api.services.model_pools import ModelPoolService
+
+# No test may reach a real address or sign in to Azure. The hooks fail one that tried, even if its
+# code caught that.
+network_guard.install()
+pytest_runtest_setup = network_guard.pytest_runtest_setup
+pytest_runtest_call = network_guard.pytest_runtest_call
+pytest_runtest_teardown = network_guard.pytest_runtest_teardown
+# Without this, a test app signs in as whoever is at the computer.
+main._credential = lambda _settings: cast(ManagedIdentityCredential, FakeCredential())
 
 
 async def _no_sleep(_seconds: float) -> None:
