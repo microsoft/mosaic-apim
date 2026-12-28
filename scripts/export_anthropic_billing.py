@@ -1,0 +1,152 @@
+"""Write one month of an Anthropic workspace's usage and cost to a file MOSAIC can import.
+
+An administrator of the Anthropic organization runs this on their own computer, with their own
+sign-in, and uploads the file under **Pricing > Billing data**. MOSAIC never gets the sign-in. See
+"Anthropic: export a month and upload it" in docs/pricing.md.
+
+**What it uses.** A token from ``ant auth login`` with the ``org:admin`` scope, which it reads from
+``ANTHROPIC_AUTH_TOKEN`` and nowhere else. Anthropic has no sign-in that can only read these
+figures: whoever holds that token can manage the organization's members, workspaces, API keys,
+service accounts and sign-in rules. It expires soon, but what someone sets up with it doesn't.
+There is no option for it, because a shell keeps its command lines.
+
+**What it does.** It reads two reports from api.anthropic.com, tokens and cost, for one workspace
+and one month. It changes nothing at Anthropic, calls no model, and asks for nothing about who made
+a call. It then writes one CSV file, with the workspace's ID, model names, tokens and dollars.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import re
+import sys
+from collections import defaultdict
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from pathlib import Path
+
+import httpx
+from mosaic_api.billing_pricing import parse_source_month, validate_source_month
+from mosaic_api.errors import DomainError
+from mosaic_api.integrations.billing_anthropic import (
+    Line,
+    MonthFigures,
+    read_month,
+    settles_on,
+    template_csv,
+)
+
+TOKEN_VARIABLE = "ANTHROPIC_AUTH_TOKEN"
+WORKSPACE_ID = re.compile(r"wrkspc_[A-Za-z0-9]+")
+NO_TOKEN = (
+    f"Set {TOKEN_VARIABLE} to a token with the org:admin scope first. docs/pricing.md has the "
+    "commands. This script doesn't read ANTHROPIC_API_KEY or a key from the command line."
+)
+
+
+def today() -> date:
+    return datetime.now(UTC).date()
+
+
+def client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=60, follow_redirects=False)
+
+
+def parse(arguments: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Write one month of an Anthropic workspace's usage and cost to a CSV file "
+        "for MOSAIC's Pricing > Billing data page. It only reads, and calls no model.",
+        epilog=f"The sign-in comes from {TOKEN_VARIABLE}. It can manage your whole Anthropic "
+        "organization, so clear it when you're done.",
+    )
+    parser.add_argument("--workspace-id", required=True, help="wrkspc_..., from the Claude Console")
+    parser.add_argument("--month", help="a finished month, as YYYY-MM. The last one by default")
+    parser.add_argument("--output", type=Path, help="the file to write. It must not exist yet")
+    return parser.parse_args(arguments)
+
+
+def _money(amount: Decimal) -> str:
+    return f"${amount:,.2f}"
+
+
+def summary(figures: MonthFigures) -> str:
+    """What the file holds, to compare with the Cost page of the Claude Console."""
+
+    priced: dict[str, list[Line]] = defaultdict(list)
+    left_out: dict[str, list[Line]] = defaultdict(list)
+    for line in figures.lines:
+        of = line.combination
+        if line.left_out:
+            left_out[line.left_out].append(line)
+        else:
+            priced[f"{of.model}, {of.inference_geo or 'no region given'}"].append(line)
+
+    def total(lines: list[Line]) -> str:
+        charged = sum((line.charged for line in lines), Decimal())
+        listed = sum((line.at_list_price for line in lines), Decimal())
+        same = charged == listed
+        return _money(charged) + ("" if same else f" ({_money(listed)} at list price)")
+
+    said = [f"{figures.month}, {figures.workspace_id}"]
+    said += [f"  {name}: {total(lines)}" for name, lines in sorted(priced.items())]
+    if left_out:
+        said.append("Left out of the rates:")
+        said += [f"  {total(lines)}: {reason}" for reason, lines in sorted(left_out.items())]
+    said.append(f"In all: {total(list(figures.lines))}")
+    return "\n".join(said)
+
+
+async def read(token: str, workspace_id: str, month: str) -> MonthFigures:
+    async with client() as http:
+        return await read_month(http, token, workspace_id=workspace_id, month=month)
+
+
+def run(args: argparse.Namespace) -> int:
+    token = os.environ.get(TOKEN_VARIABLE, "").strip()
+    if not token:
+        print(NO_TOKEN, file=sys.stderr)
+        return 2
+    try:
+        month = validate_source_month(args.month, today=today())
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 2
+    if not WORKSPACE_ID.fullmatch(args.workspace_id):
+        print("A workspace ID starts with wrkspc_. The Claude Console shows it.", file=sys.stderr)
+        return 2
+    output: Path = args.output or Path(f"anthropic-{month}.csv")
+    if output.exists():
+        print(f"{output} already exists. Move it, or choose another --output.", file=sys.stderr)
+        return 2
+    if not output.parent.is_dir():
+        print(f"There's no folder {output.parent}.", file=sys.stderr)
+        return 2
+
+    try:
+        figures = asyncio.run(read(token, args.workspace_id, month))
+    except DomainError as error:
+        print(f"{error.message} No file was written.", file=sys.stderr)
+        return 1
+    with output.open("x", encoding="utf-8", newline="") as file:
+        file.write(template_csv(figures))
+
+    print(summary(figures))
+    print("Compare that with the Cost page of the Claude Console, for this workspace and month.")
+    settled = settles_on(month)
+    if today() < settled:
+        name = f"{parse_source_month(month)[0]:%B}"
+        print(
+            f"Anthropic can still correct {name}'s figures, until about {settled.day} "
+            f"{settled:%B %Y}. Export the month again after that."
+        )
+    print(
+        f"Wrote {output}. In MOSAIC, open Pricing > Billing data > Import billing file. Choose "
+        f"MOSAIC Billing Template, the pricing cloud anthropic, and {month}."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(run(parse()))

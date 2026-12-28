@@ -85,6 +85,7 @@ from mosaic_api.pricing import (
     PriceVersion,
     Unpriced,
     UnpricedReason,
+    adds_multiplier,
     build_book,
     canonical_deployment_type,
     cloud_label,
@@ -1120,6 +1121,9 @@ class PricingService:
                 by_endpoint.get(endpoint.id, []), key=lambda value: value.deployment_name.casefold()
             ):
                 match = book.match(item, today)
+                multiplied = adds_multiplier(
+                    match.entry if isinstance(match, PriceMatch) else None, item
+                )
                 deployments.append(
                     DeploymentPricingView(
                         deployment_name=item.deployment_name,
@@ -1133,10 +1137,10 @@ class PricingService:
                         price_id=match.entry.id if isinstance(match, PriceMatch) else None,
                         reason=match.reason if isinstance(match, Unpriced) else None,
                         message=match.message if isinstance(match, Unpriced) else None,
-                        price_multiplier=(
-                            item.price_multiplier if item.price_multiplier_reason else None
+                        price_multiplier=item.price_multiplier if multiplied else None,
+                        price_multiplier_reason=(
+                            item.price_multiplier_reason if multiplied else None
                         ),
-                        price_multiplier_reason=item.price_multiplier_reason,
                     )
                 )
             views.append(

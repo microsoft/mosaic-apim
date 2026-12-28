@@ -1,0 +1,114 @@
+# ADR 0055: Anthropic's usage and cost figures as billing data
+
+**Status:** Accepted. The upload is built and tested offline, against a stand-in written from Anthropic's
+documentation. No figures have been read from Anthropic. Federation isn't built.
+
+**Extends:** [ADR 0031](0031-billing-derived-pricing.md), whose import, review and publication it uses
+unchanged. **Changes:** [ADR 0039](0039-anthropic-api.md), which left these figures out.
+
+## Context
+
+MOSAIC ships no prices for the Anthropic API, so administrators enter them. Anthropic can report what it
+really charged, by workspace, model and kind of token.
+
+On classic gateway tiers, such as Developer, it's the only cost there is. API Management counts tokens for
+Anthropic's Messages format only on v2 tiers, so on the others MOSAIC has calls to Claude and no cost for them.
+There, the review of an import shows what the workspace cost in the month, and nothing finer.
+
+The hard part is the credential. For a Claude Console organization, whatever can read these figures can also
+manage the whole organization: its members, workspaces and API keys. A token for it can also manage service
+accounts and sign-in rules, so whoever took one could set up access that outlasts it. Anthropic documents no
+read-only credential for one. AWS and Google billing credentials can be limited to one bucket or table. This one can't
+be limited at all.
+
+## Decision
+
+**An upload first, and MOSAIC holds nothing.** An administrator of the Anthropic organization runs
+`scripts/export_anthropic_billing.py` on their own computer, with their own sign-in, and uploads the file it
+writes. If MOSAIC is broken into, nothing at Anthropic is exposed.
+
+**Federation next, for customers who want it unattended.** MOSAIC's API would trade its own Azure identity for a
+short-lived administrator token, under a rule that a person makes in the Claude Console. It's off until an
+administrator sets it up, and the form says plainly what that token can do. That's a warning and not a refusal,
+as for other choices about a customer's own boundary.
+
+**No stored administrator key.** It would have about the same power as the federated token, last longer, and work from
+anywhere. Nothing needs it that federation can't do.
+
+**The newer API only.** The Usage and Cost Analytics API is in beta. It reports the charged and the list price,
+the cost of each kind of token, and the real service tier. The older usage and cost reports still work, but
+Anthropic calls them legacy. MOSAIC has no code for them.
+
+**Only two requests are possible.** The code builds one for tokens and one for cost, sends them only to
+`api.anthropic.com`, and follows no redirect. It never groups by who made a call, because that returns people's
+names and email addresses.
+
+**A missing figure is never zero spend.** No file is written when:
+
+- Anthropic has no figures for the month yet, in either report;
+- its figures stop before the month ends;
+- nothing matched. Anthropic answers an unknown workspace ID the same way;
+- an answer isn't in the form the documentation describes.
+
+**One price for each model, from the calls MOSAIC's figures describe.** MOSAIC's price list has one price for each
+model, so a rate comes only from standard-tier, standard-speed tokens with a cost, in prompts up to 200,000 tokens.
+Everything else is kept as evidence, with its reason, and never moves a rate:
+
+| Left out | Why |
+| --- | --- |
+| Priority Tier | Its tokens cost nothing in the report, because a commitment covers them. The fee isn't there |
+| Batch, flex and any other tier | They have prices of their own |
+| Fast mode | It has a price of its own |
+| Prompts over 200,000 tokens | Anthropic reports them apart. For most models they cost the same, so leaving them out changes nothing |
+| Web search, code execution, agent sessions | They aren't priced by token |
+| Tokens without a cost, or a cost without tokens | Neither is a price |
+
+US-only processing keeps a rate of its own, beside the global one, because an endpoint can require it.
+
+**The workspace is evidence, not a match.** It doesn't prove which endpoint made the calls, so nothing is bound until
+an administrator chooses the deployment.
+
+**A file says which pricing cloud it's for, and the review warns when another was chosen.** The import form starts on
+another cloud, and MOSAIC used to ignore what the file said. The warning is for every template file. It doesn't refuse
+one, because an administrator may mean it, and because files that import today should still import.
+
+## Alternatives considered
+
+- **Add Anthropic as a billing source of its own.** The template already has every column these figures need, so it
+  would add a stored value and a page change for nothing.
+- **Blend every tier into one rate.** It would match the bill better in total, and be wrong for every call.
+- **Split a workspace's cost across callers by their number of calls.** One long prompt can cost more than a thousand
+  short ones.
+- **Show Anthropic's spend in Analytics.** It would be the first cost MOSAIC stores, and it can't be split by caller.
+  That needs a decision of its own.
+
+## Consequences
+
+- A rate is what was charged that month, so it follows discounts, and includes the 10% for US processing. MOSAIC never
+  added that to a price from billing data, but the pricing page and the cost report said it did. They no longer do.
+- A caller, grant or cost center can't be told apart in these figures. On a classic tier, Claude's calls still have no
+  cost of their own, even once a rate is published.
+- An import changes nothing. Only **Publish rates** does, and then the next budget check can block or unblock a cost
+  center, as for the other clouds.
+- Claude Haiku 5.5 costs more for prompts over 100,000 tokens, and the report doesn't show that limit. Its rate is an
+  average over both.
+- Anthropic can correct a month's figures. Its API reference says until about seven days after the month ends, and its
+  guide names no day from which they're final. The script says so when it's run within those seven days.
+- The administrator needs Python and a copy of this repository.
+
+## Not known until it runs against a real organization
+
+- Whether the model names in the report match the ones an endpoint declares. MOSAIC refuses to bind a rate to a
+  deployment that serves another name.
+- Whether any of these dimensions is empty for ordinary calls. Tokens with no service tier are left out.
+- How close the charged amount is to the invoice. Credits and tax aren't in it.
+
+## Sources
+
+Read on 28 December 2026:
+[Usage and Cost Analytics API](https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api),
+its [usage](https://platform.claude.com/docs/en/api/beta/organization/analytics/usage/list) and
+[cost](https://platform.claude.com/docs/en/api/beta/organization/analytics/cost/list) references,
+[administrator keys and tokens](https://platform.claude.com/docs/en/manage-claude/admin-api-keys),
+[the CLI's sign-in](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/authentication) and
+[pricing](https://platform.claude.com/docs/en/about-claude/pricing).

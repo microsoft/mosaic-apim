@@ -113,7 +113,7 @@ Zero cash-charge prepaid usage without its amortized allocation is not free usag
 | Azure | Cost Details `.csv` / `.csv.gz`: `Date`, `MeterCategory`, `MeterName`, `Product`, `Quantity`, `UnitOfMeasure`, `CostInBillingCurrency`, `BillingCurrencyCode` | Export **AmortizedCost**. Preserve meter/resource, region, pricing-model, benefit, charge-type and additional-info fields where available. ActualCost rows lacking prepaid allocation are blocked. Only recognized model/token/PTU meters can become rates. |
 | AWS | CUR / CUR 2.0 `.csv`, `.csv.gz`, `.parquet`; legacy slash headers or snake-case columns | Preserve usage account/product/type/start/amount, pricing unit, line-item type/currency/unblended cost; include net cost and reservation/savings-plan effective-cost fields where applicable, plus model/resource/region. Cost Explorer aggregates are not supported. Bedrock ModelUnit-Hour is evidence, not an Azure PTU-hour. |
 | GCP | Flattened `.csv` / `.csv.gz`, or nested `.json`, `.jsonl`, `.ndjson` | Preserve billing account, service/SKU description, usage start, amount in pricing units and pricing unit, `cost`, `currency`; keep project/resource/region, `cost_type`, invoice month and signed credit records. Filter by **usage time**, not invoice month. Recurring eligible benefit credits retain their sign; promotions/free-tier credits are excluded. Unallocated commitments block affected rates. |
-| MOSAIC | `.csv` / `.csv.gz` with `schema_version=mosaic_billing_v1` | Required: `provider`, `pricing_cloud`, `source_month`, `model`, `usage_category`, `usage_quantity`, `usage_unit`, `currency`, `eligible_cost_usd`. Include account/resource and model/version/region/type/tier/routing facts; optional `amortized_benefit_cost_usd` is additive, so do not include it twice in eligible cost. This is a trusted administrator extraction, not independent proof of a contract. |
+| MOSAIC | `.csv` / `.csv.gz` with `schema_version=mosaic_billing_v1` | Required: `provider`, `pricing_cloud`, `source_month`, `model`, `usage_category`, `usage_quantity`, `usage_unit`, `currency`, `eligible_cost_usd`. The review warns if a row's `pricing_cloud` isn't the one you chose for the import, and uses the one you chose. Include account/resource and model/version/region/type/tier/routing facts; optional `amortized_benefit_cost_usd` is additive, so do not include it twice in eligible cost. This is a trusted administrator extraction, not independent proof of a contract. |
 
 Default shared bounds are **15 MiB input**, **50 MiB decompressed**, and **100,000 rows** across
 the acquired parts, not a truncated sample. Gzip is bounded during decompression. PDFs, Excel,
@@ -121,6 +121,78 @@ ZIP archives, arbitrary schemas, and cost-only summaries are not accepted. The C
 supports a constrained set of encodings/compression (uncompressed, Snappy, Gzip); unsupported
 Parquet features require a supported CSV extraction. Extract the relevant detailed model rows
 upstream when a full cloud bill exceeds the bounds; retain quantities and benefit attribution.
+
+### Anthropic: export a month and upload it
+
+`scripts\export_anthropic_billing.py` reads what Anthropic charged one workspace for one month, and writes a file
+for **Import billing file**. An administrator of the Anthropic organization runs it on their own computer. **MOSAIC
+never gets their sign-in.** It has been tested only against a stand-in for Anthropic's API, not a real organization.
+
+**The sign-in is powerful.** The script needs a token with the `org:admin` scope, because Anthropic has no sign-in
+that can only read these figures. Whoever holds that token can manage the organization's members, workspaces, API keys,
+service accounts and sign-in rules. It expires soon, but what someone sets up with it doesn't.
+
+The script reads the token from `ANTHROPIC_AUTH_TOKEN` and nowhere else. It uses it for two reports on
+`api.anthropic.com`, never prints it, and never writes it to the file. It changes nothing at Anthropic, calls no model,
+and never asks who made a call.
+
+You need:
+
+- the admin role in a Claude Console organization. An organization with HIPAA readiness turned on can't use this API;
+- the workspace's ID, which starts with `wrkspc_`. Use the workspace that the endpoint's key belongs to, and best one
+  that only MOSAIC uses;
+- [Anthropic's `ant` command](https://platform.claude.com/docs/en/manage-claude/admin-api-keys#get-a-token-with-the-org-admin-scope);
+- a copy of this repository, [set up for Python](development.md).
+
+1. See which profile is active, marked with an asterisk, so that you can go back to it. Then sign in under a new
+   profile. With only this scope, it can't call Claude.
+
+   ```powershell
+   ant profile list
+   ant auth login --profile mosaic-costs --scope "org:admin"
+   $env:ANTHROPIC_AUTH_TOKEN = ant auth print-credentials --profile mosaic-costs --access-token
+   ```
+
+2. Export the month. Without `--month`, it's the last complete one.
+
+   ```powershell
+   uv run python scripts\export_anthropic_billing.py --workspace-id <wrkspc_...> --month <YYYY-MM>
+   ```
+
+3. Sign out, which also cancels the token at Anthropic, and go back to the profile you used before.
+
+   ```powershell
+   Remove-Item Env:ANTHROPIC_AUTH_TOKEN
+   ant auth logout --profile mosaic-costs
+   ant profile activate <profile>
+   ```
+
+   If you had no other profile, run `ant auth logout --all` in place of the last two.
+
+4. Compare the total it printed with the **Cost** page of the Claude Console, for the same workspace and month.
+5. In **Import billing file**, choose **MOSAIC Billing Template**, the pricing cloud `anthropic`, and the same month.
+   The form starts on another cloud. If you leave it there, the review warns you.
+6. Review it as [any other import](#billing-data-import-review-publish). The workspace doesn't prove which endpoint
+   made the calls, so choose the deployment for each rate yourself. A model can have a `global` and a `us` rate. Choose
+   `us` for an endpoint that [requires US processing](model-endpoints.md#require-us-processing), and `global` for any
+   other. Leave the second one out: a deployment has one price.
+
+**When there's no file.** The script stops, and says why, if Anthropic has no figures for the month yet, if they stop
+before the month ends, or if nothing matched. An unknown workspace ID gives the same answer as one without usage, so
+MOSAIC never reads it as zero spend. Anthropic usually has the figures within a day. It can correct a month
+[until about seven days after it ends](https://platform.claude.com/docs/en/api/beta/organization/analytics/cost/list),
+and [names no day from which it's final](https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api#data-freshness).
+
+**What becomes a rate.** Only what MOSAIC's own figures can describe: standard-tier, standard-speed tokens, in prompts up
+to 200,000 tokens. The review shows the rest as excluded, with the reason: other tiers such as batch, Priority Tier, fast
+mode, longer prompts, web search, code execution and agent sessions. Cache writes are kept as evidence, because MOSAIC
+has no price for them.
+
+**What it can't tell you.** The figures are for a workspace, never for a caller, a grant or a cost center. On a gateway
+tier where [MOSAIC has no token counts for Claude](model-publishing.md), a published rate still leaves those calls
+without a cost. Claude Haiku 5.5 costs more for prompts over 100,000 tokens, which the figures don't show, so its rate is
+an average. Credits, tax and the Priority Tier fee aren't in them.
+[ADR 0055](adr/0055-anthropic-billing-data.md) explains the choices.
 
 ### Connections and least privilege
 
@@ -345,7 +417,8 @@ endpoint's facts after you open its form, your save is refused rather than undoi
 ### The Anthropic API
 
 Enter [Anthropic's standard price](https://platform.claude.com/docs/en/about-claude/pricing) for each
-model, for the `anthropic` cloud and every deployment type. Don't add the surcharge for US processing
+model, for the `anthropic` cloud and every deployment type. Or publish
+[what Anthropic charged you](#anthropic-export-a-month-and-upload-it). Don't add the surcharge for US processing
 yourself. While an endpoint [requires US processing](model-endpoints.md#require-us-processing), MOSAIC
 multiplies its token prices by 1.1, and shows why beside the rates. A price from billing data isn't
 multiplied, because it's what was charged.
