@@ -365,6 +365,10 @@ It needs a gateway:
 The script reads those settings and that policy before it writes anything, refuses a gateway that isn't like that, and
 never changes them.
 
+Pick a model that doesn't think unless it's asked to, such as Claude Haiku 4.5. The newer ones think by default, and
+one may use up its 16 output tokens before it writes any text. The first message then counts as not run, not as
+answered.
+
 Before you run it, make two rules in the Claude Console with the same issuer and audience:
 
 - one that matches only the gateway's system-assigned object ID, with a token lifetime of **two minutes**. The
@@ -389,7 +393,13 @@ as a pass:
 - the refusal, if the gateway got no token from Entra, or if Anthropic answered anything but `401`;
 - the first and third checks, if the gateway already held a token for that rule. Wait until that token has
   expired, and run it again;
-- signing in again, if the first message got no answer. The script then doesn't wait or send the second one.
+- the first and third checks, if the first message came back without text. The report says why it ended, and how many
+  tokens went to thinking;
+- signing in again, if the first message got no answer, or if the script can't tell when the last token expires. That
+  happens when an answer is lost on the way. The script then doesn't wait or send the second message.
+
+The script waits for the last token that the gateway got, not for the first. Anthropic gives a shorter one when the
+Entra token has little time left, and the gateway may get a longer one a moment later.
 
 It can't tell why Anthropic refused the second rule. After the run, check in the Claude Console, on the
 **Workload identity** page's authentication history, that the reason was the object ID.
@@ -409,11 +419,16 @@ mapping [set up for the gateway](model-endpoints.md#sign-in-to-openai-without-a-
 | Writes | The marker, one API that answers with what arrived, and up to three temporary models. It removes them all |
 | Calls | The temporary models, six to fifteen times once they're served. From the gateway: Entra and `auth.openai.com`, usually three or four times, and OpenAI's Chat Completions **twice** |
 | Bills | Those two chat calls, with at most 16 output tokens each. OpenAI's guide and reference mention no charge for signing in |
-| Holds the gateway | **65 to 75 minutes**, 60 of them waiting. No other proof script can use the gateway meanwhile. Its own APIs keep working |
+| Holds the gateway | **65 to 75 minutes**, about 60 of them waiting. No other proof script can use the gateway meanwhile. Its own APIs keep working |
 
-The wait is for OpenAI's token to expire, because OpenAI documents no way to get one that lasts less than an
-hour. If the gateway can't sign in, or the first chat call gets no answer, the script skips the wait and ends
-in about 15 minutes. These times and counts come from the script's code, not from a run.
+The wait is for the last of OpenAI's tokens to expire, because OpenAI documents no way to ask for one that lasts less
+than an hour. The script skips the wait and the second chat call, and ends in about 15 minutes, if:
+
+- the gateway can't sign in;
+- the first chat call gets no answer, or one without text;
+- it can't tell when the last token expires, because an answer was lost on the way or OpenAI didn't say.
+
+These times and counts come from the script's code, not from a run.
 
 **The gateway** has to meet the same three conditions as for Anthropic. MOSAIC's policy for OpenAI has a forward of its
 own, so there the one about the policy for all APIs is a precaution.
@@ -421,8 +436,10 @@ own, so there the one about the policy for all APIs is a precaution.
 **Before you run it**, set up at OpenAI:
 
 - a mapping from the gateway's system-assigned object ID to a service account whose project can call the model;
-- a second service account with no mapping for this gateway. Without it, the last check counts as not run;
-- a small model that doesn't reason first. One that does may use up its 16 output tokens before it answers.
+- a second service account in the same project, which differs from the first only by having no mapping. Copy its ID
+  from its own page at OpenAI, and write down that you did. Without a second account, the last check counts as not run;
+- a small model that doesn't reason first. One that does may use up its 16 output tokens before it answers. An answer
+  without text counts as not run. The report says how it ended, and how many tokens went to reasoning.
 
 ```powershell
 python scripts\verify_keyless_sign_in.py --provider openAi `
@@ -444,8 +461,12 @@ compares its other items at the end, and doesn't pass if any changed.
 
 - OpenAI documents nothing that its tokens start with. So the API that says what arrived also returns the
   SHA-256 of the token alone, and the script checks that it isn't the gateway's Entra token.
-- It doesn't document how it refuses a sign-in either. Any `4xx` answer counts, except `408` and `429`, which say to
-  try again. The report records which it was.
+- It doesn't document how it refuses a sign-in either. Any `4xx` answer counts as a refusal, except `408` and `429`,
+  which say to try again. The report has the status, but **it can't say why OpenAI refused**. A mistyped account is
+  refused too. So `secondAccountRefused` shows that OpenAI refused the second account and that the caller got only
+  MOSAIC's `502`. It doesn't show that the missing mapping was the reason. What settles that is done by hand: see at
+  OpenAI that the second account exists, that the ID you used is the one on its page, and that it differs from the
+  first only by having no mapping. Write that down with the result.
 - The report says how long the gateway's Entra token was made to last. OpenAI's pages don't say whether it accepts one
   that lasts a day.
 - The streamed call doesn't ask for token counts. The gateway adds that, so the run also shows how OpenAI answers it.

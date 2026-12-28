@@ -64,6 +64,10 @@ BOTH = {
 }
 
 
+# The event of a streamed message that holds a piece of it.
+DELTAS = {"content_block_delta"}
+
+
 def _hash(text: str) -> str:
     return base64.b64encode(hashlib.sha256(text.encode()).digest()).decode()
 
@@ -94,6 +98,7 @@ class PretendGateway(httpx.AsyncBaseTransport):
         self.issued: dict[str, float] = {}
         self.traded: list[str] = []
         self.billed = 0
+        self.lost = False
         # How often a new API answers as if it weren't there yet.
         self.missing = {NAMES.echo: 2, **{NAMES.model(kind): 2 for kind in ("real", "seen")}}
 
@@ -177,8 +182,12 @@ class PretendGateway(httpx.AsyncBaseTransport):
         covered = self.covered in body
         if not covered and self.broken == "no entra":
             return self._ended(inbound, 0, 0)
-        # Azure gives the same token again for hours.
+        # Azure gives the same token again for hours. Near that one's end, the provider's token can
+        # be shorter than the ones it gives for Azure's next.
+        near_its_end = self.broken == "short first" and not self.traded
         number = len(self.traded) if self.broken == "new subject" else 0
+        if self.broken == "short first":
+            number = min(len(self.traded), 1)
         holder = USER_ASSIGNED if self.broken == "other identity" else APIM_PRINCIPAL_ID
         subject = _entra_token(holder, number)
         assert inbound.findtext(".//send-request/set-url") == self.token_url
@@ -187,10 +196,13 @@ class PretendGateway(httpx.AsyncBaseTransport):
         used_up = self.broken == "once" and subject in self.traded
         if used_up or not (covered or self.broken == "covers all"):
             return self._ended(inbound, 1, 401)
+        later = bool(self.traded)
         self.traded.append(subject)
         token = self.token.format(len(self.issued))
-        self.issued[token] = self.now + (self.lasts or 3600)
-        lasts = self.lasts or 0
+        lasts = (self.lasts or 0) // (4 if near_its_end else 1)
+        if self.broken == "later unknown" and later:
+            lasts = 0
+        self.issued[token] = self.now + (lasts or 3600)
         keep = max(lasts // 2 if lasts < 600 else lasts - 300, 30)
         # API Management stores it a moment after the call has gone on.
         self.cache[key] = (token, self.now + 1.5, self.now + keep)
@@ -208,19 +220,37 @@ class PretendGateway(httpx.AsyncBaseTransport):
         if self.broken == "no answer":
             return httpx.Response(200, json={"type": "error"}, headers=headers)
         if not sent.get("stream"):
-            message = {"type": "message", "usage": {"output_tokens": 3}}
+            message = {
+                "type": "message", "content": [{"type": "text", "text": "ready"}],
+                "stop_reason": "end_turn", "usage": {"output_tokens": 3},
+            }
+            if self.broken == "no text":
+                message = {
+                    "type": "message", "content": [{"type": "thinking", "thinking": ""}],
+                    "stop_reason": "max_tokens",
+                    "usage": {
+                        "output_tokens": 16, "output_tokens_details": {"thinking_tokens": 16}
+                    },
+                }
             return httpx.Response(200, json=message, headers=headers)
         events = [
             "message_start", "ping", "content_block_start", "content_block_delta",
             "content_block_stop", "message_delta", "message_stop",
         ]
+        delta = {"type": "text_delta", "text": "ready"}
+        if self.broken == "no text streamed":
+            delta = {"type": "signature_delta", "signature": "fictional"}
         if self.broken == "only the end":
             events = events[-1:]
         if self.broken == "cut off":
             events = events[:-1]
         if self.broken == "empty":
             events = ["message_start", "message_delta", "message_stop"]
-        text = "".join(f'event: {name}\ndata: {{"type":"{name}"}}\n\n' for name in events)
+        text = "".join(
+            f"event: {name}\ndata: "
+            f"{json.dumps({'type': name, **({'delta': delta} if name in DELTAS else {})})}\n\n"
+            for name in events
+        )
         kind = {"Content-Type": "text/event-stream; charset=utf-8"}
         return httpx.Response(200, text=text, headers={**headers, **kind})
 
@@ -248,6 +278,12 @@ class PretendGateway(httpx.AsyncBaseTransport):
         if isinstance(signed_in, httpx.Response):
             return signed_in
         token, witness = signed_in
+        if self.broken == "lost" and len(self.traded) == 2 and not self.lost:
+            self.lost = True
+            raise httpx.ReadTimeout("", request=request)
+        if self.broken == "says nothing" and len(self.traded) == 2 and not self.lost:
+            self.lost = True
+            return httpx.Response(500)
         assert policy.find(f"outbound/set-header[@name='{proof_module.WITNESS}']") is not None
         said = {proof_module.WITNESS: json.dumps(witness)}
         url = self.apim.written[f"backends/{name}"]["properties"]["url"]
@@ -388,6 +424,7 @@ async def test_a_whole_run_confirms_every_check_and_leaves_nothing(
         ("only the end", proof_module.AGAIN, "isn't a whole message"),
         ("cut off", proof_module.AGAIN, "isn't a whole message"),
         ("empty", proof_module.AGAIN, "isn't a whole message"),
+        ("no text streamed", proof_module.AGAIN, "isn't a whole message"),
         ("covers all", proof_module.NOT_COVERED, "got 200, not 502"),
         ("leaks", proof_module.NOT_COVERED, "another body"),
         ("leaks headers", proof_module.NOT_COVERED, "request-id"),
@@ -416,6 +453,9 @@ async def test_a_gateway_that_gets_one_thing_wrong_fails_its_check(
         # Kept for 30 seconds, as one is when Anthropic doesn't say how long it lasts.
         ("one minute", proof_module.AGAIN, "doesn't say when the token expires"),
         ("no lifetime", proof_module.AGAIN, "doesn't say when the token expires"),
+        ("later unknown", proof_module.AGAIN, "doesn't say when the token expires"),
+        # The first token lasts ten minutes, which is short enough, and the next one forty.
+        ("short first", proof_module.AGAIN, "Use a rule whose tokens last"),
         ("new subject", proof_module.AGAIN, "a new Entra token"),
         ("no entra", proof_module.NOT_COVERED, "Anthropic was never asked"),
         ("silent", proof_module.NOT_COVERED, "with nothing, not with the 401"),
@@ -426,7 +466,7 @@ async def test_a_gateway_that_gets_one_thing_wrong_fails_its_check(
 async def test_what_a_run_cant_show_is_not_a_pass_or_a_failure(
     case: str, check: str, says: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    lasts = {"long token": 3600, "one minute": 60, "no lifetime": None}
+    lasts = {"long token": 3600, "one minute": 60, "no lifetime": None, "short first": 2400}
     apim, gateway = _gateway(case, lasts=lasts.get(case, 120))
     if case == "one identity":
         apim.identity = {"type": "SystemAssigned", "principalId": APIM_PRINCIPAL_ID}
@@ -716,7 +756,7 @@ OPENAI_ARGUMENTS = [
 ]
 OTHER = ["--other-service-account-id", OTHER_ACCOUNT]
 OPENAI = proof_module.OPENAI
-SIGNS_IN, ONLY_OPENAIS, AGAIN, NO_MAPPING = OPENAI.checks
+SIGNS_IN, ONLY_OPENAIS, AGAIN, SECOND_REFUSED = OPENAI.checks
 
 
 class PretendOpenAi(PretendGateway):
@@ -752,24 +792,40 @@ class PretendOpenAi(PretendGateway):
             return httpx.Response(200, json={"object": "error"}, headers=headers)
         if not sent.get("stream"):
             answer = {
-                "object": "chat.completion", "choices": [{}], "usage": {"completion_tokens": 2}
+                "object": "chat.completion",
+                "choices": [{"message": {"content": "ready"}, "finish_reason": "stop"}],
+                "usage": {"completion_tokens": 2},
             }
+            if self.broken == "no text":
+                answer = {
+                    "object": "chat.completion",
+                    "choices": [{"message": {"content": None}, "finish_reason": "length"}],
+                    "usage": {
+                        "completion_tokens": 16,
+                        "completion_tokens_details": {"reasoning_tokens": 16},
+                    },
+                }
             return httpx.Response(200, json=answer, headers=headers)
         # OpenAI counts only if it's asked. This caller doesn't, so the gateway has to.
         fragment = self.apim.written[f"policyFragments/{NAMES.model('real')}"]
         assert "stream_options" not in sent
         assert "include_usage" in fragment["properties"]["value"]
+        # Only two of these hold text. The first says who speaks, and the fourth why it ends.
+        first = {"choices": [{"delta": {"role": "assistant", "content": ""}}], "usage": None}
         text = {"choices": [{"delta": {"content": "ready"}}], "usage": None}
+        ends = {"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": None}
         counts = {"choices": [], "usage": {"completion_tokens": 2}}
-        lines = [json.dumps(item) for item in (text, text, counts)] + ["[DONE]"]
+        lines = [json.dumps(item) for item in (first, text, text, ends, counts)] + ["[DONE]"]
         if self.broken == "cut off":
             lines = lines[:-1]
         if self.broken == "uncounted":
-            lines = [*lines[:2], lines[-1]]
+            lines = [*lines[:4], lines[-1]]
         if self.broken == "empty":
-            lines = lines[2:]
+            lines = lines[4:]
+        if self.broken == "no text streamed":
+            lines = [lines[0], *lines[3:]]
         if self.broken == "error halfway":
-            lines = [lines[0], json.dumps({"error": {}}), *lines[1:]]
+            lines = [*lines[:2], json.dumps({"error": {}}), *lines[2:]]
         return httpx.Response(
             200,
             text="".join(f"data: {line}\n\n" for line in lines),
@@ -807,7 +863,7 @@ async def test_a_whole_run_for_openai_confirms_every_check_and_leaves_nothing(
     assert gateway.billed == 2 and 3600 <= gateway.now < 3900
     assert (report["provider"], report["region"]) == ("openAi", "Global")
     assert "made to last 1440 minutes" in _said(report, SIGNS_IN)
-    assert "answered the sign-in with 401" in _said(report, NO_MAPPING)
+    assert "refused the sign-in, status 401." in _said(report, SECOND_REFUSED)
     said = capsys.readouterr().out + json.dumps(report)
     for private in (
         "eyJ", _hash(gateway.traded[0]), APIM_PRINCIPAL_ID, USER_ASSIGNED, PROVIDER_ID, ACCOUNT,
@@ -834,10 +890,11 @@ async def test_a_whole_run_for_openai_confirms_every_check_and_leaves_nothing(
         ("cut off", AGAIN, "isn't a whole chat completion"),
         ("uncounted", AGAIN, "isn't a whole chat completion"),
         ("empty", AGAIN, "isn't a whole chat completion"),
+        ("no text streamed", AGAIN, "isn't a whole chat completion"),
         ("error halfway", AGAIN, "isn't a whole chat completion"),
-        ("covers all", NO_MAPPING, "got 200, not 502"),
-        ("leaks", NO_MAPPING, "another body"),
-        ("leaks headers", NO_MAPPING, "x-request-id"),
+        ("covers all", SECOND_REFUSED, "got 200, not 502"),
+        ("leaks", SECOND_REFUSED, "another body"),
+        ("leaks headers", SECOND_REFUSED, "x-request-id"),
     ],
 )
 async def test_a_gateway_that_gets_one_thing_wrong_with_openai_fails_its_check(
@@ -859,13 +916,14 @@ async def test_a_gateway_that_gets_one_thing_wrong_with_openai_fails_its_check(
     [
         ("one identity", SIGNS_IN, "the only one this gateway has"),
         ("no lifetime", AGAIN, "doesn't say when the token expires"),
+        ("later unknown", AGAIN, "doesn't say when the token expires"),
         ("new subject", AGAIN, "a new Entra token"),
-        ("no entra", NO_MAPPING, "OpenAI was never asked"),
-        ("silent", NO_MAPPING, "with nothing, not with a refusal"),
+        ("no entra", SECOND_REFUSED, "OpenAI was never asked"),
+        ("silent", SECOND_REFUSED, "with nothing, not with a refusal"),
         # These two say to try again, or that OpenAI has a problem. They don't refuse the gateway.
-        ("busy", NO_MAPPING, "with 429, not with a refusal"),
-        ("down", NO_MAPPING, "with 503, not with a refusal"),
-        ("no other account", NO_MAPPING, ""),
+        ("busy", SECOND_REFUSED, "with 429, not with a refusal"),
+        ("down", SECOND_REFUSED, "with 503, not with a refusal"),
+        ("no other account", SECOND_REFUSED, ""),
     ],
 )
 async def test_what_a_run_for_openai_cant_show_is_not_a_pass_or_a_failure(
@@ -887,15 +945,20 @@ async def test_what_a_run_for_openai_cant_show_is_not_a_pass_or_a_failure(
 @pytest.mark.parametrize(
     ("broken", "status"), [("malformed", 400), ("forbidden", 403), ("missing", 404)]
 )
-async def test_any_refusal_of_openais_counts_and_is_recorded(
+async def test_any_refusal_of_openais_is_recorded_without_a_reason(
     broken: str, status: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     apim, gateway = _openai(broken)
 
     code, report = await _run(monkeypatch, tmp_path, apim, gateway, *OTHER)
 
-    assert (code, report["checks"][NO_MAPPING]) == (0, "confirmed"), report["steps"]
-    assert f"OpenAI answered the sign-in with {status}." in _said(report, NO_MAPPING)
+    assert (code, report["checks"][SECOND_REFUSED]) == (0, "confirmed"), report["steps"]
+    said = _said(report, SECOND_REFUSED)
+    assert f"OpenAI refused the sign-in, status {status}." in said
+    # OpenAI would refuse a mistyped account too, so neither the report nor its check's name may say
+    # that a missing mapping was the reason.
+    assert "doesn't show why" in said and "doesn't prove that a missing mapping" in said
+    assert SECOND_REFUSED == "secondAccountRefused"
 
 
 @pytest.mark.parametrize("pretend", [_gateway, _openai])
@@ -913,6 +976,82 @@ async def test_a_first_call_that_fails_isnt_followed_by_a_wait_or_another_bill(
 
     assert (code, report["checks"][AGAIN]) == (1, "notRun"), report["steps"]
     assert gateway.billed == billed and gateway.now < 100
+
+
+@pytest.mark.parametrize(
+    ("pretend", "ended"),
+    [(_gateway, "stop reason is max_tokens"), (_openai, "finish reason is length")],
+)
+async def test_a_first_answer_without_text_says_what_came_instead_and_isnt_waited_on(
+    pretend: Callable[[str], tuple[FakeApim, PretendGateway]],
+    ended: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    apim, gateway = pretend("no text")
+
+    code, report = await _run(monkeypatch, tmp_path, apim, gateway)
+
+    # Signing in worked, so nothing failed. But there's no answer, so nothing is confirmed either.
+    assert (code, report["checks"][SIGNS_IN], report["checks"][AGAIN]) == (1, "notRun", "notRun")
+    said = _said(report, SIGNS_IN)
+    assert ended in said and "16 of its 16 output tokens went to reasoning" in said
+    assert "Use one that doesn't" in said
+    assert gateway.billed == 1 and gateway.now < 100
+
+
+@pytest.mark.parametrize("content", [None, "", " \n", [], {"text": "ready"}])
+def test_only_words_count_as_openais_answer(content: Any) -> None:
+    said = {
+        "choices": [{"message": {"content": content}, "finish_reason": "sk-Not a reason"}],
+        "usage": {"completion_tokens": 2},
+    }
+
+    instead = OPENAI.without_text(said)
+
+    # What isn't one of OpenAI's own words for it isn't repeated.
+    assert "finish reason is missing or unknown" in instead and "sk-" not in instead
+    assert "doesn't say how many" in instead
+    assert OPENAI.without_text({"choices": None, "usage": None}) == instead
+    said["choices"].append({"message": {"content": "ready"}})
+    assert OPENAI.without_text(said) == ""
+
+
+@pytest.mark.parametrize(("pretend", "lasts"), [(_gateway, 480), (_openai, 3600)])
+async def test_the_wait_lasts_until_the_last_token_has_expired(
+    pretend: Callable[..., tuple[FakeApim, PretendGateway]],
+    lasts: int,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The first token lasts a quarter as long, and by the next call Azure has a new one too."""
+
+    apim, gateway = pretend("short first", lasts=lasts)
+    options = OTHER if pretend is _openai else ["--other-rule-id", OTHER_RULE]
+
+    code, report = await _run(monkeypatch, tmp_path, apim, gateway, *options)
+
+    assert (code, set(report["checks"].values())) == (0, {"confirmed"}), report["steps"]
+    # As long as it takes and hardly longer, so the gateway isn't held for nothing.
+    assert gateway.billed == 2 and lasts <= gateway.now < lasts + 60
+
+
+@pytest.mark.parametrize("pretend", [_gateway, _openai])
+@pytest.mark.parametrize("broken", ["lost", "says nothing"])
+async def test_a_lost_answer_leaves_the_last_expiry_unknown_so_it_doesnt_wait(
+    broken: str,
+    pretend: Callable[[str], tuple[FakeApim, PretendGateway]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    apim, gateway = pretend(broken)
+
+    code, report = await _run(monkeypatch, tmp_path, apim, gateway)
+
+    assert gateway.lost
+    assert (code, report["checks"][proof_module.AGAIN]) == (1, "notRun"), report["steps"]
+    assert "may have got a token that expires later" in _said(report, proof_module.AGAIN)
+    assert gateway.billed == 1 and gateway.now < 100
 
 
 async def test_a_run_that_finds_an_earlier_runs_token_measures_nothing_and_doesnt_wait(

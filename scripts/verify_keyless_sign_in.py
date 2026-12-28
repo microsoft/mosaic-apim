@@ -25,9 +25,10 @@ redirect. MOSAIC's policy for Anthropic inherits that section, where a retry cou
 message again, and so could a redirect, with the gateway's token. Its policy for OpenAI has its own
 forward, so there this is a precaution.
 
-The last step waits for the provider's token to expire. That's two minutes with the right rule at
-Anthropic, and an hour at OpenAI, which documents no shorter one. The run holds the gateway all
-that time. It doesn't wait if the provider's first call failed.
+The last step waits until every token the provider gave has expired. That's two minutes with the
+right rule at Anthropic, and up to an hour at OpenAI, which documents no way to ask for a shorter
+one. The run holds the gateway all that time. It doesn't wait if the provider's first call failed or
+came back without text, or if it can't tell when the last token expires.
 
 Every name starts with ``mosaic-proof-signin-`` and the run's ID. The script refuses to start while
 another run's items are there, or while another proof run holds the gateway (``proof_guard.py``).
@@ -42,6 +43,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import math
 import re
 import sys
 import time
@@ -133,8 +135,11 @@ SETTLE_SECONDS = 180
 REMOVAL_ATTEMPTS = 4
 # API Management stores a token in its cache a moment after the call that got it has gone on.
 REUSE_CALLS, REUSE_PAUSE_SECONDS = 10, 2
-# What a streamed message of Anthropic's has at least, in the order it comes.
-STREAM_EVENTS = ("message_start", "content_block_start", "message_stop")
+# The most each call may get. A model that reasons first can use that up before it answers.
+OUTPUT_TOKENS = 16
+# What a streamed message of Anthropic's has at least, in the order it comes. ``text`` is a piece of
+# the answer, and the others are the names of events.
+STREAM_EVENTS = ("message_start", "text", "message_stop")
 SIGNS_IN, ONLY_TOKEN, AGAIN, NOT_COVERED = CHECKS = (
     "signsIn",
     "onlyAnthropicsToken",
@@ -402,21 +407,60 @@ class Provider:
     # The longest this waits for a token to expire, and how to get one that expires sooner.
     longest_wait: int
     shorter_token: str
-    # What to look at when the gateway isn't let in, and where it says why it wasn't.
+    # What to look at when the gateway isn't let in, and what's known about a refusal's reason.
     compare: str
-    history: str
+    why_refused: str
     # What one line of a stream says, whether it's a whole answer, and whether a body is one.
     event: Callable[[str], str | None]
     is_whole: Callable[[tuple[str, ...]], bool]
     is_answer: Callable[[dict[str, Any]], bool]
+    # What came instead, for an answer without text. Empty if it has some.
+    without_text: Callable[[dict[str, Any]], str]
     # The options that say what to sign in with. The first ones are needed.
     needs: tuple[str, ...]
     takes: tuple[str, ...]
     is_model: Callable[[str], bool]
 
 
+def _part(said: Any, name: str) -> dict[str, Any]:
+    """An object inside another one. Empty if it isn't there, or isn't an object."""
+
+    found = said.get(name) if isinstance(said, dict) else None
+    return found if isinstance(found, dict) else {}
+
+
+def _list(said: dict[str, Any], name: str) -> list[dict[str, Any]]:
+    found = said.get(name)
+    return [item for item in found if isinstance(item, dict)] if isinstance(found, list) else []
+
+
+def _is_text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _instead_of_text(field: str, reason: Any, reasoned: Any, spent: Any) -> str:
+    """How an answer without text ended. Only a plain word of the provider's is repeated."""
+
+    if not (isinstance(reason, str) and re.fullmatch(r"[a-z_]{1,40}", reason)):
+        reason = "missing or unknown"
+    tokens = "it doesn't say how many of its tokens went to reasoning"
+    if isinstance(reasoned, int) and isinstance(spent, int):
+        tokens = f"{reasoned} of its {spent} output tokens went to reasoning"
+    return f"Its {field} is {reason}, and {tokens}."
+
+
 def _message_event(line: str) -> str | None:
-    return line.removeprefix("event:").strip() if line.startswith("event:") else None
+    """The name of an event of a streamed message, or that it holds text."""
+
+    if line.startswith("event:"):
+        return line.removeprefix("event:").strip()
+    if not line.startswith("data:"):
+        return None
+    try:
+        delta = _part(json.loads(line.removeprefix("data:")), "delta")
+    except ValueError:
+        return None
+    return "text" if delta.get("type") == "text_delta" and _is_text(delta.get("text")) else None
 
 
 def _is_whole_message(events: tuple[str, ...]) -> bool:
@@ -430,8 +474,28 @@ def _is_message(said: dict[str, Any]) -> bool:
     return said.get("type") == "message" and bool((said.get("usage") or {}).get("output_tokens"))
 
 
+def _message_without_text(said: dict[str, Any]) -> str:
+    """Claude models since Opus 5 and Sonnet 5 think by default, so this happens there too."""
+
+    if any(
+        item.get("type") == "text" and _is_text(item.get("text")) for item in _list(said, "content")
+    ):
+        return ""
+    usage = _part(said, "usage")
+    return _instead_of_text(
+        "stop reason",
+        said.get("stop_reason"),
+        _part(usage, "output_tokens_details").get("thinking_tokens"),
+        usage.get("output_tokens"),
+    )
+
+
 def _chat_event(line: str) -> str | None:
-    """What one line of a streamed chat completion holds. OpenAI doesn't name them."""
+    """What one line of a streamed chat completion holds. OpenAI doesn't name them.
+
+    Only words of the answer count as ``text``. The first chunk just says who speaks, and one near
+    the end just says why the answer ended.
+    """
 
     if not line.startswith("data:"):
         return None
@@ -446,16 +510,31 @@ def _chat_event(line: str) -> str | None:
         return "error"
     if (said.get("usage") or {}).get("completion_tokens"):
         return "usage"
-    return "chunk" if said.get("choices") else "other"
+    has_text = any(
+        _is_text(_part(choice, "delta").get("content")) for choice in _list(said, "choices")
+    )
+    return "text" if has_text else "other"
 
 
 def _is_whole_chat(events: tuple[str, ...]) -> bool:
-    return events[-1:] == ("done",) and {"chunk", "usage"} <= {*events} and "error" not in events
+    return events[-1:] == ("done",) and {"text", "usage"} <= {*events} and "error" not in events
 
 
 def _is_chat(said: dict[str, Any]) -> bool:
     return said.get("object") == "chat.completion" and bool(
         (said.get("usage") or {}).get("completion_tokens")
+    )
+
+
+def _chat_without_text(said: dict[str, Any]) -> str:
+    choices, usage = _list(said, "choices"), _part(said, "usage")
+    if any(_is_text(_part(choice, "message").get("content")) for choice in choices):
+        return ""
+    return _instead_of_text(
+        "finish reason",
+        choices[0].get("finish_reason") if choices else None,
+        _part(usage, "completion_tokens_details").get("reasoning_tokens"),
+        usage.get("completion_tokens"),
     )
 
 
@@ -499,10 +578,11 @@ ANTHROPIC = Provider(
     longest_wait=600,
     shorter_token=" Use a rule whose tokens last two minutes.",
     compare="",
-    history=" The sign-in history in the Claude Console says why it was refused.",
+    why_refused=" The sign-in history in the Claude Console says why it was refused.",
     event=_message_event,
     is_whole=_is_whole_message,
     is_answer=_is_message,
+    without_text=_message_without_text,
     needs=("organization_id", "rule_id"),
     takes=("other_rule_id", "workspace_id"),
     is_model=lambda text: re.fullmatch(r"claude-[a-z0-9-]{1,80}", text) is not None,
@@ -513,7 +593,8 @@ OPENAI = Provider(
     sent="chat call",
     answer="chat completion",
     record="mapping",
-    checks=(SIGNS_IN, "onlyOpenAisToken", AGAIN, "noMapping"),
+    # The last one's name says only what a run shows: not why OpenAI refused the second account.
+    checks=(SIGNS_IN, "onlyOpenAisToken", AGAIN, "secondAccountRefused"),
     shape=ApiShape.OPENAI_CHAT,
     path="/v1/chat/completions",
     limit_field="max_completion_tokens",
@@ -545,10 +626,14 @@ OPENAI = Provider(
         " Compare the issuer, the audience, the object ID and the service account with the mapping "
         "at OpenAI. The audience there is the app registration's client ID, without api://."
     ),
-    history="",
+    why_refused=(
+        " OpenAI's answer doesn't show why. It would refuse an account that doesn't exist too, so "
+        "this doesn't prove that a missing mapping was the reason."
+    ),
     event=_chat_event,
     is_whole=_is_whole_chat,
     is_answer=_is_chat,
+    without_text=_chat_without_text,
     needs=("identity_provider_id", "service_account_id"),
     takes=("other_service_account_id", "endpoint"),
     is_model=_is_openai_model,
@@ -929,11 +1014,15 @@ class Proof:
         self.provider, self.identity, self.keys = settings.provider, identity, keys
         # The models the gateway has begun to serve.
         self.served: set[str] = set()
-        # The sign-in that the later steps are compared with, and every credential since.
+        # The first sign-in, which the later steps need, and every credential since.
         self.first: SignIn | None = None
         self.used: set[str] = set()
-        # The SHA-256 of each Entra token the gateway got.
+        # The SHA-256 of each Entra token that the gateway traded for one of the provider's.
         self.subjects: set[str] = set()
+        # When each of the provider's tokens has expired, on this computer's clock, and how long it
+        # lasts. If one of them isn't known, why not.
+        self.expiries: list[tuple[float, int]] = []
+        self.unknown_expiry = ""
         # Whether the provider answered the first billed call.
         self.answered = False
 
@@ -963,16 +1052,20 @@ class Proof:
 
         deadline = time.monotonic() + SETTLE_SECONDS
         while True:
-            reply = await self._send(
-                f"{self.origin}/{self.names.model(kind)}{self.provider.path}{query}",
-                {
-                    "model": self.settings.model,
-                    "messages": [{"role": "user", "content": "Reply with the word ready."}],
-                    self.provider.limit_field: 16,
-                    **body,
-                },
-                {**(headers or {}), KEY_HEADER: self.keys[kind]},
-            )
+            try:
+                reply = await self._send(
+                    f"{self.origin}/{self.names.model(kind)}{self.provider.path}{query}",
+                    {
+                        "model": self.settings.model,
+                        "messages": [{"role": "user", "content": "Reply with the word ready."}],
+                        self.provider.limit_field: OUTPUT_TOKENS,
+                        **body,
+                    },
+                    {**(headers or {}), KEY_HEADER: self.keys[kind]},
+                )
+            except httpx.HTTPError:
+                self._lost_sight()
+                raise
             waiting = (
                 kind not in self.served
                 and reply.status in (401, 404)
@@ -980,8 +1073,39 @@ class Proof:
             )
             if not waiting or time.monotonic() >= deadline:
                 self.served.add(kind)
+                self._note_sign_in(reply)
                 return reply
             await asyncio.sleep(5)
+
+    def _note_sign_in(self, reply: Reply) -> None:
+        """Keep the Entra token a call traded, and when the token it got for it has expired.
+
+        The provider gave that token before this answer came, so it can't expire later than this.
+        """
+
+        said = reply.witness()
+        if said.get("signedIn"):
+            sign_in = reply.sign_in()
+            if sign_in.subject:
+                self.subjects.add(sign_in.subject)
+            if sign_in.lasts is None:
+                self.unknown_expiry = (
+                    f"The gateway kept a token of {self.provider.name}'s for the shortest time it "
+                    "can, which doesn't say when the token expires, so this didn't wait for it."
+                    f"{self.provider.shorter_token}"
+                )
+            else:
+                self.expiries.append((time.monotonic() + sign_in.lasts, sign_in.lasts))
+        # The gateway gives these two itself, before it signs in.
+        elif not said and reply.status not in (401, 404):
+            self._lost_sight()
+
+    def _lost_sight(self) -> None:
+        self.unknown_expiry = (
+            "The answer to one call was lost, or didn't say how the gateway signed in. That call "
+            f"may have got a token that expires later than {self.provider.name}'s others, so this "
+            "didn't wait for them."
+        )
 
     async def echo_is_served(self) -> None:
         """Before any model calls it, or the first sign-in would be lost to its 404."""
@@ -1018,8 +1142,6 @@ class Proof:
         reply = await self.call(SEEN, query, headers)
         require(reply.status == 200, f"The call ended with {reply.status}.{self._why(reply)}")
         sign_in, seen = reply.sign_in(), _as_object(reply)
-        if sign_in.subject:
-            self.subjects.add(sign_in.subject)
         try:
             arrived = Arrival(
                 kind=seen["kind"],
@@ -1075,15 +1197,23 @@ class Proof:
         )
 
     async def the_provider_answers(self) -> str:
-        """The first of the two billed calls."""
+        """The first of the two billed calls. Without text in it, there's no reason for the second.
+
+        That isn't the gateway's doing, so it's not a failure. But nothing was answered.
+        """
 
         reply, sent = await self.call(REAL), self.provider.sent
         require(reply.status == 200, f"A {sent} got {reply.status}.")
         self.used.add(reply.sign_in().credential)
-        require(
-            self.provider.is_answer(_as_object(reply)),
-            f"The answer isn't a {self.provider.answer}.",
-        )
+        said = _as_object(reply)
+        require(self.provider.is_answer(said), f"The answer isn't a {self.provider.answer}.")
+        instead = self.provider.without_text(said)
+        if instead:
+            raise NotMeasured(
+                f"A {sent} got a 200 without any text, which isn't an answer. {instead} A model "
+                f"that reasons first can use up its {OUTPUT_TOKENS} output tokens before it "
+                "answers. Use one that doesn't."
+            )
         self.answered = True
         return f"A {sent} got an answer."
 
@@ -1135,26 +1265,29 @@ class Proof:
         shows what OpenAI makes of the field that the gateway then adds.
         """
 
-        first, provider, name = self.first, self.provider, self.provider.name
-        if first is None:
+        provider, name = self.provider, self.provider.name
+        if self.first is None:
             raise NotMeasured("The first sign-in wasn't measured, so there's nothing to compare.")
         if not self.answered:
             raise NotMeasured(
                 f"The first {provider.sent} didn't get an answer, so this didn't wait for the "
                 "token to expire and send another."
             )
-        if first.lasts is None:
+        if self.unknown_expiry:
+            raise NotMeasured(self.unknown_expiry)
+        # A later call may have signed in again, and got a token that lasts longer than the first.
+        # While the gateway keeps that one, it has no reason to sign in.
+        longest = max(lasts for _, lasts in self.expiries)
+        if longest > provider.longest_wait:
             raise NotMeasured(
-                f"The gateway keeps {name}'s token for the shortest time it can, which doesn't say "
-                f"when the token expires.{provider.shorter_token}"
-            )
-        if first.lasts > provider.longest_wait:
-            raise NotMeasured(
-                f"{name}'s token lasts about {first.lasts} seconds. Use a {provider.record} whose "
+                f"{name}'s token lasts about {longest} seconds. Use a {provider.record} whose "
                 f"tokens last {provider.longest_wait // 60} minutes or less."
             )
-        print(f"Waiting {first.lasts} seconds for {name}'s token to expire.", flush=True)
-        await asyncio.sleep(first.lasts)
+        last = max(expires for expires, _ in self.expiries)
+        wait = max(math.ceil(last - time.monotonic()), 0)
+        print(f"Waiting {wait} seconds, until {name}'s last token has expired.", flush=True)
+        await asyncio.sleep(wait)
+        traded = {*self.subjects}
         reply = await self.call(REAL, stream=True)
         require(
             reply.status == 200, f"After the token expired, a {provider.sent} got {reply.status}."
@@ -1166,7 +1299,7 @@ class Proof:
         require(
             provider.is_whole(reply.events), f"The streamed answer isn't a whole {provider.answer}."
         )
-        if again.subject != first.subject:
+        if again.subject not in traded:
             raise NotMeasured(
                 "It signed in again, but Azure had given the gateway a new Entra token by then, so "
                 "this doesn't show that one can be used twice."
@@ -1199,8 +1332,8 @@ class Proof:
         if self.first is None:
             raise NotMeasured(f"The {provider.record} that covers the gateway didn't work either.")
         return (
-            f"{name} answered the sign-in with {status}. The caller got MOSAIC's 502 and nothing "
-            f"of {name}'s.{provider.history}"
+            f"{name} refused the sign-in, status {status}. The caller got MOSAIC's 502 and nothing "
+            f"of {name}'s.{provider.why_refused}"
         )
 
 
@@ -1429,8 +1562,8 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     )
     openai.add_argument(
         "--other-service-account-id",
-        help="A service account with no mapping for this gateway. Without it, that check counts as "
-        "not run",
+        help="A second service account, which differs only by having no mapping for this gateway. "
+        "The run can't tell why OpenAI refuses it. Without it, that check counts as not run",
     )
     openai.add_argument(
         "--endpoint",
