@@ -89,6 +89,7 @@ from mosaic_api.domain import (
     SelfHostedGateway,
     SelfHostedGatewayCandidate,
     SelfHostedGatewayCreate,
+    SelfHostedGoneCreate,
 )
 from mosaic_api.endpoint_readiness import model_endpoint_view, runtime_access_view
 from mosaic_api.environments import (
@@ -601,6 +602,26 @@ async def record_self_hosted_evidence(
     return await _gateways(request).record_self_hosted_evidence(
         _actor(auth), gateway_id, runtime_id, payload
     )
+
+
+@router.post(
+    "/gateways/{gateway_id}/self-hosted/{runtime_id}/gone", response_model=SelfHostedGateway
+)
+async def mark_self_hosted_gateway_gone(
+    request: Request, auth: Admin, gateway_id: str, runtime_id: str,
+    payload: SelfHostedGoneCreate,
+) -> SelfHostedGateway:
+    return await _gateways(request).mark_self_hosted_gone(
+        _actor(auth), gateway_id, runtime_id, payload
+    )
+
+
+@router.delete("/gateways/{gateway_id}/self-hosted/{runtime_id}/gone", status_code=204)
+async def withdraw_self_hosted_gateway_gone(
+    request: Request, auth: Admin, gateway_id: str, runtime_id: str
+) -> Response:
+    await _gateways(request).withdraw_self_hosted_gone(_actor(auth), gateway_id, runtime_id)
+    return Response(status_code=204)
 
 
 @router.delete("/gateways/{gateway_id}/self-hosted/{runtime_id}", status_code=204)
