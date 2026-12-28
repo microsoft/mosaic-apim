@@ -1,4 +1,4 @@
-import { isKeylessAnthropic } from './key-endpoint'
+import { ticksGateways } from './key-endpoint'
 import type { ModelEndpoint, ModelProvider } from './types'
 
 /**
@@ -21,7 +21,7 @@ export function keyCheckCompany(provider: ModelProvider): string | null {
  * the gateway signs in without one, or the key is in Azure Government, where MOSAIC never reads it.
  */
 export function endpointKeyCompany(endpoint: ModelEndpoint): string | null {
-  return isKeylessAnthropic(endpoint) || endpoint.azureCloud === 'government'
+  return ticksGateways(endpoint) || endpoint.azureCloud === 'government'
     ? null
     : keyCheckCompany(endpoint.provider)
 }
