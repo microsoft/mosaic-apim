@@ -323,6 +323,7 @@ field to or that names a field twice.
 | Vertex AI | Keyless sign-in to Google | Not run |
 | Vertex AI | Token limits and usage | Not run |
 | Anthropic API without a key | Keyless sign-in to Anthropic | Not run |
+| OpenAI API without a key | Keyless sign-in to OpenAI, on top of the OpenAI API's four checks | Not run |
 
 The Anthropic check needs an Anthropic organization with an issuer and a rule
 [set up for the gateway](model-endpoints.md#sign-in-to-anthropic-without-a-key), and calls that are billed.
@@ -383,6 +384,15 @@ as a pass:
 
 It can't tell why Anthropic refused the second rule. After the run, check in the Claude Console, on the
 **Workload identity** page's authentication history, that the reason was the object ID.
+
+The OpenAI check needs an OpenAI organization with a provider and a mapping
+[set up for the gateway](model-endpoints.md#sign-in-to-openai-without-a-key), and calls that are billed. No
+script runs it yet. It has to show the same four things about OpenAI as the Anthropic check. OpenAI documents no
+setting that ends its token sooner than an hour, so the second sign-in takes about an hour to show. The run
+should also record:
+
+- which permissions on the mapping are enough to call a model;
+- which address it used. A run against `api.openai.com` says nothing about a regional address.
 
 [Self-hosted vLLM and NVIDIA NIM servers](#self-hosted-model-servers) have checks of their own.
 

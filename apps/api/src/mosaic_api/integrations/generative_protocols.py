@@ -139,7 +139,7 @@ class RuntimeProof:
     ``record`` names the dated entry in ``docs/verification.md`` that holds the evidence. A proof
     without one is unproven, so confirming a proof and recording its evidence are one change.
     ``providers`` narrows a proof to the ones whose policy does something others with the same
-    format don't.
+    format don't, and ``keyless_only`` to endpoints the gateway signs in to without a key.
     """
 
     key: str
@@ -148,6 +148,7 @@ class RuntimeProof:
     detail: str
     record: str | None = None
     providers: frozenset[str] | None = None
+    keyless_only: bool = False
 
     @property
     def confirmed(self) -> bool:
@@ -193,6 +194,15 @@ RUNTIME_PROOFS: tuple[RuntimeProof, ...] = (
         "caller sent.",
         record=_STREAM_USAGE_PROOF,
         providers=STREAM_USAGE_PROVIDERS,
+    ),
+    RuntimeProof(
+        "tokenExchange",
+        "openAiChat",
+        "Keyless sign-in to OpenAI",
+        "The gateway swaps its Azure identity for a short-lived OpenAI token, so no key is "
+        "stored.",
+        providers=frozenset({"openAi"}),
+        keyless_only=True,
     ),
     RuntimeProof(
         "forwarding",
@@ -283,7 +293,7 @@ def runtime_proofs(
     ``protection`` is set for a self-hosted model server, which has proofs of its own. A server
     protected only by its network needs that measured on each gateway instead, so it adds none.
     ``sign_in`` is the endpoint's ``ModelEndpoint.sign_in``. The Anthropic API has a proof only for
-    signing in without a key.
+    signing in without a key, and the OpenAI API has one more for it.
     """
 
     if protection is not None:
@@ -297,7 +307,9 @@ def runtime_proofs(
     return tuple(
         proof
         for proof in RUNTIME_PROOFS
-        if proof.shape == shape and (proof.providers is None or provider in proof.providers)
+        if proof.shape == shape
+        and (proof.providers is None or provider in proof.providers)
+        and (sign_in is not None or not proof.keyless_only)
     )
 
 
@@ -321,6 +333,11 @@ MISSING_ANTHROPIC_SIGN_IN = (
     "Remove it and register it again."
 )
 
+MISSING_OPENAI_SIGN_IN = (
+    "This endpoint has neither an OpenAI project key nor the settings to sign in without one. "
+    "Remove it and register it again."
+)
+
 REFUSED_ENTRA_AUDIENCE = (
     f"{FEDERATION_AUDIENCE_REFUSED} Remove this endpoint and register it again with that ID URI."
 )
@@ -341,7 +358,9 @@ def publication_blockers(
         unsupported = (MISSING_ENTRA_AUDIENCE,)
     elif provider == "anthropic" and sign_in == "incompleteFederation":
         unsupported = (MISSING_ANTHROPIC_SIGN_IN,)
-    elif provider in {"googleVertex", "anthropic"} and sign_in == "refusedAudience":
+    elif provider == "openAi" and sign_in == "incompleteFederation":
+        unsupported = (MISSING_OPENAI_SIGN_IN,)
+    elif provider in {"googleVertex", "anthropic", "openAi"} and sign_in == "refusedAudience":
         unsupported = (REFUSED_ENTRA_AUDIENCE,)
     elif provider == "googleVertex" and sign_in not in {None, "workloadIdentityFederation"}:
         unsupported = (UNSUPPORTED_VERTEX_AUTH,)

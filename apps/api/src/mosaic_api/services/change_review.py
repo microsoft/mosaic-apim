@@ -158,6 +158,13 @@ def review_snapshot(
             "Entra access",
             access.settings.entra_enabled,
         )
+        if isinstance(access, ModelAccessSnapshot) and access.open_ai_sign_in is not None:
+            add(
+                "authentication/openAiServiceAccount",
+                "Authentication",
+                "OpenAI service account ID",
+                access.open_ai_sign_in.service_account_id,
+            )
         for grant in access.grants:
             key = f"grants/{grant.entitlement_id}"
             model_label = ""
