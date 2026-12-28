@@ -14,6 +14,7 @@ does for the script tests. Those can run in a plain Python, so this file needs n
 this process only: any other program that a test starts isn't held back.
 """
 
+import functools
 import http.client
 import importlib
 import ipaddress
@@ -22,7 +23,7 @@ import re
 import socket
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import PureWindowsPath
 from typing import Any
 from urllib.parse import urlsplit
@@ -31,11 +32,10 @@ from urllib.parse import urlsplit
 tried: list[str] = []
 _RULE = "Tests may only call this computer, and never sign in as the person using it."
 _AZURE_PROGRAMS = {"az", "azd"}
-# ``python -m azure.cli``, which is what ``az`` starts.
-_AZURE_MODULE = re.compile(r"(-\w*m)?azure\.cli(\.\w+)*")
+_PYTHON = re.compile(r"(python|pythonw|py|pypy)[\d.]*")
 _SHELLS = {"cmd", "sh", "bash", "pwsh", "powershell"}
-# What can stand between two words in a shell's text.
-_BETWEEN = re.compile(r"[\s\"'`&|;()<>{}]+")
+# What can stand between two words in a shell's text. ``@`` keeps cmd from showing a command.
+_BETWEEN = re.compile(r"[\s\"'`&|;()<>{}@^]+")
 
 
 class NetworkRefused(BaseException):
@@ -91,13 +91,16 @@ def _check(address: object) -> None:
 
 
 def _replace(owner: Any, name: str, check: Callable[..., None]) -> None:
-    """Run a check before a method or function, with the same arguments."""
+    """Run a check before a method or function, with the same arguments.
 
-    original = getattr(owner, name)
+    They can be given by name, so a check names its own as the original does. The original is kept
+    as ``__wrapped__``, where the guard's own tests put something that can't leave this computer.
+    """
 
+    @functools.wraps(getattr(owner, name))
     def guarded(*args: Any, **kwargs: Any) -> Any:
         check(*args, **kwargs)
-        return original(*args, **kwargs)
+        return guarded.__wrapped__(*args, **kwargs)  # type: ignore[attr-defined]
 
     setattr(owner, name, guarded)
 
@@ -106,16 +109,40 @@ def _stem(word: object) -> str:
     return PureWindowsPath(os.fsdecode(word)).stem.casefold()  # type: ignore[arg-type]
 
 
+def _module(options: Iterable[str]) -> str:
+    """The module that Python runs, from what follows its name. Not a script's own options."""
+
+    rest = iter(options)
+    for word in rest:
+        if not word.startswith("-"):
+            break
+        if word == "--check-hash-based-pycs":
+            next(rest, None)
+        if word.startswith("--"):
+            continue
+        # Several can share one dash: ``-IBm``. A value follows its letter, or is the next word.
+        for at, letter in enumerate(word[1:], 2):
+            if letter == "c":
+                return ""
+            if letter == "m":
+                return word[at:] or next(rest, "")
+            if letter in "WX":
+                if not word[at:]:
+                    next(rest, None)
+                break
+    return ""
+
+
 def _check_program(
     _popen: object,
     args: Any,
-    _bufsize: object = -1,
+    bufsize: object = -1,
     executable: Any = None,
-    _stdin: object = None,
-    _stdout: object = None,
-    _stderr: object = None,
-    _before: object = None,
-    _close: object = True,
+    stdin: object = None,
+    stdout: object = None,
+    stderr: object = None,
+    preexec_fn: object = None,
+    close_fds: object = True,
     shell: object = False,
     *_rest: object,
     **_options: object,
@@ -128,16 +155,19 @@ def _check_program(
 
     one = isinstance(args, str | bytes | os.PathLike)
     words = [os.fsdecode(word) for word in ([args] if one else args)]
-    programs = words[:1]
-    if shell or isinstance(args, str) or (words and _stem(words[0]) in _SHELLS):
-        programs = words = _BETWEEN.split(" ".join(words))
-    if executable is not None:
-        programs = [*programs, os.fsdecode(executable)]
-    for program in map(_stem, programs):
-        if program in _AZURE_PROGRAMS:
-            _refuse(f"run {program}")
-    if any(map(_AZURE_MODULE.fullmatch, words)):
-        _refuse("run az")
+    # With ``executable``, the first word is only what the program is told it's called.
+    programs = [*words[:1], *([] if executable is None else [os.fsdecode(executable)])]
+    commands = [(program, words[1:]) for program in programs]
+    if shell or isinstance(args, str) or not _SHELLS.isdisjoint(map(_stem, programs)):
+        text = _BETWEEN.split(" ".join(words))
+        commands += [(word, text[at:]) for at, word in enumerate(text, 1)]
+    for program, rest in commands:
+        name = _stem(program)
+        if name in _AZURE_PROGRAMS:
+            _refuse(f"run {name}")
+        # What ``az`` itself starts.
+        if _PYTHON.fullmatch(name) and f"{_module(rest)}.".startswith("azure.cli."):
+            _refuse("run az")
 
 
 def _check_name(host: object = None, *_args: object, **_kwargs: object) -> None:
@@ -152,8 +182,12 @@ def _check_host(host: object, *_args: object, **_kwargs: object) -> None:
         _refuse_host(host)
 
 
-def _check_request(_sender: object, request: Any, *_args: object, **_kwargs: object) -> None:
+def _check_request(_transport: object, request: Any) -> None:
     _check_host(request.url.host)
+
+
+def _check_aiohttp(_connector: object, req: Any, *_args: object, **_kwargs: object) -> None:
+    _check_host(req.url.host)
 
 
 def _check_tunnel(_connection: object, host: str, *_args: object, **_kwargs: object) -> None:
@@ -163,7 +197,7 @@ def _check_tunnel(_connection: object, host: str, *_args: object, **_kwargs: obj
 
 
 def _check_target(
-    _connection: object, _method: object, url: str, *_args: object, **_kwargs: object
+    _connection: object, method: object, url: str, *_args: object, **_kwargs: object
 ) -> None:
     """A proxy is given the whole address, for http. Any other server is given only the path."""
 
@@ -195,11 +229,11 @@ def install() -> None:
         from asyncio.windows_events import IocpProactor
 
         # The event loop on Windows connects through these, not through the socket.
-        _replace(IocpProactor, "connect", lambda _self, _socket, address: _check(address))
+        _replace(IocpProactor, "connect", lambda _self, conn, address: _check(address))
         _replace(
             IocpProactor,
             "sendto",
-            lambda _self, _socket, _data, flags=0, addr=None: _check(addr),
+            lambda _self, conn, buf, flags=0, addr=None: _check(addr),
         )
     else:
         _replace(
@@ -218,7 +252,7 @@ def install() -> None:
         _replace(httpx.HTTPTransport, "handle_request", _check_request)
         _replace(httpx.AsyncHTTPTransport, "handle_async_request", _check_request)
     if aiohttp := _package("aiohttp"):
-        _replace(aiohttp.BaseConnector, "connect", _check_request)
+        _replace(aiohttp.BaseConnector, "connect", _check_aiohttp)
     for module in filter(None, map(_package, ("azure.identity", "azure.identity.aio"))):
         for name, value in vars(module).items():
             if isinstance(value, type) and name.endswith("Credential"):

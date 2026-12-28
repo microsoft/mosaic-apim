@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import http.client
+import importlib
 import ntpath
 import os
 import re
@@ -28,11 +30,97 @@ from mosaic_api import main
 from mosaic_api.config import Environment
 from network_guard import NetworkRefused
 
-from scripts import mosaic_entra
+# The pytest console entry point doesn't put the repository root on sys.path.
+sys.path.append(str(Path(__file__).parents[3]))
+mosaic_entra = importlib.import_module("scripts.mosaic_entra")
 
 # Reserved, so that nothing answers there even if the guard is broken.
 NAME, ADDRESS = "guard.invalid", "192.0.2.1"
 SECONDS = 2.0
+
+
+def _name(host: Any, *_rest: object, **_options: object) -> object:
+    """What has to be looked up. An address doesn't, and connecting to it is another way out."""
+
+    name = host.decode() if isinstance(host, bytes) else host
+    return None if name == ADDRESS else name
+
+
+# Every way out that the guard wraps, with the host that a call to it names.
+WAYS_OUT: list[tuple[Any, str, Callable[..., object]]] = [
+    (socket, "getaddrinfo", _name),
+    (socket, "gethostbyname", _name),
+    (socket, "gethostbyname_ex", _name),
+    (socket, "gethostbyaddr", lambda host: host),
+    (socket, "getnameinfo", lambda address, _flags: address[0]),
+    (socket.socket, "connect", lambda _socket, address: address[0]),
+    (socket.socket, "connect_ex", lambda _socket, address: address[0]),
+    (socket.socket, "sendto", lambda _socket, _data, *rest: rest[-1][0]),
+]
+if sys.platform == "win32":
+    from asyncio.windows_events import IocpProactor
+
+    WAYS_OUT.append((IocpProactor, "connect", lambda _self, _conn, address: address[0]))
+    WAYS_OUT.append(
+        (IocpProactor, "sendto", lambda _self, _conn, _buf, _flags=0, addr=None: addr[0])
+    )
+THIS_COMPUTER = {None, "", "localhost", "127.0.0.1", "::1", socket.gethostname()}
+
+
+@pytest.fixture(autouse=True)
+def _nothing_leaves_this_computer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under the guard, so that a broken one can't call anyone, or start anything but Python.
+
+    It fails if one of these isn't guarded at all. It isn't under httpx, aiohttp or a proxy's
+    connection, which all end up at a socket, or under the sign-ins, which the guard replaces.
+    """
+
+    def under(owner: Any, name: str, asked_for: Callable[..., object], allowed: set[Any]) -> None:
+        original = getattr(owner, name).__wrapped__
+
+        def stand_in(*args: Any, **kwargs: Any) -> Any:
+            if asked_for(*args, **kwargs) not in allowed:
+                raise AssertionError(f"The guard let {name} through")
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(getattr(owner, name), "__wrapped__", stand_in)
+
+    def program(_popen: object, args: Any, *_rest: object, **options: Any) -> object:
+        return args[0] if isinstance(args, list) and not options.get("shell") else args
+
+    for owner, name, host in WAYS_OUT:
+        under(owner, name, host, THIS_COMPUTER)
+    under(subprocess.Popen, "__init__", program, {sys.executable})
+
+
+@pytest.fixture
+def _broken_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(network_guard, "_is_here", lambda _host: True)
+    monkeypatch.setattr(network_guard, "_stem", lambda _word: "")
+
+
+@pytest.mark.usefixtures("_broken_guard")
+def test_a_broken_guard_still_reaches_nobody() -> None:
+    for call in (_socket, _connect_ex, _datagram, _name_of, socket.gethostbyaddr):
+        with pytest.raises(AssertionError, match="The guard let"):
+            call(ADDRESS)
+    for look_up in (_socket, socket.gethostbyname, socket.gethostbyname_ex):
+        with pytest.raises(AssertionError, match="The guard let"):
+            look_up(NAME)
+    for command in (["Z:/nowhere/az.cmd"], [Path("/nowhere/az")]):
+        with pytest.raises(AssertionError, match="The guard let"):
+            subprocess.run(command)
+    with pytest.raises(AssertionError, match="The guard let"):
+        subprocess.run("az not-a-command", shell=True)
+
+
+@pytest.mark.usefixtures("_broken_guard")
+async def test_a_broken_guard_still_reaches_nobody_from_the_event_loop() -> None:
+    for host in (NAME, ADDRESS):
+        with pytest.raises(AssertionError, match="The guard let"):
+            await _stream(host)
+    with pytest.raises(AssertionError, match="The guard let"):
+        await asyncio.create_subprocess_exec("Z:/nowhere/az.cmd", "not-a-command")
 
 
 @contextmanager
@@ -144,19 +232,6 @@ SIGN_INS = [
 ]
 
 
-@pytest.fixture
-def _no_program_starts(monkeypatch: pytest.MonkeyPatch) -> None:
-    """So that a broken guard can't sign in here either: these types start ``az`` and others."""
-
-    def refuse(*args: object, **_kwargs: object) -> None:
-        raise AssertionError(f"This would start {args}")
-
-    monkeypatch.setattr(subprocess, "Popen", refuse)
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", refuse)
-    monkeypatch.setattr(asyncio, "create_subprocess_shell", refuse)
-
-
-@pytest.mark.usefixtures("_no_program_starts")
 @pytest.mark.parametrize("sign_in", SIGN_INS)
 def test_no_azure_sign_in_gives_a_token(sign_in: type) -> None:
     # Not constructed, because each takes other settings, and none is needed to be refused.
@@ -166,7 +241,6 @@ def test_no_azure_sign_in_gives_a_token(sign_in: type) -> None:
             getattr(credential, ask)(SCOPE)
 
 
-@pytest.mark.usefixtures("_no_program_starts")
 async def test_the_sign_ins_mosaic_and_its_scripts_use_are_refused() -> None:
     for sign_in in (
         azure.identity.aio.DefaultAzureCredential,
@@ -195,6 +269,11 @@ async def test_the_sign_ins_mosaic_and_its_scripts_use_are_refused() -> None:
         ("az", ["not-its-name", "not-a-command"], {"executable": "Z:/nowhere/az.cmd"}),
         ("az", ["Z:/nowhere/python.exe", "-m", "azure.cli", "not-a-command"], {}),
         ("az", "Z:/nowhere/python.exe -m azure.cli not-a-command", {"shell": True}),
+        ("az", ["cmd", "/c", "@az not-a-command"], {}),
+        ("azd", ["cmd", "/c", "echo ready&@azd not-a-command"], {}),
+        ("az", ["not-its-name", "-c", "az not-a-command"], {"executable": "/nowhere/sh"}),
+        ("az", ["/nowhere/python3.12", "-W", "ignore", "-IBmazure.cli", "not-a-command"], {}),
+        ("az", ["not-its-name", "-Xutf8", "-m", "azure.cli"], {"executable": "/nowhere/python3"}),
     ],
     ids=[
         "path",
@@ -211,6 +290,11 @@ async def test_the_sign_ins_mosaic_and_its_scripts_use_are_refused() -> None:
         "under another name",
         "module",
         "module in a shell",
+        "silenced in cmd",
+        "silenced and second in cmd",
+        "shell under another name",
+        "module after other options",
+        "module under another name",
     ],
 )
 def test_the_azure_programs_arent_started(
@@ -239,9 +323,11 @@ def test_the_entra_scripts_own_commands_arent_started(
 
 
 def test_other_programs_still_start() -> None:
-    # Only a program's name counts here, not what it's given.
-    command = [sys.executable, "-c", "import sys; print(sys.argv[1])", "az"]
-    assert subprocess.run(command, capture_output=True, timeout=30).stdout.split() == [b"az"]
+    # Only the program counts, and the module that Python runs. Not what they are given.
+    given = ["az", "-m", "azure.cli"]
+    command = [sys.executable, "-c", "import sys; print(*sys.argv[1:])", *given]
+    ran = subprocess.run(args=command, capture_output=True, timeout=30)
+    assert ran.stdout.decode().split() == given
 
 
 def test_a_test_app_signs_in_with_the_fake() -> None:
@@ -281,9 +367,18 @@ async def test_this_computer_can_still_be_called() -> None:
         await writer.drain()
         writer.close()
 
+    def by_name() -> bytes:
+        # What wraps a method takes its arguments by the names it had.
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=SECONDS)
+        connection.putrequest(method="GET", url="/")
+        connection.endheaders()
+        return connection.getresponse().read()
+
     server = await asyncio.start_server(answer, "127.0.0.1", 0)
     async with server:
         port = server.sockets[0].getsockname()[1]
+        assert await asyncio.to_thread(by_name) == b"here"
+        assert socket.getaddrinfo(host="127.0.0.1", port=port)
         async with httpx.AsyncClient(timeout=SECONDS) as client:
             assert (await client.get(f"http://127.0.0.1:{port}/")).text == "here"
             assert (await client.get(f"http://localhost:{port}/")).text == "here"
@@ -297,7 +392,14 @@ def test_a_refusal_fails_the_test_even_if_the_code_catches_it(tmp_path: Path) ->
     # The same lines the real tests use.
     lines = [line for line in conftest.splitlines() if "network_guard" in line]
     assert len(lines) == 6, lines
-    (tmp_path / "conftest.py").write_text("\n".join(lines), encoding="utf-8")
+    # Under the guard there too.
+    under = """
+import socket
+def _blocked(*args, **_options):
+    raise AssertionError(f"The guard let {args} through")
+socket.getaddrinfo = socket.socket.connect = _blocked
+"""
+    (tmp_path / "conftest.py").write_text("\n".join([under, *lines]), encoding="utf-8")
     (tmp_path / "test_inner.py").write_text(
         f"""
 import contextlib, httpx, pytest

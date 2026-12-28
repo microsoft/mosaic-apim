@@ -6,9 +6,12 @@ parameter that has no Bicep default and whose parameters-file value is empty at 
 
 import json
 import re
+import sys
 import unittest
 from pathlib import Path
 
+# So that this file can be run on its own too.
+sys.path.append(str(Path(__file__).resolve().parents[2]))
 import scripts.tests  # noqa: F401 - keeps these tests on this computer
 
 ROOT = Path(__file__).resolve().parents[2]

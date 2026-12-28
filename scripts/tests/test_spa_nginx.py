@@ -7,12 +7,15 @@ block.
 from __future__ import annotations
 
 import re
+import sys
 import unittest
 from collections.abc import Iterator
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
 
+# So that this file can be run on its own too.
+sys.path.append(str(Path(__file__).resolve().parents[2]))
 import scripts.tests  # noqa: F401 - keeps these tests on this computer
 
 ROOT = Path(__file__).resolve().parents[2]

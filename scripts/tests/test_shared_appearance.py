@@ -7,9 +7,12 @@ and not the other would give the two apps different colors for the same saved pa
 
 from __future__ import annotations
 
+import sys
 import unittest
 from pathlib import Path
 
+# So that this file can be run on its own too.
+sys.path.append(str(Path(__file__).resolve().parents[2]))
 import scripts.tests  # noqa: F401 - keeps these tests on this computer
 
 ROOT = Path(__file__).resolve().parents[2]
