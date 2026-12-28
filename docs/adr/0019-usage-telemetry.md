@@ -5,6 +5,8 @@ attribution trace gains `r=`, the MCP call a model call was made for, and `i=` o
 that calls models as an application, and the rollup attributes such model calls to the MCP call's
 caller. [Amended 2026-12-23](#amendment-2026-12-23-which-standalone-bedrock-calls-could-have-cached): the
 trace of a standalone Bedrock call gains `p=`.
+[Amended 2026-12-28](#amendment-2026-12-28-a-day-whose-token-counts-are-gone-keeps-them): a day also keeps
+its figures when a re-read finds token counts for fewer calls.
 
 ## Context
 
@@ -329,3 +331,35 @@ The policy still never reads an answer, forwards once and unbuffered, and record
 whole policy, and both forms gave every request the same answer. An earlier run found that API Management
 [refused the route's policy](../verification.md#bedrock-request-run-2026-12-24) for deleting the `Host` header, which
 it had done since the route was added.
+
+## Amendment 2026-12-28: A day whose token counts are gone keeps them
+
+A call is in `ApiManagementGatewayLogs` and its token counts are in `ApiManagementGatewayLlmLog`. A workspace can
+keep the first table for longer, or delete rows from only the second. A backfill then found every call and no
+tokens. A re-read compared only the calls, so it put zeros in place of the day's tokens, and its month's went down
+with them. That was so for every model.
+
+"Never fewer tokens" can't be the rule, because a re-read is also how an older day is corrected. The
+[amendment of 2 October](#amendment-2026-10-02-tokens-count-only-for-calls-the-model-served) relies on that to take out
+the tokens of calls the model never served. For the same reason it can't be "never fewer calls with counted tokens".
+
+- **A day before yesterday is kept when a re-read finds fewer calls, or fewer calls that have token counts in the
+  log, than it holds.** The second number includes the calls whose tokens MOSAIC leaves out. So it falls when the log
+  loses rows, and not when MOSAIC changes which of them it counts. Otherwise the re-read replaces the day, even with
+  fewer tokens.
+- **A day is kept or replaced as a whole.** One that gained calls and lost token counts is kept, so its late calls are
+  never counted.
+- **The numbers are for the gateway's whole day.** Token counts lost for one API and gained for another on the same
+  day can hide each other.
+- **Days already rolled up are compared by what they hold.** One from before the amendment of 2 October counted every
+  call with token counts, so its number is right. One rolled up since then, and before this change, doesn't say how many
+  calls it left out. It can lose the token counts of that many calls without the re-read noticing. A backfill
+  made while its logs are still whole records the number.
+- **How many calls were left out is a summary of its own**, with the dimension `uncountedTokens`, for each day that has
+  any. No view reads it, and months don't add it up. As a figure in the documents that exist, it would have made an
+  earlier version refuse them. An earlier version never asks for a dimension it doesn't know.
+- **A month still compares only its calls.** It's the sum of its days, so it loses no tokens that they keep, and it
+  has to go down when one of them is corrected.
+- **A self-hosted gateway's rule is as it was.**
+- **Confirm it live.** The query's new column has been tested only against a stand-in for Log Analytics, not yet on a
+  workspace.

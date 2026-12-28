@@ -1047,6 +1047,146 @@ async def test_a_backfill_takes_refused_calls_tokens_out_of_days_already_rolled_
     assert (whole.requests, whole.throttled, whole.total_tokens) == (2, 1, 15)
 
 
+async def _read_again(harness: RollupHarness) -> None:
+    await harness.service.request_backfill(Actor(object_id=ALICE, tenant_id=TENANT), GATEWAY, 7)
+    await harness.run_until_done()
+
+
+def _stored(harness: RollupHarness) -> dict[str, str]:
+    """Every fact and summary by its ID, as the hash of what it says."""
+
+    return {
+        item.id: item.content_hash
+        for item in (*harness.rollups._facts.values(), *harness.rollups._summaries.values())
+    }
+
+
+async def _old_day_and_month(harness: RollupHarness) -> list[tuple[int, int, int]]:
+    """Calls, calls with counted tokens, and tokens, three days ago and in that month."""
+
+    day = TODAY - timedelta(days=3)
+    totals = [
+        *(await harness.entries("total", iso_day(day))).values(),
+        *(await harness.entries("total", iso_day(day.replace(day=1)), period="month")).values(),
+    ]
+    return [(item.requests, item.metered_requests, item.total_tokens) for item in totals]
+
+
+def _keep_no_count_of_uncounted_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As a version that didn't keep how many calls had tokens it leaves out."""
+
+    monkeypatch.setattr(loganalytics_double, "_finds_uncounted", lambda _query: False)
+
+
+@pytest.mark.parametrize("counted", [True, False], ids=["since the count", "before the count"])
+async def test_a_backfill_keeps_a_day_whose_token_logs_are_gone(
+    harness: RollupHarness, monkeypatch: pytest.MonkeyPatch, counted: bool
+) -> None:
+    await harness.seed()
+    calls = [_call(age=3), _call(age=3, second=1), _refused(age=3, second=2)]
+    harness.logs.calls = list(calls)
+    if not counted:
+        _keep_no_count_of_uncounted_tokens(monkeypatch)
+    await harness.run_until_done()
+    monkeypatch.undo()
+    assert await _old_day_and_month(harness) == [(3, 2, 30), (3, 2, 30)]
+    held = _stored(harness)
+
+    # The workspace deleted the LLM log's rows, and still has every call.
+    for call in calls:
+        call.prompt_tokens = call.completion_tokens = None
+    await _read_again(harness)
+
+    assert await _old_day_and_month(harness) == [(3, 2, 30), (3, 2, 30)]
+    assert _stored(harness) == held
+
+
+async def test_a_backfill_keeps_a_day_that_lost_some_of_its_token_logs(
+    harness: RollupHarness,
+) -> None:
+    await harness.seed()
+    calls = [_call(age=3), _call(age=3, second=1), _refused(age=3, second=2)]
+    harness.logs.calls = list(calls)
+    await harness.run_until_done()
+
+    # Two calls still have a row, which is as many as the day counted tokens for. The refused
+    # call's row, counted apart, is what shows that one is missing.
+    calls[0].prompt_tokens = calls[0].completion_tokens = None
+    await _read_again(harness)
+
+    assert await _old_day_and_month(harness) == [(3, 2, 30), (3, 2, 30)]
+
+
+async def test_a_backfill_adds_token_logs_that_arrived_late(harness: RollupHarness) -> None:
+    await harness.seed()
+    late = _call(age=3, second=1, prompt_tokens=None, completion_tokens=None)
+    harness.logs.calls = [_call(age=3), late, _refused(age=3, second=2)]
+    await harness.run_until_done()
+    assert await _old_day_and_month(harness) == [(3, 1, 15), (3, 1, 15)]
+
+    late.prompt_tokens, late.completion_tokens = 10, 5
+    await _read_again(harness)
+
+    assert await _old_day_and_month(harness) == [(3, 2, 30), (3, 2, 30)]
+
+
+async def test_a_day_that_gained_calls_but_lost_token_logs_is_kept(
+    harness: RollupHarness,
+) -> None:
+    """Its late calls are never counted: a day is replaced whole or not at all."""
+
+    await harness.seed()
+    calls = [_call(age=3), _call(age=3, second=1)]
+    harness.logs.calls = list(calls)
+    await harness.run_until_done()
+
+    calls[0].prompt_tokens = calls[0].completion_tokens = None
+    harness.logs.calls.append(
+        _call(age=3, second=2, prompt_tokens=None, completion_tokens=None)
+    )
+    await _read_again(harness)
+
+    assert await _old_day_and_month(harness) == [(2, 2, 30), (2, 2, 30)]
+
+
+async def test_the_count_of_uncounted_tokens_changes_no_other_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An earlier version reads the same documents, and never asks for the one that's new."""
+
+    async def rolled_up() -> RollupHarness:
+        harness = build_harness()
+        await harness.seed()
+        harness.logs.calls = [
+            _call(),
+            _refused(second=1),
+            # The deployment failed it, so its row isn't counted either.
+            _call(second=2, response_code=503, backend_code=503),
+            # A day whose rows are all counted keeps no count.
+            _call(age=1),
+        ]
+        await harness.run_until_done()
+        return harness
+
+    since = await rolled_up()
+    _keep_no_count_of_uncounted_tokens(monkeypatch)
+    before = await rolled_up()
+
+    now, then = _stored(since), _stored(before)
+    assert {key: value for key, value in now.items() if key in then} == then
+    [added] = [
+        item for item in since.rollups._summaries.values() if item.id not in then
+    ]
+    assert (added.dimension, added.period, added.period_start) == (
+        "uncountedTokens",
+        "day",
+        iso_day(TODAY),
+    )
+    assert [(entry.key, entry.metrics) for entry in added.entries] == [
+        ("", UsageMetrics(requests=2))
+    ]
+
+
 async def test_latency_buckets_are_folded_from_gateway_rows(
     harness: RollupHarness,
 ) -> None:

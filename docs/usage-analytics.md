@@ -263,16 +263,19 @@ one while the first rollup, a catch-up, or an earlier backfill is still reading 
 so it never cuts history short. When the API runs more than one instance, a lease makes sure only
 one reads a gateway at a time.
 
-A re-read never lowers a day's figures. If a day before yesterday comes back with fewer calls than
-MOSAIC holds, because the workspace has since deleted some of its logs, MOSAIC keeps what it has.
-Otherwise the re-read replaces the day. For a self-hosted gateway, whose tokens arrive apart from
-its calls, a day is also kept if its tokens, or any one grant's figures, would go down. Monthly
-totals are never lowered either. This makes a backfill safe to run at any time, and useful after a
-fix. For example, once a grant's subscription is recorded, a backfill links the calls its key made
-before, which the **Unattributed** tab listed under **Unknown key**. Calls linked by their trace
-don't need a backfill. Days rolled up before MOSAIC stopped counting tokens for calls the model
-never served keep those tokens until they're read again: today and yesterday at the next rollup,
-and older days with a backfill, while the workspace still holds their logs.
+A re-read never lowers a day whose logs are no longer all there. If a day before yesterday comes back
+with fewer calls than MOSAIC holds, or with token counts for fewer calls, the workspace has since
+deleted some of its logs, and MOSAIC keeps the day as it was. Token counts are in a table of their
+own, so they can be gone while the calls are still there. A day that's kept gains nothing from the
+re-read either, such as a call that was logged late. Otherwise the re-read replaces the day, even
+with fewer tokens. For a self-hosted gateway, whose tokens arrive apart from its calls, a day is also
+kept if its tokens, or any one grant's figures, would go down. A month is kept if its calls would go
+down. This makes a backfill safe to run at any time, and useful after a fix. For example, once a
+grant's subscription is recorded, a backfill links the calls its key made before, which the
+**Unattributed** tab listed under **Unknown key**. Calls linked by their trace don't need a backfill.
+Days rolled up before MOSAIC stopped counting tokens for calls the model never served keep those
+tokens until they're read again: today and yesterday at the next rollup, and older days with a
+backfill, while the workspace still holds their logs.
 
 If a query fails, MOSAIC stops that gateway's cycle, records the error, and tries again at the next
 interval.

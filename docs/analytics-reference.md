@@ -37,8 +37,8 @@ it, the rollup job sets the diagnostic on each new publication too. MOSAIC doesn
 APIs, so their owners set their diagnostics, or the one for All APIs, which an API without its own
 inherits. **Refresh now** runs a rollup straight away, at most once a minute. A gateway's first
 rollup reads back 90 days by default, and **Backfill** reads older days again from what the
-workspace still holds. A re-read never lowers a day's figures, so days the workspace has since
-deleted keep what MOSAIC rolled up.
+workspace still holds. Days whose calls or token counts the workspace has since deleted
+[keep what MOSAIC rolled up](usage-analytics.md#history-backfill-and-retention).
 
 Each call a governed policy authorizes carries a trace naming the grant it matched, the member
 for a security-group grant, the calling client, and

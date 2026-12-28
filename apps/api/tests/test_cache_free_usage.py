@@ -10,6 +10,7 @@ from datetime import timedelta
 import pytest
 from loganalytics_double import GatewayCall, _finds_cache_free
 from mosaic_api.integrations.loganalytics.kql import calls_query
+from mosaic_api.services.directory import Actor
 from mosaic_api.usage_telemetry import (
     UsageFact,
     UsageMetrics,
@@ -150,6 +151,27 @@ async def test_late_counts_make_a_call_known_and_reading_twice_changes_nothing(
     held = stored()
     await harness.service.run_cycle()
     assert stored() == held
+
+
+async def test_reading_an_old_day_again_without_its_token_logs_keeps_the_figures(
+    harness: RollupHarness,
+) -> None:
+    """The workspace can delete the LLM log's rows and still have the calls."""
+
+    await harness.seed()
+    old = TODAY - timedelta(days=3)
+    call = _traced("0", prompt_tokens=100, completion_tokens=20, age=3)
+    harness.logs.calls = [call]
+    await harness.run_until_done()
+
+    call.prompt_tokens = call.completion_tokens = None
+    await harness.service.request_backfill(Actor(object_id=ALICE, tenant_id=TENANT), GATEWAY, 5)
+    await harness.run_until_done()
+
+    for bucket, period in ((old, "day"), (old.replace(day=1), "month")):
+        [api] = (await harness.entries("api", iso_day(bucket), period=period)).values()
+        assert (api.requests, api.prompt_tokens, api.completion_tokens) == (1, 100, 20), period
+        assert _known(api) == (1, 100, 20), period
 
 
 def test_earlier_figures_load_add_up_and_hash_as_they_did() -> None:

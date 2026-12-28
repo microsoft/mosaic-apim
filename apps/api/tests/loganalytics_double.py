@@ -58,6 +58,11 @@ _CACHE_FREE_COLUMNS = {
 }
 
 
+# How a query marks a call whose LLM log row has token counts, and counts the ones it leaves out.
+_TOKEN_ROW = re.compile(r"\|\s*extend\s+hasTokenRow\s*=\s*isnotnull\(\s*totalTokens\s*\)")
+_UNCOUNTED = "uncounted = countif(hasTokenRow and isnull(totalTokens))"
+
+
 def _finds_cache_free(query: str) -> bool:
     return _CACHE_FREE.search(query) is not None and all(
         f"{column} = {value}" in query for column, value in _CACHE_FREE_COLUMNS.items()
@@ -69,6 +74,21 @@ def served_gate_span(query: str) -> tuple[int, int] | None:
 
     match = _SERVED.search(query)
     return match.span() if match else None
+
+
+def _finds_uncounted(query: str) -> bool:
+    """Whether ``query`` counts the calls whose tokens it leaves out.
+
+    It has to mark a call's token row before it blanks the counts, or it would find none.
+    """
+
+    marked, served = _TOKEN_ROW.search(query), served_gate_span(query)
+    return (
+        marked is not None
+        and served is not None
+        and marked.end() <= served[0]
+        and _UNCOUNTED in query
+    )
 
 
 def token_gate_span(query: str, column: str) -> tuple[int, int] | None:
@@ -285,6 +305,7 @@ class FakeLogs:
             self._mcp_calls(window_start, window_end, apis),
             set(json.loads(pools.group(1))) if pools else None,
             cache_free=_finds_cache_free(query),
+            uncounted=_finds_uncounted(query),
         )
 
     def _mcp_calls(
@@ -389,6 +410,7 @@ class FakeLogs:
         pools: set[str] | None = None,
         *,
         cache_free: bool = False,
+        uncounted: bool = False,
     ) -> list[Row]:
         groups: dict[tuple[Any, ...], list[GatewayCall]] = defaultdict(list)
         for call in calls:
@@ -474,6 +496,11 @@ class FakeLogs:
                         1 for call in members if call.source in {"inferred", "ignored"}
                     ),
                     "metered": sum(1 for _, _, total in tokens if total is not None),
+                    "uncounted": sum(
+                        1
+                        for call, (_, _, total) in zip(members, tokens, strict=True)
+                        if uncounted and call.total_tokens is not None and total is None
+                    ),
                     "promptTokens": _sum(prompt for prompt, _, _ in tokens),
                     "completionTokens": _sum(completion for _, completion, _ in tokens),
                     "totalTokens": _sum(total for _, _, total in tokens),
