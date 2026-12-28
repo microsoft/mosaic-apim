@@ -6,6 +6,8 @@ Apply is open. No call has been made to OpenAI.
 
 **Changed by:** [Reading a provider's model list](0051-provider-model-lists.md). Where an administrator
 turns it on, MOSAIC may also read and keep part of OpenAI's list. **Check key** still doesn't.
+[Signing in without a key](0056-openai-without-a-key.md) is a second way to reach OpenAI, with Apply off
+until it's proven.
 
 **Builds on:** [ADR 0034](0034-next-model-providers.md), which chose this provider,
 [ADR 0037](0037-forwarding-to-openai-compatible-endpoints.md) for forwarding Chat Completions,
@@ -113,7 +115,8 @@ prices for them.
 
 - **The Responses API, embeddings, images and audio.** Only Chat Completions is published.
 - **Model pools.** No provider that serves Chat Completions outside Azure can join one yet.
-- **Token exchange** instead of a key. It should be built once for Google, OpenAI and Anthropic.
+- **Token exchange** instead of a key. Added on 28 December 2026
+  ([ADR 0056](0056-openai-without-a-key.md)).
 - **OpenAI's usage and cost reports.** They need the administrator key, which has to stay away from the
   gateway.
 - **Gateways in Azure Government.** Added on 23 December 2026

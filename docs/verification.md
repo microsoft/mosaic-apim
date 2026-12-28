@@ -320,6 +320,7 @@ field to or that names a field twice.
 | Vertex AI | Keyless sign-in to Google | Not run |
 | Vertex AI | Token limits and usage | Not run |
 | Anthropic API without a key | Keyless sign-in to Anthropic | Not run |
+| OpenAI API without a key | Keyless sign-in to OpenAI, on top of the OpenAI API's four checks | Not run |
 
 The Anthropic check needs an Anthropic organization with an issuer and a rule
 [set up for the gateway](model-endpoints.md#sign-in-to-anthropic-without-a-key), and calls that are billed.
@@ -332,6 +333,14 @@ changes. It has to show that:
 - the gateway signs in again with the same Entra token once Anthropic's has expired. Azure reuses an
   identity's token for up to 24 hours, so a refused second exchange would end the calls;
 - a gateway that isn't in the rule gets the `502`, and nothing Anthropic said reaches the caller.
+
+The OpenAI check needs an OpenAI organization with a provider and a mapping
+[set up for the gateway](model-endpoints.md#sign-in-to-openai-without-a-key), and calls that are billed. No
+script runs it yet. It has to show the same four things of OpenAI. OpenAI documents no setting that ends its
+token sooner than an hour, so the second sign-in takes about an hour to show. The run should also record:
+
+- which permissions on the mapping are enough to call a model;
+- which address it used. A run against `api.openai.com` says nothing about a regional address.
 
 [Self-hosted vLLM and NVIDIA NIM servers](#self-hosted-model-servers) have checks of their own.
 

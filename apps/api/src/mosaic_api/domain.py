@@ -1511,11 +1511,11 @@ class AnthropicSignIn(MosaicModel):
 
 
 class CoveredGateway(MosaicModel):
-    """A gateway whose identity an administrator says their sign-in rule at Anthropic matches."""
+    """A gateway whose identity an administrator says their provider accepts."""
 
     gateway_id: str = Field(min_length=1, max_length=200)
     # The identity the administrator saw when they said so. A gateway whose identity is replaced
-    # has another object ID, which the rule doesn't match.
+    # has another object ID, which what they set up at the provider doesn't match.
     object_id: str = Field(pattern=GUID_PATTERN)
 
 
@@ -1575,6 +1575,88 @@ class AnthropicSettingsUpdate(MosaicModel):
         description=(
             "Every gateway the endpoint's sign-in rule covers, replacing the ones saved before. "
             "Only for an endpoint that signs in without a key. Leave it out to change nothing."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def validate_gateways(self) -> Self:
+        _require_distinct_gateways(self.gateways or [])
+        return self
+
+
+# OpenAI's pages show IDs such as ``wip_example`` but document no format, so only what could change
+# the request or the policy around it is refused.
+OPENAI_ID_PATTERN = r"^[A-Za-z0-9_.:-]{1,128}$"
+
+
+class OpenAiSignIn(MosaicModel):
+    """What one gateway sends OpenAI to sign in without a key. None of it is secret.
+
+    The IDs are OpenAI's own, from the customer's workload identity provider and its mapping.
+    """
+
+    identity_provider_id: str = Field(pattern=OPENAI_ID_PATTERN)
+    service_account_id: str = Field(pattern=OPENAI_ID_PATTERN)
+    # What the gateway asks Microsoft Entra for a token for, which the provider has to accept.
+    entra_audience: str = Field(pattern=r"^api://[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
+
+
+class OpenAiCoveredGateway(CoveredGateway):
+    """A gateway an administrator says a mapping at OpenAI matches, and who it signs in as."""
+
+    service_account_id: str = Field(pattern=OPENAI_ID_PATTERN)
+
+
+class OpenAiFederation(MosaicModel):
+    """How a customer's gateways sign in to the OpenAI API without a key (ADR 0056).
+
+    ``gateways`` is what the administrator says, not what MOSAIC found out: reading a mapping takes
+    an administrator key, which MOSAIC never holds. Each gateway names its own service account,
+    because OpenAI's guide reads as one mapping for each account under a provider.
+    """
+
+    identity_provider_id: str = Field(pattern=OPENAI_ID_PATTERN)
+    entra_audience: str = Field(pattern=r"^api://[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
+    gateways: list[OpenAiCoveredGateway] = Field(
+        default_factory=list, max_length=MAX_COVERED_GATEWAYS
+    )
+
+    @model_validator(mode="after")
+    def validate_gateways(self) -> Self:
+        _require_distinct_gateways(self.gateways)
+        return self
+
+    def ticked(self, gateway_id: str) -> OpenAiCoveredGateway | None:
+        return next((item for item in self.gateways if item.gateway_id == gateway_id), None)
+
+    def sign_in(self, gateway_id: str) -> OpenAiSignIn | None:
+        """What this gateway signs in with, or None for one nobody ticked."""
+
+        ticked = self.ticked(gateway_id)
+        return None if ticked is None else OpenAiSignIn(
+            identity_provider_id=self.identity_provider_id,
+            service_account_id=ticked.service_account_id,
+            entra_audience=self.entra_audience,
+        )
+
+
+class OpenAiSettings(MosaicModel):
+    """What an endpoint on the OpenAI API has when it's registered to sign in without a key."""
+
+    federation: OpenAiFederation
+
+
+class OpenAiSettingsUpdate(MosaicModel):
+    """What can change on a registered endpoint. Its provider at OpenAI and its audience can't."""
+
+    gateways: list[OpenAiCoveredGateway] | None = Field(
+        default=None,
+        max_length=MAX_COVERED_GATEWAYS,
+        exclude_if=_unset,
+        description=(
+            "Every gateway that can sign in to OpenAI, with the service account it signs in as, "
+            "replacing the ones saved before. Only for an endpoint that signs in without a key. "
+            "Leave it out to change nothing."
         ),
     )
 
@@ -1710,6 +1792,7 @@ class ModelEndpoint(Entity):
     vertex: VertexConfiguration | None = Field(default=None, exclude_if=_unset)
     compatible_chat: bool = Field(default=False, exclude_if=_unset)
     anthropic: AnthropicSettings | None = Field(default=None, exclude_if=_unset)
+    open_ai: OpenAiSettings | None = Field(default=None, exclude_if=_unset)
     self_hosted: SelfHostedModelSettings | None = Field(default=None, exclude_if=_unset)
     # Unset until an administrator decides, which is off.
     model_list: ModelListSettings | None = Field(default=None, exclude_if=_unset)
@@ -1784,6 +1867,19 @@ class ModelEndpoint(Entity):
 
         return self.is_anthropic_api() and not self.uses_backend_key()
 
+    def is_keyless_openai(self) -> bool:
+        """Whether the gateway reaches the OpenAI API without a key.
+
+        True for a record that has neither a key nor sign-in settings too, as for Anthropic.
+        """
+
+        return self.is_openai_api() and not self.uses_backend_key()
+
+    def ticks_gateways(self) -> bool:
+        """Whether only the gateways an administrator ticked can sign in to its provider."""
+
+        return self.is_keyless_anthropic() or self.is_keyless_openai()
+
     def needs_gateway_proof(self) -> bool:
         """Whether a real gateway has to have shown its calls work before one can be applied."""
 
@@ -1802,11 +1898,12 @@ class ModelEndpoint(Entity):
 
         if self.vertex is not None:
             return self.vertex.sign_in()
-        if not self.is_keyless_anthropic():
+        if not self.ticks_gateways():
             return None
         from mosaic_api.integrations.entra_audiences import is_entra_token_exchange
 
-        federation = self.anthropic.federation if self.anthropic is not None else None
+        settings = self.open_ai if self.is_openai_api() else self.anthropic
+        federation = settings.federation if settings is not None else None
         if federation is None:
             return "incompleteFederation"
         if is_entra_token_exchange(federation.entra_audience):
@@ -4103,6 +4200,8 @@ class Publication(Entity):
     # How the gateway signs in to Anthropic when it holds no key. Read from the endpoint like the
     # setting above. No secret.
     anthropic_sign_in: AnthropicSignIn | None = Field(default=None, exclude_if=_unset)
+    # The same for OpenAI, with the service account this publication's own gateway signs in as.
+    open_ai_sign_in: OpenAiSignIn | None = Field(default=None, exclude_if=_unset)
     # The self-hosted model server behind this publication. Its endpoint decides, and every plan
     # and apply reads it from there.
     private_backend: PrivateBackend | None = Field(default=None, exclude_if=_unset)
@@ -4594,8 +4693,9 @@ class ModelEndpointCreate(MosaicModel):
     as one in another Microsoft Entra tenant. Its ``deployments`` are declared, because an API key
     can't list them. An AWS Bedrock endpoint, chosen with ``provider``, is registered the same way,
     with a Bedrock API key and the model IDs to pool (ADR 0024). So is one on the Anthropic API,
-    whose address is always the same and can be left out. Any other URL is an OpenAI-compatible
-    endpoint.
+    whose address is always the same and can be left out. The Anthropic API and the OpenAI API can
+    have the settings to sign in without a key instead (ADRs 0043 and 0056). Any other URL is an
+    OpenAI-compatible endpoint.
 
     ``api_key`` takes the key itself, instead of a secret URI, for an administrator who can't put it
     in Key Vault: MOSAIC writes it into its own Key Vault and keeps only the secret's identifier
@@ -4621,6 +4721,7 @@ class ModelEndpointCreate(MosaicModel):
     vertex: VertexConfiguration | None = Field(default=None, exclude_if=_unset)
     compatible_chat: bool = Field(default=False, exclude_if=_unset)
     anthropic: AnthropicSettings | None = Field(default=None, exclude_if=_unset)
+    open_ai: OpenAiSettings | None = Field(default=None, exclude_if=_unset)
     self_hosted: SelfHostedModelCreate | None = Field(default=None, exclude_if=_unset)
     credential_secret_uri: AnyHttpUrl | None = None
     api_key: SecretStr | None = Field(
@@ -4683,6 +4784,8 @@ class ModelEndpointCreate(MosaicModel):
     def validate_identification(self) -> Self:
         if self.self_hosted is not None:
             return self._validate_self_hosted(self.self_hosted)
+        if self.open_ai is not None and not self._names_openai_api():
+            raise ValueError("openAi settings require provider openAi")
         if self.provider == ModelProvider.GOOGLE_VERTEX or self.compatible_chat:
             from mosaic_api.integrations.entra_audiences import FEDERATION_AUDIENCE_REFUSED
             from mosaic_api.integrations.generative_protocols import (
@@ -4833,7 +4936,7 @@ class ModelEndpointCreate(MosaicModel):
 
         if (
             self.azure_resource_id or self.azure_connection_id or self.azure_cloud != "commercial"
-            or self.vertex is not None or self.anthropic is not None
+            or self.vertex is not None or self.anthropic is not None or self.open_ai is not None
             or self.provider not in {None, ModelProvider.OPENAI_COMPATIBLE}
         ):
             raise ValueError(
@@ -4876,6 +4979,19 @@ class ModelEndpointCreate(MosaicModel):
 
         return self.azure_cloud == "government"
 
+    def _require_only_federation(self, audience: str, key: str) -> None:
+        """Refuse a key beside sign-in settings, and an audience that isn't the customer's own."""
+
+        from mosaic_api.integrations.entra_audiences import (
+            FEDERATION_AUDIENCE_REFUSED,
+            is_entra_token_exchange,
+        )
+
+        if self.credential_secret_uri is not None or self.api_key is not None:
+            raise ValueError(f"Give {key}, or the settings to sign in without one, not both")
+        if is_entra_token_exchange(audience):
+            raise ValueError(FEDERATION_AUDIENCE_REFUSED)
+
     def _names_anthropic_api(self) -> bool:
         """Whether this registers the Anthropic API.
 
@@ -4907,17 +5023,7 @@ class ModelEndpointCreate(MosaicModel):
             raise ValueError("The Anthropic API takes no Azure resource or connection")
         federation = self.anthropic.federation if self.anthropic is not None else None
         if federation is not None:
-            from mosaic_api.integrations.entra_audiences import (
-                FEDERATION_AUDIENCE_REFUSED,
-                is_entra_token_exchange,
-            )
-
-            if self.credential_secret_uri is not None or self.api_key is not None:
-                raise ValueError(
-                    "Give an Anthropic API key, or the settings to sign in without one, not both"
-                )
-            if is_entra_token_exchange(federation.entra_audience):
-                raise ValueError(FEDERATION_AUDIENCE_REFUSED)
+            self._require_only_federation(federation.entra_audience, "an Anthropic API key")
         elif self.credential_secret_uri is None and self.api_key is None:
             raise ValueError(
                 "Give the Anthropic API key, the Key Vault secret URI that holds it, or the "
@@ -4955,7 +5061,7 @@ class ModelEndpointCreate(MosaicModel):
         if self.provider is None and (
             self.endpoint is not None
             and is_openai_host(urlsplit(str(self.endpoint)).hostname)
-            and (self.api_key is not None or bool(self.deployments))
+            and (self.api_key is not None or bool(self.deployments) or self.open_ai is not None)
         ):
             self.provider = ModelProvider.OPENAI
             self.model_fields_set.discard("provider")
@@ -4970,9 +5076,14 @@ class ModelEndpointCreate(MosaicModel):
 
         if self.azure_resource_id or (self.azure_connection_id and not self._for_government()):
             raise ValueError("The OpenAI API takes no Azure resource or connection")
-        if self.credential_secret_uri is None and self.api_key is None:
+        if self.open_ai is not None:
+            self._require_only_federation(
+                self.open_ai.federation.entra_audience, "an OpenAI project key"
+            )
+        elif self.credential_secret_uri is None and self.api_key is None:
             raise ValueError(
-                "Give the OpenAI project key, or the Key Vault secret URI that holds it"
+                "Give the OpenAI project key, the Key Vault secret URI that holds it, or the "
+                "settings to sign in without a key"
             )
         if self.credential_secret_uri is not None and self.api_key is not None:
             raise ValueError(
@@ -4998,6 +5109,7 @@ class ModelEndpointUpdate(MosaicModel):
 
     compatible_chat: bool | None = Field(default=None, exclude_if=_unset)
     anthropic: AnthropicSettingsUpdate | None = Field(default=None, exclude_if=_unset)
+    open_ai: OpenAiSettingsUpdate | None = Field(default=None, exclude_if=_unset)
     self_hosted: SelfHostedProtectionUpdate | None = Field(default=None, exclude_if=_unset)
     read_model_list: bool | None = Field(
         default=None,

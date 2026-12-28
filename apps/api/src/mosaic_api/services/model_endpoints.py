@@ -66,6 +66,7 @@ from mosaic_api.domain import (
     ModelInventorySummary,
     ModelListSettings,
     ModelProvider,
+    OpenAiSettings,
     PrivateHostApproval,
     Publication,
     RuntimeAccessEvaluation,
@@ -93,7 +94,7 @@ from mosaic_api.errors import (
     UpstreamError,
     ValidationError,
 )
-from mosaic_api.integrations import openai_api
+from mosaic_api.integrations import anthropic_federation, openai_api, openai_federation
 from mosaic_api.integrations.anthropic import (
     ADMIN_KEY_MESSAGE,
     ANTHROPIC_ENDPOINT_NOTES,
@@ -104,11 +105,6 @@ from mosaic_api.integrations.anthropic import (
     is_admin_key,
     stored_settings,
     updated_settings,
-)
-from mosaic_api.integrations.anthropic_federation import (
-    KEYLESS_ENDPOINT_NOTES,
-    SETTINGS_COMPLETE_MESSAGE,
-    sign_in_identity,
 )
 from mosaic_api.integrations.anthropic_key_check import ANTHROPIC_KEY_CHECK
 from mosaic_api.integrations.aoai import (
@@ -141,6 +137,7 @@ from mosaic_api.integrations.bedrock_govcloud import (
     require_government_registration,
     require_vault_cloud,
 )
+from mosaic_api.integrations.covered_gateways import require_seen_identity
 from mosaic_api.integrations.generative_protocols import (
     admit_custom_chat_url,
     custom_base_url,
@@ -356,6 +353,17 @@ def _admin_key_message(endpoint: ModelEndpoint, key: str) -> str | None:
     return None
 
 
+def _openai_region(endpoint: ModelEndpoint) -> str | None:
+    """The region an OpenAI address is for, which prices can depend on. None anywhere else."""
+
+    region = (
+        openai_api.OPENAI_HOSTS.get(endpoint.endpoint.host or "")
+        if endpoint.is_openai_api()
+        else None
+    )
+    return region.name if region is not None else None
+
+
 def _bedrock_notes(azure_cloud: AzureCloud, region: str | None) -> tuple[str, ...]:
     if azure_cloud == "government":
         return government_endpoint_notes(region)
@@ -553,12 +561,14 @@ class ModelEndpointService:
         external = request.provider == ModelProvider.GOOGLE_VERTEX or request.compatible_chat
         if external and request.azure_cloud == "commercial":
             return await self._register_external(actor, request)
+        # Nothing of an endpoint reached without a key is in Azure, so there's no Azure connection
+        # to check, in Azure Government either.
         if request.anthropic is not None and request.anthropic.federation is not None:
-            # Nothing of the endpoint is in Azure, so there's no Azure connection to check, in
-            # Azure Government either.
             return await self._register_keyless_anthropic(
                 actor, request, request.anthropic.federation
             )
+        if request.open_ai is not None:
+            return await self._register_keyless_openai(actor, request, request.open_ai)
         await validate_resource_connection(
             self._connection_validator, actor.tenant_id,
             request.azure_connection_id, request.azure_cloud,
@@ -808,7 +818,7 @@ class ModelEndpointService:
                 unproven_checks=cls._unproven(endpoint),
             ),
             "runtime_access": [],
-            "capabilities": ModelEndpointCapabilities(notes=[
+            "capabilities": ModelEndpointCapabilities(location=_openai_region(endpoint), notes=[
                 *(
                     government_provider_notes(endpoint)
                     if endpoint.azure_cloud == "government" and endpoint.uses_backend_key()
@@ -830,8 +840,16 @@ class ModelEndpointService:
         """
 
         message, notes = (
-            (SETTINGS_COMPLETE_MESSAGE, KEYLESS_ENDPOINT_NOTES)
+            (
+                anthropic_federation.SETTINGS_COMPLETE_MESSAGE,
+                anthropic_federation.KEYLESS_ENDPOINT_NOTES,
+            )
             if endpoint.is_anthropic_api()
+            else (
+                openai_federation.SETTINGS_COMPLETE_MESSAGE,
+                openai_federation.KEYLESS_ENDPOINT_NOTES,
+            )
+            if endpoint.is_openai_api()
             else (
                 "The sign-in settings are complete. Only the gateway can sign in to Google, so an "
                 "authorized call is what tells whether Google accepts it.",
@@ -849,7 +867,9 @@ class ModelEndpointService:
                 message=message,
             ),
             "runtime_access": [],
-            "capabilities": ModelEndpointCapabilities(notes=list(notes)),
+            "capabilities": ModelEndpointCapabilities(
+                location=_openai_region(endpoint), notes=list(notes)
+            ),
             "updated_at": utc_now(),
         })
 
@@ -860,7 +880,7 @@ class ModelEndpointService:
         saved record still says what the earlier version did.
         """
 
-        if endpoint.is_openai_api():
+        if endpoint.is_openai_api() and not endpoint.is_keyless_openai():
             return endpoint.model_copy(update={
                 "access": endpoint.access.model_copy(
                     update={"unproven_checks": self._unproven(endpoint)}
@@ -1125,40 +1145,78 @@ class ModelEndpointService:
     async def _register_keyless_anthropic(
         self, actor: Actor, request: ModelEndpointCreate, federation: AnthropicFederation
     ) -> ModelEndpoint:
-        """Register the Anthropic API with the settings a gateway signs in with instead of a key.
+        """Register the Anthropic API with the settings a gateway signs in with instead of a key."""
+
+        name = request.name or ANTHROPIC_LABEL
+        return await self._register_keyless(
+            actor,
+            request,
+            ModelEndpoint(
+                id=await self._id_for_name(actor, ModelProvider.ANTHROPIC, ANTHROPIC_LABEL, name),
+                tenant_id=actor.tenant_id,
+                name=name.strip(),
+                provider=ModelProvider.ANTHROPIC,
+                endpoint=AnyHttpUrl(ANTHROPIC_ORIGIN),
+                anthropic=stored_settings(request.anthropic),
+            ),
+            federation.gateways,
+        )
+
+    async def _register_keyless_openai(
+        self, actor: Actor, request: ModelEndpointCreate, settings: OpenAiSettings
+    ) -> ModelEndpoint:
+        """Register the OpenAI API with the settings a gateway signs in with instead of a key.
+
+        As with a key, projects share the hosts, so endpoints are told apart by name.
+        """
+
+        url = openai_api.OpenAiEndpointUrl.parse(str(request.endpoint))
+        name = request.name or url.label
+        return await self._register_keyless(
+            actor,
+            request,
+            ModelEndpoint(
+                id=await self._id_for_name(
+                    actor, ModelProvider.OPENAI, openai_api.OPENAI_LABEL, name
+                ),
+                tenant_id=actor.tenant_id,
+                name=name.strip(),
+                provider=ModelProvider.OPENAI,
+                endpoint=AnyHttpUrl(url.origin),
+                open_ai=settings,
+            ),
+            settings.federation.gateways,
+        )
+
+    async def _register_keyless(
+        self,
+        actor: Actor,
+        request: ModelEndpointCreate,
+        named: ModelEndpoint,
+        gateways: Sequence[CoveredGateway],
+    ) -> ModelEndpoint:
+        """Save an endpoint only its ticked gateways can sign in to, with what was asked for it.
 
         There is no secret to store or read, and nothing to check until a gateway makes a call.
         """
 
         try:
-            declarations = validate_declarations(
-                list(request.deployments or []), ModelProvider.ANTHROPIC
-            )
+            declarations = validate_declarations(list(request.deployments or []), named.provider)
         except ValueError as error:
             raise ValidationError(str(error)) from None
-        endpoint = ModelEndpoint(
-            id=await self._id_for_name(
-                actor, ModelProvider.ANTHROPIC, ANTHROPIC_LABEL, request.name or ANTHROPIC_LABEL
-            ),
-            tenant_id=actor.tenant_id,
-            name=(request.name or ANTHROPIC_LABEL).strip(),
-            provider=ModelProvider.ANTHROPIC,
-            endpoint=AnyHttpUrl(ANTHROPIC_ORIGIN),
-            anthropic=stored_settings(request.anthropic),
-            azure_cloud=request.azure_cloud,
-            environment_label=request.environment_label,
-            environment=request.environment,
-            auth_mode=EndpointAuthMode.MANAGED_IDENTITY,
-            declared_deployments=[
+        endpoint = named.model_copy(update={
+            "azure_cloud": request.azure_cloud,
+            "environment_label": request.environment_label,
+            "environment": request.environment,
+            "auth_mode": EndpointAuthMode.MANAGED_IDENTITY,
+            "declared_deployments": [
                 DeclaredDeployment(
                     **declaration.model_dump(by_alias=False), declared_by=actor.object_id
                 )
                 for declaration in declarations
             ],
-        )
-        await self._require_seen_identities(
-            actor.tenant_id, federation.gateways, endpoint.azure_cloud
-        )
+        })
+        await self._require_seen_identities(endpoint, gateways)
         endpoint = await self._apply_preflight(endpoint)
         if request.environment is None:
             return await self._save_keyed(actor, endpoint, None)
@@ -1170,32 +1228,26 @@ class ModelEndpointService:
             return await self._save_keyed(actor, endpoint, None)
 
     async def _require_seen_identities(
-        self, tenant_id: str, ticked: Sequence[CoveredGateway], azure_cloud: AzureCloud
+        self, endpoint: ModelEndpoint, ticked: Sequence[CoveredGateway]
     ) -> None:
-        """Refuse a ticked gateway whose object ID isn't the one MOSAIC has read.
+        """Refuse a gateway ticked for this endpoint with an identity MOSAIC hasn't read."""
 
-        The administrator copied what they were shown into their rule at Anthropic. If the gateway
-        has another identity by now, they'd be told the rule covers it when it doesn't.
-        """
-
+        words = (
+            openai_federation.SIGN_IN_WORDS
+            if endpoint.is_openai_api()
+            else anthropic_federation.SIGN_IN_WORDS
+        )
         for item in ticked:
-            gateway = await self._gateways.get_gateway(tenant_id, item.gateway_id)
+            gateway = await self._gateways.get_gateway(endpoint.tenant_id, item.gateway_id)
             if gateway is None:
                 raise NotFoundError("Gateway was not found", details={"id": item.gateway_id})
-            details = {"gatewayId": gateway.id}
-            if gateway.azure_cloud != azure_cloud:
+            if gateway.azure_cloud != endpoint.azure_cloud:
                 raise ValidationError(
                     f"{gateway.name} is in another Azure cloud than this endpoint, so it can't "
                     "use it.",
-                    details=details,
+                    details={"gatewayId": gateway.id},
                 )
-            identity = sign_in_identity(gateway)
-            if identity.casefold() != item.object_id.casefold():
-                raise ConflictError(
-                    f"{gateway.name}'s identity has changed. Its object ID is now {identity}. Add "
-                    "that to the rule in the Claude Console, then tick the gateway again.",
-                    details={**details, "objectId": identity, "reason": "gatewayIdentityChanged"},
-                )
+            require_seen_identity(gateway, item, words)
 
     async def _register_openai(
         self, actor: Actor, request: ModelEndpointCreate
@@ -1550,9 +1602,18 @@ class ModelEndpointService:
                 )
             changes["anthropic"] = updated_settings(endpoint.anthropic, request.anthropic)
             if request.anthropic is not None and request.anthropic.gateways is not None:
-                await self._require_seen_identities(
-                    actor.tenant_id, request.anthropic.gateways, endpoint.azure_cloud
+                await self._require_seen_identities(endpoint, request.anthropic.gateways)
+        if "open_ai" in request.model_fields_set:
+            if not endpoint.is_openai_api():
+                raise ValidationError(
+                    "Only an endpoint on the OpenAI API has gateways that sign in to OpenAI.",
+                    details={"id": endpoint.id, "provider": str(endpoint.provider)},
                 )
+            changes["open_ai"] = openai_federation.updated_settings(
+                endpoint.open_ai, request.open_ai
+            )
+            if request.open_ai is not None and request.open_ai.gateways is not None:
+                await self._require_seen_identities(endpoint, request.open_ai.gateways)
         if "compatible_chat" in changes:
             if endpoint.self_hosted is not None:
                 raise ValidationError("A self-hosted model server already uses this format")
@@ -1655,7 +1716,7 @@ class ModelEndpointService:
         )
         if updated.is_governed_external() and not updated.is_openai_api():
             updated = self._external_registered(updated)
-        elif updated.is_keyless_anthropic():
+        elif updated.ticks_gateways():
             updated = await self._apply_preflight(updated)
         saved = await self._repository.save_endpoint(
             updated, self._audit(actor, "modelEndpoint.updated", updated.id, details)

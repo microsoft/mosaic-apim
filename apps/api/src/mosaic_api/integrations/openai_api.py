@@ -148,8 +148,12 @@ class OpenAiEndpointUrl(BaseModel):
 # -- what a review and an endpoint's page say ------------------------------------------------
 
 
-def region_notice(host: str | None) -> str:
-    """Where OpenAI keeps and processes what this address is sent, as OpenAI describes it."""
+def region_notice(host: str | None, *, project_of: str = "The key's") -> str:
+    """Where OpenAI keeps and processes what this address is sent, as OpenAI describes it.
+
+    ``project_of`` says whose project has to be set up for a region: a key's, or, for a gateway
+    that signs in without one, its service account's.
+    """
 
     region = OPENAI_HOSTS.get(_folded(host))
     if region is None:
@@ -159,12 +163,12 @@ def region_notice(host: str | None) -> str:
         )
     if region.processes:
         return (
-            f"OpenAI stores and processes these requests in this region: {region.name}. The key's "
-            "project has to be set up for it at OpenAI."
+            f"OpenAI stores and processes these requests in this region: {region.name}. "
+            f"{project_of} project has to be set up for it at OpenAI."
         )
     return (
         f"OpenAI stores this data in this region: {region.name}. It may process requests in other "
-        "countries. The key's project has to be set up for the region at OpenAI."
+        f"countries. {project_of} project has to be set up for the region at OpenAI."
     )
 
 
@@ -182,7 +186,7 @@ def key_concern(endpoint: ModelEndpoint) -> str | None:
 
 
 def publication_notices(endpoint: ModelEndpoint) -> list[str]:
-    """What an administrator is told before publishing a model from the OpenAI API."""
+    """What an administrator is told before publishing a model reached with an OpenAI key."""
 
     concern = key_concern(endpoint)
     return [region_notice(endpoint.endpoint.host), *([concern] if concern else [])]
