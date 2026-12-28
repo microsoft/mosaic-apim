@@ -49,17 +49,33 @@ NO_TOKEN = (
     f"Set {TOKEN_VARIABLE} to a token with the org:admin scope first. docs/pricing.md has the "
     "commands. This script doesn't read ANTHROPIC_API_KEY or a key from the command line."
 )
+# Signing out doesn't stop a key. Without a profile's name, it signs out of the active one, which
+# can be another, and the token would still work.
+_CANCEL_IT = (
+    "cancel it, because your shell may have kept it. A token from ant auth login is cancelled by "
+    "ant auth logout --profile <profile>, with the profile you signed in with. That's mosaic-costs "
+    "if you followed docs/pricing.md. An API key or an Admin API key has to be deleted where it "
+    "was made, such as the Claude Console."
+)
 REFUSED = (
     "That command has something this script doesn't take, or lacks something it needs. The options "
-    "are above. What you typed isn't repeated here, because it might be a sign-in, which comes "
-    f"from {TOKEN_VARIABLE} and nowhere else. If it was one, sign out to cancel it: your shell may "
-    "have kept it."
+    "are above. What you typed isn't repeated here, because it might be a sign-in. This script "
+    f"takes one from {TOKEN_VARIABLE} and nowhere else. If you typed one, {_CANCEL_IT}"
 )
 # How every key and token of Anthropic's begins.
 ANY_SIGN_IN = "sk-ant-"
 HOLDS_A_SIGN_IN = (
-    "One of the options holds a sign-in. It isn't repeated here. This script takes one from "
-    f"{TOKEN_VARIABLE} and nowhere else. Sign out to cancel it: your shell may have kept it."
+    "That command holds a sign-in. It isn't repeated here. This script takes one from "
+    f"{TOKEN_VARIABLE} and nowhere else. To be safe, {_CANCEL_IT}"
+)
+CANT_WRITE = (
+    "The file can't be written there. Check the folder and its permissions, or choose another "
+    "with --output."
+)
+PART_IS_LEFT = (
+    "The file couldn't be written completely, and part of it may still be there. It isn't the "
+    "whole month, so don't import it. Remove it before you try again. Without --output, it's "
+    "anthropic-YYYY-MM.csv in this folder."
 )
 
 
@@ -67,8 +83,15 @@ class _Parser(argparse.ArgumentParser):
     """A parser whose refusals never repeat what was typed. argparse's own can."""
 
     def error(self, message: str) -> NoReturn:
+        self.refuse(REFUSED)
+
+    def refuse(self, why: str) -> NoReturn:
         self.print_usage(sys.stderr)
-        self.exit(2, f"{REFUSED}\n")
+        self.exit(2, f"{why}\n")
+
+
+def _token() -> str:
+    return os.environ.get(TOKEN_VARIABLE, "").strip()
 
 
 def today() -> date:
@@ -91,7 +114,12 @@ def parse(arguments: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--workspace-id", required=True, help="wrkspc_..., from the Claude Console")
     parser.add_argument("--month", help="a finished month, as YYYY-MM. The last one by default")
     parser.add_argument("--output", help="the .csv file to write. It must not exist yet")
-    return parser.parse_args(arguments)
+    # Before anything is parsed: a value that a later one replaces was typed all the same.
+    typed = sys.argv[1:] if arguments is None else arguments
+    sign_ins = [sign_in for sign_in in (_token(), ANY_SIGN_IN) if sign_in]
+    if any(sign_in in word for word in typed for sign_in in sign_ins):
+        parser.refuse(HOLDS_A_SIGN_IN)
+    return parser.parse_args(typed)
 
 
 def _money(amount: Decimal) -> str:
@@ -140,15 +168,47 @@ async def read(token: str, workspace_id: str, month: str) -> MonthFigures:
         return await read_month(http, token, workspace_id=workspace_id, month=month)
 
 
+def _cant_use(output: Path) -> str | None:
+    """Why a file can't be written. It doesn't name the path, which could hold a secret."""
+
+    if output.suffix.lower() != ".csv":
+        return "--output takes a file name that ends in .csv."
+    try:
+        if output.exists():
+            return (
+                "The file to write already exists. Move it, or choose another with --output. "
+                "Without that option, it's anthropic-YYYY-MM.csv in this folder."
+            )
+        if not output.parent.is_dir():
+            return "The folder for that file doesn't exist. Create it first."
+    except OSError:
+        return CANT_WRITE
+    return None
+
+
+def _write(output: Path, content: str) -> str | None:
+    """Write the whole file, or say why not. An error's own text would name the path."""
+
+    try:
+        file = output.open("x", encoding="utf-8", newline="")
+    except OSError:
+        return CANT_WRITE
+    try:
+        with file:
+            file.write(content)
+    except OSError:
+        try:
+            output.unlink(missing_ok=True)
+        except OSError:
+            return PART_IS_LEFT
+        return CANT_WRITE
+    return None
+
+
 def run(args: argparse.Namespace) -> int:
-    token = os.environ.get(TOKEN_VARIABLE, "").strip()
+    token = _token()
     if not token:
         print(NO_TOKEN, file=sys.stderr)
-        return 2
-    # Before anything uses a value. A path is still as it was typed here.
-    typed = [value for value in (args.workspace_id, args.month, args.output) if value]
-    if any(sign_in in value for value in typed for sign_in in (token, ANY_SIGN_IN)):
-        print(HOLDS_A_SIGN_IN, file=sys.stderr)
         return 2
     try:
         month = validate_source_month(args.month, today=today())
@@ -159,20 +219,9 @@ def run(args: argparse.Namespace) -> int:
     if not WORKSPACE_ID.fullmatch(args.workspace_id):
         print("A workspace ID starts with wrkspc_. The Claude Console shows it.", file=sys.stderr)
         return 2
-    output = Path(args.output or f"anthropic-{month}.csv")
-    if output.suffix.lower() != ".csv":
-        print("--output takes a file name that ends in .csv.", file=sys.stderr)
-        return 2
-    # Neither names the path, which could hold something that mustn't be shown.
-    if output.exists():
-        print(
-            "The file to write already exists. Move it, or choose another with --output. Without "
-            "that option, it's anthropic-YYYY-MM.csv in this folder.",
-            file=sys.stderr,
-        )
-        return 2
-    if not output.parent.is_dir():
-        print("The folder for that file doesn't exist. Create it first.", file=sys.stderr)
+    output = Path(f"anthropic-{month}.csv" if args.output is None else args.output)
+    if reason := _cant_use(output):
+        print(reason, file=sys.stderr)
         return 2
 
     try:
@@ -180,8 +229,9 @@ def run(args: argparse.Namespace) -> int:
     except DomainError as error:
         print(f"{error.message} No file was written.", file=sys.stderr)
         return 1
-    with output.open("x", encoding="utf-8", newline="") as file:
-        file.write(template_csv(figures))
+    if reason := _write(output, template_csv(figures)):
+        print(reason, file=sys.stderr)
+        return 1
 
     print(summary(figures))
     print("Compare that with the Cost page of the Claude Console, for this workspace and month.")
