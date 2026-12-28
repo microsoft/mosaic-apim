@@ -1017,14 +1017,18 @@ gateway's **system-assigned** one, so turn that on in Azure first.
 
 **In Microsoft Entra**, create an app registration that stands for OpenAI, and copy its application ID URI,
 `api://<application ID>`. Don't reuse the one for another provider. It needs no secret and no permissions.
-Set it to issue version 2 tokens, and make sure it has a service principal.
+Copy its application (client) ID too. Set it to issue version 2 tokens, and make sure it has a service
+principal.
 
 **At OpenAI**, under **Organization settings** > **Security** > **Workload Identity Provider**. OpenAI's
 [guide for Azure](https://developers.openai.com/api/docs/guides/workload-identity-federation/microsoft-azure)
 has the details:
 
-1. Add a provider. Its issuer is `https://login.microsoftonline.com/<tenant ID>/v2.0`, and its audience is the
-   application ID URI. Both have to equal what's in the token.
+1. Add a provider. Its issuer is `https://login.microsoftonline.com/<tenant ID>/v2.0`. **Its audience is the
+   application's client ID**, the GUID alone, without `api://`. Both have to equal what's in the token, and in
+   a version 2 token the audience is
+   [always the client ID](https://learn.microsoft.com/entra/identity-platform/access-token-claims-reference).
+   OpenAI's guide says to use the application ID URI. Only a version 1 token can have that.
 2. Add a mapping for **each gateway**, to a service account of its own in the project whose models you want.
    Match the claim `oid` to the gateway's exact object ID, and `tid` to your tenant ID. Don't use a wildcard,
    or the tenant ID alone: any identity in your tenant can ask Entra for a token with this audience.
@@ -1058,8 +1062,9 @@ has the details:
 }
 ```
 
-`GET /api/v1/gateways` lists each gateway's `id`, and its object ID as `capabilities.principalId`. Entra's own
-token-exchange audience is refused.
+`GET /api/v1/gateways` lists each gateway's `id`, and its object ID as `capabilities.principalId`.
+`entraAudience` is what the gateway asks Entra for a token for, so here it's the application ID URI, not the
+client ID. Entra's own token-exchange audience is refused.
 
 **MOSAIC can't read the mappings**, because that takes an administrator key. It goes by the gateways you list:
 
@@ -1075,16 +1080,19 @@ token-exchange audience is refused.
   account can have only one mapping under a provider, so the second one may not be able to sign in.
 
 **When sign-in fails**, callers get a `502` that says only that the gateway couldn't sign in. Look for an
-issuer or audience that doesn't match, an object ID without a mapping, and a mapping to another service
-account. A mapping you change or remove can keep working for up to an hour.
+issuer or audience that doesn't match, such as the application ID URI where OpenAI needs the client ID, an
+object ID without a mapping, and a mapping to another service account. A mapping you change or remove can keep
+working for up to an hour.
 
 **Regional addresses** are allowed. OpenAI's pages don't say whether they accept this sign-in, and the review
 says so. The sign-in itself always goes to `auth.openai.com`, with the gateway's identity token and no
 prompts.
 
 **Azure Government gateways** can use these endpoints. Set `azureCloud` to `government`. No connection is
-needed. The review warns that requests leave Azure Government and that this hasn't been tested from there.
-OpenAI's pages don't say whether it accepts tokens from Azure Government.
+needed. At OpenAI, the provider's issuer is `https://login.microsoftonline.us/<tenant ID>/v2.0`. The audience
+is still the client ID. The review warns that requests leave Azure Government and that this hasn't been tested
+from there. OpenAI's guide covers only the commercial address, and its pages don't say whether it accepts
+tokens from Azure Government.
 
 **What isn't supported yet:** model pools and self-hosted gateways. Gateways on the Consumption tier can't do
 it at all, because they have no built-in cache to keep the token in. There's no key, so **Check key** and

@@ -18,6 +18,10 @@ from mosaic_api.domain import (
     ApiShape,
     DeclaredDeployment,
     EndpointAuthMode,
+    EntitlementCreate,
+    EntitlementResource,
+    EntitlementSubject,
+    ModelAccessSnapshot,
     ModelEndpoint,
     ModelEndpointCreate,
     ModelEndpointStatus,
@@ -26,6 +30,8 @@ from mosaic_api.domain import (
     ModelProvider,
     OpenAiSettings,
     OpenAiSignIn,
+    PrincipalCreate,
+    PublicationStatus,
     PublishRunStatus,
 )
 from mosaic_api.errors import ConflictError, NotFoundError, ValidationError
@@ -48,6 +54,9 @@ from mosaic_api.integrations.openai_federation import (
 )
 from mosaic_api.integrations.policy import PublicationPolicy
 from mosaic_api.integrations.token_exchange import NO_CACHE_MESSAGE
+from mosaic_api.services.directory import DirectoryService
+from mosaic_api.services.entitlements import EntitlementService
+from mosaic_api.services.model_access import denied_access_snapshot, safe_access_snapshot
 from pydantic import SecretStr
 from pydantic import ValidationError as SchemaError
 from test_external_chat_publishing import _publication, _snapshot
@@ -856,6 +865,114 @@ async def test_a_new_service_account_needs_a_new_review(confirmed: None) -> None
     with pytest.raises(ConflictError, match="changed after the plan was produced"):
         await harness.service.apply(ACTOR, publication_id, plan.id)
     assert harness.apim.written == {}
+
+
+def _signed_in_as(harness: KeyHarness, api_name: str) -> str:
+    """The service account in the policy the gateway runs."""
+
+    policy = str(harness.apim.written[f"apis/{api_name}/policies/policy"]["properties"]["value"])
+    [account] = re.findall(r'"service_account_id", "([^"]+)"', policy)
+    return account
+
+
+async def _let_someone_call(harness: KeyHarness, model_api_id: str) -> None:
+    directory, entitlements = harness.service._directory, harness.service._entitlements
+    assert directory is not None and entitlements is not None
+    gateways = harness.world.gateway_repository
+    person = await DirectoryService(
+        directory, gateway_repository=gateways, entitlement_repository=entitlements
+    ).create_principal(
+        ACTOR, PrincipalCreate(object_id=OTHER_IDENTITY, kind="user", label="A fictional caller")
+    )
+    await EntitlementService(
+        entitlements, directory_repository=directory, gateway_repository=gateways,
+        endpoint_repository=harness.world.endpoint_repository,
+    ).create_entitlement(ACTOR, EntitlementCreate(
+        subject=EntitlementSubject(kind="user", id=person.id),
+        resource=EntitlementResource(kind="modelApi", id=model_api_id),
+    ))
+
+
+async def test_a_live_models_service_account_can_be_changed(confirmed: None) -> None:
+    """The gateway still runs the old one, which is MOSAIC's own policy and not someone's edit."""
+
+    harness = await _harness()
+    publication_id = await _publish(harness)
+    assert (await harness.apply(publication_id)).status == PublishRunStatus.SUCCEEDED
+    live = await harness.service.get_publication(ACTOR, publication_id)
+    assert _signed_in_as(harness, live.api_name) == ACCOUNT
+
+    await _cover(harness, _ticked(harness.gateway_id, APIM_PRINCIPAL_ID, OTHER_ACCOUNT))
+    plan = await harness.service.plan(ACTOR, publication_id)
+
+    assert plan.review is not None
+    [change] = [item for item in plan.review.changes if item.category == "Authentication"]
+    assert change.label == "OpenAI service account ID"
+    assert (change.before, change.after) == (ACCOUNT, OTHER_ACCOUNT)
+    # Until it's applied, the gateway signs in as before.
+    assert _signed_in_as(harness, live.api_name) == ACCOUNT
+    run = await harness.apply(publication_id)
+    assert run.status == PublishRunStatus.SUCCEEDED, run.errors
+    assert _signed_in_as(harness, live.api_name) == OTHER_ACCOUNT
+    # And the one after that starts from the new one.
+    assert await harness.service.plan(ACTOR, publication_id)
+
+
+async def test_a_policy_someone_else_changed_is_still_refused(confirmed: None) -> None:
+    harness = await _harness()
+    publication_id = await _publish(harness)
+    assert (await harness.apply(publication_id)).status == PublishRunStatus.SUCCEEDED
+    live = await harness.service.get_publication(ACTOR, publication_id)
+    policy = harness.apim.written[f"apis/{live.api_name}/policies/policy"]["properties"]
+    policy["value"] = str(policy["value"]).replace(ACCOUNT, "svc_acct_typed_by_hand")
+    await _cover(harness, _ticked(harness.gateway_id, APIM_PRINCIPAL_ID, OTHER_ACCOUNT))
+    with pytest.raises(ValidationError, match="custom or changed policy"):
+        await harness.service.plan(ACTOR, publication_id)
+
+
+async def test_a_change_that_fails_leaves_the_old_account_and_can_be_tried_again(
+    confirmed: None,
+) -> None:
+    harness = await _harness()
+    publication_id = await _publish(harness)
+    assert (await harness.apply(publication_id)).status == PublishRunStatus.SUCCEEDED
+    live = await harness.service.get_publication(ACTOR, publication_id)
+    assert live.model_api_id is not None
+    await _let_someone_call(harness, live.model_api_id)
+    assert (await harness.apply(publication_id)).status == PublishRunStatus.SUCCEEDED
+
+    await _cover(harness, _ticked(harness.gateway_id, APIM_PRINCIPAL_ID, OTHER_ACCOUNT))
+    path = f"apis/{live.api_name}/policies/policy"
+    harness.apim.refuse_policy_containing(path, OTHER_ACCOUNT)
+    run = await harness.apply(publication_id)
+
+    assert run.status == PublishRunStatus.ROLLED_BACK
+    kept = await harness.service.get_publication(ACTOR, publication_id)
+    assert kept.status == PublicationStatus.ROLLED_BACK
+    assert _signed_in_as(harness, live.api_name) == ACCOUNT
+    harness.apim.refused_text.clear()
+    run = await harness.apply(publication_id)
+    assert run.status == PublishRunStatus.SUCCEEDED, run.errors
+    assert _signed_in_as(harness, live.api_name) == OTHER_ACCOUNT
+
+
+def test_what_a_failed_apply_falls_back_to_records_the_account_it_signs_in_as() -> None:
+    """A restricted policy is rendered with today's settings, and a denied one with its own."""
+
+    before = _snapshot().model_copy(update={"open_ai_sign_in": SIGN_IN})
+    moved = SIGN_IN.model_copy(update={"service_account_id": OTHER_ACCOUNT})
+    target = before.model_copy(update={"version": 2, "open_ai_sign_in": moved})
+    publication = _publication().model_copy(
+        update={"applied_access": before, "access_state": "applied"}
+    )
+    assert safe_access_snapshot(publication, target).open_ai_sign_in == moved
+    assert denied_access_snapshot(before).open_ai_sign_in == SIGN_IN
+
+
+def test_what_was_applied_for_an_endpoint_with_a_key_is_stored_as_before() -> None:
+    stored = _snapshot().model_dump(mode="json", by_alias=True)
+    assert "openAiSignIn" not in stored
+    assert ModelAccessSnapshot.model_validate(stored).open_ai_sign_in is None
 
 
 async def test_a_consumption_gateway_cant_keep_the_token_so_it_is_refused(

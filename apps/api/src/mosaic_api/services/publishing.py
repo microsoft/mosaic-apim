@@ -2168,7 +2168,8 @@ class PublishingService:
         snapshot = publication.applied_access
         expected: tuple[str, ...] = (
             self._policy(
-                publication,
+                # What the gateway runs signs in as it was applied, not as the endpoint says now.
+                publication.model_copy(update={"open_ai_sign_in": snapshot.open_ai_sign_in}),
                 snapshot,
                 runtime,
                 _Backend(str(endpoint.endpoint), endpoint.name),
@@ -2418,6 +2419,7 @@ class PublishingService:
                         else None
                     ),
                 ),
+                open_ai_sign_in=publication.open_ai_sign_in,
             ),
             warnings,
         )

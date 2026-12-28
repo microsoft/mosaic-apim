@@ -1597,7 +1597,8 @@ class OpenAiSignIn(MosaicModel):
 
     identity_provider_id: str = Field(pattern=OPENAI_ID_PATTERN)
     service_account_id: str = Field(pattern=OPENAI_ID_PATTERN)
-    # What the gateway asks Microsoft Entra for a token for, which the provider has to accept.
+    # What the gateway asks Microsoft Entra for a token for. The provider at OpenAI has to accept
+    # what the token then says, which in a version 2 token is the application's client ID.
     entra_audience: str = Field(pattern=r"^api://[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 
 
@@ -3992,6 +3993,9 @@ class ModelAccessSnapshot(MosaicModel):
     pools: list[AppliedCostCenterPool] = Field(default_factory=list)
     # What the gateway records about each call from the caller's token. See ADR 0048.
     tags: list[AppliedTag] = Field(default_factory=list, exclude_if=_unset)
+    # How this policy signs in to OpenAI without a key. The endpoint's own settings can have changed
+    # since it was applied, so the policy on the gateway is recognized by this. See ADR 0056.
+    open_ai_sign_in: OpenAiSignIn | None = Field(default=None, exclude_if=_unset)
 
 
 def model_access_subscription_name(
