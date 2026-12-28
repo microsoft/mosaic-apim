@@ -125,6 +125,7 @@ CASE_HEADER = "x-mosaic-proof-case"
 AT_ONCE = 4
 SETTLE_SECONDS, REMOVAL_ATTEMPTS = 180, 4
 LOG_WAIT_SECONDS, LOG_PAUSE_SECONDS = 20 * 60, 20
+SHORT = "Not every large call was sent and let through."
 LOST = (
     "This run can't show that it held the gateway all along, so another run may have used it at "
     "the same time."
@@ -790,11 +791,27 @@ async def each_call_is_recorded(log: CallLog, proof: Proof) -> str:
     )
 
 
+def _large_calls() -> int:
+    return len(SIZES) * len(FORMS) * REPEATS
+
+
+def _let_through(proof: Proof) -> list[Sent]:
+    """The large calls that got a 200. One that didn't has no record, and its time says nothing."""
+
+    large = [f"{size} bytes" for size in SIZES]
+    return [call for form in FORMS for call in proof.of(form, large) if call.status == 200]
+
+
 async def large_calls_are_recorded(log: CallLog, proof: Proof) -> str:
-    for call in proof.of(NOW, [f"{size} bytes" for size in SIZES]):
+    calls = _let_through(proof)
+    for call in calls:
+        if call.form == BEFORE:
+            continue
         expected = MAY_CACHE if call.request.may_cache else NEVER_CACHES
         recorded = log.held[call.case].recorded
         require(recorded == expected, f"{call.label} is recorded as {recorded or 'nothing'!r}.")
+    if len(calls) != _large_calls():
+        raise NotMeasured(SHORT)
     return "Each large body is recorded correctly, with what asks for caching at its end."
 
 
@@ -802,30 +819,31 @@ async def large_call_times(log: CallLog, proof: Proof, lost: bool) -> str:
     if lost:
         # Another run may have slowed these. What the calls were answered is still this run's own.
         raise NotMeasured(LOST)
-    said, untimed = [], []
+    calls = _let_through(proof)
+    untimed, middles = [], []
     for size in SIZES:
         middle = []
         for form in FORMS:
             times = []
-            for number, call in enumerate(proof.of(form, [f"{size} bytes"]), 1):
+            mine = [call for call in calls if (call.form, call.label) == (form, f"{size} bytes")]
+            for number, call in enumerate(mine, 1):
                 logged = log.held[call.case]
                 if logged.own_ms is None:
                     untimed.append(f"{_size(size)}, call {number}, {form}: {logged.missing}")
                 else:
                     times.append(logged.own_ms)
-            if len(times) != REPEATS:
-                continue
-            times.sort()
-            middle.append(f"{times[len(times) // 2] / 1000:.2f} s {form}")
-        said.append(f"{_size(size)}: {', '.join(middle)}")
+            if len(times) == REPEATS:
+                middle.append(f"{sorted(times)[REPEATS // 2] / 1000:.2f} s {form}")
+        middles.append(f"{_size(size)}: {', '.join(middle)}")
     if untimed:
         # Which call, and which of the log's columns, because nothing else shows why.
-        large = len(SIZES) * len(FORMS) * REPEATS
         raise NotMeasured(
-            f"The log has no time for {len(untimed)} of the {large} large calls. "
+            f"The log has no time for {len(untimed)} of the {len(calls)} large calls. "
             f"{'; '.join(untimed)}."
         )
-    return f"The gateway's own work, middle of {REPEATS}. {'; '.join(said)}."
+    if len(calls) != _large_calls():
+        raise NotMeasured(SHORT)
+    return f"The gateway's own work, middle of {REPEATS}. {'; '.join(middles)}."
 
 
 async def the_rule_is_right(log: CallLog) -> str:

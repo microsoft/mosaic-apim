@@ -83,6 +83,8 @@ class FakeGateway(httpx.AsyncBaseTransport):
                 recorded = "1"
         if self.broken == "both read loosely" and _label(body) == "single quotes":
             status, recorded = 200, "0" if form == NOW else ""
+        if self.broken == f"fails a large one {form}" and len(body) >= proof_module.SIZES[-1]:
+            status, recorded = 500, ""
         reached = status == 200 or (self.broken == "forwards" and status == 400)
         self.ok += form == NOW and status == 200
         if (case := request.headers.get("x-mosaic-proof-case")) is not None:
@@ -434,3 +436,29 @@ async def test_a_large_call_without_a_time_is_named_with_what_the_log_didnt_have
     assert time == (
         "The log has no time for 1 of the 12 large calls. 0 KB, call 1, before: BackendTime."
     )
+
+
+@pytest.mark.parametrize("form", [BEFORE, NOW])
+async def test_a_large_call_that_fails_part_way_leaves_nothing_measured_for_its_size(
+    form: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    apim, path = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS), tmp_path / "report.json"
+
+    broken = f"fails a large one {form}"
+    code = await _run(monkeypatch, apim, broken, "--run", "--report", str(path))
+
+    # The one that failed was answered too, so the log has every call that was made.
+    report = json.loads(path.read_text(encoding="utf-8"))
+    assert (code, report["checks"]) == (
+        1, {**dict.fromkeys(proof_module.CHECKS, "confirmed"), "largeBody": "failed"}
+    )
+    steps = {
+        step["step"]: (step["result"], step["detail"])
+        for step in report["steps"] if step["check"] == "largeBody"
+    }
+    assert steps == {
+        "Arrives": ("failed", f"{form}: 2000 bytes got 500."),
+        "Recorded": ("notRun", "Not every large call was sent and let through."),
+        "Time": ("notRun", "Not every large call was sent and let through."),
+    }
+    assert _left(apim) == []
