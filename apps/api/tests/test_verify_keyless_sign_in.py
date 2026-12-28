@@ -66,6 +66,12 @@ BOTH = {
 
 # The event of a streamed message that holds a piece of it.
 DELTAS = {"content_block_delta"}
+# What a gateway may say about a sign-in that can't be used: cut off, or with a part missing.
+UNREADABLE = {
+    "cut off header": '{"signedIn": tr',
+    "no credential": '{"signedIn": true}',
+    "no result": '{"keep": 60}',
+}
 
 
 def _hash(text: str) -> str:
@@ -286,6 +292,9 @@ class PretendGateway(httpx.AsyncBaseTransport):
             return httpx.Response(500)
         assert policy.find(f"outbound/set-header[@name='{proof_module.WITNESS}']") is not None
         said = {proof_module.WITNESS: json.dumps(witness)}
+        if self.broken in UNREADABLE and len(self.traded) == 2 and not self.lost:
+            self.lost = True
+            said = {proof_module.WITNESS: UNREADABLE[self.broken]}
         url = self.apim.written[f"backends/{name}"]["properties"]["url"]
         if url == self.calls:
             return self._answers(token, sent, said)
@@ -1037,7 +1046,7 @@ async def test_the_wait_lasts_until_the_last_token_has_expired(
 
 
 @pytest.mark.parametrize("pretend", [_gateway, _openai])
-@pytest.mark.parametrize("broken", ["lost", "says nothing"])
+@pytest.mark.parametrize("broken", ["lost", "says nothing", *UNREADABLE])
 async def test_a_lost_answer_leaves_the_last_expiry_unknown_so_it_doesnt_wait(
     broken: str,
     pretend: Callable[[str], tuple[FakeApim, PretendGateway]],
@@ -1050,6 +1059,9 @@ async def test_a_lost_answer_leaves_the_last_expiry_unknown_so_it_doesnt_wait(
 
     assert gateway.lost
     assert (code, report["checks"][proof_module.AGAIN]) == (1, "notRun"), report["steps"]
+    # The step that made the call still fails by itself, unless its answer never came.
+    [step] = [item for item in report["steps"] if item["step"] == "Caller's keys stay behind"]
+    assert step["result"] == ("notRun" if broken == "lost" else "failed")
     assert "may have got a token that expires later" in _said(report, proof_module.AGAIN)
     assert gateway.billed == 1 and gateway.now < 100
 

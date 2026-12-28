@@ -1083,22 +1083,29 @@ class Proof:
         The provider gave that token before this answer came, so it can't expire later than this.
         """
 
-        said = reply.witness()
-        if said.get("signedIn"):
+        try:
+            said = reply.witness()
+            # No token came of these: the sign-in failed, or the gateway answered before it.
+            if "step" in said or (not said and reply.status in (401, 404)):
+                return
             sign_in = reply.sign_in()
-            if sign_in.subject:
-                self.subjects.add(sign_in.subject)
-            if sign_in.lasts is None:
-                self.unknown_expiry = (
-                    f"The gateway kept a token of {self.provider.name}'s for the shortest time it "
-                    "can, which doesn't say when the token expires, so this didn't wait for it."
-                    f"{self.provider.shorter_token}"
-                )
-            else:
-                self.expiries.append((time.monotonic() + sign_in.lasts, sign_in.lasts))
-        # The gateway gives these two itself, before it signs in.
-        elif not said and reply.status not in (401, 404):
+        except ProofFailed:
+            # The call may have got a token that nothing else tells of. The step that made it reads
+            # the same answer next, and fails.
             self._lost_sight()
+            return
+        if not sign_in.signed_in:
+            return
+        if sign_in.subject:
+            self.subjects.add(sign_in.subject)
+        if sign_in.lasts is None:
+            self.unknown_expiry = (
+                f"The gateway kept a token of {self.provider.name}'s for the shortest time it "
+                "can, which doesn't say when the token expires, so this didn't wait for it."
+                f"{self.provider.shorter_token}"
+            )
+        else:
+            self.expiries.append((time.monotonic() + sign_in.lasts, sign_in.lasts))
 
     def _lost_sight(self) -> None:
         self.unknown_expiry = (
