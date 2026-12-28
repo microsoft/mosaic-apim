@@ -25,8 +25,10 @@ MOSAIC never sits in the traffic path. It reads what API Management logs about e
    A model call's trace adds
    `r=`, the MCP call an MCP server's application made it for, and an MCP server that calls models
    as an application adds `r=` and `i=`; see
-   [MCP servers that call models](mcp-servers-that-call-models.md). When it refuses a call, the
-   trace names the reason: `mosaic-deny v=1 r=<reason>`.
+   [MCP servers that call models](mcp-servers-that-call-models.md). A standalone Bedrock model's trace
+   adds `p=`, which says
+   [whether the call could have used prompt caching](analytics-reference.md#whether-a-bedrock-call-could-have-cached).
+   When it refuses a call, the trace names the reason: `mosaic-deny v=1 r=<reason>`.
 2. The API's `azuremonitor` diagnostic logs the call, traces included, at Information. For a model
    API, its LLM logs add the call's prompt, completion, and total tokens, and its model and
    deployment.

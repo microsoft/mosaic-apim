@@ -6,6 +6,7 @@
 - [One proof run at a time](#one-proof-run-at-a-time)
 - [Models outside Azure](#models-outside-azure)
 - [Pools and US-only models that set a field](#pools-and-us-only-models-that-set-a-field)
+- [The standalone Bedrock request check](#the-standalone-bedrock-request-check)
 - [Putting a policy back](#putting-a-policy-back)
 - [Verifying a promotion](#verifying-a-promotion)
 - [Verifying a self-hosted runtime](#verifying-a-self-hosted-runtime)
@@ -238,11 +239,11 @@ Repeat for a pool and an MCP server if you use them. No live result is recorded 
 
 ## One proof run at a time
 
-Four scripts write temporary items to a real gateway: `verify_compatible_chat.py`, `verify_pool_body.py`,
-`measure_body_size.py` and `verify_policy_round_trip.py`. Each one first takes the same marker, a named value
-called `mosaic-proof-running` that holds the run's ID. API Management refuses to create it twice, so a second run
-of any of them stops before it writes anything, and says which run is using the gateway. A run without `--run`
-only checks for the marker.
+Five scripts write temporary items to a real gateway: `verify_compatible_chat.py`, `verify_pool_body.py`,
+`measure_body_size.py`, `verify_policy_round_trip.py` and `verify_bedrock_request.py`. Each one first takes the
+same marker, a named value called `mosaic-proof-running` that holds the run's ID. API Management refuses to
+create it twice, so a second run of any of them stops before it writes anything, and says which run is using the
+gateway. A run without `--run` only checks for the marker.
 
 - **While a run holds the marker,** no other can start, from before its first look at what's on the gateway until it
   has compared that again at the end. `verify_pool_body.py` holds it a few minutes longer, until it has read the
@@ -264,6 +265,8 @@ only checks for the marker.
 - **Names.** `verify_pool_body.py` and `measure_body_size.py` put the ID in the name of everything they write, so
   they remove their own items even if the marker is lost. The other two use the same names every time, so they
   remove nothing unless the marker holds their ID. They check that before they remove anything, not between items.
+- **`verify_bedrock_request.py`** also puts the ID in every name, and is cleaned up with `--cleanup <ID>`. If it
+  loses the marker, it doesn't count the gateway's times.
 
 Don't delete the marker by hand while a run is going. If a script says that the marker doesn't say which run it is
 from, look at its value in API Management, and delete it there once you're sure that none of these scripts is running.
@@ -553,6 +556,137 @@ After both runs, everything the script added was gone, and the gateway's other 3
 - **What a caller gets when a check stops partway.** It should be a `500`, with a trace that says where it
   stopped. No check stopped, so only offline tests show that.
 - **Other tiers, or a gateway under load.** The columns are also from runs an hour apart.
+
+## The standalone Bedrock request check
+
+For a Claude model on Bedrock [published on its own](model-publishing.md#standalone-bedrock), the gateway
+refuses a request outside the reviewed contract. It now also records
+[whether the call could have used prompt caching](analytics-reference.md#whether-a-bedrock-call-could-have-cached).
+To do both from one read of the body, the check was written another way, so a gateway has to show that it
+still refuses and accepts the same requests. **[It did on 24 December 2026](#bedrock-request-proof-2026-12-24),**
+though that run couldn't measure the gateway's time on large bodies. Of two earlier runs that day, one
+[failed for two odd bodies](#bedrock-request-earlier-2026-12-24), and one
+[was refused at its first save](#bedrock-request-run-2026-12-24).
+
+`scripts\verify_bedrock_request.py` runs it. It puts the check from before and today's side by side, in front
+of an API on the same gateway that returns the body it received. No model runs, AWS is never called, and
+nothing is billed for tokens. It needs a non-production gateway in Azure Commercial, of any tier but
+Consumption, whose logs go to a Log Analytics workspace. Without `--run` it only reads:
+
+```powershell
+python scripts\verify_bedrock_request.py --gateway <api-management-resource-id>
+python scripts\verify_bedrock_request.py --gateway <api-management-resource-id> --run --report result.json
+python scripts\verify_bedrock_request.py --gateway <api-management-resource-id> --cleanup <eight-characters>
+```
+
+A run writes three APIs with their policies, two policy fragments, one backend, one named value and two
+subscriptions, all named `mosaic-proof-bedrock-` and eight characters of its own. It turns on logging for its
+own two APIs, removes everything, and compares the gateway's other items before and after. Only one
+[proof run](#one-proof-run-at-a-time) can hold the gateway at a time.
+
+| Check | What to look for | Result |
+| --- | --- | --- |
+| The same answers | Every request the offline tests send gets the same answer from both checks, and no refused one reaches the backend | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
+| Odd bodies | 12 bodies get the expected answer, the same one as before: among them an empty one, one with text after the request, and one with a byte-order mark. How API Management reads those isn't documented | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
+| What is recorded | The gateway's log has `p=0` or `p=1` for each accepted call, as expected, and nothing for a refused one | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
+| Nothing else changes | Every accepted body arrives character for character | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
+| A large body | Bodies of 256 KB, 1 MB and 10 MB arrive and are recorded correctly, with the gateway's own time for both checks | Arrival and recording: [confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24). **Time: not measured** for this version |
+| The usage query | The workspace runs MOSAIC's query over these calls, and its rule gives the right answer on made-up ones | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
+| Claude's token counts | **Not in this script.** Whether the gateway's log has them for this route, and what its prompt count means when some input was cached. It needs a v2 gateway | No script yet |
+
+**What it can't show.** The API it calls reports no tokens, and only a v2 gateway can count Claude's, which is
+why the last row isn't covered. That a call without `cache_control` never uses the cache comes from the
+documentation of
+[Anthropic](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) and
+[AWS](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5.html). Only a
+billed call to AWS could show it.
+
+<a id="bedrock-request-proof-2026-12-24"></a>
+
+### Results, 24 December 2026, Bedrock request check
+
+The script, at commit `1c33ca2a`, ran as run `9172bf77` against a Developer tier gateway, from 14:11 to 14:14 UTC.
+The policy was the whole one MOSAIC writes for Azure Commercial, with the
+[check for repeated names](#policies-that-check-a-body-for-repeated-names) and this one together:
+
+| Check | Result |
+| --- | --- |
+| The policy is accepted | API Management saved the fragment and the API policy |
+| The same answers | 27 requests were accepted and 30 refused by both checks, each with the expected answer. None of the 30 reached the backend |
+| Odd bodies | All 12 got the expected answer, the same from both checks. One that starts with a byte-order mark was accepted, so the check for repeated names doesn't refuse it |
+| What is recorded | The log had all 156 calls, each with the status the caller got. 13 requests were recorded as `p=1` and 14 as `p=0`, as expected. A refused call recorded nothing |
+| Nothing else changes | All 54 accepted bodies arrived character for character |
+| A large body | Bodies of 256 KB, 1 MB and 10 MB arrived and were recorded correctly. **The gateway's own time wasn't measured:** the log had no time for some of these calls, so the script reports this check as `notRun` |
+| The usage query | The workspace ran the rollup's whole query and counted all 41 calls that were let through. On eight made-up calls, the rule picked the right two and added up their tokens |
+
+Everything the script added was gone afterward. The gateway held the same 32 other items as before, and none had
+changed. The run held the gateway throughout, and its marker's delete was answered `200`.
+
+**What this doesn't show.**
+
+- **How long the gateway takes over a large body** with both checks in the policy. No run has measured that. The 0.09
+  seconds of an [earlier run](#bedrock-request-earlier-2026-12-24) is for the policy without the check for repeated
+  names. That check was [timed on its own](#names-check-cost-2026-12-24) the same day, in a pool's policy. The report
+  here doesn't say which calls had no time in the log, or why.
+- **What a caller gets when the gateway itself fails to read a body,** for example because it's out of memory. This
+  check refuses the call with `400`, as it did before and as several other checks do. The check for repeated names
+  answers `500` and logs where it stopped. The others are to do the same in a later change.
+- **A v2 gateway,** which MOSAIC asks for on this route in Azure Commercial, or an Azure Government one. No Government
+  policy has been saved by a gateway.
+- **A call to AWS.** Every call went to an API on the same gateway that returns what it's sent.
+- **Whether a byte-order mark is forwarded.** The script doesn't compare the odd bodies when they arrive.
+- **A 10 MB request with many small fields.** The large bodies here hold one long image. A JSON reader has more to do
+  for many fields.
+
+<a id="bedrock-request-earlier-2026-12-24"></a>
+
+### Before the check for repeated names, 24 December 2026
+
+Run `22180776`, at commit `dea653e5`, used the same gateway from 12:32 to 12:36 UTC. Its policy didn't have the check
+for repeated names yet. Every check passed but one:
+
+- **It failed for two of the 12 odd bodies.** A request with text after it, and two requests in one body, got `200`
+  from the check from before and `400` from today's. Read as a JSON object, a body is its first object to API
+  Management, which ignores whatever comes after, and the gateway forwarded the whole body. The new check parses the
+  text, and that refuses anything after the object. The check for repeated names now runs first and answers `400` to
+  both, as the later run showed.
+- **API Management drops a byte-order mark,** which the offline tests had assumed it refuses. They now read a body as
+  this gateway did.
+- **The gateway's own work on 10 MB took 0.09 seconds** with either check, the middle of three calls.
+
+It removed everything it wrote, and the gateway's 32 other items were as before.
+
+<a id="bedrock-request-run-2026-12-24"></a>
+
+### A refused Bedrock policy, 24 December 2026
+
+`scripts\verify_bedrock_request.py`, at commit `dad6697`, ran against one non-production API Management gateway
+on the Developer tier, as run `a0b83f7e`. The read-only check said the gateway was ready. The run then stopped
+35 seconds after it started, and measured nothing:
+
+- **API Management refused to save the first policy,** the one from before the request check changed: `Error in
+  element 'set-header' on line 221, column 4: Header can't be removed.` That line deleted the `Host` header.
+- **No test call was sent,** so this run has no result for any check.
+- **Nothing was left behind.** Everything it wrote was removed, the gateway's 32 other items were as before, it
+  held the gateway throughout, and its marker's delete was answered `200`.
+
+**What it means.** MOSAIC's policy for a standalone Bedrock model had deleted `Host` since the route was added
+(#194), so v0.1.0, v0.2.0 and v0.3.0 can't publish such a model on a gateway that answers as this one did. All
+three standalone Bedrock policies had the line: the one for Azure Commercial, and both for Azure Government. No
+other policy MOSAIC writes had it, pools with a Bedrock member included. The offline tests expected the line,
+and [Microsoft's list](https://learn.microsoft.com/en-us/azure/api-management/set-header-policy) of headers a
+policy can't delete doesn't have `Host`. MOSAIC no longer deletes it, and the tests' stand-in for API Management
+now refuses a policy that does.
+
+**Which host AWS is sent.** The policy leaves that to API Management. Microsoft
+[documents](https://learn.microsoft.com/en-us/azure/architecture/best-practices/host-name-preservation) that by
+default it replaces the caller's host with the one in the API's service URL. It doesn't say so for an API like
+MOSAIC's, which has a backend and no service URL. The policy for an OpenAI-compatible endpoint also has a backend and
+leaves `Host` alone, and [its calls reached the approved host](#compatible-chat-proof-2026-12-22). For Bedrock, only
+a call to AWS can show it.
+
+**The fix comes with the next release.** With that line gone, [the same gateway saved the
+policy](#bedrock-request-proof-2026-12-24). No v2 gateway has been tried with either.
 
 ## Putting a policy back
 

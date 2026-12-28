@@ -39,6 +39,7 @@ CLEANUPS = {
     "verify_pool_body": "verify_pool_body.py --cleanup",
     "verify_compatible_chat": "verify_compatible_chat.py --remove",
     "verify_policy_round_trip": "verify_policy_round_trip.py --remove",
+    "verify_bedrock_request": "verify_bedrock_request.py --cleanup",
 }
 ATTEMPTS, WAIT_SECONDS = 4, 15
 
