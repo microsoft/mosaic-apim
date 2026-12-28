@@ -432,6 +432,8 @@ class DayFold:
                         plain
                     )
             self._entry("total", "").metrics.add(plain)
+            if token_rows := _int(row.get("tokenRows")):
+                self._entry("tokenRows", "").metrics.requests += token_rows
             _add_hour(self.total_hours, hour, metrics)
             self._entry("api", api).metrics.add(metrics)
             _add_hour(self.api_hours.setdefault(api, {}), hour, metrics)
@@ -800,6 +802,32 @@ def _lowers(held: UsageMetrics, found: UsageMetrics | None, runtime_id: str | No
         or held.completion_tokens > found.completion_tokens
         or held.total_tokens > found.total_tokens
     )
+
+
+def _token_rows(summaries: Iterable[UsageSummary]) -> dict[str, int]:
+    """How many of a managed gateway's calls had token counts in the LLM log, by day or month.
+
+    It falls when the log loses rows, and not when MOSAIC changes which calls' tokens it counts, so
+    a whole log never shows fewer than a day already holds. That's true of a day's own count and of
+    its total's metered calls, which are some of the same calls, so the larger is what it holds.
+    They're never added up: each is written alone, and one can be a read ahead of the other.
+
+    A day from before MOSAIC left any call's tokens out has them all in its metered calls. One
+    rolled up after that, and before it kept this count, is missing the calls it left out, so
+    losing that many goes unseen.
+    """
+
+    rows: dict[str, int] = defaultdict(int)
+    for summary in summaries:
+        for entry in summary.entries:
+            if summary.dimension == "tokenRows":
+                count = entry.metrics.requests
+            elif summary.dimension == "total":
+                count = entry.metrics.metered_requests
+            else:
+                continue
+            rows[summary.period_start] = max(rows[summary.period_start], count)
+    return rows
 
 
 def _merge_members(
@@ -1552,8 +1580,9 @@ class UsageRollupService:
             await self._would_lower(gateway, day, fold, runtime_id)
         ):
             # Log Analytics keeps logs for its own retention, so re-reading an older day can find
-            # fewer calls than MOSAIC already rolled up. So can reading a self-hosted gateway from
-            # a newly chosen resource, in calls or tokens. A re-read never lowers a day's figures.
+            # fewer calls than MOSAIC already rolled up, or the calls without their token counts,
+            # which are in another table. So can reading a self-hosted gateway from a newly chosen
+            # resource. A re-read never lowers a day whose logs are no longer all there.
             logger.info("usage_rollup_day_kept", gateway_id=gateway.id, day=iso_day(day))
             return fold.rows, 0, fold.unknown_versions
         items = fold.items(
@@ -1636,7 +1665,9 @@ class UsageRollupService:
     ) -> bool:
         # Another resource can hold as many calls as the last one, made by other people. So a
         # self-hosted gateway's day is kept if any one grant's figures would go down.
-        dimensions: list[SummaryDimension] = ["total"] if runtime_id is None else ["total", "grant"]
+        dimensions: list[SummaryDimension] = (
+            ["total", "tokenRows"] if runtime_id is None else ["total", "grant"]
+        )
         stored = await self._repository.list_summaries(
             gateway.tenant_id,
             period="day",
@@ -1650,10 +1681,16 @@ class UsageRollupService:
             found[""] = total.metrics
         for fact in fold.facts.values():
             found[f"{fact.link}:{fact.link_key}"].add(fact.metrics)
-        return any(
-            _lowers(metrics, found.get(key), runtime_id)
-            for key, metrics in _held(stored, runtime_id).items()
-        )
+        held = _held((s for s in stored if s.dimension != "tokenRows"), runtime_id)
+        if any(_lowers(metrics, found.get(key), runtime_id) for key, metrics in held.items()):
+            return True
+        if runtime_id is not None:
+            return False
+        # Fewer tokens alone don't keep a managed gateway's day, so that a read of a whole log can
+        # correct it. Fewer rows of them do, because then the log isn't whole.
+        rows = _token_rows(summary for summary in stored if summary.runtime_id is None)
+        read = fold.entries.get("tokenRows", {}).get("")
+        return rows.get(iso_day(day), 0) > (read.metrics.requests if read else 0)
 
     async def _replace_bucket(
         self, gateway: Gateway, bucket: str, items: Sequence[RollupItem]
@@ -1663,7 +1700,17 @@ class UsageRollupService:
         ]
         existing = await self._repository.list_bucket_hashes(gateway.tenant_id, gateway.id, bucket)
         wanted = {item.id for item in items}
-        changed = [item for item in items if existing.get(item.id) != item.content_hash]
+        differ = {item.id for item in items if existing.get(item.id) != item.content_hash}
+        # A daily document expires a set time after it was last written. A month is added up from
+        # all of a day's summaries, and is kept only if their total goes down. So one that expired
+        # before the total would go missing from the month unseen. They're written together, so that
+        # they expire together.
+        daily = {
+            item.id for item in items if isinstance(item, UsageSummary) and item.period == "day"
+        }
+        if differ & daily:
+            differ |= daily
+        changed = [item for item in items if item.id in differ]
         stale = [item_id for item_id in existing if item_id not in wanted]
         if changed:
             await self._repository.upsert_rollups(changed)
@@ -1683,20 +1730,35 @@ class UsageRollupService:
             dimensions=SUMMARY_DIMENSIONS,
             gateway_ids=[gateway.id],
         )
-        folded = fold_month(daily for daily in dailies if daily.runtime_id == runtime_id)
+        dailies = [daily for daily in dailies if daily.runtime_id == runtime_id]
+        folded = fold_month(daily for daily in dailies if daily.dimension != "tokenRows")
         stored = await self._repository.list_summaries(
             gateway.tenant_id,
             period="month",
             start=iso_day(first),
             end=iso_day(first),
-            dimensions=["total"],
+            dimensions=["total"] if runtime_id else ["total", "tokenRows"],
             gateway_ids=[gateway.id],
         )
-        held = _held(stored, runtime_id).get("", UsageMetrics())
+        stored = [monthly for monthly in stored if monthly.runtime_id == runtime_id]
+        held = _held((s for s in stored if s.dimension == "total"), runtime_id)
         found = folded.get("total", {}).get("")
-        if _lowers(held, found.metrics if found else None, runtime_id):
+        lowered = _lowers(
+            held.get("", UsageMetrics()), found.metrics if found else None, runtime_id
+        )
+        if runtime_id is None:
+            token_rows = sum(_token_rows(dailies).values())
+            lowered = lowered or _token_rows(stored).get(iso_day(first), 0) > token_rows
+            if token_rows:
+                folded["tokenRows"] = {
+                    "": UsageSummaryEntry(key="", metrics=UsageMetrics(requests=token_rows))
+                }
+        if lowered:
             # Daily summaries expire after the retention period, so a month refolded after some of
-            # its days are gone would count fewer calls than it did. A month is never lowered.
+            # its days are gone would count fewer calls than it did, or the same calls without the
+            # tokens, if those days were read again from a log that had lost them. A month is never
+            # lowered by either. A correction that counts fewer calls' tokens leaves each day's
+            # token rows as they were, so it still reaches the month.
             logger.info("usage_rollup_month_kept", gateway_id=gateway.id, month=iso_day(first))
             return 0
         items = summary_items(

@@ -578,6 +578,21 @@ Azure Commercial. Once its access has been applied with this version, the rollup
 [couldn't have used prompt caching](analytics-reference.md#whether-a-bedrock-call-could-have-cached), and an
 image from before that refuses the usage records that hold a count.
 
+The rule that
+[keeps a day whose token counts are gone](adr/0019-usage-telemetry.md#amendment-2026-12-28-a-day-whose-token-counts-are-gone-keeps-them)
+adds nothing that an older image refuses. The number it needs, of calls that have token counts, is in daily and
+monthly records of its own, which an older image never asks for. But an older image compares only calls, so:
+
+- **Don't run a Backfill on it for days whose token counts the workspace may have deleted.** If it still has the
+  calls, the older image puts zeros in place of those days' tokens, for every model, and takes them out of the
+  month too.
+- **It drops the number from each day and month it writes.** After the next upgrade, the rollup records it again for
+  today, yesterday and their month. A backfill does that for older days, while the workspace still holds their logs.
+  Run one too if the older image failed partway through a rollup, because a month can otherwise stay as it was.
+
+The source of v0.1.0, v0.2.0 and v0.3.0 each loaded a rollup of plain calls that this version wrote, and left out only
+those records. That was a check of the source on 28 December 2026, not a rollback of a deployment.
+
 An image from before [ADR 0048](adr/0048-tags-from-token-claims.md) refuses to load any record that holds a
 tag from the sign-in token. One such model, pool or MCP server fails the whole list it's in. Before going
 back to an older image:

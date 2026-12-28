@@ -9,7 +9,12 @@ import pytest
 from apim_double import RESOURCE_ID
 from azure.core.credentials import AccessToken
 from azure.core.exceptions import ClientAuthenticationError
-from loganalytics_double import served_gate_span, served_only, token_gate_span
+from loganalytics_double import (
+    served_gate_span,
+    served_only,
+    token_gate_span,
+    token_row_columns,
+)
 from mosaic_api.errors import UpstreamNotFoundError, ValidationError
 from mosaic_api.integrations.loganalytics import (
     LogAnalyticsClient,
@@ -341,6 +346,19 @@ def test_calls_query_still_counts_every_admitted_call_and_its_status() -> None:
     ):
         assert count in summary
     assert "served" not in summary
+
+
+def test_calls_query_counts_every_call_that_has_any_token_count() -> None:
+    query = calls_query(WINDOW, ["chat"])
+
+    assert token_row_columns(query) == {"promptTokens", "completionTokens", "totalTokens"}
+    # Grouping by it would split every row in two, so it's only counted.
+    assert "hasTokenRow" not in query.split("lastSeen = max(TimeGenerated)")[1]
+    # Marked after the counts are blanked, a call the model didn't serve would be missed.
+    [marked] = re.findall(r"\| extend hasTokenRow = [^|]*", query)
+    status = "| extend status = case("
+    late = query.replace(marked, "").replace(status, marked + status)
+    assert late != query and not token_row_columns(late)
 
 
 def test_queries_that_sum_no_tokens_read_no_llm_log() -> None:
