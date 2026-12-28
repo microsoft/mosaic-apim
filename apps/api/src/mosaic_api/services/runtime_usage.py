@@ -182,16 +182,21 @@ def calls_counted(repository: UsageRollupRepository, *, running: bool) -> CallsC
     """Whether a self-hosted gateway's calls reach MOSAIC now, by the job's last reading of them.
 
     ``running`` is whether this deployment runs that job. Choosing a resource isn't enough: the job
-    may be off, may not have read it yet, or may be failing.
+    may be off, may not have read it yet, or may be failing. Its last finished reading has to have
+    started after the choice, because an earlier one read the resource chosen before.
     """
 
     async def read(runtime: SelfHostedGateway) -> bool:
-        if not running or runtime.usage_source is None:
+        source = runtime.usage_source
+        if not running or source is None:
             return False
         stored = await repository.get_rollup_state(
             runtime.tenant_id, runtime.parent_gateway_id, runtime.id
         )
-        return stored is not None and stored.last_run_at is not None and not rollup_failing(stored)
+        return (
+            stored is not None and stored.queried_through is not None
+            and stored.queried_through >= source.set_at and not rollup_failing(stored)
+        )
 
     return read
 
