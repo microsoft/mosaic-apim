@@ -2619,6 +2619,7 @@ def _normalize_mosaic_template_rows(
     headers: Sequence[str],
     rows: Sequence[Mapping[str, Any]],
     *,
+    pricing_cloud: str,
     source_month: str,
     source_scope: str | None,
 ) -> tuple[list[_NormalizedRowRecord], list[BillingReviewIssue]]:
@@ -2655,6 +2656,7 @@ def _normalize_mosaic_template_rows(
     }
     records: list[_NormalizedRowRecord] = []
     issues: list[BillingReviewIssue] = []
+    other_clouds: set[str] = set()
 
     for idx, row in enumerate(rows, start=1):
         schema_ver = str(_get_ci(row, "schema_version") or "").strip()
@@ -2665,6 +2667,9 @@ def _normalize_mosaic_template_rows(
                 details={"row": idx, "schemaVersion": schema_ver},
             )
         currency = _enforce_usd_currency(_get_ci(row, "currency"), row_number=idx)
+        row_cloud = str(_get_ci(row, "pricing_cloud") or "").strip().casefold()
+        if row_cloud and row_cloud != pricing_cloud.strip().casefold():
+            other_clouds.add(row_cloud)
         row_month = str(_get_ci(row, "source_month") or "").strip()
         if row_month != source_month:
             raise ValidationError(
@@ -2793,6 +2798,22 @@ def _normalize_mosaic_template_rows(
             )
         )
 
+    if other_clouds:
+        named = " and ".join(sorted(other_clouds))
+        # An administrator may mean it, so it's said and not refused.
+        issues.insert(
+            0,
+            BillingReviewIssue(
+                code="pricingCloudDiffers",
+                severity="warning",
+                message=(
+                    f"This file says its prices are for {named}, and you're importing them for "
+                    f"{pricing_cloud}. If that isn't what you want, import the file again and "
+                    "choose the pricing cloud it names."
+                ),
+                details={"filePricingClouds": sorted(other_clouds), "pricingCloud": pricing_cloud},
+            ),
+        )
     return records, issues
 
 
@@ -3722,6 +3743,7 @@ def ingest_billing_parts(
             part_records, part_issues = _normalize_mosaic_template_rows(
                 csv_headers,
                 csv_rows,
+                pricing_cloud=pricing_cloud,
                 source_month=source_month,
                 source_scope=source_scope,
             )

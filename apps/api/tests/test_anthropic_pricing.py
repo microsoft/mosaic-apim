@@ -1,6 +1,7 @@
 """Pricing the Anthropic API: prices an administrator enters, and US-only processing's surcharge."""
 
-from datetime import date
+from datetime import UTC, date, datetime
+from types import SimpleNamespace
 
 import pytest
 from mosaic_api.domain import (
@@ -23,6 +24,7 @@ from mosaic_api.pricing import (
     detect_cloud,
     token_amount,
 )
+from mosaic_api.services.analytics.cost_report import _deployment_rows
 from test_pricing import TENANT, _entry, _facts
 
 DAY = date(2026, 12, 1)
@@ -115,3 +117,28 @@ def test_a_missing_token_price_stays_missing() -> None:
 def test_every_other_deployment_is_charged_what_is_listed() -> None:
     entry = _entry("gpt")
     assert charged_entry(entry, _facts()) is entry
+
+
+@pytest.mark.parametrize(
+    ("origin", "reason"), [("admin", US_PROCESSING_REASON), ("billing", None)]
+)
+def test_the_cost_report_says_ten_percent_is_added_only_where_it_is(
+    origin: str, reason: str | None
+) -> None:
+    facts = _anthropic_facts(us_only=True)
+    costs = SimpleNamespace(
+        pricer=Pricer(_price(origin=origin), {facts.key: facts}),
+        idle_keys=lambda: [facts.key],
+        idle=lambda *_args: 0.0,
+    )
+    start = datetime(2026, 12, 1, tzinfo=UTC)
+    context = SimpleNamespace(
+        scope=SimpleNamespace(best_effort_deployments=lambda: frozenset()),
+        window=SimpleNamespace(today=DAY, start=start, end=start, first_day=DAY, last_day=DAY),
+        limit=10,
+    )
+
+    [row] = _deployment_rows(context, [], costs, start, None, {})  # type: ignore[arg-type]
+
+    assert (row.price_origin, row.price_multiplier_reason) == (origin, reason)
+    assert row.input_per_million == pytest.approx(3.3 if reason else 3.0)
