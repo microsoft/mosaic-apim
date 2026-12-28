@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 from mosaic_api.pricing import DeploymentFacts, PriceMatch, PriceSeed, build_book
 
+import scripts.tests  # noqa: F401 - keeps these tests on this computer
 from scripts.price_seed import (
     ATTEMPTS,
     DOCUMENT_SOURCES,
