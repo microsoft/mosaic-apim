@@ -127,5 +127,8 @@ the run is stored as it was before this decision.
   Nothing documents that a gateway stops serving when its token expires.
 - **No wait once the gateway is deleted from API Management.** Nothing documents that a running gateway stops then.
 - **Regenerate the gateway's keys first.** It cuts the gateway off from the very update that would close it.
+- **Forget the link once MOSAIC learns that the gateway was deleted,** so a replacement's link is never taken for
+  MOSAIC's. That link is refused already while a report stands. Without the record, MOSAIC would take a gateway
+  that was made again with no APIs for one it can still close, and refuse the unpublish for good.
 - **Let unpublish go ahead with a warning.** One wrong click would be enough. A gateway that can't be reached from
   the administrator's computer looks the same as one that's gone.
