@@ -1,3 +1,4 @@
+import { currentTicks, entraAudienceProblem } from './covered-gateways'
 import { blankDeclaration, type DeclarationDraft } from './key-endpoint'
 import type { AnthropicFederation, CoveredGateway, Gateway } from './types'
 
@@ -62,9 +63,8 @@ export function signInProblems(draft: AnthropicSignInDraft): Partial<Record<Sign
   if (draft.workspaceId.trim() && !/^wrkspc_[A-Za-z0-9]{1,64}$/.test(draft.workspaceId.trim())) {
     problems.workspaceId = 'A workspace ID starts with wrkspc_. Leave this empty if the rule names one workspace.'
   }
-  if (!/^api:\/\/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(draft.entraAudience.trim())) {
-    problems.entraAudience = 'Enter the application ID URI. It starts with api://.'
-  }
+  const audience = entraAudienceProblem(draft.entraAudience)
+  if (audience) problems.entraAudience = audience
   return problems
 }
 
@@ -79,43 +79,6 @@ export function toFederation(draft: AnthropicSignInDraft, gateways: Gateway[]): 
     // The list can be read again while the form is open, so only ticks that still show are sent.
     gateways: currentTicks(draft.gateways, gateways),
   }
-}
-
-/**
- * The ticks that still hold: each gateway is registered and has the identity it was ticked with.
- * A gateway with a new identity isn't covered until its new object ID is in the rule.
- */
-export function currentTicks(ticked: CoveredGateway[], gateways: Gateway[]): CoveredGateway[] {
-  return ticked.filter((item) => gateways.some((gateway) =>
-    gateway.id === item.gatewayId
-    && signInIdentity(gateway)?.toLowerCase() === item.objectId.toLowerCase()))
-}
-
-const usesConsumption = (gateway: Gateway) =>
-  gateway.capabilities.skuName?.toLowerCase() === 'consumption'
-
-/**
- * The object ID a gateway shows Anthropic: its system-assigned identity, because the policy names
- * none. A Consumption gateway can't sign in, because it has no built-in cache to keep the token in.
- */
-export function signInIdentity(gateway: Gateway): string | null {
-  const { principalId, principalSystemAssigned } = gateway.capabilities
-  return principalId && principalSystemAssigned && !usesConsumption(gateway) ? principalId : null
-}
-
-/** Why a gateway can't be ticked, or null when it can. */
-export function cannotSignIn(gateway: Gateway): string | null {
-  if (signInIdentity(gateway)) return null
-  if (usesConsumption(gateway)) {
-    return 'A Consumption gateway can’t sign in without a key. It has no built-in cache to keep the token in.'
-  }
-  const { principalId, principalSystemAssigned, identityObserved } = gateway.capabilities
-  if (!identityObserved || (principalId && principalSystemAssigned == null)) {
-    return 'MOSAIC hasn’t read its identity yet. Open the gateway and choose Check access first.'
-  }
-  return principalId
-    ? 'It has only user-assigned identities. Turn on its system-assigned managed identity, then choose Check access on the gateway.'
-    : 'It has no Azure identity. Turn on its system-assigned managed identity, then choose Check access on the gateway.'
 }
 
 export const US_PROCESSING_LABEL = 'Require US processing'

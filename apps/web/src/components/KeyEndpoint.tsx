@@ -38,9 +38,9 @@ import {
   blankDeclaration,
   effectiveShape,
   isExternalModelProvider,
-  isKeylessAnthropic,
   shapesFor,
   suggestedShape,
+  ticksGateways,
   type DeclarationDraft,
 } from '../key-endpoint'
 import { anthropicModelName } from '../anthropic'
@@ -605,7 +605,7 @@ export function DeclaredDeploymentsCard({
   const company = keyCheckCompany(endpoint.provider)
   const family = endpoint.provider === 'anthropic' ? 'Claude' : company
   // An endpoint without a key can't be in a pool, whichever company runs its models.
-  const poolable = !isExternalModelProvider(endpoint.provider) && !isKeylessAnthropic(endpoint)
+  const poolable = !isExternalModelProvider(endpoint.provider) && !ticksGateways(endpoint)
   const external = company !== null || endpoint.provider === 'googleVertex' || endpoint.compatibleChat === true
   const endpointPools = useEndpointPools(endpoint.id)
   const deploymentPools = useMemo(

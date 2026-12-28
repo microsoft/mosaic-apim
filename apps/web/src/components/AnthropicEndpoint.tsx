@@ -16,8 +16,9 @@ import {
   type AnthropicDraft,
 } from '../anthropic'
 import type { ModelEndpoint } from '../types'
-import { SignInChoice, SignInFields } from './AnthropicSignIn'
+import { SignInFields } from './AnthropicSignIn'
 import { ErrorState } from './AsyncState'
+import { SignInChoice } from './CoveredGateways'
 import { ProviderLeavesGovernmentNotice } from './GatewayChoice'
 import { ModelIdFields, ProviderKeyFields, type ProviderKeyDraft } from './ProviderFields'
 import styles from './ProviderFields.module.css'
@@ -44,7 +45,8 @@ export function AnthropicEndpointFields({
           </MessageBarBody>
         </MessageBar>
       )}
-      <SignInChoice keyless={draft.keyless} onChange={(keyless) => onChange({ ...draft, keyless })} />
+      <SignInChoice company="Anthropic" keyLabel="With an API key" keyless={draft.keyless}
+        onChange={(keyless) => onChange({ ...draft, keyless })} />
       {draft.keyless ? (
         <SignInFields
           draft={draft.signIn}

@@ -34,6 +34,10 @@ const ANSWERS = {
     government: 'Each gateway signs in with its own Azure identity. Call limits, not token limits.',
   },
   openAi: { commercial: 'Paste the key or point to a Key Vault.', government: GOVERNMENT_KEY },
+  openAiKeyless: {
+    commercial: 'Each gateway signs in with its own Azure identity.',
+    government: 'Each gateway signs in with its own Azure identity.',
+  },
   openAiCompatible: {
     commercial: 'The key is in a Key Vault in Azure Commercial.',
     government: GOVERNMENT_KEY,
@@ -53,7 +57,8 @@ export function GatewayChoice({ provider, value, onChange, checked }: {
   checked: boolean
 }) {
   const api = useMosaicApi()
-  const needsConnection = value.azureCloud === 'government' && provider !== 'anthropicKeyless'
+  const keyless = provider === 'anthropicKeyless' || provider === 'openAiKeyless'
+  const needsConnection = value.azureCloud === 'government' && !keyless
   const connections = useQuery({
     queryKey: ['azure-connections'],
     queryFn: () => api.listAzureConnections(),
@@ -97,6 +102,15 @@ export function GatewayChoice({ provider, value, onChange, checked }: {
 
 const COMPANIES: Partial<Record<ModelProvider, string>> = { anthropic: 'Anthropic', openAi: 'OpenAI' }
 
+/** What else isn't known where the gateway signs in without a key. */
+const KEYLESS_CAVEATS: Partial<Record<ModelProvider, string>> = {
+  anthropic: 'Signing in without a key hasn’t been tested from an Azure Government gateway.',
+  openAi:
+    'The gateway’s identity token goes to OpenAI too. OpenAI’s pages don’t say whether it accepts ' +
+    'one from Azure Government, and signing in without a key hasn’t been tested from an Azure ' +
+    'Government gateway.',
+}
+
 /**
  * Where a Government gateway's requests go, for a provider other than AWS Bedrock. A compatible
  * server can be anywhere, Azure Government included, so MOSAIC says it can't tell. The review says
@@ -105,7 +119,7 @@ const COMPANIES: Partial<Record<ModelProvider, string>> = { anthropic: 'Anthropi
 export function ProviderLeavesGovernmentNotice({ provider, url = '', keyless = false }: {
   provider: ModelProvider
   url?: string
-  /** Whether the gateway signs in to Anthropic without a key, which has its own caveat. */
+  /** Whether the gateway signs in to the provider without a key, which has its own caveats. */
   keyless?: boolean
 }) {
   const company = COMPANIES[provider]
@@ -122,7 +136,7 @@ export function ProviderLeavesGovernmentNotice({ provider, url = '', keyless = f
         : `Requests go to ${hostOf(url) || 'the address you enter'}. Assume prompts and responses ` +
           'leave Azure Government unless you know otherwise. '}
       Check that this is allowed for your data.
-      {keyless && ' Signing in without a key hasn’t been tested from an Azure Government gateway.'}
+      {keyless && ` ${KEYLESS_CAVEATS[provider] ?? ''}`}
     </MessageBarBody>
   </MessageBar>
 }

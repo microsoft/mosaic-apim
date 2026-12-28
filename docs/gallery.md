@@ -265,7 +265,7 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       the gateway reads and MOSAIC doesn't.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-register-openai.png" alt="The OpenAI API tab of the Register model endpoint editor, asking which gateways will call the endpoint, with the Europe region, a masked project key and two model IDs">
+      <img src="images/screenshots/console-register-openai.png" alt="The OpenAI API tab of the Register model endpoint editor, asking which gateways will call the endpoint and how they sign in, with the Europe region, a masked project key and two model IDs">
       <p><b>Register the OpenAI API.</b> Choose the region the key's project is set up for, paste its
       key, and list the model IDs. The form says what OpenAI does with requests in that region.</p>
     </td>
@@ -274,6 +274,13 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
     <td colspan="2" valign="top">
       <img src="images/screenshots/console-register-openai-mobile.png" alt="The OpenAI API registration form at 390 pixels in dark mode">
       <p><b>Register the OpenAI API on a phone.</b> The same region, key and model fields in one column.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <img src="images/screenshots/console-register-openai-keyless.png" alt="The OpenAI API tab with signing in without a key chosen, the ID of an identity provider, and a list of gateways with one ticked and its service account ID beside it">
+      <p><b>Sign in to OpenAI without a key.</b> The gateway uses its own Azure identity. An administrator
+      ticks each gateway that has a mapping at OpenAI, and gives the service account it signs in as.</p>
     </td>
   </tr>
   <tr>
