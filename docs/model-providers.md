@@ -150,7 +150,9 @@ Three separate things turn a call into a cost.
 Start with prices an administrator enters and the billing file, because neither needs code. Build a
 connector only if the provider reports cost by model through an API, as OpenAI and Anthropic do.
 Those APIs take an organization-wide administrator key. Keep it apart from the key the gateway
-uses, and never give it to the gateway.
+uses, and never give it to the gateway. For Anthropic,
+[an administrator exports the month](pricing.md#anthropic-export-a-month-and-upload-it) on their own computer, so
+MOSAIC never holds one.
 
 A self-hosted model costs GPU time, not tokens, so MOSAIC takes only a
 [monthly amount](self-hosted-models.md#price-it) for it.

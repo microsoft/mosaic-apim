@@ -5,6 +5,7 @@ made to Anthropic.
 
 **Changed by:** [Reading a provider's model list](0051-provider-model-lists.md). Where an administrator
 turns it on, MOSAIC may also read and keep part of Anthropic's list. **Check key** still doesn't.
+[Anthropic's usage and cost figures as billing data](0055-anthropic-billing-data.md) can now set a price.
 
 **Builds on:** [ADR 0034](0034-next-model-providers.md), which chose this provider,
 [ADR 0018](0018-key-authenticated-backends.md) for keys the gateway reads from Key Vault,
@@ -114,8 +115,9 @@ no prices for it.
   [ADR 0043](0043-token-exchange-for-other-clouds.md#anthropic) records it.
 - **Gateways in Azure Government, with a key.** Added on 23 December 2026
   ([ADR 0041](0041-bedrock-from-azure-government.md#amendment-2026-12-23-anthropic-and-openai-endpoints)).
-- **Anthropic's usage and cost reports.** They need the administrator key, which has to stay away from
-  the gateway.
+- **Anthropic's usage and cost reports.** They need an administrator's credential, which has to stay away
+  from the gateway. An upload that keeps it away from MOSAIC too was added on 28 December 2026
+  ([ADR 0055](0055-anthropic-billing-data.md)).
 
 ## Sources
 

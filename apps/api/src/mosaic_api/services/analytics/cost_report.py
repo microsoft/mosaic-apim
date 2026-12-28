@@ -8,7 +8,14 @@ from datetime import UTC, date, datetime
 from typing import Any
 
 from mosaic_api.domain import CostCenterRef
-from mosaic_api.pricing import cloud_label, days_in_month, month_first, month_last, round_cost
+from mosaic_api.pricing import (
+    adds_multiplier,
+    cloud_label,
+    days_in_month,
+    month_first,
+    month_last,
+    round_cost,
+)
 from mosaic_api.services.analytics.consumers import (
     UnroundedCosts,
     consumers_report,
@@ -315,7 +322,9 @@ def _deployment_rows(
                 cached_input_per_million=price.cached_input_per_million if price else None,
                 output_per_million=price.output_per_million if price else None,
                 price_multiplier_reason=(
-                    facts.price_multiplier_reason if facts and rate.kind == "tokens" else None
+                    facts.price_multiplier_reason
+                    if facts and rate.kind == "tokens" and adds_multiplier(price, facts)
+                    else None
                 ),
                 ptu_hourly=price.ptu_hourly if price else None,
                 monthly_amount=price.monthly_amount if price else None,
