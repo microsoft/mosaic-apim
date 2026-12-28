@@ -60,7 +60,8 @@ A day turns "cut off when it was closed" into "reconnected and closed" for any o
 not from the report. A refused call counts too, because the gateway was there to refuse it. A sign refuses the
 report, and ends one already made. Then the publication has to be closed again, which starts a new wait. If another
 publication answers and is closed after that, the report is accepted: the wait counts from the latest close, and an
-earlier answer says nothing about the time after it.
+earlier answer says nothing about the time after it. A proof run recorded while the report is being made refuses it
+too. One that lands after MOSAIC's last look is later than the report, so it ends it.
 
 **A report can only close access.** It allows two things: recovering a run that was cut off, at once, because
 recovery refuses every call and enables nobody; and unpublishing, after the wait. An apply needs the same proof as
@@ -81,8 +82,16 @@ wait doesn't matter.
 call. If the gateway was deleted from API Management, its link to the API went with it, and that step counts as
 done. MOSAIC never deletes the gateway from API Management, its keys, or anything in the cluster.
 
+If API Management didn't have the gateway when it was reported, MOSAIC's link was already gone. So when a gateway
+with the same name turns up later with the API attached, MOSAIC can't take that link for its own. It refuses to
+unpublish until the API is detached there or the report is withdrawn, even with a valid proof run. A new gateway
+without the API is no obstacle. If API Management still had the gateway when it was reported, MOSAIC can't tell
+whether it was replaced later.
+
 **It's audited.** `gateway.runtimeMarkedGone` holds what was stated, each publication and when its wait started,
 the last proof run, the last counted call, whether calls were really being counted then, and the hours required.
+Calls are being counted if the job is on, isn't failing, and has finished a reading that started after the resource
+was chosen.
 `gateway.runtimeGoneWithdrawn` records a withdrawal. While a report stands, an unpublish records whether that or a
 proof run allowed it, and recovering it doesn't change that. Without a report it can only have been a proof run, so
 the run is stored as it was before this decision.

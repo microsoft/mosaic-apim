@@ -992,6 +992,31 @@ def refuse_unless_shut(review: GoneReview) -> None:
         )
 
 
+async def _refuse_a_replacement(
+    client: ApimClient, publication: Publication | McpPublication, runtime: SelfHostedGateway
+) -> None:
+    """Refuse to detach an API from a gateway made after this one was found missing.
+
+    MOSAIC's own link went with the gateway that was reported. An empty replacement is no obstacle.
+    """
+
+    names = [publication.api_name]
+    if isinstance(publication, McpPublication):
+        names.append(MCP_METADATA_API_NAME)
+    attached = [
+        name for name in names
+        if await client.get_gateway_api(runtime.gateway_name, name) is not None
+    ]
+    if attached:
+        raise ConflictError(
+            "API Management didn't have this gateway when it was reported as gone. A gateway with "
+            f"the same name is there now, with {' and '.join(attached)} attached. MOSAIC may not "
+            "have attached that, so it won't remove it. Detach it in the Azure portal and try "
+            "again. If you use the new gateway, withdraw the report instead.",
+            details={"reason": "goneGatewayReplaced", "apis": attached},
+        )
+
+
 async def require_fenced_or_gone(
     repo: GatewayRepository, reader: EvidenceReader | None, calls: CountedCalls | None,
     client: ApimClient, publication: Publication | McpPublication, runtime: SelfHostedGateway, *,
@@ -1006,21 +1031,29 @@ async def require_fenced_or_gone(
     a proof run, so that's None, and an older MOSAIC still reads the run.
     """
 
+    gone, proven = runtime.gone, True
     try:
         await require_fenced_ingress(reader, publication, runtime)
     except ConflictError:
-        if runtime.gone is None:
+        if gone is None:
             raise
-    else:
-        return None if runtime.gone is None else PublishFenceBasis(basis="proofRun")
-    gone = runtime.gone
-    review = await review_gone(repo, client, calls, runtime, gone.declared_at, publication)
-    if review.voided is not None:
+        proven = False
+    if gone is None:
+        return None
+    review = (
+        None if proven
+        else await review_gone(repo, client, calls, runtime, gone.declared_at, publication)
+    )
+    if review is not None and review.voided is not None:
         raise ConflictError(
             f"{review.voided}, so the report no longer counts. Withdraw the report. If the "
             "gateway is gone now, report it again.",
             details={"reason": "goneReportVoided"},
         )
+    if not recovering and not gone.gateway_in_apim:
+        await _refuse_a_replacement(client, publication, runtime)
+    if review is None:
+        return PublishFenceBasis(basis="proofRun")
     basis = PublishFenceBasis(
         basis="markedGone", declared_at=gone.declared_at, declared_by=gone.declared_by
     )
@@ -1098,11 +1131,15 @@ async def recording_access(
 async def access_records(
     repo: GatewayRepository, runtime: SelfHostedGateway
 ) -> dict[str, tuple[object, ...]]:
-    """What changes on each publication when a run starts, or records who it let in."""
+    """What changes when a run starts or records who it let in, or a proof run is recorded."""
 
+    proofs = await repo.list_self_hosted_evidence(runtime.tenant_id, runtime_id=runtime.id)
     return {
-        item.id: (item.last_run_id, item.access_state, item.last_applied_at)
-        for item in await runtime_publications(repo, runtime)
+        **{
+            item.id: (item.last_run_id, item.access_state, item.last_applied_at)
+            for item in await runtime_publications(repo, runtime)
+        },
+        **{record.id: (record.created_at,) for record in proofs},
     }
 
 
@@ -1110,14 +1147,18 @@ async def access_records(
 async def recording_gone(
     repo: GatewayRepository, runtime: SelfHostedGateway, reviewed: Mapping[str, tuple[object, ...]]
 ) -> AsyncIterator[None]:
-    """Save a report only if nobody was let in since its review. ``reviewed`` is from before it."""
+    """Save a report only if nothing it was reviewed on has changed since.
+
+    ``reviewed`` is from before the review. Nothing holds a proof run off, so one can still land
+    after this look. It's later than the report then, and ends it.
+    """
 
     scope = _records_scope(runtime.id)
     async with scope_lease(repo, runtime.tenant_id, scope, busy_message=_RECORDS_BUSY) as owner:
         if await access_records(repo, runtime) != reviewed:
             raise ConflictError(
-                "A run on this gateway started or finished while it was being reported. Check what "
-                "changed, then report the gateway again.",
+                "A run on this gateway started or finished, or a proof run was recorded, while it "
+                "was being reported. Check what changed, then report the gateway again.",
                 details={"reason": "goneRunActive"},
             )
         await keep_lease(repo, runtime.tenant_id, scope, owner)

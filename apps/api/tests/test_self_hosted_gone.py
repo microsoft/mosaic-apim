@@ -365,6 +365,77 @@ async def test_an_api_on_another_gateway_is_never_removed(
     assert edge.harness.apim.writes == written
 
 
+@pytest.mark.parametrize("closed_first", [False, True])
+async def test_a_link_to_a_new_gateway_with_the_same_name_is_never_removed(
+    edge: Edge, clock: Clock, closed_first: bool
+) -> None:
+    """MOSAIC's own link went with the first gateway, so somebody else made this one."""
+
+    await (edge.opened_then_closed() if closed_first else edge.open_to_everyone())
+    edge.harness.apim.delete_self_hosted("plant-edge")
+    reported = await edge.report_gone()
+    assert reported.gone and not reported.gone.gateway_in_apim
+    clock.advance(hours=25)
+    edge.harness.apim.seed_self_hosted("plant-edge")
+    edge.harness.apim.seed(LINK)
+    written = list(edge.harness.apim.writes)
+    details = await refused(edge.unpublish, "withdraw the report", "goneGatewayReplaced")
+    assert details["apis"] == [API]
+    assert edge.harness.apim.writes == written
+    assert (await edge.publication()).access_state == "applied", "a refusal leaves no lock"
+
+    # The way out the message gives: detach the API from the new gateway.
+    del edge.harness.apim.written[LINK]
+    run = await edge.unpublish()
+    assert run.status == PublishRunStatus.SUCCEEDED, run.errors
+    assert EDGE in edge.harness.apim.written and f"apis/{API}" not in edge.harness.apim.written
+
+
+@pytest.mark.parametrize("attached", [False, True])
+async def test_a_proof_run_doesnt_allow_removing_a_link_mosaic_didnt_make(
+    edge: Edge, attached: bool
+) -> None:
+    """A proof run counts for an hour, and all of this can happen within it."""
+
+    await edge.opened_then_closed()
+    await edge.record({}, fence="confirmed")
+    edge.harness.apim.delete_self_hosted("plant-edge")
+    await edge.report_gone()
+    edge.harness.apim.seed_self_hosted("plant-edge")
+    if attached:
+        edge.harness.apim.seed(LINK)
+        await refused(edge.unpublish, "withdraw the report", "goneGatewayReplaced")
+        assert LINK in edge.harness.apim.written
+        return
+    run = await edge.unpublish()
+    assert run.status == PublishRunStatus.SUCCEEDED, run.errors
+    assert run.fence_basis and run.fence_basis.basis == "proofRun"
+
+
+async def test_a_link_mosaic_made_on_a_new_gateway_is_removed_once_the_report_is_withdrawn(
+    edge: Edge, clock: Clock
+) -> None:
+    """Only an apply after the report makes one, and that ends the report."""
+
+    await edge.opened_then_closed()
+    edge.harness.apim.delete_self_hosted("plant-edge")
+    await edge.report_gone()
+    clock.advance(hours=25)
+    edge.harness.apim.fail_delete(f"backends/{(await edge.publication()).backend_name}")
+    assert (await edge.unpublish()).status == PublishRunStatus.FAILED
+    edge.harness.apim.delete_failures.clear()
+    edge.harness.apim.seed_self_hosted("plant-edge")
+    await edge.apply()
+    assert LINK in edge.harness.apim.written
+    await refused(edge.unpublish, "no longer counts", "goneReportVoided")
+    await edge.record({}, fence="confirmed")
+    await refused(edge.unpublish, "withdraw the report", "goneGatewayReplaced")
+    await edge.withdraw()
+    run = await edge.unpublish()
+    assert run.status == PublishRunStatus.SUCCEEDED, run.errors
+    assert LINK not in edge.harness.apim.written
+
+
 async def test_a_removal_that_stopped_partway_can_be_finished_without_another_wait(
     edge: Edge, clock: Clock
 ) -> None:
@@ -875,6 +946,50 @@ async def test_an_apply_that_finishes_during_a_report_refuses_it(
     await refused(edge.report_gone, "still allows callers", "goneCallersEnabled")
 
 
+async def test_a_proof_run_recorded_during_a_report_refuses_it(
+    edge: Edge, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await edge.opened_then_closed()
+    clock.advance(minutes=5)
+    review = gateways_module.review_gone
+
+    async def review_then_prove(*args: Any, **kwargs: Any) -> Any:
+        found = await review(*args, **kwargs)
+        await edge.record({}, fence="confirmed")
+        return found
+
+    with monkeypatch.context() as patched:
+        patched.setattr(gateways_module, "review_gone", review_then_prove)
+        await refused(edge.report_gone, "while it was being reported", "goneRunActive")
+    assert (await edge.record_now()).gone is None
+    assert not [
+        event for event in edge.harness.gateways.audit_events.values()
+        if event.action == "gateway.runtimeMarkedGone"
+    ]
+    await refused(edge.report_gone, "after it was closed", "goneAnswered")
+
+
+async def test_a_proof_run_recorded_as_a_report_is_saved_ends_it(
+    edge: Edge, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing holds a proof run off, so one can still land after the last look at them."""
+
+    await edge.opened_then_closed()
+    clock.advance(minutes=5)
+    save = edge.harness.gateways.save_self_hosted_gateway
+
+    async def prove_then_save(*args: Any, **kwargs: Any) -> Any:
+        clock.advance(seconds=1)
+        await edge.record({}, fence="confirmed")
+        return await save(*args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(edge.harness.gateways, "save_self_hosted_gateway", prove_then_save)
+        assert (await edge.report_gone()).gone
+    clock.advance(hours=25)
+    await refused(edge.unpublish, "no longer counts", "goneReportVoided")
+
+
 async def test_without_a_report_a_deleted_gateway_resource_still_stops_an_unpublish(
     edge: Edge,
 ) -> None:
@@ -957,6 +1072,26 @@ async def test_a_report_lets_recovery_close_an_interrupted_apply_at_once(
     assert datetime.fromisoformat(details["readyAt"]) == ready
     clock.advance(hours=25)
     assert (await edge.unpublish()).status == PublishRunStatus.SUCCEEDED
+
+
+async def test_recovery_closes_even_when_a_new_gateway_has_the_api_attached(
+    edge: Edge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recovery refuses every call and detaches nothing, so whose link it is doesn't matter yet."""
+
+    await edge.opened_then_closed()
+    run = await edge.interrupt_an_apply(monkeypatch)
+    edge.harness.apim.delete_self_hosted("plant-edge")
+    await edge.report_gone()
+    edge.harness.apim.seed_self_hosted("plant-edge")
+    edge.harness.apim.seed(LINK)
+    before = len(edge.harness.apim.writes)
+    recovered = await edge.recover(run)
+    assert recovered.fence_basis and recovered.fence_basis.basis == "markedGone"
+    assert (await edge.publication()).access_state != "unknown"
+    touched = [path for _, path in edge.harness.apim.writes[before:]]
+    assert touched and not any(path.startswith("gateways/") for path in touched)
+    await refused(edge.unpublish, "withdraw the report", "goneGatewayReplaced")
 
 
 async def test_recovering_a_removal_keeps_what_allowed_it_and_the_wait_it_passed(
@@ -1216,6 +1351,31 @@ async def test_an_mcp_server_on_a_deleted_resource_waits_from_the_report(
     assert (await mcp.unpublish(publication_id)).status == PublishRunStatus.SUCCEEDED
 
 
+@pytest.mark.parametrize("link", [NATIVE, DISCOVERY], ids=["server", "sharedDiscovery"])
+async def test_an_mcp_link_to_a_new_gateway_with_the_same_name_is_never_removed(
+    mcp: McpEdge, clock: Clock, link: str
+) -> None:
+    publication_id = await mcp.publish()
+    mcp.harness.apim.delete_self_hosted("plant-edge")
+    await mcp.report_gone()
+    clock.advance(hours=25)
+    mcp.harness.apim.seed_self_hosted("plant-edge")
+    mcp.harness.apim.seed(link)
+    written = list(mcp.harness.apim.writes)
+    details = await refused(
+        lambda: mcp.unpublish(publication_id), "withdraw the report", "goneGatewayReplaced"
+    )
+    assert details["apis"] == [link.rsplit("/", 1)[-1]]
+    assert mcp.harness.apim.writes == written
+    assert (await mcp.publication(publication_id)).access_state == "applied"
+
+    del mcp.harness.apim.written[link]
+    run = await mcp.unpublish(publication_id)
+    assert run.status == PublishRunStatus.SUCCEEDED, run.errors
+    assert EDGE in mcp.harness.apim.written
+    assert f"apis/{SERVER}" not in mcp.harness.apim.written
+
+
 async def test_an_mcp_server_also_on_another_gateway_is_never_removed(
     mcp: McpEdge, clock: Clock
 ) -> None:
@@ -1420,7 +1580,9 @@ async def test_the_audit_says_what_was_stated_and_what_mosaic_checked(
     records[edge.runtime.id] = records[edge.runtime.id].model_copy(update={
         "usage_source": SelfHostedUsageSource(resource_id=INSIGHTS, set_at=utc_now()),
     })
-    await edge.counting_job(last_run_at=utc_now(), last_success_at=utc_now())
+    await edge.counting_job(
+        last_run_at=utc_now(), queried_through=utc_now(), last_success_at=utc_now()
+    )
     reported = await edge.report_gone()
     await edge.withdraw()
     marked, withdrawn = [
@@ -1455,31 +1617,39 @@ async def test_the_audit_says_what_was_stated_and_what_mosaic_checked(
 @pytest.mark.parametrize(
     ("running", "chosen", "state", "expected"),
     [
-        (True, True, {"last_run_at": 1, "last_success_at": 1}, True),
-        (False, True, {"last_run_at": 1, "last_success_at": 1}, False),
-        (True, False, {"last_run_at": 1, "last_success_at": 1}, False),
+        (True, True, {"last_run_at": 1, "queried_through": 1, "last_success_at": 2}, True),
+        (False, True, {"last_run_at": 1, "queried_through": 1, "last_success_at": 2}, False),
+        (True, False, {"last_run_at": 1, "queried_through": 1, "last_success_at": 2}, False),
         (True, True, None, False),
         (True, True, {}, False),
+        (True, True, {"last_run_at": -3, "queried_through": -3, "last_success_at": -2}, False),
+        (True, True, {"last_run_at": -1, "queried_through": -1, "last_success_at": 1}, False),
         (
             True, True,
-            {"last_run_at": 2, "last_success_at": 1, "last_error_at": 2, "last_error": "Denied"},
+            {"last_run_at": 3, "queried_through": 1, "last_success_at": 2, "last_error_at": 3,
+             "last_error": "Denied"},
             False,
         ),
     ],
-    ids=["counted", "jobOff", "notChosen", "neverRead", "notReadYet", "failing"],
+    ids=["counted", "jobOff", "notChosen", "neverRead", "notReadYet", "readBeforeTheChoice",
+         "chosenWhileReading", "failing"],
 )
 async def test_calls_count_only_while_the_job_reads_them(
     edge: Edge, running: bool, chosen: bool, state: dict[str, Any] | None, expected: bool
 ) -> None:
-    """Choosing where to count from doesn't mean that a call would be seen."""
+    """Choosing where to count from doesn't mean that a call would be seen.
 
+    The job's times are in minutes after the choice.
+    """
+
+    chosen_at = utc_now() - timedelta(minutes=10)
     runtime = edge.runtime.model_copy(update={
-        "usage_source": SelfHostedUsageSource(resource_id=INSIGHTS, set_at=utc_now())
+        "usage_source": SelfHostedUsageSource(resource_id=INSIGHTS, set_at=chosen_at)
         if chosen else None,
     })
     if state is not None:
         await edge.counting_job(**{
-            key: utc_now() - timedelta(minutes=5 - value) if isinstance(value, int) else value
+            key: chosen_at + timedelta(minutes=value) if isinstance(value, int) else value
             for key, value in state.items()
         })
     assert await calls_counted(edge.rollups, running=running)(runtime) is expected

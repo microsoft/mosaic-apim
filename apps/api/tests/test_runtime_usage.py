@@ -6,7 +6,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 
 import pytest
 from loganalytics_double import GatewayCall
@@ -21,6 +21,8 @@ from mosaic_api.domain import (
     ModelApi,
     ModelProvider,
     Publication,
+    SelfHostedGateway,
+    SelfHostedUsageSource,
 )
 from mosaic_api.errors import ValidationError
 from mosaic_api.integrations.loganalytics import (
@@ -36,6 +38,7 @@ from mosaic_api.integrations.loganalytics import (
     served_by,
 )
 from mosaic_api.services.analytics.rows import Activity, kpis
+from mosaic_api.services.runtime_usage import calls_counted
 from mosaic_api.services.telemetry import published_apis
 from mosaic_api.services.usage_rollup import (
     DayFold,
@@ -609,6 +612,38 @@ def test_only_a_model_apis_calls_reach_the_model_breakdown(
     fold.add_calls([{"hour": 9, "v": "1", "g": "k-edge", "api": "edge", "requests": 2}])
     assert fold.entries["total"][""].metrics.requests == 2
     assert ("model" in fold.entries) is counted
+
+
+async def test_a_new_sources_calls_arent_counted_until_the_job_has_read_it(
+    edge: RuntimeHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def counted(chosen_at: datetime) -> bool:
+        return await calls_counted(edge.base.rollups, running=True)(SelfHostedGateway(
+            id=RUNTIME, tenant_id=TENANT, parent_gateway_id=GATEWAY, parent_resource_id=RESOURCE_ID,
+            gateway_name="plant-edge", ingress_origin="https://plant.edge.example.test",
+            image_version="2.13.2",
+            usage_source=SelfHostedUsageSource(resource_id=INSIGHTS, set_at=chosen_at),
+        ))
+
+    await edge.run(1)
+    assert await counted(NOW - timedelta(hours=1))
+    assert not await counted(NOW + timedelta(minutes=5)), "it only read the resource before this"
+
+    # This reading starts before the choice and ends after it.
+    edge.base.now = NOW + timedelta(minutes=10)
+    read = edge.runtime.query
+
+    async def slowly(*args: Any, **kwargs: Any) -> list[Row]:
+        edge.base.now += timedelta(minutes=1)
+        return await read(*args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(edge.runtime, "query", slowly)
+        await edge.run(1)
+    chosen_at = NOW + timedelta(minutes=10, seconds=30)
+    assert edge.base.now > chosen_at and not await counted(chosen_at)
+    await edge.run(1)
+    assert await counted(chosen_at)
 
 
 async def test_a_gateway_that_lost_its_source_is_marked_stopped(edge: RuntimeHarness) -> None:
