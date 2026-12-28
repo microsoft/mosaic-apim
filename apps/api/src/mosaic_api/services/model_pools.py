@@ -2490,7 +2490,7 @@ class ModelPoolService:
     async def _entry(self, actor: Actor, endpoint: ModelEndpoint) -> _Inventory:
         """What MOSAIC knows about an endpoint's deployments."""
 
-        if endpoint.uses_backend_key() or endpoint.is_keyless_anthropic():
+        if endpoint.uses_backend_key() or endpoint.ticks_gateways():
             # An API key can't list deployments, so the endpoint has the ones an administrator
             # declared, with what its pricing says about them.
             pricing = (

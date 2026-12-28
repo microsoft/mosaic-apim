@@ -240,9 +240,9 @@ Repeat for a pool and an MCP server if you use them. No live result is recorded 
 
 ## One proof run at a time
 
-Six scripts write temporary items to a real gateway: `verify_compatible_chat.py`, `verify_pool_body.py`,
-`measure_body_size.py`, `verify_policy_round_trip.py`, `verify_bedrock_request.py` and `verify_deleted_gateway.py`.
-Each one first takes the same marker, a named value called `mosaic-proof-running` that holds the run's ID. API
+Seven scripts write temporary items to a real gateway: `verify_compatible_chat.py`, `verify_pool_body.py`,
+`measure_body_size.py`, `verify_keyless_sign_in.py`, `verify_policy_round_trip.py`, `verify_bedrock_request.py` and
+`verify_deleted_gateway.py`. Each one first takes the same marker, a named value called `mosaic-proof-running` that holds the run's ID. API
 Management refuses to create it twice, so a second run of any of them stops before it writes anything, and says which
 run is using the gateway. A run without `--run` only checks for the marker.
 
@@ -253,9 +253,10 @@ run is using the gateway. A run without `--run` only checks for the marker.
 - **When a run ends,** it removes its items and then the marker. If something it wrote is still there, the marker
   stays, so nothing else starts until that's cleaned up.
 - **If a run is cut off,** run the same script with the ID it printed, which the marker also holds:
-  `--remove <ID>` for `verify_compatible_chat.py`, `verify_policy_round_trip.py` and `verify_deleted_gateway.py`, and `--cleanup <ID>` for
-  `verify_pool_body.py`, which also cleans up after `measure_body_size.py`. That works too if only the marker or
-  only the items are left. It refuses while another run holds the gateway, or if another script wrote the marker.
+  `--remove <ID>` for `verify_compatible_chat.py`, `verify_keyless_sign_in.py`, `verify_policy_round_trip.py` and
+  `verify_deleted_gateway.py`, and `--cleanup <ID>` for `verify_pool_body.py`, which also cleans up after
+  `measure_body_size.py`. That works too if only the marker or only the items are left. It refuses while
+  another run holds the gateway, or if another script wrote the marker.
   Run one cleanup at a time: two for the same ID aren't kept apart.
 - **If the marker is gone,** clean up only with the ID of the latest run that was cut off. With an older ID,
   `--remove` takes away whatever has its names, even if a later run left it.
@@ -263,9 +264,10 @@ run is using the gateway. A run without `--run` only checks for the marker.
   same time. The run then doesn't pass, and `verify_pool_body.py` doesn't count the gateway's load. If the marker
   goes in the moment between the run's last look at it and its own delete, the run may not notice, because API
   Management can answer 204 either way. The run prints what the delete was answered.
-- **Names.** `verify_pool_body.py` and `measure_body_size.py` put the ID in the name of everything they write, so
-  they remove their own items even if the marker is lost. The other three use the same names every time, so they
-  remove nothing unless the marker holds their ID. They check that before they remove anything, not between items.
+- **Names.** `verify_pool_body.py`, `measure_body_size.py` and `verify_keyless_sign_in.py` put the ID in the name of
+  everything they write, so they remove their own items even if the marker is lost. The other three use the same names
+  every time, so they remove nothing unless the marker holds their ID. They check that before they remove anything, not
+  between items.
 - **`verify_bedrock_request.py`** also puts the ID in every name, and is cleaned up with `--cleanup <ID>`. If it
   loses the marker, it doesn't count the gateway's times.
 
@@ -321,6 +323,7 @@ field to or that names a field twice.
 | Vertex AI | Keyless sign-in to Google | Not run |
 | Vertex AI | Token limits and usage | Not run |
 | Anthropic API without a key | Keyless sign-in to Anthropic | Not run |
+| OpenAI API without a key | Keyless sign-in to OpenAI, on top of the OpenAI API's four checks | Not run |
 
 The Anthropic check needs an Anthropic organization with an issuer and a rule
 [set up for the gateway](model-endpoints.md#sign-in-to-anthropic-without-a-key), and calls that are billed.
@@ -333,6 +336,63 @@ changes. It has to show that:
 - the gateway signs in again with the same Entra token once Anthropic's has expired. Azure reuses an
   identity's token for up to 24 hours, so a refused second exchange would end the calls;
 - a gateway that isn't in the rule gets the `502`, and nothing Anthropic said reaches the caller.
+
+`scripts\verify_keyless_sign_in.py` measures all four. **It hasn't been run**, because it needs an Anthropic
+organization. It writes up to three temporary models, calls them, and removes them:
+
+- one in front of Anthropic. **Two short messages are billed, and never more.** Signing in is free;
+- one with the same sign-in, in front of an API on the same gateway that answers with what arrived. It returns
+  the names of the headers and of the address's parameters, and only the kind and the SHA-256 of the credential,
+  so no token leaves the gateway;
+- one with a rule that doesn't cover the gateway. It's in front of that API too, so nothing is billed if the rule
+  covers the gateway after all.
+
+Each has MOSAIC's own policy, plus one header on its answers. It says which identity signed in and which token was
+used, as a SHA-256, or which step of the sign-in failed and the status Anthropic gave. What the gateway sends doesn't
+change.
+
+It needs a gateway:
+
+- on any tier but Consumption, which has no cache to keep a token in;
+- whose log settings for all APIs don't include the `Authorization` header. They would write Anthropic's token to
+  the log. The script reads those settings, refuses such a gateway, and never changes them.
+
+Before you run it, make two rules in the Claude Console with the same issuer and audience:
+
+- one that matches only the gateway's system-assigned object ID, with a token lifetime of **two minutes**. The
+  script waits for a token to expire, and doesn't wait longer than ten minutes. With one minute it can't tell when
+  the token expires, because the gateway keeps a token just as long when Anthropic doesn't say how long it lasts;
+- one that matches some other object ID. Without it, the last check counts as not run.
+
+The script takes IDs only, and no key or token:
+
+```powershell
+python scripts\verify_keyless_sign_in.py `
+  --gateway <API Management resource ID> `
+  --organization-id <organization ID> --rule-id <fdrl_...> --other-rule-id <fdrl_...> `
+  --audience <api://...> --model <Anthropic model ID> --report sign-in.json
+```
+
+Without `--run` it only reads, and says whether the gateway is ready. What it can't show counts as not run, not
+as a pass:
+
+- which identity signs in, on a gateway that has no user-assigned one;
+- signing in again with the same Entra token, if Azure gave the gateway a new one meanwhile;
+- the refusal, if the gateway got no token from Entra, or if Anthropic answered anything but `401`;
+- the first and third checks, if the gateway already held a token for that rule. Wait until that token has
+  expired, and run it again.
+
+It can't tell why Anthropic refused the second rule. After the run, check in the Claude Console, on the
+**Workload identity** page's authentication history, that the reason was the object ID.
+
+The OpenAI check needs an OpenAI organization with a provider and a mapping
+[set up for the gateway](model-endpoints.md#sign-in-to-openai-without-a-key), and calls that are billed. No
+script runs it yet. It has to show the same four things about OpenAI as the Anthropic check. OpenAI documents no
+setting that ends its token sooner than an hour, so the second sign-in takes about an hour to show. The run
+should also record:
+
+- which permissions on the mapping are enough to call a model;
+- which address it used. A run against `api.openai.com` says nothing about a regional address.
 
 [Self-hosted vLLM and NVIDIA NIM servers](#self-hosted-model-servers) have checks of their own.
 
@@ -589,7 +649,7 @@ own two APIs, removes everything, and compares the gateway's other items before 
 | --- | --- | --- |
 | The same answers | Every request the offline tests send gets the same answer from both checks, and no refused one reaches the backend | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
 | Odd bodies | 12 bodies get the expected answer, the same one as before: among them an empty one, one with text after the request, and one with a byte-order mark. How API Management reads those isn't documented | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
-| What is recorded | The gateway's log has `p=0` or `p=1` for each accepted call, as expected, and nothing for a refused one | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
+| What is recorded | The gateway's log has the expected one of `p=0` and `p=1` for each accepted call, and nothing for a refused one | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24), except which of the two for four odd bodies |
 | Nothing else changes | Every accepted body arrives character for character | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
 | A large body | Bodies of 256 KB, 1 MB and 10 MB arrive and are recorded correctly, with the gateway's own time for both checks | Arrival and recording: [confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24). **Time: not measured** for this version |
 | The usage query | The workspace runs MOSAIC's query over these calls, and its rule gives the right answer on made-up ones | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
@@ -615,7 +675,7 @@ The policy was the whole one MOSAIC writes for Azure Commercial, with the
 | The policy is accepted | API Management saved the fragment and the API policy |
 | The same answers | 27 requests were accepted and 30 refused by both checks, each with the expected answer. None of the 30 reached the backend |
 | Odd bodies | All 12 got the expected answer, the same from both checks. One that starts with a byte-order mark was accepted, so the check for repeated names doesn't refuse it |
-| What is recorded | The log had all 156 calls, each with the status the caller got. 13 requests were recorded as `p=1` and 14 as `p=0`, as expected. A refused call recorded nothing |
+| What is recorded | The log had all 156 calls, each with the status the caller got. Of the 27 accepted requests, 13 were recorded as `p=1` and 14 as `p=0`, each as expected, and so was every large body. For the four odd bodies that were accepted, the script checked only that the value was one of the two. A refused call recorded nothing |
 | Nothing else changes | All 54 accepted bodies arrived character for character |
 | A large body | Bodies of 256 KB, 1 MB and 10 MB arrived and were recorded correctly. **The gateway's own time wasn't measured:** the log had no time for some of these calls, so the script reports this check as `notRun` |
 | The usage query | The workspace ran the rollup's whole query and counted all 41 calls that were let through. On eight made-up calls, the rule picked the right two and added up their tokens |
@@ -627,8 +687,10 @@ changed. The run held the gateway throughout, and its marker's delete was answer
 
 - **How long the gateway takes over a large body** with both checks in the policy. No run has measured that. The 0.09
   seconds of an [earlier run](#bedrock-request-earlier-2026-12-24) is for the policy without the check for repeated
-  names. That check was [timed on its own](#names-check-cost-2026-12-24) the same day, in a pool's policy. The report
-  here doesn't say which calls had no time in the log, or why.
+  names. That check was [timed on its own](#names-check-cost-2026-12-24) the same day, in a pool's policy. This run's
+  report doesn't say which calls had no time in the log, or why. The script has since been changed to say which.
+- **Which value was recorded for an odd body,** such as the one with a byte-order mark. The script has compared those
+  too since this run.
 - **What a caller gets when the gateway itself fails to read a body,** for example because it's out of memory. This
   check refuses the call with `400`, as it did before and as several other checks do. The check for repeated names
   answers `500` and logs where it stopped. The others are to do the same in a later change.
@@ -827,7 +889,8 @@ Then it saves a pool whose models have one deployment each, exactly as MOSAIC wr
 One of those deployments always answers `429`, and its caller should get that.
 
 It uses the temporary items of `verify_pool_body.py`, holds the gateway [the same way](#one-proof-run-at-a-time),
-and removes everything at the end. No model runs, so nothing is billed for tokens.
+and removes everything at the end. It lets the gateway go before it reads the log and the load. By then the minutes
+it reads are over, so a later run can't change them. No model runs, so nothing is billed for tokens.
 
 <a id="names-check-cost-2026-12-24"></a>
 

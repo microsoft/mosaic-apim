@@ -109,15 +109,16 @@ endpoint has either a key, as in [ADR 0039](0039-anthropic-api.md), or these set
 
 ## Consequences
 
-- The OpenAI integration can add a description instead of a second mechanism. Its exchange call isn't
-  documented outside its SDK, so that has to be settled first.
+- The OpenAI integration can add a description instead of a second mechanism. When this was written, its
+  exchange call wasn't documented outside its SDK. It is now, and
+  [ADR 0056](0056-openai-without-a-key.md) adds it.
 - A rule that's changed or turned off at the provider has no effect until the gateway's cached token
   expires. For Anthropic that can be up to a day, so the guide recommends a one-hour lifetime.
 - The first call after a token expires is slower by the exchange, usually well under a second.
 - Consumption gateways can't use this, because they have no built-in cache. MOSAIC refuses Anthropic
   without a key on them. They already can't publish Vertex AI models, because they have no token limits.
 - Everything here is tested offline only. Apply stays off for Vertex AI until its three proofs are
-  recorded, and for Anthropic without a key until its one is.
+  recorded, and for Anthropic without a key until its one is. OpenAI without a key has one of its own too.
 
 ## Alternatives considered
 

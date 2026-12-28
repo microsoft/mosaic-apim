@@ -19,7 +19,9 @@ from mosaic_api.domain import (
     ModelEndpoint,
     ModelEndpointCapabilities,
     ModelEndpointStatus,
+    ModelEndpointUpdate,
     ModelProvider,
+    OpenAiSettings,
     VertexConfiguration,
     new_id,
 )
@@ -32,6 +34,7 @@ from mosaic_api.repositories import (
 from mosaic_api.repositories.cosmos_endpoints import CosmosModelEndpointRepository
 from mosaic_api.repositories.cosmos_gateway import CosmosGatewayRepository
 from mosaic_api.repositories.cosmos_mcp_endpoints import CosmosMcpEndpointRepository
+from mosaic_api.repositories.observation_writes import MODEL_ENDPOINT_AUTHORED_FIELDS
 
 TENANT_ID = "tenant-observation"
 
@@ -503,6 +506,67 @@ async def test_stale_observation_retry_preserves_admin_provider_contract(
     assert stored.vertex == configured.vertex
     assert stored.status == ModelEndpointStatus.UNREACHABLE
     assert stored.access.message == "The earlier sync failed"
+
+
+def _keyless_openai(*service_accounts: str) -> OpenAiSettings:
+    return OpenAiSettings.model_validate({"federation": {
+        "identityProviderId": "wip_fictional",
+        "entraAudience": "api://00000000-1111-2222-3333-666666666666",
+        "gateways": [
+            {
+                "gatewayId": "gateway", "serviceAccountId": account,
+                "objectId": "99999999-8888-7777-6666-555555555555",
+            }
+            for account in service_accounts
+        ],
+    }})
+
+
+@pytest.mark.parametrize("cosmos_backed", [False, True])
+@pytest.mark.parametrize("changed", [(), ("svc_acct_new",)], ids=["removed", "new account"])
+async def test_a_late_check_cannot_let_a_gateway_back_in_to_openai(
+    cosmos_backed: bool, changed: tuple[str, ...],
+) -> None:
+    """A check that started before the administrator's change is saved after it."""
+
+    cosmos = Cosmos()
+    repo = (
+        CosmosModelEndpointRepository(
+            cast(CosmosClient, cosmos), "db", "desired", "audit", "sync", "observed"
+        )
+        if cosmos_backed else HookedMemoryModelEndpointRepository()
+    )
+    before = await repo.create_endpoint(ModelEndpoint(
+        id="openai-keyless", tenant_id=TENANT_ID, name="OpenAI", provider=ModelProvider.OPENAI,
+        endpoint="https://api.openai.com", open_ai=_keyless_openai("svc_acct_old"),
+    ), audit())
+    after = before.model_copy(update={"open_ai": _keyless_openai(*changed)})
+
+    async def change() -> None:
+        await repo.save_endpoint(after, audit())
+
+    if cosmos_backed:
+        cosmos.containers["desired"].before_replace = change
+    else:
+        assert isinstance(repo, HookedMemoryModelEndpointRepository)
+        repo.before_replace = change
+    await repo.record_endpoint_state(before.model_copy(update={
+        "status": ModelEndpointStatus.UNREACHABLE,
+        "access": EndpointAccess(message="The earlier check failed"),
+    }))
+
+    stored = await repo.get_endpoint(TENANT_ID, before.id)
+    assert stored is not None
+    assert stored.open_ai == after.open_ai
+    assert stored.status == ModelEndpointStatus.UNREACHABLE
+
+
+def test_whatever_an_administrator_can_change_on_an_endpoint_survives_a_late_check() -> None:
+    """A setting left out of the list is undone by a check that overlaps the change."""
+
+    changeable = ModelEndpointUpdate.model_fields.keys() & ModelEndpoint.model_fields.keys()
+    assert {"name", "anthropic", "open_ai", "self_hosted"} <= changeable
+    assert changeable <= MODEL_ENDPOINT_AUTHORED_FIELDS
 
 
 async def test_memory_model_endpoint_observation_preserves_authored_fields_and_updates_observed(
