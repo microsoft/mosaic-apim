@@ -100,7 +100,8 @@ that it couldn't read the secret, saying what to grant. Its fragment first remov
 a caller could send (`api-key`, `x-api-key`, `Authorization`, `Ocp-Apim-Subscription-Key`, and the
 `api-key` and `subscription-key` query parameters), then sets the backend's key header from the
 named value: `api-key` for the Azure OpenAI and Foundry Models APIs, `x-api-key` for the Anthropic
-Messages API, and `Authorization: Bearer` for an OpenAI-compatible endpoint. Vertex AI has no key:
+Messages API, and `Authorization: Bearer` for the OpenAI API and an OpenAI-compatible endpoint. Vertex AI,
+and an Anthropic API or OpenAI API endpoint registered without a key, have none:
 the gateway signs in with [a token exchange](adr/0043-token-exchange-for-other-clouds.md). A caller can neither supply nor override the key, and none of their credentials reach
 the backend. The plan's digest covers the secret, so pointing the endpoint at another secret needs a
 new review.
@@ -417,6 +418,10 @@ for any OpenAI-compatible provider.
 publication. No check has called OpenAI itself, so try the first one outside production. Three of the four
 were recorded with the policy for OpenAI-compatible endpoints. Of those, only the step where a wrong
 certificate stops the call hasn't been repeated with the policy for the OpenAI API.
+
+An endpoint that [signs in without a key](model-endpoints.md#sign-in-to-openai-without-a-key) needs one more
+check. Its models can be reviewed, on a gateway the endpoint lists. **Apply stays off** until that sign-in has
+been proven on a real gateway.
 
 **Streamed calls are counted.** OpenAI leaves token counts out of a stream unless the caller asks. When
 a caller streams and hasn't asked, the gateway sets `stream_options.include_usage` for them. Everything

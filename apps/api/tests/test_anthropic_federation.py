@@ -4,6 +4,7 @@ Confirming the runtime proof here only opens the path behind the gate. No Anthro
 token or gateway is involved, and nothing is sent to Anthropic.
 """
 
+import hashlib
 import json
 import re
 import xml.etree.ElementTree as ET
@@ -42,7 +43,7 @@ from mosaic_api.integrations.anthropic_federation import (
 from mosaic_api.integrations.entra_audiences import FEDERATION_AUDIENCE_REFUSED
 from mosaic_api.integrations.generative_protocols import publication_blockers, runtime_proofs
 from mosaic_api.integrations.policy import PublicationPolicy, render_publication_policy
-from mosaic_api.integrations.token_exchange import NO_CACHE_MESSAGE
+from mosaic_api.integrations.token_exchange import NO_CACHE_MESSAGE, append_token_exchange
 from pydantic import SecretStr
 from pydantic import ValidationError as SchemaError
 from test_anthropic_api import SONNET, SONNET_DECL
@@ -58,6 +59,8 @@ ORGANIZATION = "00000000-1111-2222-3333-444444444444"
 AUDIENCE = "api://00000000-1111-2222-3333-555555555555"
 OTHER_IDENTITY = "99999999-8888-7777-6666-555555555555"
 NOT_PROVEN = "Not proven on a real gateway: keyless sign-in to Anthropic."
+# Of the sign-in below, on ``development`` at 8f6b7ae5.
+POLICY_SHA256 = "e6581c2b7a41ae200d179e5dc1c24619458d4b20f27e4bc59e4b3830c910deb8"
 SIGN_IN = AnthropicSignIn(
     organization_id=ORGANIZATION, rule_id="fdrl_01Fictional", entra_audience=AUDIENCE
 )
@@ -507,6 +510,15 @@ def test_a_failed_sign_in_ends_the_call_and_repeats_nothing_anthropic_said(kind:
         answer = json.loads(body)
         # The shape Anthropic's own clients read an error from.
         assert answer["type"] == "error" and "couldn't sign in" in answer["error"]["message"]
+
+
+def test_the_sign_in_is_byte_for_byte_what_it_was_before_openai_had_one() -> None:
+    inbound = ET.Element("inbound")
+    ET.SubElement(inbound, "base")
+    ET.SubElement(inbound, "include-fragment", {"fragment-id": "fictional"})
+    append_token_exchange(inbound, anthropic_token_exchange(SIGN_IN))
+    rendered = ET.tostring(inbound, encoding="unicode")
+    assert hashlib.sha256(rendered.encode()).hexdigest() == POLICY_SHA256
 
 
 def test_endpoints_share_a_cached_token_only_with_the_same_settings() -> None:

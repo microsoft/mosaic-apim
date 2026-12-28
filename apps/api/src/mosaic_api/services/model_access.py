@@ -814,6 +814,8 @@ def safe_access_snapshot(
         grants=grants,
         pools=previous.pools,
         tags=previous.tags,
+        # It's rendered with the endpoint's settings of today, as the plan was.
+        open_ai_sign_in=target.open_ai_sign_in,
     )
 
 

@@ -87,6 +87,7 @@ from mosaic_api.environments import (
     refuse_blocked_pairing,
 )
 from mosaic_api.errors import ConflictError, NotFoundError, ValidationError
+from mosaic_api.integrations import anthropic_federation, openai_federation
 from mosaic_api.integrations.access_policy import governed_operations, validate_cloud_access
 from mosaic_api.integrations.anthropic import (
     ANTHROPIC_ORIGIN,
@@ -95,7 +96,6 @@ from mosaic_api.integrations.anthropic import (
     serves_from_anthropic,
     with_endpoint_settings,
 )
-from mosaic_api.integrations.anthropic_federation import require_covered_gateway, sign_in_notices
 from mosaic_api.integrations.apim import ApimClient
 from mosaic_api.integrations.apim.client import gateway_api_segment
 from mosaic_api.integrations.apim.model_apis import (
@@ -381,6 +381,20 @@ _ANTHROPIC_FIELD_LABELS = {
     "workspaceId": "Anthropic workspace ID",
     "entraAudience": "Microsoft Entra application ID URI",
 }
+_OPENAI_FIELD_LABELS = {
+    "identityProviderId": "OpenAI identity provider ID",
+    "serviceAccountId": "OpenAI service account ID",
+    "entraAudience": "Microsoft Entra application ID URI",
+}
+
+
+def _require_covered_gateway(endpoint: ModelEndpoint, gateway: Gateway) -> None:
+    """Refuse a gateway nobody has said the endpoint's provider lets sign in without a key."""
+
+    if endpoint.is_keyless_openai():
+        openai_federation.require_covered_gateway(endpoint, gateway)
+    elif endpoint.is_keyless_anthropic():
+        anthropic_federation.require_covered_gateway(endpoint, gateway)
 
 
 def _external_blockers(endpoint: ModelEndpoint) -> tuple[str, ...]:
@@ -401,10 +415,21 @@ def _leaves_azure_notice(endpoint: ModelEndpoint) -> str:
     return boundary_notice(endpoint.provider, str(endpoint.endpoint))
 
 
+def _openai_warnings(endpoint: ModelEndpoint, gateway: Gateway) -> list[str]:
+    """What an administrator should know before publishing a model from the OpenAI API."""
+
+    if not endpoint.is_keyless_openai():
+        return [_leaves_azure_notice(endpoint), *openai_notices(endpoint)]
+    # For Azure Government, the keyless notices say where requests go themselves.
+    leaving = [] if gateway.azure_cloud == "government" else [_leaves_azure_notice(endpoint)]
+    return [*leaving, *openai_federation.sign_in_notices(endpoint, gateway)]
+
+
 def _with_endpoint_settings(publication: Publication, endpoint: ModelEndpoint) -> Publication:
     """The publication with everything its endpoint decides, read afresh at each plan and apply."""
 
     publication = with_endpoint_settings(publication, endpoint)
+    publication = openai_federation.with_sign_in(publication, endpoint)
     private = endpoint.self_hosted.backend() if endpoint.self_hosted is not None else None
     if publication.private_backend == private:
         return publication
@@ -1022,12 +1047,12 @@ class PublishingService:
 
     @staticmethod
     def _require_own_sign_in(endpoint: ModelEndpoint) -> None:
-        """Refuse a stored Anthropic record with neither a key nor its sign-in settings.
+        """Refuse a stored Anthropic or OpenAI record with neither a key nor sign-in settings.
 
         The policy renderers refuse it too. Here it's refused before there is anything to review.
         """
 
-        if endpoint.is_keyless_anthropic() and endpoint.sign_in() == "incompleteFederation":
+        if endpoint.ticks_gateways() and endpoint.sign_in() == "incompleteFederation":
             raise not_azure(endpoint.name)
 
     def _require_external_execution(self, endpoint: ModelEndpoint) -> None:
@@ -1587,7 +1612,7 @@ class PublishingService:
 
         settings = publication.governed_access
         serves = settings is None or settings.keys_enabled or settings.entra_enabled
-        keyless = endpoint.is_keyless_anthropic()
+        keyless = endpoint.ticks_gateways()
         if serves or keyless:
             gateway = await refresh_policy_gateway(client, gateway, identity=keyless)
         # A draft could be saved without limits while it waited for its proof.
@@ -1607,8 +1632,7 @@ class PublishingService:
         if endpoint.is_governed_external():
             self._require_external_environment(endpoint, gateway)
         publication = _with_endpoint_settings(publication, endpoint)
-        if endpoint.is_keyless_anthropic():
-            require_covered_gateway(endpoint, gateway)
+        _require_covered_gateway(endpoint, gateway)
         # Refuses a private server on any gateway but the approved one, blocked or not.
         runtime = await self._runtime(actor, publication, gateway, endpoint)
         private = publication.private_backend
@@ -1628,6 +1652,7 @@ class PublishingService:
             ) if endpoint.credential_reference_id else None
         )
         blockers = list(_external_blockers(endpoint))
+        labels = _VERTEX_FIELD_LABELS
         if endpoint.vertex is not None:
             routes = [
                 vertex_operation_url(
@@ -1643,9 +1668,19 @@ class PublishingService:
         elif endpoint.is_keyless_anthropic():
             routes = [f"{ANTHROPIC_ORIGIN}/v1{route}" for route in PREFIXED_ROUTES.values()]
             authentication = "Keyless sign-in to Anthropic"
+            labels = _ANTHROPIC_FIELD_LABELS
             sign_in = publication.anthropic_sign_in
             configuration = (
                 sign_in.model_dump(mode="json", exclude_none=True) if sign_in is not None else {}
+            )
+        elif endpoint.is_keyless_openai():
+            routes = [custom_operation_url(str(endpoint.endpoint))]
+            authentication = "Keyless sign-in to OpenAI"
+            labels = _OPENAI_FIELD_LABELS
+            configuration = (
+                publication.open_ai_sign_in.model_dump(mode="json")
+                if publication.open_ai_sign_in is not None
+                else {}
             )
         elif private is not None:
             routes = [admit_private_chat_url(str(endpoint.endpoint)).base_url + CHAT_PATH]
@@ -1690,9 +1725,6 @@ class PublishingService:
                         label="Credential record",
                         value=endpoint.credential_reference_id or "None: no key is stored"),
         ])
-        labels = (
-            _ANTHROPIC_FIELD_LABELS if endpoint.is_keyless_anthropic() else _VERTEX_FIELD_LABELS
-        )
         for key, value in configuration.items():
             if (label := labels.get(key)) is not None:
                 review.fields.append(ReviewField(
@@ -1747,13 +1779,17 @@ class PublishingService:
             actor_object_id=actor.object_id,
             warnings=[
                 *(
-                    [*publication_notices(endpoint), *sign_in_notices(gateway)]
+                    [
+                        *publication_notices(endpoint),
+                        *anthropic_federation.sign_in_notices(gateway),
+                    ]
                     if endpoint.is_keyless_anthropic()
+                    else _openai_warnings(endpoint, gateway)
+                    if endpoint.is_openai_api()
                     else [_leaves_azure_notice(endpoint)]
                     if runtime is None or private is None
                     else self._private_warnings(publication, runtime)
                 ),
-                *(openai_notices(endpoint) if endpoint.is_openai_api() else []),
                 "This review read MOSAIC's saved settings only. It didn't check the gateway, the "
                 "key, the provider or the model.",
                 *blockers,
@@ -2067,8 +2103,7 @@ class PublishingService:
                         details={"publicationId": publication.id},
                     )
                 self._require_sign_in_identity(gateway)
-            if endpoint.is_keyless_anthropic():
-                require_covered_gateway(endpoint, gateway)
+            _require_covered_gateway(endpoint, gateway)
             return _Backend(origin, endpoint.name)
         self._require_key_identity(gateway)
         credential = (
@@ -2133,7 +2168,8 @@ class PublishingService:
         snapshot = publication.applied_access
         expected: tuple[str, ...] = (
             self._policy(
-                publication,
+                # What the gateway runs signs in as it was applied, not as the endpoint says now.
+                publication.model_copy(update={"open_ai_sign_in": snapshot.open_ai_sign_in}),
                 snapshot,
                 runtime,
                 _Backend(str(endpoint.endpoint), endpoint.name),
@@ -2383,6 +2419,7 @@ class PublishingService:
                         else None
                     ),
                 ),
+                open_ai_sign_in=publication.open_ai_sign_in,
             ),
             warnings,
         )
@@ -2634,18 +2671,20 @@ class PublishingService:
                 warnings.append(CALL_LIMITS_ONLY)
             warnings.extend(publication_notices(endpoint))
         if endpoint.is_keyless_anthropic():
-            warnings.extend(sign_in_notices(gateway))
+            warnings.extend(anthropic_federation.sign_in_notices(gateway))
         if endpoint.is_governed_external():
-            warnings.append(_leaves_azure_notice(endpoint))
-            if endpoint.is_openai_api():
-                warnings.extend(openai_notices(endpoint))
+            warnings.extend(
+                _openai_warnings(endpoint, gateway)
+                if endpoint.is_openai_api()
+                else [_leaves_azure_notice(endpoint)]
+            )
             warnings.extend(
                 VERTEX_PLAN_NOTES if is_vertex(publication) else chat_plan_notes(publication)
             )
         runtime = next(
             (item for item in endpoint.runtime_access if item.gateway_id == gateway.id), None
         )
-        if endpoint.is_keyless_anthropic():
+        if endpoint.ticks_gateways():
             # Its notices already say that only the gateway's first call can tell.
             pass
         elif runtime is None:
@@ -2890,11 +2929,11 @@ class PublishingService:
 
         if authorize is not None:
             await authorize()
-        if endpoint.is_keyless_anthropic():
+        if endpoint.ticks_gateways():
             # An administrator can untick the gateway while the checks above run.
-            require_covered_gateway(
-                await self._load_endpoint(actor, publication.model_endpoint_id), gateway
-            )
+            latest = await self._load_endpoint(actor, publication.model_endpoint_id)
+            _require_covered_gateway(latest, gateway)
+            openai_federation.require_reviewed_sign_in(publication, latest)
         run = self._claim(actor, publication, plan, owner)
         await self._repository.save_publish_run(run)
         await self._mark_applying(publication, run.id)

@@ -58,6 +58,7 @@ from mosaic_api.domain import (
     model_access_subscription_name,
 )
 from mosaic_api.errors import ValidationError
+from mosaic_api.integrations import openai_federation
 from mosaic_api.integrations.anthropic import (
     append_publication_route,
     keyless_sign_in,
@@ -2600,6 +2601,7 @@ def render_governed_policy(
     if vertex and publication.backend_key_name is not None:
         raise ValidationError("MOSAIC signs in to Google without a key and never sends one.")
     anthropic_sign_in = keyless_sign_in(publication)
+    open_ai_sign_in = openai_federation.keyless_sign_in(publication)
     external_chat = is_external_chat(publication)
     private = publication.private_backend
     if private is not None and (not external_chat or self_hosted_gateway is None):
@@ -2711,7 +2713,11 @@ def render_governed_policy(
         )
         key_name = publication.backend_key_name
         if (
-            key_name is not None or private is not None or vertex or anthropic_sign_in is not None
+            key_name is not None
+            or private is not None
+            or vertex
+            or anthropic_sign_in is not None
+            or open_ai_sign_in is not None
         ):
             # A key-authenticated backend could honour a credential the managed identity path
             # never had to remove, so every one goes before the gateway's key is set (ADR 0018).
@@ -2750,7 +2756,9 @@ def render_governed_policy(
         elif private is not None:
             # Never the gateway's Azure identity: the server isn't Azure's.
             append_client_certificate(fragment, private)
-        elif publication.vertex is None and anthropic_sign_in is None:
+        elif (
+            publication.vertex is None and anthropic_sign_in is None and open_ai_sign_in is None
+        ):
             append_azure_identity(
                 fragment,
                 [publication_backend(publication, endpoint_name, backend_url)],
@@ -2816,6 +2824,8 @@ def render_governed_policy(
         append_token_exchange(inbound, google_token_exchange(publication.vertex))
     elif anthropic_sign_in is not None:
         append_anthropic_sign_in(inbound, anthropic_sign_in)
+    elif open_ai_sign_in is not None:
+        openai_federation.append_openai_sign_in(inbound, open_ai_sign_in)
     if is_standalone(publication):
         append_owned_forward(
             policies,
@@ -2870,6 +2880,8 @@ def render_governed_policy(
         ))
     if anthropic_sign_in is not None:
         facets.append(sign_in_facet())
+    if open_ai_sign_in is not None:
+        facets.append(openai_federation.sign_in_facet())
     if is_standalone(publication) or external_chat or vertex:
         facets.append(PolicyFacet(
             kind=PolicyFacetKind.AUTHORIZATION,

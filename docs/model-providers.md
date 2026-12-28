@@ -21,6 +21,7 @@ providers are built. [ADR 0034](adr/0034-next-model-providers.md) records which 
 | Anthropic API, Claude only | Yes | [Yes](model-publishing.md#claude-from-the-anthropic-api) | Yes | No |
 | Anthropic API, [without a key](model-endpoints.md#sign-in-to-anthropic-without-a-key) | Yes | Built, waiting for proof | No | No |
 | OpenAI API | Yes | [Yes](model-publishing.md#models-from-the-openai-api) | No | No |
+| OpenAI API, [without a key](model-endpoints.md#sign-in-to-openai-without-a-key) | Through the API only | Built, waiting for proof | No | No |
 | Google Vertex AI, Gemini 3.8 Flash | Yes | Built, waiting for proof | No | No |
 | OpenAI-compatible endpoint | Yes | Yes | No | No |
 | [Self-hosted vLLM or NVIDIA NIM](self-hosted-models.md) | Yes | [Reviewed; Apply waits for a live proof](self-hosted-models.md#publish-and-prove-it) | No | No |
@@ -32,8 +33,8 @@ the Anthropic API, the OpenAI API and OpenAI-compatible endpoints work with a ke
 "Built, waiting for proof" means MOSAIC can write the policy that forwards calls. Apply opens for a
 format outside Azure only when a real gateway has
 [shown that it works](verification.md#models-outside-azure).
-[#130](https://github.com/microsoft/mosaic-apim/issues/130) tracks that work. The OpenAI API has passed all
-of its checks, the last of them [on 23 December 2026](verification.md#openai-stream-usage-proof-2026-12-23).
+[#130](https://github.com/microsoft/mosaic-apim/issues/130) tracks that work. The OpenAI API with a key has
+passed all of its checks, the last of them [on 23 December 2026](verification.md#openai-stream-usage-proof-2026-12-23).
 
 MOSAIC doesn't determine whether an OpenAI address or project is inside OpenAI's FedRAMP boundary.
 Confirm that with OpenAI if it matters to you.
@@ -110,8 +111,8 @@ themselves to the gateway, and a caller's credential must never reach the provid
 
 - **Where:** `integrations/policy.py` for managed identity, `integrations/backend_keys.py` for keys,
   and `integrations/token_exchange.py` for exchanged tokens.
-- **Today:** the gateway uses its managed identity for Azure, a token it exchanges for Google or Anthropic
-  ([ADR 0043](adr/0043-token-exchange-for-other-clouds.md)), or an API key it reads from Key Vault
+- **Today:** the gateway uses its managed identity for Azure, a token it exchanges for Google, Anthropic or
+  OpenAI ([ADR 0043](adr/0043-token-exchange-for-other-clouds.md)), or an API key it reads from Key Vault
   ([ADR 0018](adr/0018-key-authenticated-backends.md)). `BACKEND_KEY_HEADERS` names the header for
   each shape, and `BACKEND_KEY_PREFIXES` what comes before the key, such as `Bearer`. A gateway in
   Azure Government takes a key only for the providers listed in `integrations/bedrock_govcloud.py`, from
@@ -124,7 +125,9 @@ themselves to the gateway, and a caller's credential must never reach the provid
 - **A new provider needs:** one of those, or a new mode. Google, OpenAI and Anthropic each document
   swapping an Entra token for a short-lived token of their own, so no key has to be stored. To add one,
   describe its calls as a `TokenExchange` in `integrations/token_exchange.py`. Google's is in
-  `integrations/vertex_policy.py`, and Anthropic's in `integrations/anthropic_federation.py`.
+  `integrations/vertex_policy.py`, Anthropic's in `integrations/anthropic_federation.py`, and OpenAI's in
+  `integrations/openai_federation.py`. Where only the customer can say which gateways the provider accepts,
+  `integrations/covered_gateways.py` holds them to it.
 
 A credential check also belongs here. MOSAIC tests an Azure key with a request that runs no model.
 It tests an Anthropic or OpenAI key the same way, but only when an administrator chooses **Check key**,
