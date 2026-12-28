@@ -351,29 +351,39 @@ the tokens of calls the model never served. For the same reason it can't be "nev
   never counted.
 - **The numbers are for the gateway's whole day.** Token counts lost for one API and gained for another on the same
   day can hide each other.
-- **How many calls have token counts is a summary of its own**, with the dimension `tokenRows`, for each day that has
-  any. It counts a call whose log has a prompt, completion or total count, whether or not MOSAIC counts its tokens. No
-  view reads it, and months don't add it up. As a figure in the documents that exist, it would have made an earlier
-  version refuse them. An earlier version never asks for a dimension it doesn't know.
+- **How many calls have token counts is a summary of its own**, with the dimension `tokenRows`, for each day and month
+  that has any. It counts a call whose log has a prompt, completion or total count, whether or not MOSAIC counts its
+  tokens. No view reads it. As a figure in the documents that exist, it would have made an earlier version refuse them.
+  An earlier version never asks for a dimension it doesn't know.
 - **A day holds the larger of that number and the calls its total counts tokens for.** A day's summaries are written one
   at a time, so a failed write can leave either of them a read behind. Both are counts of calls that a whole log still
   shows. So a whole log is never refused, and the next read puts both right. They're never added up.
-- **The two are always written together.** Each expires a set time after it was last written, and the number has to last
-  as long as the total it protects.
+- **A day's summaries are always written together.** This changes step 5 of the rollup, which wrote only those that had
+  changed. Each expires a set time after it was last written, and a month is added up from all of them. A backfill that
+  only added the number would have renewed it and the total, and left the day's other summaries to expire first. A month
+  added up after that would have lost that day from its figures by API, grant and model, with nothing to show it. A
+  day's facts are still written only when they change, because no month is added up from them.
 - **A day already rolled up has only its total.** One from before the amendment of 2 October counted every call with
   token counts, so that's the right number. One rolled up since then, and before this change, doesn't say how many
   calls it left out. It can lose the token counts of that many calls without the re-read noticing. A backfill
   made while its logs are still whole records the number.
-- **A month is kept when a refold finds fewer calls, or when its days hold token counts for fewer calls than it counts
-  tokens for.** Months are kept for good. Days are kept for 400 days by default, and a backfill can go back 730. So one
-  can write an expired day anew from a log that has every call and no token counts.
-- **That never stops a correction.** A correction changes which calls' tokens are counted, not how many calls have
-  token counts, and a day before yesterday never holds fewer of those than before. The month keeps no number of its own.
-  An earlier version drops a day's number when it reads that day again, and a month that kept one could then never
-  change. There's one exception. A version without the number may have corrected a day, then failed before it added up
-  the month. That month keeps the old tokens until a backfill reads the day from a whole log.
-- **A month can't see a call whose log has no total.** It counts only calls whose log says one. Its days do see such a
-  call, for as long as they're kept.
-- **A self-hosted gateway's rule is as it was.**
-- **Confirm it live.** The query's new column has been tested only against a stand-in for Log Analytics, not yet on a
-  workspace.
+- **A month is kept when a refold finds fewer calls, or when its days hold token counts for fewer calls than it was
+  added up from.** Months are kept for good. Days are kept for 400 days by default, and a backfill can go back 730. So
+  one can write an expired day anew from a log that has every call and no token counts. A month holds the larger of two
+  numbers too: the sum of its days' numbers when it was last added up, and the calls it counts tokens for. The second
+  alone would let refused calls that still have their token counts hide served calls that lost theirs.
+- **A correction still reaches the month.** It changes which calls' tokens are counted, not how many calls have token
+  counts, and a day before yesterday never holds fewer of those than before.
+- **A self-hosted gateway's rule is as it was.** Its days' summaries are written together too.
+
+These are the known limits:
+
+- **An earlier version can leave a month waiting.** It deletes the number of each day and month it writes. If it
+  writes an older day and then fails before it adds up the month, the month can hold a higher number than its days do.
+  It then changes only once new calls with token counts make up the difference, or a backfill reads that day from a
+  whole log. Until then the month keeps what it had, and leaves new calls out.
+- **A failed write of an unchanged summary isn't tried again.** What's stored already matches, so the next read finds
+  nothing to write, and that summary expires before the rest of its day. The day is still protected against losing all
+  its token counts, because it holds the larger of two numbers. But a month added up in between leaves that summary's
+  figures for the day out. The same goes for a day that an earlier version wrote only in part, until it's next written.
+- **The query's new column hasn't run on a workspace yet.** It's tested only against a stand-in for Log Analytics.

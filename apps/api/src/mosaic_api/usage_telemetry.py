@@ -86,9 +86,9 @@ SummaryPeriod = Literal["day", "month"]
 #   tag read from the caller's token. It names no caller, so a rollup never ties a value to a
 #   person. A call with several tags counts once under each. See ADR 0048;
 # - `tokenRows`: how many of a managed gateway's calls had any token count in the LLM log, whether
-#   or not MOSAIC counts it. It's kept by day only, for the rollup to compare, and no view reads it.
-#   It's a dimension rather than a figure in the others so that an earlier version, which refuses a
-#   figure it doesn't know, still loads every one of those.
+#   or not MOSAIC counts it. It's kept for the rollup to compare, and no view reads it. It's a
+#   dimension rather than a figure in the others so that an earlier version, which refuses a figure
+#   it doesn't know, still loads every one of those.
 SummaryDimension = Literal[
     "total",
     "caller",
@@ -120,10 +120,6 @@ SUMMARY_DIMENSIONS: tuple[SummaryDimension, ...] = (
     "onBehalfUnresolved",
     "tag",
     "tokenRows",
-)
-# The dimensions a month adds up from its days.
-MONTH_DIMENSIONS: tuple[SummaryDimension, ...] = tuple(
-    dimension for dimension in SUMMARY_DIMENSIONS if dimension != "tokenRows"
 )
 # Why a model call that named an MCP call wasn't attributed to that call's caller:
 #

@@ -85,7 +85,6 @@ from mosaic_api.tags import OTHER_VALUE, read_tags
 from mosaic_api.usage_telemetry import (
     KEEP_FOREVER,
     LATENCY_BUCKET_COUNT,
-    MONTH_DIMENSIONS,
     SUMMARY_DIMENSIONS,
     SUMMARY_SHARD_SIZE,
     TAG_VALUES_KEPT,
@@ -805,8 +804,8 @@ def _lowers(held: UsageMetrics, found: UsageMetrics | None, runtime_id: str | No
     )
 
 
-def _token_rows(days: Iterable[UsageSummary]) -> dict[str, int]:
-    """How many of a managed gateway's calls had token counts in the LLM log, by day.
+def _token_rows(summaries: Iterable[UsageSummary]) -> dict[str, int]:
+    """How many of a managed gateway's calls had token counts in the LLM log, by day or month.
 
     It falls when the log loses rows, and not when MOSAIC changes which calls' tokens it counts, so
     a whole log never shows fewer than a day already holds. That's true of a day's own count and of
@@ -819,7 +818,7 @@ def _token_rows(days: Iterable[UsageSummary]) -> dict[str, int]:
     """
 
     rows: dict[str, int] = defaultdict(int)
-    for summary in days:
+    for summary in summaries:
         for entry in summary.entries:
             if summary.dimension == "tokenRows":
                 count = entry.metrics.requests
@@ -1702,15 +1701,15 @@ class UsageRollupService:
         existing = await self._repository.list_bucket_hashes(gateway.tenant_id, gateway.id, bucket)
         wanted = {item.id for item in items}
         differ = {item.id for item in items if existing.get(item.id) != item.content_hash}
-        # A daily document expires a set time after it was last written. A day's total and its count
-        # of token rows are compared together, so they're written together and expire together.
-        pair = {
-            item.id
-            for item in items
-            if isinstance(item, UsageSummary) and item.dimension in ("total", "tokenRows")
+        # A daily document expires a set time after it was last written. A month is added up from
+        # all of a day's summaries, and is kept only if their total goes down. So one that expired
+        # before the total would go missing from the month unseen. They're written together, so that
+        # they expire together.
+        daily = {
+            item.id for item in items if isinstance(item, UsageSummary) and item.period == "day"
         }
-        if differ & pair:
-            differ |= pair
+        if differ & daily:
+            differ |= daily
         changed = [item for item in items if item.id in differ]
         stale = [item_id for item_id in existing if item_id not in wanted]
         if changed:
@@ -1732,20 +1731,29 @@ class UsageRollupService:
             gateway_ids=[gateway.id],
         )
         dailies = [daily for daily in dailies if daily.runtime_id == runtime_id]
-        folded = fold_month(daily for daily in dailies if daily.dimension in MONTH_DIMENSIONS)
+        folded = fold_month(daily for daily in dailies if daily.dimension != "tokenRows")
         stored = await self._repository.list_summaries(
             gateway.tenant_id,
             period="month",
             start=iso_day(first),
             end=iso_day(first),
-            dimensions=["total"],
+            dimensions=["total"] if runtime_id else ["total", "tokenRows"],
             gateway_ids=[gateway.id],
         )
-        held = _held(stored, runtime_id).get("", UsageMetrics())
+        stored = [monthly for monthly in stored if monthly.runtime_id == runtime_id]
+        held = _held((s for s in stored if s.dimension == "total"), runtime_id)
         found = folded.get("total", {}).get("")
-        if _lowers(held, found.metrics if found else None, runtime_id) or (
-            runtime_id is None and held.metered_requests > sum(_token_rows(dailies).values())
-        ):
+        lowered = _lowers(
+            held.get("", UsageMetrics()), found.metrics if found else None, runtime_id
+        )
+        if runtime_id is None:
+            token_rows = sum(_token_rows(dailies).values())
+            lowered = lowered or _token_rows(stored).get(iso_day(first), 0) > token_rows
+            if token_rows:
+                folded["tokenRows"] = {
+                    "": UsageSummaryEntry(key="", metrics=UsageMetrics(requests=token_rows))
+                }
+        if lowered:
             # Daily summaries expire after the retention period, so a month refolded after some of
             # its days are gone would count fewer calls than it did, or the same calls without the
             # tokens, if those days were read again from a log that had lost them. A month is never
