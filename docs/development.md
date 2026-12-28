@@ -360,6 +360,11 @@ az bicep build --file infra\federal-demo\inference-only.bicep
 python -m unittest discover -s infra\federal-demo\tests -v
 ```
 
+The API tests and `scripts/tests` can't reach another computer, sign in to Azure or start `az`. A test that tries
+fails and says what it tried. Give the client a fake transport, as `build_arm_client` in `conftest.py` does, and use
+`apim_double.FakeCredential` for a sign-in. `apps/api/tests/network_guard.py` has the rules. A name in a fake can be a
+real address: MOSAIC adds Azure's suffix to it.
+
 [CI](../.github/workflows/ci.yml) runs these checks on every pull request into `development`,
 `staging` or `main`, and every push to them. Editing a pull request, which includes changing its
 base branch, runs CI again, so a retargeted pull request is tested against its new base. CI
