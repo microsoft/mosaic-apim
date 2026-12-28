@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import contextlib
 import os
 import re
 import sys
@@ -50,11 +49,13 @@ NO_TOKEN = (
     f"Set {TOKEN_VARIABLE} to a token with the org:admin scope first. docs/pricing.md has the "
     "commands. This script doesn't read ANTHROPIC_API_KEY or a key from the command line."
 )
-# Signing out doesn't stop a key.
+# Signing out doesn't stop a key. Without a profile's name, it signs out of the active one, which
+# can be another, and the token would still work.
 _CANCEL_IT = (
     "cancel it, because your shell may have kept it. A token from ant auth login is cancelled by "
-    "ant auth logout. An API key or an Admin API key has to be deleted where it was made, such as "
-    "the Claude Console."
+    "ant auth logout --profile <profile>, with the profile you signed in with. That's mosaic-costs "
+    "if you followed docs/pricing.md. An API key or an Admin API key has to be deleted where it "
+    "was made, such as the Claude Console."
 )
 REFUSED = (
     "That command has something this script doesn't take, or lacks something it needs. The options "
@@ -70,6 +71,11 @@ HOLDS_A_SIGN_IN = (
 CANT_WRITE = (
     "The file can't be written there. Check the folder and its permissions, or choose another "
     "with --output."
+)
+PART_IS_LEFT = (
+    "The file couldn't be written completely, and part of it may still be there. It isn't the "
+    "whole month, so don't import it. Remove it before you try again. Without --output, it's "
+    "anthropic-YYYY-MM.csv in this folder."
 )
 
 
@@ -180,21 +186,23 @@ def _cant_use(output: Path) -> str | None:
     return None
 
 
-def _write(output: Path, content: str) -> bool:
-    """Write the whole file, or leave none. An error's own text would name the path."""
+def _write(output: Path, content: str) -> str | None:
+    """Write the whole file, or say why not. An error's own text would name the path."""
 
     try:
         file = output.open("x", encoding="utf-8", newline="")
     except OSError:
-        return False
+        return CANT_WRITE
     try:
         with file:
             file.write(content)
     except OSError:
-        with contextlib.suppress(OSError):
-            output.unlink()
-        return False
-    return True
+        try:
+            output.unlink(missing_ok=True)
+        except OSError:
+            return PART_IS_LEFT
+        return CANT_WRITE
+    return None
 
 
 def run(args: argparse.Namespace) -> int:
@@ -221,8 +229,8 @@ def run(args: argparse.Namespace) -> int:
     except DomainError as error:
         print(f"{error.message} No file was written.", file=sys.stderr)
         return 1
-    if not _write(output, template_csv(figures)):
-        print(CANT_WRITE, file=sys.stderr)
+    if reason := _write(output, template_csv(figures)):
+        print(reason, file=sys.stderr)
         return 1
 
     print(summary(figures))

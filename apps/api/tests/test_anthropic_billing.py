@@ -778,11 +778,21 @@ def test_the_script_never_repeats_what_might_be_a_sign_in(
     assert sign_in not in f"{said.out}{said.err}"
     assert "ANTHROPIC_AUTH_TOKEN" in said.err
     # Signing out cancels a token, but not a key.
-    assert "ant auth logout" in said.err
+    assert LOGOUT in said.err
     assert "deleted where it was made, such as the Claude Console" in said.err
     assert all(option in said.err for option in ("--workspace-id", "--month", "--output"))
 
 
+def test_the_profile_to_sign_out_of_is_the_documented_one() -> None:
+    guide = (Path(script.__file__).parents[1] / "docs" / "pricing.md").read_text("utf-8")
+    assert "ant auth login --profile mosaic-costs " in guide
+    assert "ant auth logout --profile mosaic-costs\n" in guide
+    for message in (script.REFUSED, script.HOLDS_A_SIGN_IN):
+        assert "mosaic-costs if you followed docs/pricing.md" in message
+
+
+# With the profile's name. Without it, the active one is signed out, which can be another.
+LOGOUT = "ant auth logout --profile <profile>"
 # Not the one in the environment, but still one.
 ANOTHER = "sk-ant-api03-another-one"
 
@@ -817,7 +827,7 @@ def test_a_sign_in_inside_a_value_is_refused_without_being_repeated(
     said = capsys.readouterr()
     assert sign_in not in f"{said.out}{said.err}"
     assert "That command holds a sign-in" in said.err
-    assert "ant auth logout" in said.err
+    assert LOGOUT in said.err
     assert "deleted where it was made, such as the Claude Console" in said.err
     # Not as the name of a file, either.
     assert (reports.asked, sorted(folder.rglob("*"))) == ([], before)
@@ -865,6 +875,23 @@ def test_a_sign_in_is_found_even_if_its_value_isnt_used(
     assert (reports.asked, list(folder.iterdir())) == ([], [])
 
 
+def _fail(*_args: object, **_options: object) -> None:
+    raise PermissionError(13, "Permission denied", "private-name.csv")
+
+
+def _fill_the_disk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let a file be made, but nothing be written to it."""
+
+    open_file = Path.open
+
+    def open_a_full_disk(path: Path, *args: Any, **options: Any) -> Any:
+        file = open_file(path, *args, **options)
+        monkeypatch.setattr(file, "write", _fail)
+        return file
+
+    monkeypatch.setattr(Path, "open", open_a_full_disk)
+
+
 @pytest.mark.parametrize("step", ["exists", "is_dir", "open", "write"])
 def test_a_file_that_cant_be_written_is_refused_without_its_name(
     step: str,
@@ -872,20 +899,10 @@ def test_a_file_that_cant_be_written_is_refused_without_its_name(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    open_file = Path.open
-
-    def fail(*_args: object, **_options: object) -> None:
-        raise PermissionError(13, "Permission denied", "private-name.csv")
-
-    def open_a_full_disk(path: Path, *args: Any, **options: Any) -> Any:
-        file = open_file(path, *args, **options)
-        monkeypatch.setattr(file, "write", fail)
-        return file
-
     if step == "write":
-        monkeypatch.setattr(Path, "open", open_a_full_disk)
+        _fill_the_disk(monkeypatch)
     else:
-        monkeypatch.setattr(Path, step, fail)
+        monkeypatch.setattr(Path, step, _fail)
     reports = Reports().add(tokens=BUSY, cents=BUSY_CENTS)
     result = _run(monkeypatch, reports, "--output", "private-name.csv")
     monkeypatch.undo()
@@ -894,8 +911,38 @@ def test_a_file_that_cant_be_written_is_refused_without_its_name(
     assert result == (1 if step in {"open", "write"} else 2)
     assert "can't be written" in said.err
     assert "private-name" not in f"{said.out}{said.err}"
-    # Half a file isn't left behind.
+    # Half a file isn't left behind, so there's no warning about one.
+    assert "may still be there" not in said.err
     assert list(folder.iterdir()) == []
+
+
+@pytest.mark.parametrize("left", [True, False], ids=["left behind", "gone already"])
+def test_part_of_a_file_that_cant_be_removed_is_never_left_without_a_word(
+    left: bool,
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    unlink = Path.unlink
+
+    def gone(path: Path, *, missing_ok: bool = False) -> None:
+        unlink(path)
+        unlink(path, missing_ok=missing_ok)
+
+    _fill_the_disk(monkeypatch)
+    monkeypatch.setattr(Path, "unlink", _fail if left else gone)
+    reports = Reports().add(tokens=BUSY, cents=BUSY_CENTS)
+    result = _run(monkeypatch, reports, "--output", "private-name.csv")
+    monkeypatch.undo()
+
+    said = capsys.readouterr()
+    assert result == 1
+    assert "private-name" not in f"{said.out}{said.err}"
+    assert [file.name for file in folder.iterdir()] == (["private-name.csv"] if left else [])
+    # It could be taken for the whole month.
+    warned = "part of it may still be there" in said.err and "don't import it" in said.err
+    assert warned is left
+    assert ("Remove it before you try again" in said.err) is left
 
 
 def test_the_script_names_its_options_when_one_is_missing(
