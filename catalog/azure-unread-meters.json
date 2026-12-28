@@ -1559,6 +1559,18 @@
       "chat-latest 10072026 opt Dz 1M Tokens",
       "chat-latest 10072026 opt Gl 1M Tokens"
     ],
+    "Azure OpenAI GPT6 Extn": [
+      "63astra LoCo Cd Inp Fl Gl 1M Tokens",
+      "63astra LoCo Cd Wr Fl Gl 1M Tokens",
+      "63astra LoCo CdWr12 Fl Gl 1M Tokens",
+      "63astra LoCo Inp Fl Gl 1M Tokens",
+      "63astra LoCo Opt Fl Gl 1M Tokens",
+      "63astra ShCo Cd Inp Fl Gl 1M Tokens",
+      "63astra ShCo Cd Wr Fl Gl 1M Tokens",
+      "63astra ShCo CdWr12 Fl Gl 1M Tokens",
+      "63astra ShCo Inp Fl Gl 1M Tokens",
+      "63astra ShCo Opt Fl Gl 1M Tokens"
+    ],
     "Azure OpenAI Media": [
       "Image 2 img Batch cd inp DZ 1M Tokens",
       "Image 2 img Batch cd inp Gl 1M Tokens",
@@ -1811,6 +1823,12 @@
       "gpt rt txt mn out rg 1215 1M Tokens",
       "gpt-live-1.1 Dz Unit",
       "gpt-live-1.1 Gl Unit",
+      "gpt-live-11 standby Dz Unit",
+      "gpt-live-11 standby Gl Unit",
+      "gpt-live-12 Dz Unit",
+      "gpt-live-12 Gl Unit",
+      "gpt-live-12 standby Dz Unit",
+      "gpt-live-12 standby Gl Unit",
       "gpt-live-transcribe Dz Unit",
       "gpt-live-transcribe Gl Unit",
       "gpt-realtime-2 Audio cd inp DZ 1M Tokens",
