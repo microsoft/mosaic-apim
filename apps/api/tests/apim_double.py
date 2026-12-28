@@ -490,6 +490,16 @@ class FakeApim:
     def seed_self_hosted(self, name: str, *, resource_id: str = RESOURCE_ID) -> None:
         self.seed(f"gateways/{name}", {"id": f"{resource_id}/gateways/{name}", "properties": {}})
 
+    def delete_self_hosted(self, name: str) -> None:
+        """Delete a gateway resource, as somebody does in the Azure portal.
+
+        Its links to APIs are its children, so this takes them too. The APIs stay. No live service
+        has shown that to this project yet.
+        """
+
+        for suffix in [key for key in self.written if f"{key}/".startswith(f"gateways/{name}/")]:
+            del self.written[suffix]
+
     def fail_once(self, path_suffix: str, status_code: int) -> None:
         self.failures[path_suffix] = status_code
 
@@ -702,6 +712,8 @@ class FakeApim:
                 405,
                 json={"Message": "The requested resource does not support http method 'GET'."},
             )
+        if f"gateways/{parts[1]}" not in self.written:
+            return httpx.Response(404, json={"error": {"message": "Gateway not found."}})
         prefix = f"{suffix}/"
         return self._collection(
             [self._written_resource(key) for key in self.written if key.startswith(prefix)]
@@ -1128,6 +1140,12 @@ class FakeApim:
             ),
             "backends": lambda: self._collection([*self._backends(), *self.extra_backends]),
             "namedValues": lambda: self._collection(self._named_values()),
+            # The settings for all APIs. A test adds them as ``written["diagnostics/<name>"]``.
+            "diagnostics": lambda: self._collection([
+                self._written_resource(key)
+                for key in sorted(self.written)
+                if key.startswith("diagnostics/")
+            ]),
             "policyFragments": lambda: self._collection(
                 [{"name": "mosaic-rate-standard", "properties": {"description": "MOSAIC"}}]
             ),

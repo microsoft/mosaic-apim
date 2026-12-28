@@ -60,7 +60,9 @@ async def test_a_gateways_api_link_is_found_in_its_list_because_azure_wont_retur
     """Azure answers 405 to a GET of one link, so asking for it that way fails every plan."""
 
     fake = FakeApim()
+    fake.seed_self_hosted("plant-edge")
     fake.seed("gateways/plant-edge/apis/Local-Chat")
+    fake.seed_self_hosted("other-edge")
     fake.seed("gateways/other-edge/apis/elsewhere")
     client = _client(fake)
 

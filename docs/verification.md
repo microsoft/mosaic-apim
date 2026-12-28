@@ -8,6 +8,7 @@
 - [Pools and US-only models that set a field](#pools-and-us-only-models-that-set-a-field)
 - [The standalone Bedrock request check](#the-standalone-bedrock-request-check)
 - [Putting a policy back](#putting-a-policy-back)
+- [A self-hosted gateway that was deleted](#a-self-hosted-gateway-that-was-deleted)
 - [Verifying a promotion](#verifying-a-promotion)
 - [Verifying a self-hosted runtime](#verifying-a-self-hosted-runtime)
 - [Entra-backed center evidence](#entra-backed-center-evidence)
@@ -239,11 +240,11 @@ Repeat for a pool and an MCP server if you use them. No live result is recorded 
 
 ## One proof run at a time
 
-Five scripts write temporary items to a real gateway: `verify_compatible_chat.py`, `verify_pool_body.py`,
-`measure_body_size.py`, `verify_policy_round_trip.py` and `verify_bedrock_request.py`. Each one first takes the
-same marker, a named value called `mosaic-proof-running` that holds the run's ID. API Management refuses to
-create it twice, so a second run of any of them stops before it writes anything, and says which run is using the
-gateway. A run without `--run` only checks for the marker.
+Seven scripts write temporary items to a real gateway: `verify_compatible_chat.py`, `verify_pool_body.py`,
+`measure_body_size.py`, `verify_keyless_sign_in.py`, `verify_policy_round_trip.py`, `verify_bedrock_request.py` and
+`verify_deleted_gateway.py`. Each one first takes the same marker, a named value called `mosaic-proof-running` that holds the run's ID. API
+Management refuses to create it twice, so a second run of any of them stops before it writes anything, and says which
+run is using the gateway. A run without `--run` only checks for the marker.
 
 - **While a run holds the marker,** no other can start, from before its first look at what's on the gateway until it
   has compared that again at the end. `verify_pool_body.py` holds it a few minutes longer, until it has read the
@@ -252,9 +253,10 @@ gateway. A run without `--run` only checks for the marker.
 - **When a run ends,** it removes its items and then the marker. If something it wrote is still there, the marker
   stays, so nothing else starts until that's cleaned up.
 - **If a run is cut off,** run the same script with the ID it printed, which the marker also holds:
-  `--remove <ID>` for `verify_compatible_chat.py` and `verify_policy_round_trip.py`, and `--cleanup <ID>` for
-  `verify_pool_body.py`, which also cleans up after `measure_body_size.py`. That works too if only the marker or
-  only the items are left. It refuses while another run holds the gateway, or if another script wrote the marker.
+  `--remove <ID>` for `verify_compatible_chat.py`, `verify_keyless_sign_in.py`, `verify_policy_round_trip.py` and
+  `verify_deleted_gateway.py`, and `--cleanup <ID>` for `verify_pool_body.py`, which also cleans up after
+  `measure_body_size.py`. That works too if only the marker or only the items are left. It refuses while
+  another run holds the gateway, or if another script wrote the marker.
   Run one cleanup at a time: two for the same ID aren't kept apart.
 - **If the marker is gone,** clean up only with the ID of the latest run that was cut off. With an older ID,
   `--remove` takes away whatever has its names, even if a later run left it.
@@ -262,9 +264,10 @@ gateway. A run without `--run` only checks for the marker.
   same time. The run then doesn't pass, and `verify_pool_body.py` doesn't count the gateway's load. If the marker
   goes in the moment between the run's last look at it and its own delete, the run may not notice, because API
   Management can answer 204 either way. The run prints what the delete was answered.
-- **Names.** `verify_pool_body.py` and `measure_body_size.py` put the ID in the name of everything they write, so
-  they remove their own items even if the marker is lost. The other two use the same names every time, so they
-  remove nothing unless the marker holds their ID. They check that before they remove anything, not between items.
+- **Names.** `verify_pool_body.py`, `measure_body_size.py` and `verify_keyless_sign_in.py` put the ID in the name of
+  everything they write, so they remove their own items even if the marker is lost. The other three use the same names
+  every time, so they remove nothing unless the marker holds their ID. They check that before they remove anything, not
+  between items.
 - **`verify_bedrock_request.py`** also puts the ID in every name, and is cleaned up with `--cleanup <ID>`. If it
   loses the marker, it doesn't count the gateway's times.
 
@@ -334,10 +337,59 @@ changes. It has to show that:
   identity's token for up to 24 hours, so a refused second exchange would end the calls;
 - a gateway that isn't in the rule gets the `502`, and nothing Anthropic said reaches the caller.
 
+`scripts\verify_keyless_sign_in.py` measures all four. **It hasn't been run**, because it needs an Anthropic
+organization. It writes up to three temporary models, calls them, and removes them:
+
+- one in front of Anthropic. **Two short messages are billed, and never more.** Signing in is free;
+- one with the same sign-in, in front of an API on the same gateway that answers with what arrived. It returns
+  the names of the headers and of the address's parameters, and only the kind and the SHA-256 of the credential,
+  so no token leaves the gateway;
+- one with a rule that doesn't cover the gateway. It's in front of that API too, so nothing is billed if the rule
+  covers the gateway after all.
+
+Each has MOSAIC's own policy, plus one header on its answers. It says which identity signed in and which token was
+used, as a SHA-256, or which step of the sign-in failed and the status Anthropic gave. What the gateway sends doesn't
+change.
+
+It needs a gateway:
+
+- on any tier but Consumption, which has no cache to keep a token in;
+- whose log settings for all APIs don't include the `Authorization` header. They would write Anthropic's token to
+  the log. The script reads those settings, refuses such a gateway, and never changes them.
+
+Before you run it, make two rules in the Claude Console with the same issuer and audience:
+
+- one that matches only the gateway's system-assigned object ID, with a token lifetime of **two minutes**. The
+  script waits for a token to expire, and doesn't wait longer than ten minutes. With one minute it can't tell when
+  the token expires, because the gateway keeps a token just as long when Anthropic doesn't say how long it lasts;
+- one that matches some other object ID. Without it, the last check counts as not run.
+
+The script takes IDs only, and no key or token:
+
+```powershell
+python scripts\verify_keyless_sign_in.py `
+  --gateway <API Management resource ID> `
+  --organization-id <organization ID> --rule-id <fdrl_...> --other-rule-id <fdrl_...> `
+  --audience <api://...> --model <Anthropic model ID> --report sign-in.json
+```
+
+Without `--run` it only reads, and says whether the gateway is ready. What it can't show counts as not run, not
+as a pass:
+
+- which identity signs in, on a gateway that has no user-assigned one;
+- signing in again with the same Entra token, if Azure gave the gateway a new one meanwhile;
+- the refusal, if the gateway got no token from Entra, or if Anthropic answered anything but `401`;
+- the first and third checks, if the gateway already held a token for that rule. Wait until that token has
+  expired, and run it again.
+
+It can't tell why Anthropic refused the second rule. After the run, check in the Claude Console, on the
+**Workload identity** page's authentication history, that the reason was the object ID.
+
 The OpenAI check needs an OpenAI organization with a provider and a mapping
 [set up for the gateway](model-endpoints.md#sign-in-to-openai-without-a-key), and calls that are billed. No
-script runs it yet. It has to show the same four things of OpenAI. OpenAI documents no setting that ends its
-token sooner than an hour, so the second sign-in takes about an hour to show. The run should also record:
+script runs it yet. It has to show the same four things about OpenAI as the Anthropic check. OpenAI documents no
+setting that ends its token sooner than an hour, so the second sign-in takes about an hour to show. The run
+should also record:
 
 - which permissions on the mapping are enough to call a model;
 - which address it used. A run against `api.openai.com` says nothing about a regional address.
@@ -751,6 +803,38 @@ gateway on the Developer tier, from 15:28 to 15:33 UTC. The three checks it had 
 **What this doesn't show.** It was one gateway on one tier. No call went through a policy that was put back,
 so this shows that API Management saves and returns the text, not how soon or how well it serves it.
 
+## A self-hosted gateway that was deleted
+
+**Not run yet.** To [unpublish from a gateway that's gone](self-hosted-gateways.md#if-the-runtime-is-gone), MOSAIC
+reads and removes the gateway's link to an API. If the gateway was also deleted from API Management, that works only
+if API Management answers that the link isn't there, instead of with an error.
+`scripts\verify_deleted_gateway.py` checks that on a real service:
+
+| Check | What has to happen once the gateway is deleted |
+| --- | --- |
+| `linkGone` | Reading the gateway's links says there are none |
+| `apiStays` | The API is still there, for MOSAIC to remove |
+| `madeAgainIsEmpty` | A new gateway with the same name has no link to the API |
+| `removalAccepted` | With that gateway deleted too, removing the link is accepted |
+
+The removal comes last. Any earlier, it would clear a link that API Management had kept, and `madeAgainIsEmpty`
+would pass when it shouldn't.
+
+It adds one self-hosted gateway and one API, both named `mosaic-proof-deleted-gateway`, and deletes them. The
+gateway is only an entry in API Management: nothing runs anywhere, and no model or API is called. It refuses to
+start if either exists, if the service isn't on the Developer tier, or while
+[another proof run](#one-proof-run-at-a-time) holds the service.
+
+Sign in with `az login` as someone who can write to the service. Without `--run`, the script only reads:
+
+```powershell
+python scripts\verify_deleted_gateway.py --gateway <api-management-resource-id>
+python scripts\verify_deleted_gateway.py --gateway <api-management-resource-id> --run --report result.json
+```
+
+If it's killed before it finishes, run it with `--remove` and the ID it printed in place of `--run`. Record the
+result here with its date.
+
 ## Policies that check a body for repeated names
 
 **The first three checks below [passed on one gateway on 24 December 2026](#pool-body-proof-2026-12-24),** and
@@ -803,7 +887,8 @@ Then it saves a pool whose models have one deployment each, exactly as MOSAIC wr
 One of those deployments always answers `429`, and its caller should get that.
 
 It uses the temporary items of `verify_pool_body.py`, holds the gateway [the same way](#one-proof-run-at-a-time),
-and removes everything at the end. No model runs, so nothing is billed for tokens.
+and removes everything at the end. It lets the gateway go before it reads the log and the load. By then the minutes
+it reads are over, so a later run can't change them. No model runs, so nothing is billed for tokens.
 
 <a id="names-check-cost-2026-12-24"></a>
 
