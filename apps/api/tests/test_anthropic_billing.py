@@ -649,7 +649,10 @@ def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def _run(monkeypatch: pytest.MonkeyPatch, reports: Reports, *options: str) -> int:
     monkeypatch.setattr(script, "client", lambda: httpx.AsyncClient(transport=reports))
-    return int(script.run(script.parse(["--workspace-id", WORKSPACE, *options])))
+    try:
+        return int(script.run(script.parse(["--workspace-id", WORKSPACE, *options])))
+    except SystemExit as stopped:
+        return int(stopped.code or 0)
 
 
 def test_the_script_writes_last_month_and_says_what_it_holds(
@@ -701,6 +704,9 @@ def test_the_script_never_replaces_a_file_and_asks_nothing_first(
         (["--workspace-id", "Default"], "starts with wrkspc_"),
         (["--output", "missing/november.csv"], "folder for that file doesn't exist"),
         (["--output", "november"], "ends in .csv"),
+        # Left out, it has a name of its own. Given as nothing, it's a mistake.
+        (["--output", ""], "ends in .csv"),
+        (["--month", ""], "a finished month, as YYYY-MM, such as 2026-11"),
     ],
 )
 def test_the_script_refuses_what_it_cant_use_before_it_asks(
@@ -731,16 +737,21 @@ def test_the_script_reads_one_variable_and_takes_no_key(
     assert reports.asked == []
 
 
+# Nothing says that this is one.
+UNKNOWN = "a-sign-in-of-another-kind"
+
+
+@pytest.mark.parametrize("sign_in", [TOKEN, UNKNOWN], ids=["Anthropic's", "unknown"])
 @pytest.mark.parametrize(
     "mistake",
     [
-        ["--token", TOKEN],
-        [f"--api-key={TOKEN}"],
-        [TOKEN],
-        ["--out", TOKEN],
-        ["--work", TOKEN],
-        [f"--help={TOKEN}"],
-        ["--month", "--output", TOKEN],
+        ["--token", "{}"],
+        ["--api-key={}"],
+        ["{}"],
+        ["--out", "{}"],
+        ["--work", "{}"],
+        ["--help={}"],
+        ["--month", "--output", "{}"],
     ],
     ids=[
         "option",
@@ -753,15 +764,22 @@ def test_the_script_reads_one_variable_and_takes_no_key(
     ],
 )
 def test_the_script_never_repeats_what_might_be_a_sign_in(
-    mistake: list[str], capsys: pytest.CaptureFixture[str]
+    mistake: list[str],
+    sign_in: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
     with pytest.raises(SystemExit) as stopped:
-        script.parse(["--workspace-id", WORKSPACE, *mistake])
+        script.parse(["--workspace-id", WORKSPACE, *(word.format(sign_in) for word in mistake)])
 
     said = capsys.readouterr()
     assert stopped.value.code == 2
-    assert TOKEN not in f"{said.out}{said.err}"
+    assert sign_in not in f"{said.out}{said.err}"
     assert "ANTHROPIC_AUTH_TOKEN" in said.err
+    # Signing out cancels a token, but not a key.
+    assert "ant auth logout" in said.err
+    assert "deleted where it was made, such as the Claude Console" in said.err
     assert all(option in said.err for option in ("--workspace-id", "--month", "--output"))
 
 
@@ -798,7 +816,9 @@ def test_a_sign_in_inside_a_value_is_refused_without_being_repeated(
 
     said = capsys.readouterr()
     assert sign_in not in f"{said.out}{said.err}"
-    assert "One of the options holds a sign-in" in said.err
+    assert "That command holds a sign-in" in said.err
+    assert "ant auth logout" in said.err
+    assert "deleted where it was made, such as the Claude Console" in said.err
     # Not as the name of a file, either.
     assert (reports.asked, sorted(folder.rglob("*"))) == ([], before)
 
@@ -811,8 +831,71 @@ def test_a_sign_in_is_found_before_the_path_is_tidied(
     reports = Reports()
 
     assert _run(monkeypatch, reports, "--output", "odd//sign/in.csv") == 2
-    assert "One of the options holds a sign-in" in capsys.readouterr().err
+    assert "That command holds a sign-in" in capsys.readouterr().err
     assert reports.asked == []
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--output", TOKEN, "--output", "report.csv"],
+        ["--month", TOKEN, "--month", MONTH],
+        ["--output", TOKEN, "--help"],
+        ["--help", TOKEN],
+    ],
+    ids=["given twice", "month given twice", "before help", "after help"],
+)
+@pytest.mark.parametrize("signed_in", [True, False], ids=["signed in", "not signed in"])
+def test_a_sign_in_is_found_even_if_its_value_isnt_used(
+    options: list[str],
+    signed_in: bool,
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    if not signed_in:
+        monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN")
+    reports = Reports().add(tokens=BUSY, cents=BUSY_CENTS)
+
+    assert _run(monkeypatch, reports, *options) == 2
+
+    said = capsys.readouterr()
+    assert "That command holds a sign-in" in said.err
+    assert TOKEN not in f"{said.out}{said.err}"
+    assert (reports.asked, list(folder.iterdir())) == ([], [])
+
+
+@pytest.mark.parametrize("step", ["exists", "is_dir", "open", "write"])
+def test_a_file_that_cant_be_written_is_refused_without_its_name(
+    step: str,
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    open_file = Path.open
+
+    def fail(*_args: object, **_options: object) -> None:
+        raise PermissionError(13, "Permission denied", "private-name.csv")
+
+    def open_a_full_disk(path: Path, *args: Any, **options: Any) -> Any:
+        file = open_file(path, *args, **options)
+        monkeypatch.setattr(file, "write", fail)
+        return file
+
+    if step == "write":
+        monkeypatch.setattr(Path, "open", open_a_full_disk)
+    else:
+        monkeypatch.setattr(Path, step, fail)
+    reports = Reports().add(tokens=BUSY, cents=BUSY_CENTS)
+    result = _run(monkeypatch, reports, "--output", "private-name.csv")
+    monkeypatch.undo()
+
+    said = capsys.readouterr()
+    assert result == (1 if step in {"open", "write"} else 2)
+    assert "can't be written" in said.err
+    assert "private-name" not in f"{said.out}{said.err}"
+    # Half a file isn't left behind.
+    assert list(folder.iterdir()) == []
 
 
 def test_the_script_names_its_options_when_one_is_missing(
