@@ -339,7 +339,7 @@ changes. It has to show that:
 `scripts\verify_keyless_sign_in.py` measures all four. **It hasn't been run**, because it needs an Anthropic
 organization. It writes up to three temporary models, calls them, and removes them:
 
-- one in front of Anthropic. **Two short messages are billed, and never more.** Signing in is free;
+- one in front of Anthropic. **It sends two short messages, which are billed.** Signing in is free;
 - one with the same sign-in, in front of an API on the same gateway that answers with what arrived. It returns
   the names of the headers and of the address's parameters, and only the kind and the SHA-256 of the credential,
   so no token leaves the gateway;
@@ -354,7 +354,12 @@ It needs a gateway:
 
 - on any tier but Consumption, which has no cache to keep a token in;
 - whose log settings for all APIs don't include the `Authorization` header. They would write Anthropic's token to
-  the log. The script reads those settings, refuses such a gateway, and never changes them.
+  the log;
+- whose own policy for all APIs only forwards a call in its backend section. MOSAIC's policy inherits that section, so
+  a retry there could send a billed message more than once.
+
+The script reads those settings and that policy before it writes anything, refuses a gateway that isn't like that, and
+never changes them.
 
 Before you run it, make two rules in the Claude Console with the same issuer and audience:
 
