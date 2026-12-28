@@ -603,6 +603,11 @@ Calls, publications and usage don't depend on that history, and it loads again a
 you need it in the meantime, go back only to an image that includes ADR 0048, or follow the
 [recovery procedure](#restore-state-only-through-a-separate-recovery-procedure).
 
+An image from before [ADR 0053](adr/0053-runtimes-that-are-gone.md) refuses to load a self-hosted gateway while it's
+reported as gone. Before going back to one, withdraw every report, and recover any run that was cut off. An unpublish
+or a recovery made while a report stood keeps what allowed it, so on the older image the run history of that model or
+MCP server doesn't load. Gateways that were never reported, and their history, aren't affected.
+
 Earlier internal-managed-group cost centers have an explicit
 [old-MVP reconfiguration boundary](development.md#cost-center-development-and-old-mvp-data), not a
 production migration or silent member copy. An old image cannot undo real Entra membership edits

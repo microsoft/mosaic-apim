@@ -212,7 +212,12 @@ from mosaic_api.services.pool_health import PoolHealthService
 from mosaic_api.services.portal_access import PortalAccessService
 from mosaic_api.services.pricing import PricingService
 from mosaic_api.services.role_budgets import RoleBudgetService
-from mosaic_api.services.runtime_usage import RuntimeUsageService, usage_sources
+from mosaic_api.services.runtime_usage import (
+    RuntimeUsageService,
+    calls_counted,
+    counted_calls,
+    usage_sources,
+)
 from mosaic_api.services.scheduled_features import ScheduledFeatureWorker
 from mosaic_api.services.self_hosted import recorded_evidence
 from mosaic_api.services.tags import TagService
@@ -527,6 +532,11 @@ def create_app(
             bootstrap_resource_id=app_settings.apim_bootstrap_resource_id,
             environment_repository=environment_repository,
             endpoint_repository=endpoint_repository,
+            counted_calls=counted_calls(rollup_repository),
+            calls_counted=calls_counted(
+                rollup_repository,
+                running=log_client is not None and app_settings.usage_rollup_enabled,
+            ),
         )
         key_vault_reader = KeyVaultSecretReader(credential)
         # Where MOSAIC keeps an API key an administrator gives it (ADR 0021). Without a vault of
@@ -628,6 +638,7 @@ def create_app(
         publishing_service = PublishingService(
             gateway_repository,
             self_hosted_evidence=recorded_evidence(gateway_repository),
+            counted_calls=counted_calls(rollup_repository),
             endpoint_repository=endpoint_repository,
             client_factory=lambda resource: ApimClient(azure_clients.arm_for(resource), resource),
             writer_factory=lambda resource: ApimWriter(azure_clients.arm_for(resource), resource),
@@ -642,6 +653,7 @@ def create_app(
         mcp_publishing_service = McpPublishingService(
             gateway_repository,
             self_hosted_evidence=recorded_evidence(gateway_repository),
+            counted_calls=counted_calls(rollup_repository),
             mcp_endpoint_repository=mcp_repository,
             entitlement_repository=entitlement_repository,
             directory_repository=repository,
