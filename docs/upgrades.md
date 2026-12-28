@@ -632,6 +632,11 @@ its records and renews nothing. A key MOSAIC made works for 12 hours at most. Af
 key on each endpoint that had **Renew automatically** on. That API takes keys of up to 512 characters, so
 a short-term key made from an AWS role doesn't fit and a long-term key does.
 
+An API from before [ADR 0056](adr/0056-openai-without-a-key.md) refuses to load an OpenAI API endpoint that
+[signs in without a key](model-endpoints.md#sign-in-to-openai-without-a-key), and one such endpoint fails the
+whole list it's in. Remove those endpoints before you go back to an older image. The models reviewed on them
+are removed too. OpenAI API endpoints with a key aren't affected.
+
 ### Restore state only through a separate recovery procedure
 
 If forward recovery cannot repair corrupted state, use the actual account's supported backup/

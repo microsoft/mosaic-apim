@@ -638,6 +638,12 @@ def assess_declared_deployment(
     if provider in {
         ModelProvider.GOOGLE_VERTEX, ModelProvider.OPENAI_COMPATIBLE, ModelProvider.OPENAI
     }:
+        if (
+            provider == ModelProvider.OPENAI
+            and sign_in is not None
+            and gateway_tier(gateway_sku) == GatewayTier.CONSUMPTION
+        ):
+            return DeploymentFit(DeploymentCapability.CHAT, None, NO_CACHE_MESSAGE)
         return DeploymentFit(
             DeploymentCapability.CHAT,
             ApiShape(shape) if shape_fits_provider(shape, provider) else None,
