@@ -639,7 +639,7 @@ own two APIs, removes everything, and compares the gateway's other items before 
 | --- | --- | --- |
 | The same answers | Every request the offline tests send gets the same answer from both checks, and no refused one reaches the backend | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
 | Odd bodies | 12 bodies get the expected answer, the same one as before: among them an empty one, one with text after the request, and one with a byte-order mark. How API Management reads those isn't documented | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
-| What is recorded | The gateway's log has `p=0` or `p=1` for each accepted call, as expected, and nothing for a refused one | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
+| What is recorded | The gateway's log has the expected one of `p=0` and `p=1` for each accepted call, and nothing for a refused one | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24), except which of the two for four odd bodies |
 | Nothing else changes | Every accepted body arrives character for character | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
 | A large body | Bodies of 256 KB, 1 MB and 10 MB arrive and are recorded correctly, with the gateway's own time for both checks | Arrival and recording: [confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24). **Time: not measured** for this version |
 | The usage query | The workspace runs MOSAIC's query over these calls, and its rule gives the right answer on made-up ones | [Confirmed, 24 December 2026](#bedrock-request-proof-2026-12-24) |
@@ -665,7 +665,7 @@ The policy was the whole one MOSAIC writes for Azure Commercial, with the
 | The policy is accepted | API Management saved the fragment and the API policy |
 | The same answers | 27 requests were accepted and 30 refused by both checks, each with the expected answer. None of the 30 reached the backend |
 | Odd bodies | All 12 got the expected answer, the same from both checks. One that starts with a byte-order mark was accepted, so the check for repeated names doesn't refuse it |
-| What is recorded | The log had all 156 calls, each with the status the caller got. 13 requests were recorded as `p=1` and 14 as `p=0`, as expected. A refused call recorded nothing |
+| What is recorded | The log had all 156 calls, each with the status the caller got. Of the 27 accepted requests, 13 were recorded as `p=1` and 14 as `p=0`, each as expected, and so was every large body. For the four odd bodies that were accepted, the script checked only that the value was one of the two. A refused call recorded nothing |
 | Nothing else changes | All 54 accepted bodies arrived character for character |
 | A large body | Bodies of 256 KB, 1 MB and 10 MB arrived and were recorded correctly. **The gateway's own time wasn't measured:** the log had no time for some of these calls, so the script reports this check as `notRun` |
 | The usage query | The workspace ran the rollup's whole query and counted all 41 calls that were let through. On eight made-up calls, the rule picked the right two and added up their tokens |
@@ -677,8 +677,10 @@ changed. The run held the gateway throughout, and its marker's delete was answer
 
 - **How long the gateway takes over a large body** with both checks in the policy. No run has measured that. The 0.09
   seconds of an [earlier run](#bedrock-request-earlier-2026-12-24) is for the policy without the check for repeated
-  names. That check was [timed on its own](#names-check-cost-2026-12-24) the same day, in a pool's policy. The report
-  here doesn't say which calls had no time in the log, or why.
+  names. That check was [timed on its own](#names-check-cost-2026-12-24) the same day, in a pool's policy. This run's
+  report doesn't say which calls had no time in the log, or why. The script has since been changed to say which.
+- **Which value was recorded for an odd body,** such as the one with a byte-order mark. The script has compared those
+  too since this run.
 - **What a caller gets when the gateway itself fails to read a body,** for example because it's out of memory. This
   check refuses the call with `400`, as it did before and as several other checks do. The check for repeated names
   answers `500` and logs where it stopped. The others are to do the same in a later change.
