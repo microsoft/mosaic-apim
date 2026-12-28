@@ -3,6 +3,7 @@ import json
 import unittest
 from unittest.mock import Mock, call, patch
 
+import scripts.tests  # noqa: F401 - keeps these tests on this computer
 from scripts.federal_demo.jobs import verify_wrong_client
 from scripts.federal_demo.operator import OperationError, Operator
 

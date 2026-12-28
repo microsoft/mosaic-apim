@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+import scripts.tests  # noqa: F401 - keeps these tests on this computer
+
 ROOT = Path(__file__).resolve().parents[2]
 
 

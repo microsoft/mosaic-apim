@@ -1,5 +1,6 @@
 import unittest
 
+import scripts.tests  # noqa: F401 - keeps these tests on this computer
 from scripts.screenshots.selectors import grant_option_matches
 
 
