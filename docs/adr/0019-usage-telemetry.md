@@ -351,15 +351,29 @@ the tokens of calls the model never served. For the same reason it can't be "nev
   never counted.
 - **The numbers are for the gateway's whole day.** Token counts lost for one API and gained for another on the same
   day can hide each other.
-- **Days already rolled up are compared by what they hold.** One from before the amendment of 2 October counted every
-  call with token counts, so its number is right. One rolled up since then, and before this change, doesn't say how many
+- **How many calls have token counts is a summary of its own**, with the dimension `tokenRows`, for each day that has
+  any. It counts a call whose log has a prompt, completion or total count, whether or not MOSAIC counts its tokens. No
+  view reads it, and months don't add it up. As a figure in the documents that exist, it would have made an earlier
+  version refuse them. An earlier version never asks for a dimension it doesn't know.
+- **A day holds the larger of that number and the calls its total counts tokens for.** A day's summaries are written one
+  at a time, so a failed write can leave either of them a read behind. Both are counts of calls that a whole log still
+  shows. So a whole log is never refused, and the next read puts both right. They're never added up.
+- **The two are always written together.** Each expires a set time after it was last written, and the number has to last
+  as long as the total it protects.
+- **A day already rolled up has only its total.** One from before the amendment of 2 October counted every call with
+  token counts, so that's the right number. One rolled up since then, and before this change, doesn't say how many
   calls it left out. It can lose the token counts of that many calls without the re-read noticing. A backfill
   made while its logs are still whole records the number.
-- **How many calls were left out is a summary of its own**, with the dimension `uncountedTokens`, for each day that has
-  any. No view reads it, and months don't add it up. As a figure in the documents that exist, it would have made an
-  earlier version refuse them. An earlier version never asks for a dimension it doesn't know.
-- **A month still compares only its calls.** It's the sum of its days, so it loses no tokens that they keep, and it
-  has to go down when one of them is corrected.
+- **A month is kept when a refold finds fewer calls, or when its days hold token counts for fewer calls than it counts
+  tokens for.** Months are kept for good. Days are kept for 400 days by default, and a backfill can go back 730. So one
+  can write an expired day anew from a log that has every call and no token counts.
+- **That never stops a correction.** A correction changes which calls' tokens are counted, not how many calls have
+  token counts, and a day before yesterday never holds fewer of those than before. The month keeps no number of its own.
+  An earlier version drops a day's number when it reads that day again, and a month that kept one could then never
+  change. There's one exception. A version without the number may have corrected a day, then failed before it added up
+  the month. That month keeps the old tokens until a backfill reads the day from a whole log.
+- **A month can't see a call whose log has no total.** It counts only calls whose log says one. Its days do see such a
+  call, for as long as they're kept.
 - **A self-hosted gateway's rule is as it was.**
 - **Confirm it live.** The query's new column has been tested only against a stand-in for Log Analytics, not yet on a
   workspace.

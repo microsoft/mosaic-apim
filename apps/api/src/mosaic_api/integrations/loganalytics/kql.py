@@ -255,11 +255,11 @@ def calls_query(window: QueryWindow, apis: Iterable[str], pool_apis: Iterable[st
 
     Refused calls are left to :func:`denials_query`. 429 is a rate limit, and a 403 raised by a
     token-limit or quota policy is a spent quota. Tokens count only for calls the model deployment
-    served, and those of calls that couldn't use prompt caching are also added up apart. Any other
-    call that has token counts is only counted, as ``uncounted``, so that a later read can tell a
-    log that lost rows from one MOSAIC counts differently. A model call an MCP server's application
-    made also says which MCP call it served; see :func:`_on_behalf_columns`. Calls to the
-    ``pool_apis`` are also grouped by the backend that served them.
+    served, and those of calls that couldn't use prompt caching are also added up apart. Every call
+    that has any token count, served or not, is counted in ``tokenRows``, so that a later read can
+    tell a log that lost rows from one MOSAIC counts differently. A model call an MCP server's
+    application made also says which MCP call it served; see :func:`_on_behalf_columns`. Calls to
+    the ``pool_apis`` are also grouped by the backend that served them.
     """
 
     pool_let, pool_columns = _pool_backends(pool_apis)
@@ -272,7 +272,8 @@ def calls_query(window: QueryWindow, apis: Iterable[str], pool_apis: Iterable[st
         + f"""gatewayRows
 | where isempty(reason)
 | join kind=leftouter llmRows on CorrelationId
-| extend hasTokenRow = isnotnull(totalTokens)
+| extend hasTokenRow = isnotnull(promptTokens) or isnotnull(completionTokens)
+    or isnotnull(totalTokens)
 {_SERVED_TOKENS}{_ATTRIBUTION_KEYS}{_CACHE_FREE}{_on_behalf_columns()}{pool_columns}\
 | extend status = case(
     ResponseCode == 429, "throttled",
@@ -291,7 +292,7 @@ def calls_query(window: QueryWindow, apis: Iterable[str], pool_apis: Iterable[st
     keyRequests = countif(isnotempty(subscription)),
     inferredRequests = countif(s in ("inferred", "ignored")),
     metered = countif(isnotnull(totalTokens)),
-    uncounted = countif(hasTokenRow and isnull(totalTokens)),
+    tokenRows = countif(hasTokenRow),
     promptTokens = sum(promptTokens),
     completionTokens = sum(completionTokens),
     totalTokens = sum(totalTokens),

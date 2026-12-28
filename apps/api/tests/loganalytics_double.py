@@ -58,9 +58,11 @@ _CACHE_FREE_COLUMNS = {
 }
 
 
-# How a query marks a call whose LLM log row has token counts, and counts the ones it leaves out.
-_TOKEN_ROW = re.compile(r"\|\s*extend\s+hasTokenRow\s*=\s*isnotnull\(\s*totalTokens\s*\)")
-_UNCOUNTED = "uncounted = countif(hasTokenRow and isnull(totalTokens))"
+# How a query marks a call whose LLM log row has any of these counts, and counts such calls.
+_TOKEN_ROW = re.compile(
+    r"\|\s*extend\s+hasTokenRow\s*=\s*(isnotnull\(\w+\)(?:\s+or\s+isnotnull\(\w+\))*)\s*\n"
+)
+_TOKEN_ROWS = "tokenRows = countif(hasTokenRow)"
 
 
 def _finds_cache_free(query: str) -> bool:
@@ -76,19 +78,17 @@ def served_gate_span(query: str) -> tuple[int, int] | None:
     return match.span() if match else None
 
 
-def _finds_uncounted(query: str) -> bool:
-    """Whether ``query`` counts the calls whose tokens it leaves out.
+def token_row_columns(query: str) -> frozenset[str]:
+    """The token counts any one of which makes ``query`` count a call in its token rows.
 
-    It has to mark a call's token row before it blanks the counts, or it would find none.
+    It has to mark a call before it blanks the counts of those the model didn't serve, or it would
+    miss them.
     """
 
     marked, served = _TOKEN_ROW.search(query), served_gate_span(query)
-    return (
-        marked is not None
-        and served is not None
-        and marked.end() <= served[0]
-        and _UNCOUNTED in query
-    )
+    if marked is None or served is None or marked.end() > served[0] or _TOKEN_ROWS not in query:
+        return frozenset()
+    return frozenset(re.findall(r"isnotnull\((\w+)\)", marked.group(1)))
 
 
 def token_gate_span(query: str, column: str) -> tuple[int, int] | None:
@@ -156,6 +156,8 @@ class GatewayCall:
     last_error_source: str = ""
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    # Whether its LLM log row says the total too, or only the counts above.
+    total_logged: bool = True
     deployment: str | None = None
     model: str | None = None
     # The API Management backend that served the call, and the URL it forwarded to.
@@ -165,8 +167,23 @@ class GatewayCall:
     attempts: list[PoolAttempt] = field(default_factory=list)
 
     @property
+    def has_token_row(self) -> bool:
+        return self.prompt_tokens is not None or self.completion_tokens is not None
+
+    @property
+    def logged(self) -> frozenset[str]:
+        """The counts its LLM log row has, whether or not a query reads them."""
+
+        counts = {
+            "promptTokens": self.prompt_tokens,
+            "completionTokens": self.completion_tokens,
+            "totalTokens": self.total_tokens,
+        }
+        return frozenset(name for name, count in counts.items() if count is not None)
+
+    @property
     def total_tokens(self) -> int | None:
-        if self.prompt_tokens is None and self.completion_tokens is None:
+        if not self.has_token_row or not self.total_logged:
             return None
         return (self.prompt_tokens or 0) + (self.completion_tokens or 0)
 
@@ -305,7 +322,7 @@ class FakeLogs:
             self._mcp_calls(window_start, window_end, apis),
             set(json.loads(pools.group(1))) if pools else None,
             cache_free=_finds_cache_free(query),
-            uncounted=_finds_uncounted(query),
+            token_rows=token_row_columns(query),
         )
 
     def _mcp_calls(
@@ -353,7 +370,7 @@ class FakeLogs:
                     "lastSeen": max(call.time for call in recent),
                 }
             )
-        metered = [call for call in recent if call.total_tokens is not None]
+        metered = [call for call in recent if call.has_token_row]
         if metered:
             rows.append(
                 {
@@ -410,7 +427,7 @@ class FakeLogs:
         pools: set[str] | None = None,
         *,
         cache_free: bool = False,
-        uncounted: bool = False,
+        token_rows: frozenset[str] = frozenset(),
     ) -> list[Row]:
         groups: dict[tuple[Any, ...], list[GatewayCall]] = defaultdict(list)
         for call in calls:
@@ -424,8 +441,8 @@ class FakeLogs:
                 call.tags if call.traced else "",
                 call.api.casefold(),
                 call.subscription.casefold(),
-                call.deployment if call.total_tokens is not None else None,
-                call.model if call.total_tokens is not None else None,
+                call.deployment if call.has_token_row else None,
+                call.model if call.has_token_row else None,
                 *self._on_behalf(call, mcp_calls or {}),
                 _backend(call, pools) if pools is not None else None,
             )
@@ -496,11 +513,7 @@ class FakeLogs:
                         1 for call in members if call.source in {"inferred", "ignored"}
                     ),
                     "metered": sum(1 for _, _, total in tokens if total is not None),
-                    "uncounted": sum(
-                        1
-                        for call, (_, _, total) in zip(members, tokens, strict=True)
-                        if uncounted and call.total_tokens is not None and total is None
-                    ),
+                    "tokenRows": sum(1 for call in members if call.logged & token_rows),
                     "promptTokens": _sum(prompt for prompt, _, _ in tokens),
                     "completionTokens": _sum(completion for _, completion, _ in tokens),
                     "totalTokens": _sum(total for _, _, total in tokens),

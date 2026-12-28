@@ -580,11 +580,12 @@ image from before that refuses the usage records that hold a count.
 
 The rule that
 [keeps a day whose token counts are gone](adr/0019-usage-telemetry.md#amendment-2026-12-28-a-day-whose-token-counts-are-gone-keeps-them)
-adds nothing that an older image refuses. The number it needs is in a record of its own, which an older image
-never asks for. But an older image compares only calls, so:
+adds nothing that an older image refuses. The number it needs, of calls that have token counts, is in a daily
+record of its own, which an older image never asks for. But an older image compares only calls, so:
 
 - **Don't run a Backfill on it for days whose token counts the workspace may have deleted.** If it still has the
-  calls, the older image puts zeros in place of those days' tokens, for every model.
+  calls, the older image puts zeros in place of those days' tokens, for every model, and takes them out of the
+  month too.
 - **It drops the number from each day it reads again.** After the next upgrade, the rollup records it again for
   today and yesterday. A backfill does that for older days, while the workspace still holds their logs.
 

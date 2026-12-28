@@ -85,10 +85,10 @@ SummaryPeriod = Literal["day", "month"]
 # - `tag`: `{link}:{linkKey}|{tag}|{value}`, a grant's calls whose trace recorded that value of a
 #   tag read from the caller's token. It names no caller, so a rollup never ties a value to a
 #   person. A call with several tags counts once under each. See ADR 0048;
-# - `uncountedTokens`: how many of a managed gateway's calls had token counts in the LLM log that
-#   MOSAIC leaves out, because the model didn't serve them. It's kept by day only, for the rollup
-#   to compare, and no view reads it. It's a dimension rather than a figure in the others so that an
-#   earlier version, which refuses a figure it doesn't know, still loads every one of those.
+# - `tokenRows`: how many of a managed gateway's calls had any token count in the LLM log, whether
+#   or not MOSAIC counts it. It's kept by day only, for the rollup to compare, and no view reads it.
+#   It's a dimension rather than a figure in the others so that an earlier version, which refuses a
+#   figure it doesn't know, still loads every one of those.
 SummaryDimension = Literal[
     "total",
     "caller",
@@ -103,7 +103,7 @@ SummaryDimension = Literal[
     "onBehalf",
     "onBehalfUnresolved",
     "tag",
-    "uncountedTokens",
+    "tokenRows",
 ]
 SUMMARY_DIMENSIONS: tuple[SummaryDimension, ...] = (
     "total",
@@ -119,11 +119,11 @@ SUMMARY_DIMENSIONS: tuple[SummaryDimension, ...] = (
     "onBehalf",
     "onBehalfUnresolved",
     "tag",
-    "uncountedTokens",
+    "tokenRows",
 )
 # The dimensions a month adds up from its days.
 MONTH_DIMENSIONS: tuple[SummaryDimension, ...] = tuple(
-    dimension for dimension in SUMMARY_DIMENSIONS if dimension != "uncountedTokens"
+    dimension for dimension in SUMMARY_DIMENSIONS if dimension != "tokenRows"
 )
 # Why a model call that named an MCP call wasn't attributed to that call's caller:
 #

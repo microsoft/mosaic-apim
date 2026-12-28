@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -24,6 +24,7 @@ from mosaic_api.domain import (
     new_id,
     utc_now,
 )
+from mosaic_api.errors import DomainError
 from mosaic_api.integrations.loganalytics import Row
 from mosaic_api.repositories.memory import InMemoryDirectoryRepository
 from mosaic_api.repositories.memory_entitlements import InMemoryEntitlementRepository
@@ -42,8 +43,10 @@ from mosaic_api.usage_telemetry import (
     LATENCY_BUCKET_COUNT,
     SummaryDimension,
     SummaryPeriod,
+    UsageFact,
     UsageMetrics,
     UsageRollupState,
+    UsageSummary,
     iso_day,
     subscription_attribution_key,
     usage_rollup_state_id,
@@ -1047,6 +1050,9 @@ async def test_a_backfill_takes_refused_calls_tokens_out_of_days_already_rolled_
     assert (whole.requests, whole.throttled, whole.total_tokens) == (2, 1, 15)
 
 
+COUNT: SummaryDimension = "tokenRows"
+
+
 async def _read_again(harness: RollupHarness) -> None:
     await harness.service.request_backfill(Actor(object_id=ALICE, tenant_id=TENANT), GATEWAY, 7)
     await harness.run_until_done()
@@ -1072,10 +1078,10 @@ async def _old_day_and_month(harness: RollupHarness) -> list[tuple[int, int, int
     return [(item.requests, item.metered_requests, item.total_tokens) for item in totals]
 
 
-def _keep_no_count_of_uncounted_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
-    """As a version that didn't keep how many calls had tokens it leaves out."""
+def _keep_no_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As a version that didn't keep how many calls had token counts."""
 
-    monkeypatch.setattr(loganalytics_double, "_finds_uncounted", lambda _query: False)
+    monkeypatch.setattr(loganalytics_double, "token_row_columns", lambda _query: frozenset())
 
 
 @pytest.mark.parametrize("counted", [True, False], ids=["since the count", "before the count"])
@@ -1086,7 +1092,7 @@ async def test_a_backfill_keeps_a_day_whose_token_logs_are_gone(
     calls = [_call(age=3), _call(age=3, second=1), _refused(age=3, second=2)]
     harness.logs.calls = list(calls)
     if not counted:
-        _keep_no_count_of_uncounted_tokens(monkeypatch)
+        _keep_no_count(monkeypatch)
     await harness.run_until_done()
     monkeypatch.undo()
     assert await _old_day_and_month(harness) == [(3, 2, 30), (3, 2, 30)]
@@ -1109,8 +1115,8 @@ async def test_a_backfill_keeps_a_day_that_lost_some_of_its_token_logs(
     harness.logs.calls = list(calls)
     await harness.run_until_done()
 
-    # Two calls still have a row, which is as many as the day counted tokens for. The refused
-    # call's row, counted apart, is what shows that one is missing.
+    # Two calls still have a row, which is as many as the day counted tokens for. It takes a count
+    # that has the refused call too to show that one is missing.
     calls[0].prompt_tokens = calls[0].completion_tokens = None
     await _read_again(harness)
 
@@ -1149,7 +1155,195 @@ async def test_a_day_that_gained_calls_but_lost_token_logs_is_kept(
     assert await _old_day_and_month(harness) == [(2, 2, 30), (2, 2, 30)]
 
 
-async def test_the_count_of_uncounted_tokens_changes_no_other_document(
+async def test_a_backfill_keeps_a_day_that_lost_a_call_logged_without_its_total(
+    harness: RollupHarness,
+) -> None:
+    """Such a call's prompt and completion tokens are counted, so losing its row loses them."""
+
+    await harness.seed()
+    partial = _call(age=3, second=1)
+    partial.total_logged = False
+    harness.logs.calls = [_call(age=3), partial]
+    await harness.run_until_done()
+    held = _stored(harness)
+    day = iso_day(TODAY - timedelta(days=3))
+    [total] = (await harness.entries("total", day)).values()
+    assert (total.metered_requests, total.prompt_tokens, total.completion_tokens) == (1, 20, 10)
+
+    partial.prompt_tokens = partial.completion_tokens = None
+    await _read_again(harness)
+
+    assert _stored(harness) == held
+
+
+async def _fail_to_write(
+    harness: RollupHarness, monkeypatch: pytest.MonkeyPatch, unwritten: SummaryDimension
+) -> None:
+    """Start a backfill that saves every changed document of a day but one."""
+
+    write = harness.rollups.upsert_rollups
+
+    async def fail_one(items: Sequence[UsageFact | UsageSummary]) -> None:
+        missed = [item for item in items if getattr(item, "dimension", None) == unwritten]
+        await write([item for item in items if item not in missed])
+        if missed:
+            raise DomainError("One summary couldn't be written")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(harness.rollups, "upsert_rollups", fail_one)
+        await harness.service.request_backfill(
+            Actor(object_id=ALICE, tenant_id=TENANT), GATEWAY, 7
+        )
+        [state] = await harness.service.run_cycle()
+    assert state.last_error == "One summary couldn't be written"
+
+
+@pytest.mark.parametrize("unwritten", ["total", COUNT])
+async def test_a_day_whose_correction_was_half_written_heals_at_the_next_read(
+    harness: RollupHarness, monkeypatch: pytest.MonkeyPatch, unwritten: SummaryDimension
+) -> None:
+    """The day's summaries are written one by one, so one can be saved and the other not."""
+
+    await harness.seed()
+    harness.logs.calls = [_call(age=3), _call(age=3, second=1), _refused(age=3, second=2)]
+    # Rolled up before MOSAIC left any call's tokens out, or kept how many calls had them.
+    with monkeypatch.context() as earlier:
+        earlier.setattr(loganalytics_double, "served_only", lambda _query: frozenset())
+        _keep_no_count(earlier)
+        await harness.run_until_done()
+    assert await _old_day_and_month(harness) == [(3, 3, 41), (3, 3, 41)]
+
+    await _fail_to_write(harness, monkeypatch, unwritten)
+    await harness.run_until_done()
+
+    assert await _old_day_and_month(harness) == [(3, 2, 30), (3, 2, 30)]
+
+
+async def test_a_days_total_written_without_its_new_count_still_protects_it(
+    harness: RollupHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await harness.seed()
+    late = _call(age=3, second=1, prompt_tokens=None, completion_tokens=None)
+    harness.logs.calls = [_call(age=3), late]
+    await harness.run_until_done()
+    late.prompt_tokens, late.completion_tokens = 10, 5
+    await _fail_to_write(harness, monkeypatch, COUNT)
+    assert (await _old_day_and_month(harness))[0] == (2, 2, 30)
+
+    # The day's own count still says one call. The log then loses a row, so it has one too.
+    late.prompt_tokens = late.completion_tokens = None
+    await harness.run_until_done()
+
+    assert await _old_day_and_month(harness) == [(2, 2, 30), (2, 2, 30)]
+
+
+async def test_a_days_total_and_its_count_are_always_written_together(
+    harness: RollupHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each expires a set time after it was last written, and one is no use without the other."""
+
+    await harness.seed()
+    served = _call(age=3)
+    refused = _refused(age=3, second=1)
+    refused.prompt_tokens = refused.completion_tokens = None
+    harness.logs.calls = [served, refused]
+    await harness.run_until_done()
+    write = harness.rollups.upsert_rollups
+    written: list[str] = []
+
+    async def note(items: Sequence[UsageFact | UsageSummary]) -> None:
+        written.extend(
+            item.dimension
+            for item in items
+            if isinstance(item, UsageSummary) and item.period == "day"
+        )
+        await write(items)
+
+    monkeypatch.setattr(harness.rollups, "upsert_rollups", note)
+
+    # The total changes and the number of calls with token counts doesn't.
+    served.prompt_tokens = 12
+    await _read_again(harness)
+    assert {"total", COUNT} <= set(written)
+
+    # The number changes and the total doesn't.
+    written.clear()
+    refused.prompt_tokens, refused.completion_tokens = 11, 0
+    await _read_again(harness)
+    assert sorted(written) == sorted(["total", COUNT])
+
+    written.clear()
+    await _read_again(harness)
+    assert written == []
+
+
+async def _expire_days(harness: RollupHarness) -> None:
+    """Every daily document reaches its retention. Months are kept for good."""
+
+    expired = [
+        item.id
+        for item in (*harness.rollups._facts.values(), *harness.rollups._summaries.values())
+        if isinstance(item, UsageFact) or item.period == "day"
+    ]
+    await harness.rollups.delete_rollups(TENANT, expired)
+
+
+async def test_a_backfill_past_the_days_retention_keeps_the_months_tokens(
+    harness: RollupHarness,
+) -> None:
+    await harness.seed()
+    calls = [_call(age=3), _call(age=4), _refused(age=4, second=1)]
+    harness.logs.calls = list(calls)
+    await harness.run_until_done()
+    month = iso_day(TODAY.replace(day=1))
+    held = await harness.entries("total", month, period="month")
+    assert (held[""].requests, held[""].total_tokens) == (3, 30)
+    await _expire_days(harness)
+
+    # The workspace still has every call, and none of their token counts.
+    for call in calls:
+        call.prompt_tokens = call.completion_tokens = None
+    await _read_again(harness)
+
+    assert await harness.entries("total", month, period="month") == held
+
+    # Losing the token counts of only one of its days is no different.
+    calls[0].prompt_tokens, calls[0].completion_tokens = 10, 5
+    await _read_again(harness)
+    assert await harness.entries("total", month, period="month") == held
+
+    # Once they're all there, the month is the sum of its days again.
+    calls[1].prompt_tokens, calls[1].completion_tokens = 20, 5
+    await _read_again(harness)
+    [whole] = (await harness.entries("total", month, period="month")).values()
+    assert (whole.requests, whole.metered_requests, whole.total_tokens) == (3, 2, 40)
+
+
+async def test_a_correction_still_lands_in_a_day_and_its_month(
+    harness: RollupHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await harness.seed()
+    harness.logs.calls = [_call(age=3), _refused(age=3, second=1), _call(age=4)]
+    # Rolled up before MOSAIC left any call's tokens out, or kept how many calls had them.
+    with monkeypatch.context() as earlier:
+        earlier.setattr(loganalytics_double, "served_only", lambda _query: frozenset())
+        _keep_no_count(earlier)
+        await harness.run_until_done()
+    assert await _old_day_and_month(harness) == [(2, 2, 26), (3, 3, 41)]
+
+    await _read_again(harness)
+    assert await _old_day_and_month(harness) == [(2, 1, 15), (3, 2, 30)]
+
+    # An earlier version deletes the numbers of days it reads again. That holds nothing back.
+    counts = [item.id for item in harness.rollups._summaries.values() if item.dimension == COUNT]
+    assert counts
+    await harness.rollups.delete_rollups(TENANT, counts)
+    harness.logs.calls[0].prompt_tokens = 12
+    await _read_again(harness)
+    assert await _old_day_and_month(harness) == [(2, 1, 17), (3, 2, 32)]
+
+
+async def test_the_count_of_token_rows_changes_no_other_document(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An earlier version reads the same documents, and never asks for the one that's new."""
@@ -1160,16 +1354,16 @@ async def test_the_count_of_uncounted_tokens_changes_no_other_document(
         harness.logs.calls = [
             _call(),
             _refused(second=1),
-            # The deployment failed it, so its row isn't counted either.
+            # The deployment failed it, so its tokens aren't counted either.
             _call(second=2, response_code=503, backend_code=503),
-            # A day whose rows are all counted keeps no count.
-            _call(age=1),
+            # A day none of whose calls has token counts keeps no count.
+            _call(age=1, prompt_tokens=None, completion_tokens=None),
         ]
         await harness.run_until_done()
         return harness
 
     since = await rolled_up()
-    _keep_no_count_of_uncounted_tokens(monkeypatch)
+    _keep_no_count(monkeypatch)
     before = await rolled_up()
 
     now, then = _stored(since), _stored(before)
@@ -1178,12 +1372,12 @@ async def test_the_count_of_uncounted_tokens_changes_no_other_document(
         item for item in since.rollups._summaries.values() if item.id not in then
     ]
     assert (added.dimension, added.period, added.period_start) == (
-        "uncountedTokens",
+        COUNT,
         "day",
         iso_day(TODAY),
     )
     assert [(entry.key, entry.metrics) for entry in added.entries] == [
-        ("", UsageMetrics(requests=2))
+        ("", UsageMetrics(requests=3))
     ]
 
 

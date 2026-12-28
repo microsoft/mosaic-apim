@@ -270,8 +270,10 @@ own, so they can be gone while the calls are still there. A day that's kept gain
 re-read either, such as a call that was logged late. Otherwise the re-read replaces the day, even
 with fewer tokens. For a self-hosted gateway, whose tokens arrive apart from its calls, a day is also
 kept if its tokens, or any one grant's figures, would go down. A month is kept if its calls would go
-down. This makes a backfill safe to run at any time, and useful after a fix. For example, once a
-grant's subscription is recorded, a backfill links the calls its key made before, which the
+down, or if its days have token counts for fewer calls than the month was added up from. That can
+happen once its days have expired and a backfill reads them again from logs that have lost their
+token counts. This makes a backfill safe to run at any time, and useful after a fix. For example,
+once a grant's subscription is recorded, a backfill links the calls its key made before, which the
 **Unattributed** tab listed under **Unknown key**. Calls linked by their trace don't need a backfill.
 Days rolled up before MOSAIC stopped counting tokens for calls the model never served keep those
 tokens until they're read again: today and yesterday at the next rollup, and older days with a
