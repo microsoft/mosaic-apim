@@ -248,7 +248,8 @@ run is using the gateway. A run without `--run` only checks for the marker.
 
 - **While a run holds the marker,** no other can start, from before its first look at what's on the gateway until it
   has compared that again at the end. `verify_pool_body.py` holds it a few minutes longer, until it has read the
-  gateway's load, so that no other run's load is in the result.
+  gateway's load, so that no other run's load is in the result. `verify_keyless_sign_in.py --provider openAi` holds
+  it for [over an hour](#keyless-sign-in-to-openai).
 - **Earlier versions of these scripts don't take the marker,** so don't run one next to a current one.
 - **When a run ends,** it removes its items and then the marker. If something it wrote is still there, the marker
   stays, so nothing else starts until that's cleaned up.
@@ -356,11 +357,17 @@ It needs a gateway:
 - on any tier but Consumption, which has no cache to keep a token in;
 - whose log settings for all APIs don't include the `Authorization` header. They would write Anthropic's token to
   the log;
-- whose own policy for all APIs only forwards a call in its backend section. MOSAIC's policy inherits that section, so
-  a retry there could send a billed message more than once.
+- whose own policy for all APIs only forwards a call in its backend section, and doesn't follow redirects.
+  MOSAIC's policy inherits that section. A retry there could send a billed message more than once. So could a
+  redirect, and the gateway's token would go with it. The script takes `follow-redirects` left out or set to
+  `false`, and refuses anything else, an expression included.
 
 The script reads those settings and that policy before it writes anything, refuses a gateway that isn't like that, and
 never changes them.
+
+Pick a model that doesn't think unless it's asked to, such as Claude Haiku 4.5. The newer ones think by default, and
+one may use up its 16 output tokens before it writes any text. The first message then counts as not run, not as
+answered.
 
 Before you run it, make two rules in the Claude Console with the same issuer and audience:
 
@@ -385,21 +392,91 @@ as a pass:
 - signing in again with the same Entra token, if Azure gave the gateway a new one meanwhile;
 - the refusal, if the gateway got no token from Entra, or if Anthropic answered anything but `401`;
 - the first and third checks, if the gateway already held a token for that rule. Wait until that token has
-  expired, and run it again.
+  expired, and run it again;
+- the first and third checks, if the first message came back without text. The report says why it ended, and how many
+  tokens went to thinking;
+- signing in again, if the first message got no answer, or if the script can't tell when the last token expires. That
+  happens when an answer is lost on the way. The script then doesn't wait or send the second message.
+
+The script waits for the last token that the gateway got, not for the first. Anthropic gives a shorter one when the
+Entra token has little time left, and the gateway may get a longer one a moment later.
 
 It can't tell why Anthropic refused the second rule. After the run, check in the Claude Console, on the
 **Workload identity** page's authentication history, that the reason was the object ID.
 
-The OpenAI check needs an OpenAI organization with a provider and a mapping
-[set up for the gateway](model-endpoints.md#sign-in-to-openai-without-a-key), and calls that are billed. No
-script runs it yet. It has to show the same four things about OpenAI as the Anthropic check. OpenAI documents no
-setting that ends its token sooner than an hour, so the second sign-in takes about an hour to show. The run
-should also record:
-
-- which permissions on the mapping are enough to call a model;
-- which address it used. A run against `api.openai.com` says nothing about a regional address.
-
 [Self-hosted vLLM and NVIDIA NIM servers](#self-hosted-model-servers) have checks of their own.
+
+### Keyless sign-in to OpenAI
+
+The OpenAI check has to show the same four things about OpenAI. `scripts\verify_keyless_sign_in.py --provider openAi`
+measures them the same way. **It hasn't been run**, because it needs an OpenAI organization with a provider and a
+mapping [set up for the gateway](model-endpoints.md#sign-in-to-openai-without-a-key), and calls that are billed.
+
+**What a run does:**
+
+| | |
+| --- | --- |
+| Writes | The marker, one API that answers with what arrived, and up to three temporary models. It removes them all |
+| Calls | The temporary models, six to fifteen times once they're served. From the gateway: Entra and `auth.openai.com`, usually three or four times, and OpenAI's Chat Completions **twice** |
+| Bills | Those two chat calls, with at most 16 output tokens each. OpenAI's guide and reference mention no charge for signing in |
+| Holds the gateway | **65 to 75 minutes**, about 60 of them waiting. No other proof script can use the gateway meanwhile. Its own APIs keep working |
+
+The wait is for the last of OpenAI's tokens to expire, because OpenAI documents no way to ask for one that lasts less
+than an hour. The script skips the wait and the second chat call, and ends in about 15 minutes, if:
+
+- the gateway can't sign in;
+- the first chat call gets no answer, or one without text;
+- it can't tell when the last token expires, because an answer was lost on the way or OpenAI didn't say.
+
+These times and counts come from the script's code, not from a run.
+
+**The gateway** has to meet the same three conditions as for Anthropic. MOSAIC's policy for OpenAI has a forward of its
+own, so there the one about the policy for all APIs is a precaution.
+
+**Before you run it**, set up at OpenAI:
+
+- a mapping from the gateway's system-assigned object ID to a service account whose project can call the model;
+- a second service account in the same project, which differs from the first only by having no mapping. Copy its ID
+  from its own page at OpenAI, and write down that you did. Without a second account, the last check counts as not run;
+- a small model that doesn't reason first. One that does may use up its 16 output tokens before it answers. An answer
+  without text counts as not run. The report says how it ended, and how many tokens went to reasoning.
+
+```powershell
+python scripts\verify_keyless_sign_in.py --provider openAi `
+  --gateway <API Management resource ID> `
+  --identity-provider-id <provider ID> --service-account-id <account ID> `
+  --other-service-account-id <second account ID> `
+  --audience <api://...> --model <OpenAI model ID> --report sign-in.json
+```
+
+`--audience` is the application ID URI, as in MOSAIC. The provider at OpenAI has the client ID instead. Add
+`--endpoint` with a regional address to try that one. The report names its region. A run shows nothing about any other
+address.
+
+Keep the computer awake and signed in to Azure until the run ends. If it's cut off, clean up with
+`--gateway <resource ID> --remove <ID>`. Don't apply or change anything else on the gateway meanwhile: the run
+compares its other items at the end, and doesn't pass if any changed.
+
+**What's different from the Anthropic check:**
+
+- OpenAI documents nothing that its tokens start with. So the API that says what arrived also returns the
+  SHA-256 of the token alone, and the script checks that it isn't the gateway's Entra token.
+- It doesn't document how it refuses a sign-in either. Any `4xx` answer counts as a refusal, except `408` and `429`,
+  which say to try again. The report has the status, but **it can't say why OpenAI refused**. A mistyped account is
+  refused too. So `secondAccountRefused` shows that OpenAI refused the second account and that the caller got only
+  MOSAIC's `502`. It doesn't show that the missing mapping was the reason. What settles that is done by hand: see at
+  OpenAI that the second account exists, that the ID you used is the one on its page, and that it differs from the
+  first only by having no mapping. Write that down with the result.
+- The report says how long the gateway's Entra token was made to last. OpenAI's pages don't say whether it accepts one
+  that lasts a day.
+- The streamed call doesn't ask for token counts. The gateway adds that, so the run also shows how OpenAI answers it.
+- The caller's own `Authorization` header isn't tried. With keys on and tokens off, MOSAIC refuses a call that
+  has both.
+- The gateway holds OpenAI's token for up to 55 minutes after a run, even a failed one. A run with the same service
+  account in that time measures nothing, and still bills one chat call.
+
+The script can't see which permissions the mapping has. Write them down with the result, because a run is what shows
+that they're enough to call a model.
 
 <a id="compatible-chat-proof-2026-12-22"></a>
 
