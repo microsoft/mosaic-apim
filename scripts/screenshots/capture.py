@@ -164,6 +164,8 @@ REDACTION_PATTERNS = [
     r"\bapi\.anthropic\.com\b",
     # Rule and workspace IDs from the Claude Console.
     r"\b(?:fdrl|wrkspc)_[a-z0-9]+\b",
+    # Identity provider and service account IDs from OpenAI.
+    r"\b(?:wip|svc_acct)_[a-z0-9]+\b",
     r"\b(?:[a-z]{2}\.)?api\.openai\.com\b",
     r"\bbedrock-(?:mantle\.[a-z0-9-]+\.api\.aws|runtime\.[a-z0-9-]+\.amazonaws\.com)\b",
     r"//iam\.googleapis\.com/[^\s\"'<>]+",
@@ -2741,11 +2743,27 @@ SHOTS: list[Shot] = [
     ),
     Shot(
         "console-register-openai", "console", "/models?register=1", "light",
-        "Register model endpoint", actions=REGISTER_OPENAI, height=1400,
+        "Register model endpoint", actions=REGISTER_OPENAI, height=1480,
     ),
     Shot(
         "console-register-openai-mobile", "console", "/models?register=1", "dark",
         "Register model endpoint", actions=REGISTER_OPENAI, width=390, height=2100,
+    ),
+    Shot(
+        "console-register-openai-keyless", "console", "/models?register=1", "light",
+        "Register model endpoint",
+        # Fictional settings, filled in and never submitted.
+        actions=(
+            click_tab("OpenAI API"),
+            check_option("radio", "Without a key, using the gateway\u2019s Azure identity"),
+            fill_labelled(r"^OpenAI identity provider ID", "wip_01Fictional"),
+            fill_labelled(r"^Microsoft Entra application ID URI", "api://fictional-openai"),
+            check_option("checkbox", "Contoso AI Gateway"),
+            fill_labelled(r"^Service account ID for Contoso AI Gateway", "svc_acct_01Fictional"),
+            fill_text("Model 1 ID", "gpt-4.1"),
+            fill_textbox("Display name", "Support assistant"),
+        ),
+        height=1760,
     ),
     Shot(
         "console-register-vertex", "console", "/models?register=1", "light",

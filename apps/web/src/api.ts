@@ -617,6 +617,7 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
     vertex?: import('./types').VertexConfiguration
     compatibleChat?: boolean
     anthropic?: import('./types').AnthropicSettings
+    openAi?: import('./types').OpenAiSettings
     /** A server on the customer's network, and the approval of its exact address. */
     selfHosted?: import('./types').SelfHostedModelCreate
     name?: string
@@ -638,6 +639,7 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
       apiKey?: string
       managementMode?: ManagementMode
       anthropic?: import('./types').AnthropicSettingsUpdate
+      openAi?: import('./types').OpenAiSettingsUpdate
       selfHosted?: import('./types').SelfHostedProtectionUpdate
       /** Whether MOSAIC may read the provider's model list. Sent on its own. */
       readModelList?: boolean

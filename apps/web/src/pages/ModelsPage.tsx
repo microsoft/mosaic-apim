@@ -42,6 +42,7 @@ import { ImportFromGatewayDialog } from '../components/ImportFromGatewayDialog'
 import { AnthropicEndpointFields, UsProcessingControl } from '../components/AnthropicEndpoint'
 import { AnthropicSignInSection } from '../components/AnthropicSignIn'
 import { OpenAiEndpointFields } from '../components/OpenAiEndpoint'
+import { OpenAiSignInSection } from '../components/OpenAiSignIn'
 import type { KeySource } from '../components/ProviderFields'
 import { BedrockKeyBadge, BedrockKeyCard } from '../components/BedrockKeyCard'
 import { DeclarationFields, DeclaredDeploymentsCard, StoredKeyActions } from '../components/KeyEndpoint'
@@ -65,7 +66,9 @@ import {
   secretField,
   toDeclarations,
   isKeylessAnthropic,
+  isKeylessOpenAi,
   signsInWithoutKey,
+  ticksGateways,
   usesBackendKey,
   usesDeclaredModels,
   type DeclarationDraft,
@@ -77,7 +80,8 @@ import {
   toFederation,
   type AnthropicDraft,
 } from '../anthropic'
-import { blankOpenAiDraft, isOpenAiHost, type OpenAiDraft } from '../openai'
+import { gatewaysIn } from '../covered-gateways'
+import { blankOpenAiDraft, isOpenAiHost, toOpenAiFederation, type OpenAiDraft } from '../openai'
 import { endpointKeyCompany, keyCheckCompany, keyCheckResult, keyHandling } from '../provider-key-check'
 import { PublishModelDialog } from '../components/PublishModelDialog'
 import { PageHeader } from '../components/PageHeader'
@@ -857,7 +861,7 @@ function AccessPanel({
   }, [gateways.data])
   const compatible = endpoint.compatibleChat === true
   const federated = signsInWithoutKey(endpoint)
-  const signsInTo = isKeylessAnthropic(endpoint) ? 'Anthropic' : 'Google'
+  const signsInTo = keyCheckCompany(endpoint.provider) ?? 'Google'
   // MOSAIC never sends these keys to the provider, so a key it read is as far as it can check.
   const providerUnchecked = (bedrock || compatible || governmentKey) && endpoint.status === 'pending' && access.evaluation === 'notEvaluated'
   // A key check MOSAIC couldn't finish is not a denial, so it isn't shown as one.
@@ -890,7 +894,7 @@ function AccessPanel({
     ? <LeavesGovernmentNotice url={endpoint.endpoint} />
     : endpoint.azureCloud === 'government' && (keyed || federated)
       ? <ProviderLeavesGovernmentNotice provider={endpoint.provider} url={endpoint.endpoint}
-          keyless={isKeylessAnthropic(endpoint)} />
+          keyless={ticksGateways(endpoint)} />
       : null
   if (awaitsGatewayProof(endpoint)) return <>{leavesGovernment}<ExternalEndpointReadiness endpoint={endpoint} /></>
 
@@ -1245,15 +1249,20 @@ function ModelEndpoints({ onMessage, onReview }: {
   // Held only while the dialog is open, and cleared when it closes or the key is registered.
   const [apiKey, setApiKey] = useState('')
   const [apiKeyTouched, setApiKeyTouched] = useState(false)
+  /** A pasted key isn't kept once the gateway is to sign in without one, or as another's. */
+  function forgetKey() {
+    setApiKey('')
+    setApiKeyTouched(false)
+    setSecretUri('')
+  }
   function chooseGateways(selection: ConnectionSelection) {
     // Each cloud's gateways read the key from a vault of their own, so what was entered for one is
     // never sent as the other's.
     if (selection.azureCloud !== connection.azureCloud) {
-      setApiKey('')
-      setApiKeyTouched(false)
-      setSecretUri('')
+      forgetKey()
       // A gateway in one cloud can't use an endpoint registered for the other.
       setAnthropic((draft) => ({ ...draft, signIn: { ...draft.signIn, gateways: [] } }))
+      setOpenAi((draft) => ({ ...draft, signIn: { ...draft.signIn, gateways: [] } }))
     }
     setConnection(selection)
   }
@@ -1393,7 +1402,7 @@ function ModelEndpoints({ onMessage, onReview }: {
       announce(
         endpointKeyCompany(checked)
           ? `Key check completed for ${checked.name}. ${checked.access.message ?? ''} Inspect the separate gateway results.`
-          : awaitsGatewayProof(checked) || isKeylessAnthropic(checked)
+          : awaitsGatewayProof(checked) || ticksGateways(checked)
             // For Azure Government, MOSAIC checks the vault and the gateways' access to it in Azure.
             || (isExternalModelProvider(checked.provider)
               && !(checked.azureCloud === 'government' && usesBackendKey(checked)))
@@ -1450,6 +1459,11 @@ function ModelEndpoints({ onMessage, onReview }: {
       ? { environment: item.suggestedEnvironment, evidence: `Azure tag environment = "${item.azureEnvironmentTag}"` }
       : undefined)
     workspace.open('new')
+  }
+
+  /** The gateways a sign-in form lists. Another tab can change the cloud, so no other is sent. */
+  function listedGateways() {
+    return gatewaysIn(queryClient.getQueryData<Gateway[]>(['gateways']) ?? [], connection.azureCloud)
   }
 
   function submit(event: FormEvent) {
@@ -1527,9 +1541,7 @@ function ModelEndpoints({ onMessage, onReview }: {
         ...(governmentGateways ? { azureCloud: connection.azureCloud } : {}),
         anthropic: {
           usProcessingOnly: anthropic.usProcessingOnly,
-          // Another tab can change the cloud, so only the gateways this form still lists are sent.
-          federation: toFederation(signIn, (queryClient.getQueryData<Gateway[]>(['gateways']) ?? [])
-            .filter((gateway) => (gateway.azureCloud ?? 'commercial') === connection.azureCloud)),
+          federation: toFederation(signIn, listedGateways()),
         },
         name: name.trim() || undefined,
         environment,
@@ -1556,6 +1568,22 @@ function ModelEndpoints({ onMessage, onReview }: {
         name: name.trim() || undefined,
         environment,
         deployments: toDeclarations(anthropic.models, 'anthropic'),
+      })
+      return
+    }
+    if (mode === 'openai' && openAi.keyless) {
+      setSignInChecked(true)
+      const federation = toOpenAiFederation(openAi.signIn, listedGateways())
+      if (!federation) return
+      register.mutate({
+        provider: 'openAi',
+        // No connection: there's no key, so no vault for MOSAIC to check.
+        ...(governmentGateways ? { azureCloud: connection.azureCloud } : {}),
+        endpoint: `https://${openAi.host}`,
+        openAi: { federation },
+        name: name.trim() || undefined,
+        environment,
+        deployments: toDeclarations(openAi.models, 'openAi'),
       })
       return
     }
@@ -1780,7 +1808,7 @@ function ModelEndpoints({ onMessage, onReview }: {
               <div><dt>Authentication configuration</dt><dd>{endpoint.selfHosted ? protectionSummary(endpoint.selfHosted) : endpoint.vertex
                 ? endpoint.vertex.authMode === 'workloadIdentityFederation'
                   ? 'Keyless sign-in to Google' : 'Stored Google credential (not supported)'
-                : isKeylessAnthropic(endpoint) ? 'Keyless sign-in to Anthropic'
+                : ticksGateways(endpoint) ? `Keyless sign-in to ${keyCheckCompany(endpoint.provider)}`
                 : usesBackendKey(endpoint) ? 'API key from Key Vault' : endpoint.azureConnectionId ? 'Selected Azure connection' : 'Host managed identity'}</dd></div>
               {supportsModelDeployment(endpoint) && <div><dt>Deployment management</dt><dd>{endpoint.managementMode === 'manage' ? 'Manage deployments' : 'Read-only'}</dd></div>}
               <div><dt>Last synced</dt><dd>{usesDeclaredModels(endpoint) ? 'Not applicable — declared models' : formatTimestamp(endpoint.lastSyncedAt)}</dd></div>
@@ -1799,7 +1827,7 @@ function ModelEndpoints({ onMessage, onReview }: {
                   aria-busy={recheck.isPending && recheck.variables === endpoint.id}
                 >{endpointKeyCompany(endpoint)
                   ? recheck.isPending && recheck.variables === endpoint.id ? 'Checking key…' : 'Check key'
-                  : recheck.isPending && recheck.variables === endpoint.id ? 'Checking access…' : awaitsGatewayProof(endpoint) || isKeylessAnthropic(endpoint) || endpoint.selfHosted ? 'Check configuration' : 'Check access'}</Button>
+                  : recheck.isPending && recheck.variables === endpoint.id ? 'Checking access…' : awaitsGatewayProof(endpoint) || ticksGateways(endpoint) || endpoint.selfHosted ? 'Check configuration' : 'Check access'}</Button>
               </>}
               actions={[
                 { label: 'Edit endpoint', onClick: () => openEndpointEditor(endpoint) },
@@ -1814,20 +1842,21 @@ function ModelEndpoints({ onMessage, onReview }: {
                   error={recheck.error} announcementKey={recheck.submittedAt} />
               </div>
             </AnnounceProvider>}
-            {recheck.variables === endpoint.id && recheck.isSuccess && (awaitsGatewayProof(recheck.data) || isKeylessAnthropic(endpoint)) && <Text block>
+            {recheck.variables === endpoint.id && recheck.isSuccess && (awaitsGatewayProof(recheck.data) || ticksGateways(endpoint)) && <Text block>
               The saved settings are complete. MOSAIC didn’t read a key, or contact the provider or a gateway.
             </Text>}
             {recheck.variables === endpoint.id && recheck.isSuccess && endpointKeyCompany(endpoint) && <Text block>
               Key check completed at {formatTimestamp(recheck.data.access.checkedAt)}. {recheck.data.access.message}
               {' '}Inspect the separate gateway results below.
             </Text>}
-            {recheck.variables === endpoint.id && recheck.isSuccess && !awaitsGatewayProof(recheck.data) && !isKeylessAnthropic(endpoint) && !endpointKeyCompany(endpoint) && <Text block>
+            {recheck.variables === endpoint.id && recheck.isSuccess && !awaitsGatewayProof(recheck.data) && !ticksGateways(endpoint) && !endpointKeyCompany(endpoint) && <Text block>
               Access check completed at {formatTimestamp(recheck.data.access.checkedAt)}.
               {' '}{recheck.data.access.canRead ? 'MOSAIC access was observed.' : 'MOSAIC access is not confirmed or was refused.'}
               {' '}Inspect the separate gateway results below.
             </Text>}
             <Text size={200}>Removing an endpoint deletes only what MOSAIC stored about it. Nothing changes at the provider. MOSAIC refuses while a model from it is still published, on its own or in a model pool.</Text>
             {isKeylessAnthropic(endpoint) && <AnthropicSignInSection key={`sign-in-${endpoint.id}`} endpoint={endpoint} />}
+            {isKeylessOpenAi(endpoint) && <OpenAiSignInSection key={`sign-in-${endpoint.id}`} endpoint={endpoint} />}
             {endpoint.provider === 'anthropic' && <UsProcessingControl key={endpoint.id} endpoint={endpoint} />}
             <AccessPanel endpoint={endpoint} onMessage={onMessage} />
             {usesDeclaredModels(endpoint) ? <DeclaredDeploymentsCard endpoint={endpoint} className={styles.detailSection} /> : (
@@ -2204,12 +2233,7 @@ function ModelEndpoints({ onMessage, onReview }: {
                       draft={anthropic}
                       signInChecked={signInChecked}
                       onChange={(draft) => {
-                        // A pasted key isn't kept once the gateway is to sign in without one.
-                        if (draft.keyless && !anthropic.keyless) {
-                          setApiKey('')
-                          setApiKeyTouched(false)
-                          setSecretUri('')
-                        }
+                        if (draft.keyless && !anthropic.keyless) forgetKey()
                         setAnthropic(draft)
                       }}
                       keySource={keySource}
@@ -2225,11 +2249,15 @@ function ModelEndpoints({ onMessage, onReview }: {
                 )}
                 {mode === 'openai' && (
                   <>
-                    <GatewayChoice provider="openAi" value={connection}
-                      onChange={chooseGateways} checked={endpointUrlChecked} />
+                    <GatewayChoice provider={openAi.keyless ? 'openAiKeyless' : 'openAi'}
+                      value={connection} onChange={chooseGateways} checked={endpointUrlChecked} />
                     <OpenAiEndpointFields
                       draft={openAi}
-                      onChange={setOpenAi}
+                      signInChecked={signInChecked}
+                      onChange={(draft) => {
+                        if (draft.keyless && !openAi.keyless) forgetKey()
+                        setOpenAi(draft)
+                      }}
                       keySource={keySource}
                       onKeySource={setKeySource}
                       apiKey={apiKey}
@@ -2362,6 +2390,8 @@ function ModelEndpoints({ onMessage, onReview }: {
                 : ''}
               . Nothing changes at {keyCheckCompany(removing.provider)}: {isKeylessAnthropic(removing)
                 ? 'your sign-in rule stays there until you remove it.'
+                : isKeylessOpenAi(removing)
+                ? 'your mappings stay there until you remove them.'
                 : 'the key keeps working there until you delete it.'}
             </Text>
             <Text block>
