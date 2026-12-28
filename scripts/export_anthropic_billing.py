@@ -55,6 +55,12 @@ REFUSED = (
     f"from {TOKEN_VARIABLE} and nowhere else. If it was one, sign out to cancel it: your shell may "
     "have kept it."
 )
+# How every key and token of Anthropic's begins.
+ANY_SIGN_IN = "sk-ant-"
+HOLDS_A_SIGN_IN = (
+    "One of the options holds a sign-in. It isn't repeated here. This script takes one from "
+    f"{TOKEN_VARIABLE} and nowhere else. Sign out to cancel it: your shell may have kept it."
+)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -84,7 +90,7 @@ def parse(arguments: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--workspace-id", required=True, help="wrkspc_..., from the Claude Console")
     parser.add_argument("--month", help="a finished month, as YYYY-MM. The last one by default")
-    parser.add_argument("--output", type=Path, help="the .csv file to write. It must not exist yet")
+    parser.add_argument("--output", help="the .csv file to write. It must not exist yet")
     return parser.parse_args(arguments)
 
 
@@ -139,6 +145,11 @@ def run(args: argparse.Namespace) -> int:
     if not token:
         print(NO_TOKEN, file=sys.stderr)
         return 2
+    # Before anything uses a value. A path is still as it was typed here.
+    typed = [value for value in (args.workspace_id, args.month, args.output) if value]
+    if any(sign_in in value for value in typed for sign_in in (token, ANY_SIGN_IN)):
+        print(HOLDS_A_SIGN_IN, file=sys.stderr)
+        return 2
     try:
         month = validate_source_month(args.month, today=today())
     except ValueError:
@@ -148,16 +159,20 @@ def run(args: argparse.Namespace) -> int:
     if not WORKSPACE_ID.fullmatch(args.workspace_id):
         print("A workspace ID starts with wrkspc_. The Claude Console shows it.", file=sys.stderr)
         return 2
-    output: Path = args.output or Path(f"anthropic-{month}.csv")
+    output = Path(args.output or f"anthropic-{month}.csv")
     if output.suffix.lower() != ".csv":
-        # A sign-in given here by mistake would become the name of a file.
         print("--output takes a file name that ends in .csv.", file=sys.stderr)
         return 2
+    # Neither names the path, which could hold something that mustn't be shown.
     if output.exists():
-        print(f"{output} already exists. Move it, or choose another --output.", file=sys.stderr)
+        print(
+            "The file to write already exists. Move it, or choose another with --output. Without "
+            "that option, it's anthropic-YYYY-MM.csv in this folder.",
+            file=sys.stderr,
+        )
         return 2
     if not output.parent.is_dir():
-        print(f"There's no folder {output.parent}.", file=sys.stderr)
+        print("The folder for that file doesn't exist. Create it first.", file=sys.stderr)
         return 2
 
     try:

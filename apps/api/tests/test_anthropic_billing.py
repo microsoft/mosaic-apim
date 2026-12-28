@@ -686,7 +686,9 @@ def test_the_script_never_replaces_a_file_and_asks_nothing_first(
 
     assert _run(monkeypatch, reports, "--output", "mine.csv") == 2
     assert (folder / "mine.csv").read_text() == "kept"
-    assert "already exists" in capsys.readouterr().err
+    said = capsys.readouterr().err
+    assert "already exists" in said
+    assert "mine" not in said
     assert reports.asked == []
 
 
@@ -697,7 +699,7 @@ def test_the_script_never_replaces_a_file_and_asks_nothing_first(
         (["--month", "November"], "a finished month, as YYYY-MM, such as 2026-11"),
         (["--month", "1999-01"], "a finished month, as YYYY-MM, such as 2026-11"),
         (["--workspace-id", "Default"], "starts with wrkspc_"),
-        (["--output", "missing/november.csv"], "no folder missing"),
+        (["--output", "missing/november.csv"], "folder for that file doesn't exist"),
         (["--output", "november"], "ends in .csv"),
     ],
 )
@@ -711,7 +713,9 @@ def test_the_script_refuses_what_it_cant_use_before_it_asks(
     reports = Reports()
 
     assert _run(monkeypatch, reports, *options) == 2
-    assert says in capsys.readouterr().err
+    said = capsys.readouterr().err
+    assert says in said
+    assert "missing" not in said
     assert (reports.asked, list(folder.iterdir())) == ([], [])
 
 
@@ -761,21 +765,54 @@ def test_the_script_never_repeats_what_might_be_a_sign_in(
     assert all(option in said.err for option in ("--workspace-id", "--month", "--output"))
 
 
-@pytest.mark.parametrize("option", ["--workspace-id", "--month", "--output"])
-def test_a_sign_in_given_as_a_value_is_refused_without_being_repeated(
+# Not the one in the environment, but still one.
+ANOTHER = "sk-ant-api03-another-one"
+
+
+@pytest.mark.parametrize("sign_in", [TOKEN, ANOTHER], ids=["the one in use", "another one"])
+@pytest.mark.parametrize(
+    ("option", "value"),
+    [
+        ("--workspace-id", "{}"),
+        ("--month", "{}"),
+        ("--output", "{}"),
+        ("--output", "{}/report.csv"),
+        ("--output", "{}.csv"),
+        ("--output", "kept/november-{}.csv"),
+    ],
+)
+def test_a_sign_in_inside_a_value_is_refused_without_being_repeated(
     option: str,
+    value: str,
+    sign_in: str,
     folder: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    (folder / "kept").mkdir()
+    (folder / "kept" / f"november-{sign_in}.csv").write_text("kept")
+    before = sorted(folder.rglob("*"))
     reports = Reports().add(tokens=BUSY, cents=BUSY_CENTS)
 
-    assert _run(monkeypatch, reports, option, TOKEN) == 2
+    assert _run(monkeypatch, reports, option, value.format(sign_in)) == 2
 
     said = capsys.readouterr()
-    assert TOKEN not in f"{said.out}{said.err}"
+    assert sign_in not in f"{said.out}{said.err}"
+    assert "One of the options holds a sign-in" in said.err
     # Not as the name of a file, either.
-    assert (reports.asked, list(folder.iterdir())) == ([], [])
+    assert (reports.asked, sorted(folder.rglob("*"))) == ([], before)
+
+
+def test_a_sign_in_is_found_before_the_path_is_tidied(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Path() turns the slashes round on Windows, and drops one of two.
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "odd//sign/in")
+    reports = Reports()
+
+    assert _run(monkeypatch, reports, "--output", "odd//sign/in.csv") == 2
+    assert "One of the options holds a sign-in" in capsys.readouterr().err
+    assert reports.asked == []
 
 
 def test_the_script_names_its_options_when_one_is_missing(
