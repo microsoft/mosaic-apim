@@ -21,7 +21,7 @@ providers are built. [ADR 0034](adr/0034-next-model-providers.md) records which 
 | Anthropic API, Claude only | Yes | [Yes](model-publishing.md#claude-from-the-anthropic-api) | Yes | No |
 | Anthropic API, [without a key](model-endpoints.md#sign-in-to-anthropic-without-a-key) | Yes | Built, waiting for proof | No | No |
 | OpenAI API | Yes | [Yes](model-publishing.md#models-from-the-openai-api) | No | No |
-| OpenAI API, [without a key](model-endpoints.md#sign-in-to-openai-without-a-key) | Through the API only | Built, waiting for proof | No | No |
+| OpenAI API, [without a key](model-endpoints.md#sign-in-to-openai-without-a-key) | Yes | Built, waiting for proof | No | No |
 | Google Vertex AI, Gemini 3.8 Flash | Yes | Built, waiting for proof | No | No |
 | OpenAI-compatible endpoint | Yes | Yes | No | No |
 | [Self-hosted vLLM or NVIDIA NIM](self-hosted-models.md) | Yes | [Reviewed; Apply waits for a live proof](self-hosted-models.md#publish-and-prove-it) | No | No |

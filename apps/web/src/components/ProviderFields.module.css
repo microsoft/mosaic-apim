@@ -60,6 +60,37 @@
   overflow-wrap: anywhere;
 }
 
+.serviceAccount {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  flex-basis: 100%;
+  padding-inline-start: 40px;
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+
+.serviceAccountField {
+  flex: 1 1 240px;
+  max-width: 420px;
+}
+
+/* In line with the box, which its label pushes down. */
+.serviceAccount button {
+  margin-top: 26px;
+}
+
+@media (max-width: 640px) {
+  .serviceAccount {
+    padding-inline-start: 0;
+  }
+
+  .serviceAccount button {
+    margin-top: 0;
+  }
+}
+
 .usProcessing {
   display: grid;
   gap: 8px;

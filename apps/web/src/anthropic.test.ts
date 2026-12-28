@@ -2,13 +2,11 @@ import { describe, expect, it } from 'vitest'
 import {
   anthropicModelName,
   blankAnthropicDraft,
-  cannotSignIn,
-  currentTicks,
   isAnthropicHost,
-  signInIdentity,
   signInProblems,
   toFederation,
 } from './anthropic'
+import { cannotSignIn, currentTicks, signInIdentity } from './covered-gateways'
 import {
   awaitsGatewayProof,
   isKeylessAnthropic,

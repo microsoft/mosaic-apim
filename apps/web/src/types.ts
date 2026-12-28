@@ -1840,6 +1840,24 @@ export interface AnthropicSettingsUpdate {
   usProcessingOnly?: boolean
   gateways?: CoveredGateway[]
 }
+/** A gateway an administrator says a mapping at OpenAI matches, and who it signs in as. */
+export interface OpenAiCoveredGateway extends CoveredGateway {
+  serviceAccountId: string
+}
+/** How gateways sign in to the OpenAI API without a key. None of it is secret. */
+export interface OpenAiFederation {
+  identityProviderId: string
+  entraAudience: string
+  gateways: OpenAiCoveredGateway[]
+}
+/** Present only on an OpenAI API endpoint the gateway signs in to without a key. */
+export interface OpenAiSettings {
+  federation: OpenAiFederation
+}
+/** What can change on a registered endpoint: the whole list of gateways. */
+export interface OpenAiSettingsUpdate {
+  gateways: OpenAiCoveredGateway[]
+}
 export type EndpointAuthMode = 'managedIdentity' | 'apiKey' | 'none'
 export interface VertexConfiguration {
   projectId: string
@@ -2037,6 +2055,8 @@ export interface ModelEndpoint {
   compatibleChat?: boolean
   /** Present only on an Anthropic API endpoint that requires something. */
   anthropic?: AnthropicSettings | null
+  /** Present only on an OpenAI API endpoint the gateway signs in to without a key. */
+  openAi?: OpenAiSettings | null
   /** Present only on a model server on the customer's own network. */
   selfHosted?: SelfHostedModelSettings | null
   /** Whether MOSAIC may read this provider's model list. Absent until an administrator decides, which is off. */

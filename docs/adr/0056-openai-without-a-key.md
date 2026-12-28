@@ -79,12 +79,12 @@ without a key. A real gateway has to show it against a real OpenAI organization.
 | The console's form reuses the layout picked for Anthropic | Decided 28 December 2026 |
 | A mapping matches the gateway's object ID, which MOSAIC already reads and shows. OpenAI's example uses the identity's client ID | Shown 26 December 2026, not changed |
 | Every OpenAI region is allowed, with the notice above | Shown 26 December 2026, not changed |
-| Each ticked gateway gets its own service account box in the form | Asked 28 December 2026, open. The API takes one for each gateway either way |
+| Each ticked gateway gets its own service account box in the form | Decided 28 December 2026 |
 
 ## Consequences
 
-- **The console doesn't know these endpoints yet.** They're registered through the API, and until the console
-  is changed it describes them as if they had a key to check.
+- **A new tick on the endpoint's page needs a Save button.** For Anthropic a tick is saved at once. Here it
+  can't be, because the gateway's service account has to be given first. Unticking is still saved at once.
 - **An older MOSAIC can't read these records**, and one of them fails the whole list of endpoints. Remove
   them before [going back to a version without this change](../upgrades.md). An OpenAI endpoint with a key
   is stored as before.

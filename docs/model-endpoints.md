@@ -963,7 +963,8 @@ Requests to these models, prompts included, leave Azure, and OpenAI processes th
    administrator key. It manages your whole organization and can't call a model. MOSAIC refuses one you
    paste, and flags one it reads from Key Vault.
 2. **Register the endpoint.** On the Models page, **Register endpoint** > **OpenAI API**. Choose the
-   region, then paste the key, or give the URI of the Key Vault secret that holds it. The same request is
+   region, keep **With a project key**, then paste the key, or give the URI of the Key Vault secret that
+   holds it. The same request is
    `POST /api/v1/model-endpoints` with `provider` set to `openAi` and `endpoint` set to the region's
    address.
 3. **Declare the model IDs to serve**, exactly as OpenAI writes them, up to 50.
@@ -1011,12 +1012,8 @@ The gateway shows OpenAI its own Azure identity and gets a token that lasts an h
 key to store or rotate. A mapping at OpenAI says which identity may do that. The identity is always the
 gateway's **system-assigned** one, so turn that on in Azure first.
 
-> You can register these endpoints and review their models now, through the API. **Apply stays off** until the
-> sign-in has been [proven on a real gateway](verification.md#models-outside-azure). Nothing here has been
-> tested live.
->
-> The console has no form for it yet, and describes these endpoints wrongly, as if they had an API key to
-> check. They have none, and **Check key** sends nothing. Go by the endpoint's `access.message` in the API.
+> You can register these endpoints and review their models now. **Apply stays off** until the sign-in has
+> been [proven on a real gateway](verification.md#models-outside-azure). Nothing here has been tested live.
 
 **In Microsoft Entra**, create an app registration that stands for OpenAI, and copy its application ID URI,
 `api://<application ID>`. Don't reuse the one for another provider. It needs no secret and no permissions.
@@ -1038,7 +1035,17 @@ has the details:
 3. Narrow the mapping's permissions to calling models. Without any, the token can do everything the service
    account can. We haven't confirmed which ones Chat Completions needs.
 
-**In MOSAIC**, send `POST /api/v1/model-endpoints`. Leave out `apiKey` and `credentialSecretUri`:
+**In MOSAIC**, choose **Register endpoint** > **OpenAI API** >
+**Without a key, using the gateway's Azure identity**, and give:
+
+| Field | What it is |
+| --- | --- |
+| OpenAI identity provider ID | From the **Workload Identity Provider** page at OpenAI. OpenAI's examples start with `wip_` |
+| Microsoft Entra application ID URI | What the gateway asks Entra for a token for, so here it's the application ID URI, not the client ID. Entra's own token-exchange audience is refused |
+| Gateways with a mapping at OpenAI | Tick each gateway whose object ID has a mapping. The form lists the object IDs to copy |
+| Service account ID for each ticked gateway | The service account that gateway's mapping names. OpenAI's examples start with `svc_acct_` |
+
+The same request is `POST /api/v1/model-endpoints`, without `apiKey` or `credentialSecretUri`:
 
 ```json
 {
@@ -1066,19 +1073,19 @@ has the details:
 ```
 
 `GET /api/v1/gateways` lists each gateway's `id`, and its object ID as `capabilities.principalId`.
-`entraAudience` is what the gateway asks Entra for a token for, so here it's the application ID URI, not the
-client ID. Entra's own token-exchange audience is refused.
 
-**MOSAIC can't read the mappings**, because that takes an administrator key. It goes by the gateways you list:
+**MOSAIC can't read the mappings**, because that takes an administrator key. It goes by the gateways you tick:
 
-- The review refuses a gateway that isn't listed, and one whose identity changed afterward. It names the
+- The review refuses a gateway that isn't ticked, and one whose identity changed afterward. It names the
   object ID to use. So does Apply, which reads the identity from Azure again.
-- A gateway whose identity MOSAIC hasn't read can't be listed, and neither can one with only user-assigned
+- A gateway whose identity MOSAIC hasn't read can't be ticked, and neither can one with only user-assigned
   identities. Choose **Check access** on the gateway first.
-- To change the gateways or a service account, send `PATCH /api/v1/model-endpoints/<endpoint ID>` with
-  `{"openAi": {"gateways": [...]}}` and the whole list. A model on a gateway whose service account changed
-  needs a new review before it's applied again. Nothing else about the sign-in can change. Register another
-  endpoint for that.
+- **To change the gateways**, use the endpoint's page. Unticking one is saved at once. Ticking one asks for its
+  service account ID, then **Save**. To give a gateway another service account, untick it and tick it again. A
+  model on that gateway needs a new review before it's applied again. In the API, send
+  `PATCH /api/v1/model-endpoints/<endpoint ID>` with `{"openAi": {"gateways": [...]}}` and the whole list.
+- Nothing else about the sign-in can change, and an endpoint can't switch between a key and no key. Register
+  another endpoint for that.
 - Two gateways can have the same service account, with a warning. OpenAI's guide suggests that a service
   account can have only one mapping under a provider, so the second one may not be able to sign in.
 
@@ -1091,13 +1098,14 @@ working for up to an hour.
 says so. The sign-in itself always goes to `auth.openai.com`, with the gateway's identity token and no
 prompts.
 
-**Azure Government gateways** can use these endpoints. Set `azureCloud` to `government`. No connection is
-needed. At OpenAI, the provider's issuer is `https://login.microsoftonline.us/<tenant ID>/v2.0`. The audience
-is still the client ID. The review warns that requests leave Azure Government and that this hasn't been tested
-from there. OpenAI's guide covers only the commercial address, and its pages don't say whether it accepts
-tokens from Azure Government.
+**Azure Government gateways** can use these endpoints. Answer **Which gateways will call this endpoint?** with
+**Azure Government gateways**, or set `azureCloud` to `government` in the API. Without a key, no connection is
+asked for. At OpenAI, the provider's issuer is `https://login.microsoftonline.us/<tenant ID>/v2.0`. The audience
+is still the client ID. The form and the review warn that requests leave Azure Government and that this hasn't
+been tested from there. OpenAI's guide covers only the commercial address, and its pages don't say whether it
+accepts tokens from Azure Government.
 
 **What isn't supported yet:** model pools and self-hosted gateways. Gateways on the Consumption tier can't do
 it at all, because they have no built-in cache to keep the token in. There's no key, so **Check key** and
-**Model discovery** don't apply, and MOSAIC never calls OpenAI for these endpoints.
+**Model discovery** aren't offered, and MOSAIC never calls OpenAI for these endpoints.
 [ADR 0056](adr/0056-openai-without-a-key.md) has the design.
