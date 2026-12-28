@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 
+import scripts.tests  # noqa: F401 - keeps these tests on this computer
 from scripts.federal_demo.budgets import configure as configure_budgets
 from scripts.federal_demo.directory import provision
 from scripts.federal_demo.estate import (

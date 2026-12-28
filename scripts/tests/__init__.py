@@ -3,13 +3,9 @@
 import sys
 from pathlib import Path
 
-# None of these tests may reach a real address. The API tests' guard sees to that.
+# None of these tests may reach a real address. The API tests' guard sees to that. It works in a
+# plain Python too, which infra/terraform/README.md uses for one file.
 sys.path.append(str(Path(__file__).resolve().parents[2] / "apps" / "api" / "tests"))
-try:
-    import network_guard
-except ImportError:
-    # A plain Python, which infra/terraform/README.md uses for one file, lacks the test packages.
-    OFFLINE = False
-else:
-    network_guard.install()
-    OFFLINE = True
+import network_guard
+
+network_guard.install()

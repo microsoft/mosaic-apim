@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+import scripts.tests  # noqa: F401 - keeps these tests on this computer
 from scripts import mosaic_entra
 
 GRANTS_URL = "https://graph.microsoft.com/v1.0/oauth2PermissionGrants"
