@@ -3,6 +3,10 @@
 ``policy_double`` copies what it knows of C# and JSON.NET, so it can only show what somebody already
 knew. This compiles the expressions MOSAIC wrote and runs them with the JSON.NET that PowerShell 7
 ships, which is version 13. It still isn't a gateway: API Management runs its own version of both.
+How it reads a body isn't documented, so this does what a Developer tier gateway showed on
+24 December 2026, in run 22180776 of ``verify_bedrock_request.py``: a byte-order mark is dropped,
+and as a ``JObject`` the body is its first object, whatever comes after that. ``JObject.Parse``
+refuses text after the object.
 
 Without PowerShell 7 a test that needs this is skipped, and says why. In CI it fails instead, so a
 skip there can't be taken for proof.
@@ -52,7 +56,11 @@ public sealed class MosaicBody {
         if (Unreadable && typeof(T) == typeof(string)) { throw new OutOfMemoryException(Text); }
         var text = Text;
         if (!preserveContent) { Text = null; }
-        return typeof(T) == typeof(JObject) ? (T)(object)JObject.Parse(text) : (T)(object)text;
+        if (text != null && text.StartsWith("\\uFEFF", StringComparison.Ordinal)) {
+            text = text.Substring(1);
+        }
+        if (typeof(T) != typeof(JObject)) { return (T)(object)text; }
+        return (T)(object)JObject.Load(new JsonTextReader(new StringReader(text)));
     }
 }
 public interface IResponse { int StatusCode { get; } MosaicBody Body { get; } }
@@ -60,7 +68,16 @@ public sealed class MosaicResponse : IResponse {
     public int StatusCode { get; set; }
     public MosaicBody Body { get; set; }
 }
-public sealed class MosaicRequest { public MosaicBody Body = new MosaicBody(); }
+public sealed class MosaicHeaders : Dictionary<string, string[]> {
+    public MosaicHeaders() : base(StringComparer.OrdinalIgnoreCase) { }
+    public string GetValueOrDefault(string name, string otherwise) {
+        return ContainsKey(name) ? String.Join(",", this[name]) : otherwise;
+    }
+}
+public sealed class MosaicRequest {
+    public MosaicBody Body = new MosaicBody();
+    public MosaicHeaders Headers = new MosaicHeaders();
+}
 public sealed class Jwt { public IReadOnlyDictionary<string, string[]> Claims; }
 public static class MosaicVariables {
     public static T GetValueOrDefault<T>(
@@ -86,6 +103,9 @@ public static class MosaicPolicy {
             else {
                 context.Request.Body.Text = Read(call["body"]);
                 context.Request.Body.Unreadable = (bool)call["unreadable"];
+            }
+            foreach (var item in (JObject)call["headers"]) {
+                context.Request.Headers[item.Key] = new[] { Read(item.Value) };
             }
             foreach (var item in (JObject)call["given"]) {
                 context.Variables[item.Key] = Read(item.Value);
@@ -142,6 +162,7 @@ class Steps:
     claims: Mapping[str, Sequence[str]] | None = None
     given: Mapping[str, str] = field(default_factory=dict)
     replies: Mapping[str, tuple[int, str]] = field(default_factory=dict)
+    headers: Mapping[str, str] = field(default_factory=dict)
     unreadable: bool = False
 
 
@@ -185,6 +206,7 @@ def run_expressions(folder: Path, calls: Sequence[Steps]) -> list[list[str]]:
                     "body": None if call.body is None else _encoded(call.body),
                     "unreadable": call.unreadable,
                     "given": {name: _encoded(value) for name, value in call.given.items()},
+                    "headers": {name: _encoded(value) for name, value in call.headers.items()},
                     "replies": {
                         name: {"status": status, "body": _encoded(text)}
                         for name, (status, text) in call.replies.items()

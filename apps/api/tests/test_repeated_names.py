@@ -44,6 +44,7 @@ from test_access_policy import _publication as _azure_publication
 from test_access_policy import _snapshot as _azure_snapshot
 from test_anthropic_federation import _render as _keyless
 from test_external_chat_publishing import _snapshot
+from test_government_key_refusals import _government_snapshot
 from test_pool_policy_governed import _grant, _render
 from test_pool_policy_governed import _routes as _governed_routes
 from test_pool_policy_governed import _snapshot as _pool_snapshot
@@ -62,6 +63,11 @@ def _plain(**fields: object) -> PublicationPolicy:
 
 def _governed(**fields: object) -> PublicationPolicy:
     return render_governed_policy(_azure_publication(**fields), _azure_snapshot())
+
+
+def _government(**fields: object) -> PublicationPolicy:
+    publication = _azure_publication(**fields, azure_cloud="government")
+    return render_governed_policy(publication, _government_snapshot(publication))
 
 
 def _pool(shape: ApiShape, *routes: PoolRoute) -> PublicationPolicy:
@@ -112,6 +118,7 @@ DECIDES = {
     "governed Anthropic API in the US": lambda: _governed(**DIRECT, us_processing_only=True),
     "governed Anthropic API without a key": lambda: _keyless("governed"),
     "governed Bedrock": lambda: _governed(**BEDROCK),
+    "governed Bedrock from Azure Government": lambda: _government(**BEDROCK),
     "governed Vertex AI": lambda: render_governed_policy(_vertex_publication(), _snapshot()),
     "governed OpenAI-compatible": lambda: _chat_policy(ModelProvider.OPENAI_COMPATIBLE),
     "governed OpenAI": lambda: _chat_policy(ModelProvider.OPENAI),
@@ -194,6 +201,7 @@ def test_every_module_that_reads_a_body_is_covered_above() -> None:
     assert readers == {
         "access_policy.py",
         "anthropic.py",
+        "bedrock_request.py",
         "body_fields.py",
         "chat_policy.py",
         "pool_policy.py",

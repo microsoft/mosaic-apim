@@ -40,8 +40,10 @@ def test_native_route_owns_one_forward_without_changing_other_anthropic_routes()
     version = fragment.find("set-header[@name='anthropic-version']")
     assert version.attrib["exists-action"] == "override"
     assert version.findtext("value") == "2023-06-01"
-    for name in ("Authorization", "Host", "X-Amz-Security-Token", "X-Amz-Signature"):
+    for name in ("Authorization", "X-Amz-Security-Token", "X-Amz-Signature"):
         assert fragment.find(f"set-header[@name='{name}']").attrib["exists-action"] == "delete"
+    # A gateway refuses to save a policy that deletes this one.
+    assert fragment.find("set-header[@name='Host']") is None
     outbound = policy.find("outbound")
     assert outbound.find("set-header[@name='Location']").attrib["exists-action"] == "delete"
     assert outbound.find("choose/when/return-response/set-status").attrib["code"] == "502"
@@ -52,8 +54,8 @@ def test_native_route_owns_one_forward_without_changing_other_anthropic_routes()
 
 def test_native_provider_bounds_do_not_become_generation_defaults_or_strip_features() -> None:
     fragment, _ = _compiled()
-    guard = next(node.attrib["condition"] for node in fragment.iter("when")
-                 if 'var maximum = body["max_tokens"]' in node.attrib.get("condition", ""))
+    guard = next(node.attrib["value"] for node in fragment.iter("set-variable")
+                 if 'var maximum = body["max_tokens"]' in node.attrib.get("value", ""))
     assert "(decimal)maximum > 128000" in guard
     assert 'thinking["budget_tokens"] != null' in guard
     assert '"adaptive"' in guard and '"disabled"' in guard
