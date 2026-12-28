@@ -205,12 +205,18 @@ To take a runtime out of MOSAIC, open it under **Gateways**, **Self-hosted gatew
 2. **Say whether it's still running.** If it is, record a proof run made with `--stage fence` for each
    publication. If it isn't, [report it as gone](#if-the-runtime-is-gone).
 3. **Wait 24 hours,** if you reported it as gone. A proof run needs no wait.
-4. **Unpublish** each publication, then remove its saved record.
+4. **Unpublish** each publication, then remove its saved record. Remove an MCP server's grants before its record,
+   disabled ones too. If MOSAIC made nothing in API Management for a publication, there's only its record to
+   remove, after the same proof run or wait.
 5. **Forget the gateway.** This removes its record from MOSAIC. It doesn't change API Management, and usage
    already counted stays in your reports. Remove any [model server](self-hosted-models.md) approved for this
    gateway first.
 
-If nothing was ever published on it, the page goes straight to the last step.
+If nothing was ever published on it, the page goes straight to the last step. That step works even if the API
+Management service was deleted, or MOSAIC lost its access to it.
+
+If the page says that MOSAIC's sign-in API for MCP servers was left on the gateway, detach `mosaic-mcp-metadata`
+from it in the Azure portal, then forget the gateway.
 
 ### If the runtime is gone
 
@@ -226,7 +232,8 @@ The 24 hours count from when the last of its publications was closed. If the gat
 Management without being closed first, access can't be turned off there any more, and they count from your report.
 
 **If a publication's last run was cut off,** an operator has to recover it. The report allows that straight away,
-and the 24 hours start when it's done.
+and the 24 hours start when it's done. MOSAIC can't tell when a restart cut a run off, so that run keeps looking
+unfinished. After ten minutes the page offers the report beside it. Use it only if the gateway is gone.
 
 **MOSAIC refuses the report** while a caller is still enabled, if a run starts or finishes or a proof run is recorded
 while you're reporting, or if a proof run or a counted call shows that the runtime was running after you closed it. A
@@ -236,7 +243,7 @@ signs, or an apply, end a report you already made. The page then says why: withd
 **If a new gateway has the same name.** This applies when API Management no longer had the gateway as you reported it.
 If somebody makes a new one with that name and attaches the API, MOSAIC won't unpublish, because it didn't make that
 link. Detach the API from the new gateway in the Azure portal and try again. If you use the new gateway, withdraw the
-report instead.
+report instead. You can withdraw it until you forget the gateway.
 
 **What MOSAIC can't check.** Calls only count as a sign if you [count the runtime's usage](#count-its-usage). A
 runtime that has lost contact with Azure can't send them. So if you're not sure:

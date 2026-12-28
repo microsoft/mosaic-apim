@@ -6,11 +6,23 @@ export const retirementQueryKey = (gatewayId: string, runtimeId: string) =>
 /** Turn access off, say whether it still runs, wait, unpublish, forget. */
 export type RetireStep = 1 | 2 | 3 | 4 | 5
 
-/** What may still hold something in API Management. */
+/** What callers could still reach, or MOSAIC still has to take out of API Management. */
 export const stillPublished = (value: SelfHostedRetirement) =>
   value.publications.filter((item) => item.state !== 'notPublished')
 
-const blocked = (item: SelfHostedRetirementPublication) => !item.canUnpublish && item.state !== 'unpublishing'
+const notTheGateway = ['parentReadOnly', 'grantsLeft']
+
+/** Whether its gateway is still in the way, rather than nothing or something outside it. */
+export const blocked = (item: SelfHostedRetirementPublication) => !item.canUnpublish && !item.canRemove
+  && item.state !== 'unpublishing' && !notTheGateway.includes(item.blockedReason ?? '')
+
+export const unfinished = (item: SelfHostedRetirementPublication) => item.state === 'running' || item.state === 'unpublishing'
+
+const LONG_RUN = 10 * 60_000
+
+/** Whether a run has gone on for so long that it may have been cut off. MOSAIC can't tell. */
+export const maybeCutOff = (item: SelfHostedRetirementPublication, now = Date.now()) =>
+  unfinished(item) && !(item.runStartedAt && now - Date.parse(item.runStartedAt) < LONG_RUN)
 
 /** The step to take next. MOSAIC decides what may be unpublished; this only says where that leaves you. */
 export function currentStep(value: SelfHostedRetirement): RetireStep {
@@ -29,10 +41,14 @@ export const onlyWaiting = (value: SelfHostedRetirement) => {
 
 const LONGEST_TIMER = 2_147_483_647
 
-/** When to look again without being asked: often while something runs, and as the wait ends. */
+/** When to look again without being asked: often while something runs, as the wait ends, and while a proof run counts. */
 export function lookAgainIn(value: SelfHostedRetirement | undefined, now = Date.now()): number | false {
   if (!value) return false
-  if (value.publications.some((item) => item.state === 'running' || item.state === 'unpublishing')) return 5000
+  const runs = value.publications.filter(unfinished)
+  if (runs.length) return runs.some((item) => !maybeCutOff(item, now)) ? 5000 : 60_000
+  // A proof run counts for an hour, so what it allows can stop being allowed while the page is open.
+  const waited = value.gone && value.readyAt && Date.parse(value.readyAt) <= now
+  if (!waited && stillPublished(value).some((item) => !blocked(item))) return 60_000
   if (!onlyWaiting(value) || !value.readyAt) return false
   const left = Date.parse(value.readyAt) - now
   return left > 0 ? Math.min(left + 1000, LONGEST_TIMER) : 30_000

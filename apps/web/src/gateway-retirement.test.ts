@@ -3,11 +3,12 @@ import { currentStep, lookAgainIn, nameList, publicationPath } from './gateway-r
 import type { SelfHostedRetirement, SelfHostedRetirementPublication } from './types'
 
 const item = (values: Partial<SelfHostedRetirementPublication> = {}): SelfHostedRetirementPublication => ({
-  publicationId: 'pub_1', target: 'model', displayName: 'Plant assistant', state: 'closed', callers: [], canUnpublish: false, ...values,
+  publicationId: 'pub_1', target: 'model', displayName: 'Plant assistant', state: 'closed', callers: [], recordOnly: false, grants: 0,
+  canUnpublish: false, canRemove: false, ...values,
 })
 const gone = { cause: 'removed' as const, statements: [], declaredBy: 'admin', declaredAt: '2026-12-24T10:00:00Z', gatewayInApim: true }
 const value = (values: Partial<SelfHostedRetirement> = {}): SelfHostedRetirement => ({
-  runtimeId: 'runtime_1', gatewayInApim: true, publications: [item()], quietHours: 24, callsCounted: true, approvedModelServers: [], ...values,
+  runtimeId: 'runtime_1', gatewayInApim: true, publications: [item()], quietHours: 24, callsCounted: true, approvedModelServers: [], mcpSignInAttached: false, ...values,
 })
 const waiting = item({ blockedReason: 'goneWaiting' })
 
@@ -26,6 +27,10 @@ describe('currentStep', () => {
     ['an unpublish is under way', value({ gone, publications: [item({ state: 'unpublishing' })] }), 4],
     ['only its record is left', value({ publications: [item({ state: 'notPublished' })] }), 4],
     ['nothing is left', value({ gone, publications: [] }), 5],
+    ['a record has to wait like the rest', value({ gone, publications: [item({ recordOnly: true, blockedReason: 'goneWaiting' })] }), 3],
+    ['a record may go', value({ gone, publications: [item({ recordOnly: true, canRemove: true })] }), 4],
+    ['only its grants are in the way', value({ publications: [item({ state: 'notPublished', recordOnly: true, grants: 2, blockedReason: 'grantsLeft' })] }), 4],
+    ['only the API Management service is in the way', value({ publications: [item({ blockedReason: 'parentReadOnly' })] }), 4],
   ] as const)('when %s', (_, given, step) => expect(currentStep(given)).toBe(step))
 })
 
@@ -38,8 +43,17 @@ describe('lookAgainIn', () => {
     // The service's clock decides, so a page that's ahead of it keeps asking.
     expect(ends('2026-12-24T09:59:00Z')).toBe(30_000)
   })
-  it('follows a run, and otherwise leaves it alone', () => {
-    expect(lookAgainIn(value({ publications: [item({ state: 'unpublishing' })] }), now)).toBe(5000)
+  it('looks again while a proof run is what allows it, because that lasts an hour', () => {
+    const ready = [item({ canUnpublish: true })]
+    expect(lookAgainIn(value({ publications: ready }), now)).toBe(60_000)
+    expect(lookAgainIn(value({ publications: [item({ canUnpublish: true }), item()] }), now)).toBe(60_000)
+    expect(lookAgainIn(value({ publications: [item({ recordOnly: true, canRemove: true })] }), now)).toBe(60_000)
+    expect(lookAgainIn(value({ gone, publications: ready, readyAt: '2026-12-24T12:00:00Z' }), now)).toBe(60_000)
+    expect(lookAgainIn(value({ gone, publications: ready, readyAt: '2026-12-24T09:00:00Z' }), now)).toBe(false)
+  })
+  it('follows a run, less often once it looks cut off, and otherwise leaves it alone', () => {
+    expect(lookAgainIn(value({ publications: [item({ state: 'unpublishing', runStartedAt: '2026-12-24T09:59:00Z' })] }), now)).toBe(5000)
+    expect(lookAgainIn(value({ publications: [item({ state: 'running', runStartedAt: '2026-12-24T09:00:00Z' })] }), now)).toBe(60_000)
     expect(lookAgainIn(value(), now)).toBe(false)
     expect(lookAgainIn(undefined, now)).toBe(false)
   })

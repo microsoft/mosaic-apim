@@ -1383,10 +1383,17 @@ export interface SelfHostedRetirementPublication {
   since?: string | null
   /** The latest sign after `since` that the gateway still ran. */
   answeredAt?: string | null
+  /** When a run that hasn't finished started. Nothing marks one whose process died. */
+  runStartedAt?: string | null
   /** Who can call it, or once it's closed, who could. */
   callers: string[]
+  /** MOSAIC made nothing in API Management for it, so there's only its saved record to remove. */
+  recordOnly: boolean
+  /** An MCP server's grants, disabled ones too. They go before its record can. */
+  grants: number
   canUnpublish: boolean
-  /** Why MOSAIC would refuse an unpublish now, in the words it would use. */
+  canRemove: boolean
+  /** Why MOSAIC would refuse the next of those two now, in the words it would use. */
   blockedReason?: string | null
   blockedMessage?: string | null
 }
@@ -1397,7 +1404,10 @@ export interface SelfHostedRetirement {
   gone?: SelfHostedGone | null
   /** Why a standing report no longer counts. */
   voided?: string | null
-  gatewayInApim: boolean
+  /** Null when nothing is left on it, because then MOSAIC doesn't ask Azure. */
+  gatewayInApim?: boolean | null
+  /** Why MOSAIC can't change anything in its API Management service now. */
+  readOnly?: string | null
   publications: SelfHostedRetirementPublication[]
   /** When the wait ends, or would if it were reported now. Null while something has nothing to count from. */
   readyAt?: string | null
@@ -1407,6 +1417,8 @@ export interface SelfHostedRetirement {
   callsCounted: boolean
   lastCountedCallAt?: string | null
   approvedModelServers: string[]
+  /** MOSAIC's sign-in API for MCP servers is on record as attached here. */
+  mcpSignInAttached: boolean
 }
 
 export type SelfHostedCheckName = 'ingress' | 'topology' | 'backend' | 'boundary' | 'policy' | 'telemetry' | 'discovery'

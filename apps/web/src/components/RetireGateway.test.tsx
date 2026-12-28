@@ -25,11 +25,14 @@ const runtime = {
 } as SelfHostedGateway
 const assistant = (values: Partial<SelfHostedRetirementPublication> = {}): SelfHostedRetirementPublication => ({
   publicationId: 'pub_1', target: 'model', displayName: 'Plant assistant', state: 'closed', since: ago(1),
-  callers: ['Megan Bowen', 'Adele Vance'], canUnpublish: false, blockedReason: 'localGatewayNotFenced', ...values,
+  callers: ['Megan Bowen', 'Adele Vance'], recordOnly: false, grants: 0, canUnpublish: false, canRemove: false,
+  blockedReason: 'localGatewayNotFenced', ...values,
 })
+const record = (values: Partial<SelfHostedRetirementPublication> = {}) =>
+  assistant({ state: 'notPublished', since: null, recordOnly: true, canRemove: true, blockedReason: null, ...values })
 const closed: SelfHostedRetirement = {
   runtimeId: 'runtime_1', gone: null, gatewayInApim: true, publications: [assistant()], readyAt: ago(-23),
-  quietHours: 24, callsCounted: true, approvedModelServers: [],
+  quietHours: 24, callsCounted: true, approvedModelServers: [], mcpSignInAttached: false,
 }
 const gone = {
   cause: 'clusterDeleted' as const, statements: ['noCopyRunning' as const], declaredBy: 'admin', declaredAt: ago(0.5), gatewayInApim: true,
@@ -198,7 +201,7 @@ describe('RetireGateway', () => {
   it('unpublishes with the usual review, then removes the record', async () => {
     api.planUnpublishPublication.mockReturnValue(new Promise(() => undefined))
     api.deletePublication.mockResolvedValue(undefined)
-    show({ ...waiting, publications: [assistant({ canUnpublish: true, blockedReason: null }), assistant({ publicationId: 'pub_2', displayName: 'Old chat', state: 'notPublished' })] })
+    show({ ...waiting, publications: [assistant({ canUnpublish: true, blockedReason: null }), record({ publicationId: 'pub_2', displayName: 'Old chat' })] })
     expect(await title()).toBe('Unpublish what’s on it')
     await userEvent.click(screen.getByRole('button', { name: 'Remove the record of Old chat' }))
     await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove record' }))
@@ -210,7 +213,7 @@ describe('RetireGateway', () => {
   })
 
   it.each([
-    ['on the next thing to do for it', [assistant({ state: 'notPublished' })], 'button', 'Remove the record of Plant assistant'],
+    ['on the next thing to do for it', [record()], 'button', 'Remove the record of Plant assistant'],
     ['on the next step once nothing is left', [], 'heading', 'Forget the gateway'],
   ] as const)('leaves the keyboard %s after an unpublish', async (_, publications, role, name) => {
     const run = { id: 'run_1', planId: 'plan_1', status: 'succeeded', steps: [], orphanedResources: [], errors: [], rolledBack: false }
@@ -232,7 +235,7 @@ describe('RetireGateway', () => {
 
   it('leaves the keyboard on the next step after removing the last record', async () => {
     api.deletePublication.mockResolvedValue(undefined)
-    show({ ...waiting, publications: [assistant({ state: 'notPublished' })] })
+    show({ ...waiting, publications: [record()] })
     await userEvent.click(await screen.findByRole('button', { name: 'Remove the record of Plant assistant' }))
     api.getSelfHostedRetirement.mockResolvedValue({ ...waiting, publications: [] })
     await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove record' }))
@@ -257,6 +260,118 @@ describe('RetireGateway', () => {
     expect(screen.getByText(/Remove Plant vLLM first: it’s approved for/)).toBeVisible()
     expect(screen.getByRole('button', { name: 'Forget plant-edge' })).toBeDisabled()
     expect(screen.queryByRole('radio')).not.toBeInTheDocument()
+  })
+
+  it('says what clears a sign-in link that was left on it', async () => {
+    show({ ...closed, publications: [], gatewayInApim: null, mcpSignInAttached: true })
+    expect(await screen.findByText(/detach/)).toHaveTextContent(/If plant-edge still exists in API Management, detach mosaic-mcp-metadata from it/)
+    expect(screen.getByRole('button', { name: 'Forget plant-edge' })).toBeEnabled()
+  })
+
+  it('keeps Withdraw when nothing is left, so a gateway that came back can be used again', async () => {
+    api.withdrawSelfHostedGone.mockResolvedValue(undefined)
+    show({ ...waiting, publications: [], gatewayInApim: null })
+    expect(await title()).toBe('Forget the gateway')
+    await userEvent.click(screen.getByRole('button', { name: 'Withdraw' }))
+    const dialog = await screen.findByRole('alertdialog')
+    api.getSelfHostedRetirement.mockResolvedValue({ ...closed, publications: [], gatewayInApim: null })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Withdraw report' }))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Nothing is published here' })).toHaveFocus())
+  })
+
+  it('leaves the keyboard on the question after withdrawing a report that no longer counts', async () => {
+    api.withdrawSelfHostedGone.mockResolvedValue(undefined)
+    show({ ...waiting, voided: 'This gateway was still running', publications: [assistant({ blockedReason: 'goneReportVoided' })] })
+    await userEvent.click(await screen.findByRole('button', { name: 'Withdraw report' }))
+    const dialog = await screen.findByRole('alertdialog')
+    api.getSelfHostedRetirement.mockResolvedValue(closed)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Withdraw report' }))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Is it still running?' })).toHaveFocus())
+  })
+
+  it('leaves the keyboard on what’s next when the last record goes after a proof run', async () => {
+    api.deletePublication.mockResolvedValue(undefined)
+    show({ ...closed, publications: [record()] })
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove the record of Plant assistant' }))
+    api.getSelfHostedRetirement.mockResolvedValue({ ...closed, publications: [], gatewayInApim: null })
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove record' }))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Nothing is published here' })).toHaveFocus())
+  })
+
+  it('sends a run that was cut off to an operator, also on a gateway that still runs', async () => {
+    show({ ...closed, readyAt: null, publications: [assistant({ state: 'interrupted', since: null, blockedReason: null })] })
+    await userEvent.click(await screen.findByRole('radio', { name: /^Yes\./ }))
+    const step = await now()
+    expect(step.getByText(/The last run on Plant assistant was cut off\. An operator has to recover it/)).toBeVisible()
+    expect(step.getByRole('link', { name: 'Open Plant assistant' })).toHaveAttribute('href', '/models?tab=published&selected=pub_1')
+    expect(step.getByRole('button', { name: 'Record proof run' })).toBeVisible()
+    expect(step.getByText('Plant assistant has to be recovered first')).toBeVisible()
+  })
+
+  it('has a way on from a run that will never finish', async () => {
+    api.reportSelfHostedGone.mockResolvedValue({ ...runtime, gone })
+    const stuck = assistant({ state: 'running', since: null, blockedReason: null, runStartedAt: ago(2) })
+    show({ ...closed, readyAt: null, publications: [stuck] })
+    expect(await title()).toBe('Turn off everyone’s access')
+    expect(screen.getByText(`A change to it hasn’t finished. It started on ${shown(stuck.runStartedAt!)}.`)).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: 'It was cut off, and the gateway is gone' }))
+    expect(screen.getByText(/can then be recovered\. The 24 hours start when that’s done/)).toBeVisible()
+    await userEvent.selectOptions(screen.getByRole('combobox'), 'lost')
+    for (const box of screen.getAllByRole('checkbox')) await userEvent.click(box)
+    await userEvent.type(screen.getByRole('textbox'), 'plant-edge')
+    api.getSelfHostedRetirement.mockResolvedValue({ ...waiting, readyAt: null, publications: [stuck] })
+    await userEvent.click(screen.getByRole('button', { name: 'Report as gone' }))
+    expect(await screen.findByText(/an operator has to recover it\. The report allows that now\./)).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Report as gone' })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Turn off everyone’s access' })).toHaveFocus()
+  })
+
+  it.each([
+    ['one that only just started', [assistant({ state: 'running', runStartedAt: ago(0.01) })]],
+    ['one beside a publication that is still open', [assistant({ state: 'running', runStartedAt: ago(2) }), assistant({ publicationId: 'pub_2', state: 'enabled' })]],
+  ])('doesn’t offer the report for a run yet: %s', async (_, publications) => {
+    show({ ...closed, readyAt: null, publications })
+    expect(await title()).toBe('Turn off everyone’s access')
+    expect(screen.queryByRole('button', { name: /gateway is gone/ })).not.toBeInTheDocument()
+  })
+
+  it('has a way on from an unpublish that will never finish', async () => {
+    show({ ...closed, publications: [assistant({ state: 'unpublishing', runStartedAt: ago(2), blockedReason: null })] })
+    const step = await now()
+    expect(step.getByText(`Unpublishing since ${shown(ago(2))}`)).toBeVisible()
+    expect(step.getByRole('link', { name: 'Open Plant assistant' })).toHaveAttribute('href', '/models?tab=published&selected=pub_1')
+    await userEvent.click(step.getByRole('button', { name: 'It was cut off, and the gateway is gone' }))
+    expect(step.getByRole('button', { name: 'Report as gone' })).toBeVisible()
+  })
+
+  it('has an MCP server’s grants removed before its record', async () => {
+    show({ ...closed, publications: [
+      record({ target: 'mcp', displayName: 'Work orders', grants: 2, canRemove: false, blockedReason: 'grantsLeft' }),
+      assistant({ publicationId: 'pub_2', target: 'mcp', displayName: 'Inspections', grants: 1, canUnpublish: true, blockedReason: null }),
+    ] })
+    const step = await now()
+    expect(step.getByText(/Remove its 2 grants first, disabled ones too/)).toBeVisible()
+    expect(step.getByText(/Before its record can go, remove its grant, even if it’s disabled/)).toBeVisible()
+    expect(step.getAllByRole('link', { name: 'Open grants' })[0]).toHaveAttribute('href', '/entitlements?tab=grants')
+    expect(step.queryByRole('button', { name: /Remove the record/ })).not.toBeInTheDocument()
+    expect(step.getByRole('button', { name: 'Unpublish Inspections' })).toBeEnabled()
+  })
+
+  it('keeps a record MOSAIC only read about until the wait is over', async () => {
+    show({ ...waiting, publications: [assistant({ recordOnly: true, blockedReason: 'goneWaiting' })] })
+    expect(await title()).toMatch(/^Wait until/)
+    expect(screen.getByText(/Plant assistant · closed on/)).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Remove the record of Plant assistant' })).toBeDisabled()
+    expect(screen.queryByText(/Not published/)).not.toBeInTheDocument()
+  })
+
+  it('says when MOSAIC can’t change the service, and where to fix that', async () => {
+    const readOnly = 'This gateway is in observe mode. Switch it to managed first.'
+    show({ ...closed, readOnly, publications: [assistant({ blockedReason: 'parentReadOnly', blockedMessage: readOnly })] })
+    expect(await title()).toBe('Unpublish what’s on it')
+    expect(screen.getByText(new RegExp(readOnly))).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Open Field Lab APIM' })).toHaveAttribute('href', '/gateways?tab=registered&selected=gateway_1')
+    expect(screen.getByRole('button', { name: 'Unpublish Plant assistant' })).toBeDisabled()
   })
 
   it('offers another try when MOSAIC couldn’t check', async () => {

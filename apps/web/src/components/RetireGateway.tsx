@@ -8,8 +8,8 @@ import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState }
 import { Link } from 'react-router-dom'
 import { useMosaicApi } from '../api'
 import {
-  currentStep, latest, lookAgainIn, moment, nameList, onlyWaiting, publicationNames, publicationPath,
-  retirementQueryKey, stillPublished, type RetireStep,
+  blocked, currentStep, latest, lookAgainIn, maybeCutOff, moment, nameList, onlyWaiting, publicationNames,
+  publicationPath, retirementQueryKey, stillPublished, unfinished, type RetireStep,
 } from '../gateway-retirement'
 import type {
   SelfHostedGateway, SelfHostedGoneCause, SelfHostedRetirement, SelfHostedRetirementPublication,
@@ -30,6 +30,16 @@ const causes: Record<SelfHostedGoneCause, string> = {
 }
 const kind = (item: SelfHostedRetirementPublication) => item.target === 'mcp' ? 'MCP server' : 'Model'
 const be = (items: unknown[], one: string, more: string) => items.length === 1 ? one : more
+
+/** What a publication's row says beside its name: that there's only a record, and which grants go before it. */
+function rowNote(item: SelfHostedRetirementPublication) {
+  const unpublished = item.state === 'notPublished' ? 'Not published' : ''
+  if (!item.grants) return unpublished
+  const which = item.grants === 1 ? 'grant' : `${item.grants} grants`
+  const disabled = item.grants === 1 ? 'even if it’s disabled' : 'disabled ones too'
+  return `${unpublished && `${unpublished}. `}${item.recordOnly ? `Remove its ${which} first, ${disabled}.`
+    : `Before its record can go, remove its ${which}, ${disabled}.`}`
+}
 
 type StepState = 'done' | 'now' | 'later' | 'skipped'
 
@@ -62,8 +72,8 @@ function OpenLinks({ items }: { items: SelfHostedRetirementPublication[] }) {
 /** When the report lets the first unpublish through, in words that hold before it's made. */
 function thenWhat(value: SelfHostedRetirement) {
   const left = stillPublished(value)
-  if (left.some((item) => item.state === 'interrupted')) {
-    return `Its interrupted run can then be recovered. The ${value.quietHours} hours start when that's done.`
+  if (left.some((item) => item.state === 'interrupted' || unfinished(item))) {
+    return `Its interrupted run can then be recovered. The ${value.quietHours} hours start when that’s done.`
   }
   if (left.some((item) => item.state === 'notAttached') || !value.readyAt) {
     return `You can unpublish ${value.quietHours} hours after you report it.`
@@ -136,7 +146,31 @@ function GoneForm({ runtime, value, onReported }: {
   </div>
 }
 
-function AccessStep({ value, step, headingRef }: { value: SelfHostedRetirement; step: RetireStep; headingRef?: Ref<HTMLHeadingElement> }) {
+/**
+ * What to do about a run that may never finish. Nothing marks one whose process died, and recovering
+ * it on a gateway that's gone needs the report first, so this is the way to make that.
+ */
+function CutOffRun({ runtime, value, links = false, onReported }: {
+  runtime: SelfHostedGateway; value: SelfHostedRetirement; links?: boolean; onReported: () => void
+}) {
+  const [reporting, setReporting] = useState(false)
+  const runs = value.publications.filter((item) => maybeCutOff(item))
+  if (!runs.length) return null
+  // MOSAIC refuses a report while somebody can still call something here.
+  const open = value.publications.some((item) => item.state === 'enabled')
+  return <>
+    <Text block>MOSAIC can’t tell whether the run on {publicationNames(runs)} was cut off, for example by a restart. If it was,
+      an operator has to recover it. {value.gone && !value.voided ? 'The report allows that now.'
+        : 'That needs a proof run from the last hour, or a report that the gateway is gone.'} {links && <OpenLinks items={runs} />}</Text>
+    {!value.gone && !open && !reporting && <Button size="small" onClick={() => setReporting(true)}>It was cut off, and the gateway is gone</Button>}
+    {!value.gone && !open && reporting && <GoneForm runtime={runtime} value={value} onReported={onReported} />}
+  </>
+}
+
+function AccessStep({ runtime, value, step, headingRef, onChanged }: {
+  runtime: SelfHostedGateway; value: SelfHostedRetirement; step: RetireStep
+  headingRef?: Ref<HTMLHeadingElement>; onChanged: () => void
+}) {
   const left = stillPublished(value)
   if (step === 1) {
     const open = left.filter((item) => item.state === 'enabled' || item.state === 'running')
@@ -144,10 +178,12 @@ function AccessStep({ value, step, headingRef }: { value: SelfHostedRetirement; 
       note={`Disable every grant on each of these, then review and apply it. The ${value.quietHours} hours count from the last one.`}>
       <ul className={styles.items}>{open.map((item) => <li key={item.publicationId}>
         <span>{item.displayName} <Badge appearance="tint" color="informative">{kind(item)}</Badge>{' '}
-          <Text size={200} className={styles.muted}>{item.state === 'running' ? 'A change to it hasn’t finished'
+          <Text size={200} className={styles.muted}>{item.state === 'running'
+            ? `A change to it hasn’t finished.${item.runStartedAt ? ` It started on ${moment(item.runStartedAt)}.` : ''}`
             : `${nameList(item.callers, 3)} can call it`}</Text></span>
         <Link to={publicationPath(item)}>Open {item.displayName}</Link>
       </li>)}</ul>
+      <CutOffRun runtime={runtime} value={value} onReported={onChanged} />
     </Step>
   }
   const interrupted = left.filter((item) => item.state === 'interrupted')
@@ -161,20 +197,21 @@ function AccessStep({ value, step, headingRef }: { value: SelfHostedRetirement; 
     note={!left.length ? 'Nothing here is published any more.' : since ? `${publicationNames(left)} · closed on ${moment(since)}` : publicationNames(left)} />
 }
 
-function RunningStep({ runtime, value, step, headingRef, onChanged }: {
+function RunningStep({ runtime, value, step, headingRef, focusRef, onChanged }: {
   runtime: SelfHostedGateway; value: SelfHostedRetirement; step: RetireStep
-  headingRef?: Ref<HTMLHeadingElement>; onChanged: () => void
+  headingRef?: Ref<HTMLHeadingElement>; focusRef: RefObject<HTMLHeadingElement | null>; onChanged: () => void
 }) {
   const api = useMosaicApi()
   const left = stillPublished(value)
-  const [answer, setAnswer] = useState(left.some((item) => item.canUnpublish) ? 'yes' : '')
+  const [answer, setAnswer] = useState(left.some((item) => !blocked(item)) ? 'yes' : '')
   const [withdrawing, setWithdrawing] = useState(false)
   const withdraw = useMutation({
     mutationFn: () => api.withdrawSelfHostedGone(runtime.parentGatewayId, runtime.id),
     onSuccess: () => { setWithdrawing(false); setAnswer(''); onChanged() },
   })
   const startsAgain = left.some((item) => item.state === 'notAttached')
-  const confirm = <RemovalDialog open={withdrawing} title={`Withdraw the report on ${runtime.gatewayName}?`}
+  const cutOff = left.filter((item) => item.state === 'interrupted')
+  const confirm = <RemovalDialog fallbackFocusRef={focusRef} open={withdrawing} title={`Withdraw the report on ${runtime.gatewayName}?`}
     confirmLabel="Withdraw report" refusalTitle="The report wasn’t withdrawn" pending={withdraw.isPending} error={withdraw.error}
     onConfirm={() => withdraw.mutate()} onCancel={() => { setWithdrawing(false); withdraw.reset() }}>
     <Text block>MOSAIC goes back to expecting a proof run before anything here is unpublished. Nothing changes in API Management.</Text>
@@ -188,7 +225,7 @@ function RunningStep({ runtime, value, step, headingRef, onChanged }: {
   </Step>
   if (value.gone) return <Step number={2} state="done" title="Reported as gone">
     <div className={styles.row}><Text className={styles.muted}>On {moment(value.gone.declaredAt)}. Nobody can be given access here.</Text>
-      {left.length > 0 && <Button size="small" appearance="transparent" onClick={() => setWithdrawing(true)}>Withdraw</Button>}</div>
+      <Button size="small" appearance="transparent" onClick={() => setWithdrawing(true)}>Withdraw</Button></div>
     {confirm}
   </Step>
   if (step === 1) return <Step number={2} state="later" title="Is it still running?" note="Answer this once everyone’s access is off." />
@@ -200,9 +237,13 @@ function RunningStep({ runtime, value, step, headingRef, onChanged }: {
       <Radio value="no" label="No, it no longer exists" />
     </RadioGroup>
     {answer === 'yes' && <>
+      {cutOff.length > 0 && <MessageBar intent="warning" layout="multiline"><MessageBarBody>
+        The last run on {publicationNames(cutOff)} was cut off. An operator has to recover it before it can be unpublished,
+        and that needs a proof run from the last hour. <OpenLinks items={cutOff} />
+      </MessageBarBody></MessageBar>}
       <Text block>Run the verifier with <code>--stage fence</code> for each one, then record its report here. A proof run counts for an hour.</Text>
-      {left.length > 1 && <ul className={styles.facts}>{left.map((item) => <Fact key={item.publicationId} good={item.canUnpublish}>
-        {item.displayName}{item.canUnpublish ? ' refuses everyone' : ' still needs a proof run'}</Fact>)}</ul>}
+      {(left.length > 1 || cutOff.length > 0) && <ul className={styles.facts}>{left.map((item) => <Fact key={item.publicationId} good={!blocked(item)}>
+        {item.displayName}{!blocked(item) ? ' refuses everyone' : item.state === 'interrupted' ? ' has to be recovered first' : ' still needs a proof run'}</Fact>)}</ul>}
       <RecordProofRun gatewayId={runtime.parentGatewayId} runtimeId={runtime.id} onRecorded={onChanged} />
     </>}
     {answer === 'no' && <GoneForm runtime={runtime} value={value} onReported={onChanged} />}
@@ -237,8 +278,9 @@ function WaitStep({ value, step, headingRef }: { value: SelfHostedRetirement; st
   </Step>
 }
 
-function UnpublishStep({ value, step, headingRef, onChanged }: {
-  value: SelfHostedRetirement; step: RetireStep; headingRef: RefObject<HTMLHeadingElement | null>; onChanged: () => void
+function UnpublishStep({ runtime, value, step, headingRef, onChanged }: {
+  runtime: SelfHostedGateway; value: SelfHostedRetirement; step: RetireStep
+  headingRef: RefObject<HTMLHeadingElement | null>; onChanged: () => void
 }) {
   const api = useMosaicApi()
   const cache = useQueryClient()
@@ -258,12 +300,15 @@ function UnpublishStep({ value, step, headingRef, onChanged }: {
     note={step === 4 ? 'Unpublish each one, then remove its saved record.' : undefined}>
     {value.publications.length > 0 && <ul className={styles.items}>{value.publications.map((item) => <li key={item.publicationId}>
       <span>{item.displayName} <Badge appearance="tint" color="informative">{kind(item)}</Badge>{' '}
-        {item.state === 'notPublished' && <Text size={200} className={styles.muted}>Not published</Text>}</span>
-      {item.state === 'notPublished'
-        ? <Button size="small" aria-label={`Remove the record of ${item.displayName}`} onClick={() => { remove.reset(); setRemoving(item) }}>Remove record</Button>
-        : item.state === 'unpublishing' ? <Text size={200} className={styles.muted}>Unpublishing…</Text>
+        {rowNote(item) && <Text size={200} className={styles.muted}>{rowNote(item)}</Text>}</span>
+      {item.recordOnly && item.grants > 0 && !blocked(item)
+        ? <Link to="/entitlements?tab=grants">Open grants</Link>
+        : item.recordOnly
+          ? <Button size="small" aria-label={`Remove the record of ${item.displayName}`} disabled={!item.canRemove} onClick={() => { remove.reset(); setRemoving(item) }}>Remove record</Button>
+          : item.state === 'unpublishing' ? <Text size={200} className={styles.muted}>{item.runStartedAt ? `Unpublishing since ${moment(item.runStartedAt)}` : 'Unpublishing…'}</Text>
           : <Button size="small" aria-label={`Unpublish ${item.displayName}`} disabled={!item.canUnpublish} onClick={() => setUnpublishing(item)}>Unpublish</Button>}
     </li>)}</ul>}
+    {step === 4 && <CutOffRun links runtime={runtime} value={value} onReported={onChanged} />}
     <UnpublishDialog fallbackFocusRef={headingRef} open={unpublishing !== null} target={unpublishing?.target ?? 'model'}
       publication={unpublishing && { id: unpublishing.publicationId, displayName: unpublishing.displayName }}
       onClose={() => { setUnpublishing(null); onChanged() }} onUnpublished={onChanged} />
@@ -291,6 +336,8 @@ function Forget({ runtime, value, onForgotten }: {
   return <>
     {servers.length > 0 && <Text block>Remove {nameList(servers)} first: {be(servers, 'it’s', 'they’re')} approved for
       this gateway only. <Link to="/models?tab=endpoints">Open model endpoints</Link></Text>}
+    {value.mcpSignInAttached && <Text block>MOSAIC’s sign-in API for MCP servers was left on it. If {runtime.gatewayName} still exists in API
+      Management, detach <code>mosaic-mcp-metadata</code> from it in the Azure portal first. MOSAIC checks before it forgets the gateway.</Text>}
     {forget.isError && <ErrorState context="action" title="MOSAIC didn’t forget the gateway" error={forget.error} announcementKey={forget.submittedAt} />}
     <Button appearance="primary" disabled={servers.length > 0} disabledFocusable={forget.isPending}
       onClick={() => { if (!forget.isPending && !servers.length) forget.mutate() }}>
@@ -327,7 +374,8 @@ export function RetireGateway({ runtime, parentName, onBack, onForgotten }: {
   const acted = useRef(false)
   const shown = useRef(step)
   useEffect(() => {
-    if (acted.current && shown.current && shown.current !== step) restoreFocusTo(null, heading.current)
+    const lost = !document.activeElement || document.activeElement === document.body
+    if (acted.current && shown.current && (shown.current !== step || lost)) restoreFocusTo(null, heading.current)
     acted.current = false
     shown.current = step
   }, [step, found.dataUpdatedAt])
@@ -338,20 +386,25 @@ export function RetireGateway({ runtime, parentName, onBack, onForgotten }: {
   }
 
   const unused = value && !value.gone && !value.publications.length
+  const service = parentName ?? 'the API Management service'
   return <WorkspaceEditorFrame title={`Retire ${runtime.gatewayName}`} onBack={onBack}
     description={`Take everything off this self-hosted gateway${parentName ? ` of ${parentName}` : ''}, then remove it from MOSAIC. You can leave and come back.`}>
     {found.isPending && <Loading label="Checking what’s left on this gateway" />}
     {found.isError && <ErrorState title="MOSAIC couldn’t check this gateway" error={found.error} />}
     {found.isError && <div><Button onClick={() => void found.refetch()}>Try again</Button></div>}
+    {value?.readOnly && value.publications.some((item) => !item.recordOnly) && <MessageBar intent="warning" layout="multiline"><MessageBarBody>
+      {value.readOnly} Until then, MOSAIC can’t turn off access or unpublish here.{' '}
+      <Link to={`/gateways?tab=registered&selected=${encodeURIComponent(runtime.parentGatewayId)}`}>Open {service}</Link>
+    </MessageBarBody></MessageBar>}
     {value && step && (unused ? <div className={styles.body}>
-      <h3>Nothing is published here</h3>
+      <h3 ref={heading} tabIndex={-1}>Nothing is published here</h3>
       <Text block className={styles.muted}>{forgetNote}</Text>
       <Forget runtime={runtime} value={value} onForgotten={onForgotten} />
     </div> : <ol className={styles.steps} aria-label="Steps">
-      <AccessStep value={value} step={step} headingRef={step === 1 ? heading : undefined} />
-      <RunningStep key={value.gone?.declaredAt ?? ''} runtime={runtime} value={value} step={step} onChanged={changed} headingRef={step === 2 ? heading : undefined} />
+      <AccessStep runtime={runtime} value={value} step={step} onChanged={changed} headingRef={step === 1 ? heading : undefined} />
+      <RunningStep key={value.gone?.declaredAt ?? ''} runtime={runtime} value={value} step={step} onChanged={changed} focusRef={heading} headingRef={step === 2 ? heading : undefined} />
       <WaitStep value={value} step={step} headingRef={step === 3 ? heading : undefined} />
-      <UnpublishStep value={value} step={step} onChanged={changed} headingRef={heading} />
+      <UnpublishStep runtime={runtime} value={value} step={step} onChanged={changed} headingRef={heading} />
       <Step number={5} state={step === 5 ? 'now' : 'later'} title="Forget the gateway" note={forgetNote} headingRef={step === 5 ? heading : undefined}>
         {step === 5 && <Forget runtime={runtime} value={value} onForgotten={onForgotten} />}
       </Step>
