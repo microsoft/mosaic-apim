@@ -693,10 +693,12 @@ def test_the_script_never_replaces_a_file_and_asks_nothing_first(
 @pytest.mark.parametrize(
     ("options", "says"),
     [
-        (["--month", "2026-12"], "not yet complete"),
-        (["--month", "November"], "YYYY-MM"),
+        (["--month", "2026-12"], "a finished month, as YYYY-MM, such as 2026-11"),
+        (["--month", "November"], "a finished month, as YYYY-MM, such as 2026-11"),
+        (["--month", "1999-01"], "a finished month, as YYYY-MM, such as 2026-11"),
         (["--workspace-id", "Default"], "starts with wrkspc_"),
         (["--output", "missing/november.csv"], "no folder missing"),
+        (["--output", "november"], "ends in .csv"),
     ],
 )
 def test_the_script_refuses_what_it_cant_use_before_it_asks(
@@ -727,8 +729,24 @@ def test_the_script_reads_one_variable_and_takes_no_key(
 
 @pytest.mark.parametrize(
     "mistake",
-    [["--token", TOKEN], [f"--api-key={TOKEN}"], [TOKEN], ["--out", TOKEN], ["--work", TOKEN]],
-    ids=["option", "with an equals sign", "alone", "a short form", "another short form"],
+    [
+        ["--token", TOKEN],
+        [f"--api-key={TOKEN}"],
+        [TOKEN],
+        ["--out", TOKEN],
+        ["--work", TOKEN],
+        [f"--help={TOKEN}"],
+        ["--month", "--output", TOKEN],
+    ],
+    ids=[
+        "option",
+        "with an equals sign",
+        "alone",
+        "a short form",
+        "another short form",
+        "for an option without a value",
+        "after an option that lost its value",
+    ],
 )
 def test_the_script_never_repeats_what_might_be_a_sign_in(
     mistake: list[str], capsys: pytest.CaptureFixture[str]
@@ -740,6 +758,33 @@ def test_the_script_never_repeats_what_might_be_a_sign_in(
     assert stopped.value.code == 2
     assert TOKEN not in f"{said.out}{said.err}"
     assert "ANTHROPIC_AUTH_TOKEN" in said.err
+    assert all(option in said.err for option in ("--workspace-id", "--month", "--output"))
+
+
+@pytest.mark.parametrize("option", ["--workspace-id", "--month", "--output"])
+def test_a_sign_in_given_as_a_value_is_refused_without_being_repeated(
+    option: str,
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    reports = Reports().add(tokens=BUSY, cents=BUSY_CENTS)
+
+    assert _run(monkeypatch, reports, option, TOKEN) == 2
+
+    said = capsys.readouterr()
+    assert TOKEN not in f"{said.out}{said.err}"
+    # Not as the name of a file, either.
+    assert (reports.asked, list(folder.iterdir())) == ([], [])
+
+
+def test_the_script_names_its_options_when_one_is_missing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        script.parse([])
+    assert stopped.value.code == 2
+    assert "--workspace-id" in capsys.readouterr().err
 
 
 def test_the_script_writes_nothing_when_the_month_isnt_ready(
