@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from mosaic_api.domain import (
     MCP_METADATA_API_NAME,
+    ApimResourceId,
     ApiShape,
     AppliedSelfHostedRuntime,
     BackendProtection,
@@ -20,6 +21,7 @@ from mosaic_api.domain import (
     EntitlementSubjectKind,
     Gateway,
     GatewayRuntimeChoice,
+    ManagementMode,
     McpAccessSnapshot,
     McpPublication,
     ModelAccessSettings,
@@ -41,6 +43,7 @@ from mosaic_api.domain import (
     SelfHostedGone,
     SelfHostedLimitKind,
     SelfHostedPublicationEvidence,
+    SelfHostedRetirementPublication,
     SelfHostedStage,
     deterministic_id,
     mcp_server_url,
@@ -198,6 +201,22 @@ async def require_runtime(
             "The selected self-hosted gateway is unavailable for this APIM service."
         )
     return item
+
+
+def require_writable(gateway: Gateway) -> None:
+    """Refuse a change to a gateway MOSAIC only observes, or can't write to."""
+
+    if gateway.management_mode != ManagementMode.MANAGE:
+        raise ConflictError(
+            "This gateway is in observe mode. Switch it to managed first.",
+            details={"gatewayId": gateway.id, "managementMode": str(gateway.management_mode)},
+        )
+    if not gateway.access.can_write:
+        raise ConflictError(
+            "MOSAIC cannot write to this gateway. Grant the role shown on the gateway and "
+            "re-run the access check.",
+            details={"gatewayId": gateway.id, "missingActions": gateway.access.missing_actions},
+        )
 
 
 def _require_supported_runtime(gateway: Gateway, runtime: SelfHostedGateway) -> None:
@@ -790,7 +809,8 @@ async def require_fenced_ingress(
     ):
         raise ConflictError(
             "The local ingress is not confirmed fenced. Record a proof run from the last hour "
-            "that shows the gateway refuses its former callers, then try again.",
+            "that shows the gateway refuses its former callers, then try again. If the gateway no "
+            "longer exists, retire it under Gateways, Self-hosted gateways.",
             details={"reason": "localGatewayNotFenced"},
         )
 
@@ -842,6 +862,15 @@ async def runtime_publications(
         item for item in found
         if item.runtime_target is not None and item.runtime_target.runtime_id == runtime.id
     ]
+
+
+def waits_with_its_gateway(publication: Publication | McpPublication) -> bool:
+    """Whether a publication has to pass its wait before anything leaves its gateway.
+
+    Callers can be served through resources MOSAIC didn't create, so those count too.
+    """
+
+    return publication.may_own_gateway_state() or publication.applied_runtime is not None
 
 
 def _wait(
@@ -911,8 +940,7 @@ async def review_gone(
         )
         if run is not None and run.fence_basis is None and run.started_at > declared_at:
             applied = item.display_name
-        # Callers can be served through resources MOSAIC didn't create, so those count too.
-        if item.may_own_gateway_state() or item.applied_runtime is not None:
+        if waits_with_its_gateway(item):
             waits.append(_wait(item, run, declared_at))
 
     proofs = [
@@ -1020,12 +1048,13 @@ async def _refuse_a_replacement(
 async def require_fenced_or_gone(
     repo: GatewayRepository, reader: EvidenceReader | None, calls: CountedCalls | None,
     client: ApimClient, publication: Publication | McpPublication, runtime: SelfHostedGateway, *,
-    recovering: bool = False,
+    recovering: bool = False, review: GoneReview | None = None,
 ) -> PublishFenceBasis | None:
     """Refuse cleanup until former callers were seen refused, or the gateway is taken to be gone.
 
     ``recovering`` is for a run that was cut off. Recovery only closes: it refuses every call and
-    enables nobody, so a standing report allows it without the quiet period.
+    enables nobody, so a standing report allows it without the quiet period. ``review`` is one made
+    a moment ago for the same report, for a caller that only asks what would be allowed.
 
     Returns which of the two it went by, for the run to keep. Without a report it can only have been
     a proof run, so that's None, and an older MOSAIC still reads the run.
@@ -1040,10 +1069,10 @@ async def require_fenced_or_gone(
         proven = False
     if gone is None:
         return None
-    review = (
-        None if proven
-        else await review_gone(repo, client, calls, runtime, gone.declared_at, publication)
-    )
+    if proven:
+        review = None
+    elif review is None:
+        review = await review_gone(repo, client, calls, runtime, gone.declared_at, publication)
     if review is not None and review.voided is not None:
         raise ConflictError(
             f"{review.voided}, so the report no longer counts. Withdraw the report. If the "
@@ -1085,6 +1114,141 @@ async def require_fenced_or_gone(
         (wait.since for wait in review.waits if wait.publication.id == publication.id), None
     )
     return basis.model_copy(update={"quiet_since": quiet_since, "closed_at": closed_at})
+
+
+async def require_removable_record(
+    repo: GatewayRepository, reader: EvidenceReader | None, calls: CountedCalls | None,
+    client_factory: Callable[[ApimResourceId], ApimClient],
+    publication: Publication | McpPublication,
+) -> None:
+    """Refuse to drop the record of what was served on a self-hosted gateway before it's shut.
+
+    MOSAIC made nothing there that this would leave behind. But the record holds when callers were
+    turned off, and without it the gateway's other publications could be removed sooner.
+    """
+
+    if publication.runtime_target is None or not publication.is_self_hosted():
+        return
+    if not waits_with_its_gateway(publication):
+        return
+    gateway = await repo.get_gateway(publication.tenant_id, publication.gateway_id)
+    if gateway is None:
+        raise ConflictError("The publication's gateway is no longer registered.")
+    runtime = await require_runtime(repo, gateway, publication.runtime_target)
+    await require_fenced_or_gone(
+        repo, reader, calls, client_factory(gateway.arm_resource()), publication, runtime
+    )
+
+
+def refuse_while_a_record_waits(
+    publications: Sequence[Publication] | Sequence[McpPublication],
+) -> None:
+    """Refuse to remove a publication's record along with what it publishes, past that check."""
+
+    waiting = [item for item in publications if waits_with_its_gateway(item)]
+    if not waiting:
+        return
+    names = ", ".join(item.display_name for item in waiting)
+    raise ConflictError(
+        f"Remove the record of {names} first, from its self-hosted gateway or its own page. It "
+        "holds when callers were turned off there, which the gateway's other publications wait "
+        "for.",
+        details={
+            "reason": "recordHoldsAWait",
+            # Not "publications": the console heads those with "Unpublish or recover these first".
+            "records": [
+                {
+                    "id": item.id,
+                    "displayName": item.display_name,
+                    "status": str(item.status),
+                    "gatewayId": item.gateway_id,
+                }
+                for item in waiting
+            ],
+        },
+    )
+
+
+GRANTS_LEFT = "Remove grants for this MCP server before deleting its publication."
+
+
+def _could_call(snapshot: AccessSnapshot | None) -> list[str]:
+    """Who can call a publication, or once nobody can, who it was closed to."""
+
+    if snapshot is None:
+        return []
+    enabled = _callers(snapshot)
+    return [
+        grant.display_name for grant in snapshot.grants
+        if not enabled or grant.entitlement_id in enabled
+    ]
+
+
+async def retirement_publications(
+    repo: GatewayRepository, reader: EvidenceReader | None, calls: CountedCalls | None,
+    client: ApimClient, runtime: SelfHostedGateway, review: GoneReview, *,
+    grants: Mapping[str, int], read_only: str | None,
+) -> list[SelfHostedRetirementPublication]:
+    """Where each publication on a runtime stands, and whether it could be removed now.
+
+    The checks that guard an unpublish and a removal answer that, so what's offered is what's
+    allowed. ``grants`` counts each MCP publication's, and ``read_only`` is why the parent can't be
+    changed.
+    """
+
+    waits = {wait.publication.id: wait for wait in review.waits}
+    shown: list[SelfHostedRetirementPublication] = []
+    for item in await runtime_publications(repo, runtime):
+        wait = waits.get(item.id)
+        row = SelfHostedRetirementPublication(
+            publication_id=item.id, target="mcp" if isinstance(item, McpPublication) else "model",
+            display_name=item.display_name, state="notPublished",
+            record_only=not item.may_own_gateway_state(), grants=grants.get(item.id, 0),
+        )
+        shown.append(row)
+        if not waits_with_its_gateway(item):
+            _offer(row, read_only)
+            continue
+        row.callers = _could_call(item.applied_access)
+        busy = item.access_state == "applying" or item.status == PublicationStatus.APPLYING
+        if wait is None or busy or wait.state == "running":
+            run = (
+                await repo.get_publish_run(item.tenant_id, item.last_run_id)
+                if busy and item.last_run_id else None
+            )
+            plan = await repo.get_publish_plan(item.tenant_id, run.plan_id) if run else None
+            removing = plan is not None and plan.operation == "unpublish"
+            row.state = "unpublishing" if removing else "running"
+            row.run_started_at = run.started_at if run else None
+            continue
+        row.state, row.answered_at = wait.state, wait.answered_at
+        if wait.state != "notAttached" or runtime.gone is not None:
+            row.since = wait.since
+        if wait.state == "interrupted":
+            continue
+        try:
+            await require_fenced_or_gone(repo, reader, calls, client, item, runtime, review=review)
+        except ConflictError as error:
+            reason = error.details.get("reason")
+            row.blocked_reason = reason if isinstance(reason, str) else None
+            row.blocked_message = error.message
+        else:
+            _offer(row, read_only)
+    return shown
+
+
+def _offer(row: SelfHostedRetirementPublication, read_only: str | None) -> None:
+    """Offer what's next for a publication whose gateway is no longer in the way."""
+
+    if row.record_only:
+        if row.grants:
+            row.blocked_reason, row.blocked_message = "grantsLeft", GRANTS_LEFT
+        else:
+            row.can_remove = True
+    elif read_only is not None:
+        row.blocked_reason, row.blocked_message = "parentReadOnly", read_only
+    else:
+        row.can_unpublish = True
 
 
 # How long an apply waits to record who it let in, while a report or another apply is being saved.

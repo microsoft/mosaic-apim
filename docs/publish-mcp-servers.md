@@ -213,6 +213,8 @@ for it, and gives no connection details.
 **Delete** removes the publication record and its MOSAIC-owned MCP server record only after the
 publication no longer owns APIM resources and no entitlement points at the published server. If a
 server is still published, unpublish it first. If grants still exist, remove or retarget them first.
+On a self-hosted gateway, a record that says when callers were turned off can have to wait too. See
+[Retire a gateway](self-hosted-gateways.md#retire-a-gateway).
 
 Imported MCP servers are not deleted through MCP publishing. They remain customer-owned APIM state.
 

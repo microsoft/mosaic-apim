@@ -532,6 +532,7 @@ def create_app(
             bootstrap_resource_id=app_settings.apim_bootstrap_resource_id,
             environment_repository=environment_repository,
             endpoint_repository=endpoint_repository,
+            entitlement_repository=entitlement_repository,
             counted_calls=counted_calls(rollup_repository),
             calls_counted=calls_counted(
                 rollup_repository,

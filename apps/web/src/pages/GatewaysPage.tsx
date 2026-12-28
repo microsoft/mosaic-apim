@@ -101,7 +101,7 @@ export function GatewaysPage() {
   </Field>
   let body
   if (section === 'self-hosted') {
-    body = <SelfHostedGateways parents={gateways.data ?? []} />
+    body = <SelfHostedGateways parents={gateways.data ?? []} workbench={workbench} />
   } else if (workbench.mode === 'new') {
     body = section === 'suggestions' && workbench.selectedId && !suggestion
       ? suggestions.isPending ? <Loading label="Loading detected gateway" /> : <><Button onClick={() => workbench.close()}>Back to detected gateways</Button>

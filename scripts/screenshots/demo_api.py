@@ -102,6 +102,7 @@ from mosaic_api.domain import (
     EntitlementResourceKind,
     EntitlementSubject,
     EntitlementSubjectKind,
+    EntitlementUpdate,
     GatewayCreate,
     GatewayRuntimeChoice,
     GatewayUpdate,
@@ -253,7 +254,12 @@ from mosaic_api.services.pool_health import PoolHealthService
 from mosaic_api.services.portal_access import PortalAccessService
 from mosaic_api.services.pricing import PricingService
 from mosaic_api.services.role_budgets import RoleBudgetService
-from mosaic_api.services.runtime_usage import RuntimeUsageService, usage_sources
+from mosaic_api.services.runtime_usage import (
+    RuntimeUsageService,
+    calls_counted,
+    counted_calls,
+    usage_sources,
+)
 from mosaic_api.services.self_hosted import RUNTIME_RULES, recorded_evidence
 from mosaic_api.services.tags import TagService
 from mosaic_api.services.teams import TeamsChannelDispatcher, TeamsPersonalDispatcher, TeamsService
@@ -970,6 +976,10 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         connection_validator=connections.validate_resource,
         principal_id=MOSAIC_PRINCIPAL_ID,
         environment_repository=state.environment_repository,
+        endpoint_repository=state.model_endpoint_repository,
+        entitlement_repository=state.entitlement_repository,
+        counted_calls=counted_calls(state.usage_rollup_repository),
+        calls_counted=calls_counted(state.usage_rollup_repository, running=True),
     )
     key_store = build_key_store()
     demo_aws = DemoAws()
@@ -1009,6 +1019,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
     publishing = PublishingService(
         state.gateway_repository,
         self_hosted_evidence=recorded_evidence(state.gateway_repository),
+        counted_calls=counted_calls(state.usage_rollup_repository),
         endpoint_repository=state.model_endpoint_repository,
         client_factory=lambda resource: ApimClient(gateway_client(resource), resource),
         writer_factory=lambda resource: ApimWriter(gateway_client(resource), resource),
@@ -1022,6 +1033,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
     mcp_publishing = McpPublishingService(
         state.gateway_repository,
         self_hosted_evidence=recorded_evidence(state.gateway_repository),
+        counted_calls=counted_calls(state.usage_rollup_repository),
         mcp_endpoint_repository=state.mcp_endpoint_repository,
         entitlement_repository=state.entitlement_repository,
         directory_repository=state.repository,
@@ -1677,7 +1689,7 @@ async def _publish(services: DemoServices, actor: Actor, publication_id: str, la
         raise SeedError(f"Publishing {label} ended {finished.status}: {finished.model_dump()}")
 
 
-SelfHostedDemoStage = Literal["qualifying", "opening", "open"]
+SelfHostedDemoStage = Literal["qualifying", "opening", "open", "closed"]
 
 
 async def advance_self_hosted(
@@ -1689,6 +1701,7 @@ async def advance_self_hosted(
     The proof runs are invented, like everything else here: no runtime exists to measure. They go
     through the same recording rules as a real report, so a capture can't show a state MOSAIC
     itself would refuse. ``opening`` leaves the colleague's grant unapplied, for its review.
+    ``closed`` takes everyone's access away again, and comes last.
     """
 
     admin = Actor(ADMIN.object_id, TENANT_ID)
@@ -1740,7 +1753,15 @@ async def advance_self_hosted(
             cost_center_id=general_cost_center_id(TENANT_ID),
         ))
 
+    def granted() -> list[Entitlement]:
+        return [
+            item for item in services.entitlement_repository.entitlements.values()
+            if draft.model_api_id and item.resource.id == draft.model_api_id
+        ]
+
     applied = draft.applied_runtime
+    if stage == "closed" and granted() and not any(item.enabled for item in granted()):
+        return publication_id
     if applied is None:
         await _publish(services, admin, publication_id, label)
         await record(("ingress", "topology"))
@@ -1751,7 +1772,14 @@ async def advance_self_hosted(
         await _publish(services, admin, publication_id, label)
         await record(("ingress", "topology", "backend", "policy", "telemetry"))
         await grant(PORTAL_USER)
-    if stage == "open" and (applied is None or applied.stage != "open"):
+    if stage in {"open", "closed"} and (applied is None or applied.stage != "open"):
+        await _publish(services, admin, publication_id, label)
+    if stage == "closed":
+        draft = await current()
+        for held in granted():
+            await services.entitlements.update_entitlement(
+                admin, held.id, EntitlementUpdate(enabled=False)
+            )
         await _publish(services, admin, publication_id, label)
     return publication_id
 

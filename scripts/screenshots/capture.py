@@ -598,6 +598,24 @@ def self_hosted_usage(step: str) -> Action:
     return act
 
 
+def retire_edge(page: Page) -> None:
+    """Open the page that retires the fictional runtime, and fill in that it no longer exists."""
+
+    select_option("Parent APIM service", "Field Lab APIM")(page)
+    click_button(re.compile(r"plant-edge"))(page)
+    click_button("Retire this gateway")(page)
+    page.get_by_role("radio", name="No, it no longer exists", exact=True).check()
+    page.get_by_role("combobox", name="What happened to it?").select_option(
+        label="Its cluster was deleted"
+    )
+    fill_textbox("Type plant-edge to confirm", "plant-edge")(page)
+    for name in (
+        "No copy of plant-edge is running", "The Azure portal shows no connected instance of it",
+    ):
+        page.get_by_role("checkbox", name=name, exact=True).check()
+    page.evaluate("window.scrollTo(0, 0)")
+
+
 def _review_self_hosted_stage(stage: str, verdict: str) -> Action:
     def act(page: Page) -> None:
         self_hosted_stage(stage)(page)
@@ -2889,6 +2907,26 @@ SHOTS: list[Shot] = [
             wait_for_text("Publications on this runtime"),
         ),
         height=1100,
+    ),
+    # These take everyone's access away and report the runtime as gone, so no other shot of it
+    # follows them.
+    Shot(
+        "console-self-hosted-retire", "console", "/gateways?tab=self-hosted", "light",
+        "Self-hosted gateways",
+        actions=(
+            self_hosted_usage("counted"), self_hosted_stage("closed"), retire_edge,
+            wait_for_text("No call or proof run has been seen since then."),
+        ),
+        height=1100,
+    ),
+    Shot(
+        "console-self-hosted-retire-wait", "console", "/gateways?tab=self-hosted", "light",
+        "Self-hosted gateways",
+        actions=(
+            self_hosted_stage("closed"), retire_edge, click_button("Report as gone"),
+            wait_for_text("Wait until"),
+        ),
+        height=1000,
     ),
     # These add a contact, two roles and a waiting request to Customer Insights, so they follow
     # every shot that shows that center or the pending count.

@@ -1,8 +1,10 @@
-import { Badge, Button, Field, Input, Select, Text } from '@fluentui/react-components'
+import {
+  Badge, Button, Field, Input, MessageBar, MessageBarActions, MessageBarBody, MessageBarTitle, Select, Text,
+} from '@fluentui/react-components'
 import { AddRegular } from '@fluentui/react-icons'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useMosaicApi } from '../api'
 import type { Gateway, SelfHostedGateway } from '../types'
 import { EmptyState, ErrorState, Loading } from './AsyncState'
@@ -10,38 +12,37 @@ import { runtimeQueryKey, runtimeRefusal, useGatewayRuntimes } from './GatewayRu
 import { ResourceWorkbench } from './ResourceWorkbench'
 import { WorkspaceEditorFrame } from './WorkspaceEditorFrame'
 import { completeWorkspaceNavigation } from './WorkspaceLeaveGuard'
+import { RetireGateway } from './RetireGateway'
 import { RecordProofRun } from './RuntimeEvidence'
 import { RuntimeUsage } from './RuntimeUsage'
 import { ApprovedModelServers } from './SelfHostedModels'
+import type { useWorkbenchLocation } from './useWorkbenchLocation'
+import { moment } from '../gateway-retirement'
 import { confirmedCount, evidenceQueryKey, stageLabel } from '../self-hosted-evidence'
 import styles from './SelfHostedGateways.module.css'
 
-export function SelfHostedGateways({ parents }: { parents: Gateway[] }) {
-  const [parentId, setParentId] = useState('')
+export function SelfHostedGateways({ parents, workbench }: {
+  parents: Gateway[]; workbench: ReturnType<typeof useWorkbenchLocation>
+}) {
+  // Retiring a gateway can take a day, so its page has an address to come back to.
+  const [params, setParams] = useSearchParams()
+  const parentId = params.get('service') ?? ''
   const [creating, setCreating] = useState(false)
-  const [selected, setSelected] = useState<string | null>(null)
-  const [confirm, setConfirm] = useState<string | null>(null)
-  const api = useMosaicApi()
-  const cache = useQueryClient()
   const parent = parents.find((item) => item.id === parentId)
   const runtimes = useGatewayRuntimes(parentId)
-  const remove = useMutation({
-    mutationFn: (id: string) => api.removeSelfHostedGateway(parentId, id),
-    onSuccess: () => {
-      setConfirm(null)
-      setSelected(null)
-      void cache.invalidateQueries({ queryKey: runtimeQueryKey(parentId) })
-    },
-  })
+  const retiring = workbench.mode === 'edit' && runtimes.data?.find((item) => item.id === workbench.selectedId)
   if (creating && parent) return <OnboardRuntime parent={parent} onBack={() => setCreating(false)}
-    onSaved={(runtime) => { setSelected(runtime.id); setCreating(false) }} />
+    onSaved={(runtime) => { workbench.select(runtime.id); setCreating(false) }} />
+  if (retiring) return <RetireGateway key={retiring.id} runtime={retiring} parentName={parent?.name}
+    onBack={() => workbench.close()} onForgotten={() => workbench.close(null)} />
   return <ResourceWorkbench title="Self-hosted gateways"
     description="Register an existing runtime under its API Management service. Registration does not deploy a gateway or change any API."
     toolbar={<Field label="Parent APIM service"><Select value={parentId} onChange={(event) => {
-      setParentId(event.target.value)
-      setSelected(null)
-      setConfirm(null)
-      remove.reset()
+      const next = new URLSearchParams(params)
+      if (event.target.value) next.set('service', event.target.value)
+      else next.delete('service')
+      for (const key of ['selected', 'mode', 'workbench']) next.delete(key)
+      setParams(next, { preventScrollReset: true })
     }}>
       <option value="">Choose an APIM service</option>
       {parents.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
@@ -49,7 +50,7 @@ export function SelfHostedGateways({ parents }: { parents: Gateway[] }) {
     actions={<Button appearance="primary" icon={<AddRegular />} disabled={!parent}
       onClick={() => setCreating(true)}>Onboard self-hosted gateway</Button>}
     items={runtimes.data ?? []} getId={(item) => item.id}
-    selectedId={selected} onSelect={(id) => { setSelected(id); setConfirm(null); remove.reset() }}
+    selectedId={workbench.selectedId} onSelect={workbench.select}
     listLabel="Registered self-hosted gateways"
     emptyList={!parent
       ? <EmptyState title="Choose a parent APIM service">Only its registered self-hosted runtimes appear here.</EmptyState>
@@ -58,10 +59,14 @@ export function SelfHostedGateways({ parents }: { parents: Gateway[] }) {
       : <EmptyState title="No self-hosted gateways registered">Onboard an existing gateway from this service.</EmptyState>}
     renderListItem={(item) => <div className={styles.row}>
       <Text weight="semibold">{item.gatewayName}</Text>
-      <Text size={200}>Self-hosted {item.imageVersion}</Text>
+      <Text size={200}>{item.gone ? 'Reported as gone' : `Self-hosted ${item.imageVersion}`}</Text>
     </div>}
     renderDetail={(item) => <section className={styles.details}>
       <h2>{item.gatewayName}</h2>
+      {item.gone && <MessageBar intent="warning" layout="multiline">
+        <MessageBarBody><MessageBarTitle>Reported as gone</MessageBarTitle> On {moment(item.gone.declaredAt)}. Nobody can be given access here.</MessageBarBody>
+        <MessageBarActions><Button onClick={() => workbench.open('edit', item.id)}>Continue retiring</Button></MessageBarActions>
+      </MessageBar>}
       {runtimeRefusal(parent, item) && <Badge appearance="tint" color="warning">{runtimeRefusal(parent, item)}</Badge>}
       <RuntimeUsage key={item.id} runtime={item} />
       <dl>
@@ -73,14 +78,7 @@ export function SelfHostedGateways({ parents }: { parents: Gateway[] }) {
       <Text block size={200}>These are registered facts, not proof of reachability, policy, or identity.</Text>
       <RuntimePublications runtime={item} />
       <ApprovedModelServers runtime={item} />
-      {remove.isError && <ErrorState error={remove.error} />}
-      {confirm === item.id ? <div role="group" aria-label="Confirm removing the runtime record">
-        <Text block>Remove the MOSAIC record only? API Management and callers are not changed.</Text>
-        <Button onClick={() => setConfirm(null)}>Cancel</Button>{' '}
-        <Button disabledFocusable={remove.isPending} onClick={() => {
-          if (!remove.isPending) remove.mutate(item.id)
-        }}>Remove runtime record</Button>
-      </div> : <Button onClick={() => setConfirm(item.id)}>Forget runtime</Button>}
+      {!item.gone && <Button onClick={() => workbench.open('edit', item.id)}>Retire this gateway</Button>}
     </section>}
   />
 }
@@ -106,7 +104,7 @@ function RuntimePublications({ runtime }: { runtime: SelfHostedGateway }) {
             </Badge>
           </li>)}</ul>
           <RecordProofRun gatewayId={runtime.parentGatewayId} runtimeId={runtime.id} />
-          <Text block size={200}>Each publication’s review lists its checks. Before unpublishing, record a proof run that shows this gateway refuses its former callers.</Text>
+          <Text block size={200}>Each publication’s review lists its checks. Before unpublishing, record a proof run that shows this gateway refuses its former callers. If it no longer exists, retire it instead.</Text>
         </>}
   </section>
 }

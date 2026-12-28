@@ -1,7 +1,6 @@
 # ADR 0053: Unpublish from a self-hosted gateway that no longer exists
 
-**Status:** Accepted for the rule and MOSAIC's own API, which is what's built. The console steps come next.
-Tested offline against a test double of API Management, not on a live gateway.
+**Status:** Accepted. Tested offline against a test double of API Management, not on a live gateway.
 
 **Amends:** [ADR 0035](0035-self-hosted-evidence.md), which lets MOSAIC unpublish only after a proof run
 shows that former callers are refused.
@@ -40,7 +39,10 @@ it, and states that no copy of it is running. While API Management still has the
 portal shows no connected instance. The choices are fixed, so nothing private can be typed into the audit record.
 
 **The report stands in for the proof run after 24 hours without a sign of life.** The wait is counted for every
-publication on the gateway, also one that uses only resources MOSAIC didn't create, and the latest one decides:
+publication on the gateway, also one that uses only resources MOSAIC didn't create, and the latest one decides.
+Such a publication has nothing to unpublish, so its saved record can be removed only when an unpublish would be
+allowed. Its closing time goes with the record, and the others could otherwise be unpublished too soon. For the same
+reason, removing a model endpoint, one of its models or an MCP server doesn't take such a record along. The times:
 
 | The publication | Its 24 hours start |
 | --- | --- |
@@ -69,7 +71,8 @@ before. While a report stands, no plan can enable a caller on that gateway, a pl
 and connection details are withheld. An apply that's already running can't succeed with a caller enabled: it looks for
 a report as it records its result, and closes the publication again if there is one. If it records its result
 first, while the report is being made, the report is refused. A run whose process died doesn't hold up a report,
-because recovering it can need one.
+because recovering it can need one. Nothing marks such a run: it keeps its lock and looks unfinished until an
+operator recovers it. So the page says when a run started, and after ten minutes it offers the report beside it.
 
 **Reporting again can't shorten the wait.** A second report is refused while one stands. A withdrawn report is
 over, and a new one counts from its own time. Closing and recovering keep their own times either way. An apply
@@ -87,6 +90,17 @@ with the same name turns up later with the API attached, MOSAIC can't take that 
 unpublish until the API is detached there or the report is withdrawn, even with a valid proof run. A new gateway
 without the API is no obstacle. If API Management still had the gateway when it was reported, MOSAIC can't tell
 whether it was replaced later.
+
+**The console has one page for the whole job.** **Retire this gateway** replaces **Forget runtime**. It goes from
+turning access off to forgetting the gateway, whether it still runs or not, and keeps its place through the wait.
+MOSAIC works out what each publication allows with the checks that decide an unpublish and a removal, including
+whether it may change the API Management service and whether an MCP server still has grants. So the page doesn't
+offer what would be refused at that moment.
+
+**Once nothing is published on a gateway, forgetting it needs only MOSAIC's own records.** The API Management service
+may be deleted too, or MOSAIC may have lost its access to it. There's one exception: if MOSAIC's sign-in API for MCP
+servers is still on record as attached, with no MCP server left to take it along, MOSAIC first checks that somebody
+detached it.
 
 **It's audited.** `gateway.runtimeMarkedGone` holds what was stated, each publication and when its wait started,
 the last proof run, the last counted call, whether calls were really being counted then, and the hours required.
@@ -123,5 +137,8 @@ the run is stored as it was before this decision.
   Nothing documents that a gateway stops serving when its token expires.
 - **No wait once the gateway is deleted from API Management.** Nothing documents that a running gateway stops then.
 - **Regenerate the gateway's keys first.** It cuts the gateway off from the very update that would close it.
+- **Forget the link once MOSAIC learns that the gateway was deleted,** so a replacement's link is never taken for
+  MOSAIC's. That link is refused already while a report stands. Without the record, MOSAIC would take a gateway
+  that was made again with no APIs for one it can still close, and refuse the unpublish for good.
 - **Let unpublish go ahead with a warning.** One wrong click would be enough. A gateway that can't be reached from
   the administrator's computer looks the same as one that's gone.

@@ -76,6 +76,7 @@ from mosaic_api.services.model_access import (
     publication_lock,
     scope_lease,
 )
+from mosaic_api.services.self_hosted import refuse_while_a_record_waits
 
 logger = structlog.get_logger()
 
@@ -430,6 +431,7 @@ class McpEndpointService:
                 else:
                     forgettable.append(current)
             self._refuse_while_published(endpoint, blocking)
+            refuse_while_a_record_waits(forgettable)
             granted: dict[str, list[str]] = {}
             for publication in forgettable:
                 entitlements = await self._entitlements.list_entitlements(

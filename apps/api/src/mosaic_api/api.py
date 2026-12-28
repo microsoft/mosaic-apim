@@ -90,6 +90,7 @@ from mosaic_api.domain import (
     SelfHostedGatewayCandidate,
     SelfHostedGatewayCreate,
     SelfHostedGoneCreate,
+    SelfHostedRetirement,
 )
 from mosaic_api.endpoint_readiness import model_endpoint_view, runtime_access_view
 from mosaic_api.environments import (
@@ -602,6 +603,16 @@ async def record_self_hosted_evidence(
     return await _gateways(request).record_self_hosted_evidence(
         _actor(auth), gateway_id, runtime_id, payload
     )
+
+
+@router.get(
+    "/gateways/{gateway_id}/self-hosted/{runtime_id}/retirement",
+    response_model=SelfHostedRetirement,
+)
+async def get_self_hosted_retirement(
+    request: Request, auth: Admin, gateway_id: str, runtime_id: str
+) -> SelfHostedRetirement:
+    return await _gateways(request).self_hosted_retirement(_actor(auth), gateway_id, runtime_id)
 
 
 @router.post(
