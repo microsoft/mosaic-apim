@@ -18,7 +18,9 @@ Up to three temporary models are written:
 
 Each has MOSAIC's own policy, with one header added to its answers that says how the gateway signed
 in. The script refuses a gateway whose settings for all APIs log the ``Authorization`` header,
-because they would write Anthropic's token to the log.
+because they would write Anthropic's token to the log. It also refuses one whose own policy for all
+APIs does anything in its backend section but forward the call once. MOSAIC's policy inherits that
+section, and a retry there could send a billed message again.
 
 Every name starts with ``mosaic-proof-signin-`` and the run's ID. The script refuses to start while
 another run's items are there, or while another proof run holds the gateway (``proof_guard.py``).
@@ -417,11 +419,42 @@ class Fixture:
             "take that header out of those settings first. Nothing was changed.",
         )
 
+    async def require_one_send(self) -> None:
+        """Stop if the gateway's policy for all APIs could send a call to a backend twice.
+
+        MOSAIC's policy inherits that policy's backend section. Only one that forwards the call, and
+        does nothing else, is sure to send it once. A gateway with no such policy does just that.
+        """
+
+        found = await self.arm.get(
+            f"{self.resource.canonical}/policies/policy",
+            # Escaped, so that an expression in it can't break the XML.
+            params={"api-version": APIM_API_VERSION, "format": "xml"},
+            allow_not_found=True,
+        )
+        if found is None:
+            return
+        try:
+            backend = ET.fromstring((found.get("properties") or {})["value"]).find("backend")
+        except (ET.ParseError, KeyError, TypeError):
+            raise ProofFailed(
+                "This gateway's policy for all APIs couldn't be read, so it isn't sure that a "
+                "billed message is sent only once. Nothing was changed."
+            ) from None
+        steps = [step.tag for step in backend] if backend is not None else []
+        require(
+            steps == ["forward-request"],
+            "This gateway's policy for all APIs does something else in its backend section than "
+            f"forward a call once (it has: {', '.join(map(str, steps)) or 'nothing'}). A billed "
+            "message could be sent twice, or not at all. Use another gateway. Nothing was changed.",
+        )
+
     async def begin(self) -> None:
         """Look at the gateway once this run holds it, so no other run can change what it sees."""
 
         await self.require_untouched_gateway()
         await self.require_private_logs()
+        await self.require_one_send()
         self.before = await self.inventory()
 
     async def end(self) -> list[str]:
@@ -961,6 +994,7 @@ async def run(args: argparse.Namespace) -> int:
         await guard.require_free()
         await fixture.require_untouched_gateway()
         await fixture.require_private_logs()
+        await fixture.require_one_send()
         if not args.run:
             both = "a user-assigned one too" if identity.has_user_assigned else "no other"
             print(

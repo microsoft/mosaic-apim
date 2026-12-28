@@ -425,6 +425,8 @@ class FakeApim:
         self.permissions = READER_PERMISSIONS if permissions is None else permissions
         self.service_status = service_status
         self.permissions_status = permissions_status
+        # The gateway's own policy, for all APIs. None is a service that never saved one.
+        self.service_policy: str | None = GLOBAL_POLICY
         # API Management services created since about October 2026 refuse an API path that starts
         # with "." (such as ".well-known/..."), as ARM validation. Older services still take one.
         self.rejects_dot_paths = rejects_dot_paths
@@ -1116,7 +1118,11 @@ class FakeApim:
             return self._paged_apis(page)
 
         routes = {
-            "policies/policy": lambda: self._policy(GLOBAL_POLICY),
+            "policies/policy": lambda: (
+                httpx.Response(404, json={"error": {"message": "policy not found"}})
+                if self.service_policy is None
+                else self._policy(self.service_policy)
+            ),
             "apis/chat-api": lambda: httpx.Response(200, json=self._api_definitions()[0]),
             "apis/chat-api/operations": lambda: self._collection(self._chat_operations()),
             "apis/chat-api/policies/policy": lambda: self._policy(CHAT_API_POLICY),
