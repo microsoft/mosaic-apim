@@ -276,6 +276,21 @@ class FakeKeys:
         return SecretStr(f"key of {subscription}")
 
 
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake gateway's name exists in Azure, so a run that goes too far must not call it."""
+
+    def refused(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"This test would call {request.url.host}.")
+
+    network = SimpleNamespace(
+        AsyncClient=lambda **_options: httpx.AsyncClient(transport=httpx.MockTransport(refused)),
+        HTTPError=httpx.HTTPError,
+        Headers=httpx.Headers,
+    )
+    monkeypatch.setattr(proof_module, "httpx", network)
+
+
 @asynccontextmanager
 async def _credential() -> AsyncIterator[FakeCredential]:
     yield FakeCredential()
@@ -306,9 +321,16 @@ async def _run(
     return code, json.loads(path.read_text(encoding="utf-8"))
 
 
+# What API Management gives a new service.
+FORWARDS_ONCE = (
+    "<policies><inbound /><backend><forward-request /></backend><outbound /><on-error /></policies>"
+)
+
+
 def _gateway(broken: str = "", *, lasts: int | None = 120) -> tuple[FakeApim, PretendGateway]:
     apim = FakeApim(permissions=CONTRIBUTOR_PERMISSIONS)
     apim.identity = BOTH
+    apim.service_policy = FORWARDS_ONCE
     return apim, PretendGateway(apim, broken, lasts=lasts)
 
 
@@ -477,6 +499,74 @@ async def test_a_gateway_that_would_log_the_token_is_refused_before_it_writes(
     with pytest.raises(proof_module.ProofFailed, match=r"\(applicationinsights\) log the Auth"):
         await proof_module.run(proof_module.parse([*ARGUMENTS, *options]))
     assert apim.writes == []
+
+
+def _service_policy(backend: str) -> str:
+    return (
+        "<policies><inbound><cors /></inbound><backend><!-- ours -->"
+        f"{backend}</backend><outbound /><on-error /></policies>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("policy", "says"),
+    [
+        (
+            _service_policy('<retry condition="@(true)" count="3"><forward-request /></retry>'),
+            "it has: retry",
+        ),
+        (_service_policy("<forward-request /><forward-request />"), "forward-request, forward-"),
+        (_service_policy('<include-fragment fragment-id="ours" />'), "include-fragment"),
+        (_service_policy(""), "it has: nothing"),
+        ("<policies><inbound /></policies>", "it has: nothing"),
+        ("<policies><backend>", "couldn't be read"),
+    ],
+    ids=["retry", "twice", "fragment", "empty", "missing", "broken"],
+)
+@pytest.mark.parametrize("options", [[], ["--run"]])
+async def test_a_gateway_that_could_send_a_message_twice_is_refused_before_it_writes(
+    options: list[str], policy: str, says: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    apim, _ = _gateway()
+    apim.service_policy = policy
+    monkeypatch.setattr(proof_module, "HeldCredential", _credential)
+    monkeypatch.setattr(proof_module, "ArmClient", lambda _credential: build_arm_client(apim))
+
+    with pytest.raises(proof_module.ProofFailed, match=says):
+        await proof_module.run(proof_module.parse([*ARGUMENTS, *options]))
+    assert apim.writes == []
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [None, _service_policy('<forward-request timeout="60" />'), FORWARDS_ONCE],
+    ids=["none saved", "with a comment", "as new"],
+)
+async def test_a_gateway_that_sends_each_call_once_is_ready(
+    policy: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    apim, _ = _gateway()
+    apim.service_policy = policy
+    monkeypatch.setattr(proof_module, "HeldCredential", _credential)
+    monkeypatch.setattr(proof_module, "ArmClient", lambda _credential: build_arm_client(apim))
+
+    assert await proof_module.run(proof_module.parse(ARGUMENTS)) == 0
+
+
+async def test_a_policy_changed_before_the_run_held_the_gateway_is_seen(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    apim, gateway = _gateway()
+    take = proof_module.RunGuard.take
+
+    async def changed(guard: Any) -> None:
+        await take(guard)
+        apim.service_policy = _service_policy("<forward-request /><forward-request />")
+
+    monkeypatch.setattr(proof_module.RunGuard, "take", changed)
+    with pytest.raises(proof_module.ProofFailed, match="forward a call once"):
+        await _run(monkeypatch, tmp_path, apim, gateway)
+    assert (_left(apim), gateway.billed) == ([], 0)
 
 
 async def test_a_gateway_without_a_token_cache_is_refused_before_it_writes(
