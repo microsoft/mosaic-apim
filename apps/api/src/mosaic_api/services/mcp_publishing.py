@@ -139,6 +139,7 @@ from mosaic_api.services.publishing import _KIND_NOUNS as _KIND_NOUNS
 from mosaic_api.services.publishing import DENY_ALL_FRAGMENT, DENY_ALL_POLICY, STALE_RUN_MESSAGE
 from mosaic_api.services.publishing import _merge_resources as _merge_resources
 from mosaic_api.services.self_hosted import (
+    GRANTS_LEFT,
     MCP_RUNTIME_RULES,
     RUNTIME_ACTIONS,
     SELF_HOSTED_IMAGE,
@@ -154,7 +155,9 @@ from mosaic_api.services.self_hosted import (
     qualify,
     recording_access,
     require_fenced_or_gone,
+    require_removable_record,
     require_runtime,
+    require_writable,
     runtime_fingerprint,
     same_policy,
     simple_service_policy,
@@ -743,12 +746,16 @@ class McpPublishingService:
                     "This MCP publication still owns gateway state. Unpublish it first.",
                     details={"id": publication.id},
                 )
+            await require_removable_record(
+                self._repository, self._self_hosted_evidence, self._counted_calls,
+                self._client_factory, publication,
+            )
             entitlements = await self._entitlements.list_entitlements(
                 actor.tenant_id, resource_id=publication.mcp_server_id
             )
             if entitlements:
                 raise ConflictError(
-                    "Remove grants for this MCP server before deleting its publication.",
+                    GRANTS_LEFT,
                     details={"entitlements": [item.id for item in entitlements]},
                 )
             server = await self._repository.get_mcp_server(
@@ -1649,12 +1656,7 @@ class McpPublishingService:
         )
         return review, applied, steps
 
-    @staticmethod
-    def _require_writable(gateway: Gateway) -> None:
-        if gateway.management_mode != ManagementMode.MANAGE:
-            raise ConflictError("This gateway is in observe mode. Switch it to managed first.")
-        if not gateway.access.can_write:
-            raise ConflictError("MOSAIC cannot write to this gateway.")
+    _require_writable = staticmethod(require_writable)
 
     @staticmethod
     def _validate_endpoint(endpoint: McpEndpoint) -> None:

@@ -3713,10 +3713,18 @@ class SelfHostedRetirementPublication(MosaicModel):
     since: datetime | None = None
     # The latest sign after ``since`` that the gateway still ran.
     answered_at: datetime | None = None
+    # When a run that hasn't finished started. Nothing marks one whose process died, so this is how
+    # an administrator tells.
+    run_started_at: datetime | None = None
     # Who can call it. Once it's closed, who could: a copy that was cut off may still answer them.
     callers: list[str] = Field(default_factory=list)
+    # MOSAIC made nothing in API Management for it, so there's only its saved record to remove.
+    record_only: bool = False
+    # An MCP server's grants, disabled ones too. They go before its record can.
+    grants: int = 0
     can_unpublish: bool = False
-    # Why MOSAIC would refuse an unpublish now, in the words it would use.
+    can_remove: bool = False
+    # Why MOSAIC would refuse the next of those two now, in the words it would use.
     blocked_reason: str | None = None
     blocked_message: str | None = None
 
@@ -3728,7 +3736,10 @@ class SelfHostedRetirement(MosaicModel):
     gone: SelfHostedGone | None = None
     # Why a standing report no longer counts.
     voided: str | None = None
-    gateway_in_apim: bool
+    # None when nothing is left on it, because then MOSAIC doesn't have to ask Azure.
+    gateway_in_apim: bool | None = None
+    # Why MOSAIC can't change anything in its API Management service now.
+    read_only: str | None = None
     publications: list[SelfHostedRetirementPublication]
     # When the quiet period ends. Before a report, when it would end if the gateway were reported
     # now. None while something on the gateway has nothing to count from.
@@ -3740,6 +3751,9 @@ class SelfHostedRetirement(MosaicModel):
     last_counted_call_at: datetime | None = None
     # Model servers approved for this gateway only. They're removed before it can be forgotten.
     approved_model_servers: list[str] = Field(default_factory=list)
+    # MOSAIC attached its sign-in API for MCP servers here. The last MCP server unpublished takes
+    # it along, so this only stands in the way once none is left.
+    mcp_sign_in_attached: bool = False
 
 
 SelfHostedCheckName = Literal[

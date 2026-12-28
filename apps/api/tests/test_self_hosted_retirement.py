@@ -10,8 +10,12 @@ from datetime import timedelta
 
 import pytest
 import test_self_hosted_gone as gone
+from apim_double import RESOURCE_ID
+from conftest import build_mcp_service
 from fastapi.testclient import TestClient
+from mcp_double import FakeMcpServer
 from mosaic_api.domain import (
+    ManagementMode,
     PublishRunStatus,
     SelfHostedRetirement,
     SelfHostedRetirementPublication,
@@ -22,7 +26,7 @@ from mosaic_api.errors import ConflictError, NotFoundError
 from test_governed_lifecycle import ACTOR
 from test_mcp_publishing import ACTOR as MCP_ACTOR
 from test_self_hosted_evidence import CLOSED
-from test_self_hosted_gone import INSIGHTS, LINK, Clock, Edge, McpEdge
+from test_self_hosted_gone import INSIGHTS, LINK, Clock, Edge, McpEdge, refused
 
 clock, edge, mcp = gone.clock, gone.edge, gone.mcp
 DAY = timedelta(hours=24)
@@ -88,6 +92,7 @@ async def test_a_publication_that_was_never_applied_only_needs_its_record_remove
 ) -> None:
     item = await only(edge)
     assert item.state == "notPublished" and not item.can_unpublish and item.blocked_reason is None
+    assert item.record_only and item.can_remove
 
 
 async def test_the_whole_way_from_closed_to_forgotten(edge: Edge, clock: Clock) -> None:
@@ -309,6 +314,247 @@ async def test_whether_calls_are_counted_comes_from_the_counting_job(
         last_run_at=utc_now(), last_success_at=utc_now(), queried_through=utc_now()
     )
     assert (await view(edge)).calls_counted
+
+
+async def test_a_run_says_when_it_started_so_one_that_was_cut_off_can_be_told(
+    edge: Edge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing marks a run whose process died, so when it started is all there is to go by."""
+
+    await edge.apply()
+    await edge.record(CLOSED)
+    await edge.harness.grant(ACTOR.object_id)
+
+    async def nothing(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    async def killed(*_args: object, **_kwargs: object) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(edge.harness.service, "_interrupted", nothing)
+    with monkeypatch.context() as patched:
+        patched.setattr(edge.harness.service, "_require_runtime_activation", killed)
+        run = await edge.harness.apply()
+    item = await only(edge)
+    assert (item.state, item.run_started_at) == ("running", run.started_at)
+    await edge.report_gone()
+    assert (await only(edge)).state == "running", "a report is accepted, so it can be recovered"
+    await edge.recover(run)
+    item = await only(edge)
+    assert (item.state, item.run_started_at) == ("recovered", None)
+
+
+# -- what MOSAIC only has a record of --------------------------------------------------------------
+
+
+async def test_a_record_of_what_mosaic_didnt_make_cant_be_removed_to_shorten_the_wait(
+    edge: Edge, clock: Clock
+) -> None:
+    second = await edge.add_second_publication()
+    await edge.open_to_me()
+    await edge.apply_closed(second)
+    clock.advance(hours=20)
+    await edge.close()
+    closed_at = (await edge.publication()).last_applied_at
+    await edge.disown_resources()
+    await edge.report_gone()
+    clock.advance(hours=5)
+
+    async def remove() -> None:
+        await edge.harness.service.delete(ACTOR, edge.publication_id)
+
+    async def shown() -> SelfHostedRetirementPublication:
+        rows = {item.publication_id: item for item in (await view(edge)).publications}
+        return rows[edge.publication_id]
+
+    item = await shown()
+    assert (item.state, item.since, item.record_only) == ("closed", closed_at, True)
+    assert not item.can_remove and not item.can_unpublish and item.blocked_reason == "goneWaiting"
+    await refused(remove, "until .* UTC", "goneWaiting")
+    await refused(lambda: edge.unpublish(second.id), "until .* UTC", "goneWaiting")
+
+    clock.advance(hours=20)
+    item = await shown()
+    assert item.can_remove and not item.can_unpublish and item.blocked_reason is None
+    await remove()
+    assert (await edge.unpublish(second.id)).status == PublishRunStatus.SUCCEEDED
+
+
+async def test_without_a_report_such_a_record_needs_a_proof_run(edge: Edge, clock: Clock) -> None:
+    await edge.opened_then_closed()
+    await edge.disown_resources()
+
+    async def remove() -> None:
+        await edge.harness.service.delete(ACTOR, edge.publication_id)
+
+    await refused(remove, "not confirmed fenced", "localGatewayNotFenced")
+    clock.advance(minutes=1)
+    await edge.record({}, fence="confirmed")
+    assert (await only(edge)).can_remove
+    await remove()
+
+
+async def test_an_mcp_record_of_what_mosaic_didnt_make_waits_too(
+    mcp: McpEdge, clock: Clock
+) -> None:
+    publication_id = await mcp.publish()
+    stored = await mcp.publication(publication_id)
+    await mcp.harness.gateway_repository.record_mcp_publication_state(stored.model_copy(update={
+        "resources": [
+            item.model_copy(update={"created_by_mosaic": False}) for item in stored.resources
+        ],
+    }))
+    await mcp.report_gone()
+
+    async def remove() -> None:
+        await mcp.harness.service.delete(MCP_ACTOR, publication_id)
+
+    await refused(remove, "until .* UTC", "goneWaiting")
+    clock.advance(hours=25)
+    await remove()
+
+
+async def test_removing_its_model_endpoint_cant_take_such_a_record_along(
+    edge: Edge, clock: Clock
+) -> None:
+    await edge.opened_then_closed()
+    await edge.disown_resources()
+    publication = await edge.publication()
+
+    async def remove() -> None:
+        await edge.harness.endpoint_service.delete(ACTOR, publication.model_endpoint_id)
+
+    details = await refused(
+        remove, f"Remove the record of {publication.display_name}", "recordHoldsAWait"
+    )
+    assert [item["id"] for item in details["records"]] == [edge.publication_id]
+    assert "publications" not in details, "the console says to unpublish those, and it can't be"
+    assert await edge.publication() == publication
+    clock.advance(minutes=1)
+    await edge.record({}, fence="confirmed")
+    await edge.harness.service.delete(ACTOR, edge.publication_id)
+    await remove()
+
+
+async def test_removing_its_mcp_endpoint_cant_take_such_a_record_along(
+    mcp: McpEdge, clock: Clock
+) -> None:
+    publication_id = await mcp.publish()
+    stored = await mcp.publication(publication_id)
+    await mcp.harness.gateway_repository.record_mcp_publication_state(stored.model_copy(update={
+        "resources": [
+            item.model_copy(update={"created_by_mosaic": False}) for item in stored.resources
+        ],
+    }))
+    endpoints = build_mcp_service(
+        FakeMcpServer(), repository=mcp.harness.mcp_repository,
+        gateway_repository=mcp.harness.gateway_repository,
+        entitlement_repository=mcp.harness.entitlement_repository,
+    )
+
+    async def remove() -> None:
+        await endpoints.delete(MCP_ACTOR, stored.mcp_endpoint_id)
+
+    await refused(remove, f"Remove the record of {stored.display_name}", "recordHoldsAWait")
+    await mcp.report_gone()
+    clock.advance(hours=25)
+    await mcp.harness.service.delete(MCP_ACTOR, publication_id)
+    await remove()
+
+
+async def mcp_view(mcp: McpEdge) -> SelfHostedRetirement:
+    return await mcp.harness.gateways.self_hosted_retirement(
+        MCP_ACTOR, mcp.harness.gateway_id, mcp.choice.runtime_id or ""
+    )
+
+
+async def test_an_mcp_record_says_that_its_grants_go_first(mcp: McpEdge, clock: Clock) -> None:
+    mcp.harness.gateways._entitlements = mcp.harness.entitlement_repository
+    publication_id = await mcp.publish()
+    server = (await mcp.publication(publication_id)).mcp_server_id
+    person = await mcp.harness.principal("caller", gone.USER)
+    await mcp.harness.entitlement("grant", "user", person.id, server, enabled=False)
+    await mcp.report_gone()
+    clock.advance(hours=25)
+    [item] = (await mcp_view(mcp)).publications
+    assert item.can_unpublish and item.grants == 1, "grants don't hold up the unpublish"
+    await mcp.unpublish(publication_id)
+    [item] = (await mcp_view(mcp)).publications
+    assert (item.state, item.can_remove, item.grants) == ("notPublished", False, 1)
+    assert item.blocked_reason == "grantsLeft"
+    with pytest.raises(ConflictError, match="Remove grants") as error:
+        await mcp.harness.service.delete(MCP_ACTOR, publication_id)
+    assert item.blocked_message == error.value.message
+    del mcp.harness.entitlement_repository.entitlements["grant"]
+    [item] = (await mcp_view(mcp)).publications
+    assert item.can_remove and item.blocked_reason is None
+    await mcp.harness.service.delete(MCP_ACTOR, publication_id)
+
+
+# -- forgetting a gateway --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("record_left", [False, True])
+async def test_with_nothing_published_azure_isnt_needed(edge: Edge, record_left: bool) -> None:
+    """The service may be gone too, or MOSAIC may have lost its access to it."""
+
+    edge.harness.apim.fail_always("gateways/plant-edge", 403)
+    edge.harness.apim.fail_always("gateways/plant-edge/apis", 403)
+    if not record_left:
+        await edge.harness.service.delete(ACTOR, edge.publication_id)
+    shown = await view(edge)
+    assert shown.gateway_in_apim is None and shown.ready_at is None
+    assert [item.can_remove for item in shown.publications] == [True] * record_left
+    if record_left:
+        await edge.harness.service.delete(ACTOR, edge.publication_id)
+    await edge.harness.gateway_service.remove_self_hosted(ACTOR, edge.gateway_id, edge.runtime.id)
+
+
+@pytest.mark.parametrize("reported", [False, True])
+async def test_a_leftover_sign_in_link_is_shown_and_cleared_by_detaching_it(
+    edge: Edge, reported: bool
+) -> None:
+    link = "gateways/plant-edge/apis/mosaic-mcp-metadata"
+    await edge.harness.service.delete(ACTOR, edge.publication_id)
+    assert not (await view(edge)).mcp_sign_in_attached
+    edge.harness.apim.seed(link)
+    record = await edge.record_now()
+    edge.harness.gateways.self_hosted_gateways[record.id] = record.model_copy(
+        update={"mcp_discovery_link": f"{RESOURCE_ID}/{link}"}
+    )
+    if reported:
+        await edge.report_gone()
+
+    async def forget() -> None:
+        await edge.harness.gateway_service.remove_self_hosted(
+            ACTOR, edge.gateway_id, edge.runtime.id
+        )
+
+    assert (await view(edge)).mcp_sign_in_attached
+    written = list(edge.harness.apim.writes)
+    await refused(forget, "mosaic-mcp-metadata", "mcpSignInAttached")
+    del edge.harness.apim.written[link]
+    await forget()
+    assert edge.harness.apim.writes == written, "forgetting never changes API Management"
+
+
+@pytest.mark.parametrize("change", ["observed", "unwritable"])
+async def test_nothing_is_offered_that_mosaic_cant_write(
+    edge: Edge, clock: Clock, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    await waited(edge, clock, monkeypatch)
+    assert (await view(edge)).read_only is None
+    stored = edge.harness.gateways.gateways[edge.gateway_id]
+    edge.harness.gateways.gateways[edge.gateway_id] = stored.model_copy(update=(
+        {"management_mode": ManagementMode.OBSERVE} if change == "observed"
+        else {"access": stored.access.model_copy(update={"can_write": False})}
+    ))
+    shown = await view(edge)
+    [item] = shown.publications
+    assert (item.can_unpublish, item.blocked_reason) == (False, "parentReadOnly")
+    with pytest.raises(ConflictError) as error:
+        await edge.unpublish()
+    assert shown.read_only == item.blocked_message == error.value.message
 
 
 def test_only_an_administrator_reads_it_and_only_for_a_known_gateway(client: TestClient) -> None:

@@ -21,6 +21,7 @@ from mosaic_api.clouds import (
     validate_resource_connection,
 )
 from mosaic_api.domain import (
+    MCP_METADATA_API_NAME,
     ApimResourceId,
     AuditEvent,
     CapabilitySupport,
@@ -39,6 +40,7 @@ from mosaic_api.domain import (
     ImportRequest,
     ImportSelection,
     ManagementMode,
+    McpPublication,
     McpServer,
     McpServerCandidate,
     McpServerCandidateList,
@@ -46,6 +48,7 @@ from mosaic_api.domain import (
     ModelApiCandidate,
     ModelApiCandidateList,
     ModelApiCatalogUpdate,
+    Publication,
     PublicationStatus,
     SelfHostedEvidence,
     SelfHostedEvidenceCreate,
@@ -85,6 +88,7 @@ from mosaic_api.observed import (
     ScopedPolicyView,
 )
 from mosaic_api.repositories import (
+    EntitlementRepository,
     EnvironmentRepository,
     GatewayRepository,
     ModelEndpointRepository,
@@ -116,6 +120,7 @@ from mosaic_api.services.self_hosted import (
     recorded_evidence,
     recording_gone,
     refuse_unless_shut,
+    require_writable,
     retirement_publications,
     review_gone,
     runtime_publications,
@@ -166,6 +171,7 @@ class GatewayService:
         environment_repository: EnvironmentRepository | None = None,
         connection_validator: ConnectionValidator | None = None,
         endpoint_repository: ModelEndpointRepository | None = None,
+        entitlement_repository: EntitlementRepository | None = None,
         counted_calls: CountedCalls | None = None,
         calls_counted: CallsCounted | None = None,
     ) -> None:
@@ -175,6 +181,8 @@ class GatewayService:
         self._calls_counted = calls_counted
         # None only in tests that register no self-hosted model servers.
         self._endpoints = endpoint_repository
+        # None only in tests that retire no gateway with an MCP server's grants on it.
+        self._entitlements = entitlement_repository
         self._client_factory = client_factory
         self._connection_validator = connection_validator
         self._principal_id = principal_id
@@ -295,7 +303,7 @@ class GatewayService:
                 *(item.runtime_target for item in publications),
                 *(item.runtime_target for item in mcp_publications),
             ]
-            if record.mcp_discovery_link or any(
+            if any(
                 choice is not None and choice.runtime_id == runtime_id for choice in choices
             ):
                 raise ConflictError(
@@ -312,9 +320,45 @@ class GatewayService:
                     f"{'that endpoint' if len(approved) == 1 else 'those endpoints'} first.",
                     details={"reason": "privateHostApproved"},
                 )
+            if record.mcp_discovery_link is not None:
+                await self._refuse_a_leftover_sign_in_link(actor, record)
             await self._repository.delete_self_hosted_gateway(
                 record, self._audit(actor, "gateway.runtimeRemoved", gateway_id)
             )
+
+    async def _refuse_a_leftover_sign_in_link(
+        self, actor: Actor, runtime: SelfHostedGateway
+    ) -> None:
+        """Refuse to forget a gateway while a link MOSAIC made is still on it.
+
+        The last MCP server unpublished takes the link along. If it was kept, because something else
+        used that API at the time, no publication is left that could. It's gone once somebody
+        detaches it, or the gateway or the whole service was deleted.
+        """
+
+        gateway = await self.get_gateway(actor, runtime.parent_gateway_id)
+        client = self._client_factory(gateway.arm_resource())
+        if await client.get_gateway_api(runtime.gateway_name, MCP_METADATA_API_NAME) is not None:
+            raise ConflictError(
+                f"MOSAIC's sign-in API for MCP servers, {MCP_METADATA_API_NAME}, is still attached "
+                "to this gateway, and nothing published here uses it. Detach it from the gateway "
+                "in the Azure portal, then try again.",
+                details={"reason": "mcpSignInAttached", "api": MCP_METADATA_API_NAME},
+            )
+
+    async def _grants(
+        self, actor: Actor, publications: list[Publication | McpPublication]
+    ) -> dict[str, int]:
+        """How many grants each MCP publication's server has, disabled ones too."""
+
+        if self._entitlements is None:
+            return {}
+        return {
+            item.id: len(await self._entitlements.list_entitlements(
+                actor.tenant_id, resource_id=item.mcp_server_id
+            ))
+            for item in publications if isinstance(item, McpPublication)
+        }
 
     async def _approved_model_servers(self, actor: Actor, runtime_id: str) -> list[str]:
         """The model servers an administrator approved for this self-hosted gateway only."""
@@ -428,37 +472,53 @@ class GatewayService:
     async def self_hosted_retirement(
         self, actor: Actor, gateway_id: str, runtime_id: str
     ) -> SelfHostedRetirement:
-        """How far a self-hosted gateway is from being forgotten. It changes nothing."""
+        """How far a self-hosted gateway is from being forgotten. It changes nothing.
+
+        It asks Azure only while something is on the gateway. Once nothing is, its service may be
+        gone too, or MOSAIC may have lost its access, and the gateway can still be forgotten.
+        """
 
         runtime = await self._registered_runtime(actor, gateway_id, runtime_id)
         gateway = await self.get_gateway(actor, gateway_id)
-        client = self._client_factory(gateway.arm_resource())
         gone = runtime.gone
+        shown = SelfHostedRetirement(
+            runtime_id=runtime.id, gone=gone, publications=[],
+            quiet_hours=int(GONE_QUIET_PERIOD.total_seconds() // 3600),
+            calls_counted=self._calls_counted is not None and await self._calls_counted(runtime),
+            approved_model_servers=await self._approved_model_servers(actor, runtime_id),
+            mcp_sign_in_attached=runtime.mcp_discovery_link is not None,
+        )
+        held = await runtime_publications(self._repository, runtime)
+        if not held:
+            return shown
+        try:
+            require_writable(gateway)
+        except ConflictError as error:
+            shown.read_only = error.message
+        client = self._client_factory(gateway.arm_resource())
         review = await review_gone(
             self._repository, client, self._counted_calls, runtime,
             gone.declared_at if gone else utc_now(),
         )
         publications = await retirement_publications(
             self._repository, recorded_evidence(self._repository), self._counted_calls, client,
-            runtime, review,
+            runtime, review, grants=await self._grants(actor, held), read_only=shown.read_only,
         )
         waiting = [item for item in publications if item.state != "notPublished"]
         started = bool(waiting) and all(item.since for item in waiting)
-        return SelfHostedRetirement(
-            runtime_id=runtime.id, gone=gone, voided=review.voided if gone else None,
-            gateway_in_apim=(
+        return shown.model_copy(update={
+            "publications": publications,
+            "voided": review.voided if gone else None,
+            "gateway_in_apim": (
                 await client.get_self_hosted_gateway(runtime.gateway_name) is not None
+                if waiting else None
             ),
-            publications=publications,
-            ready_at=(
+            "ready_at": (
                 review.quiet_since + GONE_QUIET_PERIOD if started and review.quiet_since else None
             ),
-            quiet_hours=int(GONE_QUIET_PERIOD.total_seconds() // 3600),
-            last_proof_run_at=review.last_proof_run,
-            calls_counted=self._calls_counted is not None and await self._calls_counted(runtime),
-            last_counted_call_at=review.last_counted_call,
-            approved_model_servers=await self._approved_model_servers(actor, runtime_id),
-        )
+            "last_proof_run_at": review.last_proof_run,
+            "last_counted_call_at": review.last_counted_call,
+        })
 
     async def self_hosted_evidence(
         self, actor: Actor, gateway_id: str, runtime_id: str

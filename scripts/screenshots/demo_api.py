@@ -977,6 +977,7 @@ def install_demo_services(app: FastAPI, portal_origins: Iterable[str]) -> DemoSe
         principal_id=MOSAIC_PRINCIPAL_ID,
         environment_repository=state.environment_repository,
         endpoint_repository=state.model_endpoint_repository,
+        entitlement_repository=state.entitlement_repository,
         counted_calls=counted_calls(state.usage_rollup_repository),
         calls_counted=calls_counted(state.usage_rollup_repository, running=True),
     )
