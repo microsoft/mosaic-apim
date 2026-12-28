@@ -45,6 +45,24 @@ _TOKEN_GATES = {
     for column in _TOKEN_COLUMNS
 }
 
+# How a query finds the calls that couldn't use prompt caching, and each column it adds up for them.
+_CACHE_FREE = re.compile(
+    r"\|\s*extend\s+cacheFree\s*=\s*v\s*==\s*\"1\"\s+"
+    r"and\s+extract\(@\"\(\?:\^\| \)p=\(\[\^ \]\*\)\",\s*1,\s*attribution\)\s*==\s*\"0\"\s+"
+    r"and\s+coalesce\(promptTokens,\s*0\)\s*>\s*0\s+and\s+coalesce\(completionTokens,\s*0\)\s*>\s*0"
+)
+_CACHE_FREE_COLUMNS = {
+    "cacheFreeRequests": "countif(cacheFree)",
+    "cacheFreePromptTokens": "sumif(promptTokens, cacheFree)",
+    "cacheFreeCompletionTokens": "sumif(completionTokens, cacheFree)",
+}
+
+
+def _finds_cache_free(query: str) -> bool:
+    return _CACHE_FREE.search(query) is not None and all(
+        f"{column} = {value}" in query for column, value in _CACHE_FREE_COLUMNS.items()
+    )
+
 
 def served_gate_span(query: str) -> tuple[int, int] | None:
     """The location of the gate that marks calls the model deployment served."""
@@ -106,6 +124,8 @@ class GatewayCall:
     source: str = ""
     # The tags the trace recorded, as ``key:value`` pairs joined by commas.
     tags: str = ""
+    # Whether the trace says the call could have used prompt caching: "0", "1", or nothing.
+    prompt_cache: str = ""
     # The trace's MCP call reference: on a model call, the MCP call an application named; on an
     # MCP call to a server with a model caller, its own request ID, beside that model caller.
     reference: str = ""
@@ -264,6 +284,7 @@ class FakeLogs:
             gated,
             self._mcp_calls(window_start, window_end, apis),
             set(json.loads(pools.group(1))) if pools else None,
+            cache_free=_finds_cache_free(query),
         )
 
     def _mcp_calls(
@@ -366,6 +387,8 @@ class FakeLogs:
         gated: frozenset[str],
         mcp_calls: dict[str, GatewayCall] | None = None,
         pools: set[str] | None = None,
+        *,
+        cache_free: bool = False,
     ) -> list[Row]:
         groups: dict[tuple[Any, ...], list[GatewayCall]] = defaultdict(list)
         for call in calls:
@@ -412,6 +435,15 @@ class FakeLogs:
                 if backend is not None
                 else {}
             )
+            known = [
+                (prompt or 0, completion or 0)
+                for call, (prompt, completion, _) in zip(members, tokens, strict=True)
+                if cache_free
+                and call.traced
+                and (call.version, call.prompt_cache) == ("1", "0")
+                and (prompt or 0) > 0
+                and (completion or 0) > 0
+            ]
             rows.append(
                 {
                     "hour": hour,
@@ -445,6 +477,9 @@ class FakeLogs:
                     "promptTokens": _sum(prompt for prompt, _, _ in tokens),
                     "completionTokens": _sum(completion for _, completion, _ in tokens),
                     "totalTokens": _sum(total for _, _, total in tokens),
+                    "cacheFreeRequests": len(known),
+                    "cacheFreePromptTokens": _sum(prompt for prompt, _ in known),
+                    "cacheFreeCompletionTokens": _sum(completion for _, completion in known),
                     "totalTime": sum(call.total_time_ms for call in members),
                     "backendTime": sum(call.backend_time_ms for call in members),
                     **_latency(members),

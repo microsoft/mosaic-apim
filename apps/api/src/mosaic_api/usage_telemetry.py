@@ -200,6 +200,13 @@ class UsageMetrics(MosaicModel):
     # A self-hosted gateway's calls whose end was never reported. They count as requests, and
     # MOSAIC can't say how they were answered or how long they took.
     unknown_outcomes: int = Field(default=0, exclude_if=_none_counted)
+    # Standalone Bedrock only: the served calls that couldn't use prompt caching, and their tokens,
+    # which are part of the figures above. All their input is ordinary input, so its price is known.
+    # A served call that isn't here may have cached, or was made before the gateway recorded it.
+    # Left out when zero, so earlier figures load and hash as before.
+    cache_free_requests: int = Field(default=0, exclude_if=_none_counted)
+    cache_free_prompt_tokens: int = Field(default=0, exclude_if=_none_counted)
+    cache_free_completion_tokens: int = Field(default=0, exclude_if=_none_counted)
     total_time_ms: int = 0
     backend_time_ms: int = 0
     latency: list[int] = Field(default_factory=_zero_latency)
@@ -251,6 +258,9 @@ class UsageMetrics(MosaicModel):
         self.key_requests += other.key_requests
         self.inferred_requests += other.inferred_requests
         self.unknown_outcomes += other.unknown_outcomes
+        self.cache_free_requests += other.cache_free_requests
+        self.cache_free_prompt_tokens += other.cache_free_prompt_tokens
+        self.cache_free_completion_tokens += other.cache_free_completion_tokens
         self.best_effort = self.best_effort or other.best_effort
         self.peaks_unknown = self.peaks_unknown or other.peaks_unknown
         self.total_time_ms += other.total_time_ms

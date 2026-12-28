@@ -96,6 +96,33 @@ ApiManagementGatewayLogs
 `t=` holds the call's [tags](tags.md) read from the caller's token, as `key:value` pairs joined by
 commas, such as `t=department:finance,app:cli`. A gateway with none leaves it out.
 
+### Whether a Bedrock call could have cached
+
+A Claude model on [AWS Bedrock published on its own](model-publishing.md#standalone-bedrock) keeps
+Anthropic's prompt caching. Tokens written to the cache cost more than ordinary input and tokens read from
+it cost less, and the gateway's logs don't say how many were either. A call can use the cache only if it asks
+to, with `cache_control`, so the policy records whether it did:
+
+| `p=` | The call |
+| --- | --- |
+| `0` | Can't have used the cache. All its input is ordinary input |
+| `1` | May have used it. The body has `cache_control` somewhere, even in a message that only mentions it, or an escape that could spell part of the name |
+| Missing | Was made before the publication was applied with this trace, or is on another route |
+
+`p=` is only ever `0` or `1`, never anything a caller sent. The rollups count the `0` calls that have both a
+prompt and a completion count, with their tokens. No report shows or prices them yet, so a standalone Bedrock
+model's cost is still unknown. An Azure Government gateway doesn't record `p=`, because it can't count
+Claude's tokens. To see how many calls ask for caching:
+
+```kusto
+ApiManagementGatewayLogs
+| where TimeGenerated > ago(7d)
+| extend trace = extract(@"mosaic-attribution ([^""\\]*)", 1, tostring(TraceRecords))
+| extend cache = extract(@"(?:^| )p=([^ ]*)", 1, trace)
+| where isnotempty(cache)
+| summarize calls = count() by ApiId, cache
+```
+
 A governed [model pool](model-pools.md) traces its calls the same way. MOSAIC places each call on the
 member deployment that served it, from the backend the gateway logged, and prices it at that
 deployment. Calls it can't place stay with the pool, unpriced. Every pool, governed or not, also
