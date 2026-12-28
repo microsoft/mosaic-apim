@@ -137,7 +137,12 @@ from mosaic_api.integrations.bedrock_govcloud import (
     require_government_registration,
     require_vault_cloud,
 )
-from mosaic_api.integrations.covered_gateways import require_seen_identity
+from mosaic_api.integrations.covered_gateways import (
+    SignInWords,
+    no_key_to_replace,
+    no_model_list,
+    require_seen_identity,
+)
 from mosaic_api.integrations.generative_protocols import (
     admit_custom_chat_url,
     custom_base_url,
@@ -1227,16 +1232,22 @@ class ModelEndpointService:
             )
             return await self._save_keyed(actor, endpoint, None)
 
+    @staticmethod
+    def _sign_in_words(endpoint: ModelEndpoint) -> SignInWords:
+        """How to name the provider that only this endpoint's ticked gateways can sign in to."""
+
+        return (
+            openai_federation.SIGN_IN_WORDS
+            if endpoint.is_openai_api()
+            else anthropic_federation.SIGN_IN_WORDS
+        )
+
     async def _require_seen_identities(
         self, endpoint: ModelEndpoint, ticked: Sequence[CoveredGateway]
     ) -> None:
         """Refuse a gateway ticked for this endpoint with an identity MOSAIC hasn't read."""
 
-        words = (
-            openai_federation.SIGN_IN_WORDS
-            if endpoint.is_openai_api()
-            else anthropic_federation.SIGN_IN_WORDS
-        )
+        words = self._sign_in_words(endpoint)
         for item in ticked:
             gateway = await self._gateways.get_gateway(endpoint.tenant_id, item.gateway_id)
             if gateway is None:
@@ -1945,7 +1956,13 @@ class ModelEndpointService:
         the new version at once, and API Management within four hours.
         """
 
-        if endpoint.azure_cloud == "government":
+        if endpoint.ticks_gateways():
+            raise ValidationError(
+                no_key_to_replace(self._sign_in_words(endpoint)),
+                details={"id": endpoint.id, "authMode": str(endpoint.auth_mode)},
+            )
+        # Only an endpoint with a key has one in an Azure Government vault.
+        if endpoint.azure_cloud == "government" and endpoint.auth_mode == EndpointAuthMode.API_KEY:
             raise ValidationError(REPLACE_KEY_REASON)
         if not endpoint.uses_backend_key():
             raise ValidationError(
@@ -2955,6 +2972,11 @@ class ModelEndpointService:
         self, actor: Actor, endpoint_id: str
     ) -> tuple[ModelEndpointSyncRun, asyncio.Task[None]]:
         endpoint = await self.get_endpoint(actor, endpoint_id)
+        if endpoint.ticks_gateways():
+            raise ConflictError(
+                no_model_list(self._sign_in_words(endpoint)),
+                details={"authMode": str(endpoint.auth_mode)},
+            )
         if endpoint.is_openai_api():
             raise ConflictError(
                 openai_api.NO_DISCOVERY_MESSAGE, details={"authMode": str(endpoint.auth_mode)}

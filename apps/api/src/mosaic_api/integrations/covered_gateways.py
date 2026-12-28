@@ -29,6 +29,24 @@ class SignInWords:
     tick: str = "tick the gateway on the endpoint"
 
 
+def no_model_list(words: SignInWords) -> str:
+    """Why syncing an endpoint without a key finds nothing, and what to do instead."""
+
+    return (
+        f"This endpoint has no key, so MOSAIC can't read {words.provider}'s model list. Declare "
+        "the model IDs to serve instead."
+    )
+
+
+def no_key_to_replace(words: SignInWords) -> str:
+    """Why an endpoint without a key takes none, and what to do instead."""
+
+    return (
+        f"This endpoint has no key to replace: the gateway signs in to {words.provider} with its "
+        f"own Azure identity. To use a key, register {words.provider} again as another endpoint."
+    )
+
+
 def sign_in_identity(gateway: Gateway, words: SignInWords) -> str:
     """The object ID a gateway shows a provider, or why it has none, as a ``ValidationError``.
 
