@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, call, patch
 from urllib.parse import parse_qs, urlsplit
 
+import scripts.tests  # noqa: F401 - keeps these tests on this computer
 from scripts.federal_demo import __main__ as cli
 from scripts.federal_demo import consent, verification
 from scripts.federal_demo.operator import OperationError

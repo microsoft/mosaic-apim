@@ -23,6 +23,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
+import scripts.tests  # noqa: F401 - keeps these tests on this computer
 from scripts import verify_model_access as model
 from scripts import verify_self_hosted_runtime as verifier
 from scripts.tests.test_verify_model_access import ADMIN_OID, AUDIENCE, STRANGER_OID, TENANT, jwt

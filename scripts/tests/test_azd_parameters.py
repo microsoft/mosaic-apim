@@ -9,6 +9,8 @@ import re
 import unittest
 from pathlib import Path
 
+import scripts.tests  # noqa: F401 - keeps these tests on this computer
+
 ROOT = Path(__file__).resolve().parents[2]
 HOOK_PARAMETERS = {
     "tenantId": "MOSAIC_TENANT_ID",

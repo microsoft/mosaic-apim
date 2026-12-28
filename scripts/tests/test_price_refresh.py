@@ -14,6 +14,7 @@ from unittest.mock import patch
 from mosaic_api.pricing_catalog import load_catalog_definitions
 from mosaic_api.retail_catalog import PROVISIONED_METERS, PROVISIONED_PRODUCTS
 
+import scripts.tests  # noqa: F401 - keeps these tests on this computer
 from scripts import price_refresh
 from scripts.price_refresh import refresh, unread_meters
 from scripts.price_seed import DATA_DIR, RetailReadError

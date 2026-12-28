@@ -9,42 +9,49 @@ A test that builds a real Azure sign-in could get a token for the developer's ow
 starts anything, and the test fails and names the scope. A test that needs a token has
 ``apim_double.FakeCredential``. Starting ``az`` or ``azd`` is refused as well.
 
-``conftest.py`` installs it, which pytest loads before any test. It covers this process only: any
-other program that a test starts isn't held back.
+``conftest.py`` installs it, which pytest loads before any test, and ``scripts/tests/__init__.py``
+does for the script tests. Those can run in a plain Python, so this file needs no package. It covers
+this process only: any other program that a test starts isn't held back.
 """
 
+import http.client
+import importlib
 import ipaddress
 import os
+import re
 import socket
 import subprocess
 import sys
-from collections.abc import Callable, Generator
+from collections.abc import Callable
 from pathlib import PureWindowsPath
 from typing import Any
-
-import aiohttp
-import azure.identity
-import azure.identity.aio
-import httpx
-import pytest
+from urllib.parse import urlsplit
 
 # Everything a test tried, in case the code under test caught the refusal.
 tried: list[str] = []
 _RULE = "Tests may only call this computer, and never sign in as the person using it."
 _AZURE_PROGRAMS = {"az", "azd"}
+# ``python -m azure.cli``, which is what ``az`` starts.
+_AZURE_MODULE = re.compile(r"(-\w*m)?azure\.cli(\.\w+)*")
 _SHELLS = {"cmd", "sh", "bash", "pwsh", "powershell"}
+# What can stand between two words in a shell's text.
+_BETWEEN = re.compile(r"[\s\"'`&|;()<>{}]+")
 
 
-class NetworkRefused(pytest.fail.Exception):
+class NetworkRefused(BaseException):
     """A test tried to reach another computer, or to sign in to Azure.
 
     Not an ``Exception``, so code that retries or logs what goes wrong lets it through.
     """
 
+    def __init__(self, what: str, more: str = "") -> None:
+        super().__init__(f"This test tried to {what}{more}. {_RULE}")
+        self.what = what
+
 
 def _refuse(what: str) -> None:
     tried.append(what)
-    raise NetworkRefused(f"This test tried to {what}. {_RULE}")
+    raise NetworkRefused(what)
 
 
 def _refuse_host(host: object) -> None:
@@ -99,17 +106,38 @@ def _stem(word: object) -> str:
     return PureWindowsPath(os.fsdecode(word)).stem.casefold()  # type: ignore[arg-type]
 
 
-def _check_program(_popen: object, args: Any, *_rest: object, **_options: object) -> None:
-    """Refuse Azure's command lines. A shell is given its program as text: ``cmd /c az login``."""
+def _check_program(
+    _popen: object,
+    args: Any,
+    _bufsize: object = -1,
+    executable: Any = None,
+    _stdin: object = None,
+    _stdout: object = None,
+    _stderr: object = None,
+    _before: object = None,
+    _close: object = True,
+    shell: object = False,
+    *_rest: object,
+    **_options: object,
+) -> None:
+    """Refuse Azure's command lines.
 
-    words = args.split() if isinstance(args, str) else [os.fsdecode(word) for word in args]
-    if words and _stem(words[0]) in _SHELLS:
-        words = " ".join(words[1:]).split()
-    else:
-        words = words[:1]
-    for program in map(_stem, words):
+    A shell gets its programs as text, such as ``cmd /c echo ready && az login``, and any word of
+    that can be one. So there, ``az`` is refused as a mere argument too.
+    """
+
+    one = isinstance(args, str | bytes | os.PathLike)
+    words = [os.fsdecode(word) for word in ([args] if one else args)]
+    programs = words[:1]
+    if shell or isinstance(args, str) or (words and _stem(words[0]) in _SHELLS):
+        programs = words = _BETWEEN.split(" ".join(words))
+    if executable is not None:
+        programs = [*programs, os.fsdecode(executable)]
+    for program in map(_stem, programs):
         if program in _AZURE_PROGRAMS:
             _refuse(f"run {program}")
+    if any(map(_AZURE_MODULE.fullmatch, words)):
+        _refuse("run az")
 
 
 def _check_name(host: object = None, *_args: object, **_kwargs: object) -> None:
@@ -119,19 +147,46 @@ def _check_name(host: object = None, *_args: object, **_kwargs: object) -> None:
         _refuse_host(host)
 
 
-def _check_request(_transport: object, request: httpx.Request) -> None:
-    if not _is_here(request.url.host):
-        _refuse_host(request.url.host)
+def _check_host(host: object, *_args: object, **_kwargs: object) -> None:
+    if not _is_here(host):
+        _refuse_host(host)
 
 
-def _check_aiohttp(_connector: object, request: Any, *_args: object, **_kwargs: object) -> None:
-    if not _is_here(request.url.host):
-        _refuse_host(request.url.host)
+def _check_request(_sender: object, request: Any, *_args: object, **_kwargs: object) -> None:
+    _check_host(request.url.host)
+
+
+def _check_tunnel(_connection: object, host: str, *_args: object, **_kwargs: object) -> None:
+    """What a proxy is asked to connect to, for https. It can be ``host:port``."""
+
+    _check_host(host if _address(host) else urlsplit(f"//{host}").hostname)
+
+
+def _check_target(
+    _connection: object, _method: object, url: str, *_args: object, **_kwargs: object
+) -> None:
+    """A proxy is given the whole address, for http. Any other server is given only the path."""
+
+    target = urlsplit(url)
+    if target.scheme:
+        _check_host(target.hostname)
+
+
+def _package(name: str) -> Any:
+    """A package, or None in a Python without it, where no code can use it either."""
+
+    try:
+        return importlib.import_module(name)
+    except ModuleNotFoundError:
+        return None
 
 
 def install() -> None:
-    for name in ("getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr"):
+    for name in ("getaddrinfo", "gethostbyname", "gethostbyname_ex"):
         _replace(socket, name, _check_name)
+    # These ask for the name of an address, so an address is refused too.
+    _replace(socket, "gethostbyaddr", _check_host)
+    _replace(socket, "getnameinfo", lambda address, *_flags: _check(address))
     for name in ("connect", "connect_ex"):
         _replace(socket.socket, name, lambda _socket, address: _check(address))
     # The address comes last, after optional flags.
@@ -152,43 +207,20 @@ def install() -> None:
             "sendmsg",
             lambda _socket, _data, _more=(), _flags=0, address=None: _check(address),
         )
-    # MockTransport and the test client have transports of their own, so fakes are untouched.
-    _replace(httpx.HTTPTransport, "handle_request", _check_request)
-    _replace(httpx.AsyncHTTPTransport, "handle_async_request", _check_request)
-    _replace(aiohttp.BaseConnector, "connect", _check_aiohttp)
-    for module in (azure.identity, azure.identity.aio):
+    # The event loop starts its programs through this too.
+    _replace(subprocess.Popen, "__init__", _check_program)
+    # A proxy on this computer would pass a call on, so what it's asked for is checked as well.
+    # urllib and requests both end up here.
+    _replace(http.client.HTTPConnection, "set_tunnel", _check_tunnel)
+    _replace(http.client.HTTPConnection, "putrequest", _check_target)
+    if httpx := _package("httpx"):
+        # MockTransport and the test client have transports of their own, so fakes are untouched.
+        _replace(httpx.HTTPTransport, "handle_request", _check_request)
+        _replace(httpx.AsyncHTTPTransport, "handle_async_request", _check_request)
+    if aiohttp := _package("aiohttp"):
+        _replace(aiohttp.BaseConnector, "connect", _check_request)
+    for module in filter(None, map(_package, ("azure.identity", "azure.identity.aio"))):
         for name, value in vars(module).items():
             if isinstance(value, type) and name.endswith("Credential"):
                 for ask in ("get_token", "get_token_info"):
                     setattr(value, ask, _refuse_sign_in)
-    # The event loop starts its programs through this too.
-    _replace(subprocess.Popen, "__init__", _check_program)
-
-
-def _complain() -> None:
-    """Fail for a refusal that the code under test caught."""
-
-    if tried:
-        what = " and to ".join(dict.fromkeys(tried))
-        tried.clear()
-        raise NetworkRefused(
-            f"This test tried to {what}, and something caught the refusal. {_RULE}"
-        )
-
-
-@pytest.hookimpl(wrapper=True)
-def _phase(item: pytest.Item) -> Generator[None, object, object]:
-    tried.clear()
-    result = yield
-    _complain()
-    return result
-
-
-pytest_runtest_setup = pytest_runtest_call = _phase
-
-
-@pytest.hookimpl(wrapper=True)
-def pytest_runtest_teardown(item: pytest.Item) -> Generator[None, object, object]:
-    result = yield
-    _complain()
-    return result

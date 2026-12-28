@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ntpath
 import os
 import re
 import socket
@@ -21,10 +22,13 @@ import azure.identity.aio
 import httpx
 import network_guard
 import pytest
+import requests
 from apim_double import SERVICE_NAME, FakeCredential
 from mosaic_api import main
 from mosaic_api.config import Environment
 from network_guard import NetworkRefused
+
+from scripts import mosaic_entra
 
 # Reserved, so that nothing answers there even if the guard is broken.
 NAME, ADDRESS = "guard.invalid", "192.0.2.1"
@@ -48,6 +52,19 @@ def _httpx(host: str) -> None:
 
 def _urllib(host: str) -> None:
     urllib.request.urlopen(f"http://{host}/", timeout=SECONDS)
+
+
+# On this computer, with nothing listening. A real one would pass the call on.
+PROXIES = dict.fromkeys(("http", "https"), "http://127.0.0.1:9")
+
+
+def _urllib_proxied(url: str) -> None:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler(PROXIES))
+    opener.open(url, timeout=SECONDS)
+
+
+def _requests_proxied(url: str) -> None:
+    requests.get(url, proxies=PROXIES, timeout=SECONDS)
 
 
 def _socket(host: str) -> None:
@@ -85,6 +102,16 @@ async def _stream(host: str) -> None:
 def test_a_call_to_another_computer_is_refused(call: Callable[[str], None], host: str) -> None:
     with refused(host):
         call(host)
+
+
+@pytest.mark.parametrize("host", [NAME, ADDRESS])
+@pytest.mark.parametrize("scheme", ["http", "https"])
+@pytest.mark.parametrize("call", [_urllib_proxied, _requests_proxied])
+def test_a_proxy_on_this_computer_doesnt_hide_another(
+    call: Callable[[str], None], scheme: str, host: str
+) -> None:
+    with refused(host):
+        call(f"{scheme}://{host}/")
 
 
 @pytest.mark.parametrize("host", [NAME, ADDRESS])
@@ -160,8 +187,31 @@ async def test_the_sign_ins_mosaic_and_its_scripts_use_are_refused() -> None:
         ("az", "az not-a-command", {"shell": True}),
         ("az", ["cmd", "/c", "az not-a-command"], {}),
         ("az", ["sh", "-c", "exec az not-a-command"], {}),
+        ("az", "echo ready && az not-a-command", {"shell": True}),
+        ("azd", "echo ready;azd not-a-command", {"shell": True}),
+        ("az", "echo $(az not-a-command)", {"shell": True}),
+        ("az", '"Z:/no where/az.cmd" not-a-command', {"shell": True}),
+        ("az", ["cmd", "/c", "echo ready&az not-a-command"], {}),
+        ("az", ["not-its-name", "not-a-command"], {"executable": "Z:/nowhere/az.cmd"}),
+        ("az", ["Z:/nowhere/python.exe", "-m", "azure.cli", "not-a-command"], {}),
+        ("az", "Z:/nowhere/python.exe -m azure.cli not-a-command", {"shell": True}),
     ],
-    ids=["path", "azd", "name", "shell", "cmd", "sh"],
+    ids=[
+        "path",
+        "azd",
+        "name",
+        "shell",
+        "cmd",
+        "sh",
+        "second in a shell",
+        "after a semicolon",
+        "inside another command",
+        "quoted",
+        "second in cmd",
+        "under another name",
+        "module",
+        "module in a shell",
+    ],
 )
 def test_the_azure_programs_arent_started(
     program: str, command: Any, options: dict[str, Any]
@@ -175,9 +225,23 @@ async def test_the_azure_programs_arent_started_by_the_event_loop_either() -> No
         await asyncio.create_subprocess_exec("Z:/nowhere/az.cmd", "not-a-command")
 
 
+@pytest.mark.parametrize("program", ["az", "azd"])
+def test_the_entra_scripts_own_commands_arent_started(
+    program: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Windows it starts the Azure CLI's Python in place of ``az.cmd``."""
+
+    monkeypatch.setattr(mosaic_entra.shutil, "which", lambda name: f"Z:/no where/bin/{name}.cmd")
+    windows = SimpleNamespace(name="nt", path=ntpath, pardir="..", environ={})
+    monkeypatch.setattr(mosaic_entra, "os", windows)
+    with refused(program, "run"):
+        mosaic_entra.run_json_command([program, "not-a-command"], "nothing")
+
+
 def test_other_programs_still_start() -> None:
-    ran = subprocess.run([sys.executable, "-c", "print('az')"], capture_output=True, timeout=30)
-    assert ran.stdout.split() == [b"az"]
+    # Only a program's name counts here, not what it's given.
+    command = [sys.executable, "-c", "import sys; print(sys.argv[1])", "az"]
+    assert subprocess.run(command, capture_output=True, timeout=30).stdout.split() == [b"az"]
 
 
 def test_a_test_app_signs_in_with_the_fake() -> None:
@@ -198,6 +262,16 @@ def test_a_test_app_signs_in_with_the_fake() -> None:
 def test_a_name_isnt_looked_up(look_up: str, more: tuple[int, ...]) -> None:
     with refused(NAME):
         getattr(socket, look_up)(NAME, *more)
+
+
+def _name_of(address: str) -> None:
+    socket.getnameinfo((address, 443), 0)
+
+
+@pytest.mark.parametrize("look_up", [socket.gethostbyaddr, _name_of])
+def test_the_name_of_an_address_isnt_looked_up(look_up: Callable[[str], object]) -> None:
+    with refused(ADDRESS):
+        look_up(ADDRESS)
 
 
 async def test_this_computer_can_still_be_called() -> None:
@@ -222,18 +296,33 @@ def test_a_refusal_fails_the_test_even_if_the_code_catches_it(tmp_path: Path) ->
     conftest = (here / "conftest.py").read_text(encoding="utf-8")
     # The same lines the real tests use.
     lines = [line for line in conftest.splitlines() if "network_guard" in line]
-    assert len(lines) == 5, lines
+    assert len(lines) == 6, lines
     (tmp_path / "conftest.py").write_text("\n".join(lines), encoding="utf-8")
     (tmp_path / "test_inner.py").write_text(
         f"""
-import contextlib, httpx
+import contextlib, httpx, pytest
+
+def call():
+    httpx.get("https://{NAME}/", timeout={SECONDS})
+
+@pytest.fixture
+def calls():
+    call()
 
 def test_uncaught():
-    httpx.get("https://{NAME}/", timeout={SECONDS})
+    call()
+
+def test_uncaught_in_a_fixture(calls):
+    pass
 
 def test_caught():
     with contextlib.suppress(BaseException):
-        httpx.get("https://{NAME}/", timeout={SECONDS})
+        call()
+
+def test_caught_before_it_fails_for_another_reason():
+    with contextlib.suppress(BaseException):
+        call()
+    raise AssertionError("another reason")
 
 def test_offline():
     pass
@@ -249,6 +338,7 @@ def test_offline():
         timeout=60,
     )
 
-    assert "2 failed, 1 passed" in ran.stdout, ran.stdout + ran.stderr
+    # One error is the fixture's. The other is the refusal that the last failure would have hidden.
+    assert "3 failed, 1 passed, 2 errors" in ran.stdout, ran.stdout + ran.stderr
     assert f"This test tried to reach {NAME}. Tests may" in ran.stdout
     assert f"This test tried to reach {NAME}, and something caught the refusal" in ran.stdout

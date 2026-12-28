@@ -5,6 +5,7 @@ import unittest
 
 from mosaic_api.pricing_catalog import MAX_CATALOG_BYTES, CatalogPackage
 
+import scripts.tests  # noqa: F401 - keeps these tests on this computer
 from scripts.price_seed import SEED_PATH
 from scripts.public_catalog import COMMAND, PACKAGE_PATH, build_package, packaged
 

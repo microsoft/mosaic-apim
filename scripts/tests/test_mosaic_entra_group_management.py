@@ -6,6 +6,7 @@ from unittest import mock
 
 import pytest
 
+import scripts.tests  # noqa: F401 - keeps these tests on this computer
 from scripts import mosaic_entra
 
 BASELINE = ("User.ReadBasic.All", "GroupMember.Read.All", "AgentIdentity.Read.All")

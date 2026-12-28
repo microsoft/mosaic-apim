@@ -10,6 +10,8 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
+import scripts.tests  # noqa: F401 - keeps these tests on this computer
+
 ROOT = Path(__file__).resolve().parents[2]
 SHARED = (
     "src/appearance.ts",

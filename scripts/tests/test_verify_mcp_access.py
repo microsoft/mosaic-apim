@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
+import scripts.tests  # noqa: F401 - keeps these tests on this computer
 from scripts import verify_mcp_access as verifier
 from scripts import verify_model_access as model_verifier
 
