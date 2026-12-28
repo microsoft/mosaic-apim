@@ -60,15 +60,29 @@ def parse(arguments: list[str] | None = None) -> argparse.Namespace:
         "for MOSAIC's Pricing > Billing data page. It only reads, and calls no model.",
         epilog=f"The sign-in comes from {TOKEN_VARIABLE}. It can manage your whole Anthropic "
         "organization, so clear it when you're done.",
+        # A short form could take a sign-in for a file name or an ID.
+        allow_abbrev=False,
     )
     parser.add_argument("--workspace-id", required=True, help="wrkspc_..., from the Claude Console")
     parser.add_argument("--month", help="a finished month, as YYYY-MM. The last one by default")
     parser.add_argument("--output", type=Path, help="the file to write. It must not exist yet")
-    return parser.parse_args(arguments)
+    known, unknown = parser.parse_known_args(arguments)
+    if unknown:
+        # argparse would repeat them, and one could be a sign-in.
+        parser.error(
+            "it takes only the options above, and something else was given. That isn't repeated "
+            f"here, because it might be a sign-in, which comes from {TOKEN_VARIABLE} and nowhere "
+            "else. If it was one, sign out to cancel it: your shell may have kept it."
+        )
+    return known
 
 
 def _money(amount: Decimal) -> str:
     return f"${amount:,.2f}"
+
+
+# What a line can lack and still count.
+MISSING = {"speed": "speed", "context_window": "prompt length", "inference_geo": "region"}
 
 
 def summary(figures: MonthFigures) -> str:
@@ -91,6 +105,12 @@ def summary(figures: MonthFigures) -> str:
 
     said = [f"{figures.month}, {figures.workspace_id}"]
     said += [f"  {name}: {total(lines)}" for name, lines in sorted(priced.items())]
+    counted = [line for lines in priced.values() for line in lines]
+    for name, words in MISSING.items():
+        lines = [line for line in counted if getattr(line.combination, name) is None]
+        if lines:
+            charged = _money(sum((line.charged for line in lines), Decimal()))
+            said.append(f"  Anthropic gave no {words} for tokens that cost {charged}. They count.")
     if left_out:
         said.append("Left out of the rates:")
         said += [f"  {total(lines)}: {reason}" for reason, lines in sorted(left_out.items())]
@@ -143,7 +163,8 @@ def run(args: argparse.Namespace) -> int:
         )
     print(
         f"Wrote {output}. In MOSAIC, open Pricing > Billing data > Import billing file. Choose "
-        f"MOSAIC Billing Template, the pricing cloud anthropic, and {month}."
+        f"MOSAIC Billing Template, the pricing cloud anthropic, {month}, and the source scope "
+        f"{args.workspace_id}."
     )
     return 0
 

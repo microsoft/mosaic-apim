@@ -243,6 +243,79 @@ async def test_every_page_is_read_and_an_expired_cursor_starts_again() -> None:
     assert len(reports.asked) == pages + 1
 
 
+@pytest.mark.parametrize(
+    "paging",
+    [
+        {"has_more": True, "next_page": None},
+        {"has_more": False, "next_page": "page_1"},
+        {"has_more": True, "next_page": 1},
+        {"has_more": "yes", "next_page": "page_1"},
+    ],
+)
+async def test_paging_that_contradicts_itself_is_never_the_last_page(
+    paging: dict[str, object],
+) -> None:
+    class Cut(Reports):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            page = json.loads((await super().handle_async_request(request)).content)
+            return httpx.Response(200, json={**page, **paging})
+
+    reports = Cut().add(tokens={"output_tokens": 10}, cents={"output_tokens": "1.000000"})
+    with pytest.raises(UpstreamError, match="usage report isn't in the form"):
+        await _read(reports)
+    assert len(reports.asked) == 1
+
+
+class Refreshing(Reports):
+    """Anthropic refreshes its figures after some of the requests."""
+
+    def __init__(self, *after: int) -> None:
+        super().__init__()
+        self.after = after
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        times = sum(len(self.asked) >= number for number in self.after)
+        self.refreshed = dict.fromkeys(self.refreshed, f"2026-12-0{2 + times}T04:00:00Z")
+        # A cursor from before the refresh has expired.
+        page = request.url.params.get("page")
+        if page is not None and len(self.asked) in self.after:
+            self.first = [httpx.Response(410)]
+        return await super().handle_async_request(request)
+
+
+async def test_tokens_and_costs_from_two_refreshes_are_never_paired() -> None:
+    # Refreshed between the two reports, so both are read again.
+    reports = Refreshing(1).add(tokens=BUSY, cents=BUSY_CENTS)
+
+    figures = await _read(reports)
+
+    assert [request.url.path.rsplit("/", 1)[-1] for request in reports.asked] == [
+        "usage", "cost", "usage", "cost",
+    ]
+    assert figures.refreshed_at.day == 3
+
+
+async def test_a_refresh_while_the_costs_are_read_starts_both_again() -> None:
+    reports = Refreshing(2)
+    reports.page_rows = 6
+    reports.add(tokens=BUSY, cents=BUSY_CENTS).add(HAIKU, tokens=BUSY, cents=BUSY_CENTS)
+
+    await _read(reports)
+
+    names = [request.url.path.rsplit("/", 1)[-1] for request in reports.asked]
+    assert names[:3] == ["usage", "cost", "cost"]
+    # The costs started again from a newer refresh, so the tokens did too.
+    assert names.count("usage") == 2
+
+
+async def test_reports_that_never_agree_are_refused() -> None:
+    reports = Refreshing(1, 2, 3, 4, 5).add(tokens=BUSY, cents=BUSY_CENTS)
+
+    with pytest.raises(UpstreamError, match="tokens and costs from different refreshes"):
+        await _read(reports)
+    assert len(reports.asked) == 6
+
+
 async def test_a_report_that_never_settles_stops() -> None:
     reports = Reports()
     reports.first = [httpx.Response(410)] * 5
@@ -457,6 +530,22 @@ async def test_tokens_with_another_price_never_move_the_rate(
     assert left_out.excluded_cost_usd == pytest.approx(3.85)
 
 
+@pytest.mark.parametrize("missing", ["speed", "context_window", "inference_geo"])
+async def test_tokens_without_a_value_count_and_the_summary_says_so(missing: str) -> None:
+    reports = Reports().add(tokens=BUSY, cents=BUSY_CENTS, **{missing: None})
+
+    [rate] = (await _imported(reports)).candidates
+    assert (rate.input_per_million, rate.publishable) == (4.0, True)
+    words = {"speed": "speed", "context_window": "prompt length", "inference_geo": "region"}
+    said = script.summary(await _read(reports))
+    assert f"Anthropic gave no {words[missing]} for tokens that cost $22.80. They count." in said
+
+
+async def test_the_summary_says_nothing_about_values_that_are_there() -> None:
+    figures = await _read(Reports().add(tokens=BUSY, cents=BUSY_CENTS))
+    assert "Anthropic gave no" not in script.summary(figures)
+
+
 async def test_priority_tier_tokens_are_never_free() -> None:
     result = await _imported(Reports().add(tokens=BUSY, cents={}, service_tier="priority"))
 
@@ -585,6 +674,7 @@ def test_the_script_writes_last_month_and_says_what_it_holds(
     assert "In all: $32.80 ($41.00 at list price)" in said.out
     # It's 3 December, and November can still change.
     assert "until about 8 December 2026" in said.out
+    assert f"the source scope {WORKSPACE}" in said.out
     assert TOKEN not in f"{said.out}{said.err}{written.decode()}"
 
 
@@ -633,9 +723,23 @@ def test_the_script_reads_one_variable_and_takes_no_key(
     assert _run(monkeypatch, reports) == 2
     assert "ANTHROPIC_AUTH_TOKEN" in capsys.readouterr().err
     assert reports.asked == []
-    for option in ("--key", "--token", "--api-key"):
-        with pytest.raises(SystemExit):
-            script.parse(["--workspace-id", WORKSPACE, option, TOKEN])
+
+
+@pytest.mark.parametrize(
+    "mistake",
+    [["--token", TOKEN], [f"--api-key={TOKEN}"], [TOKEN], ["--out", TOKEN], ["--work", TOKEN]],
+    ids=["option", "with an equals sign", "alone", "a short form", "another short form"],
+)
+def test_the_script_never_repeats_what_might_be_a_sign_in(
+    mistake: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        script.parse(["--workspace-id", WORKSPACE, *mistake])
+
+    said = capsys.readouterr()
+    assert stopped.value.code == 2
+    assert TOKEN not in f"{said.out}{said.err}"
+    assert "ANTHROPIC_AUTH_TOKEN" in said.err
 
 
 def test_the_script_writes_nothing_when_the_month_isnt_ready(

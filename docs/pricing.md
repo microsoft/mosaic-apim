@@ -171,14 +171,20 @@ You need:
 
 4. Compare the total it printed with the **Cost** page of the Claude Console, for the same workspace and month.
 5. In **Import billing file**, choose **MOSAIC Billing Template**, the pricing cloud `anthropic`, and the same month.
-   The form starts on another cloud. If you leave it there, the review warns you.
+   The form starts on another cloud. If you leave it there, the review warns you. Set **Source scope** to the
+   workspace's ID. Without it, importing a second workspace for the same month replaces the first one's draft, if you
+   haven't published it yet.
 6. Review it as [any other import](#billing-data-import-review-publish). The workspace doesn't prove which endpoint
-   made the calls, so choose the deployment for each rate yourself. A model can have a `global` and a `us` rate. Choose
-   `us` for an endpoint that [requires US processing](model-endpoints.md#require-us-processing), and `global` for any
-   other. Leave the second one out: a deployment has one price.
+   made the calls, so choose the deployment for each rate yourself.
+
+   A model can have a `global` and a `us` rate. Choose by how that endpoint's calls were really processed. An endpoint
+   that [requires US processing](model-endpoints.md#require-us-processing) sends every call to `us`. One that doesn't
+   can still have both, because the workspace's default can be the United States, and a caller can ask for either.
+   Leave the second rate out: a deployment has one price, so for a mix of the two it can't be exact.
 
 **When there's no file.** The script stops, and says why, if Anthropic has no figures for the month yet, if they stop
-before the month ends, or if nothing matched. An unknown workspace ID gives the same answer as one without usage, so
+before the month ends, if nothing matched, or if its tokens and costs keep coming from different refreshes of its
+figures. An unknown workspace ID gives the same answer as one without usage, so
 MOSAIC never reads it as zero spend. Anthropic usually has the figures within a day. It can correct a month
 [until about seven days after it ends](https://platform.claude.com/docs/en/api/beta/organization/analytics/cost/list),
 and [names no day from which it's final](https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api#data-freshness).
@@ -186,7 +192,8 @@ and [names no day from which it's final](https://platform.claude.com/docs/en/man
 **What becomes a rate.** Only what MOSAIC's own figures can describe: standard-tier, standard-speed tokens, in prompts up
 to 200,000 tokens. The review shows the rest as excluded, with the reason: other tiers such as batch, Priority Tier, fast
 mode, longer prompts, web search, code execution and agent sessions. Cache writes are kept as evidence, because MOSAIC
-has no price for them.
+has no price for them. Tokens for which Anthropic gives no speed, prompt length or region count, and the script says how
+much they cost.
 
 **What it can't tell you.** The figures are for a workspace, never for a caller, a grant or a cost center. On a gateway
 tier where [MOSAIC has no token counts for Claude](model-publishing.md), a published rate still leaves those calls

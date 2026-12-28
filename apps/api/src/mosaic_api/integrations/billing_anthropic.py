@@ -142,19 +142,28 @@ async def read_month(
         *(("group_by[]", name) for name in _DIMENSIONS),
         ("limit", str(_PAGE_ROWS)),
     ]
-    usage, usage_until = await _read(http, credential, "usage", asked)
     split = [("group_by[]", "cost_type"), ("group_by[]", "token_type")]
-    cost, cost_until = await _read(http, credential, "cost", [*asked, *split])
-    if usage_until is None or cost_until is None:
+    for _ in range(_READS):
+        usage, usage_until = await _read(http, credential, "usage", asked)
+        cost, cost_until = await _read(http, credential, "cost", [*asked, *split])
+        if usage_until is None or cost_until is None:
+            raise UpstreamError(
+                f"Anthropic has no figures for {first:%B %Y} yet. That isn't the same as no usage. "
+                "Try again in a day."
+            )
+        until = min(usage_until, cost_until)
+        if until < end:
+            raise UpstreamError(
+                f"Anthropic's figures for {first:%B %Y} go only up to {until.day} "
+                f"{until:%B %Y, %H:%M} UTC. Try again in a day."
+            )
+        # A cost belongs only to the tokens it was worked out from.
+        if usage_until == cost_until:
+            break
+    else:
         raise UpstreamError(
-            f"Anthropic has no figures for {first:%B %Y} yet. That isn't the same as no usage. Try "
-            "again in a day."
-        )
-    until = min(usage_until, cost_until)
-    if until < end:
-        raise UpstreamError(
-            f"Anthropic's figures for {first:%B %Y} go only up to {until.day} {until:%B %Y, %H:%M} "
-            "UTC. Try again in a day."
+            "Anthropic gave tokens and costs from different refreshes of its figures each time, so "
+            "they can't be put together. Try again in a few hours."
         )
     if not usage and not cost:
         raise UpstreamError(
@@ -167,28 +176,29 @@ async def read_month(
 async def _read(
     http: httpx.AsyncClient, credential: str, report: str, asked: Sequence[tuple[str, str]]
 ) -> tuple[list[Mapping[str, Any]], datetime | None]:
-    """Every row of a report, and the moment up to which Anthropic's figures are complete."""
+    """Every row of a report, and the refresh of Anthropic's figures that they come from."""
 
     for _ in range(_READS):
         rows: list[Mapping[str, Any]] = []
-        until: datetime | None = None
+        refresh: datetime | None = None
         page: str | None = None
-        for _ in range(_MOST_PAGES):
+        for number in range(_MOST_PAGES):
             cursor = [("page", page)] if page else []
             reply = await _get(http, credential, report, [*asked, *cursor])
             if reply is None:
                 break
             try:
                 rows += [_row(item) for item in reply["data"]]
-                refreshed = reply["data_refreshed_at"]
-                page = reply["next_page"] if reply["has_more"] else None
-                if refreshed is not None:
-                    at = datetime.fromisoformat(refreshed).astimezone(UTC)
-                    until = at if until is None else min(at, until)
+                said = reply["data_refreshed_at"]
+                at = None if said is None else datetime.fromisoformat(said).astimezone(UTC)
+                page = _next_page(reply["has_more"], reply["next_page"])
             except (KeyError, TypeError, ValueError):
                 raise _unreadable(report) from None
+            if number and at != refresh:
+                break
+            refresh = at
             if page is None:
-                return rows, until
+                return rows, refresh
         else:
             raise UpstreamError(f"Anthropic's {report} report has more rows than MOSAIC reads.")
     raise UpstreamError(
@@ -252,6 +262,16 @@ def _unreadable(report: str) -> UpstreamError:
         f"Anthropic's {report} report isn't in the form its documentation describes, so MOSAIC "
         "can't use it."
     )
+
+
+def _next_page(has_more: Any, cursor: Any) -> str | None:
+    """The cursor of the next page. One without the other could hide the rest of a report."""
+
+    if has_more is True and isinstance(cursor, str) and cursor:
+        return cursor
+    if has_more is False and cursor is None:
+        return None
+    raise ValueError
 
 
 def _row(item: Any) -> Mapping[str, Any]:
@@ -321,7 +341,11 @@ def _dollars(cents: Any) -> Decimal:
 
 
 def _why_left_out(of: Combination, kind: str, tokens: int, charged: Decimal) -> str | None:
-    """Why a line can't be part of a price. MOSAIC's price list has one price for each model."""
+    """Why a line can't be part of a price. MOSAIC's price list has one price for each model.
+
+    A line without a speed or a prompt length counts. The reference says a value is missing where a
+    row has none, so nothing suggests another price, and the script says how much this is.
+    """
 
     if kind in _OTHER_CHARGES:
         return _OTHER_CHARGES[kind]

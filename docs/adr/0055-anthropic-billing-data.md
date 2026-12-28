@@ -48,6 +48,8 @@ names and email addresses.
 - Anthropic has no figures for the month yet, in either report;
 - its figures stop before the month ends;
 - nothing matched. Anthropic answers an unknown workspace ID the same way;
+- its tokens and its costs come from different refreshes of its figures. Both are read again up to three times. A
+  corrected cost beside an older count of tokens would give a wrong rate;
 - an answer isn't in the form the documentation describes.
 
 **One price for each model, from the calls MOSAIC's figures describe.** MOSAIC's price list has one price for each
@@ -64,6 +66,11 @@ Everything else is kept as evidence, with its reason, and never moves a rate:
 | Tokens without a cost, or a cost without tokens | Neither is a price |
 
 US-only processing keeps a rate of its own, beside the global one, because an endpoint can require it.
+
+**A missing speed, prompt length or region doesn't leave tokens out.** Anthropic's reference says a value is missing
+where a row has none for it, and models before Claude 4.6 have no region at all. So nothing suggests another price, and
+leaving those tokens out could leave a model without any rate. The script says how much they cost. Tokens without a
+service tier are left out, because the tier alone can halve a price.
 
 **The workspace is evidence, not a match.** It doesn't prove which endpoint made the calls, so nothing is bound until
 an administrator chooses the deployment.
@@ -100,7 +107,9 @@ one, because an administrator may mean it, and because files that import today s
 
 - Whether the model names in the report match the ones an endpoint declares. MOSAIC refuses to bind a rate to a
   deployment that serves another name.
-- Whether any of these dimensions is empty for ordinary calls. Tokens with no service tier are left out.
+- Whether the speed, prompt length or tier is ever missing for ordinary calls, and what that means.
+- Whether the two reports say the same refresh time when they're read together. If they never do, no month can be
+  exported.
 - How close the charged amount is to the invoice. Credits and tax aren't in it.
 
 ## Sources
