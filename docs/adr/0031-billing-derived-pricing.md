@@ -4,6 +4,9 @@
 
 **Extends:** [ADR 0020](0020-price-list.md); preserves its dated price book and shared pricer.
 
+**Extended by:** [ADR 0055](0055-anthropic-billing-data.md), which adds Anthropic's own usage and cost
+figures, and warns when a template file is imported for another pricing cloud than it names.
+
 ## Context
 
 Public prices and manually entered rates can differ materially from negotiated cloud consumption

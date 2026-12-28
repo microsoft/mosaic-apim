@@ -1165,13 +1165,19 @@ UNKNOWN_DEPLOYMENT = Unpriced(
 )
 
 
-def charged_entry(entry: PriceEntry, facts: DeploymentFacts) -> PriceEntry:
-    """A token price as this deployment is charged it, with its endpoint's multiplier applied.
+def adds_multiplier(entry: PriceEntry | None, facts: DeploymentFacts) -> bool:
+    """Whether the endpoint's multiplier is added to this price.
 
     A price from billing is what was charged, so it already includes the multiplier.
     """
 
-    if facts.price_multiplier == 1.0 or entry.origin == "billing":
+    return facts.price_multiplier != 1.0 and (entry is None or entry.origin != "billing")
+
+
+def charged_entry(entry: PriceEntry, facts: DeploymentFacts) -> PriceEntry:
+    """A token price as this deployment is charged it, with its endpoint's multiplier applied."""
+
+    if not adds_multiplier(entry, facts):
         return entry
 
     def multiplied(rate: float | None) -> float | None:
