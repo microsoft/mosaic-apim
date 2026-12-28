@@ -14,6 +14,7 @@ from azure.cosmos import exceptions
 from azure.cosmos.aio import CosmosClient
 from fastapi.testclient import TestClient
 from key_vault_double import SECRET_NAME, SECRET_URI, VAULT_ID
+from mosaic_api import main
 from mosaic_api.bedrock_key_lifecycle import BedrockKeyRecord
 from mosaic_api.config import Settings
 from mosaic_api.domain import (
@@ -213,6 +214,22 @@ async def test_cosmos_keeps_one_record_and_refuses_a_stale_write() -> None:
 
 
 class TestRoutes:
+    @pytest.fixture(autouse=True)
+    def azure_has_neither(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """No subscription to look for the vault in, and no such secret in it."""
+
+        def answer(status: int) -> httpx.AsyncClient:
+            return _client(lambda _: httpx.Response(status, json={"value": []}))
+
+        monkeypatch.setattr(
+            main, "ArmClient", lambda credential: ArmClient(credential, client=answer(200))
+        )
+        monkeypatch.setattr(
+            main,
+            "KeyVaultSecretReader",
+            lambda credential: KeyVaultSecretReader(credential, client=answer(404)),
+        )
+
     def register(self, client: TestClient) -> str:
         answer = client.post("/api/v1/model-endpoints", json={
             "endpoint": MANTLE, "name": "Bedrock", "credentialSecretUri": SECRET_URI,
