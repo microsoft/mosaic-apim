@@ -3696,6 +3696,52 @@ class SelfHostedGatewayCandidate(MosaicModel):
     resource_id: str
 
 
+# Where a publication stands on a gateway that's being retired. All but ``notPublished`` may still
+# hold something in API Management.
+SelfHostedRetirementState = Literal[
+    "enabled", "running", "unpublishing", "interrupted", "answered", "closed", "recovered",
+    "notAttached", "notPublished",
+]
+
+
+class SelfHostedRetirementPublication(MosaicModel):
+    publication_id: str
+    target: Literal["model", "mcp"]
+    display_name: str
+    state: SelfHostedRetirementState
+    # When it was shut to everyone, so what its wait counts from. None while nothing has started it.
+    since: datetime | None = None
+    # The latest sign after ``since`` that the gateway still ran.
+    answered_at: datetime | None = None
+    # Who can call it. Once it's closed, who could: a copy that was cut off may still answer them.
+    callers: list[str] = Field(default_factory=list)
+    can_unpublish: bool = False
+    # Why MOSAIC would refuse an unpublish now, in the words it would use.
+    blocked_reason: str | None = None
+    blocked_message: str | None = None
+
+
+class SelfHostedRetirement(MosaicModel):
+    """How far a self-hosted gateway is from being forgotten, and what's in the way. ADR 0053."""
+
+    runtime_id: str
+    gone: SelfHostedGone | None = None
+    # Why a standing report no longer counts.
+    voided: str | None = None
+    gateway_in_apim: bool
+    publications: list[SelfHostedRetirementPublication]
+    # When the quiet period ends. Before a report, when it would end if the gateway were reported
+    # now. None while something on the gateway has nothing to count from.
+    ready_at: datetime | None = None
+    quiet_hours: int
+    last_proof_run_at: datetime | None = None
+    # Whether a call would be seen at all, so silence can be told from not listening.
+    calls_counted: bool
+    last_counted_call_at: datetime | None = None
+    # Model servers approved for this gateway only. They're removed before it can be forgotten.
+    approved_model_servers: list[str] = Field(default_factory=list)
+
+
 SelfHostedCheckName = Literal[
     "ingress", "topology", "backend", "policy", "telemetry", "discovery", "boundary"
 ]

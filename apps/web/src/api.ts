@@ -106,6 +106,8 @@ import type {
   SelfHostedEvidence,
   SelfHostedEvidenceCreate,
   SelfHostedEvidenceSummary,
+  SelfHostedGoneCreate,
+  SelfHostedRetirement,
   RuntimeUsage,
   RuntimeUsageChecks,
   RuntimeUsageResources,
@@ -429,6 +431,11 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
   removeSelfHostedGateway(gatewayId: string, runtimeId: string): Promise<void>
   getSelfHostedEvidence(gatewayId: string, runtimeId: string): Promise<SelfHostedEvidenceSummary>
   recordSelfHostedEvidence(gatewayId: string, runtimeId: string, value: SelfHostedEvidenceCreate): Promise<SelfHostedEvidence>
+  /** How far a self-hosted gateway is from being forgotten. Changes nothing. */
+  getSelfHostedRetirement(gatewayId: string, runtimeId: string): Promise<SelfHostedRetirement>
+  /** Reports that a self-hosted gateway no longer exists. Changes nothing in API Management. */
+  reportSelfHostedGone(gatewayId: string, runtimeId: string, value: SelfHostedGoneCreate): Promise<SelfHostedGateway>
+  withdrawSelfHostedGone(gatewayId: string, runtimeId: string): Promise<void>
   getRuntimeUsage(gatewayId: string, runtimeId: string): Promise<RuntimeUsage>
   getRuntimeUsageResources(gatewayId: string, runtimeId: string): Promise<RuntimeUsageResources>
   checkRuntimeUsage(gatewayId: string, runtimeId: string, resourceId: string): Promise<RuntimeUsageChecks>
@@ -1208,6 +1215,11 @@ export function useMosaicApi(): MosaicApi {
       recordSelfHostedEvidence: (id, runtimeId, value) => request<SelfHostedEvidence>(`/api/v1/gateways/${encodeURIComponent(id)}/self-hosted/${encodeURIComponent(runtimeId)}/evidence`, {
         method: 'POST', body: value,
       }),
+      getSelfHostedRetirement: (id, runtimeId) => request<SelfHostedRetirement>(`/api/v1/gateways/${encodeURIComponent(id)}/self-hosted/${encodeURIComponent(runtimeId)}/retirement`),
+      reportSelfHostedGone: (id, runtimeId, value) => request<SelfHostedGateway>(`/api/v1/gateways/${encodeURIComponent(id)}/self-hosted/${encodeURIComponent(runtimeId)}/gone`, {
+        method: 'POST', body: value,
+      }),
+      withdrawSelfHostedGone: (id, runtimeId) => request<void>(`/api/v1/gateways/${encodeURIComponent(id)}/self-hosted/${encodeURIComponent(runtimeId)}/gone`, { method: 'DELETE' }),
       getRuntimeUsage: (id, runtimeId) => request<RuntimeUsage>(runtimeUsagePath(id, runtimeId)),
       getRuntimeUsageResources: (id, runtimeId) => request<RuntimeUsageResources>(`${runtimeUsagePath(id, runtimeId)}/resources`),
       checkRuntimeUsage: (id, runtimeId, resourceId) => request<RuntimeUsageChecks>(`${runtimeUsagePath(id, runtimeId)}/check`, {

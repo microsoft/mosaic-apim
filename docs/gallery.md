@@ -162,6 +162,18 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td width="50%" valign="top">
+      <img src="images/screenshots/console-self-hosted-retire.png" alt="Retiring a self-hosted gateway in five steps: everyone's access is off, and the second step reports that the gateway no longer exists, with what MOSAIC knows and can't see">
+      <p><b>Retire a gateway.</b> Take everything off a self-hosted gateway and remove it from MOSAIC, even
+      if it no longer exists. One page has every step in order.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-self-hosted-retire-wait.png" alt="The same page after the report: a wait with the time it ends, and Unpublish not available until then">
+      <p><b>Waiting before you unpublish.</b> Once a gateway is reported as gone, see when you can
+      unpublish what's on it. You can leave and come back, and the page keeps its place.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
       <img src="images/screenshots/console-register-self-hosted.png" alt="The Self-hosted tab of the Register model endpoint editor, with a fictional vLLM server, its gateway, and its exact address approved">
       <p><b>Register a self-hosted model.</b> Give the address of a vLLM or NVIDIA NIM
       server on your own network, and approve that one address for one self-hosted gateway.</p>

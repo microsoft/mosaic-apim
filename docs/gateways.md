@@ -77,8 +77,10 @@ The runtime's page says whether MOSAIC [counts its usage](self-hosted-gateways.m
 and sets that up. It also lists the publications that select it, with the stage each has reached and
 how many of its checks are confirmed, and the
 [model servers on your own network](self-hosted-models.md) this gateway is approved to call. MOSAIC
-won't forget a runtime while a server is approved for it. See [Self-hosted gateways](self-hosted-gateways.md) for the
-architecture, the stages, and the verifier that produces the evidence.
+won't forget a runtime while a server is approved for it. **Retire this gateway** takes you through
+[removing the runtime from MOSAIC](self-hosted-gateways.md#retire-a-gateway), even if it no longer exists.
+See [Self-hosted gateways](self-hosted-gateways.md) for the architecture, the stages, and the verifier that
+produces the evidence.
 
 ## MCP servers
 

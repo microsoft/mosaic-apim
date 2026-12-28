@@ -102,6 +102,7 @@ from mosaic_api.domain import (
     EntitlementResourceKind,
     EntitlementSubject,
     EntitlementSubjectKind,
+    EntitlementUpdate,
     GatewayCreate,
     GatewayRuntimeChoice,
     GatewayUpdate,
@@ -1677,7 +1678,7 @@ async def _publish(services: DemoServices, actor: Actor, publication_id: str, la
         raise SeedError(f"Publishing {label} ended {finished.status}: {finished.model_dump()}")
 
 
-SelfHostedDemoStage = Literal["qualifying", "opening", "open"]
+SelfHostedDemoStage = Literal["qualifying", "opening", "open", "closed"]
 
 
 async def advance_self_hosted(
@@ -1689,6 +1690,7 @@ async def advance_self_hosted(
     The proof runs are invented, like everything else here: no runtime exists to measure. They go
     through the same recording rules as a real report, so a capture can't show a state MOSAIC
     itself would refuse. ``opening`` leaves the colleague's grant unapplied, for its review.
+    ``closed`` takes everyone's access away again, and comes last.
     """
 
     admin = Actor(ADMIN.object_id, TENANT_ID)
@@ -1740,7 +1742,15 @@ async def advance_self_hosted(
             cost_center_id=general_cost_center_id(TENANT_ID),
         ))
 
+    def granted() -> list[Entitlement]:
+        return [
+            item for item in services.entitlement_repository.entitlements.values()
+            if draft.model_api_id and item.resource.id == draft.model_api_id
+        ]
+
     applied = draft.applied_runtime
+    if stage == "closed" and granted() and not any(item.enabled for item in granted()):
+        return publication_id
     if applied is None:
         await _publish(services, admin, publication_id, label)
         await record(("ingress", "topology"))
@@ -1751,7 +1761,14 @@ async def advance_self_hosted(
         await _publish(services, admin, publication_id, label)
         await record(("ingress", "topology", "backend", "policy", "telemetry"))
         await grant(PORTAL_USER)
-    if stage == "open" and (applied is None or applied.stage != "open"):
+    if stage in {"open", "closed"} and (applied is None or applied.stage != "open"):
+        await _publish(services, admin, publication_id, label)
+    if stage == "closed":
+        draft = await current()
+        for held in granted():
+            await services.entitlements.update_entitlement(
+                admin, held.id, EntitlementUpdate(enabled=False)
+            )
         await _publish(services, admin, publication_id, label)
     return publication_id
 

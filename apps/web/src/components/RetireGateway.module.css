@@ -1,0 +1,42 @@
+.steps { display: grid; margin: 0; padding: 0; list-style: none; max-width: 56rem; }
+.steps > li { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 14px; position: relative; padding-bottom: 22px; }
+.steps > li:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  left: 15px;
+  top: 34px;
+  bottom: 2px;
+  width: 2px;
+  background: var(--mosaic-border-soft);
+}
+.mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 2px solid var(--mosaic-border-soft);
+  border-radius: 50%;
+  color: var(--mosaic-text-muted);
+  font-weight: 600;
+}
+.done .mark { border: 0; color: var(--mosaic-success); }
+.now .mark { border-color: var(--mosaic-primary); background: var(--mosaic-primary-soft); color: var(--mosaic-primary); }
+.later h3, .skipped h3, .muted { color: var(--mosaic-text-muted); }
+.body { display: grid; gap: 8px; min-width: 0; padding-top: 3px; justify-items: start; }
+.body > * { min-width: 0; max-width: 100%; }
+.body h3 { margin: 0; font-size: 1.1rem; overflow-wrap: anywhere; }
+.body h3:focus-visible { outline: 2px solid var(--mosaic-primary); outline-offset: 4px; }
+.form { display: grid; gap: 14px; width: 100%; }
+.checks { display: grid; }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr)); gap: 12px; max-width: 46rem; }
+.facts { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.facts li { display: flex; gap: 8px; }
+.facts li > span { display: inline-flex; flex: 0 0 auto; padding-top: 1px; }
+.good { color: var(--mosaic-success); }
+.info { color: var(--mosaic-text-muted); }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.items { display: grid; gap: 8px; width: 100%; max-width: 40rem; margin: 0; padding: 0; list-style: none; }
+.items li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.items li > span { min-width: 0; overflow-wrap: anywhere; }
+.progress { width: 100%; max-width: 28rem; }

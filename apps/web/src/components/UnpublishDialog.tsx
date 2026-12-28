@@ -56,6 +56,8 @@ interface UnpublishDialogProps {
   publication: UnpublishSubject | null
   onClose: () => void
   onUnpublished: (message: string) => void
+  /** Takes focus as the dialog closes, if the button that opened it is gone by then. */
+  fallbackFocusRef?: RefObject<HTMLElement | null>
 }
 
 const actionLabels: Record<PublishAction, string> = {
@@ -138,6 +140,7 @@ function UnpublishSession({
   sessionKey,
   onClose,
   onUnpublished,
+  fallbackFocusRef,
 }: UnpublishDialogProps & { publication: UnpublishSubject; sessionKey: number }) {
   const api = useMosaicApi()
   const queryClient = useQueryClient()
@@ -250,7 +253,7 @@ function UnpublishSession({
   const statusRef = useRef<HTMLElement>(null)
   const outcomeRef = useRef<HTMLDivElement>(null)
   const surfaceRef = useRef<HTMLDivElement>(null)
-  const surfaceMotion = useDialogFocusReturn({ open, surfaceRef })
+  const surfaceMotion = useDialogFocusReturn({ open, surfaceRef, fallbackRef: fallbackFocusRef })
   const announcement = useFocusAwareAnnounce(outcomeRef)
   const firstPlanRef = useRef<string | null>(null)
   useLayoutEffect(() => {

@@ -1,7 +1,6 @@
 # ADR 0053: Unpublish from a self-hosted gateway that no longer exists
 
-**Status:** Accepted for the rule and MOSAIC's own API, which is what's built. The console steps come next.
-Tested offline against a test double of API Management, not on a live gateway.
+**Status:** Accepted. Tested offline against a test double of API Management, not on a live gateway.
 
 **Amends:** [ADR 0035](0035-self-hosted-evidence.md), which lets MOSAIC unpublish only after a proof run
 shows that former callers are refused.
@@ -87,6 +86,11 @@ with the same name turns up later with the API attached, MOSAIC can't take that 
 unpublish until the API is detached there or the report is withdrawn, even with a valid proof run. A new gateway
 without the API is no obstacle. If API Management still had the gateway when it was reported, MOSAIC can't tell
 whether it was replaced later.
+
+**The console has one page for the whole job.** **Retire this gateway** replaces **Forget runtime**. It goes from
+turning access off to forgetting the gateway, whether it still runs or not, and keeps its place through the wait.
+MOSAIC works out each publication's state with the same check that decides an unpublish, so the page can't offer
+what would be refused.
 
 **It's audited.** `gateway.runtimeMarkedGone` holds what was stated, each publication and when its wait started,
 the last proof run, the last counted call, whether calls were really being counted then, and the hours required.

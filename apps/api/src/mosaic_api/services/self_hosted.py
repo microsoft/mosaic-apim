@@ -41,6 +41,7 @@ from mosaic_api.domain import (
     SelfHostedGone,
     SelfHostedLimitKind,
     SelfHostedPublicationEvidence,
+    SelfHostedRetirementPublication,
     SelfHostedStage,
     deterministic_id,
     mcp_server_url,
@@ -790,7 +791,8 @@ async def require_fenced_ingress(
     ):
         raise ConflictError(
             "The local ingress is not confirmed fenced. Record a proof run from the last hour "
-            "that shows the gateway refuses its former callers, then try again.",
+            "that shows the gateway refuses its former callers, then try again. If the gateway no "
+            "longer exists, retire it under Gateways, Self-hosted gateways.",
             details={"reason": "localGatewayNotFenced"},
         )
 
@@ -1020,12 +1022,13 @@ async def _refuse_a_replacement(
 async def require_fenced_or_gone(
     repo: GatewayRepository, reader: EvidenceReader | None, calls: CountedCalls | None,
     client: ApimClient, publication: Publication | McpPublication, runtime: SelfHostedGateway, *,
-    recovering: bool = False,
+    recovering: bool = False, review: GoneReview | None = None,
 ) -> PublishFenceBasis | None:
     """Refuse cleanup until former callers were seen refused, or the gateway is taken to be gone.
 
     ``recovering`` is for a run that was cut off. Recovery only closes: it refuses every call and
-    enables nobody, so a standing report allows it without the quiet period.
+    enables nobody, so a standing report allows it without the quiet period. ``review`` is one made
+    a moment ago for the same report, for a caller that only asks what would be allowed.
 
     Returns which of the two it went by, for the run to keep. Without a report it can only have been
     a proof run, so that's None, and an older MOSAIC still reads the run.
@@ -1040,10 +1043,10 @@ async def require_fenced_or_gone(
         proven = False
     if gone is None:
         return None
-    review = (
-        None if proven
-        else await review_gone(repo, client, calls, runtime, gone.declared_at, publication)
-    )
+    if proven:
+        review = None
+    elif review is None:
+        review = await review_gone(repo, client, calls, runtime, gone.declared_at, publication)
     if review is not None and review.voided is not None:
         raise ConflictError(
             f"{review.voided}, so the report no longer counts. Withdraw the report. If the "
@@ -1085,6 +1088,65 @@ async def require_fenced_or_gone(
         (wait.since for wait in review.waits if wait.publication.id == publication.id), None
     )
     return basis.model_copy(update={"quiet_since": quiet_since, "closed_at": closed_at})
+
+
+def _could_call(snapshot: AccessSnapshot | None) -> list[str]:
+    """Who can call a publication, or once nobody can, who it was closed to."""
+
+    if snapshot is None:
+        return []
+    enabled = _callers(snapshot)
+    return [
+        grant.display_name for grant in snapshot.grants
+        if not enabled or grant.entitlement_id in enabled
+    ]
+
+
+async def retirement_publications(
+    repo: GatewayRepository, reader: EvidenceReader | None, calls: CountedCalls | None,
+    client: ApimClient, runtime: SelfHostedGateway, review: GoneReview,
+) -> list[SelfHostedRetirementPublication]:
+    """Where each publication on a runtime stands, and whether it could be unpublished now.
+
+    The same check that guards an unpublish answers that, so what's offered is what's allowed.
+    """
+
+    waits = {wait.publication.id: wait for wait in review.waits}
+    shown: list[SelfHostedRetirementPublication] = []
+    for item in await runtime_publications(repo, runtime):
+        wait = waits.get(item.id)
+        row = SelfHostedRetirementPublication(
+            publication_id=item.id, target="mcp" if isinstance(item, McpPublication) else "model",
+            display_name=item.display_name, state="notPublished",
+        )
+        shown.append(row)
+        if not item.may_own_gateway_state():
+            continue
+        row.callers = _could_call(item.applied_access)
+        busy = item.access_state == "applying" or item.status == PublicationStatus.APPLYING
+        if wait is None or busy or wait.state == "running":
+            run = (
+                await repo.get_publish_run(item.tenant_id, item.last_run_id)
+                if busy and item.last_run_id else None
+            )
+            plan = await repo.get_publish_plan(item.tenant_id, run.plan_id) if run else None
+            removing = plan is not None and plan.operation == "unpublish"
+            row.state = "unpublishing" if removing else "running"
+            continue
+        row.state, row.answered_at = wait.state, wait.answered_at
+        if wait.state != "notAttached" or runtime.gone is not None:
+            row.since = wait.since
+        if wait.state == "interrupted":
+            continue
+        try:
+            await require_fenced_or_gone(repo, reader, calls, client, item, runtime, review=review)
+        except ConflictError as error:
+            reason = error.details.get("reason")
+            row.blocked_reason = reason if isinstance(reason, str) else None
+            row.blocked_message = error.message
+        else:
+            row.can_unpublish = True
+    return shown
 
 
 # How long an apply waits to record who it let in, while a report or another apply is being saved.

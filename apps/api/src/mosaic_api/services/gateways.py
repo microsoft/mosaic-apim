@@ -55,6 +55,7 @@ from mosaic_api.domain import (
     SelfHostedGatewayCreate,
     SelfHostedGone,
     SelfHostedGoneCreate,
+    SelfHostedRetirement,
     deterministic_id,
     mcp_server_id,
     model_api_id,
@@ -115,6 +116,7 @@ from mosaic_api.services.self_hosted import (
     recorded_evidence,
     recording_gone,
     refuse_unless_shut,
+    retirement_publications,
     review_gone,
     runtime_publications,
 )
@@ -300,19 +302,12 @@ class GatewayService:
                     "A publication selects this gateway. Unpublish it and remove its "
                     "saved publication before forgetting this runtime."
                 )
-            approved = [
-                endpoint.name
-                for endpoint in (
-                    await self._endpoints.list_endpoints(actor.tenant_id) if self._endpoints else []
-                )
-                if endpoint.self_hosted is not None
-                and endpoint.self_hosted.runtime_id == runtime_id
-            ]
+            approved = await self._approved_model_servers(actor, runtime_id)
             if approved:
                 # Registering this gateway again gives it the same ID, so an approval left behind
                 # would come back to life without anyone approving it.
                 raise ConflictError(
-                    f"{', '.join(sorted(approved))} {'is' if len(approved) == 1 else 'are'} "
+                    f"{', '.join(approved)} {'is' if len(approved) == 1 else 'are'} "
                     "approved for this gateway only. Remove "
                     f"{'that endpoint' if len(approved) == 1 else 'those endpoints'} first.",
                     details={"reason": "privateHostApproved"},
@@ -320,6 +315,16 @@ class GatewayService:
             await self._repository.delete_self_hosted_gateway(
                 record, self._audit(actor, "gateway.runtimeRemoved", gateway_id)
             )
+
+    async def _approved_model_servers(self, actor: Actor, runtime_id: str) -> list[str]:
+        """The model servers an administrator approved for this self-hosted gateway only."""
+
+        if self._endpoints is None:
+            return []
+        return sorted(
+            endpoint.name for endpoint in await self._endpoints.list_endpoints(actor.tenant_id)
+            if endpoint.self_hosted is not None and endpoint.self_hosted.runtime_id == runtime_id
+        )
 
     async def _registered_runtime(
         self, actor: Actor, gateway_id: str, runtime_id: str
@@ -419,6 +424,41 @@ class GatewayService:
                     "declaredAt": runtime.gone.declared_at.isoformat(),
                 }),
             )
+
+    async def self_hosted_retirement(
+        self, actor: Actor, gateway_id: str, runtime_id: str
+    ) -> SelfHostedRetirement:
+        """How far a self-hosted gateway is from being forgotten. It changes nothing."""
+
+        runtime = await self._registered_runtime(actor, gateway_id, runtime_id)
+        gateway = await self.get_gateway(actor, gateway_id)
+        client = self._client_factory(gateway.arm_resource())
+        gone = runtime.gone
+        review = await review_gone(
+            self._repository, client, self._counted_calls, runtime,
+            gone.declared_at if gone else utc_now(),
+        )
+        publications = await retirement_publications(
+            self._repository, recorded_evidence(self._repository), self._counted_calls, client,
+            runtime, review,
+        )
+        waiting = [item for item in publications if item.state != "notPublished"]
+        started = bool(waiting) and all(item.since for item in waiting)
+        return SelfHostedRetirement(
+            runtime_id=runtime.id, gone=gone, voided=review.voided if gone else None,
+            gateway_in_apim=(
+                await client.get_self_hosted_gateway(runtime.gateway_name) is not None
+            ),
+            publications=publications,
+            ready_at=(
+                review.quiet_since + GONE_QUIET_PERIOD if started and review.quiet_since else None
+            ),
+            quiet_hours=int(GONE_QUIET_PERIOD.total_seconds() // 3600),
+            last_proof_run_at=review.last_proof_run,
+            calls_counted=self._calls_counted is not None and await self._calls_counted(runtime),
+            last_counted_call_at=review.last_counted_call,
+            approved_model_servers=await self._approved_model_servers(actor, runtime_id),
+        )
 
     async def self_hosted_evidence(
         self, actor: Actor, gateway_id: str, runtime_id: str

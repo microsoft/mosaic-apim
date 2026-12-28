@@ -124,6 +124,18 @@ class ScreenshotEstateTests(unittest.TestCase):
             ).json()
             self.assertEqual(evidence["publications"][0]["stage"], "open")
             self.assertEqual(len(evidence["records"]), 2)
+            # What the two retire shots do, without a browser. The second one closes it again.
+            for _ in range(2):
+                client.post("/_demo/self-hosted-stage/closed").raise_for_status()
+            path = f"/api/v1/gateways/{parent}/self-hosted/{runtime['id']}"
+            [closed] = client.get(f"{path}/retirement").json()["publications"]
+            self.assertEqual((closed["state"], len(closed["callers"])), ("closed", 2))
+            client.post(f"{path}/gone", json={
+                "gatewayName": "plant-edge", "cause": "clusterDeleted", "noCopyRunning": True,
+                "noInstanceInPortal": True,
+            }).raise_for_status()
+            [waiting] = client.get(f"{path}/retirement").json()["publications"]
+            self.assertEqual(waiting["blockedReason"], "goneWaiting")
 
     def test_fictional_contact_sees_two_centers_and_one_waiting_change(self) -> None:
         with TestClient(build_demo_app(15173, 15174)) as client:

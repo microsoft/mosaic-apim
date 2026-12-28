@@ -195,37 +195,43 @@ under their name. MOSAIC refuses a report that:
 An apply still needs MOSAIC's write access to API Management and a service-level policy this profile
 supports, even when it only closes the API. If you can't apply, stop the runtime in your cluster.
 
+### Retire a gateway
+
+To take a runtime out of MOSAIC, open it under **Gateways**, **Self-hosted gateways**, and select
+**Retire this gateway**. The page shows five steps and which one you're on. You can leave and come back.
+
+1. **Turn off everyone's access.** The page lists each publication that somebody can still call. Disable its
+   grants, then review and apply it.
+2. **Say whether it's still running.** If it is, record a proof run made with `--stage fence` for each
+   publication. If it isn't, [report it as gone](#if-the-runtime-is-gone).
+3. **Wait 24 hours,** if you reported it as gone. A proof run needs no wait.
+4. **Unpublish** each publication, then remove its saved record.
+5. **Forget the gateway.** This removes its record from MOSAIC. It doesn't change API Management, and usage
+   already counted stays in your reports. Remove any [model server](self-hosted-models.md) approved for this
+   gateway first.
+
+If nothing was ever published on it, the page goes straight to the last step.
+
 ### If the runtime is gone
 
 Unpublishing normally needs the runtime to answer. If it no longer exists, for example because its cluster was
-deleted, report it as gone instead. **Do this only if no copy of it is running.** A copy that's only cut off keeps
-serving the people it last knew, and MOSAIC can't see it or stop it.
+deleted, answer **No, it no longer exists** in step 2 and report it as gone. **Do this only if no copy of it is
+running.** A copy that's only cut off keeps serving the people it last knew, and MOSAIC can't see it or stop it.
 
-There's no page for this in the console yet, so steps 2 and 4 use MOSAIC's own API, as an administrator.
+Before you report it, look for the runtime in its cluster, and for connected instances under **Gateways** in the
+Azure portal's API Management service. Then say what happened to it, confirm that no copy is running, and type its
+name. If API Management still has the gateway, you also confirm that the portal shows no connected instance.
 
-1. **Close it.** Disable every grant on each of its publications and apply. Skip this if the gateway was deleted
-   from API Management, because MOSAIC can't plan an apply there any more.
-2. **Report it as gone.** Look for connected instances under **Gateways** in the Azure portal's API Management
-   service first, and in the cluster. Then send this to
-   `POST /api/v1/gateways/{gatewayId}/self-hosted/{runtimeId}/gone`:
+The 24 hours count from when the last of its publications was closed. If the gateway was deleted from API
+Management without being closed first, access can't be turned off there any more, and they count from your report.
 
-   ```json
-   {"gatewayName": "plant-edge", "cause": "clusterDeleted", "noCopyRunning": true, "noInstanceInPortal": true}
-   ```
-
-   `cause` is `removed`, `clusterDeleted` or `lost`. `gatewayName` has to match exactly. Leave out
-   `noInstanceInPortal` if API Management no longer has the gateway.
-3. **Recover** any publication whose last run was cut off. The report allows that straight away.
-4. **Wait 24 hours, then unpublish** each publication. If it's too early, MOSAIC says when it will be possible.
-5. Remove the saved publications, then select **Forget runtime**.
-
-The 24 hours count from when the last of its publications was closed or recovered. If the gateway was deleted from
-API Management without being closed first, they count from your report.
+**If a publication's last run was cut off,** an operator has to recover it. The report allows that straight away,
+and the 24 hours start when it's done.
 
 **MOSAIC refuses the report** while a caller is still enabled, if a run starts or finishes or a proof run is recorded
 while you're reporting, or if a proof run or a counted call shows that the runtime was running after you closed it. A
 refused call counts too. If it's gone now, apply again with every grant disabled, and the wait starts again. The same
-signs, or an apply, end a report you already made: withdraw it, with `DELETE` on the same address, and report again.
+signs, or an apply, end a report you already made. The page then says why: withdraw the report, and report again.
 
 **If a new gateway has the same name.** This applies when API Management no longer had the gateway as you reported it.
 If somebody makes a new one with that name and attaches the API, MOSAIC won't unpublish, because it didn't make that
