@@ -3,6 +3,7 @@ from typing import Any, cast
 
 import httpx
 import network_guard
+import network_guard_hooks
 import pytest
 from aoai_double import FakeCognitiveServices
 from apim_double import RESOURCE_ID, FakeApim, FakeCredential
@@ -59,9 +60,9 @@ from mosaic_api.services.model_pools import ModelPoolService
 # No test may reach a real address or sign in to Azure. The hooks fail one that tried, even if its
 # code caught that.
 network_guard.install()
-pytest_runtest_setup = network_guard.pytest_runtest_setup
-pytest_runtest_call = network_guard.pytest_runtest_call
-pytest_runtest_teardown = network_guard.pytest_runtest_teardown
+pytest_runtest_setup = network_guard_hooks.pytest_runtest_setup
+pytest_runtest_call = network_guard_hooks.pytest_runtest_call
+pytest_runtest_teardown = network_guard_hooks.pytest_runtest_teardown
 # Without this, a test app signs in as whoever is at the computer.
 main._credential = lambda _settings: cast(ManagedIdentityCredential, FakeCredential())
 

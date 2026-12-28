@@ -12,6 +12,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+import scripts.tests  # noqa: F401 - keeps these tests on this computer
 from scripts.federal_demo import verify_models as verifier
 from scripts.federal_demo.pricing import meter_names, select_quote
 

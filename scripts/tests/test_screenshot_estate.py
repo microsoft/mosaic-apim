@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
+import scripts.tests  # noqa: F401 - keeps these tests on this computer
 from scripts.screenshots.demo_api import COST_CENTER_MEMBERS, build_demo_app
 
 PORTAL_HEADERS = {"Origin": "http://127.0.0.1:15174"}

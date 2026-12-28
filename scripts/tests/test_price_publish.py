@@ -22,6 +22,7 @@ from mosaic_api.signed_prices import (
     parse_trusted_keys,
 )
 
+import scripts.tests  # noqa: F401 - keeps these tests on this computer
 from scripts import price_publish
 from scripts.price_publish import PublishError
 from scripts.price_seed import REPO_ROOT

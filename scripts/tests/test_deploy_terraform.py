@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import scripts.tests  # noqa: F401 - keeps these tests on this computer
 from scripts import deploy_terraform as deploy
 from scripts import mosaic_entra
 

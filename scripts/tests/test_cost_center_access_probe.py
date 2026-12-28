@@ -13,6 +13,7 @@ from typing import Literal
 from uuid import NAMESPACE_OID, UUID, uuid5
 from xml.etree import ElementTree as ET
 
+import scripts.tests  # noqa: F401 - keeps these tests on this computer
 from scripts import cost_center_access_probe as probe
 
 NOW = 1_800_000_000
