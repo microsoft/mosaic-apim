@@ -76,6 +76,7 @@ RESOURCE_NAMES = [
     "Contoso AI Foundry West",
     "Contoso Azure OpenAI",
     "Contoso AI Lab",
+    "Contoso Claude",
     "Fabrikam partner Foundry",
     "Contoso Docs Search",
     "IT Service Desk",
@@ -3053,7 +3054,7 @@ SHOTS: list[Shot] = [
         "light",
         "Billing runs",
         actions=(open_claude_month, scroll_to_text("figures beside MOSAIC", margin=150)),
-        height=1700,
+        height=1950,
     ),
     # Keep the unapplied key-setting change last, after provider reviews and connection shots.
     Shot(

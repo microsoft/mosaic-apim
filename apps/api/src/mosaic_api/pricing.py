@@ -1333,6 +1333,22 @@ class Pricer:
             changed=len(seen) > 1,
         )
 
+    def months_by_day(
+        self, months: Iterable[date], today: date, retention_days: int
+    ) -> set[date]:
+        """The whole months a cost report reads by the day instead of from the month's record.
+
+        Those in which some price changes, while every one of their days is kept. The comparison in
+        a billing review asks this too, so that it shows the figure the report shows.
+        """
+
+        kept = today - timedelta(days=retention_days - 1)
+        return {
+            month
+            for month in months
+            if month >= kept and self.book.changes_within(month, month_last(month))
+        }
+
     def month_days(self, first: date, today: date) -> list[date]:
         """The days of ``first``'s month that have happened, today included."""
 

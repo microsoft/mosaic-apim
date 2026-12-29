@@ -6,6 +6,7 @@ import type {
   BillingComparison,
   BillingComparisonFinding,
   BillingModelComparison,
+  BillingReportedFigures,
   BillingUncountedGateway,
 } from './types'
 
@@ -22,6 +23,8 @@ const BADGES: Record<BillingComparisonFinding, [label: string, color: FindingCol
   sharedEndpoint: ['Endpoint used by two models', 'subtle'],
   notMeasured: ['Not measured', 'subtle'],
   partlyMeasured: ['Partly measured', 'subtle'],
+  monthIncomplete: ['Month incomplete in MOSAIC', 'subtle'],
+  chargeWithoutTokens: ['Charge without a token count', 'subtle'],
   batch: ['Includes batches', 'informative'],
   cache: ['Cache not counted separately', 'informative'],
   usProcessing: ['Processed in the United States', 'informative'],
@@ -62,6 +65,11 @@ function cachedTokens(line: BillingModelComparison) {
 function reportedTokens(line: BillingModelComparison) {
   const { uncachedTokens, outputTokens, otherTokens } = line.reported
   return uncachedTokens + outputTokens + otherTokens + cachedTokens(line)
+}
+
+export function batches({ batchTokens, batchChargedUsd }: BillingReportedFigures) {
+  const charged = formatCost(batchChargedUsd)
+  return batchTokens > 0 ? `${tokenCount(batchTokens)} tokens, for ${charged}` : `${charged}, without a token count`
 }
 
 function gatewayNames(gateways: BillingUncountedGateway[]) {
@@ -125,6 +133,24 @@ function cacheSentence(line: BillingModelComparison): string {
   }`
 }
 
+/** What the price in MOSAIC doesn't account for, and what can be behind it in that direction. */
+function priceSentences(line: BillingModelComparison): string[] {
+  const left = line.unexplainedUsd
+  const higher = left == null ? line.cost === 'anthropicMore' : left > 0
+  // A discount only ever lowers a charge.
+  const reason = higher
+    ? 'The price may be out of date.'
+    : 'A discount on the account explains that, and so does a price that’s out of date.'
+  if (left == null) return ['The price in MOSAIC isn’t the one this charge works out to.', reason]
+  const others = line.findings.includes('cache') || line.findings.includes('otherPrices')
+  return [
+    `Beyond that, the charge${others ? ' for the other tokens' : ''} is ${formatCost(Math.abs(left))} ${
+      higher ? 'higher' : 'lower'
+    } than MOSAIC’s price gives.`,
+    reason,
+  ]
+}
+
 function explain(
   finding: BillingComparisonFinding,
   line: BillingModelComparison,
@@ -166,12 +192,26 @@ function explain(
       ]
     case 'partlyMeasured':
       return [
-        `Some calls went through ${gatewayNames(gateways)}, where MOSAIC has no token count. They may be the whole difference, so the figures can’t be compared.`,
+        `Some calls on ${gatewayNames(gateways)} have no token count in MOSAIC. They may be the whole difference, so the figures can’t be compared.`,
         ...tierReason(gateways),
       ]
+    case 'monthIncomplete':
+      return [
+        measured?.behind === 'days'
+          ? 'MOSAIC’s daily figures are behind its own total for the month, so they’re too low to compare.'
+          : 'MOSAIC’s total for the month is behind its own daily figures, so it’s too low to compare.',
+      ]
+    case 'chargeWithoutTokens': {
+      const charge = `Anthropic ${reportedTokens(line) > 0 ? 'also ' : ''}charged ${formatCost(reported.uncountedChargedUsd)} for this model without saying how many tokens that was`
+      return [
+        line.tokens === 'anthropicMore'
+          ? `${charge}, so the difference can be larger.`
+          : `${charge}, so neither the tokens nor the cost can be compared.`,
+      ]
+    }
     case 'batch':
       return [
-        `Anthropic ${line.tokens || line.findings.length > 1 ? 'also reports' : 'reports only'} batches for this model: ${tokenCount(reported.batchTokens)} tokens, for ${formatCost(reported.batchChargedUsd)}. Batches don’t pass a MOSAIC gateway, so they aren’t compared.`,
+        `Anthropic ${line.tokens || line.findings.length > 1 ? 'also reports' : 'reports only'} batches for this model: ${batches(reported)}. Batches don’t pass a MOSAIC gateway, so they aren’t compared.`,
       ]
     case 'cache':
       return [cacheSentence(line)]
@@ -186,9 +226,7 @@ function explain(
         `${tokenCount(reported.otherTokens)} of Anthropic’s tokens have a price that MOSAIC doesn’t keep, such as long prompts, fast mode or Priority Tier.`,
       ]
     case 'priceDiffers':
-      return [
-        'The price in MOSAIC isn’t the one this charge works out to. A discount on the account explains that, and so does a price that’s out of date.',
-      ]
+      return priceSentences(line)
     case 'noPrice':
       return [
         measured?.estimateUsd == null
@@ -208,6 +246,28 @@ export function describeModel(
     ...(line.tokens === 'same' ? [matchingTokens(line, comparison.marginPercent)] : []),
     ...line.findings.flatMap((finding) => explain(finding, line, month)),
   ].join(' ')
+}
+
+const MOST_NAMED = 6
+
+/** What the lines leave out: what Anthropic named no model for, and calls that no line reads. */
+export function leftOut({ unnamedTokens, unnamedChargedUsd, unread }: BillingComparison): string[] {
+  const unnamed = [
+    ...(unnamedTokens > 0 ? [`${tokenCount(unnamedTokens)} tokens`] : []),
+    ...(unnamedChargedUsd !== 0 ? [`${formatCost(unnamedChargedUsd)} of charges`] : []),
+  ]
+  const named = unread.slice(0, MOST_NAMED).map((item) => `${item.model} (${item.name})`)
+  if (unread.length > MOST_NAMED) named.push(`${unread.length - MOST_NAMED} more`)
+  return [
+    ...(unnamed.length > 0
+      ? [`Anthropic named no model for ${listed(unnamed)}, so they aren’t in any of these.`]
+      : []),
+    ...(named.length > 0
+      ? [
+          `MOSAIC also served calls that month to ${listed(named)}, and no line here includes them. Anthropic may use another name for a model, or bill it to another workspace.`,
+        ]
+      : []),
+  ]
 }
 
 /** How many models match, differ or can't be compared. Each is in one group only. */

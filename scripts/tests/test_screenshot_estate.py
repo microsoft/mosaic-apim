@@ -171,9 +171,13 @@ class ScreenshotEstateTests(unittest.TestCase):
                 [line["findings"] for line in detail["comparison"]["models"]],
                 [
                     ["anthropicMore"], ["mosaicMore"], ["noEndpoint"], ["batch"], ["cache"],
-                    ["usProcessing"], ["otherPrices"], ["priceDiffers"], ["partlyMeasured"],
-                    ["notMeasured"], ["noPrice"], ["matches"],
+                    ["usProcessing"], ["otherPrices"], ["priceDiffers"], ["chargeWithoutTokens"],
+                    ["monthIncomplete"], ["partlyMeasured"], ["notMeasured"], ["noPrice"],
+                    ["matches"],
                 ],
+            )
+            self.assertEqual(
+                [item["model"] for item in detail["comparison"]["unread"]], ["claude-opus-4-7"]
             )
             self.assertEqual(
                 [

@@ -967,6 +967,9 @@ BillingComparisonFinding = Literal[
     "sharedEndpoint",
     "notMeasured",
     "partlyMeasured",
+    "monthIncomplete",
+    # Why Anthropic's side can't.
+    "chargeWithoutTokens",
     # What the tokens show.
     "anthropicMore",
     "mosaicMore",
@@ -995,6 +998,8 @@ class BillingReportedFigures(MosaicModel):
     other_tokens: float = 0.0
     us_tokens: float = 0.0
     charged_usd: float = 0.0
+    # Charged for tokens Anthropic gave no count of. In none of the figures above.
+    uncounted_charged_usd: float = 0.0
     batch_tokens: float = 0.0
     batch_charged_usd: float = 0.0
 
@@ -1007,7 +1012,7 @@ class BillingComparedEndpoint(MosaicModel):
 
 
 class BillingUncountedGateway(MosaicModel):
-    """A gateway that served calls to the model and counted no tokens."""
+    """A gateway where some calls to the model have no token count at all."""
 
     # None when MOSAIC no longer manages it.
     name: str | None = None
@@ -1031,6 +1036,9 @@ class BillingMeasuredFigures(MosaicModel):
     # Whether the month was priced as if its calls were spread evenly, because a price changed and
     # MOSAIC holds only its total.
     price_averaged: bool = False
+    # Which of MOSAIC's own two records holds less than the other, when it's the one a cost report
+    # reads. These figures are then too low.
+    behind: Literal["month", "days"] | None = None
     uncounted_gateways: list[BillingUncountedGateway] = Field(default_factory=list)
 
 
@@ -1046,8 +1054,18 @@ class BillingModelComparison(MosaicModel):
     token_difference_at_least: bool = False
     cost: BillingFiguresVerdict | None = None
     cost_difference_usd: float | None = None
+    # What's left once cached tokens, US processing and other prices have explained all they can.
+    # Above zero where Anthropic charged more than MOSAIC's price gives.
+    unexplained_usd: float | None = None
     reported: BillingReportedFigures
     measured: BillingMeasuredFigures | None = None
+
+
+class BillingUnreadEndpoint(MosaicModel):
+    """An endpoint of the same provider that served calls in the month, and that no line reads."""
+
+    model: str
+    name: str
 
 
 class BillingComparison(MosaicModel):
@@ -1060,8 +1078,10 @@ class BillingComparison(MosaicModel):
     month_measured: bool
     margin_percent: float
     models: list[BillingModelComparison] = Field(default_factory=list)
-    # Tokens that Anthropic didn't name a model for. They're in no model's figures.
+    # What Anthropic didn't name a model for. It's in no model's figures.
     unnamed_tokens: float = 0.0
+    unnamed_charged_usd: float = 0.0
+    unread: list[BillingUnreadEndpoint] = Field(default_factory=list)
 
 
 class BillingRunDetailView(BillingRunSummaryView):

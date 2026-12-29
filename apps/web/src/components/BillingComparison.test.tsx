@@ -1,7 +1,7 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
-import { describeModel, summarize } from '../billing-comparison'
+import { describeModel, leftOut, summarize } from '../billing-comparison'
 import type {
   BillingComparison as Comparison,
   BillingMeasuredFigures,
@@ -21,6 +21,7 @@ function reported(overrides: Partial<BillingReportedFigures> = {}): BillingRepor
     otherTokens: 0,
     usTokens: 0,
     chargedUsd: 60,
+    uncountedChargedUsd: 0,
     batchTokens: 0,
     batchChargedUsd: 0,
     ...overrides,
@@ -57,7 +58,7 @@ function line(overrides: Partial<BillingModelComparison> = {}): BillingModelComp
 }
 
 function comparison(...models: BillingModelComparison[]): Comparison {
-  return { monthMeasured: true, marginPercent: 2, unnamedTokens: 0, models }
+  return { monthMeasured: true, marginPercent: 2, unnamedTokens: 0, unnamedChargedUsd: 0, unread: [], models }
 }
 
 function said(overrides: Partial<BillingModelComparison>) {
@@ -157,6 +158,70 @@ const CASES: [string, Partial<BillingModelComparison>, string][] = [
     'The tokens match, but Anthropic charged $16.00 more than MOSAIC estimated. 4M of Anthropic’s tokens have a price that MOSAIC doesn’t keep, such as long prompts, fast mode or Priority Tier.',
   ],
   [
+    'a charge that US processing explains only a little of',
+    {
+      findings: ['usProcessing', 'priceDiffers'],
+      cost: 'anthropicMore',
+      costDifferenceUsd: 540,
+      unexplainedUsd: 534,
+      reported: reported({ usTokens: 11 * M, chargedUsd: 600 }),
+    },
+    'The tokens match, but Anthropic charged $540.00 more than MOSAIC estimated. 11M of the tokens were processed in the United States only, which costs 10% more. The endpoint doesn’t require that, so a caller or the workspace’s default asked for it. Beyond that, the charge is $534.00 higher than MOSAIC’s price gives. The price may be out of date.',
+  ],
+  [
+    'a discount beside tokens at other prices',
+    {
+      findings: ['otherPrices', 'priceDiffers'],
+      cost: 'mosaicMore',
+      costDifferenceUsd: 14,
+      unexplainedUsd: -30,
+      reported: reported({ otherTokens: 4 * M }),
+    },
+    'The tokens match, but MOSAIC’s estimate is $14.00 higher than the charge. 4M of Anthropic’s tokens have a price that MOSAIC doesn’t keep, such as long prompts, fast mode or Priority Tier. Beyond that, the charge for the other tokens is $30.00 lower than MOSAIC’s price gives. A discount on the account explains that, and so does a price that’s out of date.',
+  ],
+  [
+    'a price that is too low',
+    { findings: ['priceDiffers'], cost: 'anthropicMore', costDifferenceUsd: 12 },
+    'The tokens match, but Anthropic charged $12.00 more than MOSAIC estimated. The price in MOSAIC isn’t the one this charge works out to. The price may be out of date.',
+  ],
+  [
+    'a charge without its tokens',
+    {
+      findings: ['chargeWithoutTokens'],
+      tokens: null,
+      cost: null,
+      reported: reported({ chargedUsd: 40, uncountedChargedUsd: 20 }),
+    },
+    'Anthropic also charged $20.00 for this model without saying how many tokens that was, so neither the tokens nor the cost can be compared.',
+  ],
+  [
+    'a charge without its tokens beside a difference',
+    {
+      findings: ['anthropicMore', 'chargeWithoutTokens'],
+      tokens: 'anthropicMore',
+      cost: null,
+      tokenDifference: 4 * M,
+      tokenDifferenceAtLeast: true,
+      reported: reported({ uncountedChargedUsd: 20 }),
+    },
+    'Anthropic reports at least 4M more tokens than MOSAIC measured. Some calls reached Anthropic without passing a MOSAIC gateway, or something else uses this workspace. Anthropic also charged $20.00 for this model without saying how many tokens that was, so the difference can be larger.',
+  ],
+  [
+    'a month’s total behind its days',
+    { findings: ['monthIncomplete'], tokens: null, cost: null, measured: measured({ behind: 'month' }) },
+    'MOSAIC’s total for the month is behind its own daily figures, so it’s too low to compare.',
+  ],
+  [
+    'days behind their month’s total',
+    { findings: ['monthIncomplete'], tokens: null, cost: null, measured: measured({ behind: 'days' }) },
+    'MOSAIC’s daily figures are behind its own total for the month, so they’re too low to compare.',
+  ],
+  [
+    'batches without a token count',
+    { findings: ['batch'], reported: reported({ batchChargedUsd: 30 }) },
+    'MOSAIC measured the same tokens as Anthropic reports, within 2%. MOSAIC’s estimate for this model holds. Anthropic also reports batches for this model: $30.00, without a token count. Batches don’t pass a MOSAIC gateway, so they aren’t compared.',
+  ],
+  [
     'a price that differs',
     { findings: ['priceDiffers'], cost: 'mosaicMore', costDifferenceUsd: 12 },
     'The tokens match, but MOSAIC’s estimate is $12.00 higher than the charge. The price in MOSAIC isn’t the one this charge works out to. A discount on the account explains that, and so does a price that’s out of date.',
@@ -214,7 +279,7 @@ const CASES: [string, Partial<BillingModelComparison>, string][] = [
       cost: null,
       measured: measured({ uncountedGateways: [{ name: 'Contoso AI Dev Gateway', tier: 'Developer' }] }),
     },
-    'Some calls went through Contoso AI Dev Gateway, where MOSAIC has no token count. They may be the whole difference, so the figures can’t be compared. Contoso AI Dev Gateway is on the Developer tier, which doesn’t count tokens for Claude.',
+    'Some calls on Contoso AI Dev Gateway have no token count in MOSAIC. They may be the whole difference, so the figures can’t be compared. Contoso AI Dev Gateway is on the Developer tier, which doesn’t count tokens for Claude.',
   ],
 ]
 
@@ -234,7 +299,7 @@ describe('BillingComparison', () => {
   })
 
   it('never calls a month without measurements a month without usage', () => {
-    show({ monthMeasured: false, marginPercent: 2, unnamedTokens: 7_000, models: [] })
+    show({ ...comparison(), monthMeasured: false, unnamedTokens: 7_000 })
     expect(
       screen.getByText(
         'MOSAIC has no measurements for November 2026, so there’s nothing to compare. That doesn’t mean there was no usage.',
@@ -242,6 +307,17 @@ describe('BillingComparison', () => {
     ).toBeVisible()
     expect(screen.queryByRole('list')).not.toBeInTheDocument()
     expect(document.body).not.toHaveTextContent('named no model')
+  })
+
+  it('says what no line includes', () => {
+    const unread = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({ model: `claude-${index + 1}`, name: 'Claude two' }))
+    expect(leftOut(comparison())).toEqual([])
+    expect(leftOut({ ...comparison(), unnamedTokens: 7_000, unnamedChargedUsd: 0.1, unread: unread(2) })).toEqual([
+      'Anthropic named no model for 7K tokens and $0.10 of charges, so they aren’t in any of these.',
+      'MOSAIC also served calls that month to claude-1 (Claude two) and claude-2 (Claude two), and no line here includes them. Anthropic may use another name for a model, or bill it to another workspace.',
+    ])
+    expect(leftOut({ ...comparison(), unread: unread(8) })[0]).toContain('claude-6 (Claude two), and 2 more, and no line')
   })
 
   it('counts every model in one group', () => {
@@ -263,7 +339,15 @@ describe('BillingComparison', () => {
           findings: ['cache', 'usProcessing'],
           cost: 'anthropicMore',
           costDifferenceUsd: 3,
-          reported: reported({ cacheReadTokens: 9 * M, cacheWriteTokens: M, usTokens: M, otherTokens: 2_000 }),
+          reported: reported({
+            cacheReadTokens: 9 * M,
+            cacheWriteTokens: M,
+            usTokens: M,
+            otherTokens: 2_000,
+            uncountedChargedUsd: 20,
+            batchTokens: 3 * M,
+            batchChargedUsd: 30,
+          }),
           measured: measured({
             servedCalls: 1_800,
             endpoints: [
@@ -272,10 +356,12 @@ describe('BillingComparison', () => {
             ],
             priceChanged: true,
             priceAveraged: true,
+            behind: 'month',
           }),
         }),
       ),
       unnamedTokens: 7_000,
+      unread: [{ model: 'claude-opus-4-7', name: 'Contoso Claude' }],
     })
 
     const row = within(screen.getByRole('listitem'))
@@ -283,6 +369,7 @@ describe('BillingComparison', () => {
     expect(row.getByText('Processed in the United States')).toBeVisible()
     expect(row.getByText('Anthropic reported')).not.toBeVisible()
     expect(screen.getByText(/Anthropic named no model for 7K tokens/)).toBeVisible()
+    expect(screen.getByText(/MOSAIC also served calls that month to claude-opus-4-7/)).toBeVisible()
     expect(screen.getByText(/Nothing here changes a price, a report or a budget/)).toBeVisible()
 
     await user.click(row.getByText('Figures'))
@@ -291,6 +378,9 @@ describe('BillingComparison', () => {
       '20M prompt tokens, of which 9M read from its cache and 1M written to it',
       '2K tokens at other prices',
       '$60.00 charged',
+      '$20.00 more charged, without a token count',
+      'Batches, not compared: 3M tokens, for $30.00',
+      'MOSAIC’s daily figures for the month hold more than this total.',
       'MOSAIC measured, through Contoso Claude and claude-opus-5-6 (no longer in MOSAIC)',
       '10M prompt tokens, with cached ones not separated',
       '$60.00 estimated, at the month’s own price',

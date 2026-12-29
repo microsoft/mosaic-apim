@@ -949,6 +949,7 @@ def create_app(
             endpoint_repository=endpoint_repository,
             gateway_repository=gateway_repository,
             rollup_repository=rollup_repository,
+            rollup_retention_days=app_settings.usage_rollup_retention_days,
             seed=load_seed(),
             billing_connectors=billing_connectors,
             secret_store=management_vault_writer,

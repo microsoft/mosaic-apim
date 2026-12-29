@@ -1,8 +1,10 @@
 import { Badge, Text } from '@fluentui/react-components'
 import {
+  batches,
   COMPARISON_TITLE,
   describeModel,
   findingBadge,
+  leftOut,
   listed,
   monthName,
   summarize,
@@ -34,11 +36,13 @@ function ReportedFigures({ line }: { line: BillingModelComparison }) {
           <dd>{formatCost(reported.chargedUsd)} charged</dd>
         </>
       )}
-      {reported.batchTokens > 0 && (
+      {reported.uncountedChargedUsd !== 0 && (
         <dd>
-          {tokenCount(reported.batchTokens)} batch tokens, for {formatCost(reported.batchChargedUsd)}, not
-          compared
+          {formatCost(reported.uncountedChargedUsd)} {compared && 'more '}charged, without a token count
         </dd>
+      )}
+      {(reported.batchTokens > 0 || reported.batchChargedUsd !== 0) && (
+        <dd>Batches, not compared: {batches(reported)}</dd>
       )}
     </dl>
   )
@@ -82,6 +86,13 @@ function MeasuredFigures({ line }: { line: BillingModelComparison }) {
         {measured.servedCalls.toLocaleString('en-US')} {measured.servedCalls === 1 ? 'call' : 'calls'} served
         {uncounted > 0 && `, ${uncounted.toLocaleString('en-US')} of them without a token count`}
       </dd>
+      {measured.behind && (
+        <dd>
+          {measured.behind === 'days'
+            ? 'MOSAIC’s total for the month holds more than these daily figures.'
+            : 'MOSAIC’s daily figures for the month hold more than this total.'}
+        </dd>
+      )}
       {used && measured.priceChanged && (
         <dd>
           {measured.priceAveraged
@@ -151,12 +162,12 @@ export function BillingComparison({
           ))}
         </ul>
       )}
-      {comparison.monthMeasured && comparison.unnamedTokens > 0 && (
-        <Text size={200} className={styles.muted}>
-          Anthropic named no model for {tokenCount(comparison.unnamedTokens)} tokens, so they aren’t in any
-          of these.
-        </Text>
-      )}
+      {comparison.monthMeasured &&
+        leftOut(comparison).map((sentence) => (
+          <Text key={sentence} block size={200} className={styles.muted}>
+            {sentence}
+          </Text>
+        ))}
     </div>
   )
 }

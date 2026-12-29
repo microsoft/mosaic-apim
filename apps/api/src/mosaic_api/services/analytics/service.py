@@ -740,9 +740,8 @@ class AnalyticsService:
         while cursor <= last:
             months.append(cursor)
             cursor = add_months(cursor, 1)
-        kept = today - timedelta(days=self._retention_days - 1)
         demoted = (
-            {month for month in changed_months(costs.pricer, months) if month >= kept}
+            costs.pricer.months_by_day(months, today, self._retention_days)
             if costs is not None
             else set()
         )

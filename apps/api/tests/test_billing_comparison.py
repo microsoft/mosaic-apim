@@ -28,19 +28,25 @@ from mosaic_api.domain import (
     DeclaredDeployment,
     Gateway,
     GatewayCapabilities,
+    ModelApi,
     ModelEndpoint,
     ModelProvider,
+    Publication,
 )
 from mosaic_api.integrations.anthropic import ANTHROPIC_ORIGIN
 from mosaic_api.integrations.billing_anthropic import Combination, Line, MonthFigures, template_csv
 from mosaic_api.pricing import PriceCreate
 from mosaic_api.repositories import (
+    InMemoryDirectoryRepository,
+    InMemoryEntitlementRepository,
     InMemoryGatewayRepository,
     InMemoryModelEndpointRepository,
     InMemoryPricingRepository,
 )
 from mosaic_api.repositories.memory_usage import InMemoryUsageRollupRepository
+from mosaic_api.services.analytics import AnalyticsService
 from mosaic_api.services.analytics.cost import CostBook
+from mosaic_api.services.analytics.models import AnalyticsFilters
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.pricing import PricingService
 from mosaic_api.services.usage_rollup import summary_items
@@ -52,6 +58,7 @@ OPUS, SONNET = "claude-opus-5-6", "claude-sonnet-5-6"
 ACTOR = Actor(object_id="admin-1", tenant_id="tenant-1")
 M = 1_000_000
 WEB_SEARCH = "Web search. It's billed for each search, not for tokens."
+NO_TOKENS = "Anthropic reported this cost without tokens."
 
 
 def _audit() -> AuditEvent:
@@ -127,7 +134,7 @@ def _served(
 class Estate:
     """One organization: its endpoints, its gateways and what MOSAIC measured on them."""
 
-    def __init__(self) -> None:
+    def __init__(self, **settings: Any) -> None:
         self.endpoints = InMemoryModelEndpointRepository()
         self.gateways = InMemoryGatewayRepository()
         self.rollups = InMemoryUsageRollupRepository()
@@ -137,6 +144,7 @@ class Estate:
             gateway_repository=self.gateways,
             rollup_repository=self.rollups,
             clock=lambda: NOW,
+            **settings,
         )
 
     async def endpoint(
@@ -178,9 +186,17 @@ class Estate:
         )
 
     async def measured(
-        self, usage: dict[str, UsageMetrics], *, day: int | None = None, gateway: str = "gw-1"
+        self,
+        usage: dict[str, UsageMetrics],
+        *,
+        day: int | None = None,
+        gateway: str = "gw-1",
+        runtime: str | None = None,
     ) -> None:
-        """What a rollup stored for a month, or for one of its days, by endpoint and model."""
+        """What a rollup stored for a month, or for one of its days, by endpoint and model.
+
+        Every call is also counted under the API ``claude``, which is what a cost report prices.
+        """
 
         total = UsageMetrics()
         for metrics in usage.values():
@@ -194,12 +210,14 @@ class Estate:
                 gateway,
                 {
                     "total": {"": UsageSummaryEntry(key="", metrics=total)},
+                    "api": {"claude": UsageSummaryEntry(key="claude", metrics=total)},
                     "deployment": {
                         key: UsageSummaryEntry(key=key, metrics=metrics)
                         for key, metrics in usage.items()
                     },
                 },
                 ttl=-1,
+                runtime_id=runtime,
             )
         )
 
@@ -367,6 +385,65 @@ async def test_us_processing_never_explains_a_lower_charge(estate: Estate) -> No
     assert (model.findings, model.cost) == (["priceDiffers"], "mosaicMore")
 
 
+@pytest.mark.parametrize(
+    ("rate", "findings", "left"),
+    [(10, ["usProcessing", "priceDiffers"], 534), (1.11, ["usProcessing"], None)],
+)
+async def test_us_processing_explains_a_tenth_and_no_more(
+    estate: Estate, rate: float, findings: list[str], left: float | None
+) -> None:
+    """$60 at MOSAIC's price. The surcharge explains $6 of whatever was charged."""
+
+    await estate.price()
+    await estate.measured({KEY: _served(500, 10 * M, 1 * M)})
+
+    model = await estate.one(_tokens(10 * M, 1 * M, rate=rate, geo="us"))
+
+    assert (model.findings, model.cost) == (findings, "anthropicMore")
+    assert model.unexplained_usd == (None if left is None else pytest.approx(left))
+
+
+async def test_cached_tokens_explain_only_what_they_were_charged(estate: Estate) -> None:
+    """Every other token cost twice MOSAIC's price, though the whole charge is lower."""
+
+    await estate.price()
+    await estate.measured({KEY: _served(500, 11 * M, 1 * M)})
+
+    model = await estate.one(_tokens(2 * M, 1 * M, read=9 * M, rate=2))
+
+    assert (model.findings, model.cost) == (["cache", "priceDiffers"], "mosaicMore")
+    assert model.cost_difference_usd == pytest.approx(64 - 59.6)
+    # $56 was charged for tokens that are $28 at MOSAIC's price.
+    assert model.unexplained_usd == pytest.approx(28)
+
+
+@pytest.mark.parametrize(("rate", "left"), [(1.1, None), (2, 25.2)])
+async def test_us_processing_is_named_wherever_it_was_taken_off(
+    estate: Estate, rate: float, left: float | None
+) -> None:
+    """Cached tokens make the whole charge lower, and the surcharge makes the rest dearer."""
+
+    await estate.price()
+    await estate.measured({KEY: _served(500, 11 * M, 1 * M)})
+
+    model = await estate.one(_tokens(2 * M, 1 * M, read=9 * M, rate=rate, geo="us"))
+
+    assert model.cost == "mosaicMore"
+    assert model.findings == ["cache", "usProcessing", *(["priceDiffers"] if left else [])]
+    assert model.unexplained_usd == (left and pytest.approx(left))
+
+
+async def test_tokens_at_other_prices_explain_only_what_they_were_charged(estate: Estate) -> None:
+    await estate.price()
+    await estate.measured({KEY: _served(500, 14 * M, 1 * M)})
+    long_prompts = _line("uncached_input_tokens", 4 * M, 32, left_out="Over 200,000 tokens.")
+
+    model = await estate.one([*_tokens(10 * M, 1 * M, rate=0.5), long_prompts])
+
+    assert (model.findings, model.cost) == (["otherPrices", "priceDiffers"], "mosaicMore")
+    assert model.unexplained_usd == pytest.approx(-30)
+
+
 async def test_one_model_can_have_two_findings_and_one_difference(estate: Estate) -> None:
     await estate.price()
     await estate.measured({KEY: _served(500, 2 * M, 1 * M)})
@@ -378,7 +455,7 @@ async def test_one_model_can_have_two_findings_and_one_difference(estate: Estate
         ]
     )
 
-    assert model.findings == ["cache", "usProcessing"]
+    assert (model.findings, model.unexplained_usd) == (["cache", "usProcessing"], None)
     assert model.cost_difference_usd == pytest.approx(1.8 + 1.4)
 
 
@@ -458,6 +535,69 @@ async def test_charges_that_arent_for_tokens_are_left_out(estate: Estate) -> Non
     assert model.reported.charged_usd == pytest.approx(60)
 
 
+async def test_a_charge_without_its_tokens_is_never_left_out_of_a_match(estate: Estate) -> None:
+    """$40 of counted input beside a $40 estimate, and $20 of output nobody counted."""
+
+    await estate.price()
+    await estate.measured({KEY: _served(500, 10 * M)})
+    uncounted = _line("output_tokens", 0, 20, left_out=NO_TOKENS)
+
+    model = await estate.one([*_tokens(10 * M), uncounted])
+
+    assert (model.findings, model.tokens, model.cost) == (["chargeWithoutTokens"], None, None)
+    assert model.reported.charged_usd == pytest.approx(40)
+    assert model.reported.uncounted_charged_usd == pytest.approx(20)
+
+
+async def test_a_charge_without_its_tokens_never_makes_mosaics_count_the_higher_one(
+    estate: Estate,
+) -> None:
+    await estate.price()
+    await estate.measured({KEY: _served(500, 10 * M, 1 * M)})
+
+    model = await estate.one(
+        [*_tokens(10 * M), _line("output_tokens", 0, 20, left_out=NO_TOKENS)]
+    )
+
+    assert (model.findings, model.tokens) == (["chargeWithoutTokens"], None)
+
+
+async def test_more_tokens_at_anthropic_stay_more_beside_a_charge_without_any(
+    estate: Estate,
+) -> None:
+    await estate.price()
+    await estate.measured({KEY: _served(500, 6 * M)})
+
+    model = await estate.one(
+        [*_tokens(10 * M), _line("output_tokens", 0, 20, left_out=NO_TOKENS)]
+    )
+
+    assert (model.findings, model.tokens) == (
+        ["anthropicMore", "chargeWithoutTokens"],
+        "anthropicMore",
+    )
+    assert (model.token_difference, model.token_difference_at_least) == (4 * M, True)
+
+
+async def test_a_model_with_only_a_charge_without_tokens_has_a_line(estate: Estate) -> None:
+    await estate.measured({"other/model": _served(1, 10, 10)})
+
+    model = await estate.one([_line("output_tokens", 0, 20, left_out=NO_TOKENS)])
+
+    assert (model.findings, model.tokens) == (["chargeWithoutTokens"], None)
+
+
+async def test_a_batch_charge_without_tokens_is_still_a_batch(estate: Estate) -> None:
+    await estate.price()
+    await estate.measured({KEY: _served(500, 10 * M, 1 * M)})
+    batch = _line("output_tokens", 0, 30, tier="batch", left_out=NO_TOKENS)
+
+    model = await estate.one([*_tokens(10 * M, 1 * M), batch])
+
+    assert (model.findings, model.cost) == (["batch"], "same")
+    assert (model.reported.batch_tokens, model.reported.batch_charged_usd) == (0, 30)
+
+
 async def test_tokens_without_a_model_are_said_and_in_no_line(estate: Estate) -> None:
     await estate.price()
     await estate.measured({KEY: _served(500, 10 * M, 1 * M)})
@@ -466,6 +606,7 @@ async def test_tokens_without_a_model_are_said_and_in_no_line(estate: Estate) ->
     comparison = await estate.compared([*_tokens(10 * M, 1 * M), unnamed])
 
     assert comparison.unnamed_tokens == 7_000
+    assert comparison.unnamed_charged_usd == pytest.approx(0.1)
     assert [model.findings for model in comparison.models] == [["matches"]]
 
 
@@ -554,6 +695,42 @@ async def test_a_second_gateway_that_counts_nothing_can_be_the_whole_difference(
     assert [item.tier for item in model.measured.uncounted_gateways] == ["Developer"]
 
 
+@pytest.mark.parametrize("sku", ["StandardV2", "Developer"])
+async def test_one_runtimes_count_never_hides_another_that_counted_nothing(sku: str) -> None:
+    """Self-hosted gateways share their API Management service's record and its name."""
+
+    estate = Estate()
+    await estate.endpoint("main")
+    await estate.gateway("gw-1", sku)
+    await estate.price()
+    await estate.measured({KEY: _served(500, 6 * M, 1 * M)})
+    await estate.measured({KEY: _served(300, counted=0)}, runtime="edge-1")
+    await estate.measured({KEY: _served(100, counted=0)}, runtime="edge-2")
+
+    model = await estate.one(_tokens(10 * M, 1 * M))
+
+    assert (model.findings, model.tokens) == (["partlyMeasured"], None)
+    assert model.measured is not None
+    # Named once. Its tier isn't the reason, because calls through it were counted.
+    assert [(item.name, item.tier) for item in model.measured.uncounted_gateways] == [
+        ("Contoso gw-1", None)
+    ]
+
+
+async def test_one_endpoints_count_never_hides_another_that_counted_nothing(
+    estate: Estate,
+) -> None:
+    await estate.endpoint("second")
+    await estate.price()
+    await estate.measured(
+        {KEY: _served(500, 6 * M, 1 * M), f"second/{OPUS}": _served(300, counted=0)}
+    )
+
+    model = await estate.one(_tokens(10 * M, 1 * M))
+
+    assert (model.findings, model.tokens) == (["partlyMeasured"], None)
+
+
 # -- a month MOSAIC holds, and one it doesn't ----------------------------------------------------
 
 
@@ -586,39 +763,127 @@ async def test_an_endpoint_without_an_entry_in_a_measured_month_had_no_calls(
 # -- one source for every count -------------------------------------------------------------------
 
 
-async def test_a_months_record_that_trails_its_days_is_not_used(estate: Estate) -> None:
+async def _cost_report(estate: Estate, **settings: Any) -> float | None:
+    """What Analytics > Cost shows over 12 months for the same usage, behind a published API."""
+
+    await estate.gateways.save_publication(
+        Publication(
+            id="publication-1",
+            tenant_id=ACTOR.tenant_id,
+            gateway_id="gw-1",
+            model_endpoint_id="main",
+            deployment_name=OPUS,
+            provider=ModelProvider.ANTHROPIC,
+            display_name="Claude",
+            api_name="claude",
+            api_path="claude",
+            backend_name="claude",
+            fragment_name="claude",
+            product_name="claude",
+            subscription_name="claude",
+            shape_version="v1",
+            api_shape=ApiShape.ANTHROPIC_MESSAGES,
+        ),
+        _audit(),
+    )
+    await estate.gateways.save_model_api(
+        ModelApi(
+            id="model-api-1",
+            tenant_id=ACTOR.tenant_id,
+            gateway_id="gw-1",
+            api_name="claude",
+            display_name="Claude",
+            path="claude",
+            publication_id="publication-1",
+        ),
+        _audit(),
+    )
+    analytics = AnalyticsService(
+        estate.rollups,
+        gateway_repository=estate.gateways,
+        entitlement_repository=InMemoryEntitlementRepository(),
+        directory_repository=InMemoryDirectoryRepository(),
+        endpoint_repository=estate.endpoints,
+        pricing=estate.pricing,
+        clock=lambda: NOW,
+        **settings,
+    )
+    return (await analytics.cost(ACTOR, AnalyticsFilters(range="12m"))).cost.total
+
+
+@pytest.mark.parametrize(
+    ("price_changed", "kept_days", "findings", "shown"),
+    [
+        (False, 400, ["monthIncomplete"], 26),
+        # A report reads a month by the day once a price changes in it, while its days are kept.
+        (True, 400, ["matches"], 56),
+        (True, 30, ["monthIncomplete"], 26),
+    ],
+    ids=["read as a month", "read by the day", "days no longer kept"],
+)
+async def test_a_month_behind_its_days_shows_the_cost_reports_figure_and_concludes_nothing(
+    price_changed: bool, kept_days: int, findings: list[str], shown: float
+) -> None:
+    estate = Estate(rollup_retention_days=kept_days)
+    await estate.gateway("gw-1", "StandardV2")
+    await estate.endpoint("main")
     await estate.price()
-    await estate.measured({KEY: _served(100, 2 * M, 900_000, counted=100)})
-    await estate.measured({KEY: _served(300, 6 * M, 500_000, counted=250)}, day=3)
-    await estate.measured({KEY: _served(200, 4 * M, 300_000, counted=150)}, day=4)
+    if price_changed:
+        # The same price again, so that the figures differ only by what was read.
+        await estate.price(since=date(2026, 11, 21))
+    await estate.measured({KEY: _served(100, 2 * M, 900_000)})
+    await estate.measured({KEY: _served(300, 6 * M, 500_000)}, day=3)
+    await estate.measured({KEY: _served(200, 4 * M, 300_000)}, day=4)
 
     model = await estate.one(_tokens(10 * M, 800_000))
 
+    assert model.findings == findings
     assert model.measured is not None
-    assert (
-        model.measured.served_calls,
-        model.measured.counted_calls,
-        model.measured.prompt_tokens,
-        model.measured.completion_tokens,
-    ) == (500, 400, 10 * M, 800_000)
-    assert model.findings == ["matches"]
+    assert model.measured.estimate_usd == pytest.approx(shown)
+    assert await _cost_report(estate, retention_days=kept_days) == pytest.approx(shown)
+    behind = findings == ["monthIncomplete"]
+    assert (model.tokens, model.cost) == ((None, None) if behind else ("same", "same"))
+    assert model.measured.behind == ("month" if behind else None)
+
+
+async def test_days_behind_their_month_conclude_nothing_when_the_report_reads_days(
+    estate: Estate,
+) -> None:
+    await estate.price()
+    await estate.price(since=date(2026, 11, 21))
+    await estate.measured({KEY: _served(500, 10 * M, 1 * M)})
+    await estate.measured({KEY: _served(40, 1 * M, 100_000)}, day=30)
+
+    model = await estate.one(_tokens(10 * M, 1 * M))
+
+    assert (model.findings, model.tokens) == (["monthIncomplete"], None)
+    assert model.measured is not None and model.measured.behind == "days"
+    assert model.measured.estimate_usd == pytest.approx(await _cost_report(estate))
 
 
 async def test_days_that_have_expired_leave_the_months_record_whole(estate: Estate) -> None:
-    """Chosen for each gateway, so one gateway's gap never costs another its figures."""
+    await estate.price()
+    await estate.measured({KEY: _served(500, 10 * M, 1 * M)})
+    await estate.measured({KEY: _served(40, 500_000, 600_000)}, day=30)
 
+    model = await estate.one(_tokens(10 * M, 1 * M))
+
+    assert model.measured is not None
+    assert (model.measured.served_calls, model.measured.behind) == (500, None)
+    assert model.findings == ["matches"]
+
+
+async def test_one_gateway_behind_its_days_is_enough_to_conclude_nothing(estate: Estate) -> None:
+    await estate.gateway("gw-2", "StandardV2")
     await estate.price()
     await estate.measured({KEY: _served(500, 6 * M, 500_000)})
-    await estate.measured({KEY: _served(40, 500_000, 600_000)}, day=30)
-    await estate.gateway("gw-2", "StandardV2")
     await estate.measured({KEY: _served(10, 100, 100)}, gateway="gw-2")
     await estate.measured({KEY: _served(70, 4 * M, 500_000)}, gateway="gw-2", day=2)
 
     model = await estate.one(_tokens(10 * M, 1 * M))
 
-    assert model.measured is not None
-    assert (model.measured.served_calls, model.measured.prompt_tokens) == (570, 10 * M)
-    assert model.findings == ["matches"]
+    assert model.findings == ["monthIncomplete"]
+    assert model.measured is not None and model.measured.served_calls == 510
 
 
 # -- the month's own prices ----------------------------------------------------------------------
@@ -645,8 +910,11 @@ async def test_a_price_that_starts_after_the_month_is_never_used_for_it(estate: 
 
 @pytest.mark.parametrize("days_kept", [True, False])
 async def test_a_price_that_changed_in_the_month_gives_the_cost_reports_figure(
-    estate: Estate, days_kept: bool
+    days_kept: bool,
 ) -> None:
+    estate = Estate(rollup_retention_days=400 if days_kept else 30)
+    await estate.gateway("gw-1", "StandardV2")
+    await estate.endpoint("main")
     await estate.price()
     await estate.price(given=8, output=40, since=date(2026, 11, 21))
     whole = _served(500, 10 * M, 1 * M)
@@ -673,9 +941,16 @@ async def test_a_price_that_changed_in_the_month_gives_the_cost_reports_figure(
     assert (model.measured.price_changed, model.measured.price_averaged) == (True, not days_kept)
 
 
-async def test_a_price_for_part_of_the_month_is_never_the_months_estimate(estate: Estate) -> None:
+@pytest.mark.parametrize("days_kept", [True, False])
+async def test_a_price_for_part_of_the_month_is_never_the_months_estimate(days_kept: bool) -> None:
+    estate = Estate(rollup_retention_days=400 if days_kept else 30)
+    await estate.gateway("gw-1", "StandardV2")
+    await estate.endpoint("main")
     await estate.price(since=date(2026, 11, 16))
     await estate.measured({KEY: _served(500, 10 * M, 1 * M)})
+    if days_kept:
+        for day in (3, 20):
+            await estate.measured({KEY: _served(250, 5 * M, 500_000)}, day=day)
 
     model = await estate.one(_tokens(10 * M, 1 * M))
 
@@ -802,6 +1077,57 @@ async def test_an_endpoint_behind_two_models_supports_no_conclusion(estate: Esta
     assert [(model.findings, model.tokens) for model in read.comparison.models] == [
         (["sharedEndpoint"], None),
         (["sharedEndpoint"], None),
+    ]
+
+
+async def test_calls_under_another_name_are_said_when_no_line_reads_them(estate: Estate) -> None:
+    """Anthropic's name for the model isn't the endpoint's, so its line has nothing to compare."""
+
+    await estate.endpoint("idle", SONNET)
+    await estate.endpoint("elsewhere", SONNET, provider=ModelProvider.OPENAI_COMPATIBLE)
+    await estate.measured(
+        {
+            KEY: _served(300, 10 * M, 1 * M),
+            f"elsewhere/{SONNET}": _served(9, 100, 100),
+            f"idle/{SONNET}": UsageMetrics(requests=40),
+        }
+    )
+
+    comparison = await estate.compared(_tokens(10 * M, 1 * M, model=f"{OPUS}-20261101"))
+
+    assert [model.findings for model in comparison.models] == [["noEndpoint"]]
+    # Not the endpoint whose calls were all refused, and not another provider's.
+    assert [(item.model, item.name) for item in comparison.unread] == [(OPUS, "Claude main")]
+
+
+async def test_a_model_billed_to_another_workspace_is_said_once_and_in_no_line(
+    estate: Estate,
+) -> None:
+    await estate.endpoint("second", SONNET)
+    await estate.price()
+    await estate.measured(
+        {KEY: _served(300, 10 * M, 1 * M), f"second/{SONNET}": _served(200, 5 * M, 500_000)}
+    )
+
+    comparison = await estate.compared(_tokens(10 * M, 1 * M))
+
+    assert [(model.model, model.findings) for model in comparison.models] == [(OPUS, ["matches"])]
+    assert [(item.model, item.name) for item in comparison.unread] == [(SONNET, "Claude second")]
+
+
+async def test_an_endpoint_a_mapping_leaves_out_is_said_with_its_name(estate: Estate) -> None:
+    await estate.endpoint("second")
+    await estate.price()
+    await estate.measured({KEY: _served(300, 10 * M, 1 * M)})
+    await estate.measured({f"second/{OPUS}": _served(200, 5 * M, 500_000)}, day=9)
+    run = await estate.imported(_tokens(10 * M, 1 * M))
+    assert run.comparison is not None and run.comparison.unread == []
+
+    saved = await _map(estate, run, (OPUS, "deployment", KEY))
+
+    assert saved.comparison is not None
+    assert [(item.model, item.name) for item in saved.comparison.unread] == [
+        (OPUS, "Claude second")
     ]
 
 

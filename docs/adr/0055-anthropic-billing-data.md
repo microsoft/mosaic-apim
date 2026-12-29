@@ -85,18 +85,27 @@ tokens and the cost agree, and what a difference shows.
 
 - It's worked out from the evidence and the usage rollups each time a run is read. Nothing is stored, and nothing reads it
   to set a price, a report or a budget. An administrator alone reads a run, so nobody else gets these figures.
-- MOSAIC's cost comes from the same function as the cost report, at the month's own prices. Two figures for one month
-  would be worse than none.
-- The counts for an endpoint on one gateway all come from the month's record, or all from its days, whichever has more
-  served calls. A rollup that failed part way can leave the month behind its days, and days expire while the month is kept.
+- MOSAIC's counts and cost are the ones a cost report shows for the whole month, at the month's own prices: the same
+  record, chosen by the same rule, and the same function. The report reads the month's record, or its days if a price
+  changes in it and they're all kept.
+- A rollup that failed part way can leave the month's record behind its days. Then the review shows the report's figure,
+  says it's too low, and draws no conclusion. Using the fuller days instead would show a second cost for one month.
 - "Served" is the calls that succeeded. A served call without a token count isn't a gap by itself, because Claude's own
-  token counting is a served call that uses none. A gateway that served calls and counted no token at all is a gap. If
-  MOSAIC's count is then lower than Anthropic's, the review draws no conclusion.
+  token counting is a served call that uses none. An endpoint that served calls on a gateway and counted no token at all
+  is a gap, told apart for each self-hosted gateway. If MOSAIC's count is then lower than Anthropic's, the review draws no
+  conclusion.
+- What cached tokens, US processing and other prices explain is limited to what they can. Cached tokens and those at
+  another price explain their own charge. US processing explains up to 10% of MOSAIC's price for the tokens it was used
+  for. What's left is a price that differs, and the review says how much.
+- A charge for tokens that Anthropic gives no count of is kept apart. Its count is then only the least it can be, so the
+  review concludes nothing except that Anthropic has more, when it does.
 - It reads the endpoints the review maps a model to. A new import maps none, because the workspace proves no endpoint. Until
   one is mapped, it reads every endpoint that serves the model.
 - Tokens that can't become a rate are still compared, because MOSAIC's count includes those calls. Batches aren't,
   because a published model offers only messages and token counting.
 - A month MOSAIC holds nothing for is said to be unmeasured, never to have no usage.
+- Calls to an Anthropic endpoint that no line includes are named under the list, because a line for each of Anthropic's
+  models would never mention them.
 
 ## Alternatives considered
 

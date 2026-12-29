@@ -501,11 +501,13 @@ class PricingService:
         retail_prices: RetailPricesAdapter | None = None,
         price_updates: PriceUpdateFeed | None = None,
         price_keys: TrustedKeys | None = None,
+        rollup_retention_days: int = 400,
     ) -> None:
         self._repository = repository
         self._endpoints = endpoint_repository
         self._gateways = gateway_repository
         self._rollups = rollup_repository
+        self._rollup_retention_days = rollup_retention_days
         self._seed = seed or load_seed()
         self._clock = clock
         self._billing_connectors: dict[str, BillingConnector] = (
@@ -1529,6 +1531,7 @@ class PricingService:
             gateways=gateways,
             month=first,
             today=self._today(),
+            retention_days=self._rollup_retention_days,
         )
 
     # -- connected billing sources and acquisition runs -----------------------------------------

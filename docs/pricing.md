@@ -206,22 +206,28 @@ for reading only: it never changes a price, a report or a budget.
 | **MOSAIC measured more** | Check which workspace each endpoint's key belongs to, then map the model to this workspace's endpoint |
 | **No endpoint in MOSAIC** | Check the model's name on the endpoint, and whether the endpoint was removed or renamed since |
 | **Cache not counted separately**, **Processed in the United States**, **Some tokens at other prices** | Nothing. MOSAIC has one input and one output price for a model, so it can't show these |
-| **Price differs** | Compare the price in MOSAIC with your agreement, or publish this month's rate |
+| **Price differs** | Compare the price in MOSAIC with your agreement, or publish this month's rate. Beside one of the three above, it's for what they don't explain, and it says how much that is |
+| **Charge without a token count** | Nothing. Anthropic charged for tokens without saying how many, so the figures can't be compared |
 | **No price in MOSAIC** | Add a price, or publish this month's rate |
 | **Not measured**, **Partly measured** | Nothing, if it names the gateway's tier: only v2 tiers count tokens for Claude. Otherwise check the gateway's telemetry |
+| **Month incomplete in MOSAIC** | Don't rely on that month's figures in **Analytics** either. MOSAIC keeps a total for the month and figures for each day, and the one that its cost report reads holds less than the other |
 | **Includes batches** | Nothing. Batches go straight to Anthropic, so they're named and never compared |
 | **Endpoint used by two models** | Map each model to its own endpoint |
 | **Not explained** | Compare the two sets of figures yourself |
 
 - MOSAIC's side is the endpoints that the review maps the model to. Until you map one, it's every Anthropic endpoint
   that serves the model. **Figures** names them.
-- MOSAIC's cost is what **Analytics > Cost** shows for that month, at that month's own prices.
+- MOSAIC's tokens and cost come from the record that **Analytics > Cost** reads for a whole month, as in its 12-month
+  view, at that month's own prices. If that record is behind MOSAIC's other one, the review says so and draws no
+  conclusion. A shorter range in **Analytics** reads the daily figures, so it can then show another number.
 - It's worked out each time you open the review. So it changes when you save mappings, and when you publish or add a
   price that starts in that month or before it.
 - If MOSAIC has no measurements for the month at all, it says so. It never shows that as zero usage.
 - It isn't known yet whether a gateway counts Claude's cached tokens as prompt tokens. The tokens match if MOSAIC's count
   is near Anthropic's figure with cached tokens or without them.
 - Charges that aren't for tokens, such as web search, aren't compared.
+- Under the list, it names the models with calls that month that no line includes. Look there when Anthropic uses another
+  name for a model, or bills it to another workspace. It also says what Anthropic named no model for.
 
 **What it can't tell you.** The figures are for a workspace, never for a caller, a grant or a cost center. On a gateway
 tier where [MOSAIC has no token counts for Claude](model-publishing.md), a published rate still leaves those calls

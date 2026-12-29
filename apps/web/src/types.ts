@@ -4939,6 +4939,8 @@ export type BillingComparisonFinding =
   | 'sharedEndpoint'
   | 'notMeasured'
   | 'partlyMeasured'
+  | 'monthIncomplete'
+  | 'chargeWithoutTokens'
   | 'anthropicMore'
   | 'mosaicMore'
   | 'unclear'
@@ -4961,6 +4963,8 @@ export interface BillingReportedFigures {
   otherTokens: number
   usTokens: number
   chargedUsd: number
+  /** Charged for tokens Anthropic gave no count of. In none of the figures above. */
+  uncountedChargedUsd: number
   batchTokens: number
   batchChargedUsd: number
 }
@@ -4989,6 +4993,8 @@ export interface BillingMeasuredFigures {
   estimatePartial: boolean
   priceChanged: boolean
   priceAveraged: boolean
+  /** Which of MOSAIC's two records of the month holds less, when a cost report reads that one. */
+  behind?: 'month' | 'days' | null
   uncountedGateways: BillingUncountedGateway[]
 }
 
@@ -5001,6 +5007,8 @@ export interface BillingModelComparison {
   tokenDifferenceAtLeast: boolean
   cost?: BillingFiguresVerdict | null
   costDifferenceUsd?: number | null
+  /** What the other findings don't explain. Above zero where Anthropic charged more. */
+  unexplainedUsd?: number | null
   reported: BillingReportedFigures
   measured?: BillingMeasuredFigures | null
 }
@@ -5012,6 +5020,9 @@ export interface BillingComparison {
   marginPercent: number
   models: BillingModelComparison[]
   unnamedTokens: number
+  unnamedChargedUsd: number
+  /** Endpoints that served calls in the month and that no model's line reads. */
+  unread: { model: string; name: string }[]
 }
 
 export interface BillingRunDetailView extends BillingRunSummaryView {

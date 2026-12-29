@@ -4107,6 +4107,10 @@ class ClaudeMonth:
     # The same as ``reported``, for batches and for prompts over 200,000 tokens.
     batches: tuple[tuple[str, float, float], ...] = ()
     long_prompts: tuple[tuple[str, float, float], ...] = ()
+    # What Anthropic charged for output without saying how many tokens it was.
+    uncounted_usd: float = 0
+    # The same as ``measured``, from the daily figures, where the month's total is behind them.
+    by_day: tuple[int, float, float] | None = None
 
 
 CLAUDE_INPUT, CLAUDE_OUTPUT = "uncached_input_tokens", "output_tokens"
@@ -4166,6 +4170,20 @@ CLAUDE_MONTH = (
         (2, 10),
     ),
     ClaudeMonth(
+        "claude-opus-4-6",
+        ((CLAUDE_INPUT, 6.0, 30.00),),
+        (1_720, 6.0, 0.8),
+        (5, 25),
+        uncounted_usd=20,
+    ),
+    ClaudeMonth(
+        "claude-sonnet-4-5",
+        ((CLAUDE_INPUT, 5.0, 15.00), (CLAUDE_OUTPUT, 0.7, 10.50)),
+        (2_380, 3.1, 0.4),
+        (3, 15),
+        by_day=(3_840, 5.0, 0.7),
+    ),
+    ClaudeMonth(
         "claude-opus-4-8",
         ((CLAUDE_INPUT, 7.0, 35.00), (CLAUDE_OUTPUT, 0.9, 22.50)),
         (3_050, 4.1, 0.5),
@@ -4190,6 +4208,8 @@ CLAUDE_MONTH = (
         (61_240, 41.0, 6.08),
         (2, 10),
     ),
+    # Not in Anthropic's figures at all, so no line reads its calls.
+    ClaudeMonth("claude-opus-4-7", (), (430, 0.9, 0.1), (5, 25)),
 )
 CLAUDE_ENDPOINT = "Contoso Claude"
 CLAUDE_WORKSPACE = "wrkspc_fictional01demo"
@@ -4199,8 +4219,11 @@ def _claude_lines(month: ClaudeMonth) -> list[Line]:
     """The month as the export script would have read it from Anthropic's report."""
 
     geo = "us" if month.us else "global"
+    ordinary = Combination(month.model, "standard", "0-200k", geo, "standard")
+    uncounted = ((CLAUDE_OUTPUT, 0, month.uncounted_usd),) if month.uncounted_usd else ()
     parts = (
-        (Combination(month.model, "standard", "0-200k", geo, "standard"), month.reported, None),
+        (ordinary, month.reported, None),
+        (ordinary, uncounted, "Anthropic reported this cost without tokens."),
         (
             Combination(month.model, "batch", "0-200k", geo, "standard"),
             month.batches,
@@ -4286,22 +4309,36 @@ async def seed_claude_month(services: DemoServices, estate: Estate, usage: Any) 
     await services.gateway_repository.record_gateway_state(dev_gateway)
 
     # Added to what the gateways' own logs rolled up for the month, under each endpoint's key.
-    measured = {
-        estate.gateway_id: {
-            item.model: metrics(*item.measured)
-            for item in served
-            if item.measured and item.measured[0]
-        },
-        estate.dev_gateway_id: {
-            item.model: metrics(item.uncounted_calls) for item in served if item.uncounted_calls
-        },
-    }
-    for gateway_id, models in measured.items():
+    measured: list[tuple[str, Literal["month", "day"], str, dict[str, UsageMetrics]]] = [
+        (
+            estate.gateway_id,
+            "month",
+            f"{month}-01",
+            {
+                item.model: metrics(*item.measured)
+                for item in served
+                if item.measured and item.measured[0]
+            },
+        ),
+        (
+            estate.gateway_id,
+            "day",
+            f"{month}-15",
+            {item.model: metrics(*item.by_day) for item in served if item.by_day},
+        ),
+        (
+            estate.dev_gateway_id,
+            "month",
+            f"{month}-01",
+            {item.model: metrics(item.uncounted_calls) for item in served if item.uncounted_calls},
+        ),
+    ]
+    for gateway_id, period, start, models in measured:
         await usage.upsert_rollups(
             summary_items(
                 TENANT_ID,
-                "month",
-                f"{month}-01",
+                period,
+                start,
                 gateway_id,
                 {
                     "deployment": {

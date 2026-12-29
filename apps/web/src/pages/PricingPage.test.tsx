@@ -960,7 +960,7 @@ describe('PricingPage', { timeout: 15000 }, () => {
   it('shows the comparison an answer brings, and the new one after mappings are saved', async () => {
     const user = userEvent.setup()
     const comparison = (monthMeasured: boolean) => ({
-      monthMeasured, marginPercent: 2, unnamedTokens: 0, models: [],
+      monthMeasured, marginPercent: 2, unnamedTokens: 0, unnamedChargedUsd: 0, unread: [], models: [],
     })
     api.getBillingRun.mockResolvedValue({ ...billingRunDetail, comparison: comparison(false) })
     api.updateBillingMappings.mockResolvedValue({ ...billingRunDetail, comparison: comparison(true) })

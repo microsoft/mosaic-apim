@@ -572,6 +572,34 @@ async def test_a_cost_without_tokens_isnt_a_rate() -> None:
     assert result.total_excluded_cost_usd == pytest.approx(10.0)
 
 
+async def test_a_cost_without_tokens_is_never_hidden_among_tokens_at_another_price() -> None:
+    reports = Reports().add(
+        tokens={**BUSY, "output_tokens": 0}, cents=BUSY_CENTS, context_window="200k-1M"
+    )
+
+    rows = {row["excluded_reason"]: row for row in await _file(reports)}
+
+    alone = rows["Anthropic reported this cost without tokens."]
+    assert (alone["usage_quantity"], Decimal(alone["excluded_cost_usd"])) == ("0", 10)
+    assert len(rows) == 2
+
+
+async def test_a_charge_says_whether_it_was_for_tokens() -> None:
+    reports = Reports().add(
+        tokens={**BUSY, "output_tokens": 0},
+        cents={**BUSY_CENTS, "a_new_kind_of_token": "30.000000"},
+        others={"web_search": "1000.000000", "a_new_one": "2.000000"},
+    )
+
+    reasons = [row["excluded_reason"] for row in await _file(reports) if row["excluded_reason"]]
+
+    assert len(reasons) == 4
+    assert sorted(r for r in reasons if not billing_anthropic.not_for_tokens(r)) == [
+        "Anthropic reported this cost without tokens.",
+        "MOSAIC has no price for Anthropic's a_new_kind_of_token tokens.",
+    ]
+
+
 async def test_other_charges_are_shown_and_never_become_a_rate() -> None:
     reports = Reports().add(tokens=BUSY, cents=BUSY_CENTS, others={"web_search": "1000.000000"})
     reports.add(None, others={"code_execution": "50.000000", "session_usage": "8.000000"})
