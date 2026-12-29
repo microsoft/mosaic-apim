@@ -648,6 +648,10 @@ So once a gateway has been read, go back only to an image that includes that cha
 records when it was given one this version wrote. That was a check of the source on 28 December 2026, not a rollback of
 a deployment.
 
+An API from before [model classes](model-adoption.md) never reads them, so there's nothing to clear before you go
+back. The classes you saved are kept, and they work again after the next upgrade. Nobody can change them in between.
+If a model was removed and published again meanwhile, it has no class.
+
 Earlier internal-managed-group cost centers have an explicit
 [old-MVP reconfiguration boundary](development.md#cost-center-development-and-old-mvp-data), not a
 production migration or silent member copy. An old image cannot undo real Entra membership edits
