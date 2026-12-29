@@ -9,6 +9,9 @@ from pydantic import ValidationError as PydanticValidationError
 
 from mosaic_api.api import Admin, _actor
 from mosaic_api.billing_pricing import (
+    AnthropicBillingConnectionCreate,
+    AnthropicBillingConnectionUpdate,
+    AnthropicBillingConnectionView,
     BillingConnectionCheckResult,
     BillingConnectionCreate,
     BillingConnectionUpdate,
@@ -64,6 +67,12 @@ _MAX_JSON_WRAPPER_OVERHEAD = 6 * 1024 * 1024
 
 def _pricing(request: Request) -> PricingService:
     return cast(PricingService, request.app.state.pricing_service)
+
+
+def _version(request: Request, given: str | None) -> str | None:
+    """The version a change is based on, from the request itself or its ``If-Match``."""
+
+    return (given or request.headers.get("if-match") or "").strip().strip('"')[:_ID] or None
 
 
 async def _read_bounded_stream(request: Request, *, max_bytes: int) -> bytes:
@@ -536,9 +545,95 @@ async def start_billing_connection_run(
     connection_id: str,
     payload: BillingRunTriggerRequest | None = None,
 ) -> BillingRunDetailView:
-    return await _pricing(request).start_billing_run(
-        _actor(auth), connection_id[:_ID], payload
+    actor, pricing = _actor(auth), _pricing(request)
+    # An Anthropic connection isn't found here.
+    connection = await pricing.get_billing_connection(actor, connection_id[:_ID])
+    return await pricing.start_billing_run(actor, connection.id, payload)
+
+
+# Anthropic's connections have routes of their own. The ones above answer with a provider that every
+# client knows, and with fields for a cloud's billing export, which these don't have.
+_ANTHROPIC = "/billing/anthropic-connections"
+
+
+@pricing_router.get(_ANTHROPIC, response_model=list[AnthropicBillingConnectionView])
+async def list_anthropic_billing_connections(
+    request: Request, auth: Admin
+) -> list[AnthropicBillingConnectionView]:
+    return await _pricing(request).anthropic_billing.list_connections(_actor(auth))
+
+
+@pricing_router.post(
+    _ANTHROPIC,
+    response_model=AnthropicBillingConnectionView,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_anthropic_billing_connection(
+    request: Request, auth: Admin, payload: AnthropicBillingConnectionCreate
+) -> AnthropicBillingConnectionView:
+    return await _pricing(request).anthropic_billing.create(_actor(auth), payload)
+
+
+@pricing_router.get(
+    _ANTHROPIC + "/{connection_id}", response_model=AnthropicBillingConnectionView
+)
+async def get_anthropic_billing_connection(
+    request: Request, auth: Admin, connection_id: str
+) -> AnthropicBillingConnectionView:
+    return await _pricing(request).anthropic_billing.get(_actor(auth), connection_id[:_ID])
+
+
+@pricing_router.patch(
+    _ANTHROPIC + "/{connection_id}", response_model=AnthropicBillingConnectionView
+)
+async def update_anthropic_billing_connection(
+    request: Request, auth: Admin, connection_id: str, payload: AnthropicBillingConnectionUpdate
+) -> AnthropicBillingConnectionView:
+    return await _pricing(request).anthropic_billing.update(
+        _actor(auth),
+        connection_id[:_ID],
+        payload.model_copy(update={"version": _version(request, payload.version)}),
     )
+
+
+@pricing_router.delete(
+    _ANTHROPIC + "/{connection_id}", status_code=status.HTTP_204_NO_CONTENT
+)
+async def delete_anthropic_billing_connection(
+    request: Request,
+    auth: Admin,
+    connection_id: str,
+    version: Annotated[str | None, Query(max_length=_ID)] = None,
+) -> None:
+    await _pricing(request).anthropic_billing.delete(
+        _actor(auth), connection_id[:_ID], version=_version(request, version)
+    )
+
+
+@pricing_router.post(
+    _ANTHROPIC + "/{connection_id}/check", response_model=BillingConnectionCheckResult
+)
+async def check_anthropic_billing_connection(
+    request: Request, auth: Admin, connection_id: str
+) -> BillingConnectionCheckResult:
+    return await _pricing(request).anthropic_billing.check(_actor(auth), connection_id[:_ID])
+
+
+@pricing_router.post(
+    _ANTHROPIC + "/{connection_id}/runs",
+    response_model=BillingRunDetailView,
+    status_code=status.HTTP_201_CREATED,
+)
+async def fetch_anthropic_billing_month(
+    request: Request,
+    auth: Admin,
+    connection_id: str,
+    payload: BillingRunTriggerRequest | None = None,
+) -> BillingRunDetailView:
+    actor, pricing = _actor(auth), _pricing(request)
+    # A cloud's connection isn't found here.
+    connection = await pricing.anthropic_billing.require(actor, connection_id[:_ID])
+    return await pricing.start_billing_run(actor, connection.id, payload)
 
 
 @pricing_router.get(

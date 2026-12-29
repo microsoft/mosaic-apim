@@ -2,7 +2,8 @@
 
 **Status:** Accepted. The upload is built and tested offline, against a stand-in written from Anthropic's
 documentation. So is the comparison with MOSAIC's own figures, with invented months. No figures have been read from
-Anthropic. Federation isn't built.
+Anthropic. [Federation](#amendment-2026-12-29-mosaics-api-signs-in-itself) is built the same way, in the API only: the
+console has no page for it yet.
 
 **Extends:** [ADR 0031](0031-billing-derived-pricing.md), whose import, review and publication it uses
 unchanged. **Changes:** [ADR 0039](0039-anthropic-api.md), which left these figures out.
@@ -154,7 +155,48 @@ tokens and the cost agree, and what a difference shows.
 - Which prompt count a v2 gateway gives for a call that used Claude's cache. The comparison accepts either one.
 - Whether 2% is the right margin for calling two figures the same. No real month has been compared.
 
+## Amendment 2026-12-29: MOSAIC's API signs in itself
+
+This is the federation decided above. A connection holds four IDs and a schedule, and no secret. For each check or fetch,
+the API shows Anthropic its own Azure identity and gets a token with the `org:admin` scope. It reads the same two reports
+as the script, with the same code, and the file they make goes through the same review.
+
+**What limits a token that Anthropic can't limit.**
+
+- One token for one check or fetch. It's held in memory, dropped when that ends, and never stored or logged. MOSAIC says
+  how long it lasts, and warns above an hour.
+- Three requests are possible: the sign-in and the two reports. All go to `api.anthropic.com`, with no redirect.
+- Entra is asked only for an application ID URI, and never for its own token-exchange audience. Both are checked when a
+  connection is saved and again before Entra is asked. A token for Azure's own services would work there, for whoever
+  received it.
+- A rule is for billing or for gateways. Each side refuses the other's when it's saved, under one lease, and a connection
+  checks again before each sign-in. A gateway with the billing rule could manage the organization.
+- What Anthropic answers to a failed sign-in is never repeated, because it could quote the request.
+
+**The identity is the API's system-assigned one**, for a person's fetch and for the schedule, because both use the same
+connector object. A user-assigned identity on the same App Service isn't used, because the API names none.
+
+**The connection is a record of its own, with routes of its own.** `BillingConnection` accepts three providers. A fourth
+in the same record type would stop an earlier version from listing any connection. The console shipped before this lists
+those connections and has no form for this one, so a separate address keeps it from showing one that it can't edit. The
+schedule's own state is in the new record too. A fetched month is stored exactly as an uploaded one is, so an earlier
+version reads it.
+
+**A time limit, and one fetch at a time.** App Service ends a request after 230 seconds, and the script may wait longer
+than that for one page. A person's fetch gets 150 seconds, with waits of at most 15. When they run out, it fails with
+nothing saved. A scheduled fetch gets 15 minutes. A token that runs out during a fetch is replaced once.
+
+**Day 8 by default.** Anthropic can correct a month for about seven days after it ends. The cloud connections keep day 3.
+
+**A second check might fail.** Anthropic takes an Entra token only once if the token has a `jti` claim, and Azure can give
+MOSAIC the same token for up to a day. Anthropic's guide shows an identity's token
+[without that claim](0043-token-exchange-for-other-clouds.md#correction-23-december-2026), so this should be no problem.
+If it is, the message says what `jti_reused` means, and nothing retries.
+
 ## Sources
+
+[Workload identity federation reference](https://platform.claude.com/docs/en/manage-claude/wif-reference), read on 29
+December 2026.
 
 Read on 28 December 2026:
 [Usage and Cost Analytics API](https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api),

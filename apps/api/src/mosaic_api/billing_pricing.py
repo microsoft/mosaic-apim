@@ -4,11 +4,17 @@ import calendar
 import re
 from collections.abc import Sequence
 from datetime import date, datetime
-from typing import Any, Literal, Protocol, Self
+from typing import Annotated, Any, Literal, Protocol, Self
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, StringConstraints, field_validator, model_validator
 
-from mosaic_api.domain import Entity, MosaicModel, deterministic_id, utc_now
+from mosaic_api.domain import (
+    AnthropicSignIn,
+    Entity,
+    MosaicModel,
+    deterministic_id,
+    utc_now,
+)
 from mosaic_api.pricing import CLOUD_KEY, PriceOrigin, cloud_label, month_first
 from mosaic_api.scheduling import IanaTimeZone, LocalTime
 
@@ -49,6 +55,11 @@ _AWS_ROLE_ARN_PATTERN = re.compile(
 _GCP_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _CLOUD_KEY_PATTERN = r"^[a-z0-9][a-z0-9-]{0,39}$"
 MOSAIC_TEMPLATE_SCHEMA_VERSION = "mosaic_billing_v1"
+
+
+ConnectionName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
+]
 
 
 def _clean_optional_str(value: str | None) -> str | None:
@@ -613,6 +624,111 @@ def billing_connection_view(connection: BillingConnection) -> BillingConnectionV
         created_at=connection.created_at,
         updated_at=connection.updated_at,
         updated_by=connection.updated_by,
+        version=connection.etag,
+    )
+
+
+# Anthropic can change a month's figures for about a week after it ends.
+ANTHROPIC_SCHEDULE_DAY = 8
+
+
+class AnthropicBillingSignIn(AnthropicSignIn):
+    """How MOSAIC's API signs in to read one workspace's figures. None of it is secret."""
+
+    workspace_id: str = Field(pattern=r"^wrkspc_[A-Za-z0-9]{1,64}$")
+
+    @field_validator("entra_audience")
+    @classmethod
+    def _refuse_entras_own_audience(cls, value: str) -> str:
+        from mosaic_api.integrations.entra_audiences import (
+            FEDERATION_AUDIENCE_REFUSED,
+            is_entra_token_exchange,
+        )
+
+        if is_entra_token_exchange(value):
+            raise ValueError(FEDERATION_AUDIENCE_REFUSED)
+        return value
+
+
+class AnthropicBillingConnection(Entity):
+    """Where MOSAIC reads one Anthropic workspace's usage and cost figures.
+
+    A record of its own and not a ``BillingConnection`` with another provider. An earlier version
+    can't read a provider it doesn't know, and then it lists no connection at all.
+    """
+
+    entity_type: Literal["anthropicBillingConnection"] = "anthropicBillingConnection"
+    name: str = Field(min_length=1, max_length=120)
+    pricing_cloud: Literal["anthropic"] = "anthropic"
+    sign_in: AnthropicBillingSignIn
+    schedule: BillingSchedule = Field(
+        default_factory=lambda: BillingSchedule(day_of_month=ANTHROPIC_SCHEDULE_DAY)
+    )
+    status: BillingConnectionStatus = "untested"
+    status_message: str | None = None
+    checked_at: datetime | None = None
+    revision: int = Field(default=1, ge=1)
+    updated_by: str | None = None
+
+    @property
+    def provider(self) -> Literal["mosaicTemplate"]:
+        """What its runs are stored as, because it makes the file an administrator can upload."""
+
+        return "mosaicTemplate"
+
+
+AnyBillingConnection = BillingConnection | AnthropicBillingConnection
+
+
+class AnthropicBillingScheduleSettings(MosaicModel):
+    """When to fetch last month's figures. What the schedule last did isn't the caller's to say."""
+
+    enabled: bool = False
+    day_of_month: int = Field(default=ANTHROPIC_SCHEDULE_DAY, ge=1, le=28)
+    time_utc: LocalTime = "04:00"
+    time_zone: IanaTimeZone = "UTC"
+
+
+class AnthropicBillingConnectionCreate(MosaicModel):
+    name: ConnectionName
+    sign_in: AnthropicBillingSignIn
+    schedule: AnthropicBillingScheduleSettings = Field(
+        default_factory=AnthropicBillingScheduleSettings
+    )
+
+
+class AnthropicBillingConnectionUpdate(MosaicModel):
+    """A partial change, guarded by ``version`` (ETag). ``signIn`` is replaced as a whole."""
+
+    name: ConnectionName | None = None
+    sign_in: AnthropicBillingSignIn | None = None
+    schedule: AnthropicBillingScheduleSettings | None = None
+    version: str | None = Field(default=None, max_length=200)
+
+
+class AnthropicBillingConnectionView(MosaicModel):
+    id: str
+    name: str
+    pricing_cloud: str
+    pricing_cloud_label: str
+    sign_in: AnthropicBillingSignIn
+    schedule: BillingSchedule
+    status: BillingConnectionStatus
+    status_message: str | None = None
+    checked_at: datetime | None = None
+    revision: int
+    created_at: datetime
+    updated_at: datetime
+    updated_by: str | None = None
+    version: str | None = None
+
+
+def anthropic_billing_connection_view(
+    connection: AnthropicBillingConnection,
+) -> AnthropicBillingConnectionView:
+    return AnthropicBillingConnectionView(
+        **connection.model_dump(by_alias=False, exclude={"tenant_id", "entity_type"}),
+        pricing_cloud_label=cloud_label(connection.pricing_cloud),
         version=connection.etag,
     )
 

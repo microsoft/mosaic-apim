@@ -86,6 +86,16 @@ _COLUMNS = (
 
 
 @dataclass(frozen=True)
+class _Caller:
+    """Who asks, and how. The credential never shows in a ``repr``."""
+
+    http: httpx.AsyncClient
+    credential: str = field(repr=False)
+    longest_wait: float
+    hints: Mapping[int, str]
+
+
+@dataclass(frozen=True)
 class Combination:
     """The calls that Anthropic prices alike, as far as its reports can tell them apart."""
 
@@ -129,29 +139,77 @@ def settles_on(month: str) -> date:
     return parse_source_month(month)[1] + timedelta(days=1) + _SETTLES_AFTER
 
 
-async def read_month(
-    http: httpx.AsyncClient, credential: str, *, workspace_id: str, month: str
-) -> MonthFigures:
-    """Read a complete month of one workspace, or say why its figures can't be used."""
-
+def _caller(
+    http: httpx.AsyncClient,
+    credential: str,
+    longest_wait: float,
+    hints: Mapping[int, str] | None,
+) -> _Caller:
     if not credential or not all("!" <= character <= "~" for character in credential):
         # An HTTP client's error for one of these would quote it.
         raise ValidationError("The Anthropic credential is empty, or has a space or line break.")
+    return _Caller(http, credential, longest_wait, {**_HINTS, **(hints or {})})
+
+
+def _asked(workspace_id: str, month: str, rows: int) -> dict[str, list[tuple[str, str]]]:
+    """What each report is asked. This is everything MOSAIC ever asks them."""
+
     first, last = parse_source_month(month)
     if first < _FIRST_DAY:
         raise ValidationError("Anthropic's reports start in January 2026.")
-    end = datetime.combine(last + timedelta(days=1), datetime.min.time(), UTC)
     asked = [
         ("starting_at", f"{first}T00:00:00Z"),
-        ("ending_at", f"{end.date()}T00:00:00Z"),
+        ("ending_at", f"{last + timedelta(days=1)}T00:00:00Z"),
         ("workspace_ids[]", workspace_id),
         *(("group_by[]", name) for name in _DIMENSIONS),
-        ("limit", str(_PAGE_ROWS)),
+        ("limit", str(rows)),
     ]
     split = [("group_by[]", "cost_type"), ("group_by[]", "token_type")]
+    return {"usage": asked, "cost": [*asked, *split]}
+
+
+async def has_figures(
+    http: httpx.AsyncClient,
+    credential: str,
+    *,
+    workspace_id: str,
+    month: str,
+    longest_wait: float = _LONGEST_WAIT_SECONDS,
+    hints: Mapping[int, str] | None = None,
+) -> bool:
+    """Ask for one row of each report. It raises when the credential can't read them."""
+
+    caller = _caller(http, credential, longest_wait, hints)
+    found = False
+    for report, asked in _asked(workspace_id, month, 1).items():
+        reply = await _get(caller, report, asked)
+        if reply is None or not isinstance(reply.get("data"), list):
+            raise _unreadable(report)
+        found = found or bool(reply["data"])
+    return found
+
+
+async def read_month(
+    http: httpx.AsyncClient,
+    credential: str,
+    *,
+    workspace_id: str,
+    month: str,
+    longest_wait: float = _LONGEST_WAIT_SECONDS,
+    hints: Mapping[int, str] | None = None,
+) -> MonthFigures:
+    """Read a complete month of one workspace, or say why its figures can't be used.
+
+    ``hints`` says what an answer of Anthropic's means to a caller that didn't sign in by hand.
+    """
+
+    caller = _caller(http, credential, longest_wait, hints)
+    asked = _asked(workspace_id, month, _PAGE_ROWS)
+    first, last = parse_source_month(month)
+    end = datetime.combine(last + timedelta(days=1), datetime.min.time(), UTC)
     for _ in range(_READS):
-        usage, usage_until = await _read(http, credential, "usage", asked)
-        cost, cost_until = await _read(http, credential, "cost", [*asked, *split])
+        usage, usage_until = await _read(caller, "usage", asked["usage"])
+        cost, cost_until = await _read(caller, "cost", asked["cost"])
         if usage_until is None or cost_until is None:
             raise UpstreamError(
                 f"Anthropic has no figures for {first:%B %Y} yet. That isn't the same as no usage. "
@@ -172,15 +230,19 @@ async def read_month(
             "they can't be put together. Try again in a few hours."
         )
     if not usage and not cost:
-        raise UpstreamError(
-            f"Anthropic reports nothing for this workspace in {first:%B %Y}. It gives the same "
-            "answer for a workspace ID it doesn't know, so check the ID."
-        )
+        raise UpstreamError(reports_nothing(month))
     return MonthFigures(workspace_id, month, until, tuple(_lines(usage, cost)))
 
 
+def reports_nothing(month: str) -> str:
+    return (
+        f"Anthropic reports nothing for this workspace in {parse_source_month(month)[0]:%B %Y}. It "
+        "gives the same answer for a workspace ID it doesn't know, so check the ID."
+    )
+
+
 async def _read(
-    http: httpx.AsyncClient, credential: str, report: str, asked: Sequence[tuple[str, str]]
+    caller: _Caller, report: str, asked: Sequence[tuple[str, str]]
 ) -> tuple[list[Mapping[str, Any]], datetime | None]:
     """Every row of a report, and the refresh of Anthropic's figures that they come from."""
 
@@ -190,7 +252,7 @@ async def _read(
         page: str | None = None
         for number in range(_MOST_PAGES):
             cursor = [("page", page)] if page else []
-            reply = await _get(http, credential, report, [*asked, *cursor])
+            reply = await _get(caller, report, [*asked, *cursor])
             if reply is None:
                 break
             try:
@@ -225,16 +287,16 @@ _HINTS = {
 
 
 async def _get(
-    http: httpx.AsyncClient, credential: str, report: str, asked: Sequence[tuple[str, str]]
+    caller: _Caller, report: str, asked: Sequence[tuple[str, str]]
 ) -> Mapping[str, Any] | None:
     """One page, or None when its cursor has expired."""
 
     for waits_left in range(_WAITS, -1, -1):
         try:
-            reply = await http.get(
+            reply = await caller.http.get(
                 f"{_REPORTS}/{report}",
                 params=list(asked),
-                headers={**_HEADERS, "Authorization": f"Bearer {credential}"},
+                headers={**_HEADERS, "Authorization": f"Bearer {caller.credential}"},
                 follow_redirects=False,
             )
         except httpx.HTTPError as error:
@@ -244,13 +306,14 @@ async def _get(
             break
         asked_for = reply.headers.get("retry-after", "")
         seconds = int(asked_for) if asked_for.isdecimal() else 10
-        await asyncio.sleep(min(seconds, _LONGEST_WAIT_SECONDS))
+        await asyncio.sleep(min(seconds, caller.longest_wait))
     status = reply.status_code
     if status == 410:
         return None
     if status != 200:
         # Not the body, which can repeat part of a request.
-        said = [f"Anthropic answered {status} to the {report} report.", _HINTS.get(status, "")]
+        hint = caller.hints.get(status, "")
+        said = [f"Anthropic answered {status} to the {report} report.", hint]
         if number := reply.headers.get("request-id"):
             said.append(f"Its request ID is {number}.")
         raise UpstreamError(" ".join(filter(None, said)), details={"statusCode": status})

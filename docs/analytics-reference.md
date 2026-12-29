@@ -220,6 +220,7 @@ seed, billing setup and its [limits](pricing.md#limits).
 | GET | `/pricing/billing/connections`, `/pricing/billing/connections/{id}` | Source configuration, never secret values |
 | POST / PATCH / DELETE | `/pricing/billing/connections` (POST), `/pricing/billing/connections/{id}` (PATCH/DELETE) | Manage a connection and opt-in schedule; audited, version-protected updates |
 | POST | `/pricing/billing/connections/{id}/check`, `/pricing/billing/connections/{id}/runs` | Check dataset access or start a completed month's retrieval |
+| GET / POST / PATCH / DELETE | `/pricing/billing/anthropic-connections`, `/pricing/billing/anthropic-connections/{id}` and its `/check` and `/runs` (POST) | The same for a connection that [signs in to Anthropic](pricing.md#anthropic-let-mosaic-fetch-a-month). It holds no secret, and the routes above don't list it |
 | GET | `/pricing/billing/runs`, `/pricing/billing/runs/{id}` | Acquisition history, normalized evidence, candidates and issues |
 | POST | `/pricing/billing/runs/{id}/poll` | Advance a queued/running provider operation |
 | PATCH | `/pricing/billing/runs/{id}/mappings` | Save reviewed candidate bindings/exclusions against the preview revision |
