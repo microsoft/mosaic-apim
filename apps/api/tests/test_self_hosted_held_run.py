@@ -2,7 +2,9 @@
 
 A run gives up the lock as its last act. If its process died before that, the lock refuses every
 change until an operator recovers the run, whatever the publication shows. So the page has to show
-the run as unfinished and offer nothing. Every gateway, service and person here is fictional.
+the run as unfinished and offer nothing. Beside "unpublishing" it also says that the wait is over,
+or that a proof run shows the gateway refuses everyone, so that's only sent while it's so. Every
+gateway, service and person here is fictional.
 """
 
 import asyncio
@@ -14,11 +16,12 @@ import pytest
 from mosaic_api.domain import (
     PublishRun,
     PublishRunStatus,
+    SelfHostedGoneCreate,
     SelfHostedRetirement,
     SelfHostedRetirementPublication,
     utc_now,
 )
-from mosaic_api.errors import ConflictError
+from mosaic_api.errors import ConflictError, UpstreamAuthorizationError, ValidationError
 from mosaic_api.services.self_hosted import serves_callers
 from test_self_hosted_fence import (
     Local,
@@ -31,7 +34,7 @@ from test_self_hosted_fence import (
     mcp,
     unrecorded,
 )
-from test_self_hosted_gone import Clock, count_call, refused
+from test_self_hosted_gone import STATEMENT, Clock, count_call, refused
 from test_self_hosted_mcp_publishing import verified as mcp_verified
 from test_self_hosted_unended_run import (
     DAY,
@@ -66,11 +69,31 @@ async def killed_unpublish(
     return run
 
 
+# Where an unpublish's process can die. Each leaves the lock with the run.
+WHERE: dict[str, dict[str, Any]] = {
+    "beforeItsResult": {"at": "_remove"},
+    "beforeItsEnd": {"at": "_finish_run", "removal": fails},
+    "beforeTheLock": {"at": "_release_run", "removal": fails},
+    "afterRemovingEverything": {"at": "_release_run"},
+}
+
+
 async def lock_holder(local: Local) -> str | None:
     holder: str | None = await local.service._repository.get_publication_lock(
         local.actor.tenant_id, local.publication_id
     )
     return holder
+
+
+async def withdraw(local: Local) -> None:
+    await local.gateways.withdraw_self_hosted_gone(local.actor, *local.where)
+
+
+async def called(local: Local, at: datetime) -> None:
+    """Count a call to the publication, however long ago it was made."""
+
+    rollups = local.edge.rollups if isinstance(local, LocalModel) else local.mcp.rollups
+    await count_call(rollups, await gateway(local), (await stored(local)).api_name, at)
 
 
 async def add_second(local: Local) -> str:
@@ -169,6 +192,132 @@ async def test_what_that_unpublish_left_doesnt_move_the_time_of_the_gateways_oth
     assert done.status == PublishRunStatus.SUCCEEDED, done.errors
 
 
+async def test_the_page_loads_when_azure_cant_say_whether_the_gateway_is_there(
+    local: Local, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only MOSAIC's own record is left, as before the run died. Not knowing isn't "it's gone"."""
+
+    await local.publish()
+    clock.advance(minutes=1)
+    await local.record(await local.measure())
+    run = await killed_unpublish(local, monkeypatch, at="_finish_run")
+    clock.advance(minutes=20)
+    apim = apim_of(local)
+    apim.fail_always("gateways/plant-edge", 403)
+    shown, _ = await assert_unfinished(local, run, "unpublishing")
+    assert shown.gateway_in_apim is None and shown.ready_at is None
+
+    with pytest.raises(UpstreamAuthorizationError):
+        await report_gone(local)
+    apim.persistent_failures.clear()
+    unasked = SelfHostedGoneCreate.model_validate(STATEMENT | {"no_instance_in_portal": False})
+    with pytest.raises(ValidationError, match="API Management still has this gateway"):
+        await local.gateways.mark_self_hosted_gone(local.actor, *local.where, unasked)
+    assert (await gateway(local)).gone is None
+
+
+async def test_what_still_waits_on_the_gateway_needs_azures_answer_as_before(
+    local: Local, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await local.publish()
+    clock.advance(minutes=1)
+    await local.record(await local.measure())
+    first = local.publication_id
+    await add_second(local)
+    local.publication_id = first
+    await killed_unpublish(local, monkeypatch, at="_finish_run")
+    apim_of(local).fail_always("gateways/plant-edge", 403)
+    with pytest.raises(UpstreamAuthorizationError):
+        await retirement(local)
+
+
+@pytest.mark.parametrize("died", ["beforeItsResult", "beforeItsEnd", "beforeTheLock"])
+async def test_a_call_counted_late_is_still_shown_while_an_unpublish_holds_the_lock(
+    local: Local, clock: Clock, monkeypatch: pytest.MonkeyPatch, died: str
+) -> None:
+    """It was made before the report, so that stands. It still blocks the unpublish."""
+
+    await local.publish()
+    closed_at = (await stored(local)).last_applied_at
+    clock.advance(minutes=10)
+    call_at = utc_now()
+    clock.advance(minutes=1)
+    await report_gone(local)
+    clock.advance(hours=25)
+    run = await killed_unpublish(local, monkeypatch, **WHERE[died])
+    await assert_unfinished(local, run, "unpublishing")
+
+    await called(local, call_at)
+    shown, row = await retirement(local)
+    assert shown.gone and shown.voided is None
+    assert (row.state, row.since, row.answered_at) == ("answered", closed_at, call_at)
+    assert row.run_started_at == run.started_at
+    assert not row.can_unpublish and not row.can_remove
+    assert row.blocked_reason == "goneAnswered" and "still running" in (row.blocked_message or "")
+
+    await local.recover(run.id)
+    _, row = await retirement(local)
+    assert (row.state, row.run_started_at) == ("answered", None)
+    details = await refused(local.unpublish, "still running", "goneAnswered")
+    assert datetime.fromisoformat(details["at"]) == call_at
+
+
+async def test_such_a_call_on_a_deleted_gateway_never_says_that_the_wait_is_over(
+    local: Local, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nobody can close it again, so its wait then counts from the report and isn't over."""
+
+    await local.publish()
+    clock.advance(minutes=10)
+    call_at = utc_now()
+    clock.advance(hours=48)
+    reported = await report_gone(local)
+    clock.advance(hours=1)
+    run = await killed_unpublish(local, monkeypatch, **WHERE["beforeItsEnd"])
+    apim_of(local).delete_self_hosted("plant-edge")
+    await called(local, call_at)
+    shown, row = await assert_unfinished(local, run, "running")
+    assert row.since is None and shown.ready_at is None
+    await local.recover(run.id)
+    shown, row = await retirement(local)
+    assert row.state == "notAttached" and row.blocked_reason == "goneWaiting"
+    assert reported.gone and shown.ready_at == reported.gone.declared_at + DAY
+
+
+@pytest.mark.parametrize("died", [
+    "beforeItsResult", "beforeItsEnd", "beforeTheLock", "afterRemovingEverything",
+])
+async def test_after_a_withdrawal_no_proof_run_is_claimed_for_a_dead_unpublish(
+    local: Local, clock: Clock, monkeypatch: pytest.MonkeyPatch, died: str
+) -> None:
+    """Only the report had allowed it. Beside "unpublishing" the page would say a proof run did."""
+
+    await local.publish()
+    clock.advance(minutes=1)
+    await report_gone(local)
+    clock.advance(hours=25)
+    run = await killed_unpublish(local, monkeypatch, **WHERE[died])
+    await assert_unfinished(local, run, "unpublishing")
+    await withdraw(local)
+    assert not local.records, "no proof run was ever recorded"
+    shown, row = await assert_unfinished(local, run, "running")
+    assert row.since is None and shown.ready_at is None
+
+    clock.advance(minutes=1)
+    await report_gone(local)
+    clock.advance(hours=48)
+    # A new report doesn't take over the wait. Only what's gone from API Management has none left.
+    gone = died == "afterRemovingEverything"
+    shown, row = await assert_unfinished(local, run, "unpublishing" if gone else "running")
+    assert row.since is None and shown.ready_at is None
+    recovered = await local.recover(run.id)
+    shown, row = await retirement(local)
+    if gone:
+        assert row.state == "notPublished" and row.can_remove
+    else:
+        assert row.state == "recovered" and row.since == recovered.completed_at
+
+
 @pytest.mark.parametrize("saved", ["failure", "nothing"])
 async def test_an_unpublish_the_report_allowed_isnt_offered_again_until_its_recovered(
     local: Local, clock: Clock, monkeypatch: pytest.MonkeyPatch, saved: str
@@ -231,6 +380,8 @@ async def test_a_run_that_ended_but_kept_the_lock_is_unfinished(
     assert row.since is None and shown.ready_at is None
     await report_gone(local)
     clock.advance(hours=48)
+    if kind == "failedUnpublish":
+        state = "running"  # A proof run allowed it, not this report, so its wait hasn't started.
     shown, row = await assert_unfinished(local, run, state)
     assert row.since is None and shown.ready_at is None
     with pytest.raises(ConflictError, match=LOCKED):
@@ -247,6 +398,30 @@ async def test_a_run_that_ended_but_kept_the_lock_is_unfinished(
     else:
         assert row.state == "recovered" and row.since == recovered.completed_at
         assert recovered.completed_at and shown.ready_at == recovered.completed_at + DAY
+
+
+async def test_a_recovery_that_kept_the_lock_is_unfinished_and_has_no_time_yet(
+    local: Local, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It recorded the run's end. Recovering once more records a later one."""
+
+    await local.publish()
+    clock.advance(minutes=1)
+    run = await dies_before_its_end(local, monkeypatch)
+    await report_gone(local)
+    clock.advance(minutes=1)
+    with monkeypatch.context() as patched:
+        patched.setattr(local.service, "_release_run", dies)
+        with pytest.raises(asyncio.CancelledError):
+            await local.recover(run.id)
+    assert (await local.run(run.id)).completed_at and await lock_holder(local) == run.id
+    clock.advance(hours=48)
+    shown, row = await assert_unfinished(local, run, "running")
+    assert row.since is None and shown.ready_at is None
+    recovered = await local.recover(run.id)
+    shown, row = await retirement(local)
+    assert row.state == "recovered" and row.since == recovered.completed_at
+    assert recovered.completed_at and shown.ready_at == recovered.completed_at + DAY
 
 
 async def test_a_run_that_died_before_its_publication_named_it_is_unfinished(
@@ -279,10 +454,13 @@ async def test_a_run_that_died_before_its_publication_named_it_is_unfinished(
 
 
 @pytest.mark.parametrize("deleted", [False, True], ids=["inApim", "deletedFromApim"])
-async def test_a_publication_that_still_lets_somebody_in_says_so_while_its_attached(
+async def test_a_publication_that_still_lets_somebody_in_keeps_saying_so(
     local: Local, clock: Clock, monkeypatch: pytest.MonkeyPatch, deleted: bool
 ) -> None:
-    """Once API Management lost the link, the report is accepted and allows the recovery."""
+    """It was never closed, which matters more than its run to whoever reports the gateway.
+
+    Once the report is accepted, what's in the way is the lock, in the words that refuse a change.
+    """
 
     await local.publish()
     await local.let_somebody_in()
@@ -295,15 +473,24 @@ async def test_a_publication_that_still_lets_somebody_in_says_so_while_its_attac
     if not deleted:
         _, row = await retirement(local)
         assert row.state == "enabled" and row.callers and not row.can_unpublish
+        assert row.run_started_at == run.started_at
         return
     apim_of(local).delete_self_hosted("plant-edge")
-    await assert_unfinished(local, run, "running")
-    await report_gone(local)
-    clock.advance(hours=25)
-    shown, _ = await assert_unfinished(local, run, "running")
-    assert shown.ready_at is None
-    with pytest.raises(ConflictError, match=LOCKED):
-        await local.unpublish()
+    for _ in ("before the report", "after it"):
+        shown, row = await retirement(local)
+        assert row.state == "notAttached" and row.callers
+        assert row.run_started_at == run.started_at
+        assert not row.can_unpublish and not row.can_remove
+        assert row.since is None and shown.ready_at is None, "recovery starts its wait again"
+        with pytest.raises(ConflictError, match=LOCKED) as error:
+            await local.unpublish()
+        assert (row.blocked_reason, row.blocked_message) == (None, error.value.message)
+        if not shown.gone:
+            await report_gone(local)
+            clock.advance(hours=25)
+    recovered = await local.recover(run.id)
+    shown, row = await retirement(local)
+    assert row.state == "recovered" and row.since == recovered.completed_at
 
 
 @pytest.mark.parametrize("ends", ["during", "later"])

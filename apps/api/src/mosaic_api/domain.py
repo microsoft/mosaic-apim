@@ -3736,7 +3736,8 @@ class SelfHostedRetirement(MosaicModel):
     gone: SelfHostedGone | None = None
     # Why a standing report no longer counts.
     voided: str | None = None
-    # None when nothing is left on it, because then MOSAIC doesn't have to ask Azure.
+    # None when nothing is left on it, because then MOSAIC doesn't have to ask Azure. Also when only
+    # an unfinished run's record is, and Azure couldn't say. That isn't the same as gone.
     gateway_in_apim: bool | None = None
     # Why MOSAIC can't change anything in its API Management service now.
     read_only: str | None = None

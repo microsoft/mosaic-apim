@@ -66,7 +66,7 @@ from mosaic_api.domain import (
     utc_now,
 )
 from mosaic_api.environments import azure_environment_tag
-from mosaic_api.errors import ConflictError, NotFoundError, ValidationError
+from mosaic_api.errors import ConflictError, DomainError, NotFoundError, ValidationError
 from mosaic_api.integrations.apim import ApimClient, InventoryCollector, run_preflight
 from mosaic_api.integrations.apim.policy_capabilities import assess_gateway_policy_capabilities
 from mosaic_api.integrations.apim.policy_semantics import analyze_policy, summarize_facets
@@ -509,13 +509,19 @@ class GatewayService:
         counted = {wait.publication.id for wait in review.waits}
         starts = [item.since for item in waiting if item.publication_id in counted]
         started = bool(starts) and all(starts)
+        in_apim = None
+        if waiting:
+            try:
+                in_apim = await client.get_self_hosted_gateway(runtime.gateway_name) is not None
+            except DomainError:
+                # Without one that waits, only MOSAIC's own record is left, so the rest can still be
+                # shown. Making a report looks for itself, and is refused if it can't.
+                if starts:
+                    raise
         return shown.model_copy(update={
             "publications": publications,
             "voided": review.voided if gone else None,
-            "gateway_in_apim": (
-                await client.get_self_hosted_gateway(runtime.gateway_name) is not None
-                if waiting else None
-            ),
+            "gateway_in_apim": in_apim,
             "ready_at": (
                 review.quiet_since + GONE_QUIET_PERIOD if started and review.quiet_since else None
             ),

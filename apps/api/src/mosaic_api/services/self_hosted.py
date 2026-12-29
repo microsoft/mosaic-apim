@@ -1253,6 +1253,53 @@ async def _unfinished_run(
     return await repo.get_publish_run(publication.tenant_id, holder) if holder else None
 
 
+# What the lock answers to any change while a run holds it, word for word.
+_RUN_HOLDS_LOCK = (
+    "An apply or mutation is already running for this publication. "
+    "Interrupted runs require explicit recovery."
+)
+
+
+def _shows_its_wait(
+    publication: Publication | McpPublication, wait: PublicationWait,
+    unfinished: PublishRun | None, declared_at: datetime | None,
+) -> bool:
+    """Whether a row says what a publication's wait does, or that a run on it hasn't finished.
+
+    While a run holds the lock, three things matter more than the run: that it was cut off, that the
+    publication was never closed to somebody, and that the gateway answered since it was closed. The
+    last only if recovery keeps the wait. Otherwise recovery starts one that no earlier answer
+    counts against.
+    """
+
+    if wait.state == "answered" and _kept_close(unfinished, declared_at):
+        return True
+    if (
+        publication.access_state == "applying" or publication.status == PublicationStatus.APPLYING
+        or wait.state == "running"
+    ):
+        return False
+    return (
+        unfinished is None or wait.state == "interrupted"
+        or serves_callers(publication.applied_access)
+    )
+
+
+def _still_allowed(
+    run: PublishRun, wait: PublicationWait | None, declared_at: datetime | None
+) -> bool:
+    """Whether what let an unfinished unpublish start still stands.
+
+    The page says so beside one: that a proof run shows the gateway refuses everyone, or once the
+    gateway is reported as gone, that the wait is over.
+    """
+
+    if declared_at is None:
+        return run.fence_basis is None or run.fence_basis.basis == "proofRun"
+    # One that removed everything has no wait of its own any more.
+    return wait is None or (wait.state == "closed" and _kept_close(run, declared_at) is not None)
+
+
 async def retirement_publications(
     repo: GatewayRepository, reader: EvidenceReader | None, calls: CountedCalls | None,
     client: ApimClient, runtime: SelfHostedGateway, review: GoneReview, *,
@@ -1266,6 +1313,7 @@ async def retirement_publications(
     """
 
     waits = {wait.publication.id: wait for wait in review.waits}
+    declared_at = runtime.gone.declared_at if runtime.gone is not None else None
     shown: list[SelfHostedRetirementPublication] = []
     for item in await runtime_publications(repo, runtime):
         wait = waits.get(item.id)
@@ -1280,28 +1328,28 @@ async def retirement_publications(
             _offer(row, read_only)
             continue
         row.callers = _could_call(item.applied_access)
-        busy = item.access_state == "applying" or item.status == PublicationStatus.APPLYING
-        # These two say more: that somebody can still call it, or that its run was cut off.
-        says_more = wait is not None and wait.state in {"enabled", "interrupted"}
-        if wait is None or busy or wait.state == "running" or (unfinished and not says_more):
-            run = unfinished or (
-                await repo.get_publish_run(item.tenant_id, item.last_run_id)
-                if item.last_run_id else None
-            )
+        if wait is None or not _shows_its_wait(item, wait, unfinished, declared_at):
+            run = unfinished or await last_run_of(repo, item)
             plan = await repo.get_publish_plan(item.tenant_id, run.plan_id) if run else None
             removing = plan is not None and plan.operation == "unpublish"
-            row.state = "unpublishing" if removing else "running"
+            allowed = removing and run is not None and _still_allowed(run, wait, declared_at)
+            row.state = "unpublishing" if allowed else "running"
             row.run_started_at = run.started_at if run else None
             # An unpublish that removed everything has only a record left, but not one to offer yet.
             row.record_only = False
-            if not busy and runtime.gone is not None:
-                row.since = _kept_close(run, runtime.gone.declared_at)
+            if allowed and item.access_state != "applying":
+                row.since = _kept_close(run, declared_at)
             continue
         row.state, row.answered_at = wait.state, wait.answered_at
-        if wait.state != "notAttached" or runtime.gone is not None:
-            row.since = wait.since
+        row.run_started_at = unfinished.started_at if unfinished else None
         if wait.state == "interrupted":
             continue
+        if unfinished is not None and wait.state == "notAttached":
+            # Recovering the run starts its wait again, so there's no time to show yet.
+            row.blocked_message = _RUN_HOLDS_LOCK
+            continue
+        if wait.state != "notAttached" or declared_at is not None:
+            row.since = wait.since
         try:
             await require_fenced_or_gone(repo, reader, calls, client, item, runtime, review=review)
         except ConflictError as error:
@@ -1309,7 +1357,10 @@ async def retirement_publications(
             row.blocked_reason = reason if isinstance(reason, str) else None
             row.blocked_message = error.message
         else:
-            _offer(row, read_only)
+            if unfinished is None:
+                _offer(row, read_only)
+            else:
+                row.blocked_message = _RUN_HOLDS_LOCK
     return shown
 
 
