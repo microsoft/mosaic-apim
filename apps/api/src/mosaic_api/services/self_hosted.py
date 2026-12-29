@@ -1330,7 +1330,9 @@ async def retirement_publications(
         row.callers = _could_call(item.applied_access)
         if wait is None or not _shows_its_wait(item, wait, unfinished, declared_at):
             run = unfinished or await last_run_of(repo, item)
-            plan = await repo.get_publish_plan(item.tenant_id, run.plan_id) if run else None
+            # The record that releasing a lock without a run leaves has no plan.
+            planned = run is not None and run.plan_id
+            plan = await repo.get_publish_plan(item.tenant_id, planned) if planned else None
             removing = plan is not None and plan.operation == "unpublish"
             allowed = removing and run is not None and _still_allowed(run, wait, declared_at)
             row.state = "unpublishing" if allowed else "running"

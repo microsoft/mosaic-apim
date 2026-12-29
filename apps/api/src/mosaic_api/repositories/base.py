@@ -399,7 +399,18 @@ class GatewayRepository(Protocol):
 
     async def get_publish_plan(self, tenant_id: str, plan_id: str) -> PublishPlan | None: ...
 
+    async def create_publish_run(self, run: PublishRun) -> bool:
+        """Save the first record under a run's ID. False, with nothing saved, if there is one."""
+        ...
+
     async def save_publish_run(self, run: PublishRun) -> PublishRun: ...
+
+    async def replace_published(
+        self, record: Publication | McpPublication | ModelPool, audit_event: AuditEvent, *,
+        expected: Publication | McpPublication | ModelPool,
+    ) -> None:
+        """Save a publication or pool only if what's stored is still what was read, ``expected``."""
+        ...
 
     async def get_publish_run(self, tenant_id: str, run_id: str) -> PublishRun | None: ...
 

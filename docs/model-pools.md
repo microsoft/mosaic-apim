@@ -398,7 +398,7 @@ another problem, and the pools whose last apply failed.
 | POST | `/model-pools/{id}/unpublish-plan` | The unpublish plan to review. Removes nothing |
 | POST | `/model-pools/{id}/unpublish?plan={planId}` | Runs that plan, `202` with the run |
 | GET | `/model-pools/{id}/runs`, `/model-pools/{id}/runs/{runId}` | The pool's runs |
-| POST | `/model-pools/{id}/recover` | Reconciles an interrupted run, as for a publication |
+| POST | `/model-pools/{id}/recover` | Reconciles an interrupted run, or releases a [lock whose run was never saved](access.md#a-lock-whose-run-was-never-saved), as for a publication |
 | GET | `/model-pools/{id}/lock`, `/model-pool-plans/{planId}` | The pool's write lock, and a saved plan |
 
 Entitlement, access request, and portal routes take a `poolModel` resource, whose `scopeId` is the
