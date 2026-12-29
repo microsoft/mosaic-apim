@@ -39,7 +39,7 @@ from mosaic_api.errors import (
 from mosaic_api.integrations.billing_sign_in import (
     billing_entra_token,
     configured_billing_audience,
-    refuse_entra_audience,
+    connection_billing_audience,
 )
 from mosaic_api.pricing import DeploymentFacts, PriceBook
 from mosaic_api.services.billing_ingestion import (
@@ -688,8 +688,7 @@ class AwsBillingConnector(BillingConnector):
         own = (connection.aws_audience or "").strip()
         if not own:
             return configured_billing_audience(self._federation_audience, provider="AWS")
-        refuse_entra_audience(own, named="The connection's OIDC audience")
-        return own
+        return connection_billing_audience(own)
 
     async def _resolve_web_identity_token(
         self,

@@ -144,7 +144,6 @@ class Settings(BaseSettings):
     billing_refresh_interval_seconds: int = Field(default=300, ge=30, le=86_400)
     billing_federation_audience: str = Field(
         default="",
-        max_length=512,
         description=(
             "The application ID URI MOSAIC asks Microsoft Entra for a token for when it signs in "
             "to AWS or Google without a stored key to read billing data. Checked when it's used. "

@@ -209,6 +209,21 @@ class FederalInfrastructureTests(unittest.TestCase):
             "${MOSAIC_BILLING_FEDERATION_AUDIENCE=}",
         )
 
+    def test_the_demo_forwards_the_billing_audience_and_leaves_it_empty(self):
+        self.assertEqual(self.estate["parameters"]["billingFederationAudience"]["defaultValue"], "")
+        self.assertEqual(
+            self.estate["resources"]["core"]["properties"]["parameters"][
+                "billingFederationAudience"
+            ],
+            {"value": "[parameters('billingFederationAudience')]"},
+        )
+        demo = ROOT / "infra" / "federal-demo"
+        contract = json.loads((demo / "deployment-contract.json").read_text())["parameters"]
+        self.assertIn("MOSAIC_BILLING_FEDERATION_AUDIENCE", contract["billingFederationAudience"])
+        self.assertNotIn("billingFederationAudience", contract["required"])
+        example = json.loads((demo / "parameters.example.json").read_text())["parameters"]
+        self.assertEqual(example["billingFederationAudience"], {"value": ""})
+
     def test_reviewed_core_images_are_forwarded_on_every_staged_redeployment(self):
         for module_name, parameter_name, bootstrap_default in (
             (

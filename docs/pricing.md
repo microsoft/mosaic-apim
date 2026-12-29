@@ -313,8 +313,8 @@ Government and commercial AWS or Google. Check that your rules allow it. It hasn
 - The default auth path exchanges a short-lived Entra OIDC token for STS
   `AssumeRoleWithWebIdentity`; configure the AWS OIDC provider and role trust for the API
   identity's actual issuer, audience and subject. The audience is the connection's **OIDC Audience**
-  (`awsAudience`) if it has one, and otherwise `MOSAIC_BILLING_FEDERATION_AUDIENCE`. There's no other
-  default. This is not an implicit AWS ambient credential chain or a
+  (`awsAudience`) if it has one, and otherwise `MOSAIC_BILLING_FEDERATION_AUDIENCE`. The same rules apply to
+  both, and there's no other default. This is not an implicit AWS ambient credential chain or a
   runtime Bedrock key. `awsExternalId` is not supported by direct
   `AssumeRoleWithWebIdentity`; that combination is rejected. External-ID trust requires signed
   `AssumeRole`, which the built-in connector does not perform. For that trust model, obtain

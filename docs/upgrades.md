@@ -438,6 +438,7 @@ uploads and Azure connections aren't affected.
 | Connection | After the upgrade |
 | --- | --- |
 | AWS, without a stored credential, and with **OIDC Audience** empty or set to `api://AzureADTokenExchange` | Stops fetching |
+| AWS, without a stored credential, and with an **OIDC Audience** that doesn't start with `api://`, such as an application ID alone or an `https://` address | Stops fetching. It has to be an application ID URI now, like the setting |
 | Google, without a stored credential, or with a stored `external_account` file that has no `subject_token` in it | Stops with a new message. This sign-in couldn't work before either |
 | Google, with a stored file that names a sign-in address other than Google's standard one, or another service account than the connection | Refused |
 | Any other | Works as before |
@@ -453,12 +454,19 @@ message on its run. It isn't tried again for that month, so fetch the month your
 2. In AWS, add that audience to the identity provider, and to the condition in the role's trust policy.
    In Google, add it to the provider's allowed audiences. You can do this before the upgrade and keep the
    old audience until it's done.
-3. Choose **Check access** on each connection. When it passes, remove the old audience in AWS.
+3. Open each AWS connection. If **OIDC Audience** has a value, clear it so that the setting is used, or put
+   the new application ID URI in it. A value there wins over the setting, so an old one stays refused
+   until you change it.
+4. Choose **Check access** on each connection. When it passes, remove the old audience in AWS.
 
 For a stored Google file, download it again from Google, or correct the address or the service account.
 
+A connection with an old value still loads, and you can still rename it or turn its schedule off. MOSAIC
+refuses the value only when it signs in, and when someone saves a new one of that kind.
+
 MOSAIC stores nothing new for this, so going back to an earlier version needs no cleanup. An earlier version
-asks for the old audience again, so keep that one in AWS for as long as you may go back.
+asks for `api://AzureADTokenExchange` again wherever **OIDC Audience** is empty, so keep that one in AWS for
+as long as you may go back.
 
 ### Expect old notifications about runs
 

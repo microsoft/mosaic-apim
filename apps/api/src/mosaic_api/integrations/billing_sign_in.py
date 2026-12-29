@@ -20,15 +20,22 @@ BILLING_AUDIENCE_SETTING = "MOSAIC_BILLING_FEDERATION_AUDIENCE"
 _APPLICATION_ID_URI = re.compile(r"api://[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 
 
-def refuse_entra_audience(audience: str, *, named: str) -> None:
-    """Refuse Entra's own token-exchange audience, and say which value holds it."""
+def _checked(audience: str, *, named: str, remedy: str = "", **details: str) -> str:
+    """The audience, once a token for it is safe to give another provider."""
 
+    if not _APPLICATION_ID_URI.fullmatch(audience):
+        raise ValidationError(
+            f"{named} has to be the application ID URI of an app registration, such as "
+            f"api://<application ID>.{remedy}",
+            details={**details, "reason": "billingAudienceInvalid"},
+        )
     try:
         require_federation_audience(audience)
     except ValidationError as error:
         raise ValidationError(
-            f"{named} can't be used. {error.message}", details=error.details
+            f"{named} can't be used. {error.message}{remedy}", details={**error.details, **details}
         ) from None
+    return audience
 
 
 def configured_billing_audience(value: str | None, *, provider: str) -> str:
@@ -42,14 +49,22 @@ def configured_billing_audience(value: str | None, *, provider: str) -> str:
             f"registration, such as api://<application ID>, and have {provider} accept it.",
             details={"reason": "billingAudienceMissing", "setting": BILLING_AUDIENCE_SETTING},
         )
-    if not _APPLICATION_ID_URI.fullmatch(audience):
-        raise ValidationError(
-            f"{BILLING_AUDIENCE_SETTING} has to be the application ID URI of an app registration, "
-            "such as api://<application ID>.",
-            details={"reason": "billingAudienceInvalid", "setting": BILLING_AUDIENCE_SETTING},
-        )
-    refuse_entra_audience(audience, named=BILLING_AUDIENCE_SETTING)
-    return audience
+    return _checked(audience, named=BILLING_AUDIENCE_SETTING, setting=BILLING_AUDIENCE_SETTING)
+
+
+def connection_billing_audience(value: str) -> str:
+    """An AWS connection's own audience, held to the same rule as the setting.
+
+    Checked when it's used and when it's saved, and never when a stored connection is read: one
+    saved before this rule still has to load, or no connection could be listed.
+    """
+
+    return _checked(
+        value.strip(),
+        named="The connection's OIDC audience",
+        remedy=f" Or clear it on the connection to use {BILLING_AUDIENCE_SETTING}.",
+        field="awsAudience",
+    )
 
 
 async def billing_entra_token(

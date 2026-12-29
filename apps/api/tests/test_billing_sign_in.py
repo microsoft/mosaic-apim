@@ -19,8 +19,11 @@ from fastapi.testclient import TestClient
 from mosaic_api.billing_pricing import (
     BillingAcquisitionRun,
     BillingConnection,
+    BillingConnectionCreate,
+    BillingConnectionUpdate,
     BillingConnector,
     BillingRunTriggerRequest,
+    BillingSchedule,
 )
 from mosaic_api.config import AuthMode, Environment, RepositoryBackend, Settings
 from mosaic_api.domain import AnthropicFederation, AuditEvent
@@ -36,6 +39,7 @@ from mosaic_api.repositories import (
 )
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.pricing import PricingService
+from pydantic import SecretStr
 from structlog.testing import capture_logs
 
 TENANT = "tenant-billing-sign-in"
@@ -267,19 +271,103 @@ async def test_a_google_file_that_needs_mosaics_token_needs_the_setting_too(
     assert (world.requests, entra.scopes) == ([], [])
 
 
-@pytest.mark.parametrize(
-    "own", ["api://AzureADTokenExchange", " api://azureadtokenexchangeChina/.default "]
-)
-async def test_aws_refuses_entras_own_audience_on_a_connection(own: str) -> None:
+@pytest.mark.parametrize("own", REFUSED_AUDIENCES)
+async def test_an_aws_connections_own_audience_follows_the_same_rule(own: str) -> None:
     """The setting is right here, so this also shows that it doesn't stand in for a bad value."""
 
     world, entra = _World(), _Entra()
     connector = _connector("aws", world, entra)
     check = await connector.check_access(_aws(own))
     assert check.status == "failed"
-    assert "The connection's OIDC audience can't be used" in check.message
-    with pytest.raises(ValidationError, match="token-exchange audience"):
+    assert check.message.startswith("The connection's OIDC audience ")
+    assert check.message.endswith(
+        "Or clear it on the connection to use MOSAIC_BILLING_FEDERATION_AUDIENCE."
+    )
+    assert check.details["field"] == "awsAudience"
+    with pytest.raises(ValidationError, match="OIDC audience"):
         await connector.start_or_poll_acquisition(_aws(own), _run(_aws(own)))
+    assert (world.requests, entra.scopes) == ([], [])
+
+
+@pytest.mark.parametrize("own", REFUSED_AUDIENCES)
+async def test_a_connection_cant_be_given_an_audience_that_would_be_refused(own: str) -> None:
+    connection = _aws()
+    service, repository, vault = await _service(_connector("aws", _World(), _Entra()), connection)
+    create = BillingConnectionCreate(
+        name="Another", provider="aws", pricing_cloud="aws", aws_role_arn=ROLE,
+        aws_cur_bucket="contoso-cur", aws_audience=own, credential_secret=SecretStr("a-token"),
+    )
+
+    with pytest.raises(ValidationError, match="OIDC audience"):
+        await service.create_billing_connection(ACTOR, create)
+    with pytest.raises(ValidationError, match="OIDC audience"):
+        await service.update_billing_connection(
+            ACTOR, connection.id,
+            BillingConnectionUpdate(aws_audience=own, credential_secret=SecretStr("a-token")),
+        )
+
+    # Nothing was saved, and no credential was left behind in the vault.
+    [stored] = await repository.list_billing_connections(TENANT)
+    assert (stored.aws_audience, stored.revision, stored.owned_secret_uris) == (None, 1, [])
+    assert vault.read == [] and service._default_secret_store.values == {}
+
+    for good in (OWN_AUDIENCE, None):
+        saved = await service.update_billing_connection(
+            ACTOR, connection.id, BillingConnectionUpdate(aws_audience=good)
+        )
+        assert saved.aws_audience == good
+    created = await service.create_billing_connection(
+        ACTOR, create.model_copy(update={"aws_audience": OWN_AUDIENCE, "credential_secret": None})
+    )
+    assert created.aws_audience == OWN_AUDIENCE
+
+
+@pytest.mark.parametrize("own", REFUSED_AUDIENCES)
+async def test_a_connection_saved_before_the_rule_loads_and_can_be_edited(own: str) -> None:
+    world, entra = _World(), _Entra()
+    stored = BillingConnection.model_validate(_aws(own).model_dump(mode="json", by_alias=True))
+    assert stored.aws_audience == own.strip()
+    service, _, _ = await _service(_connector("aws", world, entra), stored)
+    assert [item.aws_audience for item in await service.list_billing_connections(ACTOR)] == [own]
+
+    # As the console does: every field back, with only the schedule changed.
+    saved = await service.update_billing_connection(
+        ACTOR, stored.id,
+        BillingConnectionUpdate(
+            name=stored.name, aws_role_arn=ROLE, aws_cur_bucket="contoso-cur", aws_audience=own,
+            schedule=BillingSchedule(enabled=False, day_of_month=9),
+        ),
+    )
+    assert (saved.schedule.day_of_month, saved.aws_audience) == (9, own)
+
+    run = await service.start_billing_run(
+        ACTOR, stored.id, NOVEMBER, acquisition_kind="scheduled"
+    )
+    # Whole, so that what to do isn't cut off where the failure is kept.
+    assert (run.status_message or "").endswith("to use MOSAIC_BILLING_FEDERATION_AUDIENCE.")
+    assert (world.requests, entra.scopes) == ([], [])
+
+    await service.update_billing_connection(
+        ACTOR, stored.id, BillingConnectionUpdate(aws_audience=None)
+    )
+    await service.check_billing_connection(ACTOR, stored.id)
+    assert entra.scopes == [f"{AUDIENCE}/.default"]
+
+
+@pytest.mark.parametrize("value", ["api://" + "a" * 600, "https://" + "a" * 5_000])
+async def test_a_long_setting_stops_a_sign_in_and_not_the_app(value: str) -> None:
+    settings = Settings(
+        environment=Environment.TEST, auth_mode=AuthMode.LOCAL,
+        repository_backend=RepositoryBackend.MEMORY, tenant_id=TENANT,
+        billing_federation_audience=value,
+    )
+    world, entra = _World(), _Entra()
+    check = await _connector(
+        "aws", world, entra, settings.billing_federation_audience
+    ).check_access(_aws())
+    assert check.status == "failed"
+    assert "MOSAIC_BILLING_FEDERATION_AUDIENCE has to be" in check.message
+    assert "aaaa" not in check.message
     assert (world.requests, entra.scopes) == ([], [])
 
 

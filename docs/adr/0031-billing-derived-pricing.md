@@ -85,8 +85,10 @@ to issue #165's actual-cost direction but does **not** close its additional mark
 - **A setting, and not a field on the connection.** An earlier version of MOSAIC refuses a stored connection
   with a field it doesn't know, and then can't list any. It's also the same for every connection, because
   they all use the API's identity.
-- **An AWS connection can still have an audience of its own.** It wins over the setting, and Entra's
-  token-exchange audience is refused there too.
+- **An AWS connection can still have an audience of its own.** It wins over the setting and is held to the
+  same rule, because any other address could belong to one of Azure's own services, and a token for one of
+  those mustn't leave Azure. It's checked when it's used and when someone saves a new one. A connection
+  stored with another value still loads, so the list of connections keeps working.
 - **The addresses are in the code.** A token or a signed request goes to `sts.googleapis.com`,
   `iamcredentials.googleapis.com` or `oauth2.googleapis.com`, each with one exact path, or to AWS STS in the
   connection's region. MOSAIC doesn't use an address from a stored file. A file that names any other is
