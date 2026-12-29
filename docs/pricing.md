@@ -241,7 +241,96 @@ without a cost. Claude Haiku 5.5 costs more for prompts over 100,000 tokens, whi
 an average. Credits, tax and the Priority Tier fee aren't in them.
 [ADR 0055](adr/0055-anthropic-billing-data.md) explains the choices.
 
+### Anthropic: let MOSAIC fetch a month
+
+Instead of someone running the script, MOSAIC's API can sign in to Anthropic itself and fetch the same figures, when you
+ask or once a month. It keeps no key. It's off until you set it up, and
+[the upload](#anthropic-export-a-month-and-upload-it) still works without it.
+
+> **This lets MOSAIC's API act as an administrator of your Anthropic organization.** Anthropic has no sign-in that can
+> only read usage and cost. The rule you create gives MOSAIC's API a short-lived token for the whole organization: its
+> members, workspaces and API keys. MOSAIC uses it for one thing only: to read the usage report and the cost report of
+> one workspace. To take the access away, archive the rule in the Claude Console.
+
+Whoever can run code as MOSAIC's API in Azure could get that token too. If that's more than you want to allow, use the
+upload.
+
+> **If MOSAIC's API runs in Azure Government, this leaves it.** The sign-in and the two reports go to Anthropic, a
+> commercial service outside Azure Government. What MOSAIC sends is a Microsoft Entra token, the connection's IDs and the
+> month it asks for, never a prompt. This hasn't been tested from there. **Check access** says so too. Register the issuer
+> with the [Azure Government address](model-endpoints.md#sign-in-to-anthropic-without-a-key).
+
+It has been tested only against stand-ins for Anthropic and Microsoft Entra. **There's no page for it in the console
+yet**, so for now an administrator sets it up through MOSAIC's API.
+
+**The identity that signs in is the API's own**: the system-assigned identity of the App Service that runs MOSAIC's API.
+It's the same one for a fetch you ask for and a scheduled one, and never a gateway's or one of MOSAIC's app
+registrations. Its object ID goes into the rule:
+
+```powershell
+az webapp identity show --resource-group <resource group> --name <API app> --query principalId --output tsv
+```
+
+**In Microsoft Entra**, create an app registration that stands for Anthropic, as for
+[a gateway](model-endpoints.md#sign-in-to-anthropic-without-a-key). You can use the same one.
+
+**In the Claude Console**, a person with the admin role does this. Anthropic doesn't let a program create such a rule.
+
+1. On the **Workload identity** page, choose **Connect workload** > **Microsoft Entra**, and pick version 2 as the token
+   issuer. If you did this for a gateway, use that issuer.
+2. Edit the issuer so that it accepts tokens that last 24 hours (`86400` seconds). An Azure identity's token lasts that
+   long, and the Console sets less.
+3. Create a service account with the **admin** role, and add it to the workspace.
+4. Create a rule for it with the `org:admin` scope and a token lifetime of 10 minutes. Match the application's client ID
+   as the audience, and the object ID above. **A rule that names no object ID would let every identity in your tenant
+   manage your Anthropic organization.**
+
+**In MOSAIC**, send the settings to `POST /api/v1/pricing/billing/anthropic-connections`. None of them is secret.
+
+```json
+{
+  "name": "Claude, production workspace",
+  "signIn": {
+    "organizationId": "<from the Organization page of the Claude Console>",
+    "ruleId": "fdrl_...",
+    "workspaceId": "wrkspc_...",
+    "entraAudience": "api://<application ID>"
+  },
+  "schedule": { "enabled": true, "dayOfMonth": 8 }
+}
+```
+
+| Then | Send |
+| --- | --- |
+| Check access | `POST .../anthropic-connections/<id>/check`. It signs in, asks each report for one row, and warns if the token lasts over an hour |
+| Fetch a month | `POST .../anthropic-connections/<id>/runs`, with `{"sourceMonth": "<YYYY-MM>"}` or nothing for the last complete month |
+| Change or remove it | `PATCH` or `DELETE .../anthropic-connections/<id>`. The organization and the workspace can't change: add a new connection for another one. Months it fetched stay. **Removing it doesn't archive the rule** |
+
+A fetched month appears in **Billing data** as a draft, with the same review, exclusions and comparison as an uploaded
+file. Nothing is published until you publish it.
+
+- **A rule is for billing or for gateways, never both.** MOSAIC refuses a connection whose rule an endpoint's gateways
+  sign in with, and an endpoint whose rule a connection uses. It checks again each time before it signs in. It can't see
+  a rule that something else uses.
+- **A token is used for one check or one fetch.** It stays in memory and is never stored, logged or shown. If it runs
+  out during a fetch, MOSAIC signs in once more and starts both reports again, and then gives up. So a month that takes
+  longer to read than a token lasts can't be fetched. Give the rule a longer token lifetime if that happens.
+- **A fetch is whole or nothing.** One you ask for has 150 seconds, because App Service ends a request after 230. A
+  scheduled one has 15 minutes. A connection runs one fetch at a time.
+- **The schedule is off until you turn it on.** It fetches on day 8, because Anthropic can correct a month for about
+  seven days. A month that's already in review or published isn't fetched again. If you fetch a month earlier, the
+  review says that it can still change.
+- **Only one workspace.** Add a connection for each. They can share a rule that covers those workspaces.
+
+**When sign-in fails**, MOSAIC gives the status and Anthropic's request ID. Anthropic never says why in its answer. The
+reason is on the **Workload identity** page, in the authentication history. The usual ones are the 24-hour setting, the
+wrong object ID, and an audience that doesn't match. `jti_reused` would mean that Anthropic takes each Entra token only
+once. MOSAIC can be given the same one for up to a day, so try again the next day.
+
 ### Connections and least privilege
+
+This section is about Azure, AWS and GCP. Anthropic has
+[no sign-in with less privilege](#anthropic-let-mosaic-fetch-a-month).
 
 MOSAIC **does not create exports, buckets, datasets, roles, trust relationships, or billing
 permissions**. An administrator provisions them first. Connections read billing data only; they
@@ -419,7 +508,7 @@ AWS/GCP SDK credential-discovery chain.
 ### Schedules, late data, and recovery
 
 - Each connection's monthly schedule is **off by default**. Enable it explicitly, choose day
-  1–28, time and IANA time zone (default day 3, 04:00 UTC). The serialized field is `timeUtc`,
+  1–28, time and IANA time zone (default day 3, or 8 for Anthropic, at 04:00 UTC). The serialized field is `timeUtc`,
   but the scheduler interprets it in `timeZone`; use UTC if you want UTC execution. The target is
   the preceding calendar month in that schedule's zone. If the local scheduled time falls
   before that month has ended in UTC, the worker waits until UTC month-end before starting it.

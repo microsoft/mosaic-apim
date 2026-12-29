@@ -607,8 +607,10 @@ returned owner, including a retained metadata-mutation owner where applicable. D
 with `confirmQuiesced:false` does not release the lock. Only an operator who stopped the original
 worker and confirmed every submitted ARM operation terminal may attest `confirmQuiesced:true`.
 Confirmed recovery may deliberately deny access; failed safe-state establishment remains
-unknown/locked. Refetch the publication and review a fresh plan before restoring access. The same
-ownership boundary applies to [pools](model-pools.md#publishing-and-ownership) and
+unknown/locked. A lock
+[whose run was never saved](access.md#a-lock-whose-run-was-never-saved) wrote nothing, so releasing
+it leaves access as it was. Refetch the publication and review a fresh plan before restoring access.
+The same ownership boundary applies to [pools](model-pools.md#publishing-and-ownership) and
 [MCP publications](publish-mcp-servers.md); never infer ownership from a resource's name.
 
 An image from before [ADR 0038](adr/0038-cost-center-attribution.md) refuses to load cost-center
@@ -700,6 +702,13 @@ An API from before [Bedrock key renewal](model-endpoints.md#renew-a-bedrock-key-
 its records and renews nothing. A key MOSAIC made works for 12 hours at most. After a downgrade, paste a
 key on each endpoint that had **Renew automatically** on. That API takes keys of up to 512 characters, so
 a short-term key made from an AWS role doesn't fit and a long-term key does.
+
+An API from before [MOSAIC's own sign-in to Anthropic for billing](pricing.md#anthropic-let-mosaic-fetch-a-month) never
+looks for those connections. So they don't stop its **Billing data** page from loading, and their schedules don't run.
+Months they fetched load like an uploaded file. The connections work again after the next upgrade. **The rule at
+Anthropic stays valid in the meantime**, so archive it if you don't plan to come back. That older API also doesn't check
+whether a new endpoint uses the same rule. This was a check of the source on 29 December 2026, not a rollback of a
+deployment.
 
 An API from before [ADR 0056](adr/0056-openai-without-a-key.md) refuses to load an OpenAI API endpoint that
 [signs in without a key](model-endpoints.md#sign-in-to-openai-without-a-key), and one such endpoint fails the

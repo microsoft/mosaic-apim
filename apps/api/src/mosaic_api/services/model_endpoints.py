@@ -10,7 +10,7 @@ Key Vault, where it keeps an API key an administrator gave it (ADR 0021).
 import asyncio
 import re
 from collections.abc import Awaitable, Callable, Sequence
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from itertools import count
@@ -175,6 +175,7 @@ from mosaic_api.repositories import (
     GatewayRepository,
     ModelEndpointRepository,
 )
+from mosaic_api.services.anthropic_rules import Saving, rule_lease
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.environments import load_environment_catalog
 from mosaic_api.services.model_access import (
@@ -479,6 +480,7 @@ class ModelEndpointService:
         key_store: KeyStore | None = None,
         connection_validator: ConnectionValidator | None = None,
         scanner_factory: ScannerFactory | None = None,
+        billing_rule_user: Callable[[str, str], Awaitable[str | None]] | None = None,
     ) -> None:
         self._repository = repository
         self._gateways = gateway_repository
@@ -500,6 +502,8 @@ class ModelEndpointService:
         self._vault_locator = vault_locator
         # Finds a vault through an endpoint's own Azure connection, as Azure Government needs.
         self._vault_locator_factory = vault_locator_factory
+        # Names the billing connection that signs in to Anthropic with a rule, if one does.
+        self._billing_rule_user = billing_rule_user
         # None where this deployment has no Key Vault of its own: an administrator then gives the
         # URI of a secret they stored, and MOSAIC refuses to take a key.
         self._key_store = key_store
@@ -1152,20 +1156,41 @@ class ModelEndpointService:
     ) -> ModelEndpoint:
         """Register the Anthropic API with the settings a gateway signs in with instead of a key."""
 
-        name = request.name or ANTHROPIC_LABEL
-        return await self._register_keyless(
-            actor,
-            request,
-            ModelEndpoint(
-                id=await self._id_for_name(actor, ModelProvider.ANTHROPIC, ANTHROPIC_LABEL, name),
-                tenant_id=actor.tenant_id,
-                name=name.strip(),
-                provider=ModelProvider.ANTHROPIC,
-                endpoint=AnyHttpUrl(ANTHROPIC_ORIGIN),
-                anthropic=stored_settings(request.anthropic),
-            ),
-            federation.gateways,
+        name = (request.name or "").strip() or ANTHROPIC_LABEL
+        async with rule_lease(self._gateways, actor.tenant_id) as saving:
+            await self._refuse_billing_rule(actor.tenant_id, federation)
+            return await self._register_keyless(
+                actor,
+                request,
+                ModelEndpoint(
+                    id=await self._id_for_name(
+                        actor, ModelProvider.ANTHROPIC, ANTHROPIC_LABEL, name
+                    ),
+                    tenant_id=actor.tenant_id,
+                    name=name,
+                    provider=ModelProvider.ANTHROPIC,
+                    endpoint=AnyHttpUrl(ANTHROPIC_ORIGIN),
+                    anthropic=stored_settings(request.anthropic),
+                ),
+                federation.gateways,
+                saving,
+            )
+
+    async def _refuse_billing_rule(self, tenant_id: str, federation: AnthropicFederation) -> None:
+        """A rule that can read billing figures can manage the whole Anthropic organization."""
+
+        name = (
+            await self._billing_rule_user(tenant_id, federation.rule_id)
+            if self._billing_rule_user is not None
+            else None
         )
+        if name is not None:
+            raise ConflictError(
+                f"The billing connection {name} signs in with this rule, which can manage the "
+                "whole Anthropic organization. A gateway must never have it. Create a rule for "
+                "this endpoint.",
+                details={"field": "anthropic.federation.ruleId", "reason": "ruleInUse"},
+            )
 
     async def _register_keyless_openai(
         self, actor: Actor, request: ModelEndpointCreate, settings: OpenAiSettings
@@ -1199,10 +1224,12 @@ class ModelEndpointService:
         request: ModelEndpointCreate,
         named: ModelEndpoint,
         gateways: Sequence[CoveredGateway],
+        saving: Saving = nullcontext,
     ) -> ModelEndpoint:
         """Save an endpoint only its ticked gateways can sign in to, with what was asked for it.
 
         There is no secret to store or read, and nothing to check until a gateway makes a call.
+        ``saving`` goes around the save, for a caller whose lease has to hold until it's done.
         """
 
         try:
@@ -1224,13 +1251,15 @@ class ModelEndpointService:
         await self._require_seen_identities(endpoint, gateways)
         endpoint = await self._apply_preflight(endpoint)
         if request.environment is None:
-            return await self._save_keyed(actor, endpoint, None)
+            async with saving():
+                return await self._save_keyed(actor, endpoint, None)
         async with scope_lease(self._gateways, actor.tenant_id, ENVIRONMENTS_SCOPE):
             catalog = await load_environment_catalog(self._environments, actor.tenant_id)
             _validate_environment_key(
                 {environment.key for environment in catalog.environments}, request.environment
             )
-            return await self._save_keyed(actor, endpoint, None)
+            async with saving():
+                return await self._save_keyed(actor, endpoint, None)
 
     @staticmethod
     def _sign_in_words(endpoint: ModelEndpoint) -> SignInWords:
@@ -1611,7 +1640,10 @@ class ModelEndpointService:
                     "Only an endpoint on the Anthropic API can require US processing.",
                     details={"id": endpoint.id, "provider": str(endpoint.provider)},
                 )
-            changes["anthropic"] = updated_settings(endpoint.anthropic, request.anthropic)
+            settings = updated_settings(endpoint.anthropic, request.anthropic)
+            if settings is not None and settings.federation is not None:
+                await self._refuse_billing_rule(endpoint.tenant_id, settings.federation)
+            changes["anthropic"] = settings
             if request.anthropic is not None and request.anthropic.gateways is not None:
                 await self._require_seen_identities(endpoint, request.anthropic.gateways)
         if "open_ai" in request.model_fields_set:

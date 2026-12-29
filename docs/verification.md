@@ -334,6 +334,17 @@ real month either. The first one has to show:
 - which prompt count a v2 gateway gives for a call that used Claude's cache: with the cached tokens, or without them;
 - whether 2% is the right margin for calling two figures the same.
 
+**MOSAIC's own sign-in for those figures** ([guide](pricing.md#anthropic-let-mosaic-fetch-a-month)) hasn't been run
+either. It needs an Anthropic organization and a rule with the `org:admin` scope. It calls no model. Only a real
+organization can show:
+
+- that Anthropic accepts the identity of MOSAIC's API, with the rule and the 24-hour issuer setting the guide describes;
+- that both reports accept the token it gives, and that its answer names the scope as `org:admin`. MOSAIC refuses a
+  token that names only other scopes;
+- whether it takes the same Entra token twice. Azure can give MOSAIC the same one for up to a day, so if it doesn't, a
+  second check or fetch that day fails;
+- that a busy workspace's month can be read within 150 seconds, or 15 minutes on a schedule.
+
 The Anthropic check needs an Anthropic organization with an issuer and a rule
 [set up for the gateway](model-endpoints.md#sign-in-to-anthropic-without-a-key), and calls that are billed.
 The gateway needs a system-assigned identity, and its access check has to be run again if that identity

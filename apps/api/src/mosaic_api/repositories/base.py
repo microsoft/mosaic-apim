@@ -5,6 +5,8 @@ from typing import Protocol
 from mosaic_api.appearance import AppearanceSettings
 from mosaic_api.bedrock_key_lifecycle import BedrockKeyRecord
 from mosaic_api.billing_pricing import (
+    AnthropicBillingConnection,
+    AnyBillingConnection,
     BillingAcquisitionRun,
     BillingConnection,
     BillingEvidenceChunk,
@@ -397,7 +399,18 @@ class GatewayRepository(Protocol):
 
     async def get_publish_plan(self, tenant_id: str, plan_id: str) -> PublishPlan | None: ...
 
+    async def create_publish_run(self, run: PublishRun) -> bool:
+        """Save the first record under a run's ID. False, with nothing saved, if there is one."""
+        ...
+
     async def save_publish_run(self, run: PublishRun) -> PublishRun: ...
+
+    async def replace_published(
+        self, record: Publication | McpPublication | ModelPool, audit_event: AuditEvent, *,
+        expected: Publication | McpPublication | ModelPool,
+    ) -> None:
+        """Save a publication or pool only if what's stored is still what was read, ``expected``."""
+        ...
 
     async def get_publish_run(self, tenant_id: str, run_id: str) -> PublishRun | None: ...
 
@@ -1030,16 +1043,24 @@ class PricingRepository(Protocol):
         self, tenant_id: str, connection_id: str
     ) -> BillingConnection | None: ...
 
-    async def create_billing_connection(
-        self, connection: BillingConnection, audit_event: AuditEvent
-    ) -> BillingConnection: ...
+    async def list_anthropic_billing_connections(
+        self, tenant_id: str
+    ) -> list[AnthropicBillingConnection]: ...
 
-    async def save_billing_connection(
-        self, connection: BillingConnection, audit_event: AuditEvent
-    ) -> BillingConnection: ...
+    async def get_anthropic_billing_connection(
+        self, tenant_id: str, connection_id: str
+    ) -> AnthropicBillingConnection | None: ...
+
+    async def create_billing_connection[C: AnyBillingConnection](
+        self, connection: C, audit_event: AuditEvent
+    ) -> C: ...
+
+    async def save_billing_connection[C: AnyBillingConnection](
+        self, connection: C, audit_event: AuditEvent
+    ) -> C: ...
 
     async def delete_billing_connection(
-        self, connection: BillingConnection, audit_event: AuditEvent
+        self, connection: AnyBillingConnection, audit_event: AuditEvent
     ) -> None: ...
 
     async def list_billing_runs(
