@@ -430,6 +430,36 @@ don't recognize an audience or a server's address, find out who registered it.
 MOSAIC also doesn't register Azure's own service endpoints as MCP servers, and no longer connects to one
 that was registered earlier. Unpublish and remove any you find.
 
+### Set the audience for reading AWS and Google bills
+
+This concerns you only if **Pricing > Billing data** has a connection to AWS or Google. Approved prices,
+uploads and Azure connections aren't affected.
+
+| Connection | After the upgrade |
+| --- | --- |
+| AWS, without a stored credential, and with **OIDC Audience** empty or set to `api://AzureADTokenExchange` | Stops fetching |
+| Google, without a stored credential, or with a stored `external_account` file that has no `subject_token` in it | Stops with a new message. This sign-in couldn't work before either |
+| Google, with a stored file that names a sign-in address other than Google's standard one, or another service account than the connection | Refused |
+| Any other | Works as before |
+
+**What you see:** **Check access** fails, and a fetch ends with the same message. It names
+`MOSAIC_BILLING_FEDERATION_AUDIENCE`, the connection's audience or the stored file. A scheduled fetch keeps the
+message on its run. It isn't tried again for that month, so fetch the month yourself afterward.
+
+**What to do** for AWS or Google without a stored key:
+
+1. Register an application in Microsoft Entra ID and set `MOSAIC_BILLING_FEDERATION_AUDIENCE` to its
+   application ID URI. [Pricing](pricing.md#connections-and-least-privilege) has the steps.
+2. In AWS, add that audience to the identity provider, and to the condition in the role's trust policy.
+   In Google, add it to the provider's allowed audiences. You can do this before the upgrade and keep the
+   old audience until it's done.
+3. Choose **Check access** on each connection. When it passes, remove the old audience in AWS.
+
+For a stored Google file, download it again from Google, or correct the address or the service account.
+
+MOSAIC stores nothing new for this, so going back to an earlier version needs no cleanup. An earlier version
+asks for the old audience again, so keep that one in AWS for as long as you may go back.
+
 ### Expect old notifications about runs
 
 In v0.1.0, v0.2.0 and v0.3.0, recovering an interrupted run could stop every later notification about

@@ -64,6 +64,9 @@
     },
     "teamsBotManagedIdentityResourceId": {
       "value": "${MOSAIC_TEAMS_BOT_MANAGED_IDENTITY_RESOURCE_ID=}"
+    },
+    "billingFederationAudience": {
+      "value": "${MOSAIC_BILLING_FEDERATION_AUDIENCE=}"
     }
   }
 }

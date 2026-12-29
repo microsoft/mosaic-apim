@@ -36,7 +36,11 @@ from mosaic_api.errors import (
     UpstreamNotFoundError,
     ValidationError,
 )
-from mosaic_api.integrations.mcp.credentials import EntraTokenProvider
+from mosaic_api.integrations.billing_sign_in import (
+    billing_entra_token,
+    configured_billing_audience,
+    refuse_entra_audience,
+)
 from mosaic_api.pricing import DeploymentFacts, PriceBook
 from mosaic_api.services.billing_ingestion import (
     DEFAULT_MAX_DECOMPRESSED_BYTES,
@@ -49,7 +53,6 @@ from mosaic_api.services.billing_ingestion import (
 )
 
 DEFAULT_AWS_REGION = "us-east-1"
-DEFAULT_AWS_OIDC_AUDIENCE = "api://AzureADTokenExchange"
 DEFAULT_STS_SESSION_NAME = "mosaic-billing-cur-reader"
 DEFAULT_STS_DURATION_SECONDS = 3600
 DEFAULT_MAX_REPORT_KEYS = 50
@@ -572,14 +575,16 @@ def _s3_permission_guidance(bucket: str, prefix: str, role_arn: str) -> str:
     )
 
 
-def _sts_permission_guidance(connection: BillingConnection) -> str:
+def _sts_permission_guidance(connection: BillingConnection, audience: str | None) -> str:
+    """What to check in AWS. ``audience`` is None for a stored token, which has its own."""
+
     role_arn = connection.aws_role_arn or "<aws-role-arn>"
-    audience = connection.aws_audience or DEFAULT_AWS_OIDC_AUDIENCE
+    expected = f"audience {audience!r}" if audience else "the audience of the stored token"
     bucket = connection.aws_cur_bucket or "<cur-bucket>"
     prefix = _normalize_cur_prefix(connection.aws_cur_prefix)
     return (
         f"AWS STS refused AssumeRoleWithWebIdentity for {role_arn}. Grant "
-        f"sts:AssumeRoleWithWebIdentity in the role trust policy for audience {audience!r}, "
+        f"sts:AssumeRoleWithWebIdentity in the role trust policy for {expected}, "
         f"plus s3:ListBucket on arn:aws:s3:::{bucket} and "
         f"s3:GetObject on arn:aws:s3:::{bucket}/{prefix + '/' if prefix else ''}*."
     )
@@ -642,6 +647,7 @@ class AwsBillingConnector(BillingConnector):
         *,
         azure_credential: AsyncTokenCredential | None = None,
         client: httpx.AsyncClient | None = None,
+        federation_audience: str | None = None,
         web_identity_token_provider: (
             Callable[..., Awaitable[str] | str] | None
         ) = None,
@@ -662,6 +668,7 @@ class AwsBillingConnector(BillingConnector):
             follow_redirects=False,
         )
         self._owns_client = client is None
+        self._federation_audience = federation_audience
         self._web_identity_token_provider = web_identity_token_provider
         self._session_credentials_provider = session_credentials_provider
         self._clock = clock
@@ -675,13 +682,22 @@ class AwsBillingConnector(BillingConnector):
         if self._owns_client:
             await self._client.aclose()
 
+    def _audience(self, connection: BillingConnection) -> str:
+        """What MOSAIC asks Entra for a token for: the connection's own audience, or the setting."""
+
+        own = (connection.aws_audience or "").strip()
+        if not own:
+            return configured_billing_audience(self._federation_audience, provider="AWS")
+        refuse_entra_audience(own, named="The connection's OIDC audience")
+        return own
+
     async def _resolve_web_identity_token(
         self,
         connection: BillingConnection,
         *,
         secret_value: str | None,
-    ) -> str:
-        audience = (connection.aws_audience or "").strip() or DEFAULT_AWS_OIDC_AUDIENCE
+    ) -> tuple[str, str | None]:
+        """The token to show AWS, and the audience MOSAIC asked for, if it asked for one."""
 
         if secret_value is not None and secret_value.strip():
             _reject_bedrock_runtime_key(secret_value)
@@ -704,9 +720,10 @@ class AwsBillingConnector(BillingConnector):
                         tok_val = parsed.get(key_name)
                         if isinstance(tok_val, str) and tok_val.strip():
                             _reject_bedrock_runtime_key(tok_val)
-                            return tok_val.strip()
-            return stripped
+                            return tok_val.strip(), None
+            return stripped, None
 
+        audience = self._audience(connection)
         if self._web_identity_token_provider is not None:
             sig = inspect.signature(self._web_identity_token_provider)
             if len(sig.parameters) >= 2:
@@ -720,12 +737,14 @@ class AwsBillingConnector(BillingConnector):
                     details={"audience": audience},
                 )
             _reject_bedrock_runtime_key(token)
-            return token.strip()
+            return token.strip(), audience
 
         if self._azure_credential is not None:
-            raw_token = await EntraTokenProvider(self._azure_credential).token_for(audience)
+            raw_token = await billing_entra_token(
+                self._azure_credential, audience, provider="AWS"
+            )
             _reject_bedrock_runtime_key(raw_token)
-            return raw_token.strip()
+            return raw_token, audience
 
         raise UpstreamAuthorizationError(
             f"No OIDC web identity token source is configured for AWS role "
@@ -791,7 +810,7 @@ class AwsBillingConnector(BillingConnector):
                         assumed_role_arn=connection.aws_role_arn,
                     )
 
-        web_token = await self._resolve_web_identity_token(
+        web_token, audience = await self._resolve_web_identity_token(
             connection, secret_value=secret_value
         )
         region = _resolve_aws_region(connection)
@@ -820,6 +839,7 @@ class AwsBillingConnector(BillingConnector):
                     "Content-Type": "application/x-www-form-urlencoded",
                     "Accept": "application/xml, application/json",
                 },
+                follow_redirects=False,
             )
         except httpx.HTTPError as exc:
             safe_reason = redact_aws_secrets(str(exc), secret_value, web_token)
@@ -828,10 +848,10 @@ class AwsBillingConnector(BillingConnector):
                 details={"roleArn": role_arn, "reason": safe_reason},
             ) from exc
 
-        if response.status_code >= 400:
+        if response.status_code != 200:
             err_code, err_msg = _parse_s3_error(response)
             safe_err_msg = redact_aws_secrets(err_msg, secret_value, web_token)
-            guidance = _sts_permission_guidance(connection)
+            guidance = _sts_permission_guidance(connection, audience)
             raise UpstreamAuthorizationError(
                 f"{guidance} (AWS STS {err_code}: {safe_err_msg})",
                 details={
@@ -1786,7 +1806,6 @@ class AwsBillingConnector(BillingConnector):
 
 __all__ = [
     "COST_EXPLORER_UNSUPPORTED_NOTE",
-    "DEFAULT_AWS_OIDC_AUDIENCE",
     "DEFAULT_AWS_REGION",
     "DEFAULT_MAX_REPORT_KEYS",
     "AwsBillingConnector",
