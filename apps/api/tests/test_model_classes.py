@@ -3,7 +3,7 @@
 import ast
 import asyncio
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -13,7 +13,7 @@ from azure.cosmos.aio import CosmosClient
 from conftest import reviewed_unpublish
 from fastapi.testclient import TestClient
 from mosaic_api.config import Settings
-from mosaic_api.domain import ModelApi, utc_now
+from mosaic_api.domain import ModelApi
 from mosaic_api.errors import ConflictError, ValidationError
 from mosaic_api.main import create_app
 from mosaic_api.model_classes import (
@@ -47,10 +47,14 @@ CLASSES = [
 ]
 MODEL = {"kind": "modelApi", "id": "gpt"}
 POOLED = {"kind": "poolModel", "id": "shared", "scope_id": "pool-a"}
+# When the desk's models were made, and when one was made again. Both are before any class is given.
+MADE = datetime(2026, 12, 1, 9, 30, 0, 123456, tzinfo=UTC)
+REMADE = datetime(2026, 12, 2, 9, 30, 0, 123456, tzinfo=UTC)
 
 
-def choice(resource: dict[str, Any], key: str) -> dict[str, Any]:
-    return {"resource": resource, "class_key": key}
+def choice(resource: dict[str, Any], key: str, made: datetime = MADE) -> dict[str, Any]:
+    chosen = {"resource": resource, "class_key": key}
+    return chosen | ({"model_created_at": made} if resource["kind"] == "modelApi" else {})
 
 
 def rules(*assignments: dict[str, Any], classes: Any = CLASSES, **values: Any) -> dict[str, Any]:
@@ -67,6 +71,7 @@ def rules(*assignments: dict[str, Any], classes: Any = CLASSES, **values: Any) -
         (rules(classes=[{"key": "s" * 33, "label": "Small"}]), "pattern"),
         (rules(classes=[{"key": "small", "label": " \n "}]), "printable"),
         (rules(classes=[{"key": "small", "label": "x" * 81}]), "80"),
+        (rules(classes=[{**CLASSES[1], "description": "\x07"}]), "printable"),
         (rules(classes=[CLASSES[1], CLASSES[1]]), "its own key"),
         (
             rules(classes=[CLASSES[1], {"key": "tiny", "label": "SMALL"}]),
@@ -79,6 +84,9 @@ def rules(*assignments: dict[str, Any], classes: Any = CLASSES, **values: Any) -
         # Otherwise one model could be named twice and hold two classes.
         (rules(choice({**MODEL, "scope_id": "elsewhere"}, "small")), "scopeId"),
         (rules(choice(MODEL, "small") | {"set_by": "someone-else"}), "Extra inputs"),
+        # Without it, nothing says which of two models under one ID is meant.
+        (rules({"resource": MODEL, "class_key": "small"}), "needs modelCreatedAt"),
+        (rules(choice(POOLED, "small") | {"model_created_at": MADE}), "needs modelCreatedAt"),
     ],
 )
 def test_what_may_not_be_saved(values: dict[str, Any], message: str) -> None:
@@ -128,8 +136,19 @@ class Desk:
                 display_name=name,
                 path=name,
                 publication_id=f"publication-{name}",
+                created_at=MADE,
             ),
             audit(),
+        )
+
+    async def replace(self, name: str) -> None:
+        """Remove the model and publish another under its name, which has the same ID."""
+
+        old = await self.gateways.get_model_api(TENANT, name)
+        assert old is not None
+        await self.gateways.delete_model_api(old, audit())
+        await self.gateways.save_model_api(
+            old.model_copy(update={"created_at": REMADE}), audit()
         )
 
     async def open(self) -> "Desk":
@@ -207,6 +226,15 @@ async def test_a_class_is_read_back_for_the_exact_model_only(desk: Desk) -> None
     assert held(view) == {("shared", "pool-a"): "small", ("shared", "pool-b"): "frontier"}
     assert held(await desk.service.get(ACTOR)) == held(view)
     assert {item.set_by for item in view.assignments} == {ACTOR.object_id}
+
+
+async def test_what_is_read_as_json_can_be_sent_back_exactly(desk: Desk) -> None:
+    await desk.save(choice(MODEL, "small"), choice(POOLED, "frontier"))
+    seen = (await desk.service.get(ACTOR)).model_dump(mode="json", by_alias=True)
+    for item in seen["assignments"]:
+        del item["setBy"], item["setAt"]
+    view = await desk.service.save(ACTOR, ModelClassSettingsUpdate.model_validate(seen))
+    assert view.revision == seen["revision"] and len(desk.audits()) == 1
 
 
 async def test_nobody_sees_or_names_another_tenants_models(desk: Desk) -> None:
@@ -309,13 +337,51 @@ async def test_a_new_model_under_an_old_ones_id_starts_without_a_class(desk: Des
     """A model's ID comes from its gateway and API name, so publishing again brings it back."""
 
     await desk.save(choice(MODEL, "small"))
-    old = await desk.gateways.get_model_api(TENANT, "gpt")
-    assert old is not None
-    await desk.gateways.delete_model_api(old, audit())
-    await desk.gateways.save_model_api(
-        old.model_copy(update={"created_at": utc_now() + timedelta(milliseconds=1)}), audit()
-    )
+    await desk.replace("gpt")
     assert (await desk.service.get(ACTOR)).assignments == []
+    # It can be given one, by naming the new model.
+    view = await desk.save(choice(MODEL, "frontier", REMADE))
+    assert held(view) == {("gpt", None): "frontier"}
+    assert view.assignments[0].model_created_at == REMADE
+
+
+@pytest.mark.parametrize("had_a_class", [False, True])
+async def test_a_save_written_before_a_model_was_replaced_is_refused(
+    desk: Desk, had_a_class: bool
+) -> None:
+    """The classes didn't change, so the revision alone can't tell."""
+
+    if had_a_class:
+        await desk.save(choice(MODEL, "small"))
+    before = await desk.service.get(ACTOR)
+    await desk.replace("gpt")
+    with pytest.raises(ConflictError) as refused:
+        await desk.save(choice(MODEL, "small"), revision=before.revision)
+    assert refused.value.details["reason"] == "modelReplaced"
+    after = await desk.service.get(ACTOR)
+    assert after.revision == before.revision and after.assignments == []
+    assert len(desk.audits()) == had_a_class
+
+
+async def test_a_model_replaced_while_its_class_is_saved_does_not_get_it(desk: Desk) -> None:
+    """The save read the first model, and the second was there before the save was written."""
+
+    read = desk.gateways.list_model_apis
+    replaced: list[str] = []
+
+    async def then_replaced(tenant_id: str, **values: Any) -> list[ModelApi]:
+        found = await read(tenant_id, **values)
+        if not replaced:
+            replaced.append("gpt")
+            assert desk.audits() == []
+            await desk.replace("gpt")
+        return found
+
+    update = ModelClassSettingsUpdate.model_validate(rules(choice(MODEL, "small"), revision=None))
+    desk.gateways.list_model_apis = then_replaced  # type: ignore[method-assign]
+    view = await desk.service.save(ACTOR, update)
+    assert replaced and len(desk.audits()) == 1
+    assert view.assignments == [] and (await desk.service.get(ACTOR)).assignments == []
 
 
 async def test_unpublishing_keeps_a_class_and_removing_the_model_ends_it() -> None:
@@ -324,10 +390,10 @@ async def test_unpublishing_keeps_a_class_and_removing_the_model_ends_it() -> No
     await harness.govern()
     await harness.apply()
     classes = ModelClassService(harness.cost_center_records, gateway_repository=harness.gateways)
-    model = {"kind": "modelApi", "id": harness.model_id}
-    await classes.save(
-        PUBLISHER, ModelClassSettingsUpdate.model_validate(rules(choice(model, "small")))
-    )
+    model = await harness.gateways.get_model_api(PUBLISHER.tenant_id, harness.model_id)
+    assert model is not None
+    chosen = choice({"kind": "modelApi", "id": model.id}, "small", model.created_at)
+    await classes.save(PUBLISHER, ModelClassSettingsUpdate.model_validate(rules(chosen)))
     grants_before = harness.entitlements.entitlements.copy()
     await reviewed_unpublish(harness.service, PUBLISHER, harness.publication_id)
     await harness.service.wait_for_idle()
@@ -528,10 +594,14 @@ def test_the_routes_round_trip_and_refuse_a_stale_save() -> None:
         assert [item["key"] for item in saved["classes"]] == ["frontier", "standard"]
         assert ok(admin.get(route)) == saved
         assert admin.put(route, json=body).status_code == 409
-        unknown = {**body, "revision": saved["revision"], "assignments": [
-            {"resource": {"kind": "modelApi", "id": "gone"}, "classKey": "frontier"}
-        ]}
-        assert admin.put(route, json=unknown).status_code == 422
+        gone = {
+            "resource": {"kind": "modelApi", "id": "gone"},
+            "classKey": "frontier",
+            "modelCreatedAt": MADE.isoformat(),
+        }
+        unknown = {**body, "revision": saved["revision"], "assignments": [gone]}
+        refused = admin.put(route, json=unknown)
+        assert refused.status_code == 422 and "unknownModel" in refused.text
         assert ok(admin.get(route)) == saved
 
 

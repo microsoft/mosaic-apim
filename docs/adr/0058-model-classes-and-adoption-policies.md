@@ -35,10 +35,15 @@ describes a call and decides nothing. A class will decide something.
   classes are read, and dropped from the record by the next save. Unpublishing isn't removal: MOSAIC keeps the
   model, so it keeps its class.
 - **A new model doesn't inherit a class with an ID.** A model API's ID comes from its gateway and name, so
-  publishing again after a removal brings the same ID back. A class given before the new record was made doesn't
-  count. A pool keeps no such time for its models, so one that's taken out of a pool and put back under the same
-  name gets its class back, unless classes were saved in between. Pools have to settle this before a rule can
-  act on their models.
+  publishing again after a removal brings the same ID back. So each class is kept with the creation time of the
+  model it was given to, and counts only while the model there now has exactly that time.
+- **A caller says which model they mean.** Every model API in a save carries that model's `createdAt`, as the caller
+  read it. If the model there now has another, the save is refused and nothing changes. The revision can't catch
+  this, because replacing a model doesn't change the classes. The time is on the model and on each class that's
+  read, so a refused caller only has to read again.
+- **Pool models aren't covered.** A pool keeps no creation time for its models, so one that's taken out of a pool and
+  put back under the same name gets its class back, unless classes were saved in between. Pools have to settle this
+  before a rule can act on their models.
 - Every save has one audit entry, with class keys, models and who saved. It leaves out the names and descriptions
   people typed.
 

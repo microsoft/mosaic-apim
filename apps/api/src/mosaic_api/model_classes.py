@@ -31,20 +31,29 @@ class ModelClass(MosaicModel):
     label: str = Field(min_length=1, max_length=80)
     description: str | None = Field(default=None, max_length=300)
 
-    @field_validator("label")
+    @field_validator("label", "description")
     @classmethod
-    def readable(cls, value: str) -> str:
-        name = " ".join(value.split())
-        if not name or not name.isprintable():
-            raise ValueError("A class's name must be printable text")
-        return name
+    def readable(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        text = " ".join(value.split())
+        if not text or not text.isprintable():
+            raise ValueError("A class's name and description must be printable text")
+        return text
 
 
 class ModelClassChoice(MosaicModel):
-    """The one class of one exact model, named as grants and limits name it."""
+    """The one class of one exact model, named as grants and limits name it.
+
+    A model API's ID comes from its gateway and name, so a model that's removed and published again
+    has the ID of the one before. When its record was made tells the two apart. A pool keeps no such
+    time for its models.
+    """
 
     resource: EntitlementResource
     class_key: str = Field(pattern=CLASS_KEY_PATTERN)
+    # The model API's own ``createdAt``, as it was read. Kept with the class, and compared exactly.
+    model_created_at: datetime | None = None
 
     @model_validator(mode="after")
     def names_a_model(self) -> Self:
@@ -55,6 +64,13 @@ class ModelClassChoice(MosaicModel):
             raise ValueError("A class is given to an exact model API or pool model")
         if self.resource.kind == EntitlementResourceKind.MODEL_API and self.resource.scope_id:
             raise ValueError("Only a pool model uses scopeId")
+        if (self.resource.kind == EntitlementResourceKind.MODEL_API) != (
+            self.model_created_at is not None
+        ):
+            raise ValueError(
+                "A model API's class needs modelCreatedAt, the model's own createdAt. A pool "
+                "model has none"
+            )
         return self
 
     @property

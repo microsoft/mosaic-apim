@@ -95,6 +95,15 @@ class ModelClassService:
                         "resource": choice.resource.model_dump(mode="json", by_alias=True),
                     },
                 )
+            if choice.model_created_at != models[choice.place]:
+                raise ConflictError(
+                    "One of these models was removed and published again since you read it. "
+                    "Reload, and choose its class again.",
+                    details={
+                        "reason": "modelReplaced",
+                        "resource": choice.resource.model_dump(mode="json", by_alias=True),
+                    },
+                )
         before = saved or ModelClassSettings(
             id=model_class_settings_id(actor.tenant_id), tenant_id=actor.tenant_id
         )
@@ -119,6 +128,7 @@ class ModelClassService:
             else ModelClassAssignment(
                 resource=choice.resource,
                 class_key=choice.class_key,
+                model_created_at=models[choice.place],
                 set_by=actor.object_id,
                 set_at=now,
             )
@@ -156,17 +166,10 @@ def _changed() -> ConflictError:
 
 
 def _current(models: dict[Place, datetime | None]) -> Callable[[ModelClassAssignment], bool]:
-    """Whether the model that was classified is still the one its ID names.
-
-    A model API's ID comes from its gateway and name, so a new one can take a removed one's ID. It
-    was made after the class was given, so it has none. A pool keeps no such time for its models.
-    """
+    """Whether the model that was classified is still the one its ID names, by when it was made."""
 
     def check(item: ModelClassAssignment) -> bool:
-        if item.place not in models:
-            return False
-        made = models[item.place]
-        return made is None or made <= item.set_at
+        return item.place in models and item.model_created_at == models[item.place]
 
     return check
 

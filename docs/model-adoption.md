@@ -43,20 +43,28 @@ and redo your change. Before the first save, `revision` is `null`.
     { "key": "small", "label": "Small", "description": "Cheap and quick" }
   ],
   "assignments": [
-    { "resource": { "kind": "modelApi", "id": "modelApi_example" }, "classKey": "small" }
+    {
+      "resource": { "kind": "modelApi", "id": "modelApi_example" },
+      "classKey": "small",
+      "modelCreatedAt": "2026-12-01T09:30:00.123456Z"
+    }
   ]
 }
 ```
 
 - A `key` is up to 32 lowercase letters, digits and dashes, and starts with a letter. It can't be changed later,
   but the `label` can.
-- For a pool's model, use `"kind": "poolModel"` with the pool's ID as `scopeId`.
+- `modelCreatedAt` is the model's own `createdAt`, from `GET /model-apis` or from the class you read. A model that's
+  removed and published again has the same ID as before, and this says which one you mean. Copy the text exactly:
+  JavaScript's `Date` drops the last digits.
+- For a pool's model, use `"kind": "poolModel"` with the pool's ID as `scopeId`, and leave out `modelCreatedAt`.
 - Leave out `setBy` and `setAt`. MOSAIC fills them in.
 
 | Answer | `reason` | What to do |
 | --- | --- | --- |
 | `409` | `modelClassesChanged` | Read again, then redo your change |
 | `409` | `classInUse` | Take the class off its models first. `models` says how many have it |
+| `409` | `modelReplaced` | The model was removed and published again since you read it. Read the models again, then choose its class |
 | `422` | `unknownModel` | The model no longer exists. Read the models again |
 
 Each save that changes something adds one audit entry, `modelClasses.updated`, under the resource type
