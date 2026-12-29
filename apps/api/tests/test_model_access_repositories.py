@@ -1,5 +1,6 @@
 """Lock, credential-audit, and approval guarantees are identical in memory and Cosmos."""
 
+from collections.abc import AsyncIterator
 from copy import deepcopy
 from typing import Any, cast
 
@@ -111,6 +112,21 @@ class Container:
             self.items[key] = {**document, "ownerId": "new-owner", "_etag": "new-etag"}
             self.replace_on_read = False
         return document
+
+    async def query_items(
+        self, *, query: str, parameters: list[dict[str, Any]], partition_key: str
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Only the query that lists one type of record. Any other is refused, not guessed at."""
+
+        if query != "SELECT * FROM c WHERE c.tenantId = @tenantId AND c.entityType = @entityType":
+            raise NotImplementedError(query)
+        values = {item["name"]: item["value"] for item in parameters}
+        for (partition, _), document in list(self.items.items()):
+            if (
+                partition == partition_key == values["@tenantId"]
+                and document["entityType"] == values["@entityType"]
+            ):
+                yield deepcopy(document)
 
     async def replace_item(
         self, *, item: str, body: dict[str, Any], **kwargs: Any
