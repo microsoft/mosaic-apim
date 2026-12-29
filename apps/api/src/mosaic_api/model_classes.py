@@ -26,6 +26,26 @@ MAX_ASSIGNMENTS = 2000
 CLASS_KEY_PATTERN = r"^[a-z][a-z0-9-]{0,31}$"
 
 
+def readable(value: str) -> str:
+    """Text on one line that prints, as people's names for things here must be."""
+
+    text = " ".join(value.split())
+    if not text or not text.isprintable():
+        raise ValueError("Names and descriptions must be printable text")
+    return text
+
+
+def exact_model(resource: EntitlementResource) -> EntitlementResource:
+    if resource.kind not in {
+        EntitlementResourceKind.MODEL_API,
+        EntitlementResourceKind.POOL_MODEL,
+    }:
+        raise ValueError("Name an exact model API or pool model")
+    if resource.kind == EntitlementResourceKind.MODEL_API and resource.scope_id:
+        raise ValueError("Only a pool model uses scopeId")
+    return resource
+
+
 class ModelClass(MosaicModel):
     key: str = Field(pattern=CLASS_KEY_PATTERN)
     label: str = Field(min_length=1, max_length=80)
@@ -33,13 +53,8 @@ class ModelClass(MosaicModel):
 
     @field_validator("label", "description")
     @classmethod
-    def readable(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        text = " ".join(value.split())
-        if not text or not text.isprintable():
-            raise ValueError("A class's name and description must be printable text")
-        return text
+    def printable(cls, value: str | None) -> str | None:
+        return None if value is None else readable(value)
 
 
 class ModelClassChoice(MosaicModel):
@@ -55,15 +70,10 @@ class ModelClassChoice(MosaicModel):
     # The model API's own ``createdAt``, as it was read. Kept with the class, and compared exactly.
     model_created_at: datetime | None = None
 
+    _exact_model = field_validator("resource")(exact_model)
+
     @model_validator(mode="after")
-    def names_a_model(self) -> Self:
-        if self.resource.kind not in {
-            EntitlementResourceKind.MODEL_API,
-            EntitlementResourceKind.POOL_MODEL,
-        }:
-            raise ValueError("A class is given to an exact model API or pool model")
-        if self.resource.kind == EntitlementResourceKind.MODEL_API and self.resource.scope_id:
-            raise ValueError("Only a pool model uses scopeId")
+    def names_when_it_was_made(self) -> Self:
         if (self.resource.kind == EntitlementResourceKind.MODEL_API) != (
             self.model_created_at is not None
         ):
