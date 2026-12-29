@@ -1,14 +1,22 @@
-# Classify models
+# Classify models and write rules for new ones
 
 [Documentation](README.md) | [MOSAIC](../README.md)
 
-This guide is for administrators. A **class** is a label you give a model, such as Frontier or Small.
+This guide is for administrators. A **class** is a label you give a model, such as Frontier or Small. A **rule** says
+what a cost center wants done with a new model of a class, such as "add new small models with our usual limits".
 
 > [!IMPORTANT]
-> **A class does nothing yet.** It changes nobody's access, no limit, no price, no report and no gateway. It's
-> the first part of letting a cost center say what should happen when a new model is published, such as "add new
-> small models with our usual limits". The rest isn't built, and there's no page for classes yet, only the API.
+> **Nothing acts on classes or rules yet.** You can save them, and preview what your rules would do. No model is
+> added to a cost center, and nobody's access, no limit and no gateway changes, even when a cost center's rules are
+> on. There's no page for any of this yet, only the API.
 > [ADR 0058](adr/0058-model-classes-and-adoption-policies.md) says what's planned.
+
+- [How classes work](#how-classes-work)
+- [Decide what rules may do](#decide-what-rules-may-do)
+- [Write a cost center's rules](#write-a-cost-centers-rules)
+- [Preview them](#preview-them)
+- [API for classes](#api-for-classes)
+- [API for rules](#api-for-rules)
 
 ## How classes work
 
@@ -18,12 +26,64 @@ This guide is for administrators. A **class** is a label you give a model, such 
 - A model in a [pool](model-pools.md) has a class of its own, even if another pool offers the same model.
 - MCP servers and APIs don't have classes.
 - You can't remove a class while a model still has it. Give those models another class, or none, and save. Then
-  remove it.
+  remove it. You can't remove one that a cost center's rules or the bounds name either.
 - Unpublishing a model keeps its class. Removing the model from MOSAIC doesn't: if you publish it again, give it a
   class again. The exception is a model you take out of a pool and put back under the same name. It can get its old
   class back, so check it.
 
-## API
+## Decide what rules may do
+
+**Bounds** are the most any rule may do. Until you set them, no rule can be saved.
+
+| Bound | Starts as |
+| --- | --- |
+| **Classes:** for each, whether a rule may add its models or only hold them for approval | None listed, so none can be adopted |
+| **Automatic access:** whether a rule may give a model to every member at once | Not allowed |
+| **Production gateways:** whether a rule may add a model there without asking | Not allowed |
+| **Highest limits** for each person, and for everyone together | No ceiling |
+| **Price** per million tokens, and the most the pooled quota could cost in a month | No ceiling |
+| **A pooled monthly quota** and **a budget for the cost center** | Both required |
+| **How many models** a rule may add without asking, in any 30 days | 3 |
+
+- If you set a ceiling, each rule has to set that limit. No limit counts as too high.
+- Quotas are compared by the month. 1,000 tokens a day counts as 31,000, and 1,000 an hour as 744,000.
+- You can give one cost center bounds of its own. They can only be stricter than yours, never looser. If you tighten
+  yours later, the stricter of the two always counts.
+
+## Write a cost center's rules
+
+A rule has a name, the classes it covers, and optionally the providers. It then says:
+
+- **Add or hold:** add the model without asking, or hold it for someone to approve.
+- **Access:** members ask for the model, or all of them get it. In General there's no choice, because anyone can
+  already ask for any model there, so a rule only sets the limits.
+- **Limits:** the ones you write, or a copy of the cost center's limits on another model, as they are when the rule
+  runs.
+
+Rules are read in order and the first that matches is the only one used. A model without a class matches none. A rule
+never changes a model the cost center already has settings for, and that includes Not available.
+
+You can't save a rule that goes past the bounds. Turning a cost center's rules on needs a confirmation.
+
+## Preview them
+
+The preview goes through the models you publish now and says what your rules would do with each if it were new. It
+reads prices, budgets and gateways, and changes nothing. It leaves out models in pools, and counts those without a
+class.
+
+| Each model has | Meaning |
+| --- | --- |
+| `decision` | What would happen as things are set now. While this is off, that's always nothing |
+| `whenOn` | What would happen with everything turned on, and why |
+
+| Outcome | Meaning |
+| --- | --- |
+| `add` | It would be added without asking |
+| `hold` | It would wait for someone to approve it. The reasons say why |
+| `blocked` | It couldn't be added, even by approving it, until the reason is fixed |
+| `nothing` | No rule covers it, or the cost center already has it |
+
+## API for classes
 
 Both routes need the administrator role.
 
@@ -65,7 +125,63 @@ and redo your change. Before the first save, `revision` is `null`.
 | `409` | `modelClassesChanged` | Read again, then redo your change |
 | `409` | `classInUse` | Take the class off its models first. `models` says how many have it |
 | `409` | `modelReplaced` | The model was removed and published again since you read it. Read the models again, then choose its class |
+| `409` | `classInRules` | Change the rules or bounds that name the class first |
 | `422` | `unknownModel` | The model no longer exists. Read the models again |
 
 Each save that changes something adds one audit entry, `modelClasses.updated`, under the resource type
 `modelAdoption`. It lists class keys and models, not the names and descriptions you typed.
+
+## API for rules
+
+Routes are under `/api/v1/model-adoption` and need the administrator role.
+
+| Route | Use |
+| --- | --- |
+| `GET`, `PUT /settings` | The bounds, each cost center's own, and the switches |
+| `GET /policies` | Every cost center's rules |
+| `GET`, `PUT`, `DELETE /policies/{costCenterId}` | One cost center's rules |
+| `POST /policies/{costCenterId}/preview` | What the rules you send would do now. Saves nothing |
+
+A save sends the `expectedRevision` you read. Settings start at `0`, and a cost center without rules has none, so
+leave it out. To delete, send it as `?expected_revision=`.
+
+```json
+{
+  "expectedRevision": 1,
+  "enabled": true,
+  "enableConfirmed": true,
+  "rules": [
+    {
+      "name": "Small models",
+      "classes": ["small"],
+      "mode": "add",
+      "access": "requestOnly",
+      "limits": { "kind": "copy", "resource": { "kind": "modelApi", "id": "modelApi_example" } }
+    },
+    {
+      "name": "Everything else",
+      "classes": ["frontier", "standard"],
+      "mode": "hold",
+      "access": "requestOnly",
+      "limits": {
+        "kind": "explicit",
+        "person": { "tokensPerMinute": 20000 },
+        "pool": { "monthlyTokens": 50000000 }
+      }
+    }
+  ]
+}
+```
+
+| Answer | `reason` | Meaning |
+| --- | --- | --- |
+| `409` | `notBuilt` | `enabled`, `automationEnabled` and `contactsMayWrite` in the settings can't be turned on yet |
+| `409` | `adoptionSettingsChanged`, `adoptionPolicyChanged` | Someone saved since you read it. Read again, then redo your change |
+| `422` | `outsideBounds` | `problems` lists each rule and what it goes past |
+| `422` | `looserThanTenant` | A cost center's own bounds ask for more than yours allow. `fields` says which |
+| `422` | `confirmationRequired` | Send `enableConfirmed` to save rules that are on |
+| `422` | `ruleAccess` | A rule in General has an `access`, or one elsewhere has none |
+| `422` | `unknownClass`, `unknownCostCenter` | It names something that no longer exists |
+
+Every save and removal adds an audit entry under the resource type `modelAdoption`, with the rules or bounds but not
+the names you gave your rules.

@@ -87,6 +87,7 @@ from mosaic_api.integrations.teams import (
     WorkflowEndpointPolicy,
 )
 from mosaic_api.mcp_publishing_api import mcp_publishing_router
+from mosaic_api.model_adoption_api import model_adoption_router
 from mosaic_api.model_classes_api import model_classes_router
 from mosaic_api.model_deployments_api import model_deployments_router
 from mosaic_api.model_lifecycle_api import model_lifecycle_router
@@ -139,11 +140,14 @@ from mosaic_api.repositories import (
     UsageRollupRepository,
 )
 from mosaic_api.repositories.cosmos_approvals import CosmosApprovalRepository
+from mosaic_api.repositories.cosmos_model_adoption import CosmosModelAdoptionRepository
 from mosaic_api.repositories.cosmos_model_onboarding import CosmosModelOnboardingRepository
 from mosaic_api.repositories.cosmos_notifications import CosmosNotificationRepository
 from mosaic_api.repositories.memory_approvals import InMemoryApprovalRepository
+from mosaic_api.repositories.memory_model_adoption import InMemoryModelAdoptionRepository
 from mosaic_api.repositories.memory_model_onboarding import InMemoryModelOnboardingRepository
 from mosaic_api.repositories.memory_notifications import InMemoryNotificationRepository
+from mosaic_api.repositories.model_adoption import ModelAdoptionRepository
 from mosaic_api.repositories.model_onboarding import ModelOnboardingRepository
 from mosaic_api.repositories.notifications import NotificationPersistence
 from mosaic_api.services import (
@@ -187,6 +191,7 @@ from mosaic_api.services.feature_readiness import (
 )
 from mosaic_api.services.mcp_endpoints import build_mcp_client_factory
 from mosaic_api.services.mcp_publishing import McpPublishingService
+from mosaic_api.services.model_adoption import ModelAdoptionService
 from mosaic_api.services.model_advisor import ModelAdvisorService
 from mosaic_api.services.model_classes import ModelClassService
 from mosaic_api.services.model_deployments import ModelDeploymentService
@@ -287,6 +292,7 @@ def create_app(
         notification_events: dict[tuple[str, str], NotificationEvent] = {}
         notification_repository: NotificationPersistence
         onboarding_repository: ModelOnboardingRepository
+        adoption_repository: ModelAdoptionRepository
         operation_source: NotificationRunSource
         retention_probes: tuple[CapabilityProbe, ...] = ()
         if app_settings.repository_backend is RepositoryBackend.MEMORY:
@@ -314,6 +320,7 @@ def create_app(
                 events=notification_events,
                 audit_events=repository.audit_events,
             )
+            adoption_repository = InMemoryModelAdoptionRepository()
             onboarding_repository = InMemoryModelOnboardingRepository(
                 notification_events=notification_events
             )
@@ -326,6 +333,13 @@ def create_app(
         else:
             cosmos_client = CosmosClient(str(app_settings.cosmos_endpoint), credential=credential)
             approval_repository = CosmosApprovalRepository(
+                cosmos_client,
+                app_settings.cosmos_database,
+                app_settings.cosmos_desired_state_container,
+                app_settings.cosmos_audit_events_container,
+                owns_client=False,
+            )
+            adoption_repository = CosmosModelAdoptionRepository(
                 cosmos_client,
                 app_settings.cosmos_database,
                 app_settings.cosmos_desired_state_container,
@@ -802,7 +816,9 @@ def create_app(
             cost_center_repository, gateway_repository=gateway_repository
         )
         app.state.model_class_service = ModelClassService(
-            cost_center_repository, gateway_repository=gateway_repository
+            cost_center_repository,
+            gateway_repository=gateway_repository,
+            adoption_repository=adoption_repository,
         )
         app.state.cost_center_request_service = CostCenterRequestService(
             entitlement_repository,
@@ -988,6 +1004,18 @@ def create_app(
             publishing=publishing_service,
             pools=model_pool_service,
             hosting_verified=app_settings.scheduled_workers_always_on,
+        )
+        app.state.model_adoption_repository = adoption_repository
+        app.state.model_adoption_service = ModelAdoptionService(
+            adoption_repository,
+            centers=cost_center_repository,
+            classes=app.state.model_class_service,
+            gateways=gateway_repository,
+            environments=environment_repository,
+            budgets=budget_repository,
+            pricing=pricing_service,
+            entitlements=entitlement_service,
+            always_running=app_settings.scheduled_workers_always_on,
         )
         app.state.model_onboarding_repository = onboarding_repository
         app.state.model_onboarding_service = model_onboarding_service
@@ -1703,6 +1731,7 @@ def create_app(
     app.include_router(cost_centers_router)
     app.include_router(tags_router)
     app.include_router(model_classes_router)
+    app.include_router(model_adoption_router)
     app.include_router(governed_apis_router)
     app.include_router(portal_cost_centers_router)
     app.include_router(cost_center_requests_router)

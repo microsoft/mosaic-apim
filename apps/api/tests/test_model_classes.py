@@ -31,6 +31,7 @@ from mosaic_api.repositories import (
     InMemoryGatewayRepository,
 )
 from mosaic_api.repositories.cosmos_cost_centers import CosmosCostCenterRepository
+from mosaic_api.repositories.memory_model_adoption import InMemoryModelAdoptionRepository
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.model_classes import ModelClassService
 from pydantic import ValidationError as ModelValidationError
@@ -124,7 +125,10 @@ class Desk:
             )
         )
         self.gateways = InMemoryGatewayRepository()
-        self.service = ModelClassService(self.records, gateway_repository=self.gateways)
+        self.adoption = InMemoryModelAdoptionRepository()
+        self.service = ModelClassService(
+            self.records, gateway_repository=self.gateways, adoption_repository=self.adoption
+        )
 
     async def publish(self, name: str, tenant: str = TENANT) -> ModelApi:
         return await self.gateways.save_model_api(
@@ -389,7 +393,11 @@ async def test_unpublishing_keeps_a_class_and_removing_the_model_ends_it() -> No
     await harness.setup()
     await harness.govern()
     await harness.apply()
-    classes = ModelClassService(harness.cost_center_records, gateway_repository=harness.gateways)
+    classes = ModelClassService(
+        harness.cost_center_records,
+        gateway_repository=harness.gateways,
+        adoption_repository=InMemoryModelAdoptionRepository(),
+    )
     model = await harness.gateways.get_model_api(PUBLISHER.tenant_id, harness.model_id)
     assert model is not None
     chosen = choice({"kind": "modelApi", "id": model.id}, "small", model.created_at)
@@ -443,6 +451,28 @@ async def test_saving_what_is_already_there_writes_nothing(desk: Desk) -> None:
     assert len(desk.audits()) == 1
 
 
+async def test_a_save_that_changes_nothing_is_refused_if_another_landed_meanwhile(
+    desk: Desk,
+) -> None:
+    """Its answer would show the other save's classes as if they were what was sent."""
+
+    revision = (await desk.save(choice(MODEL, "small"))).revision
+    read = desk.gateways.list_model_apis
+    landed: list[bool] = []
+
+    async def another_lands(tenant_id: str, **values: Any) -> list[ModelApi]:
+        if not landed:
+            landed.append(True)
+            await desk.save(choice(MODEL, "frontier"))
+        return await read(tenant_id, **values)
+
+    same = ModelClassSettingsUpdate.model_validate(rules(choice(MODEL, "small"), revision=revision))
+    desk.gateways.list_model_apis = another_lands  # type: ignore[method-assign]
+    with pytest.raises(ConflictError) as refused:
+        await desk.service.save(ACTOR, same)
+    assert refused.value.details["reason"] == "modelClassesChanged"
+
+
 async def test_who_set_a_class_stays_until_the_class_changes(desk: Desk) -> None:
     before = (await desk.save(choice(MODEL, "small"))).assignments[0]
     second = Actor(tenant_id=TENANT, object_id="admin-2")
@@ -483,8 +513,36 @@ async def test_classes_are_one_conditional_document_with_its_audit_event(backend
         assert document["entityType"] == "modelClassSettings"
 
 
-def _queries(source: str) -> Iterator[tuple[str, str, str]]:
-    """Each Cosmos query in a module: its function, what it queries, and that function's text."""
+def _names_a_type(query: ast.expr | None, method: ast.AST) -> bool:
+    """Whether a query's text always names the type it reads, whichever way it was put together.
+
+    Text that is added together names one if any part does. A variable does only if everything it
+    is set to does, so one branch can't answer for another. Anything else isn't known to.
+    """
+
+    if isinstance(query, ast.Constant):
+        return isinstance(query.value, str) and "c.entityType =" in query.value
+    if isinstance(query, ast.JoinedStr):
+        return any(_names_a_type(part, method) for part in query.values)
+    if isinstance(query, ast.FormattedValue):
+        return _names_a_type(query.value, method)
+    if isinstance(query, ast.BinOp) and isinstance(query.op, ast.Add):
+        return _names_a_type(query.left, method) or _names_a_type(query.right, method)
+    if isinstance(query, ast.IfExp):
+        return _names_a_type(query.body, method) and _names_a_type(query.orelse, method)
+    if isinstance(query, ast.Name):
+        values = [
+            node.value
+            for node in ast.walk(method)
+            if isinstance(node, ast.Assign)
+            and any(isinstance(item, ast.Name) and item.id == query.id for item in node.targets)
+        ]
+        return bool(values) and all(_names_a_type(value, method) for value in values)
+    return False
+
+
+def _queries(source: str) -> Iterator[tuple[str, str, bool]]:
+    """Each Cosmos query in a module: its method, what it queries, and whether it names a type."""
 
     for node in ast.parse(source).body:
         if not isinstance(node, ast.ClassDef):
@@ -492,17 +550,43 @@ def _queries(source: str) -> Iterator[tuple[str, str, str]]:
         for method in node.body:
             if not isinstance(method, ast.FunctionDef | ast.AsyncFunctionDef):
                 continue
-            text = " ".join(
-                item.value
-                for item in ast.walk(method)
-                if isinstance(item, ast.Constant) and isinstance(item.value, str)
-            )
             for call in ast.walk(method):
                 if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute):
                     if call.func.attr == "query_items":
-                        yield method.name, ast.unparse(call.func.value), text
+                        query = next((it.value for it in call.keywords if it.arg == "query"), None)
+                        yield (
+                            method.name,
+                            ast.unparse(call.func.value),
+                            _names_a_type(query, method),
+                        )
                     # These read every document in a partition, whatever its type.
                     assert call.func.attr not in {"read_all_items", "query_items_change_feed"}
+
+
+def test_each_query_is_checked_on_its_own() -> None:
+    source = '''
+class Repository:
+    async def two(self):
+        typed = "SELECT * FROM c WHERE c.entityType = @type"
+        self._desired.query_items(query=typed + " ORDER BY c.id")
+        self._desired.query_items(query="SELECT * FROM c WHERE c.tenantId = @tenant")
+
+    async def branches(self, every):
+        if every:
+            query = "SELECT * FROM c"
+        else:
+            query = "SELECT * FROM c WHERE c.entityType = @type"
+        self._desired.query_items(query=query)
+
+    async def unknown(self, query):
+        self._desired.query_items(query=query)
+'''
+    assert [(name, typed) for name, _, typed in _queries(source)] == [
+        ("two", True),
+        ("two", False),
+        ("branches", False),
+        ("unknown", False),
+    ]
 
 
 def test_no_query_of_desired_state_reads_every_type_of_document() -> None:
@@ -515,9 +599,9 @@ def test_no_query_of_desired_state_reads_every_type_of_document() -> None:
     desired: dict[str, list[str]] = {}
     others: set[str] = set()
     for path in sorted(Path(repositories.__file__).parent.glob("cosmos*.py")):
-        for method, target, text in _queries(path.read_text(encoding="utf-8")):
+        for method, target, typed in _queries(path.read_text(encoding="utf-8")):
             if target in {"self._desired", "container"}:
-                assert "c.entityType =" in text, f"{path.name}: {method} names no type"
+                assert typed, f"{path.name}: {method} has a query that names no type"
                 desired.setdefault(path.stem, []).append(method)
             else:
                 others.add(target)
