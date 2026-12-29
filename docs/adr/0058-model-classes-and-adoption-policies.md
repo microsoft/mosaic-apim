@@ -1,0 +1,122 @@
+# ADR 0058: Model classes, and cost centers that adopt new models by rule
+
+**Status:** Accepted. **Only model classes are built, and nothing uses one yet.** See [what's built](#whats-built).
+
+**Builds on:** [ADR 0022](0022-cost-centers.md) and [ADR 0030](0030-entra-backed-cost-centers.md), whose
+access modes and limits a rule fills in; [ADR 0040](0040-cost-center-contacts.md), whose contacts may write
+rules; and [ADR 0042](0042-model-catalog-watcher-and-onboarding-policies.md), which ends where this starts.
+
+## Context
+
+Publishing a model in MOSAIC gives nobody access. Someone opens each cost center, adds the model and sets its
+limits. [#210](https://github.com/microsoft/mosaic-apim/issues/210) asks for cost centers to say ahead of time
+what should happen: "add a new small model with our usual limits, and hold a new frontier model for approval".
+
+Adding a model lets people spend money. So a rule has to do only what someone agreed to, once, and stop when it
+isn't sure. A rule also needs a way to say "small" or "frontier", which MOSAIC doesn't have.
+
+## Decision
+
+### A class is one label on one model
+
+An administrator keeps a list of classes and gives a model at most one of them. A model is an exact model API or
+one pool's model, named as grants and limits name it. **A model without a class matches no rule.**
+
+**Classes are a record of their own, not [tags](0048-tags-from-token-claims.md).** ADR 0048 promises that a tag
+describes a call and decides nothing. A class will decide something.
+
+- One record per tenant holds up to 20 classes and the class of up to 2,000 models. A save replaces it over the
+  revision that was read, so the second of two saves is refused.
+- A tenant starts from frontier, standard, small, reasoning, embedding and image. No model has a class until
+  someone gives it one.
+- **A class that a model still has can't be removed**, not even in the save that takes it off the model. Someone
+  moves the models first, so none loses its class unnoticed.
+- **A model that no longer exists** is treated as tags treat one. It's refused in a save, left out when the
+  classes are read, and dropped from the record by the next save. Unpublishing isn't removal: MOSAIC keeps the
+  model, so it keeps its class.
+- **A new model doesn't inherit a class with an ID.** A model API's ID comes from its gateway and name, so
+  publishing again after a removal brings the same ID back. A class given before the new record was made doesn't
+  count. A pool keeps no such time for its models, so one that's taken out of a pool and put back under the same
+  name gets its class back, unless classes were saved in between. Pools have to settle this before a rule can
+  act on their models.
+- Every save has one audit entry, with class keys, models and who saved. It leaves out the names and descriptions
+  people typed.
+
+Only administrators can read or change classes. Opening the read to anyone else, such as a cost center's
+contacts, is for the slice that needs it.
+
+### A rule starts where onboarding ends
+
+An onboarding plan ends when the model is published. That publication then raises one event of its own, and each
+cost center makes at most one decision about it: add the model, hold it, or leave it. Neither side writes the
+other's records, so no event has two plans.
+
+- A cost center has one list of rules, in order, and the first that matches counts.
+- A rule only ever adds a model: an access mode and limits, through the same checks as an administrator adding it
+  by hand. It never overwrites what someone set, and never changes a model the cost center already has.
+- Two switches start off, as in ADR 0042: one to look for new models at all, one to add without asking.
+- An administrator sets **bounds**, which are checked when a rule is saved, when it runs, when a held model is
+  approved, and again before each write.
+
+### What the maintainer chose
+
+Each choice was shown as two options side by side, with a recommendation. The question was "Go with the outlined
+option on all four (A1, B2, C1, D1)?" The answer, on 29 December 2026, was **"Yes, all four"**.
+
+| | Chosen | Not chosen |
+| --- | --- | --- |
+| A1 | A person gives each new model its class, with a suggestion shown | A rule gives it. This comes later, and starts off |
+| B2 | Administrators and the cost center's own contacts write its rules, inside the bounds, behind a switch that starts off | Only administrators write rules |
+| C1 | Only models published after the feature is turned on count as new | Rules also run on models that were already published |
+| D1 | A rule prepares the access, and an administrator still applies it to the gateway | MOSAIC applies it by itself |
+
+### Defaults the maintainer can still overrule
+
+These were described to the maintainer as what would be settled without an objection. There was none, but they
+weren't approved one by one.
+
+1. Classes are their own record, not tags.
+2. The bounds cover which classes may be held or added, whether a rule may choose Automatic access, the highest
+   limits, a required monthly quota, price and monthly cost, a required budget, how many adds in 30 days, and
+   production.
+3. A held model waits where approvals already are, for the cost center's contacts and for administrators.
+4. In General, a rule sets the new model's default limits, because General already lets anyone ask for any model.
+5. Contacts and administrators are told, with the kinds of notification that exist. MOSAIC keeps no list of a
+   cost center's members, so they aren't told one by one.
+6. Page designs are chosen once for each page, showing the finished feature.
+
+## What's built
+
+| Slice | | Built |
+| --- | --- | --- |
+| 1 | Model classes, API only | **Yes** |
+| 2 | Model classes in the console | No |
+| 3 | Rules, bounds and switches, with a preview. Nothing runs | No |
+| 4 | New models are noticed and held, and administrators approve | No |
+| 5 | Rules and held models in the console | No |
+| 6 | Adding without asking | No |
+| 7 | Contacts write rules and approve, API only | No |
+| 8 | The same in the portal | No |
+| 9 | Rules that give a class | No |
+
+## Consequences
+
+- A class changes nothing today: no access, limit, price, report or gateway.
+- An older version never reads the record, so going back needs no preparation. See
+  [upgrades](../upgrades.md#preserve-ownership-and-handle-non-downgradable-state).
+- That holds only while every query of `desired-state` names the type of record it reads. A test checks each one.
+- A later slice that needs a new kind of notification would make going back harder, as onboarding's did. A test
+  lists the kinds there are, so adding one is a decision.
+
+## Alternatives considered
+
+- **A tag that's set aside for classes.** It would give reports by class for free. Rejected for the promise above,
+  and because a tag can be used in 500 places at most.
+- **A field on each model.** Rejected: an older version refuses a stored model with a field it doesn't know, and
+  one refused model fails the whole list.
+- **Several classes for one model.** Rejected for now: a model that's both small and reasoning would match two
+  rules, and which one counts would be hard to see.
+- **Take a class off its models when it's removed.** Rejected: many models could lose their class in one save that
+  looks like tidying up.
+- **An extra step in the onboarding plan.** Rejected: models published by hand would be left out, and an older
+  version refuses a stored plan with a step it doesn't know.
