@@ -6,7 +6,7 @@ import json
 from collections.abc import AsyncIterator, Iterable
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import structlog
 
@@ -41,6 +41,7 @@ from mosaic_api.domain import (
     Publication,
     PublicationStatus,
     PublishedResourceKind,
+    PublishRun,
     TokenEnforcement,
     model_access_subscription_name,
     new_id,
@@ -71,6 +72,40 @@ OUTLAST_LEASE_ATTEMPTS = 36
 
 def local_mutation_active(owner_id: str) -> bool:
     return owner_id in _LOCAL_MUTATIONS
+
+
+# What recovery says about a lock that an apply or an unpublish took and saved no run for.
+NO_SAVED_RUN = (
+    "This lock was taken for an apply or an unpublish, and no run was saved for it. Nothing was "
+    "written to API Management. MOSAIC can't tell whether its process is still running. Confirm "
+    "that it has stopped before you release the lock."
+)
+_RECORD_IDS = {"model": "publication_", "mcp": "mcpPublication_", "pool": "modelPool_"}
+
+
+def taken_for_a_run(owner_id: str) -> bool:
+    return owner_id.startswith("publishrun_")
+
+
+def has_no_run(
+    owner_id: str, saved: PublishRun | None, target: Literal["model", "mcp", "pool"],
+    target_id: str, *, on_record: bool,
+) -> bool:
+    """Whether a lock's owner left no run to recover, so recovery only has to let go of the lock.
+
+    Every run is saved before anything is written to API Management. ``on_record`` says whether the
+    publication or pool still exists. Without it, its ID has to show that it was of this kind.
+    """
+
+    if not owner_id.startswith("mutation_") and not taken_for_a_run(owner_id):
+        return False
+    if saved is not None:
+        # Letting go leaves a record without a plan. It's there while the lock still is if that
+        # recovery died in between.
+        return not saved.plan_id and saved.target == target and saved.publication_id == target_id
+    if not taken_for_a_run(owner_id):
+        return True
+    return on_record or target_id.startswith(_RECORD_IDS[target])
 
 
 def gateway_mutation_scope(gateway_id: str) -> str:

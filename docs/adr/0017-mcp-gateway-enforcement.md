@@ -263,6 +263,8 @@ ownership recording, adding operations and last-user deletion, including across 
 Another MCP writer on the gateway is refused while the lock is held; retry after the first finishes.
 An interrupted writer retains both locks until explicit recovery confirms it has stopped and
 establishes denial. Recovery also acquires the gateway lock for interrupted pre-upgrade runs.
+A writer that stopped before it saved its run wrote nothing, so recovery then releases both locks once
+an operator confirms that it has stopped, and leaves access as it was.
 
 If someone adds an unrecorded operation to the shared API, unpublish keeps the API to avoid removing
 their operation. Once the last publication drops its reference, MOSAIC no longer has ownership

@@ -196,6 +196,7 @@ from mosaic_api.services.cost_centers import load_book
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.environments import load_environment_catalog
 from mosaic_api.services.model_access import (
+    NO_SAVED_RUN,
     cost_center_intent,
     custom_grant_supported,
     denied_access_snapshot,
@@ -204,10 +205,12 @@ from mosaic_api.services.model_access import (
     entitlement_intent_digest,
     environment_guard,
     grant_key_display_name,
+    has_no_run,
     leaves_callers,
     local_mutation_active,
     publication_lock,
     safe_access_snapshot,
+    taken_for_a_run,
 )
 from mosaic_api.services.policy_capabilities import (
     deployment_policy_capabilities,
@@ -2925,6 +2928,8 @@ class PublishingService:
             _require_covered_gateway(latest, gateway)
             openai_federation.require_reviewed_sign_in(publication, latest)
         run = self._claim(actor, publication, plan, owner)
+        # If an operator released this lock meanwhile, stop before anything is saved.
+        await self._assert_lock(publication, run)
         await self._repository.save_publish_run(run)
         await self._mark_applying(publication, run.id)
         resource = gateway.arm_resource()
@@ -3020,6 +3025,8 @@ class PublishingService:
                 publication, self._client_factory(gateway.arm_resource()),
                 await require_runtime(self._repository, gateway, publication.runtime_target),
             )
+        # If an operator released this lock meanwhile, stop before anything is saved.
+        await self._assert_lock(publication, run)
         await self._repository.save_publish_run(run)
         await self._mark_applying(publication, run.id)
         self._spawn(self._run_unpublish(publication, gateway, plan, run))
@@ -4969,7 +4976,10 @@ class PublishingService:
             raise ConflictError("Recovery must name the exact run holding this publication's lock")
         publication = await self._repository.get_publication(actor.tenant_id, target_id)
         run = await self._repository.get_publish_run(actor.tenant_id, run_id)
-        if run is None and run_id.startswith("mutation_"):
+        if has_no_run(
+            run_id, run, "model", target_id, on_record=publication is not None
+        ):
+            unsaved = taken_for_a_run(run_id)
             diagnostic = PublishRun(
                 id=run_id,
                 tenant_id=actor.tenant_id,
@@ -4980,6 +4990,7 @@ class PublishingService:
                 actor_object_id=actor.object_id,
                 status=PublishRunStatus.INTERRUPTED,
                 errors=[
+                    NO_SAVED_RUN if unsaved else
                     "Retained mutation or credential-read lock; process liveness is unknown. "
                     "No ARM apply was admitted. Confirm the original process is stopped before "
                     "releasing this lock."
@@ -4989,6 +5000,10 @@ class PublishingService:
                 return diagnostic
             if local_mutation_active(run_id):
                 raise ConflictError("This process still has an active desired-state mutation")
+            if unsaved and target_id in self._active:
+                raise ConflictError(
+                    "This process still has an active writer. Stop it before attempting recovery."
+                )
             if publication:
                 await self._repository.save_publication(
                     publication.model_copy(
@@ -4998,7 +5013,12 @@ class PublishingService:
                             "updated_at": utc_now(),
                         }
                     ),
-                    self._audit(actor, "publication.mutationRecovered", target_id),
+                    self._audit(
+                        actor,
+                        "publication.unsavedRunRecovered" if unsaved
+                        else "publication.mutationRecovered",
+                        target_id,
+                    ),
                 )
             diagnostic.completed_at = utc_now()
             await self._repository.save_publish_run(diagnostic)
