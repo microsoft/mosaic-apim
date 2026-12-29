@@ -51,6 +51,7 @@ from mosaic_api.domain import (
 )
 from mosaic_api.environments import EnvironmentCatalog, EnvironmentUsage
 from mosaic_api.governed_apis import GovernedApi
+from mosaic_api.model_classes import ModelClassSettings
 from mosaic_api.model_deployments import ModelDeploymentPlan, ModelDeploymentRun
 from mosaic_api.model_lifecycle import (
     DeletedLists,
@@ -1205,6 +1206,14 @@ class CostCenterRepository(Protocol):
         self, settings: TagSettings, audit_event: AuditEvent
     ) -> TagSettings:
         """Create the tenant's tags, or replace the version that was read."""
+        ...
+
+    async def get_model_class_settings(self, tenant_id: str) -> ModelClassSettings | None: ...
+
+    async def save_model_class_settings(
+        self, settings: ModelClassSettings, audit_event: AuditEvent
+    ) -> ModelClassSettings:
+        """Create the tenant's model classes, or replace the version that was read."""
         ...
 
 
