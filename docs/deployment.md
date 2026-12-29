@@ -228,6 +228,9 @@ federation first; MOSAIC does not create billing infrastructure or grant itself 
   `MOSAIC_BILLING_REFRESH_INTERVAL_SECONDS=300` run polling and per-connection opted-in monthly
   schedules. Keep at least one API replica awake, use durable Cosmos state, and set
   `MOSAIC_SCHEDULED_WORKERS_ALWAYS_ON=true` only when actual hosting guarantees it.
+- To read AWS or Google bills without a stored key, set `MOSAIC_BILLING_FEDERATION_AUDIENCE`
+  (`billing_federation_audience` in Terraform) to the application ID URI of an app registration you
+  make for it. Provisioning doesn't make one. Empty by default, and then the API has no such setting.
 - The worker prepares **drafts only**. Review normalized evidence, exclusions, deployment
   bindings and effective date before **Publish rates**. The UTC approval date is the default;
   backdating can change reported spend and budget blocking at the next budget check.

@@ -119,6 +119,9 @@ param teamsBotSecretReference string = ''
 @description('Existing user-assigned bot identity to attach to the API host for managedIdentity OAuth.')
 param teamsBotManagedIdentityResourceId string = ''
 
+@description('Optional application ID URI the API asks Entra for a token for to read AWS or Google billing data without a stored key. Creates no app registration.')
+param billingFederationAudience string = ''
+
 // `azd up` resolves parameters before it runs the preprovision hook, and prompts for any without a
 // default. The hook sets these values, so they default to empty and are checked here instead.
 var missingIdentityHint = 'is empty: the azd preprovision hook did not set it. Run "azd hooks run preprovision", then "azd provision". Without azd, pass the value yourself.'
@@ -423,6 +426,13 @@ module apiApp './modules/web-app.bicep' = {
   name: 'apiApp'
   params: {
     appSettings: apiAppSettings
+    // Added only when it's set, so a deployment that doesn't use it keeps the settings it has.
+    optionalAppSettings: empty(billingFederationAudience) ? [] : [
+      {
+        name: 'MOSAIC_BILLING_FEDERATION_AUDIENCE'
+        value: billingFederationAudience
+      }
+    ]
     userAssignedIdentityResourceIds: teamsBotAuthMode == 'managedIdentity' && !empty(teamsBotManagedIdentityResourceId) ? [teamsBotManagedIdentityResourceId] : []
     azdServiceName: 'api'
     containerImage: apiPlaceholderImage
