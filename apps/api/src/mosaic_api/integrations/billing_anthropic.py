@@ -22,10 +22,13 @@ from typing import Any
 
 import httpx
 
-from mosaic_api.billing_pricing import BillingUsageCategory, parse_source_month
+from mosaic_api.billing_pricing import (
+    MOSAIC_TEMPLATE_SCHEMA_VERSION,
+    BillingUsageCategory,
+    parse_source_month,
+)
 from mosaic_api.errors import UpstreamError, ValidationError
 from mosaic_api.integrations.anthropic import ANTHROPIC_CLOUD, ANTHROPIC_ORIGIN
-from mosaic_api.services.billing_ingestion import MOSAIC_TEMPLATE_SCHEMA_VERSION
 
 _REPORTS = f"{ANTHROPIC_ORIGIN}/v1/organizations/analytics"
 _HEADERS = {
@@ -58,6 +61,9 @@ _OTHER_CHARGES = {
     "code_execution": "Code execution. It's billed for its time, not for tokens.",
     "session_usage": "Managed agent sessions. They're billed for their time, not for tokens.",
 }
+# Then the kind Anthropic named. One of tokens ends in "tokens", and any other in "charge".
+_NEW_KIND = "MOSAIC has no price for Anthropic's "
+_NO_CHARGE = "Anthropic reported these tokens without a cost."
 
 _COLUMNS = (
     "schema_version",
@@ -300,7 +306,9 @@ def _lines(usage: Sequence[Mapping[str, Any]], cost: Sequence[Mapping[str, Any]]
                 raise UpstreamError("Anthropic's cost report isn't in US dollars.")
             kind = group["cost_type"] or "unnamed"
             if kind == _TOKENS:
-                kind = group["token_type"] or "unnamed token"
+                kind = group["token_type"] or "unnamed"
+                if kind not in _CATEGORIES:
+                    kind = f"{kind} tokens"
             total = costs[_combination(group), kind]
             total.charged += _dollars(amounts["amount"])
             total.at_list_price += _dollars(amounts["list_amount"])
@@ -350,22 +358,39 @@ def _why_left_out(of: Combination, kind: str, tokens: int, charged: Decimal) -> 
     if kind in _OTHER_CHARGES:
         return _OTHER_CHARGES[kind]
     if kind not in _CATEGORIES:
-        return f"MOSAIC has no price for Anthropic's {kind} charge."
+        return f"{_NEW_KIND}{kind}." if kind.endswith(" tokens") else f"{_NEW_KIND}{kind} charge."
     if of.model is None:
         return "Anthropic didn't say which model these tokens are for."
+    # Before what makes a price another one, or the row would be added to rows that have tokens.
+    if charged > 0 and not tokens:
+        return "Anthropic reported this cost without tokens."
     if of.service_tier == "priority":
         return "Priority Tier. A commitment covers these tokens, and its fee isn't in the figures."
+    # Also before that, or a missing charge would pass for another price.
+    if charged <= 0:
+        return _NO_CHARGE
     if of.service_tier != "standard":
         return f"Service tier {of.service_tier or 'not given'}. A price is for the standard tier."
     if of.speed not in {None, "standard"}:
         return f"The {of.speed} speed has its own price, and MOSAIC can't tell its calls apart."
     if of.context_window not in {None, "0-200k"}:
         return "Prompts over 200,000 tokens. MOSAIC can't tell them from shorter ones."
-    if charged <= 0:
-        return "Anthropic reported these tokens without a cost."
-    if not tokens:
-        return "Anthropic reported this cost without tokens."
     return None
+
+
+def not_for_tokens(left_out: str | None) -> bool:
+    """Whether a line was left out because its charge is for something else, such as a search."""
+
+    reason = left_out or ""
+    return reason in _OTHER_CHARGES.values() or (
+        reason.startswith(_NEW_KIND) and reason.endswith(" charge.")
+    )
+
+
+def no_charge(left_out: str | None) -> bool:
+    """Whether a line was left out because Anthropic gave its tokens and no charge for them."""
+
+    return left_out == _NO_CHARGE
 
 
 def template_csv(figures: MonthFigures) -> str:

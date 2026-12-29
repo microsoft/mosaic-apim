@@ -26,6 +26,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from io import BytesIO, StringIO
 from typing import Any, Literal, cast
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
@@ -91,9 +92,11 @@ from mosaic_api.domain import (
     AccessRequestApproval,
     AccessRequestCreate,
     AccessRequestState,
+    ApiShape,
     AuditEvent,
     CatalogEntryUpdate,
     CognitiveServicesResourceId,
+    DeclaredDeploymentCreate,
     DirectoryObject,
     Entitlement,
     EntitlementCreate,
@@ -117,6 +120,7 @@ from mosaic_api.domain import (
     ModelApiCatalogUpdate,
     ModelCatalogSummaryUpdate,
     ModelEndpointCreate,
+    ModelProvider,
     PrincipalCreate,
     PrincipalKind,
     Publication,
@@ -150,6 +154,12 @@ from mosaic_api.integrations.apim import ApimClient, ApimWriter, ArmClient
 from mosaic_api.integrations.apim.credentials import ApimCredentialClient, ApimKeyManager
 from mosaic_api.integrations.apim.model_apis import CURATED_SHAPE_VERSION, default_names
 from mosaic_api.integrations.bedrock_list_source import BedrockListSource
+from mosaic_api.integrations.billing_anthropic import (
+    Combination,
+    Line,
+    MonthFigures,
+    template_csv,
+)
 from mosaic_api.integrations.email import EmailAccessResult, EmailMessage, EmailSendResult
 from mosaic_api.integrations.graph import DirectoryPhoto, FakeGroupManagement
 from mosaic_api.integrations.graph.fake import FakeDirectoryLookup
@@ -265,9 +275,10 @@ from mosaic_api.services.tags import TagService
 from mosaic_api.services.teams import TeamsChannelDispatcher, TeamsPersonalDispatcher, TeamsService
 from mosaic_api.services.telemetry import TelemetryService, member_host
 from mosaic_api.services.usage import RollupUsageSource
-from mosaic_api.services.usage_rollup import UsageRollupService
+from mosaic_api.services.usage_rollup import UsageRollupService, summary_items
 from mosaic_api.signed_prices import MIN_KEY_BITS, PriceRelease, key_id, packaged_release
 from mosaic_api.tags import TagDefinition, TagSettingsUpdate
+from mosaic_api.usage_telemetry import UsageMetrics, UsageSummaryEntry
 from PIL import Image, ImageDraw
 from pydantic import SecretStr
 
@@ -4078,6 +4089,306 @@ async def seed_billing(services: DemoServices, estate: Estate, tenant_id: str) -
     )
 
 
+@dataclass(frozen=True)
+class ClaudeMonth:
+    """One fictional model's month: Anthropic's figures, and what the demo's gateways measured.
+
+    Tokens are in millions. ``price`` is what MOSAIC holds, per million input and output tokens.
+    """
+
+    model: str
+    reported: tuple[tuple[str, float, float], ...]
+    # Calls, prompt tokens and output tokens on Contoso AI Gateway. None without an endpoint.
+    measured: tuple[int, float, float] | None
+    price: tuple[float, float] | None = None
+    us: bool = False
+    # Calls through Contoso AI Dev Gateway, whose tier counts no tokens for Claude.
+    uncounted_calls: int = 0
+    # The same as ``reported``, for batches and for prompts over 200,000 tokens.
+    batches: tuple[tuple[str, float, float], ...] = ()
+    long_prompts: tuple[tuple[str, float, float], ...] = ()
+    # What Anthropic charged for output without saying how many tokens it was.
+    uncounted_usd: float = 0
+    # The same as ``measured``, from the daily figures, where the month's total is behind them.
+    by_day: tuple[int, float, float] | None = None
+
+
+CLAUDE_INPUT, CLAUDE_OUTPUT = "uncached_input_tokens", "output_tokens"
+# One model for each thing the comparison can say, so its picture shows how each one reads.
+CLAUDE_MONTH = (
+    ClaudeMonth(
+        "claude-opus-5-6",
+        ((CLAUDE_INPUT, 18.4, 73.60), (CLAUDE_OUTPUT, 3.2, 64.00)),
+        (9_870, 12.1, 2.1),
+        (4, 20),
+    ),
+    ClaudeMonth(
+        "claude-sonnet-4-6",
+        ((CLAUDE_INPUT, 9.0, 27.00), (CLAUDE_OUTPUT, 1.2, 18.00)),
+        (7_410, 14.3, 1.9),
+        (3, 15),
+    ),
+    ClaudeMonth(
+        "claude-fable-5-2", ((CLAUDE_INPUT, 1.2, 9.60), (CLAUDE_OUTPUT, 0.2, 8.00)), None
+    ),
+    ClaudeMonth(
+        "claude-haiku-4-5",
+        ((CLAUDE_INPUT, 22.0, 22.00), (CLAUDE_OUTPUT, 3.0, 15.00)),
+        (31_600, 21.9, 2.99),
+        (1, 5),
+        batches=((CLAUDE_INPUT, 40.0, 20.00), (CLAUDE_OUTPUT, 5.0, 12.50)),
+    ),
+    ClaudeMonth(
+        "claude-sonnet-5-5",
+        (
+            (CLAUDE_INPUT, 6.0, 12.00),
+            ("cache_read_input_tokens", 22.0, 2.20),
+            ("cache_creation.ephemeral_5m_input_tokens", 2.0, 5.00),
+            (CLAUDE_OUTPUT, 4.0, 40.00),
+        ),
+        (14_300, 30.0, 4.0),
+        (2, 10),
+    ),
+    ClaudeMonth(
+        "claude-haiku-5-5",
+        ((CLAUDE_INPUT, 120.0, 13.20), (CLAUDE_OUTPUT, 18.0, 9.90)),
+        (212_400, 119.6, 17.96),
+        (0.1, 0.5),
+        us=True,
+    ),
+    ClaudeMonth(
+        "claude-opus-5",
+        ((CLAUDE_INPUT, 8.0, 40.00), (CLAUDE_OUTPUT, 1.1, 27.50)),
+        (2_260, 11.0, 1.1),
+        (5, 25),
+        long_prompts=((CLAUDE_INPUT, 3.0, 30.00),),
+    ),
+    ClaudeMonth(
+        "claude-sonnet-5",
+        ((CLAUDE_INPUT, 10.0, 16.00), (CLAUDE_OUTPUT, 1.5, 12.00)),
+        (8_120, 10.0, 1.5),
+        (2, 10),
+    ),
+    ClaudeMonth(
+        "claude-opus-4-6",
+        ((CLAUDE_INPUT, 6.0, 30.00),),
+        (1_720, 6.0, 0.8),
+        (5, 25),
+        uncounted_usd=20,
+    ),
+    ClaudeMonth(
+        "claude-sonnet-4-5",
+        ((CLAUDE_INPUT, 5.0, 15.00), (CLAUDE_OUTPUT, 0.7, 10.50)),
+        (2_380, 3.1, 0.4),
+        (3, 15),
+        by_day=(3_840, 5.0, 0.7),
+    ),
+    ClaudeMonth(
+        "claude-opus-4-8",
+        ((CLAUDE_INPUT, 7.0, 35.00), (CLAUDE_OUTPUT, 0.9, 22.50)),
+        (3_050, 4.1, 0.5),
+        (5, 25),
+        uncounted_calls=1_930,
+    ),
+    ClaudeMonth(
+        "claude-opus-5-5",
+        ((CLAUDE_INPUT, 2.4, 9.60), (CLAUDE_OUTPUT, 0.41, 8.20)),
+        (0, 0, 0),
+        (4, 20),
+        uncounted_calls=4_812,
+    ),
+    ClaudeMonth(
+        "claude-fable-5-1",
+        ((CLAUDE_INPUT, 2.0, 20.00), (CLAUDE_OUTPUT, 0.3, 15.00)),
+        (640, 1.98, 0.3),
+    ),
+    ClaudeMonth(
+        "claude-sonnet-5-6",
+        ((CLAUDE_INPUT, 41.2, 82.40), (CLAUDE_OUTPUT, 6.1, 61.00)),
+        (61_240, 41.0, 6.08),
+        (2, 10),
+    ),
+    # Not in Anthropic's figures at all, so no line reads its calls.
+    ClaudeMonth("claude-opus-4-7", (), (430, 0.9, 0.1), (5, 25)),
+)
+CLAUDE_ENDPOINT = "Contoso Claude"
+CLAUDE_WORKSPACE = "wrkspc_fictional01demo"
+
+
+def _claude_lines(month: ClaudeMonth) -> list[Line]:
+    """The month as the export script would have read it from Anthropic's report."""
+
+    geo = "us" if month.us else "global"
+    ordinary = Combination(month.model, "standard", "0-200k", geo, "standard")
+    uncounted = ((CLAUDE_OUTPUT, 0, month.uncounted_usd),) if month.uncounted_usd else ()
+    parts = (
+        (ordinary, month.reported, None),
+        (ordinary, uncounted, "Anthropic reported this cost without tokens."),
+        (
+            Combination(month.model, "batch", "0-200k", geo, "standard"),
+            month.batches,
+            "Service tier batch. A price is for the standard tier.",
+        ),
+        (
+            Combination(month.model, "standard", "200k-1M", geo, "standard"),
+            month.long_prompts,
+            "Prompts over 200,000 tokens. MOSAIC can't tell them from shorter ones.",
+        ),
+    )
+    return [
+        Line(of, kind, round(tokens * 1_000_000), Decimal(str(usd)), Decimal(str(usd)), left_out)
+        for of, kinds, left_out in parts
+        for kind, tokens, usd in kinds
+    ]
+
+
+async def seed_claude_month(services: DemoServices, estate: Estate, usage: Any) -> None:
+    """Add a fictional month of Claude calls, and Anthropic's own figures for the same month.
+
+    One capture adds this on demand. It adds an endpoint, prices and usage, so the estate every
+    other shot shows stays as it was. Asking twice adds nothing more.
+    """
+
+    admin = Actor(ADMIN.object_id, TENANT_ID)
+    month = previous_complete_month(utc_now().date())
+    file_name = f"anthropic-{month}.csv"
+    runs = await services.pricing.list_billing_runs(admin)
+    if any(run.source_file_name == file_name for run in runs):
+        return
+    served = [item for item in CLAUDE_MONTH if item.measured is not None]
+    endpoint = await services.endpoints.register(
+        admin,
+        ModelEndpointCreate(
+            provider=ModelProvider.ANTHROPIC,
+            name=CLAUDE_ENDPOINT,
+            environment="production",
+            api_key=SecretStr("demo-anthropic-key-not-a-real-key-0001"),
+            deployments=[
+                DeclaredDeploymentCreate(
+                    deployment_name=item.model,
+                    model_name=item.model,
+                    api_shape=ApiShape.ANTHROPIC_MESSAGES,
+                )
+                for item in served
+            ],
+        ),
+    )
+    for item in CLAUDE_MONTH:
+        if item.price is None:
+            continue
+        await services.pricing.add_price(
+            admin,
+            PriceCreate(
+                cloud="anthropic",
+                publisher="Anthropic",
+                model=item.model,
+                input_per_million=item.price[0],
+                output_per_million=item.price[1],
+                effective_from=date.fromisoformat(f"{month}-01"),
+                source_url="https://contoso.example/agreements/anthropic",
+                note="Fictional demo price.",
+            ),
+        )
+
+    def metrics(calls: int, prompt: float = 0, output: float = 0) -> UsageMetrics:
+        tokens = [round(value * 1_000_000) for value in (prompt, output)]
+        return UsageMetrics(
+            requests=calls,
+            ok=calls,
+            metered_requests=calls if tokens[0] else 0,
+            prompt_tokens=tokens[0],
+            completion_tokens=tokens[1],
+            total_tokens=sum(tokens),
+        )
+
+    # The tier is why this gateway counts no tokens for Claude, and the review names it.
+    dev_gateway = await services.gateway_repository.get_gateway(TENANT_ID, estate.dev_gateway_id)
+    if dev_gateway is None:
+        raise SeedError("The fictional development gateway was not saved")
+    dev_gateway.capabilities.sku_name = "Developer"
+    await services.gateway_repository.record_gateway_state(dev_gateway)
+
+    # Added to what the gateways' own logs rolled up for the month, under each endpoint's key.
+    measured: list[tuple[str, Literal["month", "day"], str, dict[str, UsageMetrics]]] = [
+        (
+            estate.gateway_id,
+            "month",
+            f"{month}-01",
+            {
+                item.model: metrics(*item.measured)
+                for item in served
+                if item.measured and item.measured[0]
+            },
+        ),
+        (
+            estate.gateway_id,
+            "day",
+            f"{month}-15",
+            {item.model: metrics(*item.by_day) for item in served if item.by_day},
+        ),
+        (
+            estate.dev_gateway_id,
+            "month",
+            f"{month}-01",
+            {item.model: metrics(item.uncounted_calls) for item in served if item.uncounted_calls},
+        ),
+    ]
+    for gateway_id, period, start, models in measured:
+        await usage.upsert_rollups(
+            summary_items(
+                TENANT_ID,
+                period,
+                start,
+                gateway_id,
+                {
+                    "deployment": {
+                        f"{endpoint.id}/{model}": UsageSummaryEntry(
+                            key=f"{endpoint.id}/{model}", metrics=counted
+                        )
+                        for model, counted in models.items()
+                    }
+                },
+                ttl=-1,
+                # Apart from the gateway's own record, which this would otherwise replace.
+                runtime_id="demo-claude",
+            )
+        )
+
+    figures = MonthFigures(
+        CLAUDE_WORKSPACE,
+        month,
+        utc_now(),
+        tuple(line for item in CLAUDE_MONTH for line in _claude_lines(item)),
+    )
+    run = await services.pricing.import_billing_data(
+        admin,
+        provider="mosaicTemplate",
+        pricing_cloud="anthropic",
+        source_month=month,
+        file_name=file_name,
+        content=template_csv(figures).encode(),
+        source_scope=CLAUDE_WORKSPACE,
+    )
+    names = {item.model for item in served}
+    await services.pricing.update_billing_mappings(
+        admin,
+        run.id,
+        BillingMappingsUpdateRequest(
+            preview_revision=run.preview_revision,
+            mappings=[
+                BillingCandidateMapping(
+                    candidate_id=candidate.candidate_id,
+                    scope="deployment",
+                    deployment_key=f"{endpoint.id}/{candidate.model}",
+                    confirmed=True,
+                )
+                for candidate in run.candidates
+                if candidate.model in names
+            ],
+        ),
+    )
+
+
 DEMO_UPDATED_MODELS = {"gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini", "gpt-5", "o3-mini"}
 
 
@@ -4666,6 +4977,14 @@ def build_demo_app(console_port: int, portal_port: int) -> FastAPI:
             services, publication_id, parent.id, runtime.id, count=step == "counted",
         )
         return {"publicationId": publication_id}
+
+    @app.post("/_demo/claude-month")
+    async def add_claude_month(request: Request) -> dict[str, str]:
+        state = request.app.state
+        await seed_claude_month(
+            state.demo_services, state.demo_estate, state.usage_rollup_repository
+        )
+        return {"status": "ready"}
 
     @app.post("/_demo/contact-center")
     async def add_contact_center(request: Request) -> dict[str, str]:

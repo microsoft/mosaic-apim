@@ -4,13 +4,14 @@ import asyncio
 import hashlib
 import re
 from collections import defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+import structlog
 from pydantic import SecretStr
 from pydantic import ValidationError as PydanticValidationError
 
@@ -19,6 +20,7 @@ from mosaic_api.billing_pricing import (
     BillingAcquisitionRun,
     BillingCandidateMapping,
     BillingCandidateRate,
+    BillingComparison,
     BillingConnection,
     BillingConnectionCheckResult,
     BillingConnectionCreate,
@@ -26,8 +28,10 @@ from mosaic_api.billing_pricing import (
     BillingConnectionView,
     BillingConnector,
     BillingConnectorStepResult,
+    BillingEvidenceChunk,
     BillingImportRequest,
     BillingMappingsUpdateRequest,
+    BillingNormalizedEvidenceItem,
     BillingProvider,
     BillingPublication,
     BillingPublicationView,
@@ -44,6 +48,7 @@ from mosaic_api.billing_pricing import (
     billing_publication_view,
     billing_run_detail_view,
     billing_run_summary_view,
+    parse_source_month,
     validate_source_month,
 )
 from mosaic_api.domain import (
@@ -104,6 +109,7 @@ from mosaic_api.repositories import (
     UsageRollupRepository,
 )
 from mosaic_api.services.aws_roles import ROLE_SCOPE, makes_bedrock_keys, same_role
+from mosaic_api.services.billing_comparison import READ_DIMENSIONS, compare, compares
 from mosaic_api.services.billing_ingestion import (
     DEFAULT_MAX_DECOMPRESSED_BYTES,
     DEFAULT_MAX_ROWS,
@@ -124,7 +130,9 @@ from mosaic_api.services.model_access import SCOPE_LEASE_SECONDS, scope_lease
 from mosaic_api.services.pricing_catalog import PublicCatalogService, catalog_book
 from mosaic_api.services.telemetry import published_apis
 from mosaic_api.signed_prices import TrustedKeys
-from mosaic_api.usage_telemetry import RolledUpApi, UsageRollupState
+from mosaic_api.usage_telemetry import RolledUpApi, UsageRollupState, UsageSummary
+
+logger = structlog.get_logger()
 
 # The unpriced list shows each deployment's use over this many days.
 UNPRICED_DAYS = 30
@@ -496,11 +504,13 @@ class PricingService:
         retail_prices: RetailPricesAdapter | None = None,
         price_updates: PriceUpdateFeed | None = None,
         price_keys: TrustedKeys | None = None,
+        rollup_retention_days: int = 400,
     ) -> None:
         self._repository = repository
         self._endpoints = endpoint_repository
         self._gateways = gateway_repository
         self._rollups = rollup_repository
+        self._rollup_retention_days = rollup_retention_days
         self._seed = seed or load_seed()
         self._clock = clock
         self._billing_connectors: dict[str, BillingConnector] = (
@@ -1348,7 +1358,7 @@ class PricingService:
                     "issues": [*duplicate_run.issues, dup_issue],
                 }
             )
-            return billing_run_detail_view(dup_copy, existing_chunks)
+            return await self._run_detail(dup_copy, existing_chunks)
 
         book, deployments = await asyncio.gather(
             self.book(actor.tenant_id),
@@ -1457,7 +1467,7 @@ class PricingService:
                 except ConflictError:
                     pass
 
-        return billing_run_detail_view(saved_run, chunks)
+        return await self._run_detail(saved_run, chunks)
 
     async def list_billing_runs(
         self, actor: Actor, *, connection_id: str | None = None
@@ -1474,7 +1484,68 @@ class PricingService:
                 "Billing acquisition run was not found", details={"id": run_id}
             )
         chunks = await self._repository.list_billing_evidence_chunks(actor.tenant_id, run.id)
-        return billing_run_detail_view(run, chunks)
+        return await self._run_detail(run, chunks)
+
+    async def _run_detail(
+        self, run: BillingAcquisitionRun, chunks: Sequence[BillingEvidenceChunk]
+    ) -> BillingRunDetailView:
+        """A run as its review shows it. Every answer that shows one comes from here.
+
+        The console keeps whichever answer it got last, so one that left the comparison out would
+        take it off the page. It only explains, and what an answer reports is already saved. So if
+        it can't be worked out, the answer says so and everything else in it stands.
+        """
+
+        view = billing_run_detail_view(run, chunks)
+        if view.evidence_items and compares(run):
+            try:
+                view.comparison = await self._comparison(run, view.evidence_items)
+            except Exception:
+                logger.exception("billing_comparison_failed", run_id=run.id)
+                view.comparison_unavailable = True
+        return view
+
+    async def _comparison(
+        self, run: BillingAcquisitionRun, evidence: Sequence[BillingNormalizedEvidenceItem]
+    ) -> BillingComparison:
+        first, last = parse_source_month(run.source_month)
+        summaries: list[UsageSummary] = []
+        states: list[UsageRollupState] = []
+        if self._rollups is not None:
+            by_month, by_day, services, runtimes = await asyncio.gather(
+                self._rollups.list_summaries(
+                    run.tenant_id,
+                    period="month",
+                    start=first.isoformat(),
+                    end=first.isoformat(),
+                    dimensions=READ_DIMENSIONS,
+                ),
+                self._rollups.list_summaries(
+                    run.tenant_id,
+                    period="day",
+                    start=first.isoformat(),
+                    end=last.isoformat(),
+                    dimensions=READ_DIMENSIONS,
+                ),
+                self._rollups.list_rollup_states(run.tenant_id),
+                self._rollups.list_runtime_rollup_states(run.tenant_id),
+            )
+            summaries = [*by_month, *by_day]
+            states = [*services, *runtimes]
+        pricer, gateways = await asyncio.gather(
+            self.pricer(run.tenant_id), self._gateways.list_gateways(run.tenant_id)
+        )
+        return compare(
+            run,
+            evidence,
+            summaries=summaries,
+            states=states,
+            pricer=pricer,
+            gateways=gateways,
+            month=first,
+            today=self._today(),
+            retention_days=self._rollup_retention_days,
+        )
 
     # -- connected billing sources and acquisition runs -----------------------------------------
 
@@ -2021,7 +2092,7 @@ class PricingService:
                 existing_chunks = await self._repository.list_billing_evidence_chunks(
                     actor.tenant_id, existing_active.id
                 )
-                return billing_run_detail_view(existing_active, existing_chunks)
+                return await self._run_detail(existing_active, existing_chunks)
 
         now = self._clock()
         default_scope = (
@@ -2107,7 +2178,7 @@ class PricingService:
                         run_at=now,
                         last_error=None,
                     )
-                return billing_run_detail_view(saved_run, [])
+                return await self._run_detail(saved_run, [])
 
             return await self._complete_connected_run(
                 actor,
@@ -2168,7 +2239,7 @@ class PricingService:
                 run_at=fail_now,
                 last_error=error_msg,
             )
-            return billing_run_detail_view(saved_failed, [])
+            return await self._run_detail(saved_failed, [])
 
     async def poll_billing_run(
         self,
@@ -2221,7 +2292,7 @@ class PricingService:
             chunks = await self._repository.list_billing_evidence_chunks(
                 actor.tenant_id, run.id
             )
-            return billing_run_detail_view(run, chunks)
+            return await self._run_detail(run, chunks)
         if run.status not in ("queued", "running"):
             raise ConflictError(
                 f"Billing run {run.id} is in status {run.status!r} and cannot be polled.",
@@ -2297,7 +2368,7 @@ class PricingService:
                         },
                     ),
                 )
-                return billing_run_detail_view(saved_run, [])
+                return await self._run_detail(saved_run, [])
 
             return await self._complete_connected_run(
                 actor,
@@ -2357,7 +2428,7 @@ class PricingService:
                     run_at=fail_now,
                     last_error=error_msg,
                 )
-            return billing_run_detail_view(saved_failed, [])
+            return await self._run_detail(saved_failed, [])
 
     async def _complete_connected_run(
         self,
@@ -2443,7 +2514,7 @@ class PricingService:
                     run_at=now,
                     last_error=empty_msg,
                 )
-            return billing_run_detail_view(saved_empty, [])
+            return await self._run_detail(saved_empty, [])
 
         hasher = hashlib.sha256()
         for part in step.parts:
@@ -2560,7 +2631,7 @@ class PricingService:
                     run_at=now,
                     last_error=no_cand_msg,
                 )
-            return billing_run_detail_view(saved_failed, chunks)
+            return await self._run_detail(saved_failed, chunks)
 
         completed_run = base_run.model_copy(
             update={
@@ -2656,7 +2727,7 @@ class PricingService:
                 except ConflictError:
                     pass
 
-        return billing_run_detail_view(saved_run, chunks)
+        return await self._run_detail(saved_run, chunks)
 
     # -- candidate mapping review and atomic rate publication -----------------------------------
 
@@ -3069,7 +3140,7 @@ class PricingService:
             ),
         )
         chunks = await self._repository.list_billing_evidence_chunks(actor.tenant_id, run.id)
-        return billing_run_detail_view(saved_run, chunks)
+        return await self._run_detail(saved_run, chunks)
 
     @staticmethod
     def _blocker_affects_candidate(

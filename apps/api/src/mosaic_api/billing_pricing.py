@@ -48,6 +48,7 @@ _AWS_ROLE_ARN_PATTERN = re.compile(
 )
 _GCP_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _CLOUD_KEY_PATTERN = r"^[a-z0-9][a-z0-9-]{0,39}$"
+MOSAIC_TEMPLATE_SCHEMA_VERSION = "mosaic_billing_v1"
 
 
 def _clean_optional_str(value: str | None) -> str | None:
@@ -960,6 +961,140 @@ class BillingRunSummaryView(MosaicModel):
     version: str | None = None
 
 
+BillingFiguresVerdict = Literal["same", "anthropicMore", "mosaicMore", "unclear"]
+BillingComparisonFinding = Literal[
+    # Why MOSAIC's side can't be read, or can't be tied to this model.
+    "noEndpoint",
+    "mappingFindsNone",
+    "sharedEndpoint",
+    "notMeasured",
+    "partlyMeasured",
+    "monthIncomplete",
+    # Why Anthropic's side can't.
+    "chargeWithoutTokens",
+    "tokensWithoutCharge",
+    # What the tokens show.
+    "anthropicMore",
+    "mosaicMore",
+    "unclear",
+    # What's in Anthropic's figures that MOSAIC's can't show.
+    "batch",
+    "cache",
+    "usProcessing",
+    "otherPrices",
+    # What the cost shows.
+    "priceDiffers",
+    "noPrice",
+    # Only ever alone.
+    "matches",
+]
+
+
+class BillingReportedFigures(MosaicModel):
+    """What Anthropic's file says about one model. Batches are apart: no gateway carries them."""
+
+    uncached_tokens: float = 0.0
+    cache_read_tokens: float = 0.0
+    cache_write_tokens: float = 0.0
+    output_tokens: float = 0.0
+    # Tokens at another price, such as long prompts. The file doesn't say which kind they are.
+    other_tokens: float = 0.0
+    # Tokens Anthropic gave no charge for. The file doesn't say which kind they are either.
+    uncharged_tokens: float = 0.0
+    us_tokens: float = 0.0
+    charged_usd: float = 0.0
+    # Charged for tokens Anthropic gave no count of. In none of the figures above.
+    uncounted_charged_usd: float = 0.0
+    batch_tokens: float = 0.0
+    batch_charged_usd: float = 0.0
+
+
+class BillingComparedEndpoint(MosaicModel):
+    key: str
+    name: str
+    # False when MOSAIC has no such endpoint now. Its past usage is still counted.
+    current: bool = True
+
+
+class BillingUncountedGateway(MosaicModel):
+    """A gateway where some calls to the model have no token count at all."""
+
+    # None when MOSAIC no longer manages it.
+    name: str | None = None
+    # Set only when the tier is the reason.
+    tier: str | None = None
+
+
+class BillingMeasuredFigures(MosaicModel):
+    """What MOSAIC's usage rollups hold for the endpoints that serve one model."""
+
+    endpoints: list[BillingComparedEndpoint] = Field(default_factory=list)
+    served_calls: int = 0
+    counted_calls: int = 0
+    # Calls whose end a self-hosted gateway never reported. They're in neither count above.
+    unknown_calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    # What the cost report shows for this usage. None when no price covers any of it.
+    estimate_usd: float | None = None
+    # Whether some of the tokens had no price, so the estimate leaves them out.
+    estimate_partial: bool = False
+    price_changed: bool = False
+    # Whether the month was priced as if its calls were spread evenly, because a price changed and
+    # MOSAIC holds only its total.
+    price_averaged: bool = False
+    # Which of MOSAIC's own two records holds less than the other, when it's the one a cost report
+    # reads. These figures are then too low.
+    behind: Literal["month", "days"] | None = None
+    uncounted_gateways: list[BillingUncountedGateway] = Field(default_factory=list)
+    # The model pools of these endpoints with calls MOSAIC couldn't place on any member.
+    unplaced_pools: list[str] = Field(default_factory=list)
+
+
+class BillingModelComparison(MosaicModel):
+    """One model's figures from both sides, and what the difference between them shows."""
+
+    model: str
+    findings: list[BillingComparisonFinding]
+    # None when nothing can be concluded.
+    tokens: BillingFiguresVerdict | None = None
+    token_difference: float | None = None
+    # Whether the difference is only the least it can be, because of cached or other tokens.
+    token_difference_at_least: bool = False
+    cost: BillingFiguresVerdict | None = None
+    cost_difference_usd: float | None = None
+    # What's left once cached tokens, US processing and other prices have explained all they can.
+    # Above zero where Anthropic charged more than MOSAIC's price gives.
+    unexplained_usd: float | None = None
+    reported: BillingReportedFigures
+    measured: BillingMeasuredFigures | None = None
+
+
+class BillingUnreadEndpoint(MosaicModel):
+    """An endpoint of the same provider that had calls in the month, and that no line reads."""
+
+    model: str
+    name: str
+    # False when MOSAIC knows of its calls and of no answer to any of them.
+    served: bool = True
+
+
+class BillingComparison(MosaicModel):
+    """Anthropic's figures for a month beside MOSAIC's. Worked out when a run is read, not stored.
+
+    It explains a difference. Nothing reads it to set a price, a report or a budget.
+    """
+
+    # False when MOSAIC holds no measurements of any kind for the month. That isn't zero usage.
+    month_measured: bool
+    margin_percent: float
+    models: list[BillingModelComparison] = Field(default_factory=list)
+    # What Anthropic didn't name a model for. It's in no model's figures.
+    unnamed_tokens: float = 0.0
+    unnamed_charged_usd: float = 0.0
+    unread: list[BillingUnreadEndpoint] = Field(default_factory=list)
+
+
 class BillingRunDetailView(BillingRunSummaryView):
     """Full review detail for a billing acquisition run, including candidates and evidence."""
 
@@ -968,6 +1103,10 @@ class BillingRunDetailView(BillingRunSummaryView):
     mappings: list[BillingCandidateMapping] = Field(default_factory=list)
     issues: list[BillingReviewIssue] = Field(default_factory=list)
     evidence_items: list[BillingNormalizedEvidenceItem] = Field(default_factory=list)
+    # Only for Anthropic's figures. Administrators alone read a run, and this stays with it.
+    comparison: BillingComparison | None = None
+    # Whether it belongs here and couldn't be worked out. The rest of this answer stands.
+    comparison_unavailable: bool = False
 
 
 class BillingPublicationView(MosaicModel):

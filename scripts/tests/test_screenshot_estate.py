@@ -159,6 +159,35 @@ class ScreenshotEstateTests(unittest.TestCase):
             # The portal's ordinary fictional user isn't a contact.
             self.assertEqual(client.get(f"{base}/summary", headers=PORTAL_HEADERS).status_code, 404)
 
+    def test_fictional_claude_month_shows_each_thing_the_comparison_can_say(self) -> None:
+        with TestClient(build_demo_app(15173, 15174)) as client:
+            for _ in range(2):
+                client.post("/_demo/claude-month").raise_for_status()
+            runs = client.get("/api/v1/pricing/billing/runs").json()
+            [run] = [item for item in runs if item["pricingCloud"] == "anthropic"]
+            self.assertEqual(run["status"], "readyForReview")
+            detail = client.get(f"/api/v1/pricing/billing/runs/{run['id']}").json()
+            self.assertEqual(
+                [line["findings"] for line in detail["comparison"]["models"]],
+                [
+                    ["anthropicMore"], ["mosaicMore"], ["noEndpoint"], ["batch"], ["cache"],
+                    ["usProcessing"], ["otherPrices"], ["priceDiffers"], ["chargeWithoutTokens"],
+                    ["monthIncomplete"], ["partlyMeasured"], ["notMeasured"], ["noPrice"],
+                    ["matches"],
+                ],
+            )
+            self.assertEqual(
+                [item["model"] for item in detail["comparison"]["unread"]], ["claude-opus-4-7"]
+            )
+            self.assertEqual(
+                [
+                    gateway["tier"]
+                    for line in detail["comparison"]["models"] if line["measured"]
+                    for gateway in line["measured"]["uncountedGateways"]
+                ],
+                ["Developer", "Developer"],
+            )
+
     def test_fictional_aws_list_can_be_turned_on_and_read_twice(self) -> None:
         """What the two AWS list shots do, without a browser."""
 
@@ -224,6 +253,7 @@ class ScreenshotEstateTests(unittest.TestCase):
             "_fictional_edge", "_review_fictional_edge", "_review_fictional_edge_mcp",
             "self_hosted_stage", "_review_self_hosted_stage", "self_hosted_usage",
             "open_contact_center", "_register_private_server", "_review_private_server",
+            "open_claude_month",
         }
         mutates_estate = [
             any(

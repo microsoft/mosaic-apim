@@ -4934,12 +4934,115 @@ export interface BillingRunSummaryView {
   version?: string | null
 }
 
+export type BillingComparisonFinding =
+  | 'noEndpoint'
+  | 'mappingFindsNone'
+  | 'sharedEndpoint'
+  | 'notMeasured'
+  | 'partlyMeasured'
+  | 'monthIncomplete'
+  | 'chargeWithoutTokens'
+  | 'tokensWithoutCharge'
+  | 'anthropicMore'
+  | 'mosaicMore'
+  | 'unclear'
+  | 'batch'
+  | 'cache'
+  | 'usProcessing'
+  | 'otherPrices'
+  | 'priceDiffers'
+  | 'noPrice'
+  | 'matches'
+
+export type BillingFiguresVerdict = 'same' | 'anthropicMore' | 'mosaicMore' | 'unclear'
+
+export interface BillingReportedFigures {
+  uncachedTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  outputTokens: number
+  /** Tokens at another price, such as long prompts. The file doesn't say which kind they are. */
+  otherTokens: number
+  /** Tokens Anthropic gave no charge for. The file doesn't say which kind they are either. */
+  unchargedTokens: number
+  usTokens: number
+  chargedUsd: number
+  /** Charged for tokens Anthropic gave no count of. In none of the figures above. */
+  uncountedChargedUsd: number
+  batchTokens: number
+  batchChargedUsd: number
+}
+
+export interface BillingComparedEndpoint {
+  key: string
+  name: string
+  /** False when MOSAIC has no such endpoint now. */
+  current: boolean
+}
+
+export interface BillingUncountedGateway {
+  /** Null when MOSAIC no longer manages it. */
+  name?: string | null
+  /** Set only when the tier is why it counted no tokens. */
+  tier?: string | null
+}
+
+export interface BillingMeasuredFigures {
+  endpoints: BillingComparedEndpoint[]
+  servedCalls: number
+  countedCalls: number
+  /** Calls whose end a self-hosted gateway never reported. They're in neither count above. */
+  unknownCalls: number
+  promptTokens: number
+  completionTokens: number
+  estimateUsd?: number | null
+  estimatePartial: boolean
+  priceChanged: boolean
+  priceAveraged: boolean
+  /** Which of MOSAIC's two records of the month holds less, when a cost report reads that one. */
+  behind?: 'month' | 'days' | null
+  uncountedGateways: BillingUncountedGateway[]
+  /** Model pools of these endpoints with calls MOSAIC couldn't place on any member. */
+  unplacedPools: string[]
+}
+
+export interface BillingModelComparison {
+  model: string
+  findings: BillingComparisonFinding[]
+  /** Null when nothing can be concluded. */
+  tokens?: BillingFiguresVerdict | null
+  tokenDifference?: number | null
+  tokenDifferenceAtLeast: boolean
+  cost?: BillingFiguresVerdict | null
+  costDifferenceUsd?: number | null
+  /** What the other findings don't explain. Above zero where Anthropic charged more. */
+  unexplainedUsd?: number | null
+  reported: BillingReportedFigures
+  measured?: BillingMeasuredFigures | null
+}
+
+/** Anthropic's figures for a month beside MOSAIC's. It explains a difference and changes nothing. */
+export interface BillingComparison {
+  /** False when MOSAIC holds no measurements for the month, which isn't the same as no usage. */
+  monthMeasured: boolean
+  marginPercent: number
+  models: BillingModelComparison[]
+  unnamedTokens: number
+  unnamedChargedUsd: number
+  /** Endpoints with calls in the month that no model's line reads. `served` when any succeeded. */
+  unread: { model: string; name: string; served: boolean }[]
+}
+
 export interface BillingRunDetailView extends BillingRunSummaryView {
   effectiveFromDefault?: string | null
   candidates: BillingCandidateRate[]
   mappings: BillingCandidateMapping[]
   issues: BillingReviewIssue[]
   evidenceItems: BillingNormalizedEvidenceItem[]
+  /** Only for a run of Anthropic's own figures. */
+  comparison?: BillingComparison | null
+  /** True when it belongs here and couldn't be worked out. The rest of the run is right. */
+  comparisonUnavailable?: boolean
 }
 
 export interface BillingRunTriggerRequest {

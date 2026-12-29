@@ -326,6 +326,14 @@ field to or that names a field twice.
 | Anthropic API without a key | Keyless sign-in to Anthropic | Not run |
 | OpenAI API without a key | Keyless sign-in to OpenAI, on top of the OpenAI API's four checks | Not run |
 
+**Anthropic's own figures beside MOSAIC's** ([ADR 0055](adr/0055-anthropic-billing-data.md)) haven't been compared for a
+real month either. The first one has to show:
+
+- that the report names a model as its endpoint does. If not, the review says that MOSAIC has no endpoint for it, and
+  names the endpoint's own model under the list;
+- which prompt count a v2 gateway gives for a call that used Claude's cache: with the cached tokens, or without them;
+- whether 2% is the right margin for calling two figures the same.
+
 The Anthropic check needs an Anthropic organization with an issuer and a rule
 [set up for the gateway](model-endpoints.md#sign-in-to-anthropic-without-a-key), and calls that are billed.
 The gateway needs a system-assigned identity, and its access check has to be run again if that identity

@@ -76,6 +76,7 @@ RESOURCE_NAMES = [
     "Contoso AI Foundry West",
     "Contoso Azure OpenAI",
     "Contoso AI Lab",
+    "Contoso Claude",
     "Fabrikam partner Foundry",
     "Contoso Docs Search",
     "IT Service Desk",
@@ -449,6 +450,25 @@ def _fictional_edge(page: Page) -> None:
             raise CaptureError("The fictional existing gateway could not be registered.")
     page.reload()
     _settle(page)
+
+
+def open_claude_month(page: Page) -> None:
+    """Add the fictional month of Anthropic's figures, and open its review at the comparison."""
+
+    api = page.evaluate("window.__MOSAIC_CONFIG__.apiBaseUrl")
+    if not isinstance(api, str) or not re.fullmatch(r"http://127\.0\.0\.1:\d+", api):
+        raise CaptureError("The Anthropic month requires the local fictional API.")
+    if not page.request.post(f"{api}/_demo/claude-month").ok:
+        raise CaptureError("The fictional month of Anthropic's figures was not available.")
+    page.reload()
+    _settle(page)
+    runs = page.get_by_role("table", name="Billing runs", exact=True)
+    runs.get_by_role("row").filter(has_text="anthropic-").get_by_role(
+        "button", name="Review & publish", exact=True
+    ).click()
+    page.get_by_role("list", name=re.compile("figures beside MOSAIC")).wait_for()
+    # The figures of the model whose cached tokens explain its difference, as someone would open.
+    page.get_by_label("Figures for claude-sonnet-5-5", exact=True).click()
 
 
 def open_contact_center(path: str) -> Action:
@@ -3025,6 +3045,16 @@ SHOTS: list[Shot] = [
     Shot(
         "console-bedrock-model-list", "console", "/models?tab=endpoints", "light",
         "Model endpoints", actions=(read_aws_list,), height=1500,
+    ),
+    # After every page that lists endpoints, prices or usage, because it adds to all three.
+    Shot(
+        "console-billing-comparison",
+        "console",
+        "/pricing?tab=billing",
+        "light",
+        "Billing runs",
+        actions=(open_claude_month, scroll_to_text("figures beside MOSAIC", margin=150)),
+        height=1950,
     ),
     # Keep the unapplied key-setting change last, after provider reviews and connection shots.
     Shot(

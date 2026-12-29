@@ -1203,6 +1203,19 @@ def token_amount(entry: PriceEntry, prompt: float, completion: float) -> float |
     ) / PER_MILLION
 
 
+@dataclass(frozen=True)
+class TokenCost:
+    """What tokens spread evenly over some days cost on one deployment."""
+
+    # None when no day had a price.
+    amount: float | None
+    unpriced_days: int
+    unpriced: Unpriced | None
+    origins: frozenset[PriceOrigin]
+    # Whether the days weren't all priced alike.
+    changed: bool
+
+
 @dataclass
 class Pricer:
     """Prices deployments by the day, for the deployments one request can see.
@@ -1278,6 +1291,63 @@ class Pricer:
                 rate = DayRate("tokens", entry=charged_entry(match.entry, facts))
         self._rates[(folded, day)] = rate
         return rate
+
+    def token_cost(
+        self, key: str | None, days: Sequence[date], prompt: float, completion: float
+    ) -> TokenCost:
+        """What these tokens cost if they were spread evenly over ``days``, each at its own price.
+
+        Cost reports and the comparison in a billing review both price a month with this, so they
+        can't show two figures for the same usage.
+        """
+
+        count = len(days)
+        amount = 0.0
+        priced = False
+        unpriced_days = 0
+        first: Unpriced | None = None
+        seen: set[tuple[str, str | None]] = set()
+        origins: set[PriceOrigin] = set()
+        for day in days:
+            rate = self.rate(key, day)
+            seen.add((rate.kind, rate.entry.id if rate.entry else None))
+            if rate.kind == "tokens" and rate.entry is not None:
+                value = token_amount(rate.entry, prompt / count, completion / count)
+                if value is None:
+                    unpriced_days += 1
+                    first = first or Unpriced(
+                        "noOutputPrice", "The price lists no output price for this model."
+                    )
+                else:
+                    amount += value
+                    priced = True
+                    origins.add(rate.entry.origin)
+            else:
+                unpriced_days += 1
+                first = first or rate.unpriced or UNKNOWN_DEPLOYMENT
+        return TokenCost(
+            amount=amount if priced else None,
+            unpriced_days=unpriced_days,
+            unpriced=first,
+            origins=frozenset(origins),
+            changed=len(seen) > 1,
+        )
+
+    def months_by_day(
+        self, months: Iterable[date], today: date, retention_days: int
+    ) -> set[date]:
+        """The whole months a cost report reads by the day instead of from the month's record.
+
+        Those in which some price changes, while every one of their days is kept. The comparison in
+        a billing review asks this too, so that it shows the figure the report shows.
+        """
+
+        kept = today - timedelta(days=retention_days - 1)
+        return {
+            month
+            for month in months
+            if month >= kept and self.book.changes_within(month, month_last(month))
+        }
 
     def month_days(self, first: date, today: date) -> list[date]:
         """The days of ``first``'s month that have happened, today included."""

@@ -37,8 +37,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ChangeEvent, type FormEvent, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Link as RouterLink } from 'react-router-dom'
+import { BillingComparison } from '../components/BillingComparison'
 import { SectionLayout } from '../components/SectionLayout'
 import { ApiError, useMosaicApi } from '../api'
+import { COMPARISON_UNAVAILABLE } from '../billing-comparison'
 import { EmptyState, ErrorState, Loading } from '../components/AsyncState'
 import { PageHeader } from '../components/PageHeader'
 import { RowActions } from '../components/RowActions'
@@ -2180,7 +2182,20 @@ function BillingRunReviewWorkspace({
               {run.statusMessage}
             </Text>
           )}
+          {run.comparisonUnavailable && (
+            <Text block size={200} className={styles.muted}>
+              {COMPARISON_UNAVAILABLE}
+            </Text>
+          )}
         </div>
+
+        {run.comparison && (
+          <BillingComparison
+            comparison={run.comparison}
+            month={run.sourceMonth}
+            sectionClass={styles.workspaceSection}
+          />
+        )}
 
         {run.issues.length > 0 && (
           <div className={styles.workspaceSection}>
