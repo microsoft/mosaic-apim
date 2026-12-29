@@ -1,7 +1,10 @@
 from collections.abc import Sequence
+from typing import Any, cast
 from uuid import uuid4
 
 from mosaic_api.billing_pricing import (
+    AnthropicBillingConnection,
+    AnyBillingConnection,
     BillingAcquisitionRun,
     BillingConnection,
     BillingEvidenceChunk,
@@ -32,6 +35,9 @@ class InMemoryPricingRepository:
         self.versions: dict[tuple[str, str], PriceVersion] = {}
         self.endpoints: dict[tuple[str, str], EndpointPricing] = {}
         self.billing_connections: dict[tuple[str, str], BillingConnection] = {}
+        self.anthropic_billing_connections: dict[
+            tuple[str, str], AnthropicBillingConnection
+        ] = {}
         self.billing_runs: dict[tuple[str, str], BillingAcquisitionRun] = {}
         self.billing_evidence_chunks: dict[tuple[str, str], BillingEvidenceChunk] = {}
         self.billing_publications: dict[tuple[str, str], BillingPublication] = {}
@@ -236,37 +242,61 @@ class InMemoryPricingRepository:
         connection = self.billing_connections.get((tenant_id, connection_id))
         return None if connection is None else connection.model_copy(deep=True)
 
-    async def create_billing_connection(
-        self, connection: BillingConnection, audit_event: AuditEvent
-    ) -> BillingConnection:
-        key = (connection.tenant_id, connection.id)
-        if key in self.billing_connections:
-            raise ConflictError("A billing connection with this ID already exists")
-        stored = connection.model_copy(update={"etag": uuid4().hex}, deep=True)
-        self.billing_connections[key] = stored
-        self.audit_events[audit_event.id] = audit_event
-        return stored.model_copy(deep=True)
+    async def list_anthropic_billing_connections(
+        self, tenant_id: str
+    ) -> list[AnthropicBillingConnection]:
+        items = [
+            connection.model_copy(deep=True)
+            for (tenant, _), connection in self.anthropic_billing_connections.items()
+            if tenant == tenant_id
+        ]
+        return sorted(items, key=lambda item: (item.name.casefold(), item.id))
 
-    async def save_billing_connection(
-        self, connection: BillingConnection, audit_event: AuditEvent
-    ) -> BillingConnection:
+    async def get_anthropic_billing_connection(
+        self, tenant_id: str, connection_id: str
+    ) -> AnthropicBillingConnection | None:
+        connection = self.anthropic_billing_connections.get((tenant_id, connection_id))
+        return None if connection is None else connection.model_copy(deep=True)
+
+    def _connections_like(self, connection: AnyBillingConnection) -> dict[tuple[str, str], Any]:
+        if isinstance(connection, AnthropicBillingConnection):
+            return self.anthropic_billing_connections
+        return self.billing_connections
+
+    async def create_billing_connection[C: AnyBillingConnection](
+        self, connection: C, audit_event: AuditEvent
+    ) -> C:
         key = (connection.tenant_id, connection.id)
-        current = self.billing_connections.get(key)
+        connections = self._connections_like(connection)
+        if key in connections:
+            raise ConflictError("A billing connection with this ID already exists")
+        stored = cast(C, connection.model_copy(update={"etag": uuid4().hex}, deep=True))
+        connections[key] = stored
+        self.audit_events[audit_event.id] = audit_event
+        return cast(C, stored.model_copy(deep=True))
+
+    async def save_billing_connection[C: AnyBillingConnection](
+        self, connection: C, audit_event: AuditEvent
+    ) -> C:
+        key = (connection.tenant_id, connection.id)
+        connections = self._connections_like(connection)
+        current = connections.get(key)
         if not connection.etag or current is None or current.etag != connection.etag:
             raise ConflictError(BILLING_CONNECTION_CHANGED)
-        stored = connection.model_copy(update={"etag": uuid4().hex}, deep=True)
-        self.billing_connections[key] = stored
+        stored = cast(C, connection.model_copy(update={"etag": uuid4().hex}, deep=True))
+        connections[key] = stored
         self.audit_events[audit_event.id] = audit_event
-        return stored.model_copy(deep=True)
+        return cast(C, stored.model_copy(deep=True))
 
     async def delete_billing_connection(
-        self, connection: BillingConnection, audit_event: AuditEvent
+        self, connection: AnyBillingConnection, audit_event: AuditEvent
     ) -> None:
         key = (connection.tenant_id, connection.id)
-        current = self.billing_connections.get(key)
+        connections = self._connections_like(connection)
+        current = connections.get(key)
         if not connection.etag or current is None or current.etag != connection.etag:
             raise ConflictError(BILLING_CONNECTION_CHANGED)
-        del self.billing_connections[key]
+        del connections[key]
         self.audit_events[audit_event.id] = audit_event
 
     async def list_billing_runs(

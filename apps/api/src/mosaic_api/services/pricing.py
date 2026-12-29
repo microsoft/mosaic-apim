@@ -16,6 +16,8 @@ from pydantic import SecretStr
 from pydantic import ValidationError as PydanticValidationError
 
 from mosaic_api.billing_pricing import (
+    AnthropicBillingConnection,
+    AnyBillingConnection,
     BillingAcquisitionKind,
     BillingAcquisitionRun,
     BillingCandidateMapping,
@@ -49,6 +51,7 @@ from mosaic_api.billing_pricing import (
     billing_run_detail_view,
     billing_run_summary_view,
     parse_source_month,
+    same_version,
     validate_source_month,
 )
 from mosaic_api.domain import (
@@ -66,6 +69,7 @@ from mosaic_api.errors import (
     UpstreamError,
     ValidationError,
 )
+from mosaic_api.integrations.billing_anthropic_connection import AnthropicBillingConnector
 from mosaic_api.integrations.billing_sign_in import connection_billing_audience
 from mosaic_api.integrations.key_vault import MANAGED_BY, MANAGED_BY_TAG, KeyStore
 from mosaic_api.integrations.mcp.credentials import KeyVaultSecretReader
@@ -108,6 +112,11 @@ from mosaic_api.repositories import (
     ModelEndpointRepository,
     PricingRepository,
     UsageRollupRepository,
+)
+from mosaic_api.services.anthropic_billing import (
+    AnthropicBillingService,
+    every_billing_connection,
+    find_billing_connection,
 )
 from mosaic_api.services.aws_roles import ROLE_SCOPE, makes_bedrock_keys, same_role
 from mosaic_api.services.billing_comparison import READ_DIMENSIONS, compare, compares
@@ -499,6 +508,7 @@ class PricingService:
         seed: PriceSeed | None = None,
         clock: Callable[[], datetime] = utc_now,
         billing_connectors: Mapping[str, BillingConnector] | None = None,
+        anthropic_billing: AnthropicBillingConnector | None = None,
         secret_store: KeyStore | None = None,
         secret_reader: KeyVaultSecretReader | Callable[[str], Awaitable[str]] | None = None,
         scheduled_workers_always_on: bool = False,
@@ -522,6 +532,13 @@ class PricingService:
         self._secret_reader = secret_reader
         self._default_secret_store = default_store
         self._scheduled_workers_always_on = scheduled_workers_always_on
+        self.anthropic_billing = AnthropicBillingService(
+            repository,
+            endpoints=endpoint_repository,
+            gateways=gateway_repository,
+            clock=clock,
+            connector=anthropic_billing,
+        )
         self.catalog = PublicCatalogService(
             repository, self, self._seed, retail_prices, price_updates, price_keys
         )
@@ -727,7 +744,7 @@ class PricingService:
         book, facts, connections, runs, publications = await asyncio.gather(
             self.book(actor.tenant_id),
             self.deployments(actor.tenant_id),
-            self._repository.list_billing_connections(actor.tenant_id),
+            every_billing_connection(self._repository, actor.tenant_id),
             self._repository.list_billing_runs(actor.tenant_id),
             self._repository.list_billing_publications(actor.tenant_id),
         )
@@ -1731,7 +1748,7 @@ class PricingService:
             raise NotFoundError(
                 "Billing connection was not found", details={"id": connection_id}
             )
-        if request.version is not None and request.version != current.etag:
+        if request.version is not None and not same_version(request.version, current.etag):
             raise ConflictError(
                 "The billing connection changed; reload it and try again",
                 details={"id": connection_id},
@@ -1905,7 +1922,7 @@ class PricingService:
             raise NotFoundError(
                 "Billing connection was not found", details={"id": connection_id}
             )
-        if version is not None and version != current.etag:
+        if version is not None and not same_version(version, current.etag):
             raise ConflictError(
                 "The billing connection changed; reload it and try again",
                 details={"id": connection_id},
@@ -2006,10 +2023,10 @@ class PricingService:
         run_id: str | None,
         run_at: datetime,
         last_error: str | None,
-    ) -> BillingConnection | None:
+    ) -> AnyBillingConnection | None:
         for attempt in range(SAVE_ATTEMPTS):
-            current = await self._repository.get_billing_connection(
-                actor.tenant_id, connection_id
+            current = await find_billing_connection(
+                self._repository, actor.tenant_id, connection_id
             )
             if current is None:
                 return None
@@ -2035,7 +2052,7 @@ class PricingService:
                         id=new_id("audit"),
                         tenant_id=actor.tenant_id,
                         action="pricing.billingScheduleUpdated",
-                        resource_type="billingConnection",
+                        resource_type=current.entity_type,
                         resource_id=connection_id,
                         actor_object_id=actor.object_id,
                         details={
@@ -2059,13 +2076,38 @@ class PricingService:
         acquisition_kind: BillingAcquisitionKind = "connected",
         lease_renewer: Callable[[], Awaitable[None]] | None = None,
     ) -> BillingRunDetailView:
-        connection = await self._repository.get_billing_connection(
-            actor.tenant_id, connection_id
+        connection = await find_billing_connection(
+            self._repository, actor.tenant_id, connection_id
         )
         if connection is None:
             raise NotFoundError(
                 "Billing connection was not found", details={"id": connection_id}
             )
+        if not isinstance(connection, AnthropicBillingConnection):
+            return await self._start_billing_run(
+                actor, connection, request, acquisition_kind, lease_renewer
+            )
+
+        async def fetch(guard: Callable[[], Awaitable[None]]) -> BillingRunDetailView:
+            async def check() -> None:
+                await guard()
+                if lease_renewer is not None:
+                    await lease_renewer()
+
+            # Read again now that no other fetch can be using it.
+            latest = await self.anthropic_billing.require(actor, connection_id)
+            return await self._start_billing_run(actor, latest, request, acquisition_kind, check)
+
+        return await self.anthropic_billing.one_at_a_time(connection, fetch)
+
+    async def _start_billing_run(
+        self,
+        actor: Actor,
+        connection: AnyBillingConnection,
+        request: BillingRunTriggerRequest | None,
+        acquisition_kind: BillingAcquisitionKind,
+        lease_renewer: Callable[[], Awaitable[None]] | None,
+    ) -> BillingRunDetailView:
         req = request or BillingRunTriggerRequest()
         today = self._today()
         reference_today = today
@@ -2104,7 +2146,9 @@ class PricingService:
 
         now = self._clock()
         default_scope = (
-            connection.azure_scope
+            None
+            if isinstance(connection, AnthropicBillingConnection)
+            else connection.azure_scope
             or connection.aws_cur_bucket
             or (
                 f"{connection.gcp_project_id}.{connection.gcp_dataset_id}.{connection.gcp_table_id}"
@@ -2131,15 +2175,18 @@ class PricingService:
 
         secret_value: str | None = None
         try:
-            connector = self._require_connector(connection)
-            secret_value = (
-                await self._read_secret(connection.credential_secret_uri)
-                if connection.credential_secret_uri
-                else None
-            )
-            step = await connector.start_or_poll_acquisition(
-                connection, initial_run, secret_value=secret_value
-            )
+            if isinstance(connection, AnthropicBillingConnection):
+                step = await self.anthropic_billing.fetch(connection, initial_run)
+            else:
+                connector = self._require_connector(connection)
+                secret_value = (
+                    await self._read_secret(connection.credential_secret_uri)
+                    if connection.credential_secret_uri
+                    else None
+                )
+                step = await connector.start_or_poll_acquisition(
+                    connection, initial_run, secret_value=secret_value
+                )
             if lease_renewer is not None:
                 await lease_renewer()
             if step.status == "running":
@@ -2441,7 +2488,7 @@ class PricingService:
     async def _complete_connected_run(
         self,
         actor: Actor,
-        connection: BillingConnection,
+        connection: AnyBillingConnection,
         base_run: BillingAcquisitionRun,
         step: BillingConnectorStepResult,
         *,

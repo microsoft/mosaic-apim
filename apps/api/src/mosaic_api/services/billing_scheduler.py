@@ -13,8 +13,8 @@ import structlog
 from pydantic import Field
 
 from mosaic_api.billing_pricing import (
+    AnyBillingConnection,
     BillingAcquisitionRun,
-    BillingConnection,
     BillingRunDetailView,
     BillingRunTriggerRequest,
     BillingSchedule,
@@ -25,6 +25,10 @@ from mosaic_api.billing_pricing import (
 from mosaic_api.domain import AuditEvent, MosaicModel, new_id, utc_now
 from mosaic_api.errors import ConflictError
 from mosaic_api.repositories import GatewayRepository, PricingRepository
+from mosaic_api.services.anthropic_billing import (
+    every_billing_connection,
+    find_billing_connection,
+)
 from mosaic_api.services.billing_leases import (
     DEFAULT_BILLING_LEASE_SECONDS,
     billing_run_lease_scope,
@@ -260,7 +264,7 @@ class BillingPricingScheduler:
 
         resolved_tenant = tenant_id or self._tenant_id
         connections, runs = await asyncio.gather(
-            self._repository.list_billing_connections(resolved_tenant),
+            every_billing_connection(self._repository, resolved_tenant),
             self._repository.list_billing_runs(resolved_tenant),
         )
         active_scheduled = sum(1 for conn in connections if conn.schedule.enabled)
@@ -302,10 +306,10 @@ class BillingPricingScheduler:
         run_id: str | None,
         run_at: datetime,
         last_error: str | None,
-    ) -> BillingConnection | None:
+    ) -> AnyBillingConnection | None:
         for attempt in range(SAVE_ATTEMPTS):
-            current = await self._repository.get_billing_connection(
-                self._tenant_id, connection_id
+            current = await find_billing_connection(
+                self._repository, self._tenant_id, connection_id
             )
             if current is None:
                 return None
@@ -333,7 +337,7 @@ class BillingPricingScheduler:
                         id=new_id("audit"),
                         tenant_id=self._tenant_id,
                         action="pricing.billingScheduleUpdated",
-                        resource_type="billingConnection",
+                        resource_type=current.entity_type,
                         resource_id=connection_id,
                         actor_object_id=self._actor.object_id,
                         details={
@@ -405,7 +409,7 @@ class BillingPricingScheduler:
         self, result: BillingSchedulerTickResult
     ) -> None:
         connections, all_runs = await asyncio.gather(
-            self._repository.list_billing_connections(self._tenant_id),
+            every_billing_connection(self._repository, self._tenant_id),
             self._repository.list_billing_runs(self._tenant_id),
         )
         runs_by_conn: dict[str, list[BillingAcquisitionRun]] = {}
@@ -449,8 +453,8 @@ class BillingPricingScheduler:
                 continue
 
             try:
-                fresh_conn = await self._repository.get_billing_connection(
-                    self._tenant_id, connection.id
+                fresh_conn = await find_billing_connection(
+                    self._repository, self._tenant_id, connection.id
                 )
                 if fresh_conn is None or not fresh_conn.schedule.enabled:
                     result.skipped_connection_ids.append(connection.id)
@@ -480,8 +484,8 @@ class BillingPricingScheduler:
                     _scope: str = scope,
                     _etag: str | None = expected_conn_etag,
                 ) -> None:
-                    latest_conn = await self._repository.get_billing_connection(
-                        self._tenant_id, _conn_id
+                    latest_conn = await find_billing_connection(
+                        self._repository, self._tenant_id, _conn_id
                     )
                     if (
                         latest_conn is None
@@ -551,8 +555,8 @@ class BillingPricingScheduler:
                     continue
 
                 # Ensure schedule metadata is recorded even if start_billing_run was customized
-                after_conn = await self._repository.get_billing_connection(
-                    self._tenant_id, fresh_conn.id
+                after_conn = await find_billing_connection(
+                    self._repository, self._tenant_id, fresh_conn.id
                 )
                 if (
                     after_conn is not None

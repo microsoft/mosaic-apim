@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from functools import partial
 from typing import Any
 
 import httpx
@@ -29,6 +30,7 @@ from mosaic_api.azure_connections_api import azure_connections_router
 from mosaic_api.bedrock_keys_api import bedrock_keys_router
 from mosaic_api.billing_pricing import BillingConnector
 from mosaic_api.budgets_api import budgets_router, portal_budgets_router
+from mosaic_api.clouds import runs_in_government
 from mosaic_api.config import AuthMode, Environment, RepositoryBackend, Settings, get_settings
 from mosaic_api.cost_center_contacts_api import change_requests_router, contacts_router
 from mosaic_api.cost_center_delegation_api import delegation_router
@@ -59,6 +61,7 @@ from mosaic_api.integrations.azure_connections import AzureClientRegistry
 from mosaic_api.integrations.bedrock_key_check import BedrockKeyCheck
 from mosaic_api.integrations.bedrock_list_source import BedrockListSource
 from mosaic_api.integrations.bedrock_model_list import BedrockCatalogReader
+from mosaic_api.integrations.billing_anthropic_connection import AnthropicBillingConnector
 from mosaic_api.integrations.billing_aws import AwsBillingConnector
 from mosaic_api.integrations.billing_azure import AzureBillingConnector
 from mosaic_api.integrations.billing_gcp import GcpBillingConnector
@@ -163,6 +166,7 @@ from mosaic_api.services import (
     UsageService,
 )
 from mosaic_api.services.analytics import AnalyticsService
+from mosaic_api.services.anthropic_rules import billing_connection_with_rule
 from mosaic_api.services.appearance import AppearanceService
 from mosaic_api.services.approval_ai import ApprovalAiService, HttpGovernedApprovalModel
 from mosaic_api.services.approval_events import GrantNotificationRecipientResolver
@@ -581,6 +585,7 @@ def create_app(
         model_endpoint_service = ModelEndpointService(
             endpoint_repository,
             gateway_repository=gateway_repository,
+            billing_rule_user=partial(billing_connection_with_rule, pricing_repository),
             client_factory=lambda resource: CognitiveServicesClient(
                 azure_clients.arm_for(resource), resource
             ),
@@ -975,6 +980,12 @@ def create_app(
             rollup_retention_days=app_settings.usage_rollup_retention_days,
             seed=load_seed(),
             billing_connectors=billing_connectors,
+            # The same identity for a person's fetch and for the schedule: the API's own.
+            anthropic_billing=AnthropicBillingConnector(
+                http=feature_http_client,
+                credential=credential,
+                in_government=runs_in_government(str(app_settings.cosmos_endpoint or "")),
+            ),
             secret_store=management_vault_writer,
             secret_reader=management_vault_reader,
             scheduled_workers_always_on=app_settings.scheduled_workers_always_on,
