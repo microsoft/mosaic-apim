@@ -26,7 +26,6 @@ from mosaic_api.domain import EntitlementResourceKind
 from mosaic_api.pricing import (
     BEDROCK_COST_NOTE,
     UNKNOWN_DEPLOYMENT,
-    DayRate,
     PriceOrigin,
     Pricer,
     PricingBasis,
@@ -34,7 +33,6 @@ from mosaic_api.pricing import (
     month_first,
     month_last,
     pricing_basis_for_origins,
-    token_amount,
 )
 from mosaic_api.services.analytics.models import AnalyticsCostSummary, AnalyticsUnpricedUse
 from mosaic_api.services.analytics.scope import Scope
@@ -372,40 +370,18 @@ class CostBook:
             return (
                 Priced(None, unpriced=quiet.unpriced) if quiet.kind == "unpriced" else Priced(0.0)
             )
-        count = len(days)
-        amount = 0.0
-        priced = False
-        unpriced_days = 0
-        first: Unpriced | None = None
-        seen: set[tuple[str, str | None]] = set()
-        used_origins: set[PriceOrigin] = set()
-        for day in days:
-            rate: DayRate = self.pricer.rate(key, day)
-            seen.add((rate.kind, rate.entry.id if rate.entry else None))
-            if rate.kind == "tokens" and rate.entry is not None:
-                value = token_amount(rate.entry, prompt / count, completion / count)
-                if value is None:
-                    unpriced_days += 1
-                    first = first or Unpriced(
-                        "noOutputPrice", "The price lists no output price for this model."
-                    )
-                else:
-                    amount += value
-                    priced = True
-                    used_origins.add(rate.entry.origin)
-                    self.record_origin(rate.entry.origin)
-            else:
-                unpriced_days += 1
-                first = first or rate.unpriced or UNKNOWN_DEPLOYMENT
-        if period == "month" and len(seen) > 1:
+        cost = self.pricer.token_cost(key, days, prompt, completion)
+        for origin in cost.origins:
+            self.record_origin(origin)
+        if period == "month" and cost.changed:
             self.note(AVERAGED_NOTE)
-        if not priced:
-            return Priced(None, unpriced=first, unpriced_share=1.0)
+        if cost.amount is None:
+            return Priced(None, unpriced=cost.unpriced, unpriced_share=1.0)
         return Priced(
-            amount,
-            unpriced=first,
-            unpriced_share=unpriced_days / count,
-            origins=used_origins,
+            cost.amount,
+            unpriced=cost.unpriced,
+            unpriced_share=cost.unpriced_days / len(days),
+            origins=set(cost.origins),
         )
 
     def _reserved_share(self, key: str, days: list[date], metrics: UsageMetrics) -> Priced:

@@ -31,6 +31,9 @@ plainly invented model gets a date or a new label, so nobody takes one for a fac
 
 The AWS model-list shots do the same for the fictional Bedrock endpoint, with the demo's own stand-in for AWS.
 
+The shot of Anthropic's figures beside MOSAIC's uses an invented month, imported through the normal upload. One model
+stands for each thing the comparison can say, so the figures aren't typical of any model. Nothing is read from Anthropic.
+
 The new-models shots use the real onboarding service over the same fictional accounts. It finds the
 models, applies two policies and prepares two plans. One finished plan is recorded, not run: deploying
 and publishing another model would change the figures on every other page. The reads are dated to a
@@ -576,6 +579,7 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-pricing-catalog-review` | Console | **Review** on the same page: the **What changes** step of that fictional version, never activated by capture | Dark | Review new prices |
 | `console-billing-data` | Console | `/pricing?tab=billing`, untested fictional Azure/AWS/GCP source configurations and published/draft upload history; no provider calls | Light | Billing data |
 | `console-billing-review` | Console | `/pricing?tab=billing`, latest fictional Azure draft opened in **Review billing run**, quantities/rates, exclusions, bindings and effective date; never published by capture actions | Dark | Billing rate review |
+| `console-billing-comparison` | Console | `/pricing?tab=billing`, a fictional month of Anthropic's figures opened in **Review billing run**, scrolled to the comparison with **Figures** open for one model. Added on demand, near the end, because it adds an endpoint, prices and usage; never published by capture actions | Light | Anthropic's figures beside MOSAIC's |
 | `console-analytics-consumers` | Console | `/analytics?tab=consumers` | Light | Consumers |
 | `console-analytics-mcp-model-use` | Console | `/analytics?tab=consumers`, scrolled to **Model use through MCP servers** | Dark | Model use through MCP servers |
 | `console-analytics-limits` | Console | `/analytics?tab=limits` | Dark | Grant limits |

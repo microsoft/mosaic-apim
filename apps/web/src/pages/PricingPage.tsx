@@ -37,6 +37,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ChangeEvent, type FormEvent, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Link as RouterLink } from 'react-router-dom'
+import { BillingComparison } from '../components/BillingComparison'
 import { SectionLayout } from '../components/SectionLayout'
 import { ApiError, useMosaicApi } from '../api'
 import { EmptyState, ErrorState, Loading } from '../components/AsyncState'
@@ -2181,6 +2182,14 @@ function BillingRunReviewWorkspace({
             </Text>
           )}
         </div>
+
+        {run.comparison && (
+          <BillingComparison
+            comparison={run.comparison}
+            month={run.sourceMonth}
+            sectionClass={styles.workspaceSection}
+          />
+        )}
 
         {run.issues.length > 0 && (
           <div className={styles.workspaceSection}>

@@ -957,6 +957,30 @@ describe('PricingPage', { timeout: 15000 }, () => {
     ))
   })
 
+  it('shows the comparison an answer brings, and the new one after mappings are saved', async () => {
+    const user = userEvent.setup()
+    const comparison = (monthMeasured: boolean) => ({
+      monthMeasured, marginPercent: 2, unnamedTokens: 0, models: [],
+    })
+    api.getBillingRun.mockResolvedValue({ ...billingRunDetail, comparison: comparison(false) })
+    api.updateBillingMappings.mockResolvedValue({ ...billingRunDetail, comparison: comparison(true) })
+    renderPage('/pricing?tab=billing&run=billrun_sep_2026')
+
+    expect(await screen.findByRole('heading', { name: 'Anthropic’s figures beside MOSAIC’s' })).toBeVisible()
+    expect(screen.getByText(/MOSAIC has no measurements for September 2026/)).toBeVisible()
+
+    await user.click(screen.getByRole('button', { name: 'Save mappings' }))
+
+    expect(await screen.findByText('0 of 0 models match.')).toBeVisible()
+    expect(screen.queryByText(/MOSAIC has no measurements/)).not.toBeInTheDocument()
+  })
+
+  it('leaves the comparison out for any other billing source', async () => {
+    renderPage('/pricing?tab=billing&run=billrun_sep_2026')
+    expect(await screen.findByRole('heading', { name: 'Acquisition summary' })).toBeVisible()
+    expect(screen.queryByRole('heading', { name: 'Anthropic’s figures beside MOSAIC’s' })).not.toBeInTheDocument()
+  })
+
   it('creates a billing connection in WorkspaceEditorFrame and recovers from 409 stale preview during review', async () => {
     const user = userEvent.setup()
     api.createBillingConnection.mockRejectedValueOnce(new Error('Missing Cost Management Reader permission on scope'))

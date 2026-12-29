@@ -798,6 +798,16 @@ def _normalize_unit_scale(
     return _ZERO, None, True, False
 
 
+def tokens_in(item: BillingNormalizedEvidenceItem) -> float:
+    """The tokens a piece of evidence is for, including one that can't become a price."""
+
+    if item.normalized_unit == "tokens":
+        return item.normalized_quantity
+    unit = re.sub(r"\s+", " ", (item.raw_usage_unit or "").strip()).casefold()
+    factor = _TOKEN_UNIT_FACTORS.get(unit) if item.usage_category == "excluded" else None
+    return 0.0 if factor is None else item.raw_quantity * float(factor)
+
+
 def _is_embedding_model(model: str | None) -> bool:
     if not model:
         return False

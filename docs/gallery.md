@@ -885,6 +885,14 @@ of the main review.</p>
       controls when estimates change; backdating can also change historical reports and budgets.</p>
     </td>
   </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <img src="images/screenshots/console-billing-comparison.png" alt="A fictional month of Anthropic's figures beside MOSAIC's, with one model for each thing the comparison can say and one model's figures open">
+      <p><b>Anthropic's figures beside MOSAIC's.</b> See, for each Claude model, whether Anthropic's month agrees
+      with what MOSAIC measured, and what a difference means. The figures are behind an expander, and nothing
+      here changes a price, a report or a budget.</p>
+    </td>
+  </tr>
 </table>
 
 ## End-user portal

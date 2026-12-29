@@ -1,7 +1,8 @@
 # ADR 0055: Anthropic's usage and cost figures as billing data
 
 **Status:** Accepted. The upload is built and tested offline, against a stand-in written from Anthropic's
-documentation. No figures have been read from Anthropic. Federation isn't built.
+documentation. So is the comparison with MOSAIC's own figures, with invented months. No figures have been read from
+Anthropic. Federation isn't built.
 
 **Extends:** [ADR 0031](0031-billing-derived-pricing.md), whose import, review and publication it uses
 unchanged. **Changes:** [ADR 0039](0039-anthropic-api.md), which left these figures out.
@@ -79,6 +80,24 @@ an administrator chooses the deployment.
 another cloud, and MOSAIC used to ignore what the file said. The warning is for every template file. It doesn't refuse
 one, because an administrator may mean it, and because files that import today should still import.
 
+**The review compares the month with MOSAIC's own figures, and only explains.** For each model it says whether the
+tokens and the cost agree, and what a difference shows.
+
+- It's worked out from the evidence and the usage rollups each time a run is read. Nothing is stored, and nothing reads it
+  to set a price, a report or a budget. An administrator alone reads a run, so nobody else gets these figures.
+- MOSAIC's cost comes from the same function as the cost report, at the month's own prices. Two figures for one month
+  would be worse than none.
+- The counts for an endpoint on one gateway all come from the month's record, or all from its days, whichever has more
+  served calls. A rollup that failed part way can leave the month behind its days, and days expire while the month is kept.
+- "Served" is the calls that succeeded. A served call without a token count isn't a gap by itself, because Claude's own
+  token counting is a served call that uses none. A gateway that served calls and counted no token at all is a gap. If
+  MOSAIC's count is then lower than Anthropic's, the review draws no conclusion.
+- It reads the endpoints the review maps a model to. A new import maps none, because the workspace proves no endpoint. Until
+  one is mapped, it reads every endpoint that serves the model.
+- Tokens that can't become a rate are still compared, because MOSAIC's count includes those calls. Batches aren't,
+  because a published model offers only messages and token counting.
+- A month MOSAIC holds nothing for is said to be unmeasured, never to have no usage.
+
 ## Alternatives considered
 
 - **Add Anthropic as a billing source of its own.** The template already has every column these figures need, so it
@@ -111,6 +130,8 @@ one, because an administrator may mean it, and because files that import today s
 - Whether the two reports say the same refresh time when they're read together. If they never do, no month can be
   exported.
 - How close the charged amount is to the invoice. Credits and tax aren't in it.
+- Which prompt count a v2 gateway gives for a call that used Claude's cache. The comparison accepts either one.
+- Whether 2% is the right margin for calling two figures the same. No real month has been compared.
 
 ## Sources
 

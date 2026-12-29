@@ -4934,12 +4934,94 @@ export interface BillingRunSummaryView {
   version?: string | null
 }
 
+export type BillingComparisonFinding =
+  | 'noEndpoint'
+  | 'sharedEndpoint'
+  | 'notMeasured'
+  | 'partlyMeasured'
+  | 'anthropicMore'
+  | 'mosaicMore'
+  | 'unclear'
+  | 'batch'
+  | 'cache'
+  | 'usProcessing'
+  | 'otherPrices'
+  | 'priceDiffers'
+  | 'noPrice'
+  | 'matches'
+
+export type BillingFiguresVerdict = 'same' | 'anthropicMore' | 'mosaicMore' | 'unclear'
+
+export interface BillingReportedFigures {
+  uncachedTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  outputTokens: number
+  /** Tokens at another price, such as long prompts. The file doesn't say which kind they are. */
+  otherTokens: number
+  usTokens: number
+  chargedUsd: number
+  batchTokens: number
+  batchChargedUsd: number
+}
+
+export interface BillingComparedEndpoint {
+  key: string
+  name: string
+  /** False when MOSAIC has no such endpoint now. */
+  current: boolean
+}
+
+export interface BillingUncountedGateway {
+  /** Null when MOSAIC no longer manages it. */
+  name?: string | null
+  /** Set only when the tier is why it counted no tokens. */
+  tier?: string | null
+}
+
+export interface BillingMeasuredFigures {
+  endpoints: BillingComparedEndpoint[]
+  servedCalls: number
+  countedCalls: number
+  promptTokens: number
+  completionTokens: number
+  estimateUsd?: number | null
+  estimatePartial: boolean
+  priceChanged: boolean
+  priceAveraged: boolean
+  uncountedGateways: BillingUncountedGateway[]
+}
+
+export interface BillingModelComparison {
+  model: string
+  findings: BillingComparisonFinding[]
+  /** Null when nothing can be concluded. */
+  tokens?: BillingFiguresVerdict | null
+  tokenDifference?: number | null
+  tokenDifferenceAtLeast: boolean
+  cost?: BillingFiguresVerdict | null
+  costDifferenceUsd?: number | null
+  reported: BillingReportedFigures
+  measured?: BillingMeasuredFigures | null
+}
+
+/** Anthropic's figures for a month beside MOSAIC's. It explains a difference and changes nothing. */
+export interface BillingComparison {
+  /** False when MOSAIC holds no measurements for the month, which isn't the same as no usage. */
+  monthMeasured: boolean
+  marginPercent: number
+  models: BillingModelComparison[]
+  unnamedTokens: number
+}
+
 export interface BillingRunDetailView extends BillingRunSummaryView {
   effectiveFromDefault?: string | null
   candidates: BillingCandidateRate[]
   mappings: BillingCandidateMapping[]
   issues: BillingReviewIssue[]
   evidenceItems: BillingNormalizedEvidenceItem[]
+  /** Only for a run of Anthropic's own figures. */
+  comparison?: BillingComparison | null
 }
 
 export interface BillingRunTriggerRequest {
