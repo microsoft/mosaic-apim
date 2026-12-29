@@ -40,6 +40,7 @@ import { Link as RouterLink } from 'react-router-dom'
 import { BillingComparison } from '../components/BillingComparison'
 import { SectionLayout } from '../components/SectionLayout'
 import { ApiError, useMosaicApi } from '../api'
+import { COMPARISON_UNAVAILABLE } from '../billing-comparison'
 import { EmptyState, ErrorState, Loading } from '../components/AsyncState'
 import { PageHeader } from '../components/PageHeader'
 import { RowActions } from '../components/RowActions'
@@ -2179,6 +2180,11 @@ function BillingRunReviewWorkspace({
           {run.statusMessage && (
             <Text size={200} className={styles.muted}>
               {run.statusMessage}
+            </Text>
+          )}
+          {run.comparisonUnavailable && (
+            <Text block size={200} className={styles.muted}>
+              {COMPARISON_UNAVAILABLE}
             </Text>
           )}
         </div>

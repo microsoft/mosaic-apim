@@ -979,6 +979,17 @@ describe('PricingPage', { timeout: 15000 }, () => {
     renderPage('/pricing?tab=billing&run=billrun_sep_2026')
     expect(await screen.findByRole('heading', { name: 'Acquisition summary' })).toBeVisible()
     expect(screen.queryByRole('heading', { name: 'Anthropic’s figures beside MOSAIC’s' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/isn’t available right now/)).not.toBeInTheDocument()
+  })
+
+  it('keeps a review whole when its comparison can’t be worked out', async () => {
+    api.getBillingRun.mockResolvedValue({ ...billingRunDetail, comparison: null, comparisonUnavailable: true })
+    renderPage('/pricing?tab=billing&run=billrun_sep_2026')
+    expect(
+      await screen.findByText('The comparison with MOSAIC’s own figures isn’t available right now.'),
+    ).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Save mappings' })).toBeVisible()
+    expect(screen.queryByRole('heading', { name: 'Anthropic’s figures beside MOSAIC’s' })).not.toBeInTheDocument()
   })
 
   it('creates a billing connection in WorkspaceEditorFrame and recovers from 409 stale preview during review', async () => {

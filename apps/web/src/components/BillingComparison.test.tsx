@@ -19,6 +19,7 @@ function reported(overrides: Partial<BillingReportedFigures> = {}): BillingRepor
     cacheWriteTokens: 0,
     outputTokens: M,
     otherTokens: 0,
+    unchargedTokens: 0,
     usTokens: 0,
     chargedUsd: 60,
     uncountedChargedUsd: 0,
@@ -33,6 +34,7 @@ function measured(overrides: Partial<BillingMeasuredFigures> = {}): BillingMeasu
     endpoints: [{ key: 'claude/claude-opus-5-6', name: 'Contoso Claude', current: true }],
     servedCalls: 500,
     countedCalls: 500,
+    unknownCalls: 0,
     promptTokens: 10 * M,
     completionTokens: M,
     estimateUsd: 60,
@@ -40,6 +42,7 @@ function measured(overrides: Partial<BillingMeasuredFigures> = {}): BillingMeasu
     priceChanged: false,
     priceAveraged: false,
     uncountedGateways: [],
+    unplacedPools: [],
     ...overrides,
   }
 }
@@ -207,6 +210,38 @@ const CASES: [string, Partial<BillingModelComparison>, string][] = [
     'Anthropic reports at least 4M more tokens than MOSAIC measured. Some calls reached Anthropic without passing a MOSAIC gateway, or something else uses this workspace. Anthropic also charged $20.00 for this model without saying how many tokens that was, so the difference can be larger.',
   ],
   [
+    'tokens without their charge',
+    {
+      findings: ['tokensWithoutCharge'],
+      cost: null,
+      reported: reported({ outputTokens: 0, unchargedTokens: M, chargedUsd: 40 }),
+    },
+    'The tokens match, within 2%. Anthropic gave no charge for 1M of these tokens, so the cost can’t be compared.',
+  ],
+  [
+    'calls a pool answered that no endpoint has',
+    {
+      findings: ['partlyMeasured'],
+      tokens: null,
+      cost: null,
+      measured: measured({ unplacedPools: ['Claude everywhere'] }),
+    },
+    'MOSAIC couldn’t tell which endpoint answered some calls to the pool Claude everywhere. They may be for this model, so its figures here may be too low to compare.',
+  ],
+  [
+    'calls two pools answered, beside a gateway that counted nothing',
+    {
+      findings: ['partlyMeasured'],
+      tokens: null,
+      cost: null,
+      measured: measured({
+        unplacedPools: ['Claude east', 'Claude west'],
+        uncountedGateways: [{ name: 'Contoso AI Gateway', tier: null }],
+      }),
+    },
+    'MOSAIC couldn’t tell which endpoint answered some calls to the pools Claude east and Claude west. They may be for this model, so its figures here may be too low to compare. Some calls on Contoso AI Gateway have no token count in MOSAIC. They may be the whole difference, so the figures can’t be compared.',
+  ],
+  [
     'a month’s total behind its days',
     { findings: ['monthIncomplete'], tokens: null, cost: null, measured: measured({ behind: 'month' }) },
     'MOSAIC’s total for the month is behind its own daily figures, so it’s too low to compare.',
@@ -311,13 +346,18 @@ describe('BillingComparison', () => {
 
   it('says what no line includes', () => {
     const unread = (count: number) =>
-      Array.from({ length: count }, (_, index) => ({ model: `claude-${index + 1}`, name: 'Claude two' }))
+      Array.from({ length: count }, (_, index) => ({ model: `claude-${index + 1}`, name: 'Claude two', served: true }))
     expect(leftOut(comparison())).toEqual([])
     expect(leftOut({ ...comparison(), unnamedTokens: 7_000, unnamedChargedUsd: 0.1, unread: unread(2) })).toEqual([
       'Anthropic named no model for 7K tokens and $0.10 of charges, so they aren’t in any of these.',
       'MOSAIC also served calls that month to claude-1 (Claude two) and claude-2 (Claude two), and no line here includes them. Anthropic may use another name for a model, or bill it to another workspace.',
     ])
     expect(leftOut({ ...comparison(), unread: unread(8) })[0]).toContain('claude-6 (Claude two), and 2 more, and no line')
+    // It can't say a call was served when nothing reported how it ended.
+    const lost = { model: 'claude-9', name: 'Claude two', served: false }
+    expect(leftOut({ ...comparison(), unread: [...unread(1), lost] })[0]).toContain(
+      'MOSAIC also recorded calls that month to claude-1 (Claude two) and claude-9 (Claude two), and no line',
+    )
   })
 
   it('counts every model in one group', () => {
@@ -326,6 +366,11 @@ describe('BillingComparison', () => {
     const unknown = line({ findings: ['notMeasured'], tokens: null, cost: null })
     expect(summarize(comparison(line(), differs, differs, unpriced, unknown))).toBe(
       '1 of 5 models matches. 2 differ. 1 has matching tokens and no complete price in MOSAIC. 1 can’t be compared.',
+    )
+    const uncharged = line({ findings: ['tokensWithoutCharge'], cost: null })
+    const neither = line({ findings: ['tokensWithoutCharge', 'noPrice'], cost: null })
+    expect(summarize(comparison(line(), uncharged, neither, unpriced))).toBe(
+      '1 of 4 models matches. 1 has matching tokens and no complete price in MOSAIC. 2 have matching tokens and no complete charge from Anthropic.',
     )
     expect(summarize(comparison(line(), line()))).toBe('2 of 2 models match.')
     expect(summarize(comparison(differs))).toBe('0 of 1 model match. 1 differs.')
@@ -344,12 +389,14 @@ describe('BillingComparison', () => {
             cacheWriteTokens: M,
             usTokens: M,
             otherTokens: 2_000,
+            unchargedTokens: 5_000,
             uncountedChargedUsd: 20,
             batchTokens: 3 * M,
             batchChargedUsd: 30,
           }),
           measured: measured({
             servedCalls: 1_800,
+            unknownCalls: 40,
             endpoints: [
               { key: 'claude/claude-opus-5-6', name: 'Contoso Claude', current: true },
               { key: 'gone/claude-opus-5-6', name: 'claude-opus-5-6', current: false },
@@ -361,7 +408,7 @@ describe('BillingComparison', () => {
         }),
       ),
       unnamedTokens: 7_000,
-      unread: [{ model: 'claude-opus-4-7', name: 'Contoso Claude' }],
+      unread: [{ model: 'claude-opus-4-7', name: 'Contoso Claude', served: true }],
     })
 
     const row = within(screen.getByRole('listitem'))
@@ -377,6 +424,7 @@ describe('BillingComparison', () => {
     for (const figure of [
       '20M prompt tokens, of which 9M read from its cache and 1M written to it',
       '2K tokens at other prices',
+      '5K tokens without a charge',
       '$60.00 charged',
       '$20.00 more charged, without a token count',
       'Batches, not compared: 3M tokens, for $30.00',
@@ -385,6 +433,7 @@ describe('BillingComparison', () => {
       '10M prompt tokens, with cached ones not separated',
       '$60.00 estimated, at the month’s own price',
       '1,800 calls served, 1,300 of them without a token count',
+      '40 more calls that MOSAIC can’t say the outcome of',
       'The price changed during the month. MOSAIC no longer has each day’s usage, so the estimate spreads the calls evenly.',
     ]) {
       expect(row.getByText((_, element) => element?.textContent === figure && /^D[DT]$/.test(element.tagName))).toBeVisible()

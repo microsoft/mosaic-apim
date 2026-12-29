@@ -7,13 +7,15 @@ comparison out each time a run is read. It stores nothing and changes nothing.
   price, because MOSAIC's count includes those calls. Batches are apart: a published route doesn't
   offer them, so no gateway carries one.
 - MOSAIC's side is the endpoints the review maps the model to. While it maps none, that's every
-  endpoint that serves the model. An import starts with every rate left out of publishing, so
-  reading only what would be published would leave the comparison empty until mappings are saved.
+  Anthropic endpoint that serves the model, whichever cloud's prices it was given. An import starts
+  with every rate left out of publishing, so reading only what would be published would leave the
+  comparison empty until mappings are saved.
 - Whether a gateway counts Claude's cached tokens as prompt tokens isn't known. So the tokens match
   if MOSAIC's count is near Anthropic's figure with cached tokens or without them.
 - MOSAIC's counts and cost are the cost report's for the whole month: read from the same record,
   and priced by the same function. If MOSAIC's other record of the month holds more, the figures are
-  too low, so nothing is concluded from them.
+  too low, so nothing is concluded from them. The same goes for a pool of these endpoints with
+  calls MOSAIC couldn't place on any member.
 - What cached tokens, US processing and other prices can explain is bounded, by comparing apart the
   tokens MOSAIC does have a price for.
 """
@@ -22,6 +24,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
+from typing import Literal
 
 from mosaic_api.billing_pricing import (
     BillingAcquisitionRun,
@@ -36,18 +39,23 @@ from mosaic_api.billing_pricing import (
     BillingUncountedGateway,
     BillingUnreadEndpoint,
 )
-from mosaic_api.domain import ApiShape, Gateway, GatewayTier, gateway_tier
+from mosaic_api.domain import ApiShape, Gateway, GatewayTier, ModelProvider, gateway_tier
 from mosaic_api.integrations.anthropic import ANTHROPIC_CLOUD, US_PROCESSING_MULTIPLIER
 from mosaic_api.integrations.apim.model_apis import token_metrics_emitted
-from mosaic_api.integrations.billing_anthropic import not_for_tokens
+from mosaic_api.integrations.billing_anthropic import no_charge, not_for_tokens
 from mosaic_api.pricing import WILDCARD_MODEL, DeploymentFacts, Pricer
 from mosaic_api.services.billing_ingestion import tokens_in
-from mosaic_api.usage_telemetry import SummaryDimension, UsageMetrics, UsageSummary
+from mosaic_api.usage_telemetry import (
+    SummaryDimension,
+    UsageMetrics,
+    UsageRollupState,
+    UsageSummary,
+)
 
 # Two figures this close are called the same. Ordinary differences haven't been measured yet.
 MARGIN = 0.02
 # Any summary at all shows that the month was measured, and these are written with every other.
-READ_DIMENSIONS: tuple[SummaryDimension, ...] = ("total", "deployment")
+READ_DIMENSIONS: tuple[SummaryDimension, ...] = ("total", "deployment", "api")
 
 # The order differences are shown in: first what someone may have to act on, and matches last.
 _SHOWN: tuple[BillingComparisonFinding, ...] = (
@@ -61,6 +69,7 @@ _SHOWN: tuple[BillingComparisonFinding, ...] = (
     "otherPrices",
     "priceDiffers",
     "chargeWithoutTokens",
+    "tokensWithoutCharge",
     "sharedEndpoint",
     "monthIncomplete",
     "partlyMeasured",
@@ -71,9 +80,16 @@ _SHOWN: tuple[BillingComparisonFinding, ...] = (
 
 
 def compares(run: BillingAcquisitionRun) -> bool:
-    """Whether this run holds Anthropic's own figures, which only an upload brings."""
+    """Whether this run holds Anthropic's own figures, which only an upload brings.
 
-    return run.provider == "mosaicTemplate" and run.pricing_cloud == ANTHROPIC_CLOUD
+    Its rows have to say so. The pricing cloud is whatever the person importing the file chose.
+    """
+
+    return (
+        run.provider == "mosaicTemplate"
+        and run.pricing_cloud == ANTHROPIC_CLOUD
+        and run.file_provider == ANTHROPIC_CLOUD
+    )
 
 
 @dataclass
@@ -81,6 +97,8 @@ class _Usage:
     """What was used, all of it from the month's record or all of it from its days."""
 
     served: int = 0
+    # Calls whose end was never reported, so MOSAIC can't say how they were answered.
+    unknown: int = 0
     counted: int = 0
     prompt: int = 0
     completion: int = 0
@@ -88,10 +106,22 @@ class _Usage:
 
     def add(self, metrics: UsageMetrics) -> None:
         self.served += metrics.ok
+        self.unknown += metrics.unknown_outcomes
         self.counted += metrics.metered_requests
         self.prompt += metrics.prompt_tokens
         self.completion += metrics.completion_tokens
         self.total += metrics.total_tokens or metrics.prompt_tokens + metrics.completion_tokens
+
+    def exceeds(self, other: "_Usage") -> bool:
+        """Whether this holds more of anything. A higher total can hide a lower part."""
+
+        return (
+            self.served > other.served
+            or self.served + self.unknown > other.served + other.unknown
+            or self.prompt > other.prompt
+            or self.completion > other.completion
+            or self.total > other.total
+        )
 
 
 @dataclass
@@ -106,11 +136,15 @@ class _Record:
         whole = _Usage()
         for usage in self.days.values():
             whole.served += usage.served
+            whole.unknown += usage.unknown
             whole.counted += usage.counted
             whole.prompt += usage.prompt
             whole.completion += usage.completion
             whole.total += usage.total
         return whole
+
+    def had(self, kind: Literal["served", "unknown"]) -> bool:
+        return bool(getattr(self.month, kind) or getattr(self.by_day(), kind))
 
 
 @dataclass
@@ -120,8 +154,8 @@ class _Side:
     figures: BillingMeasuredFigures
     prompt_usd: float = 0.0
     completion_usd: float = 0.0
-    # The gateways of the records that counted tokens, and of those that served calls and counted
-    # none. One gateway can be in both, when it has several records.
+    # The gateways of the records that counted tokens, and of those with calls they counted none
+    # for. One gateway can be in both, when it has several records or lost the end of some calls.
     counting: set[str] = field(default_factory=set)
     silent: set[str] = field(default_factory=set)
 
@@ -156,12 +190,28 @@ class _Reported:
         return self.figures.cache_read_tokens + self.figures.cache_write_tokens
 
     @property
+    def of_any_kind(self) -> float:
+        """Tokens the file doesn't give the kind of, so each may be output or not."""
+
+        return self.figures.other_tokens + self.figures.uncharged_tokens
+
+    @property
     def highest(self) -> float:
-        return self.lowest + self.cached + self.figures.other_tokens
+        return self.lowest + self.cached + self.of_any_kind
 
 
 def _near(value: float, reported: float) -> bool:
     return abs(value - reported) <= MARGIN * reported
+
+
+def _outside(value: float, lowest: float, highest: float) -> BillingFiguresVerdict | None:
+    """Which side has more, when a count of MOSAIC's is beyond what Anthropic's can mean."""
+
+    if value < lowest and not _near(value, lowest):
+        return "anthropicMore"
+    if value > highest and not _near(value, highest):
+        return "mosaicMore"
+    return None
 
 
 def _reported(
@@ -209,12 +259,14 @@ def _reported(
             figures.cache_write_tokens += tokens
         elif item.usage_category == "outputTokens":
             figures.output_tokens += tokens
+        elif no_charge(item.excluded_reason):
+            figures.uncharged_tokens += tokens
         else:
             figures.other_tokens += tokens
     return found, unnamed
 
 
-def _serving(facts: Iterable[DeploymentFacts], cloud: str, model: str) -> list[str]:
+def _priced_by(facts: Iterable[DeploymentFacts], cloud: str, model: str) -> list[str]:
     """The endpoints publishing a rate for a whole cloud and model would price."""
 
     return [
@@ -225,6 +277,15 @@ def _serving(facts: Iterable[DeploymentFacts], cloud: str, model: str) -> list[s
         and item.model
         and (model == WILDCARD_MODEL or item.model.casefold() == model.casefold())
     ]
+
+
+def _billed_by_anthropic(facts: Iterable[DeploymentFacts]) -> list[DeploymentFacts]:
+    """The endpoints whose calls are on Anthropic's bill.
+
+    Not by pricing cloud: an administrator can give any endpoint another cloud's prices.
+    """
+
+    return [item for item in facts if item.provider == ModelProvider.ANTHROPIC]
 
 
 def _endpoints(
@@ -241,7 +302,7 @@ def _endpoints(
             continue
         if scope == "cloudModel":
             cloud = (mapping.cloud if mapping else None) or candidate.pricing_cloud
-            keys = _serving(pricer.facts.values(), cloud, candidate.model)
+            keys = _priced_by(pricer.facts.values(), cloud, candidate.model)
         else:
             key = mapping.deployment_key if mapping else candidate.suggested_deployment_key
             keys = [key] if key else candidate.ambiguous_deployment_keys
@@ -249,8 +310,12 @@ def _endpoints(
     return {
         model: list(chosen[model].values())
         if chosen.get(model)
-        else _serving(pricer.facts.values(), run.pricing_cloud, reported.name)
-        for model, reported in models.items()
+        else [
+            item.key
+            for item in _billed_by_anthropic(pricer.facts.values())
+            if (item.model or "").casefold() == model
+        ]
+        for model in models
     }
 
 
@@ -274,6 +339,48 @@ def _records(summaries: Iterable[UsageSummary]) -> dict[str, list[_Record]]:
     return by_key
 
 
+def _unplaced(metrics: UsageMetrics) -> bool:
+    """Whether a pool answered calls that MOSAIC couldn't place on any of its members.
+
+    A pool refuses some calls before it chooses a member. Those are in its figures and are nobody's
+    usage, so only what can't be one of them counts.
+    """
+
+    placed = (metrics.members or {}).values()
+    return (
+        metrics.prompt_tokens > sum(item.prompt_tokens for item in placed)
+        or metrics.completion_tokens > sum(item.completion_tokens for item in placed)
+        or metrics.total_tokens > sum(item.total_tokens for item in placed)
+        or metrics.ok + metrics.unknown_outcomes > sum(item.requests for item in placed)
+    )
+
+
+def _unplaced_pools(
+    summaries: Iterable[UsageSummary], states: Iterable[UsageRollupState]
+) -> dict[str, set[str]]:
+    """By endpoint, the pools it's in that answered calls MOSAIC couldn't place.
+
+    Those calls are in the pool's own figures and in no endpoint's.
+    """
+
+    pools = {
+        (state.gateway_id, state.runtime_id or "", api.api_name.casefold()): api
+        for state in states
+        for api in state.apis
+        if api.kind == "pool"
+    }
+    found: dict[str, set[str]] = defaultdict(set)
+    for summary in summaries:
+        if summary.dimension != "api":
+            continue
+        for entry in summary.entries:
+            pool = pools.get((summary.gateway_id, summary.runtime_id or "", entry.key.casefold()))
+            if pool is not None and _unplaced(entry.metrics):
+                for key in pool.deployment_keys():
+                    found[key.casefold()].add(pool.display_name)
+    return found
+
+
 def _add_record(
     side: _Side, key: str, record: _Record, pricer: Pricer, days: Sequence[date], *, daily: bool
 ) -> None:
@@ -287,15 +394,17 @@ def _add_record(
     used, other = record.month, record.by_day()
     if daily:
         used, other = other, used
-    if other.served > used.served or other.total > used.total:
+    if other.exceeds(used):
         figures.behind = "days" if daily else "month"
     figures.served_calls += used.served
+    figures.unknown_calls += used.unknown
     figures.counted_calls += used.counted
     figures.prompt_tokens += used.prompt
     figures.completion_tokens += used.completion
-    if used.counted or used.total:
+    counts = bool(used.counted or used.total)
+    if counts:
         side.counting.add(record.gateway_id)
-    elif used.served:
+    if used.unknown or (used.served and not counts):
         side.silent.add(record.gateway_id)
     if not used.total:
         return
@@ -338,10 +447,14 @@ def _side(
     pricer: Pricer,
     days: Sequence[date],
     gateways: Mapping[str, Gateway],
+    unplaced: Mapping[str, set[str]],
     *,
     daily: bool,
 ) -> _Side:
     side = _Side(BillingMeasuredFigures())
+    side.figures.unplaced_pools = sorted(
+        {pool for key in keys for pool in unplaced.get(key.casefold(), ())}
+    )
     for key in keys:
         facts = pricer.facts_for(key)
         side.figures.endpoints.append(
@@ -367,18 +480,14 @@ def _side(
 
 def _token_verdict(reported: _Reported, measured: BillingMeasuredFigures) -> BillingFiguresVerdict:
     total = measured.prompt_tokens + measured.completion_tokens
-    without_cache = reported.lowest + reported.figures.other_tokens
-    if total < reported.lowest and not _near(total, reported.lowest):
-        return "anthropicMore"
-    if total > reported.highest and not _near(total, reported.highest):
-        return "mosaicMore"
+    without_cache = reported.lowest + reported.of_any_kind
+    if more := _outside(total, reported.lowest, reported.highest):
+        return more
     if not (_near(total, without_cache) or _near(total, reported.highest)):
         return "unclear"
-    # Output costs five times as much as input, so a close total can hide what matters. Only when
-    # every token's kind is known can it be told.
-    if not reported.figures.other_tokens and not _near(
-        measured.completion_tokens, reported.figures.output_tokens
-    ):
+    # Output costs five times as much as input, so a close total can hide what matters.
+    output = reported.figures.output_tokens
+    if _outside(measured.completion_tokens, output, output + reported.of_any_kind):
         return "unclear"
     return "same"
 
@@ -426,6 +535,9 @@ def _judge(
         result.findings.append("monthIncomplete")
     elif side.silent and not side.counting:
         result.findings.append("notMeasured")
+    elif measured.unplaced_pools:
+        # Any of those calls may be this model's, so its figures may be too low.
+        result.findings.append("partlyMeasured")
     elif (
         reported.highest
         or figures.uncounted_charged_usd
@@ -504,6 +616,10 @@ def _compare(result: BillingModelComparison, reported: _Reported, side: _Side) -
                 reported.lowest != reported.highest or bool(figures.uncounted_charged_usd)
             )
         return
+    if figures.uncharged_tokens:
+        # The charge is too low by an unknown amount, so an estimate can't be held against it.
+        result.findings.append("tokensWithoutCharge")
+        return
     if measured.estimate_usd is None or measured.estimate_partial:
         return
     more = figures.charged_usd - measured.estimate_usd
@@ -525,6 +641,7 @@ def compare(
     evidence: Iterable[BillingNormalizedEvidenceItem],
     *,
     summaries: Sequence[UsageSummary],
+    states: Iterable[UsageRollupState],
     pricer: Pricer,
     gateways: Iterable[Gateway],
     month: date,
@@ -534,7 +651,8 @@ def compare(
     """Compare a month of Anthropic's figures with the month's usage summaries.
 
     ``summaries`` are the month's record and its days, for :data:`READ_DIMENSIONS`. None at all
-    means MOSAIC measured nothing that month, which is never the same as no usage.
+    means MOSAIC measured nothing that month, which is never the same as no usage. ``states`` are
+    the rollups' own, which name each pool's members.
     """
 
     reported, unnamed = _reported(evidence)
@@ -552,6 +670,7 @@ def compare(
         for key in keys:
             lines[key.casefold()] += 1
     records = _records(summaries)
+    unplaced = _unplaced_pools(summaries, states)
     days = pricer.month_days(month, today)
     daily = month in pricer.months_by_day([month], today, retention_days)
     by_id = {gateway.id: gateway for gateway in gateways}
@@ -559,7 +678,7 @@ def compare(
         (
             _judge(
                 model,
-                _side(endpoints[folded], records, pricer, days, by_id, daily=daily),
+                _side(endpoints[folded], records, pricer, days, by_id, unplaced, daily=daily),
                 pricer,
                 shared=any(lines[key.casefold()] > 1 for key in endpoints[folded]),
             )
@@ -574,15 +693,14 @@ def compare(
     result.unread = sorted(
         (
             BillingUnreadEndpoint(
-                model=facts.model or facts.deployment_name, name=facts.endpoint_name
+                model=facts.model or facts.deployment_name,
+                name=facts.endpoint_name,
+                served=any(record.had("served") for record in own),
             )
-            for facts in pricer.facts.values()
-            if (facts.cloud or "").casefold() == run.pricing_cloud.casefold()
-            and facts.key.casefold() not in lines
-            and any(
-                record.month.served or record.by_day().served
-                for record in records.get(facts.key.casefold(), ())
-            )
+            for facts in _billed_by_anthropic(pricer.facts.values())
+            if facts.key.casefold() not in lines
+            and (own := records.get(facts.key.casefold(), ()))
+            and any(record.had("served") or record.had("unknown") for record in own)
         ),
         key=lambda item: (item.model, item.name),
     )

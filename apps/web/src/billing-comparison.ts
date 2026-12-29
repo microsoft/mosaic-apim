@@ -11,6 +11,7 @@ import type {
 } from './types'
 
 export const COMPARISON_TITLE = 'Anthropic’s figures beside MOSAIC’s'
+export const COMPARISON_UNAVAILABLE = 'The comparison with MOSAIC’s own figures isn’t available right now.'
 
 export type FindingColor = 'success' | 'warning' | 'informative' | 'subtle'
 
@@ -25,6 +26,7 @@ const BADGES: Record<BillingComparisonFinding, [label: string, color: FindingCol
   partlyMeasured: ['Partly measured', 'subtle'],
   monthIncomplete: ['Month incomplete in MOSAIC', 'subtle'],
   chargeWithoutTokens: ['Charge without a token count', 'subtle'],
+  tokensWithoutCharge: ['Tokens without a charge', 'subtle'],
   batch: ['Includes batches', 'informative'],
   cache: ['Cache not counted separately', 'informative'],
   usProcessing: ['Processed in the United States', 'informative'],
@@ -63,8 +65,8 @@ function cachedTokens(line: BillingModelComparison) {
 }
 
 function reportedTokens(line: BillingModelComparison) {
-  const { uncachedTokens, outputTokens, otherTokens } = line.reported
-  return uncachedTokens + outputTokens + otherTokens + cachedTokens(line)
+  const { uncachedTokens, outputTokens, otherTokens, unchargedTokens } = line.reported
+  return uncachedTokens + outputTokens + otherTokens + unchargedTokens + cachedTokens(line)
 }
 
 export function batches({ batchTokens, batchChargedUsd }: BillingReportedFigures) {
@@ -81,6 +83,15 @@ function tierReason(gateways: BillingUncountedGateway[]) {
   return gateways
     .filter((item) => item.tier)
     .map((item) => `${item.name} is on the ${item.tier} tier, which doesn’t count tokens for Claude.`)
+}
+
+/** Calls a pool answered and MOSAIC can't tie to an endpoint, so they're in no model's figures. */
+function unplacedCalls(pools: string[]) {
+  return pools.length > 0
+    ? [
+        `MOSAIC couldn’t tell which endpoint answered some calls to the ${pools.length > 1 ? 'pools' : 'pool'} ${listed(pools)}. They may be for this model, so its figures here may be too low to compare.`,
+      ]
+    : []
 }
 
 function matchingTokens(line: BillingModelComparison, margin: number): string {
@@ -192,8 +203,13 @@ function explain(
       ]
     case 'partlyMeasured':
       return [
-        `Some calls on ${gatewayNames(gateways)} have no token count in MOSAIC. They may be the whole difference, so the figures can’t be compared.`,
-        ...tierReason(gateways),
+        ...unplacedCalls(measured?.unplacedPools ?? []),
+        ...(gateways.length > 0
+          ? [
+              `Some calls on ${gatewayNames(gateways)} have no token count in MOSAIC. They may be the whole difference, so the figures can’t be compared.`,
+              ...tierReason(gateways),
+            ]
+          : []),
       ]
     case 'monthIncomplete':
       return [
@@ -209,6 +225,10 @@ function explain(
           : `${charge}, so neither the tokens nor the cost can be compared.`,
       ]
     }
+    case 'tokensWithoutCharge':
+      return [
+        `Anthropic gave no charge for ${tokenCount(reported.unchargedTokens)} of these tokens, so the cost can’t be compared.`,
+      ]
     case 'batch':
       return [
         `Anthropic ${line.tokens || line.findings.length > 1 ? 'also reports' : 'reports only'} batches for this model: ${batches(reported)}. Batches don’t pass a MOSAIC gateway, so they aren’t compared.`,
@@ -256,6 +276,8 @@ export function leftOut({ unnamedTokens, unnamedChargedUsd, unread }: BillingCom
     ...(unnamedTokens > 0 ? [`${tokenCount(unnamedTokens)} tokens`] : []),
     ...(unnamedChargedUsd !== 0 ? [`${formatCost(unnamedChargedUsd)} of charges`] : []),
   ]
+  // MOSAIC can know of a call and not whether it was answered.
+  const had = unread.every((item) => item.served) ? 'served' : 'recorded'
   const named = unread.slice(0, MOST_NAMED).map((item) => `${item.model} (${item.name})`)
   if (unread.length > MOST_NAMED) named.push(`${unread.length - MOST_NAMED} more`)
   return [
@@ -264,7 +286,7 @@ export function leftOut({ unnamedTokens, unnamedChargedUsd, unread }: BillingCom
       : []),
     ...(named.length > 0
       ? [
-          `MOSAIC also served calls that month to ${listed(named)}, and no line here includes them. Anthropic may use another name for a model, or bill it to another workspace.`,
+          `MOSAIC also ${had} calls that month to ${listed(named)}, and no line here includes them. Anthropic may use another name for a model, or bill it to another workspace.`,
         ]
       : []),
   ]
@@ -275,15 +297,19 @@ export function summarize(comparison: BillingComparison): string {
   const { models } = comparison
   const count = (test: (line: BillingModelComparison) => boolean) => models.filter(test).length
   const matches = count((line) => line.tokens === 'same' && line.cost === 'same')
-  const unpriced = count((line) => line.tokens === 'same' && line.cost == null)
+  const uncharged = count((line) => line.findings.includes('tokensWithoutCharge'))
+  const unpriced = count((line) => line.tokens === 'same' && line.cost == null) - uncharged
   const unknown = count((line) => line.tokens == null)
-  const differ = models.length - matches - unpriced - unknown
+  const differ = models.length - matches - uncharged - unpriced - unknown
   const verb = (value: number, one: string, more: string) => `${value} ${value === 1 ? one : more}`
   return [
     `${matches} of ${plural(models.length, 'model')} ${matches === 1 ? 'matches' : 'match'}.`,
     ...(differ > 0 ? [`${verb(differ, 'differs', 'differ')}.`] : []),
     ...(unpriced > 0
       ? [`${verb(unpriced, 'has matching tokens and no complete price', 'have matching tokens and no complete price')} in MOSAIC.`]
+      : []),
+    ...(uncharged > 0
+      ? [`${verb(uncharged, 'has matching tokens and no complete charge', 'have matching tokens and no complete charge')} from Anthropic.`]
       : []),
     ...(unknown > 0 ? [`${unknown} can’t be compared.`] : []),
   ].join(' ')

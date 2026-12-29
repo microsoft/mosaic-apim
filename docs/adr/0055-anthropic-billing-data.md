@@ -85,6 +85,9 @@ tokens and the cost agree, and what a difference shows.
 
 - It's worked out from the evidence and the usage rollups each time a run is read. Nothing is stored, and nothing reads it
   to set a price, a report or a budget. An administrator alone reads a run, so nobody else gets these figures.
+- It never fails an import, a save or a read. If it can't be worked out, the answer says so, and the log says why.
+- It's only for a file whose rows all name Anthropic as the provider. The pricing cloud is the importing person's choice,
+  so it doesn't show whose figures these are.
 - MOSAIC's counts and cost are the ones a cost report shows for the whole month, at the month's own prices: the same
   record, chosen by the same rule, and the same function. The report reads the month's record, or its days if a price
   changes in it and they're all kept.
@@ -92,15 +95,19 @@ tokens and the cost agree, and what a difference shows.
   says it's too low, and draws no conclusion. Using the fuller days instead would show a second cost for one month.
 - "Served" is the calls that succeeded. A served call without a token count isn't a gap by itself, because Claude's own
   token counting is a served call that uses none. An endpoint that served calls on a gateway and counted no token at all
-  is a gap, told apart for each self-hosted gateway. If MOSAIC's count is then lower than Anthropic's, the review draws no
-  conclusion.
+  is a gap, told apart for each self-hosted gateway. So are the calls whose end a self-hosted gateway never reported,
+  which aren't counted as served. If MOSAIC's count is then lower than Anthropic's, the review draws no conclusion.
+- A model pool can answer calls that MOSAIC can't place on one of its members. They're in the pool's figures and in no
+  endpoint's, so the review draws no conclusion for a model in that pool. A call the pool may have refused isn't one.
 - What cached tokens, US processing and other prices explain is limited to what they can. Cached tokens and those at
   another price explain their own charge. US processing explains up to 10% of MOSAIC's price for the tokens it was used
   for. What's left is a price that differs, and the review says how much.
 - A charge for tokens that Anthropic gives no count of is kept apart. Its count is then only the least it can be, so the
-  review concludes nothing except that Anthropic has more, when it does.
+  review concludes nothing except that Anthropic has more, when it does. The other way round, tokens without a charge are
+  still counted, and the cost isn't compared.
 - It reads the endpoints the review maps a model to. A new import maps none, because the workspace proves no endpoint. Until
-  one is mapped, it reads every endpoint that serves the model.
+  one is mapped, it reads every Anthropic endpoint that serves the model. An endpoint's provider decides that and not its
+  pricing cloud, which an administrator can change, because the provider is who sends the bill.
 - Tokens that can't become a rate are still compared, because MOSAIC's count includes those calls. Batches aren't,
   because a published model offers only messages and token counting.
 - A month MOSAIC holds nothing for is said to be unmeasured, never to have no usage.

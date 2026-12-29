@@ -21,7 +21,7 @@ function ReportedFigures({ line }: { line: BillingModelComparison }) {
     ...(reported.cacheReadTokens > 0 ? [`${tokenCount(reported.cacheReadTokens)} read from its cache`] : []),
     ...(reported.cacheWriteTokens > 0 ? [`${tokenCount(reported.cacheWriteTokens)} written to it`] : []),
   ]
-  const compared = prompt + reported.outputTokens + reported.otherTokens > 0
+  const compared = prompt + reported.outputTokens + reported.otherTokens + reported.unchargedTokens > 0
   return (
     <dl>
       <dt>Anthropic reported</dt>
@@ -33,6 +33,7 @@ function ReportedFigures({ line }: { line: BillingModelComparison }) {
           </dd>
           <dd>{tokenCount(reported.outputTokens)} output tokens</dd>
           {reported.otherTokens > 0 && <dd>{tokenCount(reported.otherTokens)} tokens at other prices</dd>}
+          {reported.unchargedTokens > 0 && <dd>{tokenCount(reported.unchargedTokens)} tokens without a charge</dd>}
           <dd>{formatCost(reported.chargedUsd)} charged</dd>
         </>
       )}
@@ -86,6 +87,12 @@ function MeasuredFigures({ line }: { line: BillingModelComparison }) {
         {measured.servedCalls.toLocaleString('en-US')} {measured.servedCalls === 1 ? 'call' : 'calls'} served
         {uncounted > 0 && `, ${uncounted.toLocaleString('en-US')} of them without a token count`}
       </dd>
+      {measured.unknownCalls > 0 && (
+        <dd>
+          {measured.unknownCalls.toLocaleString('en-US')} more {measured.unknownCalls === 1 ? 'call' : 'calls'} that
+          MOSAIC can’t say the outcome of
+        </dd>
+      )}
       {measured.behind && (
         <dd>
           {measured.behind === 'days'

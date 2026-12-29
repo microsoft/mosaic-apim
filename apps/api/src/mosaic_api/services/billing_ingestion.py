@@ -272,6 +272,8 @@ def _catalog_meter_lookup(book: PriceBook, cloud: str) -> _MeterLookup:
 @dataclass
 class _NormalizedRowRecord:
     provider: BillingProvider
+    # The provider a MOSAIC template's row names. ``provider`` is the format it was read as.
+    named_provider: str | None = None
     source_scope: str | None = None
     source_account_id: str | None = None
     source_resource_id: str | None = None
@@ -322,6 +324,8 @@ class BillingIngestionResult:
     candidates: list[BillingCandidateRate]
     mappings: list[BillingCandidateMapping]
     issues: list[BillingReviewIssue]
+    # The one provider every row of a MOSAIC template names, or None.
+    file_provider: str | None = None
 
 
 @cache
@@ -2781,6 +2785,7 @@ def _normalize_mosaic_template_rows(
         records.append(
             _NormalizedRowRecord(
                 provider="mosaicTemplate",
+                named_provider=row_provider_raw,
                 source_scope=source_scope,
                 source_account_id=source_account_id,
                 source_resource_id=source_resource_id,
@@ -3797,7 +3802,9 @@ def ingest_billing_parts(
             )
         )
 
+    named = {record.named_provider for record in all_records}
     return BillingIngestionResult(
+        file_provider=named.pop() if len(named) == 1 else None,
         provider=provider,
         pricing_cloud=pricing_cloud,
         source_month=source_month,

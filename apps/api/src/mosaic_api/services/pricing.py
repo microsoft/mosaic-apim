@@ -11,6 +11,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+import structlog
 from pydantic import SecretStr
 from pydantic import ValidationError as PydanticValidationError
 
@@ -130,6 +131,8 @@ from mosaic_api.services.pricing_catalog import PublicCatalogService, catalog_bo
 from mosaic_api.services.telemetry import published_apis
 from mosaic_api.signed_prices import TrustedKeys
 from mosaic_api.usage_telemetry import RolledUpApi, UsageRollupState, UsageSummary
+
+logger = structlog.get_logger()
 
 # The unpriced list shows each deployment's use over this many days.
 UNPRICED_DAYS = 30
@@ -1394,6 +1397,7 @@ class PricingService:
             ),
             source_scope=ingested.source_scope,
             source_file_name=cleaned_file_name,
+            file_provider=ingested.file_provider,
             content_fingerprint=fingerprint,
             duplicate_of_run_id=duplicate_run.id if duplicate_run is not None else None,
             started_at=now,
@@ -1489,12 +1493,17 @@ class PricingService:
         """A run as its review shows it. Every answer that shows one comes from here.
 
         The console keeps whichever answer it got last, so one that left the comparison out would
-        take it off the page.
+        take it off the page. It only explains, and what an answer reports is already saved. So if
+        it can't be worked out, the answer says so and everything else in it stands.
         """
 
         view = billing_run_detail_view(run, chunks)
         if view.evidence_items and compares(run):
-            view.comparison = await self._comparison(run, view.evidence_items)
+            try:
+                view.comparison = await self._comparison(run, view.evidence_items)
+            except Exception:
+                logger.exception("billing_comparison_failed", run_id=run.id)
+                view.comparison_unavailable = True
         return view
 
     async def _comparison(
@@ -1502,8 +1511,9 @@ class PricingService:
     ) -> BillingComparison:
         first, last = parse_source_month(run.source_month)
         summaries: list[UsageSummary] = []
+        states: list[UsageRollupState] = []
         if self._rollups is not None:
-            by_month, by_day = await asyncio.gather(
+            by_month, by_day, services, runtimes = await asyncio.gather(
                 self._rollups.list_summaries(
                     run.tenant_id,
                     period="month",
@@ -1518,8 +1528,11 @@ class PricingService:
                     end=last.isoformat(),
                     dimensions=READ_DIMENSIONS,
                 ),
+                self._rollups.list_rollup_states(run.tenant_id),
+                self._rollups.list_runtime_rollup_states(run.tenant_id),
             )
             summaries = [*by_month, *by_day]
+            states = [*services, *runtimes]
         pricer, gateways = await asyncio.gather(
             self.pricer(run.tenant_id), self._gateways.list_gateways(run.tenant_id)
         )
@@ -1527,6 +1540,7 @@ class PricingService:
             run,
             evidence,
             summaries=summaries,
+            states=states,
             pricer=pricer,
             gateways=gateways,
             month=first,

@@ -60,6 +60,7 @@ _OTHER_CHARGES = {
 }
 # Then the kind Anthropic named. One of tokens ends in "tokens", and any other in "charge".
 _NEW_KIND = "MOSAIC has no price for Anthropic's "
+_NO_CHARGE = "Anthropic reported these tokens without a cost."
 
 _COLUMNS = (
     "schema_version",
@@ -369,7 +370,7 @@ def _why_left_out(of: Combination, kind: str, tokens: int, charged: Decimal) -> 
     if of.context_window not in {None, "0-200k"}:
         return "Prompts over 200,000 tokens. MOSAIC can't tell them from shorter ones."
     if charged <= 0:
-        return "Anthropic reported these tokens without a cost."
+        return _NO_CHARGE
     return None
 
 
@@ -380,6 +381,12 @@ def not_for_tokens(left_out: str | None) -> bool:
     return reason in _OTHER_CHARGES.values() or (
         reason.startswith(_NEW_KIND) and reason.endswith(" charge.")
     )
+
+
+def no_charge(left_out: str | None) -> bool:
+    """Whether a line was left out because Anthropic gave its tokens and no charge for them."""
+
+    return left_out == _NO_CHARGE
 
 
 def template_csv(figures: MonthFigures) -> str:

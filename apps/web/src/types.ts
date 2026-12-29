@@ -4941,6 +4941,7 @@ export type BillingComparisonFinding =
   | 'partlyMeasured'
   | 'monthIncomplete'
   | 'chargeWithoutTokens'
+  | 'tokensWithoutCharge'
   | 'anthropicMore'
   | 'mosaicMore'
   | 'unclear'
@@ -4961,6 +4962,8 @@ export interface BillingReportedFigures {
   outputTokens: number
   /** Tokens at another price, such as long prompts. The file doesn't say which kind they are. */
   otherTokens: number
+  /** Tokens Anthropic gave no charge for. The file doesn't say which kind they are either. */
+  unchargedTokens: number
   usTokens: number
   chargedUsd: number
   /** Charged for tokens Anthropic gave no count of. In none of the figures above. */
@@ -4987,6 +4990,8 @@ export interface BillingMeasuredFigures {
   endpoints: BillingComparedEndpoint[]
   servedCalls: number
   countedCalls: number
+  /** Calls whose end a self-hosted gateway never reported. They're in neither count above. */
+  unknownCalls: number
   promptTokens: number
   completionTokens: number
   estimateUsd?: number | null
@@ -4996,6 +5001,8 @@ export interface BillingMeasuredFigures {
   /** Which of MOSAIC's two records of the month holds less, when a cost report reads that one. */
   behind?: 'month' | 'days' | null
   uncountedGateways: BillingUncountedGateway[]
+  /** Model pools of these endpoints with calls MOSAIC couldn't place on any member. */
+  unplacedPools: string[]
 }
 
 export interface BillingModelComparison {
@@ -5021,8 +5028,8 @@ export interface BillingComparison {
   models: BillingModelComparison[]
   unnamedTokens: number
   unnamedChargedUsd: number
-  /** Endpoints that served calls in the month and that no model's line reads. */
-  unread: { model: string; name: string }[]
+  /** Endpoints with calls in the month that no model's line reads. `served` when any succeeded. */
+  unread: { model: string; name: string; served: boolean }[]
 }
 
 export interface BillingRunDetailView extends BillingRunSummaryView {
@@ -5033,6 +5040,8 @@ export interface BillingRunDetailView extends BillingRunSummaryView {
   evidenceItems: BillingNormalizedEvidenceItem[]
   /** Only for a run of Anthropic's own figures. */
   comparison?: BillingComparison | null
+  /** True when it belongs here and couldn't be worked out. The rest of the run is right. */
+  comparisonUnavailable?: boolean
 }
 
 export interface BillingRunTriggerRequest {

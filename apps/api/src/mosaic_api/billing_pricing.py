@@ -768,6 +768,8 @@ class BillingAcquisitionRun(Entity):
     status_message: str | None = None
     source_scope: str | None = None
     source_file_name: str | None = None
+    # The provider every row of an uploaded MOSAIC template names. None when they don't agree.
+    file_provider: str | None = None
     source_manifest_id: str | None = None
     content_fingerprint: str | None = None
     duplicate_of_run_id: str | None = None
@@ -970,6 +972,7 @@ BillingComparisonFinding = Literal[
     "monthIncomplete",
     # Why Anthropic's side can't.
     "chargeWithoutTokens",
+    "tokensWithoutCharge",
     # What the tokens show.
     "anthropicMore",
     "mosaicMore",
@@ -996,6 +999,8 @@ class BillingReportedFigures(MosaicModel):
     output_tokens: float = 0.0
     # Tokens at another price, such as long prompts. The file doesn't say which kind they are.
     other_tokens: float = 0.0
+    # Tokens Anthropic gave no charge for. The file doesn't say which kind they are either.
+    uncharged_tokens: float = 0.0
     us_tokens: float = 0.0
     charged_usd: float = 0.0
     # Charged for tokens Anthropic gave no count of. In none of the figures above.
@@ -1026,6 +1031,8 @@ class BillingMeasuredFigures(MosaicModel):
     endpoints: list[BillingComparedEndpoint] = Field(default_factory=list)
     served_calls: int = 0
     counted_calls: int = 0
+    # Calls whose end a self-hosted gateway never reported. They're in neither count above.
+    unknown_calls: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
     # What the cost report shows for this usage. None when no price covers any of it.
@@ -1040,6 +1047,8 @@ class BillingMeasuredFigures(MosaicModel):
     # reads. These figures are then too low.
     behind: Literal["month", "days"] | None = None
     uncounted_gateways: list[BillingUncountedGateway] = Field(default_factory=list)
+    # The model pools of these endpoints with calls MOSAIC couldn't place on any member.
+    unplaced_pools: list[str] = Field(default_factory=list)
 
 
 class BillingModelComparison(MosaicModel):
@@ -1062,10 +1071,12 @@ class BillingModelComparison(MosaicModel):
 
 
 class BillingUnreadEndpoint(MosaicModel):
-    """An endpoint of the same provider that served calls in the month, and that no line reads."""
+    """An endpoint of the same provider that had calls in the month, and that no line reads."""
 
     model: str
     name: str
+    # False when MOSAIC knows of its calls and of no answer to any of them.
+    served: bool = True
 
 
 class BillingComparison(MosaicModel):
@@ -1094,6 +1105,8 @@ class BillingRunDetailView(BillingRunSummaryView):
     evidence_items: list[BillingNormalizedEvidenceItem] = Field(default_factory=list)
     # Only for Anthropic's figures. Administrators alone read a run, and this stays with it.
     comparison: BillingComparison | None = None
+    # Whether it belongs here and couldn't be worked out. The rest of this answer stands.
+    comparison_unavailable: bool = False
 
 
 class BillingPublicationView(MosaicModel):
