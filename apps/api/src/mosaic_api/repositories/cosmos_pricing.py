@@ -4,6 +4,8 @@ from typing import Any
 from azure.cosmos import exceptions
 
 from mosaic_api.billing_pricing import (
+    AnthropicBillingConnection,
+    AnyBillingConnection,
     BillingAcquisitionRun,
     BillingConnection,
     BillingEvidenceChunk,
@@ -212,11 +214,26 @@ class CosmosPricingRepository(CosmosRepositoryBase):
     async def get_billing_connection(
         self, tenant_id: str, connection_id: str
     ) -> BillingConnection | None:
-        return await self._read(BillingConnection, tenant_id, connection_id)
+        return await self._read(BillingConnection, tenant_id, connection_id, "billingConnection")
 
-    async def create_billing_connection(
-        self, connection: BillingConnection, audit_event: AuditEvent
-    ) -> BillingConnection:
+    async def list_anthropic_billing_connections(
+        self, tenant_id: str
+    ) -> list[AnthropicBillingConnection]:
+        items = await self._query(
+            AnthropicBillingConnection, tenant_id, "anthropicBillingConnection"
+        )
+        return sorted(items, key=lambda item: (item.name.casefold(), item.id))
+
+    async def get_anthropic_billing_connection(
+        self, tenant_id: str, connection_id: str
+    ) -> AnthropicBillingConnection | None:
+        return await self._read(
+            AnthropicBillingConnection, tenant_id, connection_id, "anthropicBillingConnection"
+        )
+
+    async def create_billing_connection[C: AnyBillingConnection](
+        self, connection: C, audit_event: AuditEvent
+    ) -> C:
         await self._mutate(
             connection,
             None,
@@ -224,11 +241,11 @@ class CosmosPricingRepository(CosmosRepositoryBase):
             "create",
             conflict_message="A billing connection with this ID already exists",
         )
-        return await self.get_billing_connection(connection.tenant_id, connection.id) or connection
+        return await self._read(type(connection), connection.tenant_id, connection.id) or connection
 
-    async def save_billing_connection(
-        self, connection: BillingConnection, audit_event: AuditEvent
-    ) -> BillingConnection:
+    async def save_billing_connection[C: AnyBillingConnection](
+        self, connection: C, audit_event: AuditEvent
+    ) -> C:
         if not connection.etag:
             raise ConflictError(BILLING_CONNECTION_CHANGED)
         await self._mutate(
@@ -238,10 +255,10 @@ class CosmosPricingRepository(CosmosRepositoryBase):
             "replace",
             conflict_message=BILLING_CONNECTION_CHANGED,
         )
-        return await self.get_billing_connection(connection.tenant_id, connection.id) or connection
+        return await self._read(type(connection), connection.tenant_id, connection.id) or connection
 
     async def delete_billing_connection(
-        self, connection: BillingConnection, audit_event: AuditEvent
+        self, connection: AnyBillingConnection, audit_event: AuditEvent
     ) -> None:
         if not connection.etag:
             raise ConflictError(BILLING_CONNECTION_CHANGED)
