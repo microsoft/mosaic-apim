@@ -228,7 +228,8 @@ every other sign-in to another provider, and now this one follows the same rule.
   policies to paste, and reading AWS's model list ([ADR 0052](0052-bedrock-model-lists.md)). A wrong value stops
   only those. It's a failed sign-in like any other: the key in use stays, the page says what to set, and MOSAIC
   tries again.
-- **No policy is shown without it**, so nobody pastes one with an audience that MOSAIC won't use.
+- **No policy is shown without it**, so nobody pastes one with an audience that MOSAIC won't use. While renewal is
+  on, the page doesn't show the policies at all, so the upgrade guide gives the call that returns them.
 - **It's a setting of its own, beside the one for [reading bills](0031-billing-derived-pricing.md).** Neither
   stands in for the other. Both can hold the same value, because what keeps two roles apart in AWS is the
   role, not the audience.

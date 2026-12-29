@@ -621,7 +621,9 @@ class TestTheAudience:
                 await attempt
             assert refused.value.step == "signIn"
             assert "application ID URI" in str(refused.value.remedy)
-            assert "Policies to paste in AWS" in str(refused.value.remedy)
+            # True whether renewal is on or off, and never a reason to turn it off.
+            assert "If renewal is off, turning it on shows" in str(refused.value.remedy)
+            assert "If it's on, leave it on" in str(refused.value.remedy)
         assert (world.entra.asked, world.aws.sign_ins) == (0, [])
 
     @pytest.mark.parametrize("audience", ["", "api://AzureADTokenExchange"])
@@ -675,6 +677,34 @@ class TestTheAudience:
         view = await world.view()
         assert (view.status, view.failure) == (BedrockKeyStatus.CURRENT, None)
         assert world.vault.made_by_mosaic == 2
+
+    async def test_the_policies_can_be_read_while_renewal_is_on(self, world: World) -> None:
+        """The upgrade guide's two calls, made as an administrator would. They change nothing."""
+
+        await world.renewing()
+        settings = Settings(
+            environment=Environment.TEST, auth_mode=AuthMode.LOCAL,
+            repository_backend=RepositoryBackend.MEMORY, tenant_id=TENANT, local_roles=["Admin"],
+        )
+        app = create_app(settings)
+        with TestClient(app) as client:
+            app.state.bedrock_key_service = world.service
+            before = client.get("/api/v1/bedrock-keys").json()
+            [key] = before
+            assert (key["endpointId"], key["renewal"]) == ("endpoint-east", "on")
+            answer = client.get(
+                f"/api/v1/bedrock-keys/{key['endpointId']}/role-setup",
+                params={"roleArn": key["roleArn"]},
+            )
+            assert answer.status_code == 200
+            after = client.get("/api/v1/bedrock-keys").json()
+        setup = answer.json()
+        assert set(setup) == {
+            "issuer", "audience", "subject", "trustPolicy", "permissionsPolicy"
+        }
+        assert f'"arn:aws:iam::{ROLE.split(":")[4]}:oidc-provider/' in setup["trustPolicy"]
+        assert after == before
+        assert (world.vault.made_by_mosaic, len(world.aws.sign_ins)) == (1, 1)
 
     async def test_renewal_goes_on_by_itself_once_it_is_set(self, world: World) -> None:
         await world.renewing()

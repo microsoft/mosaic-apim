@@ -752,6 +752,8 @@ After that MOSAIC makes a new key when 6 h 05 min are left, about four times a d
 
 MOSAIC checks the audience each time it signs in. If it's missing, isn't an application ID URI, or is Entra's
 own `api://AzureADTokenExchange`, MOSAIC doesn't sign in. The page then says what to set, and shows no policies.
+To see the policies again while renewal is on, for example after you change the audience,
+[ask the API for them](upgrades.md#name-the-audience-for-renewing-bedrock-keys). Don't turn renewal off for it.
 
 If a renewal fails, the page says why and when it tries again. You can:
 

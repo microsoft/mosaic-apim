@@ -482,9 +482,20 @@ without a gap:
    `MOSAIC_AWS_FEDERATION_AUDIENCE` to its application ID URI. [Renew a Bedrock key
    automatically](model-endpoints.md#renew-a-bedrock-key-automatically) has the steps. The version you have may
    not pass the setting on from azd or Terraform, so set it on the API's web app as well.
-2. On each endpoint, open **Policies to paste in AWS**. In AWS, add the audience it shows to the identity
-   provider, and replace the role's trust policy with the one shown. The permissions policy stays the same.
-   A renewal that falls between steps 1 and 2 fails, and MOSAIC tries it again.
+2. Get the new trust policy for each endpoint that renews its key. **Leave renewal on.** The page shows the
+   policies only while you turn it on, and turning it off also stops reading AWS's model list. As a MOSAIC
+   administrator, ask the API instead. The first call lists each endpoint's `endpointId` and `roleArn`, and the
+   second is the one the page itself uses. It changes nothing:
+
+   ```text
+   GET /api/v1/bedrock-keys
+   GET /api/v1/bedrock-keys/{endpointId}/role-setup?roleArn={roleArn}
+   ```
+
+   The answer has the `issuer`, the `audience`, and the `trustPolicy` and `permissionsPolicy` as text. In AWS IAM,
+   add the audience to the identity provider for that issuer, and replace the role's trust policy with
+   `trustPolicy`. The permissions policy stays the same. A renewal that falls between steps 1 and 2 fails, and
+   MOSAIC tries it again.
 3. When the next renewal is due, or if you choose **Make a new key** or **Try again now**, check that the
    endpoint gets one.
 

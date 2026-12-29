@@ -28,7 +28,12 @@ from mosaic_api.integrations.mcp.credentials import scope_for_audience
 
 STS_API_VERSION = "2011-06-15"
 AWS_AUDIENCE_SETTING = "MOSAIC_AWS_FEDERATION_AUDIENCE"
-_UPDATE_AWS = "Then update AWS with what Policies to paste in AWS shows."
+# The page shows the policies only while someone is turning renewal on. Turning it off to see them
+# would also end the reading of AWS's model list, so this never asks for that.
+_UPDATE_AWS = (
+    "Then give the AWS role the new audience. If renewal is off, turning it on shows the policies "
+    "to paste. If it's on, leave it on: MOSAIC's upgrade guide says how to get the same policies."
+)
 _ROLE_ARN = re.compile(
     r"^arn:(?P<partition>aws|aws-us-gov):iam::(?P<account>\d{12}):role/"
     r"(?P<name>[\w+=,.@/-]{1,512})$",
