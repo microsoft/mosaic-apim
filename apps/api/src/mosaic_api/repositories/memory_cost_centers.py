@@ -11,6 +11,7 @@ from mosaic_api.cost_center_directory import (
 from mosaic_api.cost_centers import CostCenter, CostCenterSettings
 from mosaic_api.domain import AuditEvent
 from mosaic_api.errors import ConflictError
+from mosaic_api.model_classes import ModelClassSettings
 from mosaic_api.repositories.cost_center_writes import (
     COST_CENTER_CHANGED,
     OPERATION_CHANGED,
@@ -30,6 +31,7 @@ from mosaic_api.tags import TagSettings
 
 SETTINGS_CHANGED = "The cost center settings changed; reload them and try again"
 TAGS_CHANGED = "The tags changed; reload them and try again"
+CLASSES_CHANGED = "The model classes changed; reload them and try again"
 
 
 class InMemoryCostCenterRepository:
@@ -45,6 +47,7 @@ class InMemoryCostCenterRepository:
         self.directory_operations: dict[tuple[str, str], CostCenterDirectoryOperation] = {}
         self.settings: dict[str, CostCenterSettings] = {}
         self.tag_settings: dict[str, TagSettings] = {}
+        self.model_class_settings: dict[str, ModelClassSettings] = {}
         self.audit_events: dict[str, AuditEvent] = {}
 
     async def ready(self) -> bool:
@@ -299,5 +302,20 @@ class InMemoryCostCenterRepository:
             raise ConflictError(TAGS_CHANGED)
         stored = settings.model_copy(update={"etag": uuid4().hex}, deep=True)
         self.tag_settings[settings.tenant_id] = stored
+        self.audit_events[audit_event.id] = audit_event
+        return stored.model_copy(deep=True)
+
+    async def get_model_class_settings(self, tenant_id: str) -> ModelClassSettings | None:
+        item = self.model_class_settings.get(tenant_id)
+        return None if item is None else item.model_copy(deep=True)
+
+    async def save_model_class_settings(
+        self, settings: ModelClassSettings, audit_event: AuditEvent
+    ) -> ModelClassSettings:
+        current = self.model_class_settings.get(settings.tenant_id)
+        if (current.etag if current else None) != settings.etag:
+            raise ConflictError(CLASSES_CHANGED)
+        stored = settings.model_copy(update={"etag": uuid4().hex}, deep=True)
+        self.model_class_settings[settings.tenant_id] = stored
         self.audit_events[audit_event.id] = audit_event
         return stored.model_copy(deep=True)
