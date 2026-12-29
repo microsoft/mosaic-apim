@@ -66,6 +66,7 @@ from mosaic_api.errors import (
     UpstreamError,
     ValidationError,
 )
+from mosaic_api.integrations.billing_sign_in import connection_billing_audience
 from mosaic_api.integrations.key_vault import MANAGED_BY, MANAGED_BY_TAG, KeyStore
 from mosaic_api.integrations.mcp.credentials import KeyVaultSecretReader
 from mosaic_api.integrations.price_updates import PriceUpdateFeed
@@ -1621,6 +1622,8 @@ class PricingService:
         secret_id: KeyVaultSecretId | None = None
         credential_secret_uri: str | None = None
 
+        if request.aws_audience is not None:
+            connection_billing_audience(request.aws_audience)
         if request.credential_secret is not None:
             secret_id = self._secret_store.new_secret(
                 f"mosaic-billing-{connection_id.replace('_', '-')}"
@@ -1739,6 +1742,11 @@ class PricingService:
             raise ValidationError(
                 "Acknowledge that billing queries and export reads can incur cloud provider charges"
             )
+
+        # The console sends every field back. An audience saved before this rule may stay, so that
+        # someone can still rename such a connection or turn its schedule off. A sign-in refuses it.
+        if request.aws_audience is not None and request.aws_audience != current.aws_audience:
+            connection_billing_audience(request.aws_audience)
 
         new_secret_id: KeyVaultSecretId | None = None
         owned_uris = list(current.owned_secret_uris)

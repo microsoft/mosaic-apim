@@ -66,5 +66,41 @@ There is no FX, automatic publication, IAM/export provisioning, new AWS/GCP publ
 deployment capability, or administrator percentage/fixed-dollar markup feature. This work relates
 to issue #165's actual-cost direction but does **not** close its additional markup requirements.
 
+## Amendment, 29 December 2026: signing in to AWS and Google without a stored key
+
+**What was wrong.** Federation is the preferred way to sign in, and two things about it didn't hold:
+
+- For Google, one value was used for two names. MOSAIC asked Entra for a token for Google's name for its
+  identity provider, which is no application in any tenant. So signing in without a stored key couldn't work.
+- For AWS, a connection without an audience used Entra's own token-exchange audience.
+  [ADR 0043](0043-token-exchange-for-other-clouds.md) refuses that one for a gateway, because a token for it
+  could be used to sign in to Entra.
+
+**Decision.**
+
+- **One audience, named by the deployment.** `MOSAIC_BILLING_FEDERATION_AUDIENCE` holds the application ID
+  URI of an app registration that exists only for this. It has to have the form an endpoint's Entra
+  audience has, and it follows ADR 0043's rule. It's checked when it's used, so a wrong value stops
+  billing sign-ins and nothing else. Empty, the default, means that MOSAIC doesn't sign in this way.
+- **A setting, and not a field on the connection.** An earlier version of MOSAIC refuses a stored connection
+  with a field it doesn't know, and then can't list any. It's also the same for every connection, because
+  they all use the API's identity.
+- **An AWS connection can still have an audience of its own.** It wins over the setting and is held to the
+  same rule, because any other address could belong to one of Azure's own services, and a token for one of
+  those mustn't leave Azure. It's checked when it's used and when someone saves a new one. A connection
+  stored with another value still loads, so the list of connections keeps working.
+- **The addresses are in the code.** A token or a signed request goes to `sts.googleapis.com`,
+  `iamcredentials.googleapis.com` or `oauth2.googleapis.com`, each with one exact path, or to AWS STS in the
+  connection's region. MOSAIC doesn't use an address from a stored file. A file that names any other is
+  refused, because it was made for something else. No sign-in follows a redirect.
+- **No fallback.** A connection without a stored credential never uses one because the setting is missing.
+  Connections that have one work as before.
+
+**Rejected:** keeping the old AWS default for connections that relied on it. They stop until someone names
+another audience, which is a small change in AWS. The [upgrade guide](../upgrades.md) says how.
+
+**Not known yet.** All of this is tested against stand-ins. No real AWS or Google account has accepted
+the sign-in.
+
 See [Pricing](../pricing.md) for supported schemas, credential forms, exact deployment settings,
 least-privilege guidance, source/query limits and recovery.

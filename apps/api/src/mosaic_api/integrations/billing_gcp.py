@@ -10,12 +10,11 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 import httpx
 import jwt
 from azure.core.credentials_async import AsyncTokenCredential
-from azure.core.exceptions import ClientAuthenticationError
 
 from mosaic_api.billing_pricing import (
     BillingAcquisitionRun,
@@ -29,7 +28,10 @@ from mosaic_api.billing_pricing import (
 )
 from mosaic_api.domain import utc_now
 from mosaic_api.errors import UpstreamAuthorizationError, UpstreamError, ValidationError
-from mosaic_api.integrations.mcp.credentials import scope_for_audience
+from mosaic_api.integrations.billing_sign_in import (
+    billing_entra_token,
+    configured_billing_audience,
+)
 from mosaic_api.pricing import DeploymentFacts, PriceBook
 from mosaic_api.services.billing_ingestion import (
     DEFAULT_MAX_DECOMPRESSED_BYTES,
@@ -49,6 +51,8 @@ DEFAULT_GCP_POLL_SECONDS = 5
 BIGQUERY_SCOPE = "https://www.googleapis.com/auth/bigquery"
 CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 
+# The only addresses a token or a signed request is sent to while signing in. A stored credential
+# file can name addresses too. MOSAIC never uses those, and refuses a file that names others.
 GCP_STS_TOKEN_URL = "https://sts.googleapis.com/v1/token"
 GCP_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GCP_IAM_CREDENTIALS_BASE_URL = "https://iamcredentials.googleapis.com/v1"
@@ -70,10 +74,8 @@ REQUIRED_GCP_BILLING_EXPORT_COLUMNS: tuple[str, ...] = (
 
 _GCP_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _GCP_EMAIL_PATTERN = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
-_ALLOWED_GOOGLE_AUTH_HOST_SUFFIXES: tuple[str, ...] = (
-    "googleapis.com",
-    ".googleapis.com",
-)
+_IMPERSONATION_PREFIX = f"{GCP_IAM_CREDENTIALS_BASE_URL}/projects/-/serviceAccounts/"
+_IMPERSONATION_SUFFIX = ":generateAccessToken"
 _JWT_TOKEN_RE = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
 _PEM_BLOCK_RE = re.compile(
     r"-----BEGIN [^-]+-----.*?-----END [^-]+-----",
@@ -112,26 +114,42 @@ def validate_gcp_identifier(value: str | None, *, label: str) -> str:
     return cleaned
 
 
-def _validate_google_endpoint_url(url: str, *, label: str) -> str:
-    """Ensure a token or impersonation URL uses HTTPS on an official Google API host."""
+def _refuse_other_address(value: Any, expected: str, *, field: str) -> None:
+    """Refuse a stored credential file that names an address other than Google's own.
 
-    cleaned = url.strip()
-    parts = urlsplit(cleaned)
-    host = (parts.hostname or "").casefold()
-    if parts.scheme.casefold() != "https" or not host:
-        raise ValidationError(
-            f"GCP {label} must use https:// on a googleapis.com host.",
-            details={"field": label},
-        )
-    if not any(
-        host == suffix or host.endswith(suffix)
-        for suffix in _ALLOWED_GOOGLE_AUTH_HOST_SUFFIXES
+    The address isn't used either way. A file that names another one was made for something else,
+    so signing in with it anyway would hide that. The error doesn't repeat what the file says.
+    """
+
+    if value is None or value == "" or value == expected:
+        return
+    raise ValidationError(
+        f"The stored Google credential names another {field} than {expected}. MOSAIC signs in only "
+        "there. Remove it from the file, or use the file as Google gives it.",
+        details={"field": field, "reason": "credentialAddressRefused"},
+    )
+
+
+def _impersonated_account(value: Any) -> str | None:
+    """The service account a stored file's impersonation address names, if it has one."""
+
+    if value is None or value == "":
+        return None
+    if (
+        isinstance(value, str)
+        and value.startswith(_IMPERSONATION_PREFIX)
+        and value.endswith(_IMPERSONATION_SUFFIX)
     ):
-        raise ValidationError(
-            f"GCP {label} host {host!r} is not an allowed googleapis.com endpoint.",
-            details={"field": label, "host": host},
-        )
-    return cleaned
+        email = value.removeprefix(_IMPERSONATION_PREFIX).removesuffix(_IMPERSONATION_SUFFIX)
+        if _GCP_EMAIL_PATTERN.fullmatch(email):
+            return email
+    raise ValidationError(
+        "The stored Google credential's service_account_impersonation_url has to be "
+        f"{_IMPERSONATION_PREFIX}<service account email>{_IMPERSONATION_SUFFIX}.",
+        details={
+            "field": "service_account_impersonation_url", "reason": "credentialAddressRefused"
+        },
+    )
 
 
 def build_gcp_billing_export_query(
@@ -502,6 +520,7 @@ class GcpBillingConnector:
         credential: AsyncTokenCredential | None = None,
         subject_token_provider: SubjectTokenProvider | None = None,
         token_provider: TokenProvider | None = None,
+        federation_audience: str | None = None,
         clock: Callable[[], datetime] = utc_now,
         timeout: float = 30.0,
         default_max_bytes_billed: int = DEFAULT_GCP_MAX_BYTES_BILLED,
@@ -518,6 +537,7 @@ class GcpBillingConnector:
         self._credential = credential
         self._subject_token_provider = subject_token_provider
         self._token_provider = token_provider
+        self._federation_audience = federation_audience
         self._clock = clock
         self._default_max_bytes_billed = default_max_bytes_billed
         self._page_size = max(1, page_size)
@@ -581,12 +601,16 @@ class GcpBillingConnector:
             )
         return cleaned
 
-    async def _acquire_subject_token(self, audience: str) -> str:
-        cleaned_audience = audience.strip()
-        if not cleaned_audience:
-            raise ValidationError("GCP Workload Identity Federation requires a non-empty audience.")
+    async def _acquire_subject_token(self) -> str:
+        """MOSAIC's own Entra token, which Google's identity provider checks.
+
+        It's asked for the deployment's audience. Google's name for its provider is another value:
+        only Google gets that one, in the exchange.
+        """
+
+        audience = configured_billing_audience(self._federation_audience, provider="Google")
         if self._subject_token_provider is not None:
-            token = await self._subject_token_provider(cleaned_audience)
+            token = await self._subject_token_provider(audience)
             if not token or not token.strip():
                 raise UpstreamAuthorizationError(
                     "MOSAIC could not acquire an OIDC subject token for GCP Workload Identity "
@@ -594,26 +618,7 @@ class GcpBillingConnector:
                 )
             return token.strip()
         if self._credential is not None:
-            scope = scope_for_audience(cleaned_audience)
-            try:
-                access_token = await self._credential.get_token(scope)
-            except ClientAuthenticationError as exc:
-                raise UpstreamAuthorizationError(
-                    "MOSAIC could not acquire an Entra OIDC token for GCP Workload Identity "
-                    "Federation.",
-                    details={"audience": cleaned_audience},
-                ) from exc
-            except Exception as exc:
-                raise UpstreamError(
-                    "Failed to request an Entra OIDC token for GCP Workload Identity Federation.",
-                    details={"audience": cleaned_audience},
-                ) from exc
-            if not access_token.token or not access_token.token.strip():
-                raise UpstreamAuthorizationError(
-                    "MOSAIC received an empty Entra OIDC token for GCP Workload Identity "
-                    "Federation."
-                )
-            return access_token.token.strip()
+            return await billing_entra_token(self._credential, audience, provider="Google")
         raise UpstreamAuthorizationError(
             "GCP Workload Identity Federation is configured, but no Entra credential or subject "
             "token provider is available."
@@ -625,10 +630,8 @@ class GcpBillingConnector:
         audience: str,
         subject_token: str,
         subject_token_type: str = OAUTH_JWT_TOKEN_TYPE,
-        token_url: str = GCP_STS_TOKEN_URL,
         scope: str = CLOUD_PLATFORM_SCOPE,
     ) -> str:
-        validated_url = _validate_google_endpoint_url(token_url, label="STS token URL")
         form_data = {
             "grant_type": OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
             "audience": audience,
@@ -639,9 +642,10 @@ class GcpBillingConnector:
         }
         try:
             response = await self._client.post(
-                validated_url,
+                GCP_STS_TOKEN_URL,
                 data=form_data,
                 headers={"Accept": "application/json"},
+                follow_redirects=False,
             )
         except httpx.HTTPError as exc:
             raise UpstreamError(
@@ -676,7 +680,6 @@ class GcpBillingConnector:
         *,
         federated_token: str,
         service_account_email: str,
-        impersonation_url: str | None = None,
     ) -> str:
         email = service_account_email.strip()
         if not _GCP_EMAIL_PATTERN.fullmatch(email):
@@ -684,16 +687,9 @@ class GcpBillingConnector:
                 f"GCP service account email {email!r} is not a valid email address.",
                 details={"field": "gcp_service_account_email"},
             )
-        if impersonation_url:
-            target_url = _validate_google_endpoint_url(
-                impersonation_url, label="service account impersonation URL"
-            )
-        else:
-            encoded_email = quote(email, safe="@._+-")
-            target_url = (
-                f"{GCP_IAM_CREDENTIALS_BASE_URL}/projects/-/serviceAccounts/"
-                f"{encoded_email}:generateAccessToken"
-            )
+        target_url = (
+            f"{_IMPERSONATION_PREFIX}{quote(email, safe='@._+-')}{_IMPERSONATION_SUFFIX}"
+        )
 
         try:
             response = await self._client.post(
@@ -706,6 +702,7 @@ class GcpBillingConnector:
                     "scope": [BIGQUERY_SCOPE],
                     "lifetime": "3600s",
                 },
+                follow_redirects=False,
             )
         except httpx.HTTPError as exc:
             raise UpstreamError(
@@ -751,7 +748,6 @@ class GcpBillingConnector:
         client_email = str(credential_data.get("client_email") or "").strip()
         private_key = str(credential_data.get("private_key") or "").strip()
         private_key_id = str(credential_data.get("private_key_id") or "").strip() or None
-        token_uri = str(credential_data.get("token_uri") or GCP_OAUTH_TOKEN_URL).strip()
 
         if not client_email or not _GCP_EMAIL_PATTERN.fullmatch(client_email):
             raise ValidationError(
@@ -761,7 +757,9 @@ class GcpBillingConnector:
             raise ValidationError(
                 "GCP service account JSON credential is missing a valid PEM private_key."
             )
-        validated_token_uri = _validate_google_endpoint_url(token_uri, label="OAuth token URI")
+        _refuse_other_address(
+            credential_data.get("token_uri"), GCP_OAUTH_TOKEN_URL, field="token_uri"
+        )
 
         now_ts = int(self._clock().timestamp())
         needs_impersonation = bool(
@@ -776,7 +774,7 @@ class GcpBillingConnector:
             "iss": client_email,
             "sub": client_email,
             "scope": scope,
-            "aud": validated_token_uri,
+            "aud": GCP_OAUTH_TOKEN_URL,
             "iat": now_ts,
             "exp": now_ts + 3600,
         }
@@ -797,12 +795,13 @@ class GcpBillingConnector:
 
         try:
             response = await self._client.post(
-                validated_token_uri,
+                GCP_OAUTH_TOKEN_URL,
                 data={
                     "grant_type": OAUTH_JWT_BEARER_GRANT_TYPE,
                     "assertion": assertion,
                 },
                 headers={"Accept": "application/json"},
+                follow_redirects=False,
             )
         except httpx.HTTPError as exc:
             raise UpstreamError(
@@ -849,46 +848,39 @@ class GcpBillingConnector:
             raise ValidationError(
                 "GCP external_account credential JSON is missing a Workload Identity audience."
             )
-        token_url = str(credential_data.get("token_url") or GCP_STS_TOKEN_URL).strip()
+        _refuse_other_address(
+            credential_data.get("token_url"), GCP_STS_TOKEN_URL, field="token_url"
+        )
+        named_account = _impersonated_account(
+            credential_data.get("service_account_impersonation_url")
+        )
+        account = connection.gcp_service_account_email or named_account
+        if named_account and account and named_account.casefold() != account.casefold():
+            raise ValidationError(
+                "The stored Google credential and the connection name different service accounts. "
+                "Use the same one in both, or leave it out of one.",
+                details={"field": "gcp_service_account_email", "reason": "serviceAccountsDiffer"},
+            )
         subject_token_type = str(
             credential_data.get("subject_token_type") or OAUTH_JWT_TOKEN_TYPE
         ).strip()
-        impersonation_url = (
-            str(credential_data.get("service_account_impersonation_url") or "").strip() or None
-        )
 
         embedded_subject_token = str(credential_data.get("subject_token") or "").strip()
         if embedded_subject_token:
             subject_token = embedded_subject_token
         else:
-            subject_token = await self._acquire_subject_token(audience)
+            subject_token = await self._acquire_subject_token()
 
-        needs_impersonation = bool(connection.gcp_service_account_email or impersonation_url)
-        sts_scope = CLOUD_PLATFORM_SCOPE if needs_impersonation else BIGQUERY_SCOPE
+        sts_scope = CLOUD_PLATFORM_SCOPE if account else BIGQUERY_SCOPE
         sts_token = await self._exchange_sts_token(
             audience=audience,
             subject_token=subject_token,
             subject_token_type=subject_token_type,
-            token_url=token_url,
             scope=sts_scope,
         )
-
-        if needs_impersonation:
-            sa_email = (
-                connection.gcp_service_account_email
-                or "external-service-account@system.gserviceaccount.com"
-            )
-            if impersonation_url and not connection.gcp_service_account_email:
-                match = re.search(
-                    r"/serviceAccounts/([^/:]+):generateAccessToken",
-                    impersonation_url,
-                )
-                if match:
-                    sa_email = match.group(1)
+        if account:
             return await self._impersonate_service_account(
-                federated_token=sts_token,
-                service_account_email=sa_email,
-                impersonation_url=impersonation_url,
+                federated_token=sts_token, service_account_email=account
             )
         return sts_token
 
@@ -956,9 +948,7 @@ class GcpBillingConnector:
             )
 
         if connection.gcp_workload_identity_audience:
-            subject_token = await self._acquire_subject_token(
-                connection.gcp_workload_identity_audience
-            )
+            subject_token = await self._acquire_subject_token()
             sts_scope = (
                 CLOUD_PLATFORM_SCOPE
                 if connection.gcp_service_account_email

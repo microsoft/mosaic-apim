@@ -190,6 +190,40 @@ class FederalInfrastructureTests(unittest.TestCase):
         )
         self.assertEqual(discovery["value"], "[string(parameters('mcpDiscoveryTimeoutSeconds'))]")
 
+    def test_the_billing_audience_is_a_setting_only_when_it_has_a_value(self):
+        self.assertEqual(self.core["parameters"]["billingFederationAudience"]["defaultValue"], "")
+        api = one(self.core, "Microsoft.Resources/deployments", "apiApp")["properties"]["parameters"]
+        self.assertNotIn("BILLING_FEDERATION", json.dumps(api["appSettings"]))
+        self.assertTrue(
+            api["optionalAppSettings"].startswith(
+                "[if(empty(parameters('billingFederationAudience')), "
+                "createObject('value', createArray()), "
+            )
+        )
+        for name in ("webApp", "portalApp"):
+            site = one(self.core, "Microsoft.Resources/deployments", name)
+            self.assertNotIn("optionalAppSettings", site["properties"]["parameters"])
+        parameters = json.loads((ROOT / "infra" / "main.parameters.json").read_text())["parameters"]
+        self.assertEqual(
+            parameters["billingFederationAudience"]["value"],
+            "${MOSAIC_BILLING_FEDERATION_AUDIENCE=}",
+        )
+
+    def test_the_demo_forwards_the_billing_audience_and_leaves_it_empty(self):
+        self.assertEqual(self.estate["parameters"]["billingFederationAudience"]["defaultValue"], "")
+        self.assertEqual(
+            self.estate["resources"]["core"]["properties"]["parameters"][
+                "billingFederationAudience"
+            ],
+            {"value": "[parameters('billingFederationAudience')]"},
+        )
+        demo = ROOT / "infra" / "federal-demo"
+        contract = json.loads((demo / "deployment-contract.json").read_text())["parameters"]
+        self.assertIn("MOSAIC_BILLING_FEDERATION_AUDIENCE", contract["billingFederationAudience"])
+        self.assertNotIn("billingFederationAudience", contract["required"])
+        example = json.loads((demo / "parameters.example.json").read_text())["parameters"]
+        self.assertEqual(example["billingFederationAudience"], {"value": ""})
+
     def test_reviewed_core_images_are_forwarded_on_every_staged_redeployment(self):
         for module_name, parameter_name, bootstrap_default in (
             (
