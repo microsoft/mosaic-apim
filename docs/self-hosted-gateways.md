@@ -235,9 +235,27 @@ name. If API Management still has the gateway, you also confirm that the portal 
 The 24 hours count from when the last of its publications was closed. If the gateway was deleted from API
 Management without being closed first, access can't be turned off there any more, and they count from your report.
 
-**If a publication's last run was cut off,** an operator has to recover it. The report allows that straight away,
-and the 24 hours start when it's done. MOSAIC can't tell when a restart cut a run off, so that run keeps looking
-unfinished. After ten minutes the page offers the report beside it. Use it only if the gateway is gone.
+**If a publication's last run was cut off,** an operator has to recover it. MOSAIC can't tell when a restart cut a
+run off, so that run keeps looking unfinished, even if the publication already shows its result. After ten minutes
+the page offers the report beside it. Use it only if the gateway is gone. Then:
+
+1. **Report the gateway as gone.** That allows the recovery straight away. It's refused while somebody can still
+   call a publication here.
+2. **Recover the run** through the API, because the page can't do it. First make sure that the old process has
+   stopped and that every change it sent to API Management has finished. Read the run's ID, `ownerId`, from
+   `GET /api/v1/publications/{id}/lock`, then send it with your confirmation. For an MCP server, use
+   `mcp-publications` instead of `publications`.
+
+   ```text
+   POST /api/v1/publications/{id}/recover
+   {"runId":"<ownerId>","confirmQuiesced":true}
+   ```
+
+3. **Wait 24 hours** from the end of the recovery. Every publication on this gateway waits for it.
+4. **Unpublish** each publication.
+
+[Recovering an interrupted operation](access.md#recovering-an-interrupted-operation) says what to check before you
+confirm.
 
 **MOSAIC refuses the report** while a caller is still enabled, if a run starts or finishes or a proof run is recorded
 while you're reporting, or if a proof run or a counted call shows that the runtime was running after you closed it. A
