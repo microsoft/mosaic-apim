@@ -7,7 +7,7 @@ from azure.cosmos import exceptions
 from azure.cosmos.aio import ContainerProxy, CosmosClient
 from pydantic import BaseModel
 
-from mosaic_api.domain import AuditEvent, Group, GroupMembership, Principal
+from mosaic_api.domain import AuditEvent, Entity, Group, GroupMembership, Principal
 from mosaic_api.errors import ConflictError
 from mosaic_api.managed_cost_center_groups import require_unmanaged_group
 from mosaic_api.repositories.observation_writes import merge_observation
@@ -223,6 +223,32 @@ class CosmosRepositoryBase:
             batch_operations = [entity_operation, ("create", (audit_document,))]
         await self._execute_batch(batch_operations, audit_event, conflict_message)
         return model
+
+    async def _save_version[EntityT: Entity](
+        self, model: EntityT, audit_event: AuditEvent, conflict_message: str
+    ) -> EntityT:
+        """Create the record, or replace the version that was read, and say which version it is now.
+
+        The version comes from the write itself. Reading again could find somebody else's.
+        """
+
+        responses = await self._execute_batch(
+            [
+                self._replace_operation(model)
+                if model.etag
+                else ("create", (self._document(model),)),
+                ("create", (self._document(audit_event),)),
+            ],
+            audit_event,
+            conflict_message,
+        )
+        etag = responses[0].get("eTag") if responses else None
+        if not isinstance(etag, str) or not etag:
+            raise ConflictError(
+                "This was saved, but the store didn't say which version it is now. Reload before "
+                "changing it again."
+            )
+        return model.model_copy(update={"etag": etag})
 
     async def _record_observation(
         self,

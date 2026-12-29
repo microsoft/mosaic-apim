@@ -369,14 +369,4 @@ class CosmosCostCenterRepository(CosmosRepositoryBase):
     async def save_model_class_settings(
         self, settings: ModelClassSettings, audit_event: AuditEvent
     ) -> ModelClassSettings:
-        try:
-            await self._mutate(
-                settings,
-                None,
-                audit_event,
-                "replace" if settings.etag else "create",
-                conflict_message=CLASSES_CHANGED,
-            )
-        except exceptions.CosmosResourceExistsError as exc:
-            raise ConflictError(CLASSES_CHANGED) from exc
-        return settings
+        return await self._save_version(settings, audit_event, CLASSES_CHANGED)

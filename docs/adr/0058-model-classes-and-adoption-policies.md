@@ -48,6 +48,8 @@ describes a call and decides nothing. A class will decide something.
   before a rule can act on their models.
 - Every save has one audit entry, with class keys, models and who saved. It leaves out the names and descriptions
   people typed.
+- **The classes a tenant starts from count before anyone saves them.** Bounds can already name one, so a first save
+  that drops it is refused like any other, and the first audit entry says what changed from those.
 
 Only administrators can read or change classes. Opening the read to anyone else, such as a cost center's
 contacts, is for the slice that needs it.
@@ -87,15 +89,38 @@ before a write will use the same one.
 | --- | --- |
 | Nothing | Rules are off, the model has no class, no rule matches, or the cost center already has settings for the model, including Not available |
 | Blocked | It would pass a bound, there's no budget where one is required, the group isn't ready, there are no limits to copy, or an administrator couldn't make the same change by hand. A person can't approve it either until that's fixed |
-| Held | The rule or the class asks first, adding without asking is off, the price isn't known, the gateway is in production or has no environment, or enough models were added in 30 days |
+| Held | The rule or the class asks first, adding without asking is off, either price isn't known, the gateway is in production or has no environment, or enough models were added in 30 days |
 | Added | None of these |
+
+**Both prices have to be known.** The price list leaves out the output price of embedding models, which have no
+output, and that looks the same as one that's missing. So they're held. An administrator who gives such a model an
+output price of 0 has said it's known, and a rule can then add it.
+
+**The checks by hand get the cost center as it would be**, with all it has now. If a setting it already has no longer
+works, adding a model by hand is refused until that's fixed, and so is a rule.
+
+**A class is matched to the exact model.** Classes and models are read apart, so they're joined by the model's ID and
+creation time together, as [a class is](#a-class-is-one-label-on-one-model). A model replaced between the two reads
+has no class.
 
 ### Records
 
 Settings are one record for the tenant, and rules are one for each cost center. Each has a type of its own and is
-saved over the revision that was read. **They already hold what later slices need**: who saved the rules and whether
+saved over the version that was read. **They already hold what later slices need**: who saved the rules and whether
 as an administrator or a contact, all three switches, and when noticing new models was turned on. An earlier version
 refuses a stored record with a field it doesn't know, so adding one later would make going back harder.
+
+**Rules are saved and removed by version, not by revision.** The revision counts saves, for the audit trail and for
+what later slices record. It starts again when a cost center's rules are removed and written anew, so it can't say
+which rules a caller means. The version is the store's own and never comes back.
+
+**One save at a time checks what the others hold.** Bounds and rules name classes, and rules are checked against
+bounds. So every save of classes, bounds or rules holds one lease for the tenant, and stops before it writes if the
+lease ran out. Each record's version still guards that record. A save answers with what it wrote, not with a second
+read that could show someone else's.
+
+**One transaction takes 2 MB**, for the record and its audit entry. So the entry holds only the bounds that changed,
+and at most 200 cost centers can have bounds of their own.
 
 **No switch can be turned on yet.** If one could, every model published between then and the version that notices new
 models would be new to it at once.

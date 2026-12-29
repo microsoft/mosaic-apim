@@ -41,14 +41,14 @@ what a cost center wants done with a new model of a class, such as "add new smal
 | **Automatic access:** whether a rule may give a model to every member at once | Not allowed |
 | **Production gateways:** whether a rule may add a model there without asking | Not allowed |
 | **Highest limits** for each person, and for everyone together | No ceiling |
-| **Price** per million tokens, and the most the pooled quota could cost in a month | No ceiling |
+| **Price** per million tokens, and the most the pooled quota could cost in a month | No ceiling. A limit on the monthly cost needs a pooled quota of tokens, because a quota of calls doesn't limit the cost |
 | **A pooled monthly quota** and **a budget for the cost center** | Both required |
 | **How many models** a rule may add without asking, in any 30 days | 3 |
 
 - If you set a ceiling, each rule has to set that limit. No limit counts as too high.
 - Quotas are compared by the month. 1,000 tokens a day counts as 31,000, and 1,000 an hour as 744,000.
 - You can give one cost center bounds of its own. They can only be stricter than yours, never looser. If you tighten
-  yours later, the stricter of the two always counts.
+  yours later, the stricter of the two always counts. Up to 200 cost centers can have their own.
 
 ## Write a cost center's rules
 
@@ -70,6 +70,15 @@ You can't save a rule that goes past the bounds. Turning a cost center's rules o
 The preview goes through the models you publish now and says what your rules would do with each if it were new. It
 reads prices, budgets and gateways, and changes nothing. It leaves out models in pools, and counts those without a
 class.
+
+It covers 50 models at a time. If there are more, `nextSkip` is what to send as `skip` to get the next ones. To ask
+about one model, send it as `resource`.
+
+A model is held when either of its prices isn't on the [price list](pricing.md). That includes embedding models,
+which have no output and so no output price. To let a rule add one without asking, give it an output price of 0.
+
+If a setting the cost center already has no longer works, such as access to a model that's gone, every model is
+`blocked` until you fix it. Adding one by hand would be refused too.
 
 | Each model has | Meaning |
 | --- | --- |
@@ -142,12 +151,16 @@ Routes are under `/api/v1/model-adoption` and need the administrator role.
 | `GET`, `PUT`, `DELETE /policies/{costCenterId}` | One cost center's rules |
 | `POST /policies/{costCenterId}/preview` | What the rules you send would do now. Saves nothing |
 
-A save sends the `expectedRevision` you read. Settings start at `0`, and a cost center without rules has none, so
-leave it out. To delete, send it as `?expected_revision=`.
+- **For settings**, send the `revision` you read as `expectedRevision`. It starts at `0`.
+- **For rules**, send the `version` you read as `expectedVersion`, and leave it out if the cost center has no rules yet.
+  To remove rules, send it as `?expected_version=`. A version is never used twice, even if rules are removed and
+  written again.
+
+Each save answers with what it saved and the version to send next.
 
 ```json
 {
-  "expectedRevision": 1,
+  "expectedVersion": "the version you read",
   "enabled": true,
   "enableConfirmed": true,
   "rules": [
@@ -183,5 +196,8 @@ leave it out. To delete, send it as `?expected_revision=`.
 | `422` | `ruleAccess` | A rule in General has an `access`, or one elsewhere has none |
 | `422` | `unknownClass`, `unknownCostCenter` | It names something that no longer exists |
 
-Every save and removal adds an audit entry under the resource type `modelAdoption`, with the rules or bounds but not
-the names you gave your rules.
+If someone else is saving classes, bounds or rules, yours waits a moment. If it can't get its turn, you get a `409` and
+nothing changes.
+
+Every save and removal adds an audit entry under the resource type `modelAdoption`, with the rules, or the bounds that
+changed, but not the names you gave your rules.
