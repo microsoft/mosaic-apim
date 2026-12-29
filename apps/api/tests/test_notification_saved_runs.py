@@ -29,7 +29,16 @@ from mosaic_api.domain import (
     PublishRunStatus,
 )
 from mosaic_api.errors import ConflictError
-from mosaic_api.notifications import NotificationEvent, NotificationEventType
+from mosaic_api.notifications import (
+    CategoryNotificationPreference,
+    ChannelCadence,
+    DigestSchedule,
+    NotificationCategory,
+    NotificationEvent,
+    NotificationEventType,
+    NotificationPreferencesInput,
+    NotificationRouteInput,
+)
 from mosaic_api.repositories.base import GatewayRepository
 from mosaic_api.repositories.memory_notifications import InMemoryNotificationRepository
 from mosaic_api.repositories.notifications import NotificationPersistence
@@ -43,6 +52,8 @@ from mosaic_api.services.scheduled_features import ScheduledFeatureWorker
 from structlog.testing import capture_logs
 from test_model_pools import ACTOR as POOL_ACTOR
 from test_model_pools import _interrupt
+from test_notification_digests import preferences as daily_digest
+from test_notification_digests import setup
 from test_notification_repository import store
 from test_pool_governed import GovernedEstate, governed
 from test_self_hosted_fence import Local, LocalMcp, LocalModel, dies
@@ -63,20 +74,27 @@ class Interrupted:
         self.actor: Any = local.actor if local else POOL_ACTOR
         self.runs: dict[str, PublishRun] = self.service._repository.publish_runs
 
-    async def start(self, clock: Clock, monkeypatch: pytest.MonkeyPatch) -> str:
+    async def publish(self) -> str:
         if self.pools is not None:
-            pool = await self.pools.governed_pool()
-            await self.pools.publish(pool.id)
-            run = await _interrupt(self.pools, await self.pools.pool(pool.id))
+            self.target = (await self.pools.governed_pool()).id
+            await self.pools.publish(self.target)
+        else:
+            assert self.local is not None
+            await self.local.publish()
+            self.target = self.local.publication_id
+        return self.target
+
+    async def start(self, clock: Clock, monkeypatch: pytest.MonkeyPatch) -> str:
+        await self.publish()
+        if self.pools is not None:
+            pool = await self.pools.pool(self.target)
+            run = await _interrupt(self.pools, pool)
             await self.service._interrupted(pool, run, "The process was stopped.")
-            self.target = pool.id
             return run.id
         assert self.local is not None
-        await self.local.publish()
         clock.advance(minutes=1)
         run_id = await self.local.start(monkeypatch, asyncio.CancelledError())
         await self.local.finish(run_id)
-        self.target = self.local.publication_id
         return run_id
 
     async def recover(self, clock: Clock, run_id: str) -> PublishRun:
@@ -162,21 +180,31 @@ async def test_recovering_a_run_never_stops_later_notifications(
     assert {key: repository.events[key] for key in notified} == notified
 
 
-async def test_a_released_change_lock_without_a_publication_is_notified(
-    interrupted: Interrupted,
+@pytest.mark.parametrize("publication", ["gone", "stillThere"])
+async def test_a_released_change_lock_is_not_an_apply_to_recover(
+    interrupted: Interrupted, publication: str
 ) -> None:
-    """Its publication is gone, so the record of it names no gateway."""
+    """Nothing was applied and the lock is free again, so there's nothing to tell anybody."""
 
+    target = await interrupted.publish() if publication == "stillThere" else "gone"
     tenant = interrupted.actor.tenant_id
-    await interrupted.service._repository.acquire_publication_lock(tenant, "gone", "mutation_1")
-    run = await interrupted.release("gone", "mutation_1")
-    assert run.gateway_id == ""
+    interrupted.runs.clear()
+    await interrupted.service._repository.acquire_publication_lock(tenant, target, "mutation_1")
+    run = await interrupted.release(target, "mutation_1")
+    assert run.status == PublishRunStatus.INTERRUPTED and run.id in interrupted.runs
     repository = InMemoryNotificationRepository()
-    await NotificationSourceService(
-        repository, InMemoryNotificationRunSource(interrupted.runs), tenant_id=tenant
-    ).reconcile()
-    [event] = repository.events.values()
-    assert event.source_id == "mutation_1" and event.subject.gateway_id is None
+    syncs = {"sync": GatewaySyncRun(
+        id="sync", tenant_id=tenant, gateway_id="gateway", status="failed"
+    )}
+    with capture_logs() as logs:
+        await NotificationSourceService(
+            repository, InMemoryNotificationRunSource(interrupted.runs, syncs), tenant_id=tenant
+        ).reconcile()
+    assert [event.source_id for event in repository.events.values()] == ["sync"]
+    # It isn't an issue the next apply could be said to have recovered from, either.
+    cursor = f"operation:publish:{run.target}:{target}"
+    assert await repository.get_worker_state(tenant, cursor) is None
+    assert not [log for log in logs if log["log_level"] == "error"]
 
 
 # -- both stores ---------------------------------------------------------------------------------
@@ -335,6 +363,131 @@ async def test_one_run_that_cant_be_notified_doesnt_hold_up_the_rest(
     }
     assert all(log["fields"] for log in skipped)
     assert "older version" not in str(logs) and "person-object" not in str(logs)
+    # What couldn't be used isn't kept as how far this publication got, either.
+    cursor = await repository.get_worker_state("tenant", "operation:publish:model:publication")
+    assert (cursor is None) is (problem == "cantBeMade")
+
+
+@pytest.mark.parametrize("before", ["nothing", "anEarlierRun"])
+@pytest.mark.parametrize("kind", ["publish", "gateway"])
+async def test_a_run_with_a_time_that_cant_be_used_leaves_nothing_behind(
+    store: Store, kind: str, before: str
+) -> None:
+    """A time without a zone can't be compared, and the store couldn't read it back."""
+
+    repository, _ = store
+    runs = {"earlier": failed_run(kind, "earlier")} if before == "anEarlierRun" else {}
+    await passes(repository, runs).reconcile()
+    runs["run"] = failed_run(kind, "run", started=NOW + timedelta(minutes=1)).model_copy(
+        update={"completed_at": LATER.replace(tzinfo=None)}
+    )
+    with capture_logs() as logs:
+        await passes(repository, runs).reconcile()
+    assert [
+        (log["run_id"], log["reason"], log["fields"]) for log in logs if log["log_level"] == "error"
+    ] == [("run", "invalidFacts", ["completed_at"])]
+
+    runs["next"] = failed_run(kind, "next", started=NOW + timedelta(minutes=2))
+    await passes(repository, runs).reconcile()
+    await passes(repository, runs).reconcile()
+    notified = {event.source_id for event in await recorded(repository)}
+    assert notified == ({"earlier", "next"} if before == "anEarlierRun" else {"next"})
+    name = (
+        "operation:publish:model:publication" if kind == "publish" else "operation:gateway:gateway"
+    )
+    cursor = await repository.get_worker_state("tenant", name)
+    assert cursor and cursor.checkpoint == "next"
+
+
+async def test_one_grant_with_a_time_that_cant_be_used_doesnt_hold_up_the_rest(
+    store: Store,
+) -> None:
+    repository, _ = store
+    run = failed_run("publish", "run").model_copy(
+        update={"status": "succeeded", "completed_at": LATER}
+    )
+    assert isinstance(run, PublishRun) and run.access_snapshot is not None and GRANT.runtime
+    [applied] = run.access_snapshot.grants
+    run.access_snapshot.grants = [
+        applied, applied.model_copy(update={"entitlement_id": "other", "object_id": "someone"}),
+    ]
+    good = GRANT.model_copy(update={"id": "other", "runtime": GRANT.runtime.model_copy(
+        update={"status": "applied", "applied_at": run.completed_at}
+    )})
+    bad = GRANT.model_copy(update={"runtime": GRANT.runtime.model_copy(
+        update={"status": "applied", "applied_at": NOW.replace(tzinfo=None)}
+    )})
+    source = NotificationSourceService(
+        repository, InMemoryNotificationRunSource({"run": run}), tenant_id="tenant",
+        resolve_grant=AsyncMock(side_effect=lambda grant: good if grant == "other" else bad),
+    )
+    with capture_logs() as logs:
+        await source.reconcile()
+    assert [log["fields"] for log in logs if log["log_level"] == "error"] == [["applied_at"]]
+    assert [event.audience.user_object_ids for event in await recorded(repository)] == [["someone"]]
+
+
+def no_email() -> NotificationPreferencesInput:
+    return NotificationPreferencesInput(categories=[
+        CategoryNotificationPreference(category=category, email=ChannelCadence(mode="off"))
+        for category in NotificationCategory
+    ])
+
+
+async def test_notifications_that_waited_for_months_still_reach_everybody(store: Store) -> None:
+    """A digest can include an event for 90 days from when it was recorded, not from its run."""
+
+    repository, clock = store
+    preferences, digests, engine, email, _, _ = await setup(repository, clock)
+    # One administrator chose a daily email digest. The other one turned email off.
+    await preferences.save_preferences("tenant", "admin-one", "admin", daily_digest())
+    await preferences.save_preferences("tenant", "admin-two", "admin", no_email())
+    await preferences.save_route("tenant", "actor", NotificationRouteInput(
+        name="Administrators", enabled=True, audience="allAdmins", channel="email",
+        categories=list(NotificationCategory),
+        cadence=ChannelCadence(mode="digest", digest_periods=["daily"]),
+        digest_schedules=[DigestSchedule(period="daily")],
+    ))
+    ended = clock.now - timedelta(days=100)
+    run = failed_run("publish", "run", started=ended)
+    assert isinstance(run, PublishRun) and run.access_snapshot is not None
+    run.access_snapshot.grants[0].object_id = "user"
+    source = NotificationSourceService(
+        repository, InMemoryNotificationRunSource({"run": run}), tenant_id="tenant",
+        resolve_grant=AsyncMock(return_value=GRANT), clock=clock,
+    )
+    await source.reconcile()
+    await engine.run_once("tenant")
+
+    told = {
+        person: {
+            item.summary: item.occurred_at
+            for item in (await engine.list_inbox("tenant", person, persona)).items
+        }
+        for person, persona in (("admin-one", "admin"), ("admin-two", "admin"), ("user", "portal"))
+    }
+    assert {person: len(items) for person, items in told.items()} == {
+        "admin-one": 2, "admin-two": 2, "user": 1,
+    }
+    assert {at for items in told.values() for at in items.values()} == {ended}
+    assert not await repository.list_outbox_states("tenant", failed_only=True)
+
+    clock.now += timedelta(days=1)
+    await digests.reconcile()
+    await engine.run_once("tenant")
+    sent = sorted(
+        (delivery.recipient_reference, event.event_type)
+        for delivery, events in email.sent
+        for event in events
+    )
+    assert sent == [
+        ("admin-one", NotificationEventType.ACCESS_APPLY_FAILED),
+        ("admin-one", NotificationEventType.RECOVERY_REQUIRED),
+        ("user", NotificationEventType.ACCESS_APPLY_FAILED),
+    ]
+    await source.reconcile()
+    await engine.run_once("tenant")
+    assert len(email.sent) == 3
 
 
 def event_id(run: OperationRun) -> str:

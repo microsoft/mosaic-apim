@@ -388,8 +388,12 @@ To see whether a deployment was affected:
   `notificationSources` and `error_type` set to `ConflictError` or `ValidationError`.
 
 Upgrading is enough. The worker starts again where it stopped, sends what was waiting, and clears
-its error. Nobody is notified twice about the same run and status. What was waiting can be old, so
-expect notifications about runs from the time it was stopped.
+its error. Nobody is notified twice about the same run and status.
+
+What was waiting can be months old. It goes to administrators, and to people whose access a run
+applied or failed to apply. Somebody only hears that their access is applied if it's still the access
+that run applied. The inbox shows when each run ended. **An email or a Teams message doesn't, so an
+old one looks new.**
 
 A notification that can't be recorded no longer holds up the others. The API logs
 `notification_event_not_recorded` with the run, the reason, and the names of the fields, but not
@@ -398,9 +402,15 @@ what's in them:
 | Reason | What it means |
 | --- | --- |
 | `alreadyRecordedDifferently` | This run was already notified in this status, and the details have changed since. The first notification stays. |
-| `invalidFacts` | The notification couldn't be made from what the run says, so nobody was told. Open the run in the console. |
+| `invalidFacts` | A notification couldn't be made from what the run or one person's access says, so it wasn't sent. Open the run in the console. |
 
 If storage can't be reached, the worker still stops, and tries again from the same place.
+
+Releasing a change lock isn't notified. Nothing was applied, and once it's released there's nothing
+left to do.
+
+An earlier version can stop again after a rollback, at the next recovered run or at a run this version
+had only just notified. Upgrading again starts it.
 
 For rollback, first disable new approval policies and pause their evaluator, then stop new
 notification processing before rolling application versions back. Do not delete request/grant/

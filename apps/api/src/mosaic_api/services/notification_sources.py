@@ -1,7 +1,6 @@
 """Reconcile durable operation results across containers into the notification outbox."""
 
-from collections.abc import Awaitable, Callable, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from functools import partial
 from typing import Protocol
@@ -21,6 +20,7 @@ from mosaic_api.domain import (
 )
 from mosaic_api.notifications import (
     NotificationAudience,
+    NotificationEvent,
     NotificationEventType,
     NotificationSubject,
     NotificationTemplateData,
@@ -103,22 +103,12 @@ class InMemoryNotificationRunSource:
         return runs[start:end], str(end) if end < len(runs) else None
 
 
-@contextmanager
-def _passing_over(run: OperationRun) -> Iterator[None]:
-    """Log an event that can never be recorded, so its run doesn't hold up every run after it.
+def _pass_over(run: OperationRun, reason: str, fields: list[str]) -> None:
+    """Log what can never be recorded, so its run doesn't hold up every run after it.
 
     Only field names are logged: what's in them can name people.
     """
 
-    try:
-        yield
-        return
-    except EventFactsConflictError as error:
-        # The run was already notified in this status, so only the changed details are lost.
-        reason, fields = "alreadyRecordedDifferently", error.details["differs"]
-    except ModelValidationError as error:
-        reason = "invalidFacts"
-        fields = [".".join(map(str, item["loc"])) for item in error.errors(include_input=False)]
     logger.error(
         "notification_event_not_recorded",
         run_id=run.id,
@@ -127,6 +117,16 @@ def _passing_over(run: OperationRun) -> Iterator[None]:
         reason=reason,
         fields=fields,
     )
+
+
+def _invalid(error: ModelValidationError) -> list[str]:
+    return [".".join(map(str, item["loc"])) for item in error.errors(include_input=False)]
+
+
+def _without_zone(**times: datetime | None) -> list[str]:
+    """Times that can't be compared with others and, saved as progress, couldn't be read back."""
+
+    return [name for name, at in times.items() if at is not None and at.utcoffset() is None]
 
 
 class NotificationSourceService:
@@ -162,6 +162,17 @@ class NotificationSourceService:
             self._tenant, state.checkpoint if state else None, limit=100
         )
         for run in runs:
+            if isinstance(run, PublishRun) and not run.plan_id:
+                # The record of a released change lock. Nothing was applied and it's settled.
+                continue
+            unusable = _without_zone(
+                started_at=run.started_at,
+                completed_at=run.completed_at,
+                updated_at=None if run.completed_at else run.updated_at,
+            )
+            if unusable:
+                _pass_over(run, "invalidFacts", unusable)
+                continue
             cursor_name = (
                 f"operation:publish:{run.target}:{run.publication_id}"
                 if isinstance(run, PublishRun)
@@ -182,7 +193,7 @@ class NotificationSourceService:
             recovered = bool(
                 newer and previous and previous.last_error and run.status == "succeeded"
             )
-            with _passing_over(run):
+            try:
                 if isinstance(run, PublishRun):
                     event = publish_run_event(run, recovered=recovered)
                 elif isinstance(run, GatewaySyncRun):
@@ -220,8 +231,11 @@ class NotificationSourceService:
                     )
                 else:
                     event = None
-                if event:
-                    await self._repository.append_event(event)
+            except ModelValidationError as error:
+                _pass_over(run, "invalidFacts", _invalid(error))
+                continue
+            if event:
+                await self._append(run, event)
             if isinstance(run, PublishRun):
                 await self._personal_apply_events(run)
             if newer:
@@ -269,6 +283,10 @@ class NotificationSourceService:
                 or current.runtime.publication_id != run.publication_id
             ):
                 continue
+            unusable = _without_zone(applied_at=current.runtime.applied_at)
+            if unusable:
+                _pass_over(run, "invalidFacts", unusable)
+                continue
             ready = (
                 run.status == "succeeded"
                 and current.runtime.status == "applied"
@@ -289,43 +307,57 @@ class NotificationSourceService:
             )
             if not ready and not failed:
                 continue
-            with _passing_over(run):
-                await self._repository.append_event(
-                    build_notification_event(
-                        tenant_id=self._tenant,
-                        event_type=(
-                            NotificationEventType.ACCESS_READY
+            try:
+                event = build_notification_event(
+                    tenant_id=self._tenant,
+                    event_type=(
+                        NotificationEventType.ACCESS_READY
+                        if ready
+                        else NotificationEventType.ACCESS_APPLY_FAILED
+                    ),
+                    source_id=run.id,
+                    source_revision=f"{current.id}:{applied.intent_digest}",
+                    occurred_at=run.completed_at or run.updated_at,
+                    origin="publishing",
+                    subject=NotificationSubject(
+                        resource=current.resource,
+                        entitlement_id=current.id,
+                        cost_center_id=current.cost_center_id or None,
+                        grant_subject=applied.subject,
+                        grant_subject_object_id=applied.object_id,
+                    ),
+                    audience=NotificationAudience(
+                        include_administrators=True,
+                        user_object_ids=[applied.object_id]
+                        if applied.subject.kind == "user"
+                        else [],
+                    ),
+                    data=NotificationTemplateData(
+                        summary=(
+                            "Approved access is applied. Open its access details to connect."
                             if ready
-                            else NotificationEventType.ACCESS_APPLY_FAILED
-                        ),
-                        source_id=run.id,
-                        source_revision=f"{current.id}:{applied.intent_digest}",
-                        occurred_at=run.completed_at or run.updated_at,
-                        origin="publishing",
-                        subject=NotificationSubject(
-                            resource=current.resource,
-                            entitlement_id=current.id,
-                            cost_center_id=current.cost_center_id or None,
-                            grant_subject=applied.subject,
-                            grant_subject_object_id=applied.object_id,
-                        ),
-                        audience=NotificationAudience(
-                            include_administrators=True,
-                            user_object_ids=[applied.object_id]
-                            if applied.subject.kind == "user"
-                            else [],
-                        ),
-                        data=NotificationTemplateData(
-                            summary=(
-                                "Approved access is applied. Open its access details to connect."
-                                if ready
-                                else "A plan applying approved access failed. Existing access may "
-                                "be unchanged; review your status or contact an administrator."
-                            )
-                        ),
-                        severity="information" if ready else "warning",
-                    )
+                            else "A plan applying approved access failed. Existing access may "
+                            "be unchanged; review your status or contact an administrator."
+                        )
+                    ),
+                    severity="information" if ready else "warning",
                 )
+            except ModelValidationError as error:
+                _pass_over(run, "invalidFacts", _invalid(error))
+                continue
+            await self._append(run, event)
+
+    async def _append(self, run: OperationRun, event: NotificationEvent) -> None:
+        # A run can wait here for months. Its event is kept, and can join a digest, from when it's
+        # recorded. ``occurred_at`` still says when the run ended.
+        now = self._clock()
+        try:
+            await self._repository.append_event(
+                event.model_copy(update={"created_at": now, "updated_at": now})
+            )
+        except EventFactsConflictError as error:
+            # The run was already notified in this status, so only the changed details are lost.
+            _pass_over(run, "alreadyRecordedDifferently", error.details["differs"])
 
     @staticmethod
     def _newer(

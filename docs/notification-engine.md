@@ -126,11 +126,18 @@ does, with the same status and another time. So `append_event` leaves the time o
 an event with the one already recorded under its ID, and the first time stays. Where another time
 makes it another event, put the time in the source revision.
 
+A run can also wait a long time before its event is recorded. So `created_at` is when the event was
+recorded, and `occurred_at` is when the run ended. How long a digest can still include the event counts
+from `created_at`, and so does the age of the backlog. The inbox shows `occurred_at`, and a digest's
+period starts there.
+
 `append_event` still refuses an event that says anything else under an ID that's taken, with
 `EventFactsConflictError`. The source service logs that, or an event that can't be made, as
 `notification_event_not_recorded`, and goes on with the next run: another try would end the same
-way. Every other error stops the pass before its checkpoint. `commit_source_event` does compare the
-time, because its events are saved together with their source's own cursor.
+way. A run whose own event can't be made, or whose time has no zone, doesn't move the cursor of what
+it changed either. The record of a released change lock has no plan, and gets no event. Every other
+error stops the pass before its checkpoint. `commit_source_event` does compare the time, because its
+events are saved together with their source's own cursor.
 
 ## Routers and lifecycle
 

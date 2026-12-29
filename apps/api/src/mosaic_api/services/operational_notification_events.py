@@ -44,8 +44,7 @@ def publish_run_event(
         origin="publishing",
         subject=NotificationSubject(
             resource=resource,
-            # Empty when a change lock was released for a publication that no longer exists.
-            gateway_id=run.gateway_id or None,
+            gateway_id=run.gateway_id,
             run_id=run.id,
             publication_id=run.publication_id,
             publication_target=run.target,
