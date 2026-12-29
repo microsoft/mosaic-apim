@@ -1382,7 +1382,7 @@ class TestOneRoleForOneUse:
         return BillingConnectionCreate.model_validate({
             "name": "AWS costs", "provider": "aws", "pricingCloud": "aws",
             "awsAccountId": "111122223333", "awsRoleArn": role,
-            "awsAudience": "api://AzureADTokenExchange", "awsRegion": "us-east-1",
+            "awsAudience": "api://contoso-billing", "awsRegion": "us-east-1",
             "awsCurBucket": "contoso-cur", "awsCurPrefix": "cur", "awsExportName": "mosaic",
             "costNoticeAcknowledged": True,
         })

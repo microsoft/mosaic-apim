@@ -132,6 +132,12 @@ variable "teams_workflow_allowed_hosts" {
   default = []
 }
 
+variable "billing_federation_audience" {
+  description = "Optional application ID URI the API asks Entra for a token for to read AWS or Google billing data without a stored key. Creates no app registration."
+  type        = string
+  default     = ""
+}
+
 variable "mcp_discovery_timeout_seconds" {
   type    = number
   default = 20

@@ -939,10 +939,12 @@ def create_app(
         aws_billing_connector = AwsBillingConnector(
             azure_credential=credential,
             client=feature_http_client,
+            federation_audience=app_settings.billing_federation_audience,
         )
         gcp_billing_connector = GcpBillingConnector(
             client=feature_http_client,
             credential=credential,
+            federation_audience=app_settings.billing_federation_audience,
         )
         billing_connectors: dict[str, BillingConnector] = {
             azure_billing_connector.provider: azure_billing_connector,

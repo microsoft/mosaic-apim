@@ -37,6 +37,7 @@ from mosaic_api.services.billing_ingestion import (
 )
 
 TENANT = "tenant-gcp-billing"
+FEDERATION_AUDIENCE = "api://contoso-billing-reader"
 
 
 def _clock() -> datetime:
@@ -359,6 +360,7 @@ async def test_wif_token_exchange_service_account_impersonation_and_check_access
         connector: BillingConnector = GcpBillingConnector(
             client=http_client,
             credential=cred,
+            federation_audience=FEDERATION_AUDIENCE,
             clock=_clock,
         )
         result = await connector.check_access(conn)
@@ -505,6 +507,7 @@ async def test_external_account_credential_json_with_impersonation_url(impersona
         connector = GcpBillingConnector(
             client=client,
             subject_token_provider=lambda _aud: _async_str("subject-jwt-tok"),
+            federation_audience=FEDERATION_AUDIENCE,
             clock=_clock,
         )
         check = await connector.check_access(conn, secret_value=ext_secret_json)
@@ -583,7 +586,10 @@ async def test_wif_auth_paths_request_job_capable_scopes(
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        connector = GcpBillingConnector(client=client, credential=credential, clock=_clock)
+        connector = GcpBillingConnector(
+            client=client, credential=credential, federation_audience=FEDERATION_AUDIENCE,
+            clock=_clock,
+        )
         check = await connector.check_access(conn, secret_value=secret)
 
     assert check.status == "ready"
