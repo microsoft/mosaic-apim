@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Protocol
 
 from mosaic_api.domain import AuditEvent
+from mosaic_api.errors import ConflictError
 from mosaic_api.notifications import (
     DigestWatermark,
     NotificationAlertIncident,
@@ -125,6 +126,10 @@ class NotificationRepository(Protocol):
         ...
 
 
+class EventFactsConflictError(ConflictError):
+    """An event with this ID is already recorded and says something else. A retry can't help."""
+
+
 class NotificationDeliveryRepository(Protocol):
     """Event IDs, inbox IDs and delivery IDs are deterministic; duplicate creates are no-ops.
 
@@ -133,7 +138,10 @@ class NotificationDeliveryRepository(Protocol):
     """
 
     async def append_event(self, event: NotificationEvent) -> bool:
-        """Create if absent; return False for an identical existing event, conflict if different."""
+        """Create if absent; return False if it's already recorded, whatever time it gives.
+
+        An event that says something else under the same ID is an EventFactsConflictError.
+        """
         ...
 
     async def import_budget_delivery(
