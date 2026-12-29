@@ -740,6 +740,11 @@ and never holds a key kept in Azure Government.
    `azd env set MOSAIC_AWS_FEDERATION_AUDIENCE api://<application ID>` and provision. With Terraform, set
    `aws_federation_audience`. If you made a registration for
    [reading bills](pricing.md#connections-and-least-privilege), you can use the same URI here.
+
+   **The registration has to give version 1 tokens.** Under **Manifest**, check that `requestedAccessTokenVersion`
+   is `null` or `1`. AWS doesn't compare the audience of a version 2 token, so MOSAIC refuses to sign in with one and
+   writes no policy for it. A registration made for Anthropic or OpenAI gives version 2, so don't use that one. After
+   you change it, Azure can go on giving the old kind for up to a day. A new registration is quicker.
 2. **Open the endpoint** and turn on **Renew automatically**.
 3. **Open Policies to paste in AWS.** In AWS IAM, add an identity provider for the address and audience
    shown. Then create a role with the trust policy and permissions policy shown. Set its maximum

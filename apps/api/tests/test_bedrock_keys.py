@@ -99,7 +99,14 @@ REFUSED_AUDIENCES = (
 )
 CLAIMS = {
     "iss": f"https://sts.windows.net/{TENANT}/", "aud": "fictional-audience", "sub": "mosaic-id",
+    "ver": "1.0",
 }
+# What tells AWS to compare the caller and not the audience. Either alone is enough to refuse.
+VERSION_2 = (
+    {"ver": "2.0", "azp": "identity-client-id", "aud": "app-id",
+     "iss": f"https://login.microsoftonline.com/{TENANT}/v2.0"},
+    {"azp": "identity-client-id"}, {"azp": ""}, {"ver": "2.0"},
+)
 
 
 def entra_token(**claims: str) -> str:
@@ -720,20 +727,66 @@ class TestTheAudience:
         assert world.vault.made_by_mosaic == 2
         assert (await world.view()).failure is None
 
-    @pytest.mark.parametrize(("claims", "named"), [
-        ({"aud": AUDIENCE}, AUDIENCE),
-        # Entra's version 2 tokens. AWS compares ``azp`` when a token has one.
-        ({"aud": "app-id", "azp": "identity-client-id"}, "identity-client-id"),
-    ])
-    async def test_the_policies_name_what_aws_compares(
-        self, world: World, claims: dict[str, str], named: str
-    ) -> None:
+    async def test_the_policies_name_the_audience_of_a_version_1_token(self, world: World) -> None:
         await world.add()
-        world.entra.token = entra_token(**claims)
+        world.entra.token = entra_token(aud=AUDIENCE)
         setup = await world.service.role_setup(ACTOR, "endpoint-east", ROLE)
-        assert setup.audience == named
-        condition = json.loads(setup.trust_policy)["Statement"][0]["Condition"]["StringEquals"]
-        assert condition[f"sts.windows.net/{TENANT}/:aud"] == named
+        assert setup.audience == AUDIENCE
+        [statement] = json.loads(setup.trust_policy)["Statement"]
+        assert statement == {
+            "Effect": "Allow",
+            "Principal": {"Federated": f"arn:aws:iam::{ROLE.split(':')[4]}:oidc-provider/"
+                                       f"sts.windows.net/{TENANT}/"},
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {"StringEquals": {
+                f"sts.windows.net/{TENANT}/:aud": AUDIENCE,
+                f"sts.windows.net/{TENANT}/:sub": "mosaic-id",
+            }},
+        }
+
+    @pytest.mark.parametrize("claims", VERSION_2)
+    async def test_a_version_2_token_never_reaches_aws_or_a_policy(
+        self, world: World, claims: dict[str, str]
+    ) -> None:
+        await world.renewing()
+        signed_in = len(world.aws.sign_ins)
+        world.entra.token = entra_token(**claims)
+
+        with pytest.raises(UpstreamError, match="version 2 token") as refused:
+            await world.service.role_setup(ACTOR, "endpoint-east", ROLE)
+        assert "requestedAccessTokenVersion" in refused.value.message
+        assert "identity-client-id" not in refused.value.message
+
+        again = await world.service.renew_now(ACTOR, "endpoint-east")
+        assert (again.outcome, again.failure.step) == ("failed", "signIn")
+        assert again.failure.code == "TokenVersion2"
+        assert "requestedAccessTokenVersion" in again.failure.remedy
+
+        await world.add("endpoint-west", url="https://bedrock-mantle.us-west-2.api.aws",
+                        published=False)
+        with pytest.raises(UpstreamError, match="version 2 token"):
+            await world.service.turn_on(
+                ACTOR, "endpoint-west", ROLE.replace("mosaic-bedrock-keys", "west")
+            )
+        assert len(world.aws.sign_ins) == signed_in
+        assert world.vault.made_by_mosaic == 1
+
+        # Nothing has to be turned off and on once the registration gives the other version.
+        world.entra.token = ENTRA_TOKEN
+        fixed = await world.service.renew_now(ACTOR, "endpoint-east")
+        assert (fixed.outcome, fixed.failure) == ("stored", None)
+
+    @pytest.mark.parametrize("token", ["", "opaque", "a.b.c", "a.W10.c"])
+    async def test_a_token_that_cant_be_read_isnt_sent(self, world: World, token: str) -> None:
+        sign_in = AwsRoleSignIn(
+            cast(AsyncTokenCredential, Entra(token)), audience=AUDIENCE, client=world.http
+        )
+        with pytest.raises(KeyStepError, match="couldn't read its own") as refused:
+            await sign_in.session(
+                AwsRole.parse(ROLE, region="us-east-1"), region="us-east-1", name="x"
+            )
+        assert refused.value.code == "TokenUnreadable"
+        assert world.aws.sign_ins == []
 
     def test_nothing_is_set_by_default_and_the_app_hands_it_over(self) -> None:
         assert Settings.model_fields["aws_federation_audience"].default == ""

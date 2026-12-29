@@ -228,12 +228,20 @@ every other sign-in to another provider, and now this one follows the same rule.
   policies to paste, and reading AWS's model list ([ADR 0052](0052-bedrock-model-lists.md)). A wrong value stops
   only those. It's a failed sign-in like any other: the key in use stays, the page says what to set, and MOSAIC
   tries again.
-- **No policy is shown without it**, so nobody pastes one with an audience that MOSAIC won't use. While renewal is
+- **AWS gets only version 1 tokens.** For a token that has `azp`, which Entra's version 2 tokens do, AWS
+  [compares `azp`](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html) for the
+  `aud` condition of a trust policy, and matches only `azp` against the
+  [identity provider's audiences](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html)
+  (both read on 29 December 2026). `azp` names MOSAIC's identity, so the audience wouldn't be compared. MOSAIC refuses
+  such a token before AWS is asked, writes no policy from one, and says to set the app registration to version 1
+  tokens. The [AWS billing reader](0031-billing-derived-pricing.md) does the same. AWS also has a key for the real
+  audience, `oaud`. It isn't used, because one version is enough, and a policy someone pasted earlier wouldn't have it.
+- **No policy is shown without a usable audience**, so nobody pastes one with an audience that MOSAIC won't use. While renewal is
   on, the page doesn't show the policies at all, so the upgrade guide gives the call that returns them.
 - **It's a setting of its own, beside the one for [reading bills](0031-billing-derived-pricing.md).** Neither
   stands in for the other. Both can hold the same value, because what keeps two roles apart in AWS is the
   role, not the audience.
-- `integrations/entra_audiences.py` holds the rule for both.
+- `integrations/entra_audiences.py` holds the rules for both.
 
 Renewal hasn't been in a release yet, so this concerns only installations built from `development`. The
 [upgrade guide](../upgrades.md#name-the-audience-for-renewing-bedrock-keys) says what to do first.

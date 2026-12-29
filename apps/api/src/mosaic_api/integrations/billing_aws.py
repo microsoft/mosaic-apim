@@ -40,6 +40,7 @@ from mosaic_api.integrations.billing_sign_in import (
     billing_entra_token,
     configured_billing_audience,
     connection_billing_audience,
+    require_aws_token,
 )
 from mosaic_api.pricing import DeploymentFacts, PriceBook
 from mosaic_api.services.billing_ingestion import (
@@ -743,6 +744,7 @@ class AwsBillingConnector(BillingConnector):
                 self._azure_credential, audience, provider="AWS"
             )
             _reject_bedrock_runtime_key(raw_token)
+            require_aws_token(raw_token)
             return raw_token, audience
 
         raise UpstreamAuthorizationError(

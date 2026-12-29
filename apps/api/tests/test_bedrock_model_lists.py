@@ -62,6 +62,7 @@ from test_bedrock_keys import (
     TENANT,
     Entra,
     World,
+    entra_token,
 )
 from test_observability import Startup, startup  # noqa: F401
 
@@ -634,6 +635,16 @@ async def test_a_read_without_a_safe_audience_says_what_to_set_and_asks_nobody(
     assert "MOSAIC_AWS_FEDERATION_AUDIENCE" in run.findings[0]
     assert "application ID URI" in run.findings[0]
     assert (world.keys.entra.asked, world.sign_ins, world.aws.requests) == (0, [], [])
+
+
+async def test_a_version_2_token_reads_nothing_at_aws(world: BedrockWorld) -> None:
+    world.keys.entra.token = entra_token(ver="2.0", azp="identity-client-id")
+    run = await world.read(await world.endpoint())
+    assert run.status == "failed"
+    assert "version 2 token" in run.findings[0]
+    assert "requestedAccessTokenVersion" in run.findings[0]
+    assert (world.sign_ins, world.aws.requests) == ([], [])
+    nothing_secret_in(world, run.findings[0])
 
 
 # -- the switch, and the role it was turned on for -------------------------------------------------

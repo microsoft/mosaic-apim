@@ -8,7 +8,11 @@ from azure.core.credentials_async import AsyncTokenCredential
 from azure.core.exceptions import ClientAuthenticationError
 
 from mosaic_api.errors import UpstreamAuthorizationError, UpstreamError, ValidationError
-from mosaic_api.integrations.entra_audiences import application_audience
+from mosaic_api.integrations.entra_audiences import (
+    AWS_TOKEN_VERSION_REMEDY,
+    application_audience,
+    aws_token_claims,
+)
 from mosaic_api.integrations.mcp.credentials import scope_for_audience
 
 BILLING_AUDIENCE_SETTING = "MOSAIC_BILLING_FEDERATION_AUDIENCE"
@@ -45,6 +49,19 @@ def connection_billing_audience(value: str) -> str:
         remedy=f" Or clear it on the connection to use {BILLING_AUDIENCE_SETTING}.",
         field="awsAudience",
     )
+
+
+def require_aws_token(token: str) -> None:
+    """Refuse a token whose real audience AWS wouldn't compare. Google compares that one."""
+
+    try:
+        aws_token_claims(token)
+    except ValidationError as error:
+        version = error.details["reason"] == "entraTokenVersion"
+        raise ValidationError(
+            f"{error.message} {AWS_TOKEN_VERSION_REMEDY}" if version else error.message,
+            details=error.details,
+        ) from None
 
 
 async def billing_entra_token(

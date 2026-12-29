@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import re
@@ -53,7 +54,14 @@ GOOGLE_PROVIDER = (
 )
 READER = "billing-reader@contoso-finops.iam.gserviceaccount.com"
 ROLE = "arn:aws:iam::123456789012:role/mosaic-billing-reader"
-ENTRA_TOKEN = "entra-token-of-mosaic-itself"
+
+
+def _entra_token(**claims: str) -> str:
+    body = base64.urlsafe_b64encode(json.dumps({"ver": "1.0", **claims}).encode()).decode()
+    return f"header.{body.rstrip('=')}.signature-of-mosaics-own-token"
+
+
+ENTRA_TOKEN = _entra_token(aud=AUDIENCE)
 STS_ANSWER = "google-federated-token"
 IMPERSONATED = "google-service-account-token"
 
@@ -81,15 +89,16 @@ REFUSED_AUDIENCES = [
 
 
 class _Entra:
-    def __init__(self, error: Exception | None = None) -> None:
+    def __init__(self, error: Exception | None = None, token: str = ENTRA_TOKEN) -> None:
         self.scopes: list[str] = []
         self.error = error
+        self.token = token
 
     async def get_token(self, *scopes: str, **_: Any) -> AccessToken:
         self.scopes.extend(scopes)
         if self.error is not None:
             raise self.error
-        return AccessToken(ENTRA_TOKEN, 2_000_000_000)
+        return AccessToken(self.token, 2_000_000_000)
 
     async def close(self) -> None:
         return None
@@ -401,6 +410,30 @@ async def test_a_refusal_by_entra_is_said_without_what_entra_said(
     assert "MCP" not in check.message
     assert ENTRA_TOKEN not in check.model_dump_json()
     assert world.requests == []
+
+
+@pytest.mark.parametrize(
+    ("token", "said"),
+    [
+        (_entra_token(ver="2.0", azp="identity-client-id"), "requestedAccessTokenVersion"),
+        (_entra_token(azp="identity-client-id"), "requestedAccessTokenVersion"),
+        ("opaque", "couldn't read its own"),
+    ],
+)
+async def test_aws_gets_only_a_token_whose_audience_it_compares(token: str, said: str) -> None:
+    world, entra = _World(), _Entra(token=token)
+    connector = _connector("aws", world, entra)
+    check = await connector.check_access(_aws())
+    assert check.status == "failed"
+    assert said in check.message
+    assert token not in check.model_dump_json()
+    with pytest.raises(ValidationError, match=r"Entra token|version 2 token"):
+        await connector.start_or_poll_acquisition(_aws(), _run(_aws()))
+    assert world.requests == []
+
+    # Google compares a token's real audience, whichever version it is.
+    await _connector("gcp", world, _Entra(token=token)).check_access(_google())
+    assert world.urls[0] == GOOGLE_STS
 
 
 def test_the_app_gives_the_setting_to_both_readers() -> None:
