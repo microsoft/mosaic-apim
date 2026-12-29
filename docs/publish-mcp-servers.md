@@ -229,7 +229,8 @@ is stopped and every ARM operation it submitted is complete. Confirmed recovery 
 denial, records the publication as failed, and releases the lock. Then plan again and apply the
 desired state.
 
-For a self-hosted publication, recovery must also confirm local ingress is fenced. If a
+For a self-hosted publication, recovery must also confirm local ingress is fenced. That proof run
+doesn't also allow an unpublish, so make another once recovery is done. If a
 completed creation reached the run journal before the publication record was saved, recovery
 can reconcile an exact owned shared API, discovery operation, or operation policy before
 validating the shared API.

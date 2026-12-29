@@ -371,7 +371,7 @@ async def test_only_a_fresh_report_of_the_applied_configuration_is_recorded(
     for changes, error, match in (
         ({"checked_at": utc_now() - timedelta(hours=2)}, ValidationError, "within an hour"),
         ({"checked_at": utc_now() + timedelta(hours=1)}, ValidationError, "within an hour"),
-        ({"checked_at": utc_now() - timedelta(minutes=30)}, ConflictError, "Run it again"),
+        ({"checked_at": utc_now() - timedelta(minutes=30)}, ConflictError, "a new proof run"),
         ({"evidence_scope": "0" * 64}, ConflictError, "different configuration"),
         ({"rules_revision": "self-hosted-mcp/2"}, ValidationError, "different version"),
     ):

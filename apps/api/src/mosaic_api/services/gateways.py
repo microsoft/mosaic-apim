@@ -551,7 +551,9 @@ class GatewayService:
         )
         if publication is None:
             raise NotFoundError("The publication isn't on this self-hosted gateway.")
-        record = evidence_record(runtime, publication, payload, actor.object_id)
+        record = await evidence_record(
+            self._repository, runtime, publication, payload, actor.object_id
+        )
         return await self._repository.add_self_hosted_evidence(
             record, self._audit(actor, "gateway.runtimeEvidenceRecorded", runtime.id)
         )
