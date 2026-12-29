@@ -31,6 +31,7 @@ from mosaic_api.notifications import (
     PersonalTeamsSettings,
     TeamsDestination,
 )
+from mosaic_api.repositories.notifications import EventFactsConflictError
 from mosaic_api.scheduling import SchedulerLease
 from mosaic_api.services.notification_events import (
     notification_preferences_id,
@@ -59,6 +60,23 @@ def inbox_after(scope: list[object], token: str | None) -> str | None:
 
 def inbox_token(scope: list[object], after: str) -> str:
     return base64.urlsafe_b64encode(json.dumps({"scope": scope, "after": after}).encode()).decode()
+
+
+# What sending an event adds to it later. It isn't part of what the event says.
+_DELIVERY_FIELDS = {
+    "etag",
+    "fanout_completed_at",
+    "fanout_failed_at",
+    "fanout_next_attempt_at",
+    "updated_at",
+}
+
+
+def _different_facts(
+    stored: NotificationEvent, event: NotificationEvent, *, ignoring: set[str]
+) -> list[str]:
+    before, after = stored.model_dump(exclude=ignoring), event.model_dump(exclude=ignoring)
+    return sorted(name for name in before if before[name] != after[name])
 
 
 class NotificationStore:
@@ -281,18 +299,18 @@ class NotificationStore:
             return True
         except ConflictError:
             stored = await self.get_event(event.tenant_id, event.id)
-            excluded = {
-                "etag",
-                "fanout_completed_at",
-                "fanout_failed_at",
-                "fanout_next_attempt_at",
-                "updated_at",
-            }
-            if stored is None or stored.model_dump(exclude=excluded) != event.model_dump(
-                exclude=excluded
-            ):
-                raise ConflictError(
-                    "This notification event ID already identifies other facts"
+            if stored is None:
+                raise
+            # A run can be saved again with the same status and another time, as recovery does. That
+            # is still the same event, and the time first recorded stays. Where another time makes
+            # it another event, the time is in the source revision, and so in the ID.
+            differs = _different_facts(
+                stored, event, ignoring=_DELIVERY_FIELDS | {"occurred_at", "created_at"}
+            )
+            if differs:
+                raise EventFactsConflictError(
+                    "This notification event ID already identifies other facts",
+                    details={"differs": differs},
                 ) from None
             return False
 
@@ -913,14 +931,9 @@ class NotificationStore:
     ) -> bool:
         stored = await self.get_event(event.tenant_id, event.id)
         if stored is not None:
-            excluded = {
-                "etag",
-                "fanout_completed_at",
-                "fanout_failed_at",
-                "fanout_next_attempt_at",
-                "updated_at",
-            }
-            if stored.model_dump(exclude=excluded) != event.model_dump(exclude=excluded):
+            # The time counts here: the event is saved together with its source's own progress, so
+            # another time means that progress was lost, not that something was saved again.
+            if _different_facts(stored, event, ignoring=_DELIVERY_FIELDS):
                 raise ConflictError("This event ID already identifies other facts")
             return False
         mutations: list[Mutation] = [(None, event)]

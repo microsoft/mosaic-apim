@@ -420,3 +420,5 @@ restart, elapsed time, or an `interrupted` status. Confirmed recovery establishe
 needed, preserves ownership, and releases the lock only after durable recovery results. Refetch
 the publication afterward and review a fresh plan; failure to establish safe state remains
 unknown/locked. This is not an automatic retry, and the UI never sends that confirmation.
+Recovery leaves the run `interrupted`, so a run that was already notified as interrupted isn't
+notified again.

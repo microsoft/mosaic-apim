@@ -5,8 +5,10 @@ from datetime import datetime
 from functools import partial
 from typing import Protocol
 
+import structlog
 from azure.core.async_paging import AsyncPageIterator
 from azure.cosmos.aio import ContainerProxy
+from pydantic import ValidationError as ModelValidationError
 
 from mosaic_api.domain import (
     Entitlement,
@@ -18,17 +20,23 @@ from mosaic_api.domain import (
 )
 from mosaic_api.notifications import (
     NotificationAudience,
+    NotificationEvent,
     NotificationEventType,
     NotificationSubject,
     NotificationTemplateData,
     NotificationWorkerState,
 )
-from mosaic_api.repositories.notifications import NotificationDeliveryRepository
+from mosaic_api.repositories.notifications import (
+    EventFactsConflictError,
+    NotificationDeliveryRepository,
+)
 from mosaic_api.services.notification_events import build_notification_event
 from mosaic_api.services.operational_notification_events import (
     gateway_sync_event,
     publish_run_event,
 )
+
+logger = structlog.get_logger()
 
 OperationRun = GatewaySyncRun | PublishRun | ModelEndpointSyncRun | McpEndpointSyncRun
 _RUN_TYPES: dict[str, type[OperationRun]] = {
@@ -95,8 +103,38 @@ class InMemoryNotificationRunSource:
         return runs[start:end], str(end) if end < len(runs) else None
 
 
+def _pass_over(run: OperationRun, reason: str, fields: list[str]) -> None:
+    """Log what can never be recorded, so its run doesn't hold up every run after it.
+
+    Only field names are logged: what's in them can name people.
+    """
+
+    logger.error(
+        "notification_event_not_recorded",
+        run_id=run.id,
+        run_type=run.entity_type,
+        run_status=str(run.status),
+        reason=reason,
+        fields=fields,
+    )
+
+
+def _invalid(error: ModelValidationError) -> list[str]:
+    return [".".join(map(str, item["loc"])) for item in error.errors(include_input=False)]
+
+
+def _without_zone(**times: datetime | None) -> list[str]:
+    """Times that can't be compared with others and, saved as progress, couldn't be read back."""
+
+    return [name for name, at in times.items() if at is not None and at.utcoffset() is None]
+
+
 class NotificationSourceService:
-    """Each page checkpoints only after its events are durable; replay is idempotent."""
+    """Each page checkpoints only after its events are durable; replay is idempotent.
+
+    An event that can never be recorded is logged and passed over. Any other failure stops the pass
+    before its checkpoint, and the next pass starts from the same place.
+    """
 
     def __init__(
         self,
@@ -124,6 +162,17 @@ class NotificationSourceService:
             self._tenant, state.checkpoint if state else None, limit=100
         )
         for run in runs:
+            if isinstance(run, PublishRun) and not run.plan_id:
+                # The record of a released change lock. Nothing was applied and it's settled.
+                continue
+            unusable = _without_zone(
+                started_at=run.started_at,
+                completed_at=run.completed_at,
+                updated_at=None if run.completed_at else run.updated_at,
+            )
+            if unusable:
+                _pass_over(run, "invalidFacts", unusable)
+                continue
             cursor_name = (
                 f"operation:publish:{run.target}:{run.publication_id}"
                 if isinstance(run, PublishRun)
@@ -144,43 +193,49 @@ class NotificationSourceService:
             recovered = bool(
                 newer and previous and previous.last_error and run.status == "succeeded"
             )
-            if isinstance(run, PublishRun):
-                event = publish_run_event(run, recovered=recovered)
-            elif isinstance(run, GatewaySyncRun):
-                event = gateway_sync_event(run, recovered=recovered)
-            elif failed or recovered:
-                event = build_notification_event(
-                    tenant_id=run.tenant_id,
-                    event_type=(
-                        NotificationEventType.SYNC_FAILED
-                        if failed
-                        else NotificationEventType.OPERATION_RECOVERED
-                    ),
-                    source_id=run.id,
-                    source_revision=str(run.status),
-                    occurred_at=run.completed_at or run.updated_at,
-                    origin="endpointSync",
-                    subject=NotificationSubject(
-                        endpoint_id=run.endpoint_id,
-                        run_id=run.id,
-                        endpoint_kind="model" if isinstance(run, ModelEndpointSyncRun) else "mcp",
-                        integration="endpointInventory",
-                    ),
-                    audience=NotificationAudience(include_administrators=True),
-                    data=NotificationTemplateData(
-                        summary=(
-                            "Endpoint inventory needs attention. Review its sync run."
+            try:
+                if isinstance(run, PublishRun):
+                    event = publish_run_event(run, recovered=recovered)
+                elif isinstance(run, GatewaySyncRun):
+                    event = gateway_sync_event(run, recovered=recovered)
+                elif failed or recovered:
+                    event = build_notification_event(
+                        tenant_id=run.tenant_id,
+                        event_type=(
+                            NotificationEventType.SYNC_FAILED
                             if failed
-                            else "Endpoint inventory refreshed after a recorded issue."
+                            else NotificationEventType.OPERATION_RECOVERED
                         ),
-                        reason_code=str(run.status),
-                    ),
-                    severity="warning" if failed else "information",
-                )
-            else:
-                event = None
+                        source_id=run.id,
+                        source_revision=str(run.status),
+                        occurred_at=run.completed_at or run.updated_at,
+                        origin="endpointSync",
+                        subject=NotificationSubject(
+                            endpoint_id=run.endpoint_id,
+                            run_id=run.id,
+                            endpoint_kind="model"
+                            if isinstance(run, ModelEndpointSyncRun)
+                            else "mcp",
+                            integration="endpointInventory",
+                        ),
+                        audience=NotificationAudience(include_administrators=True),
+                        data=NotificationTemplateData(
+                            summary=(
+                                "Endpoint inventory needs attention. Review its sync run."
+                                if failed
+                                else "Endpoint inventory refreshed after a recorded issue."
+                            ),
+                            reason_code=str(run.status),
+                        ),
+                        severity="warning" if failed else "information",
+                    )
+                else:
+                    event = None
+            except ModelValidationError as error:
+                _pass_over(run, "invalidFacts", _invalid(error))
+                continue
             if event:
-                await self._repository.append_event(event)
+                await self._append(run, event)
             if isinstance(run, PublishRun):
                 await self._personal_apply_events(run)
             if newer:
@@ -228,6 +283,10 @@ class NotificationSourceService:
                 or current.runtime.publication_id != run.publication_id
             ):
                 continue
+            unusable = _without_zone(applied_at=current.runtime.applied_at)
+            if unusable:
+                _pass_over(run, "invalidFacts", unusable)
+                continue
             ready = (
                 run.status == "succeeded"
                 and current.runtime.status == "applied"
@@ -248,8 +307,8 @@ class NotificationSourceService:
             )
             if not ready and not failed:
                 continue
-            await self._repository.append_event(
-                build_notification_event(
+            try:
+                event = build_notification_event(
                     tenant_id=self._tenant,
                     event_type=(
                         NotificationEventType.ACCESS_READY
@@ -277,13 +336,28 @@ class NotificationSourceService:
                         summary=(
                             "Approved access is applied. Open its access details to connect."
                             if ready
-                            else "A plan applying approved access failed. Existing access may be "
-                            "unchanged; review your status or contact an administrator."
+                            else "A plan applying approved access failed. Existing access may "
+                            "be unchanged; review your status or contact an administrator."
                         )
                     ),
                     severity="information" if ready else "warning",
                 )
+            except ModelValidationError as error:
+                _pass_over(run, "invalidFacts", _invalid(error))
+                continue
+            await self._append(run, event)
+
+    async def _append(self, run: OperationRun, event: NotificationEvent) -> None:
+        # A run can wait here for months. Its event is kept, and can join a digest, from when it's
+        # recorded. ``occurred_at`` still says when the run ended.
+        now = self._clock()
+        try:
+            await self._repository.append_event(
+                event.model_copy(update={"created_at": now, "updated_at": now})
             )
+        except EventFactsConflictError as error:
+            # The run was already notified in this status, so only the changed details are lost.
+            _pass_over(run, "alreadyRecordedDifferently", error.details["differs"])
 
     @staticmethod
     def _newer(

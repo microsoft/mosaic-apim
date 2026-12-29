@@ -372,6 +372,46 @@ worker failures, unavailable channels, and stale telemetry before declaring deli
 An integration problem should not recursively generate an unlimited series of notifications
 about its own notification failures.
 
+### If notifications about runs stopped
+
+One worker turns every finished run into notifications: applies, unpublishes, and gateway and
+endpoint syncs. Before this was fixed, a run that was saved again with the same status and another
+time stopped it for good. The usual cause is recovering an interrupted run after its notification
+was recorded. Notifications about later runs then waited. Requests, budgets and usage summaries have
+their own workers and kept going.
+
+To see whether a deployment was affected:
+
+- **In the console**, open **Notification readiness** in Settings. A `notificationWorker` check keeps
+  saying "The worker reported a processing failure." The page doesn't say which worker it is.
+- **In the API logs**, `scheduled_feature_worker_failed` repeats with `worker` set to
+  `notificationSources` and `error_type` set to `ConflictError` or `ValidationError`.
+
+Upgrading is enough. The worker starts again where it stopped, sends what was waiting, and clears
+its error. Nobody is notified twice about the same run and status.
+
+What was waiting can be months old. It goes to administrators, and to people whose access a run
+applied or failed to apply. Somebody only hears that their access is applied if it's still the access
+that run applied. The inbox shows when each run ended. **An email or a Teams message doesn't, so an
+old one looks new.**
+
+A notification that can't be recorded no longer holds up the others. The API logs
+`notification_event_not_recorded` with the run, the reason, and the names of the fields, but not
+what's in them:
+
+| Reason | What it means |
+| --- | --- |
+| `alreadyRecordedDifferently` | This run was already notified in this status, and the details have changed since. The first notification stays. |
+| `invalidFacts` | A notification couldn't be made from what the run or one person's access says, so it wasn't sent. Open the run in the console. |
+
+If storage can't be reached, the worker still stops, and tries again from the same place.
+
+Releasing a change lock isn't notified. Nothing was applied, and once it's released there's nothing
+left to do.
+
+An earlier version can stop again after a rollback, at the next recovered run or at a run this version
+had only just notified. Upgrading again starts it.
+
 For rollback, first disable new approval policies and pause their evaluator, then stop new
 notification processing before rolling application versions back. Do not delete request/grant/
 audit or legacy budget state. Already approved grants still require their normal review/apply

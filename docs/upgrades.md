@@ -430,6 +430,17 @@ don't recognize an audience or a server's address, find out who registered it.
 MOSAIC also doesn't register Azure's own service endpoints as MCP servers, and no longer connects to one
 that was registered earlier. Unpublish and remove any you find.
 
+### Expect old notifications about runs
+
+In v0.1.0, v0.2.0 and v0.3.0, recovering an interrupted run could stop every later notification about
+applies, unpublishes and syncs. After the upgrade, a deployment where that happened sends what was
+waiting.
+
+Those notices can be months old. They don't only go to administrators: people are also told that their
+access is applied, or that applying it failed. An email or a Teams message doesn't say how old it is. To
+see whether this happened to a deployment before you upgrade it, and to warn its users if it did, read
+[If notifications about runs stopped](approvals-and-notifications.md#if-notifications-about-runs-stopped).
+
 ### Apply governed models one at a time
 
 An upgrade can change the policy MOSAIC writes, and a gateway could refuse it. Since December 2026, a governed
