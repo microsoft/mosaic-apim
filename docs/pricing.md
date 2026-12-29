@@ -303,15 +303,16 @@ az webapp identity show --resource-group <resource group> --name <API app> --que
 | Then | Send |
 | --- | --- |
 | Check access | `POST .../anthropic-connections/<id>/check`. It signs in, asks each report for one row, and warns if the token lasts over an hour |
-| Fetch a month | `POST .../anthropic-connections/<id>/runs`, with `{"sourceMonth": "<YYYY-MM>"}` or nothing for the last complete month |
+| Fetch a month | `POST .../anthropic-connections/<id>/runs`, with `{"sourceMonth": "<YYYY-MM>"}` or nothing for the last month that's complete in UTC. Anthropic's reports start in January 2026 |
 | Change or remove it | `PATCH` or `DELETE .../anthropic-connections/<id>`. The organization and the workspace can't change: add a new connection for another one. Months it fetched stay. **Removing it doesn't archive the rule** |
 
 A fetched month appears in **Billing data** as a draft, with the same review, exclusions and comparison as an uploaded
 file. Nothing is published until you publish it.
 
-- **A rule is for billing or for gateways, never both.** MOSAIC refuses a connection whose rule an endpoint's gateways
-  sign in with, and an endpoint whose rule a connection uses. It checks again each time before it signs in. It can't see
-  a rule that something else uses.
+- **A rule is for billing or for gateways, never both.** MOSAIC refuses a new connection, or a change to how one signs
+  in, if an endpoint's gateways use its rule. It refuses a new endpoint with a rule that a connection uses. If the two
+  come to share one some other way, you can still rename the connection or turn its schedule off, but MOSAIC checks each
+  time before it signs in, and doesn't. It can't see a rule that something else uses.
 - **A token is used for one check or one fetch.** It stays in memory and is never stored, logged or shown. If it runs
   out during a fetch, MOSAIC signs in once more and starts both reports again, and then gives up. So a month that takes
   longer to read than a token lasts can't be fetched. Give the rule a longer token lifetime if that happens.
