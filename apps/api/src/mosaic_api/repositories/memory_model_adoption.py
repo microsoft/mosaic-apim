@@ -45,12 +45,12 @@ class InMemoryModelAdoptionRepository:
         if (current.etag if current else None) != record.etag:
             raise ConflictError(CHANGED)
 
-    async def save(self, record: AdoptionRecord, audit: AuditEvent) -> None:
+    async def save[R: (AdoptionSettings, AdoptionPolicy)](self, record: R, audit: AuditEvent) -> R:
         self._require_read(record)
-        self.records[(record.tenant_id, record.id)] = record.model_copy(
-            update={"etag": uuid4().hex}, deep=True
-        )
+        stored = record.model_copy(update={"etag": uuid4().hex}, deep=True)
+        self.records[(record.tenant_id, record.id)] = stored
         self.audit_events[audit.id] = audit
+        return stored.model_copy(deep=True)
 
     async def delete_policy(self, policy: AdoptionPolicy, audit: AuditEvent) -> None:
         self._require_read(policy)
