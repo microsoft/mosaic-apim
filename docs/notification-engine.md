@@ -119,6 +119,19 @@ therefore resumes from committed facts instead of rebuilding the same event ID w
 timestamps. Neither path embeds an entire generation of events in a single Cosmos document.
 Incomplete environment scans still cannot announce recovery.
 
+Finished runs live in another container, so their events can't be committed together with them.
+`NotificationSourceService` checkpoints a page only after its events are recorded, and reads the page
+again if it stopped before that. A run can also be saved again after it was notified, as recovery
+does, with the same status and another time. So `append_event` leaves the time out when it compares
+an event with the one already recorded under its ID, and the first time stays. Where another time
+makes it another event, put the time in the source revision.
+
+`append_event` still refuses an event that says anything else under an ID that's taken, with
+`EventFactsConflictError`. The source service logs that, or an event that can't be made, as
+`notification_event_not_recorded`, and goes on with the next run: another try would end the same
+way. Every other error stops the pass before its checkpoint. `commit_source_event` does compare the
+time, because its events are saved together with their source's own cursor.
+
 ## Routers and lifecycle
 
 ```python
