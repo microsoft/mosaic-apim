@@ -928,7 +928,7 @@ has the commands.
 | Field | What it is |
 | --- | --- |
 | Anthropic organization ID | From the **Organization** page of the Claude Console |
-| Sign-in rule ID | The rule you made. It starts with `fdrl_` |
+| Sign-in rule ID | The rule you made. It starts with `fdrl_`. MOSAIC refuses the one it [reads billing figures with](pricing.md#anthropic-let-mosaic-fetch-a-month), which can manage the whole organization |
 | Workspace ID | Required if the rule covers all workspaces, or more than one. Sign-in fails without it. It starts with `wrkspc_` |
 | Microsoft Entra application ID URI | What the gateway asks Entra for a token for. Entra's own token-exchange audience is refused |
 | Gateways this rule covers | Tick each gateway whose object ID is in the rule |

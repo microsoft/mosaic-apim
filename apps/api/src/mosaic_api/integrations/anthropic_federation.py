@@ -73,8 +73,8 @@ GOVERNMENT_NOTICE = (
 )
 
 
-def anthropic_token_exchange(sign_in: AnthropicSignIn) -> TokenExchange:
-    """Entra token to a short-lived Anthropic token, in one call."""
+def exchange_fields(sign_in: AnthropicSignIn) -> dict[str, str]:
+    """Everything Anthropic is sent to sign in, besides the Entra token itself."""
 
     fields = {
         "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
@@ -83,6 +83,12 @@ def anthropic_token_exchange(sign_in: AnthropicSignIn) -> TokenExchange:
     }
     if sign_in.workspace_id is not None:
         fields["workspace_id"] = sign_in.workspace_id
+    return fields
+
+
+def anthropic_token_exchange(sign_in: AnthropicSignIn) -> TokenExchange:
+    """Entra token to a short-lived Anthropic token, in one call."""
+
     return TokenExchange(
         provider="anthropic",
         entra_audience=sign_in.entra_audience,
@@ -90,7 +96,7 @@ def anthropic_token_exchange(sign_in: AnthropicSignIn) -> TokenExchange:
             ExchangeStep(
                 url=TOKEN_URL,
                 content_type="application/json",
-                body=json_body(fields, token_field="assertion"),
+                body=json_body(exchange_fields(sign_in), token_field="assertion"),
                 token_field="access_token",
             ),
         ),

@@ -5,6 +5,8 @@ from typing import Protocol
 from mosaic_api.appearance import AppearanceSettings
 from mosaic_api.bedrock_key_lifecycle import BedrockKeyRecord
 from mosaic_api.billing_pricing import (
+    AnthropicBillingConnection,
+    AnyBillingConnection,
     BillingAcquisitionRun,
     BillingConnection,
     BillingEvidenceChunk,
@@ -1041,16 +1043,24 @@ class PricingRepository(Protocol):
         self, tenant_id: str, connection_id: str
     ) -> BillingConnection | None: ...
 
-    async def create_billing_connection(
-        self, connection: BillingConnection, audit_event: AuditEvent
-    ) -> BillingConnection: ...
+    async def list_anthropic_billing_connections(
+        self, tenant_id: str
+    ) -> list[AnthropicBillingConnection]: ...
 
-    async def save_billing_connection(
-        self, connection: BillingConnection, audit_event: AuditEvent
-    ) -> BillingConnection: ...
+    async def get_anthropic_billing_connection(
+        self, tenant_id: str, connection_id: str
+    ) -> AnthropicBillingConnection | None: ...
+
+    async def create_billing_connection[C: AnyBillingConnection](
+        self, connection: C, audit_event: AuditEvent
+    ) -> C: ...
+
+    async def save_billing_connection[C: AnyBillingConnection](
+        self, connection: C, audit_event: AuditEvent
+    ) -> C: ...
 
     async def delete_billing_connection(
-        self, connection: BillingConnection, audit_event: AuditEvent
+        self, connection: AnyBillingConnection, audit_event: AuditEvent
     ) -> None: ...
 
     async def list_billing_runs(
@@ -1214,7 +1224,10 @@ class CostCenterRepository(Protocol):
     async def save_model_class_settings(
         self, settings: ModelClassSettings, audit_event: AuditEvent
     ) -> ModelClassSettings:
-        """Create the tenant's model classes, or replace the version that was read."""
+        """Create the tenant's model classes, or replace the version that was read.
+
+        Answers with the version it saved.
+        """
         ...
 
 

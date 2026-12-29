@@ -116,6 +116,12 @@ def test_a_small_model_is_added_when_nothing_stands_in_the_way() -> None:
     assert outcome() == AdoptionDecision(outcome="add")
 
 
+def test_a_model_with_no_output_is_added_once_someone_prices_its_output_at_zero() -> None:
+    embedding = replace(FACTS, name="text-embedding-3-large", output_price=None)
+    assert outcome(model=embedding).outcome == "hold"
+    assert outcome(model=replace(embedding, output_price=0.0)).outcome == "add"
+
+
 def test_the_defaults_let_a_rule_do_nothing() -> None:
     settings = AdoptionSettings(id="s", tenant_id=TENANT)
     assert not (settings.enabled or settings.automation_enabled or settings.contacts_may_write)
@@ -172,14 +178,9 @@ def test_nothing_happens(values: dict[str, Any], reason: str) -> None:
         ),
         ({"settings": ON.model_copy(update={"automation_enabled": False})}, "automationOff"),
         ({"always_running": False}, "notAlwaysRunning"),
+        # Either price missing is enough, whether or not a ceiling asks about it.
         ({"model": replace(FACTS, input_price=None)}, "priceUnknown"),
-        (
-            {
-                "model": replace(FACTS, output_price=None),
-                "bounds": bounded(max_output_price=10),
-            },
-            "priceUnknown",
-        ),
+        ({"model": replace(FACTS, output_price=None)}, "priceUnknown"),
         ({"model": replace(FACTS, production=True)}, "production"),
         # Whether it's production can't be told, so a person decides even where production is fine.
         (
