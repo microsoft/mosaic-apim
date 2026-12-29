@@ -54,6 +54,7 @@ from structlog.testing import capture_logs
 from test_bedrock_keys import (
     ACCESS_KEY,
     ACTOR,
+    AUDIENCE,
     ENTRA_TOKEN,
     ROLE,
     SECRET_KEY,
@@ -181,7 +182,7 @@ class AwsLists:
 class BedrockWorld:
     """MOSAIC with Bedrock endpoints, the role that renews their keys, and a fake AWS."""
 
-    def __init__(self) -> None:
+    def __init__(self, audience: str = AUDIENCE) -> None:
         self.keys = World()
         self.aws = AwsLists(self.keys)
         self.http = httpx.AsyncClient(transport=httpx.MockTransport(self.aws.handler))
@@ -193,8 +194,8 @@ class BedrockWorld:
             key_store=FakeKeyStore(),
         )
         sign_in = AwsRoleSignIn(
-            cast(AsyncTokenCredential, Entra()),
-            audience="api://AzureADTokenExchange",
+            cast(AsyncTokenCredential, self.keys.entra),
+            audience=audience,
             client=self.http,
         )
         self.source = BedrockListSource(
@@ -621,6 +622,18 @@ async def test_a_refused_sign_in_says_what_to_check_and_reads_nothing(
     assert run.status == "failed" and "trust policy" in run.findings[0]
     assert world.aws.requests == []
     nothing_secret_in(world, run.findings[0])
+
+
+@pytest.mark.parametrize("audience", ["", "api://AzureADTokenExchange"])
+async def test_a_read_without_a_safe_audience_says_what_to_set_and_asks_nobody(
+    audience: str,
+) -> None:
+    world = BedrockWorld(audience)
+    run = await world.read(await world.endpoint())
+    assert run.status == "failed"
+    assert "MOSAIC_AWS_FEDERATION_AUDIENCE" in run.findings[0]
+    assert "application ID URI" in run.findings[0]
+    assert (world.keys.entra.asked, world.sign_ins, world.aws.requests) == (0, [], [])
 
 
 # -- the switch, and the role it was turned on for -------------------------------------------------

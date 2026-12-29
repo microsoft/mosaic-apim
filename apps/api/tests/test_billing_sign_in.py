@@ -26,11 +26,12 @@ from mosaic_api.billing_pricing import (
     BillingSchedule,
 )
 from mosaic_api.config import AuthMode, Environment, RepositoryBackend, Settings
-from mosaic_api.domain import AnthropicFederation, AuditEvent
+from mosaic_api.domain import AnthropicFederation, AuditEvent, OpenAiFederation
 from mosaic_api.errors import DomainError, ValidationError
 from mosaic_api.integrations import billing_sign_in
 from mosaic_api.integrations.billing_aws import AwsBillingConnector
 from mosaic_api.integrations.billing_gcp import GcpBillingConnector
+from mosaic_api.integrations.entra_audiences import APPLICATION_ID_URI
 from mosaic_api.main import create_app
 from mosaic_api.repositories import (
     InMemoryGatewayRepository,
@@ -371,10 +372,11 @@ async def test_a_long_setting_stops_a_sign_in_and_not_the_app(value: str) -> Non
     assert (world.requests, entra.scopes) == ([], [])
 
 
-def test_the_setting_takes_what_an_endpoints_entra_audience_takes() -> None:
-    field = AnthropicFederation.model_fields["entra_audience"]
+@pytest.mark.parametrize("model", [AnthropicFederation, OpenAiFederation])
+def test_the_setting_takes_what_an_endpoints_entra_audience_takes(model: type[Any]) -> None:
+    field = model.model_fields["entra_audience"]
     [pattern] = [item.pattern for item in field.metadata if hasattr(item, "pattern")]
-    assert pattern == f"^{billing_sign_in._APPLICATION_ID_URI.pattern}$"
+    assert pattern == f"^{APPLICATION_ID_URI.pattern}$"
     for audience in (AUDIENCE, OWN_AUDIENCE, "api://contoso.com/mosaic"):
         assert re.fullmatch(pattern, audience)
         assert (

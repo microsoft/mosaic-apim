@@ -215,6 +215,28 @@ rules after every action. A failure prints its seed and the order of events.
   renewed.
 - The previous release ignores the new records. After a rollback nothing renews the key, so paste one.
 
+## Amendment, 29 December 2026: the audience has to be named
+
+MOSAIC asks Microsoft Entra for a token, and AWS checks which application it's for. That used to default to
+Entra's own token-exchange audience. [ADR 0043](0043-token-exchange-for-other-clouds.md) refuses that one for
+every other sign-in to another provider, and now this one follows the same rule.
+
+- **`MOSAIC_AWS_FEDERATION_AUDIENCE` has no default.** It has to be the application ID URI of an app
+  registration, such as `api://<application ID>`. Entra's token-exchange audience is refused, also when
+  someone set it by hand.
+- **It's checked when it's used, before Entra or AWS is asked.** That covers a renewal, turning renewal on, the
+  policies to paste, and reading AWS's model list ([ADR 0052](0052-bedrock-model-lists.md)). A wrong value stops
+  only those. It's a failed sign-in like any other: the key in use stays, the page says what to set, and MOSAIC
+  tries again.
+- **No policy is shown without it**, so nobody pastes one with an audience that MOSAIC won't use.
+- **It's a setting of its own, beside the one for [reading bills](0031-billing-derived-pricing.md).** Neither
+  stands in for the other. Both can hold the same value, because what keeps two roles apart in AWS is the
+  role, not the audience.
+- `integrations/entra_audiences.py` holds the rule for both.
+
+Renewal hasn't been in a release yet, so this concerns only installations built from `development`. The
+[upgrade guide](../upgrades.md#name-the-audience-for-renewing-bedrock-keys) says what to do first.
+
 ## Not confirmed
 
 These need an approved test with a non-production AWS account and gateway:

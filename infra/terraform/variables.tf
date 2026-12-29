@@ -138,6 +138,12 @@ variable "billing_federation_audience" {
   default     = ""
 }
 
+variable "aws_federation_audience" {
+  description = "Optional application ID URI the API asks Entra for a token for to sign in to an AWS role, to renew a Bedrock API key or read AWS model lists. Creates no app registration."
+  type        = string
+  default     = ""
+}
+
 variable "mcp_discovery_timeout_seconds" {
   type    = number
   default = 20

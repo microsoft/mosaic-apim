@@ -15,6 +15,7 @@ import httpx
 import pytest
 from azure.core.credentials import AccessToken
 from azure.core.credentials_async import AsyncTokenCredential
+from fastapi.testclient import TestClient
 from mosaic_api.bedrock_key_lifecycle import (
     RENEW_LEAD,
     RETRY_WINDOW,
@@ -28,6 +29,7 @@ from mosaic_api.bedrock_key_lifecycle import (
     key_status,
     retry_delay,
 )
+from mosaic_api.config import AuthMode, Environment, RepositoryBackend, Settings
 from mosaic_api.domain import (
     ApiShape,
     AuditEvent,
@@ -59,6 +61,7 @@ from mosaic_api.integrations.bedrock_keys import (
 from mosaic_api.integrations.billing_aws import AwsSessionCredentials
 from mosaic_api.integrations.key_vault import SecretMaybeStoredError
 from mosaic_api.integrations.mcp.credentials import SecretVersion
+from mosaic_api.main import create_app
 from mosaic_api.repositories import InMemoryGatewayRepository, InMemoryModelEndpointRepository
 from mosaic_api.services.bedrock_keys import RENEWAL_TAG, BedrockKeyService
 from mosaic_api.services.directory import Actor
@@ -84,13 +87,27 @@ ACCESS_KEY = "ASIAFICTIONALACCESS0"
 SECRET_KEY = "fictional-SECRET-access-key-value-000001"
 SESSION_TOKEN = "fictional-SESSION-token/" + "x" * 900
 LONG_TERM_KEY = "ABSKfictional-LONG-term-key-value-000001"
+AUDIENCE = "api://11111111-2222-3333-4444-555555555555"
+SETTING = "MOSAIC_AWS_FEDERATION_AUDIENCE"
+# None of these may ever be asked of Entra to sign in to AWS.
+REFUSED_AUDIENCES = (
+    "", "  ", "contoso", "api://", "https://management.azure.com",
+    "https://graph.microsoft.com/.default", "11111111-2222-3333-4444-555555555555",
+    "api://AzureADTokenExchange", "API://azureadtokenexchange",
+    "api://AzureADTokenExchange/.default", "api://AzureADTokenExchangeUSGov",
+    "api://" + "a" * 600,
+)
 CLAIMS = {
     "iss": f"https://sts.windows.net/{TENANT}/", "aud": "fictional-audience", "sub": "mosaic-id",
 }
-ENTRA_TOKEN = ".".join((
-    "header", base64.urlsafe_b64encode(json.dumps(CLAIMS).encode()).decode().rstrip("="),
-    "fictional-ENTRA-signature",
-))
+
+
+def entra_token(**claims: str) -> str:
+    body = base64.urlsafe_b64encode(json.dumps({**CLAIMS, **claims}).encode()).decode()
+    return f"header.{body.rstrip('=')}.fictional-ENTRA-signature"
+
+
+ENTRA_TOKEN = entra_token()
 SECRETS = (ACCESS_KEY, SECRET_KEY, SESSION_TOKEN[:40], LONG_TERM_KEY, "ENTRA-signature", KEY_PREFIX)
 
 
@@ -189,9 +206,14 @@ class Apim:
 
 
 class Entra:
+    def __init__(self, token: str = ENTRA_TOKEN) -> None:
+        self.token = token
+        self.asked = 0
+
     async def get_token(self, *scopes: str, **_: Any) -> AccessToken:
-        assert scopes == ("api://AzureADTokenExchange/.default",)
-        return AccessToken(ENTRA_TOKEN, 0)
+        assert scopes == (f"{AUDIENCE}/.default",)
+        self.asked += 1
+        return AccessToken(self.token, 0)
 
 
 class Aws:
@@ -249,6 +271,8 @@ class World:
         self.billing_roles: set[str] = set()
         self.government: SecretDates | None = None
         self.http = httpx.AsyncClient(transport=httpx.MockTransport(self.aws.handler))
+        self.entra = Entra()
+        self.audience = AUDIENCE
         self.service = self.start()
 
     def start(self) -> BedrockKeyService:
@@ -274,8 +298,7 @@ class World:
             secret_reader=self.vault.read_version,
             key_store=self.vault,
             sign_in=AwsRoleSignIn(
-                cast(AsyncTokenCredential, Entra()),
-                audience="api://AzureADTokenExchange", client=self.http,
+                cast(AsyncTokenCredential, self.entra), audience=self.audience, client=self.http,
             ),
             key_check=BedrockKeyCheck(self.http),
             client_factory=lambda _resource: cast(Any, self.apim),
@@ -509,7 +532,7 @@ class TestSignIn:
             transport=httpx.MockTransport(lambda _request: httpx.Response(200, text=body))
         )
         sign_in = AwsRoleSignIn(
-            cast(AsyncTokenCredential, Entra()), audience="api://AzureADTokenExchange",
+            cast(AsyncTokenCredential, Entra()), audience=AUDIENCE,
             client=client,
         )
         with pytest.raises(KeyStepError, match="complete session"):
@@ -571,13 +594,130 @@ class TestSignIn:
             raise ConflictError("Turned off meanwhile.")
 
         sign_in = AwsRoleSignIn(
-            cast(AsyncTokenCredential, Credential()), audience="api://AzureADTokenExchange",
+            cast(AsyncTokenCredential, Credential()), audience=AUDIENCE,
             client=httpx.AsyncClient(transport=httpx.MockTransport(aws)),
         )
         with pytest.raises(ConflictError, match="Turned off meanwhile"):
             await sign_in.session(AwsRole.parse(ROLE, region="us-east-1"), region="us-east-1",
                                   name="x", allow=refuse)
         assert steps == ["token", "check"]
+
+
+class TestTheAudience:
+    """The setting is checked when it's used, before Entra or AWS is asked."""
+
+    @pytest.mark.parametrize("audience", REFUSED_AUDIENCES)
+    async def test_a_sign_in_without_a_safe_audience_asks_nobody(
+        self, world: World, audience: str
+    ) -> None:
+        sign_in = AwsRoleSignIn(
+            cast(AsyncTokenCredential, world.entra), audience=audience, client=world.http
+        )
+        role = AwsRole.parse(ROLE, region="us-east-1")
+        for attempt in (
+            sign_in.identity(), sign_in.session(role, region="us-east-1", name="x"),
+        ):
+            with pytest.raises(KeyStepError, match=SETTING) as refused:
+                await attempt
+            assert refused.value.step == "signIn"
+            assert "application ID URI" in str(refused.value.remedy)
+            assert "Policies to paste in AWS" in str(refused.value.remedy)
+        assert (world.entra.asked, world.aws.sign_ins) == (0, [])
+
+    @pytest.mark.parametrize("audience", ["", "api://AzureADTokenExchange"])
+    async def test_turning_on_and_the_policies_say_what_to_set(
+        self, world: World, audience: str
+    ) -> None:
+        await world.add()
+        world.vault.paste(LONG_TERM_KEY)
+        world.audience = audience
+        world.service = world.start()
+        with pytest.raises(UpstreamError, match=SETTING):
+            await world.service.turn_on(ACTOR, "endpoint-east", ROLE)
+        # No policy at all, so that nobody pastes one that names an audience MOSAIC won't use.
+        with pytest.raises(UpstreamError, match=SETTING):
+            await world.service.role_setup(ACTOR, "endpoint-east", ROLE)
+        assert (await world.view()).renewal == RenewalSwitch.OFF
+        assert len(world.vault.versions) == 1
+        assert (world.entra.asked, world.aws.sign_ins) == (0, [])
+
+    @pytest.mark.parametrize("audience", ["", "api://AzureADTokenExchange"])
+    async def test_an_upgrade_without_it_keeps_the_key_in_use_and_says_why(
+        self, world: World, audience: str
+    ) -> None:
+        await world.renewing()
+        before = (await world.view()).key
+        world.audience = audience
+        world.service = world.start()
+
+        # Nothing fails while the key isn't due, so nothing warns of it yet either.
+        world.clock.forward(hours=5, minutes=54)
+        await world.service.run_once()
+        assert (await world.view()).failure is None
+
+        world.clock.forward(minutes=1)
+        await world.service.run_once()
+        view = await world.view()
+        assert (view.failure.step, view.renewal) == ("signIn", RenewalSwitch.ON)
+        assert SETTING in view.failure.message
+        assert "application ID URI" in view.failure.remedy
+        assert view.failure.next_attempt_at is not None
+        assert view.key == before
+        again = await world.service.renew_now(ACTOR, "endpoint-east")
+        assert (again.outcome, again.failure.attempts, again.key) == ("failed", 2, before)
+        assert world.vault.made_by_mosaic == 1
+        assert (world.entra.asked, len(world.aws.sign_ins)) == (1, 1)
+
+        # Set, and MOSAIC started again: it needs no switching off and on.
+        world.audience = AUDIENCE
+        world.service = world.start()
+        await world.service.renew_now(ACTOR, "endpoint-east")
+        view = await world.view()
+        assert (view.status, view.failure) == (BedrockKeyStatus.CURRENT, None)
+        assert world.vault.made_by_mosaic == 2
+
+    async def test_renewal_goes_on_by_itself_once_it_is_set(self, world: World) -> None:
+        await world.renewing()
+        world.audience = ""
+        world.service = world.start()
+        world.clock.forward(hours=6)
+        await world.service.run_once()
+        failure = (await world.view()).failure
+        world.audience = AUDIENCE
+        world.service = world.start()
+        world.clock.now = failure.next_attempt_at
+        await world.service.run_once()
+        assert world.vault.made_by_mosaic == 2
+        assert (await world.view()).failure is None
+
+    @pytest.mark.parametrize(("claims", "named"), [
+        ({"aud": AUDIENCE}, AUDIENCE),
+        # Entra's version 2 tokens. AWS compares ``azp`` when a token has one.
+        ({"aud": "app-id", "azp": "identity-client-id"}, "identity-client-id"),
+    ])
+    async def test_the_policies_name_what_aws_compares(
+        self, world: World, claims: dict[str, str], named: str
+    ) -> None:
+        await world.add()
+        world.entra.token = entra_token(**claims)
+        setup = await world.service.role_setup(ACTOR, "endpoint-east", ROLE)
+        assert setup.audience == named
+        condition = json.loads(setup.trust_policy)["Statement"][0]["Condition"]["StringEquals"]
+        assert condition[f"sts.windows.net/{TENANT}/:aud"] == named
+
+    def test_nothing_is_set_by_default_and_the_app_hands_it_over(self) -> None:
+        assert Settings.model_fields["aws_federation_audience"].default == ""
+        # A bad value is judged when it's used, and never keeps the app from starting.
+        for value in ("", "api://" + "a" * 5_000, AUDIENCE):
+            settings = Settings(
+                environment=Environment.TEST, auth_mode=AuthMode.LOCAL,
+                repository_backend=RepositoryBackend.MEMORY, tenant_id=TENANT,
+                aws_federation_audience=value,
+            )
+            assert settings.aws_federation_audience == value
+        app = create_app(settings)
+        with TestClient(app):
+            assert app.state.bedrock_key_service._sign_in._audience == AUDIENCE
 
 
 class TestTurningOn:

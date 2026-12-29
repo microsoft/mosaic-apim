@@ -135,9 +135,27 @@ run "public_reference" {
     error_message = "Terraform must continue owning the selected images on repeat applies."
   }
   assert {
-    condition = alltrue([for app in azurerm_linux_web_app.app :
-    !contains(keys(app.app_settings), "MOSAIC_BILLING_FEDERATION_AUDIENCE")])
-    error_message = "Without an audience for billing sign-ins, no app may get the setting at all."
+    condition = alltrue(flatten([for app in azurerm_linux_web_app.app : [
+      !contains(keys(app.app_settings), "MOSAIC_BILLING_FEDERATION_AUDIENCE"),
+      !contains(keys(app.app_settings), "MOSAIC_AWS_FEDERATION_AUDIENCE")
+    ]]))
+    error_message = "Without an audience for signing in to another cloud, no app may get the setting at all."
+  }
+}
+
+run "aws_sign_in" {
+  command = plan
+  variables {
+    aws_federation_audience = "api://66666666-6666-6666-6666-666666666666"
+  }
+  assert {
+    condition = (
+      azurerm_linux_web_app.app["api"].app_settings.MOSAIC_AWS_FEDERATION_AUDIENCE == var.aws_federation_audience &&
+      !contains(keys(azurerm_linux_web_app.app["api"].app_settings), "MOSAIC_BILLING_FEDERATION_AUDIENCE") &&
+      !contains(keys(azurerm_linux_web_app.app["web"].app_settings), "MOSAIC_AWS_FEDERATION_AUDIENCE") &&
+      !contains(keys(azurerm_linux_web_app.app["portal"].app_settings), "MOSAIC_AWS_FEDERATION_AUDIENCE")
+    )
+    error_message = "Only the API signs in to an AWS role, and one audience never sets the other."
   }
 }
 
@@ -149,6 +167,7 @@ run "billing_sign_in" {
   assert {
     condition = (
       azurerm_linux_web_app.app["api"].app_settings.MOSAIC_BILLING_FEDERATION_AUDIENCE == var.billing_federation_audience &&
+      !contains(keys(azurerm_linux_web_app.app["api"].app_settings), "MOSAIC_AWS_FEDERATION_AUDIENCE") &&
       !contains(keys(azurerm_linux_web_app.app["web"].app_settings), "MOSAIC_BILLING_FEDERATION_AUDIENCE") &&
       !contains(keys(azurerm_linux_web_app.app["portal"].app_settings), "MOSAIC_BILLING_FEDERATION_AUDIENCE")
     )

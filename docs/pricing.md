@@ -287,8 +287,8 @@ stand-ins, not yet with a real AWS or Google account.
    `billing_federation_audience`. A value typed only into the web app's settings is removed the next time
    you provision.
 3. Have AWS or Google accept that audience, and only MOSAIC's identity: the object ID of the API's managed
-   identity. The next two sections say where. If your tenant gives version 2 tokens, the audience in the
-   token is the application ID alone, without `api://`.
+   identity. The next two sections say where. If the registration is set to give version 2 tokens
+   (`requestedAccessTokenVersion`), the audience in the token is the application ID alone, without `api://`.
 
 MOSAIC checks the setting each time it signs in:
 

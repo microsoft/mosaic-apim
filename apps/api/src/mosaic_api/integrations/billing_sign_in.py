@@ -4,38 +4,15 @@ MOSAIC asks for a token of its own identity, for an application that exists only
 sides agree on. AWS or Google checks that name and MOSAIC's object ID. See ADR 0031.
 """
 
-import re
-
 from azure.core.credentials_async import AsyncTokenCredential
 from azure.core.exceptions import ClientAuthenticationError
 
 from mosaic_api.errors import UpstreamAuthorizationError, UpstreamError, ValidationError
-from mosaic_api.integrations.entra_audiences import require_federation_audience
+from mosaic_api.integrations.entra_audiences import application_audience
 from mosaic_api.integrations.mcp.credentials import scope_for_audience
 
 BILLING_AUDIENCE_SETTING = "MOSAIC_BILLING_FEDERATION_AUDIENCE"
-
-# What an endpoint's ``entra_audience`` accepts too. Azure's own services have other addresses, so
-# a token for one of them can't be asked for here.
-_APPLICATION_ID_URI = re.compile(r"api://[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
-
-
-def _checked(audience: str, *, named: str, remedy: str = "", **details: str) -> str:
-    """The audience, once a token for it is safe to give another provider."""
-
-    if not _APPLICATION_ID_URI.fullmatch(audience):
-        raise ValidationError(
-            f"{named} has to be the application ID URI of an app registration, such as "
-            f"api://<application ID>.{remedy}",
-            details={**details, "reason": "billingAudienceInvalid"},
-        )
-    try:
-        require_federation_audience(audience)
-    except ValidationError as error:
-        raise ValidationError(
-            f"{named} can't be used. {error.message}{remedy}", details={**error.details, **details}
-        ) from None
-    return audience
+_INVALID = "billingAudienceInvalid"
 
 
 def configured_billing_audience(value: str | None, *, provider: str) -> str:
@@ -49,7 +26,9 @@ def configured_billing_audience(value: str | None, *, provider: str) -> str:
             f"registration, such as api://<application ID>, and have {provider} accept it.",
             details={"reason": "billingAudienceMissing", "setting": BILLING_AUDIENCE_SETTING},
         )
-    return _checked(audience, named=BILLING_AUDIENCE_SETTING, setting=BILLING_AUDIENCE_SETTING)
+    return application_audience(
+        audience, named=BILLING_AUDIENCE_SETTING, reason=_INVALID, setting=BILLING_AUDIENCE_SETTING
+    )
 
 
 def connection_billing_audience(value: str) -> str:
@@ -59,9 +38,10 @@ def connection_billing_audience(value: str) -> str:
     saved before this rule still has to load, or no connection could be listed.
     """
 
-    return _checked(
+    return application_audience(
         value.strip(),
         named="The connection's OIDC audience",
+        reason=_INVALID,
         remedy=f" Or clear it on the connection to use {BILLING_AUDIENCE_SETTING}.",
         field="awsAudience",
     )

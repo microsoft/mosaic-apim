@@ -21,10 +21,14 @@ from azure.core.credentials_async import AsyncTokenCredential
 from azure.core.exceptions import AzureError
 
 from mosaic_api.bedrock_key_lifecycle import KEY_LIFETIME, KeyFailureStep
+from mosaic_api.errors import ValidationError
 from mosaic_api.integrations.billing_aws import AwsSessionCredentials
+from mosaic_api.integrations.entra_audiences import application_audience
 from mosaic_api.integrations.mcp.credentials import scope_for_audience
 
 STS_API_VERSION = "2011-06-15"
+AWS_AUDIENCE_SETTING = "MOSAIC_AWS_FEDERATION_AUDIENCE"
+_UPDATE_AWS = "Then update AWS with what Policies to paste in AWS shows."
 _ROLE_ARN = re.compile(
     r"^arn:(?P<partition>aws|aws-us-gov):iam::(?P<account>\d{12}):role/"
     r"(?P<name>[\w+=,.@/-]{1,512})$",
@@ -126,9 +130,36 @@ class AwsRoleSignIn:
         if self._owns_client:
             await self._client.aclose()
 
-    async def _token(self) -> str:
+    def _checked_audience(self) -> str:
+        """The deployment's audience, checked each time it's used. A bad one stops only this."""
+
+        audience = self._audience.strip()
+        if not audience:
+            raise KeyStepError(
+                KeyFailureStep.SIGN_IN,
+                f"MOSAIC can't sign in to AWS until {AWS_AUDIENCE_SETTING} is set.",
+                code="AudienceNotSet",
+                remedy=(
+                    "Set it to the application ID URI of an app registration, such as "
+                    f"api://<application ID>. {_UPDATE_AWS}"
+                ),
+            )
         try:
-            return (await self._credential.get_token(scope_for_audience(self._audience))).token
+            return application_audience(
+                audience, named=AWS_AUDIENCE_SETTING, reason="awsAudienceInvalid"
+            )
+        except ValidationError as error:
+            raise KeyStepError(
+                KeyFailureStep.SIGN_IN,
+                f"MOSAIC can't sign in to AWS with the audience in {AWS_AUDIENCE_SETTING}.",
+                code="AudienceRefused",
+                remedy=f"{error.message} {_UPDATE_AWS}",
+            ) from None
+
+    async def _token(self) -> str:
+        audience = self._checked_audience()
+        try:
+            return (await self._credential.get_token(scope_for_audience(audience))).token
         except AzureError as error:
             raise KeyStepError(
                 KeyFailureStep.SIGN_IN,
@@ -136,7 +167,7 @@ class AwsRoleSignIn:
                 code=type(error).__name__,
                 remedy=(
                     "Check that MOSAIC runs with its managed identity, and that the audience in "
-                    "MOSAIC_AWS_FEDERATION_AUDIENCE exists in the tenant."
+                    f"{AWS_AUDIENCE_SETTING} exists in the tenant."
                 ),
             ) from None
 

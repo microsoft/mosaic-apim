@@ -733,15 +733,25 @@ and never holds a key kept in Azure Government.
   <img src="images/diagrams/sequence-bedrock-key-renewal.png" width="100%" alt="Sequence for renewing a Bedrock API key, between the MOSAIC API, Microsoft Entra ID, AWS, Key Vault and the APIM gateway. It starts when 6 h 05 min are left on the key in use, if an administrator turned renewal on. 1 MOSAIC asks Entra for a token of its own identity; 2 swaps it at AWS for a 12-hour session of one role; 3 makes the key from the session, then drops the session; 4 counts tokens with the new key, on bedrock-mantle hosts only. A key AWS refuses is never stored, and the key in use stays. 5 MOSAIC stores the key as the secret's next version, with its end date; 6 asks the gateway to read the secret again; 7 the gateway reads the secret, now or within four hours; 8 MOSAIC asks when the gateway last read Key Vault; 9 the gateway answers with the time, never which version; 10 the gateway sends calls to AWS with the key.">
 </picture>
 
-1. **Open the endpoint** and turn on **Renew automatically**.
-2. **Open Policies to paste in AWS.** In AWS IAM, add an identity provider for the address and audience
+1. **Name an audience, once for each MOSAIC installation.** Register an application in Microsoft Entra ID. It's
+   only a name that MOSAIC and AWS agree on, so it needs no secret, no certificate and no permissions. Under
+   **Expose an API**, accept the suggested application ID URI, `api://<application ID>`. Then set
+   `MOSAIC_AWS_FEDERATION_AUDIENCE` on MOSAIC's API to that URI. With azd, run
+   `azd env set MOSAIC_AWS_FEDERATION_AUDIENCE api://<application ID>` and provision. With Terraform, set
+   `aws_federation_audience`. If you made a registration for
+   [reading bills](pricing.md#connections-and-least-privilege), you can use the same URI here.
+2. **Open the endpoint** and turn on **Renew automatically**.
+3. **Open Policies to paste in AWS.** In AWS IAM, add an identity provider for the address and audience
    shown. Then create a role with the trust policy and permissions policy shown. Set its maximum
    session duration to **12 hours**. Use a role for this endpoint only.
-3. **Paste the role's ARN** and choose **Turn on and make a key**. MOSAIC makes, checks and stores a first
+4. **Paste the role's ARN** and choose **Turn on and make a key**. MOSAIC makes, checks and stores a first
    key. If that doesn't finish, the message says why, and whether anything may have changed. The switch
    shows whether renewal is on.
 
 After that MOSAIC makes a new key when 6 h 05 min are left, about four times a day.
+
+MOSAIC checks the audience each time it signs in. If it's missing, isn't an application ID URI, or is Entra's
+own `api://AzureADTokenExchange`, MOSAIC doesn't sign in. The page then says what to set, and shows no policies.
 
 If a renewal fails, the page says why and when it tries again. You can:
 

@@ -468,6 +468,33 @@ MOSAIC stores nothing new for this, so going back to an earlier version needs no
 asks for `api://AzureADTokenExchange` again wherever **OIDC Audience** is empty, so keep that one in AWS for
 as long as you may go back.
 
+### Name the audience for renewing Bedrock keys
+
+This concerns you only if MOSAIC was **built from `development`** since 23 December 2026, and a Bedrock endpoint
+has **Renew automatically** on. No release has had key renewal yet, so there's nothing to do when you upgrade
+from one.
+
+`MOSAIC_AWS_FEDERATION_AUDIENCE` has no default any more, and `api://AzureADTokenExchange` is refused.
+**Set another one before you upgrade.** The version you have already uses the setting, so renewal goes on
+without a gap:
+
+1. Register an application in Microsoft Entra ID, or use the one you made for reading bills. Set
+   `MOSAIC_AWS_FEDERATION_AUDIENCE` to its application ID URI. [Renew a Bedrock key
+   automatically](model-endpoints.md#renew-a-bedrock-key-automatically) has the steps. The version you have may
+   not pass the setting on from azd or Terraform, so set it on the API's web app as well.
+2. On each endpoint, open **Policies to paste in AWS**. In AWS, add the audience it shows to the identity
+   provider, and replace the role's trust policy with the one shown. The permissions policy stays the same.
+   A renewal that falls between steps 1 and 2 fails, and MOSAIC tries it again.
+3. When the next renewal is due, or if you choose **Make a new key** or **Try again now**, check that the
+   endpoint gets one.
+
+**If you upgrade without it,** calls go on with the key in use. MOSAIC can't make the next one, and the
+endpoint's page says so from the time it's due, when 6 h 05 min are left. **When the key in use ends, calls to
+that endpoint fail.** That's at most 12 hours after the upgrade. Reading AWS's model list fails from the next
+read. Do the same three steps then, or paste a key with **Replace API key**.
+
+Nothing stored changes. An earlier version uses the setting too, so you can go back and leave it as it is.
+
 ### Expect old notifications about runs
 
 In v0.1.0, v0.2.0 and v0.3.0, recovering an interrupted run could stop every later notification about
