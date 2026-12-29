@@ -154,6 +154,10 @@ async def unrecorded(*_args: object, **_kwargs: object) -> None:
     """A process that died records nothing about it."""
 
 
+async def dies(*_args: object, **_kwargs: object) -> None:
+    raise asyncio.CancelledError
+
+
 class LocalModel(Local):
     rules, activation = RUNTIME_RULES, "_require_runtime_activation"
 
@@ -336,7 +340,37 @@ async def test_a_proof_recorded_just_before_a_run_ends_never_allows_an_unpublish
     await local.needs_a_new_proof()
 
 
-@pytest.mark.parametrize("attempt", ["failed", "died"])
+async def test_progress_saved_just_before_a_process_died_makes_earlier_reports_too_old(
+    local: Local, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Progress is saved on the run first, so the publication can miss the last of it."""
+
+    await local.publish()
+    clock.advance(minutes=1)
+    run_id = await local.start(monkeypatch, ConflictError("The apply failed."))
+    clock.advance(minutes=1)
+    report = await local.measure()
+    steps = len((await local.run(run_id)).steps)
+    clock.advance(minutes=1)
+    with monkeypatch.context() as patched:
+        patched.setattr(local.service, "_interrupted", unrecorded)
+        patched.setattr(local.service, "_record_state", dies)
+        run = await local.finish(run_id)
+    assert run.completed_at is None and len(run.steps) > steps
+    stored = await local.service.get_publication(local.actor, local.publication_id)
+    assert stored.updated_at < report.checked_at
+
+    clock.advance(minutes=1)
+    with pytest.raises(ConflictError, match=TOO_EARLY):
+        await local.record(report)
+    await local.record(await local.measure())
+    clock.advance(minutes=1)
+    assert (await local.recover(run_id)).completed_at
+    clock.advance(minutes=1)
+    await local.needs_a_new_proof()
+
+
+@pytest.mark.parametrize("attempt", ["failed", "died", "diedBetweenSaves"])
 async def test_a_recovery_that_didnt_work_makes_earlier_reports_too_old(
     local: Local, clock: Clock, monkeypatch: pytest.MonkeyPatch, attempt: str
 ) -> None:
@@ -366,7 +400,10 @@ async def test_a_recovery_that_didnt_work_makes_earlier_reports_too_old(
             patched.setattr(local.service, "_establish_deny", not_confirmed)
             assert (await local.recover(run_id)).status == PublishRunStatus.INTERRUPTED
         else:
-            patched.setattr(local.service, "_establish_deny", dies_after_a_write)
+            if attempt == "died":
+                patched.setattr(local.service, "_establish_deny", dies_after_a_write)
+            else:
+                patched.setattr(local.service, "_record_state", dies)
             with pytest.raises(asyncio.CancelledError):
                 await local.recover(run_id)
     assert (await local.run(run_id)).completed_at == run.completed_at
