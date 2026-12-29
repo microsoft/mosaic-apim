@@ -25,6 +25,7 @@ describe('currentStep', () => {
     ['it can be unpublished', value({ gone, publications: [item({ canUnpublish: true })] }), 4],
     ['a proof run allows it', value({ publications: [item({ canUnpublish: true })] }), 4],
     ['an unpublish is under way', value({ gone, publications: [item({ state: 'unpublishing' })] }), 4],
+    ['one waits while an unpublish that removed everything hasn’t finished', value({ gone, publications: [waiting, item({ state: 'unpublishing' })] }), 3],
     ['only its record is left', value({ publications: [item({ state: 'notPublished' })] }), 4],
     ['nothing is left', value({ gone, publications: [] }), 5],
     ['a record has to wait like the rest', value({ gone, publications: [item({ recordOnly: true, blockedReason: 'goneWaiting' })] }), 3],

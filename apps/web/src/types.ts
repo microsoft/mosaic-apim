@@ -1404,7 +1404,7 @@ export interface SelfHostedRetirement {
   gone?: SelfHostedGone | null
   /** Why a standing report no longer counts. */
   voided?: string | null
-  /** Null when nothing is left on it, because then MOSAIC doesn't ask Azure. */
+  /** Null when nothing is left on it, because then MOSAIC doesn't ask Azure, or when Azure couldn't say. */
   gatewayInApim?: boolean | null
   /** Why MOSAIC can't change anything in its API Management service now. */
   readOnly?: string | null

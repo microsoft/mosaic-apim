@@ -190,12 +190,42 @@ describe('RetireGateway', () => {
   it.each([
     ['a gateway that took its name', assistant({ blockedReason: 'goneGatewayReplaced', blockedMessage: 'Detach it in the Azure portal.' }), /Detach it in the Azure portal/],
     ['a run that was cut off', assistant({ state: 'interrupted', since: null, blockedReason: null }), /The last run on Plant assistant was cut off/],
+    ['a call counted late while an unpublish hasn’t finished', assistant({ state: 'answered', answeredAt: ago(30), runStartedAt: ago(2), blockedReason: 'goneAnswered', blockedMessage: 'This gateway was still running.' }), 'This gateway was still running.'],
+    ['a run that let somebody in and never finished', assistant({ state: 'notAttached', since: null, runStartedAt: ago(2), blockedReason: null, blockedMessage: 'Interrupted runs require explicit recovery.' }), 'Interrupted runs require explicit recovery.'],
   ])('says what is in the way: %s', async (_, publication, message) => {
     show({ ...waiting, readyAt: null, publications: [publication] })
     const step = await now()
     expect(step.getByRole('heading')).toHaveTextContent('Something is in the way')
     expect(step.getByText(message)).toBeVisible()
     expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+    expect(screen.queryByText('The wait is over')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['unpublishing', null, 'A proof run shows it refuses everyone'],
+    ['unpublishing', gone, 'The wait is over'],
+    ['running', null, null],
+    ['running', gone, null],
+  ] as const)('says what let an unpublish start only beside one that says so: %s, %o', async (state, report, claim) => {
+    show({ ...closed, gone: report, readyAt: null, publications: [assistant({ state, since: null, runStartedAt: ago(2), blockedReason: null })] })
+    await now()
+    for (const each of ['A proof run shows it refuses everyone', 'The wait is over']) {
+      expect(screen.queryAllByText(each)).toHaveLength(each === claim ? 1 : 0)
+    }
+  })
+
+  it('shows an unfinished unpublish when Azure can’t say whether the gateway is there', async () => {
+    api.reportSelfHostedGone.mockRejectedValue(new Error('MOSAIC can’t read this gateway.'))
+    show({ ...closed, gatewayInApim: null, readyAt: null, publications: [assistant({ state: 'unpublishing', since: null, runStartedAt: ago(2), blockedReason: null })] })
+    const step = await now()
+    expect(step.getByText(`Unpublishing since ${shown(ago(2))}`)).toBeVisible()
+    await userEvent.click(step.getByRole('button', { name: 'It was cut off, and the gateway is gone' }))
+    expect(step.queryByText(/no longer has/)).not.toBeInTheDocument()
+    await userEvent.selectOptions(step.getByRole('combobox'), 'lost')
+    await userEvent.click(step.getByRole('checkbox', { name: 'No copy of plant-edge is running' }))
+    await userEvent.type(step.getByRole('textbox'), 'plant-edge')
+    await userEvent.click(step.getByRole('button', { name: 'Report as gone' }))
+    expect(await step.findByText('The gateway wasn’t reported as gone')).toBeVisible()
   })
 
   it('unpublishes with the usual review, then removes the record', async () => {
@@ -342,6 +372,27 @@ describe('RetireGateway', () => {
     expect(step.getByRole('link', { name: 'Open Plant assistant' })).toHaveAttribute('href', '/models?tab=published&selected=pub_1')
     await userEvent.click(step.getByRole('button', { name: 'It was cut off, and the gateway is gone' }))
     expect(step.getByRole('button', { name: 'Report as gone' })).toBeVisible()
+  })
+
+  it('says an unpublish that the report allowed never finished, and offers nothing else for it', async () => {
+    show({ ...waiting, readyAt: ago(1), publications: [assistant({ state: 'unpublishing', since: ago(25), runStartedAt: ago(2), blockedReason: null })] })
+    expect(await title()).toBe('Unpublish what’s on it')
+    const step = await now()
+    expect(step.getByText(`Unpublishing since ${shown(ago(2))}`)).toBeVisible()
+    expect(step.getByText(/an operator has to recover it\. The report allows that now\./)).toBeVisible()
+    expect(step.queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('keeps the wait of the rest while an unpublish that removed everything hasn’t finished', async () => {
+    const stuck = assistant({
+      publicationId: 'pub_2', target: 'mcp', displayName: 'Work orders', state: 'unpublishing', since: null, runStartedAt: ago(2), grants: 1, blockedReason: null,
+    })
+    show({ ...waiting, publications: [waiting.publications[0], stuck] })
+    expect(await title()).toBe(`Wait until ${shown(waiting.readyAt!)}`)
+    expect(screen.getByRole('progressbar')).toBeVisible()
+    expect(screen.getByText(`Unpublishing since ${shown(stuck.runStartedAt!)}`)).toBeVisible()
+    expect(screen.queryByRole('button', { name: /Work orders/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Open grants' })).not.toBeInTheDocument()
   })
 
   it('has an MCP server’s grants removed before its record', async () => {

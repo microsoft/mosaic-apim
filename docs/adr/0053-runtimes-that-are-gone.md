@@ -106,7 +106,11 @@ whether it was replaced later.
 turning access off to forgetting the gateway, whether it still runs or not, and keeps its place through the wait.
 MOSAIC works out what each publication allows with the checks that decide an unpublish and a removal, including
 whether it may change the API Management service and whether an MCP server still has grants. So the page doesn't
-offer what would be refused at that moment.
+offer what would be refused at that moment. A run that still holds its publication's lock is shown as unfinished,
+whatever result or end is on record, because the lock refuses every change until the run is recovered. Three things
+are shown instead, because they matter more: that the run is known to have been cut off, that the publication was
+never closed to somebody, and that the gateway answered since it was closed, if recovering the run wouldn't start a
+new wait. Nothing is offered then either.
 
 **Once nothing is published on a gateway, forgetting it needs only MOSAIC's own records.** The API Management service
 may be deleted too, or MOSAIC may have lost its access to it. There's one exception: if MOSAIC's sign-in API for MCP
