@@ -27,6 +27,8 @@ from mosaic_api.model_classes import (
     model_class_settings_id,
 )
 from mosaic_api.repositories import CostCenterRepository, GatewayRepository
+from mosaic_api.repositories.model_adoption import ModelAdoptionRepository
+from mosaic_api.services.cost_centers import load_book
 from mosaic_api.services.directory import Actor
 from mosaic_api.tags import Place, resource_place
 
@@ -37,10 +39,15 @@ CHANGED = "The model classes changed since you opened them. Reload and try again
 
 class ModelClassService:
     def __init__(
-        self, repository: CostCenterRepository, *, gateway_repository: GatewayRepository
+        self,
+        repository: CostCenterRepository,
+        *,
+        gateway_repository: GatewayRepository,
+        adoption_repository: ModelAdoptionRepository,
     ) -> None:
         self._repository = repository
         self._gateways = gateway_repository
+        self._adoption = adoption_repository
 
     async def get(self, actor: Actor) -> ModelClassSettingsView:
         """The saved classes, without models that have been removed since they were classified."""
@@ -121,6 +128,12 @@ class ModelClassService:
                     "models": len(in_use),
                 },
             )
+        if removed and (named := removed & await self._named_by_rules(actor.tenant_id)):
+            raise ConflictError(
+                "Cost centers' rules, or the bounds on them, still name a class you're removing. "
+                "Change those first.",
+                details={"reason": "classInRules", "classes": sorted(named)},
+            )
         now = utc_now()
         assignments = [
             kept
@@ -158,7 +171,36 @@ class ModelClassService:
                 classes=len(settings.classes),
                 classified_models=len(settings.assignments),
             )
-        return await self.get(actor)
+        view = await self.get(actor)
+        if saved is not None and not changes and view.revision != request.revision:
+            # Nothing to write, but someone else's save landed since. This isn't what was sent.
+            raise _changed()
+        return view
+
+    async def _named_by_rules(self, tenant_id: str) -> set[str]:
+        """The classes that adoption rules and bounds name, in cost centers that still exist."""
+
+        settings, policies, book = await asyncio.gather(
+            self._adoption.get_settings(tenant_id),
+            self._adoption.list_policies(tenant_id),
+            load_book(self._repository, tenant_id),
+        )
+        named = {
+            key
+            for policy in policies
+            if book.get(policy.cost_center_id)
+            for rule in policy.rules
+            for key in rule.classes
+        }
+        if settings is not None:
+            named |= {item.class_key for item in settings.bounds.classes}
+            named |= {
+                item.class_key
+                for own in settings.center_bounds
+                if book.get(own.cost_center_id)
+                for item in own.classes or []
+            }
+        return named
 
 
 def _changed() -> ConflictError:

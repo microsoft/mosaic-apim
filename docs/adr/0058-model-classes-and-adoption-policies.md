@@ -1,6 +1,7 @@
 # ADR 0058: Model classes, and cost centers that adopt new models by rule
 
-**Status:** Accepted. **Only model classes are built, and nothing uses one yet.** See [what's built](#whats-built).
+**Status:** Accepted. **Classes, rules and bounds can be saved and previewed. Nothing runs a rule yet.** See
+[what's built](#whats-built).
 
 **Builds on:** [ADR 0022](0022-cost-centers.md) and [ADR 0030](0030-entra-backed-cost-centers.md), whose
 access modes and limits a rule fills in; [ADR 0040](0040-cost-center-contacts.md), whose contacts may write
@@ -30,7 +31,8 @@ describes a call and decides nothing. A class will decide something.
 - A tenant starts from frontier, standard, small, reasoning, embedding and image. No model has a class until
   someone gives it one.
 - **A class that a model still has can't be removed**, not even in the save that takes it off the model. Someone
-  moves the models first, so none loses its class unnoticed.
+  moves the models first, so none loses its class unnoticed. Nor can one that a cost center's rules, or the bounds,
+  still name.
 - **A model that no longer exists** is treated as tags treat one. It's refused in a save, left out when the
   classes are read, and dropped from the record by the next save. Unpublishing isn't removal: MOSAIC keeps the
   model, so it keeps its class.
@@ -62,6 +64,41 @@ other's records, so no event has two plans.
 - Two switches start off, as in ADR 0042: one to look for new models at all, one to add without asking.
 - An administrator sets **bounds**, which are checked when a rule is saved, when it runs, when a held model is
   approved, and again before each write.
+
+### Bounds
+
+The tenant has one set of bounds, and a cost center can have its own. **A cost center's own bounds can only be
+stricter.** A looser one is refused when it's saved. If the tenant's bounds are tightened later, the save goes
+through whatever the cost centers' say, and the stricter of the two is always the one that counts.
+
+- **The defaults let a rule do nothing.** No class is listed, and a class that isn't listed can't be adopted.
+  Automatic access and production are off. A pooled quota and a budget are required.
+- **A ceiling needs a limit.** If the bounds cap tokens a minute, a rule that sets none is refused, because no limit
+  is more than any.
+- **Quotas are compared by the month.** An hourly, daily or weekly quota counts as the most it could let through in
+  one calendar month, so choosing another period can't get past a ceiling.
+
+### Add, hold or block
+
+One function decides, from facts read at that moment. The preview uses it now. The worker, an approval and the check
+before a write will use the same one.
+
+| Outcome | When |
+| --- | --- |
+| Nothing | Rules are off, the model has no class, no rule matches, or the cost center already has settings for the model, including Not available |
+| Blocked | It would pass a bound, there's no budget where one is required, the group isn't ready, there are no limits to copy, or an administrator couldn't make the same change by hand. A person can't approve it either until that's fixed |
+| Held | The rule or the class asks first, adding without asking is off, the price isn't known, the gateway is in production or has no environment, or enough models were added in 30 days |
+| Added | None of these |
+
+### Records
+
+Settings are one record for the tenant, and rules are one for each cost center. Each has a type of its own and is
+saved over the revision that was read. **They already hold what later slices need**: who saved the rules and whether
+as an administrator or a contact, all three switches, and when noticing new models was turned on. An earlier version
+refuses a stored record with a field it doesn't know, so adding one later would make going back harder.
+
+**No switch can be turned on yet.** If one could, every model published between then and the version that notices new
+models would be new to it at once.
 
 ### What the maintainer chose
 
@@ -96,7 +133,7 @@ weren't approved one by one.
 | --- | --- | --- |
 | 1 | Model classes, API only | **Yes** |
 | 2 | Model classes in the console | No |
-| 3 | Rules, bounds and switches, with a preview. Nothing runs | No |
+| 3 | Rules and bounds, with a preview, API only. The switches can't be turned on | **Yes** |
 | 4 | New models are noticed and held, and administrators approve | No |
 | 5 | Rules and held models in the console | No |
 | 6 | Adding without asking | No |
@@ -106,8 +143,8 @@ weren't approved one by one.
 
 ## Consequences
 
-- A class changes nothing today: no access, limit, price, report or gateway.
-- An older version never reads the record, so going back needs no preparation. See
+- Classes, rules and bounds change nothing today: no access, limit, price, report or gateway.
+- An older version never reads these records, so going back needs no preparation. See
   [upgrades](../upgrades.md#preserve-ownership-and-handle-non-downgradable-state).
 - That holds only while every query of `desired-state` names the type of record it reads. A test checks each one.
 - A later slice that needs a new kind of notification would make going back harder, as onboarding's did. A test
