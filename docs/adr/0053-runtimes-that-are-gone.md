@@ -42,7 +42,9 @@ portal shows no connected instance. The choices are fixed, so nothing private ca
 publication on the gateway, also one that uses only resources MOSAIC didn't create, and the latest one decides.
 Such a publication has nothing to unpublish, so its saved record can be removed only when an unpublish would be
 allowed. Its closing time goes with the record, and the others could otherwise be unpublished too soon. For the same
-reason, removing a model endpoint, one of its models or an MCP server doesn't take such a record along. The times:
+reason, removing a model endpoint, one of its models or an MCP server doesn't take such a record along. Checking a
+record and removing it aren't one step, but a report saved in between can't shorten a wait: the publication can't
+change until it's removed, and the proof run that allowed the removal stays on record. The times:
 
 | The publication | Its 24 hours start |
 | --- | --- |

@@ -778,13 +778,45 @@ def teardown_scope(publication: Publication | McpPublication, runtime: SelfHoste
 
     Any later apply, even one that failed, may have sent the runtime an allow it still holds. So
     a fence stands only until the next run, and cleanup after one needs a new measurement.
+
+    A fence recorded while that run has no end covers only recovering it. Nothing marks a run whose
+    process died, so the fence may have been measured before the last allow the run sent. Recovery
+    needs one all the same, and only closes. Once the run has ended, cleanup needs another.
     """
 
     applied = publication.last_applied_at
     return fingerprint({
         "teardown": publication.id, "runtime": runtime_fingerprint(runtime),
         "run": publication.last_run_id, "applied": applied.isoformat() if applied else None,
+        **({"unfinished": True} if _unfinished(publication) else {}),
     })
+
+
+def _unfinished(publication: Publication | McpPublication) -> bool:
+    """Whether the last run on a publication is still going, or was cut off and not recovered."""
+
+    return (
+        publication.status == PublicationStatus.APPLYING
+        or publication.access_state in {"applying", "unknown"}
+    )
+
+
+def _last_written(
+    publication: Publication | McpPublication, last_run: PublishRun | None
+) -> datetime | None:
+    """The latest time MOSAIC knows the last run on a publication was still at work.
+
+    That's when the run ended. One that never finished has no end on record, so it's when it last
+    saved its progress. It may have written once more after that, which is why ``teardown_scope``
+    doesn't let such a proof allow cleanup.
+    """
+
+    if publication.last_run_id is None:
+        return publication.last_applied_at
+    if last_run is not None and last_run.completed_at is not None:
+        return last_run.completed_at
+    saved = publication.updated_at
+    return saved if last_run is None else max(saved, last_run.updated_at)
 
 
 async def require_fenced_ingress(
@@ -808,9 +840,9 @@ async def require_fenced_ingress(
         QUALIFYING_CHECKS, rules=rules,
     ):
         raise ConflictError(
-            "The local ingress is not confirmed fenced. Record a proof run from the last hour "
-            "that shows the gateway refuses its former callers, then try again. If the gateway no "
-            "longer exists, retire it under Gateways, Self-hosted gateways.",
+            "The local ingress is not confirmed fenced. Make a new proof run that shows the "
+            "gateway refuses its former callers, record it, then try again within the hour. If "
+            "the gateway no longer exists, retire it under Gateways, Self-hosted gateways.",
             details={"reason": "localGatewayNotFenced"},
         )
 
@@ -1331,9 +1363,12 @@ async def recording_gone(
 
 def evidence_record(
     runtime: SelfHostedGateway, publication: Publication | McpPublication,
-    payload: SelfHostedEvidenceCreate, recorded_by: str,
+    last_run: PublishRun | None, payload: SelfHostedEvidenceCreate, recorded_by: str,
 ) -> SelfHostedEvidence:
-    """Check a proof run against what is applied now, and bound what it can confirm."""
+    """Check a proof run against what is applied now, and bound what it can confirm.
+
+    ``last_run`` is the publication's last apply or unpublish, whether or not it succeeded.
+    """
 
     now = utc_now()
     is_mcp = isinstance(publication, McpPublication)
@@ -1351,8 +1386,13 @@ def evidence_record(
     if not made and payload.fence == "notRun":
         raise ValidationError("The report doesn't contain any result to record.")
     applied = publication.applied_runtime
-    if publication.last_applied_at and payload.checked_at < publication.last_applied_at:
-        raise ConflictError("The publication was applied after this proof run. Run it again.")
+    written = _last_written(publication, last_run)
+    if written is not None and payload.checked_at < written:
+        raise ConflictError(
+            "MOSAIC was still changing this publication after this proof run was made, so the "
+            "report doesn't show what the gateway does now. If an apply or unpublish is still "
+            "going, wait for it to finish. Then make a new proof run and record that one."
+        )
     if made:
         if (
             applied is None or publication.access_state != "applied"
