@@ -1156,7 +1156,7 @@ class ModelEndpointService:
     ) -> ModelEndpoint:
         """Register the Anthropic API with the settings a gateway signs in with instead of a key."""
 
-        name = request.name or ANTHROPIC_LABEL
+        name = (request.name or "").strip() or ANTHROPIC_LABEL
         async with rule_lease(self._gateways, actor.tenant_id) as saving:
             await self._refuse_billing_rule(actor.tenant_id, federation)
             return await self._register_keyless(
@@ -1167,7 +1167,7 @@ class ModelEndpointService:
                         actor, ModelProvider.ANTHROPIC, ANTHROPIC_LABEL, name
                     ),
                     tenant_id=actor.tenant_id,
-                    name=name.strip(),
+                    name=name,
                     provider=ModelProvider.ANTHROPIC,
                     endpoint=AnyHttpUrl(ANTHROPIC_ORIGIN),
                     anthropic=stored_settings(request.anthropic),

@@ -36,6 +36,7 @@ from mosaic_api.config import AuthMode, Environment, RepositoryBackend, Settings
 from mosaic_api.domain import AuditEvent, ModelEndpointUpdate, new_id, utc_now
 from mosaic_api.errors import ConflictError, NotFoundError, UpstreamError, ValidationError
 from mosaic_api.integrations import billing_anthropic, billing_anthropic_connection
+from mosaic_api.integrations.anthropic import ANTHROPIC_LABEL
 from mosaic_api.integrations.billing_anthropic import (
     LONGEST_WAIT_SECONDS,
     read_month,
@@ -165,6 +166,16 @@ class World:
             ACTOR, connection_id, BillingRunTriggerRequest(source_month=month)
         )
 
+    async def read(self, sign_in: AnthropicBillingSignIn = SIGN_IN, scheduled: bool = False) -> Any:
+        """A fetch straight from the connector, whose rule nobody else took."""
+
+        async def still_ours() -> None:
+            return None
+
+        return await self.connector.fetch(
+            sign_in, month=MONTH, scheduled=scheduled, before_signing_in_again=still_ours
+        )
+
     async def runs(self) -> list[Any]:
         return await self.repository.list_billing_runs(ACTOR.tenant_id)
 
@@ -198,7 +209,7 @@ def _refusal(status: int) -> httpx.Response:
 
 
 async def test_a_fetch_signs_in_once_and_asks_only_for_the_two_reports(world: World) -> None:
-    step = await world.connector.fetch(SIGN_IN, month=MONTH, scheduled=False)
+    step = await world.read()
 
     assert world.entra.asked == [f"{AUDIENCE}/.default"]
     assert [json.loads(request.content) for request in world.anthropic.sign_ins] == [
@@ -231,7 +242,7 @@ async def test_no_token_for_azure_itself_is_ever_asked_for(world: World, audienc
     # A record that got past that, however it did.
     sign_in = SIGN_IN.model_copy(update={"entra_audience": audience})
     with pytest.raises(ValidationError):
-        await world.connector.fetch(sign_in, month=MONTH, scheduled=False)
+        await world.read(sign_in)
     assert (world.entra.asked, world.anthropic.sign_ins, world.anthropic.asked) == ([], [], [])
 
 
@@ -247,7 +258,7 @@ def test_the_sign_in_needs_every_id(change: dict[str, Any]) -> None:
 async def test_a_refused_sign_in_is_not_repeated_or_quoted(world: World, status: int) -> None:
     world.anthropic.answers = [_refusal(status)]
     with pytest.raises(UpstreamError) as raised:
-        await world.connector.fetch(SIGN_IN, month=MONTH, scheduled=False)
+        await world.read()
     said = str(raised.value)
     assert f"Anthropic answered {status} when MOSAIC signed in." in said
     assert "Its request ID is req_01Fictional." in said
@@ -267,7 +278,7 @@ async def test_only_a_request_id_is_repeated_as_one(
 ) -> None:
     setattr(world.anthropic, refused, [httpx.Response(403, headers={"request-id": number})])
     with pytest.raises(UpstreamError) as raised:
-        await world.connector.fetch(SIGN_IN, month=MONTH, scheduled=False)
+        await world.read()
     said = f"{raised.value} {raised.value.details}"
     assert "Anthropic answered 403" in said
     assert ("request ID" in said, number in said) == (False, False)
@@ -289,7 +300,7 @@ async def test_only_a_bearer_token_is_used(world: World, answer: Any) -> None:
         httpx.Response(200, json=answer) if answer else httpx.Response(200, text="<html>")
     ]
     with pytest.raises(UpstreamError, match="isn't in the form") as raised:
-        await world.connector.fetch(SIGN_IN, month=MONTH, scheduled=False)
+        await world.read()
     assert TOKEN not in f"{raised.value}{raised.value.details}"
     assert world.anthropic.asked == []
 
@@ -305,7 +316,7 @@ async def test_an_unknown_lifetime_is_said_and_not_guessed(world: World, lasts: 
 async def test_a_rule_without_the_admin_scope_is_refused_before_the_reports(world: World) -> None:
     world.anthropic.said["scope"] = "workspace:inference"
     with pytest.raises(UpstreamError, match="needs the org:admin scope"):
-        await world.connector.fetch(SIGN_IN, month=MONTH, scheduled=False)
+        await world.read()
     assert world.anthropic.asked == []
 
 
@@ -319,7 +330,7 @@ async def test_a_rule_without_the_admin_scope_is_refused_before_the_reports(worl
 async def test_entras_own_reason_is_not_repeated(world: World, error: Exception) -> None:
     world.entra.error = error
     with pytest.raises(UpstreamError, match="gave MOSAIC's API no token") as raised:
-        await world.connector.fetch(SIGN_IN, month=MONTH, scheduled=False)
+        await world.read()
     assert "AADSTS" not in f"{raised.value}{raised.value.details}"
     assert world.anthropic.sign_ins == []
 
@@ -341,14 +352,41 @@ async def test_a_token_that_ran_out_is_replaced_once(
         return await Organization.handle_async_request(world.anthropic, request)
 
     monkeypatch.setattr(world.anthropic, "handle_async_request", answer)
-    step = await world.connector.fetch(SIGN_IN, month=MONTH, scheduled=False)
+    step = await world.read()
     assert (step.status, len(world.anthropic.sign_ins)) == ("completed", 2)
 
     refusals = 5
     world.anthropic.sign_ins.clear()
     with pytest.raises(UpstreamError, match="stopped accepting the token twice"):
-        await world.connector.fetch(SIGN_IN, month=MONTH, scheduled=False)
+        await world.read()
     assert (len(world.anthropic.sign_ins), refusals) == (2, 3)
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+async def test_the_rule_is_looked_at_again_before_a_second_sign_in(
+    world: World, time: list[float], monkeypatch: pytest.MonkeyPatch, scheduled: bool
+) -> None:
+    connection = await world.connect(schedule={"enabled": scheduled})
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        if request.method != "GET" or time[0]:
+            return await Organization.handle_async_request(world.anthropic, request)
+        # While it reads, gateways get the rule. Their own guard isn't connected here.
+        await world.keys.service.register(ACTOR, _create(_federation(ruleId=RULE)))
+        time[0] = 600
+        return _refusal(401)
+
+    monkeypatch.setattr(world.anthropic, "handle_async_request", answer)
+    if scheduled:
+        await world.scheduler.run_once()
+        [run] = await world.runs()
+        assert run.status == "failed"
+        assert "sign in with this rule" in run.status_message
+    else:
+        with pytest.raises(ValidationError, match="sign in with this rule") as refused:
+            await world.fetch(connection.id)
+        assert refused.value.details["reason"] == "ruleInUse"
+    assert len(world.anthropic.sign_ins) == 1
 
 
 async def test_a_token_refused_before_its_time_is_not_replaced(
@@ -357,7 +395,7 @@ async def test_a_token_refused_before_its_time_is_not_replaced(
     world.anthropic.first = [_refusal(401)]
     time[0] = 599
     with pytest.raises(UpstreamError, match="It refused the token it had just given MOSAIC"):
-        await world.connector.fetch(SIGN_IN, month=MONTH, scheduled=False)
+        await world.read()
     assert len(world.anthropic.sign_ins) == 1
 
 
@@ -382,7 +420,7 @@ async def test_a_wait_anthropic_asks_for_is_cut_short(
 
     monkeypatch.setattr(billing_anthropic, "asyncio", SimpleNamespace(sleep=sleep))
     world.anthropic.first = [httpx.Response(429, headers={"retry-after": "600"})] * 3
-    await world.connector.fetch(SIGN_IN, month=MONTH, scheduled=scheduled)
+    await world.read(scheduled=scheduled)
     assert waited == [longest] * 3
     assert longest == (60 if scheduled else 15)
 
@@ -677,6 +715,41 @@ async def test_an_endpoint_refuses_a_rule_that_billing_uses(both_sides: World) -
     saved.sign_in = SIGN_IN.model_copy(update={"rule_id": "fdrl_01Gateways"})
     with pytest.raises(ConflictError, match="The billing connection Claude signs in with this"):
         await service.update(ACTOR, kept.id, change)
+
+
+@pytest.mark.parametrize("name", ["", " "])
+async def test_a_name_that_says_nothing_hides_no_shared_rule(world: World, name: str) -> None:
+    service = world.keys.service
+    connection = await world.connect()
+    # Saved before an endpoint had this guard, or a name of its own.
+    endpoint = await service.register(ACTOR, _create(_federation(ruleId=RULE)))
+    world.keys.endpoint_repository.endpoints[endpoint.id].name = name
+    with pytest.raises(ConflictError, match="gateways of an endpoint without a name sign in"):
+        await world.connect()
+    checked = await world.billing.check(ACTOR, connection.id)
+    assert checked.status == "failed"
+    assert "gateways of an endpoint without a name" in checked.message
+    with pytest.raises(ValidationError, match="gateways of an endpoint without a name"):
+        await world.fetch(connection.id)
+    assert world.anthropic.sign_ins == []
+
+    world.keys.endpoint_repository.endpoints.clear()
+    service._billing_rule_user = partial(billing_connection_with_rule, world.repository)
+    [saved] = world.repository.anthropic_billing_connections.values()
+    saved.name = name
+    with pytest.raises(ConflictError, match="which can manage the whole Anthropic organization"):
+        await service.register(ACTOR, _create(_federation(ruleId=RULE)))
+
+
+@pytest.mark.parametrize("name", [None, "", "   "])
+async def test_a_keyless_endpoint_is_never_saved_without_a_name(
+    both_sides: World, name: str | None
+) -> None:
+    service = both_sides.keys.service
+    endpoint = await service.register(ACTOR, _create(name=name))
+    assert endpoint.name == ANTHROPIC_LABEL
+    with pytest.raises(ConflictError, match="already registered"):
+        await service.register(ACTOR, _create(name=ANTHROPIC_LABEL))
 
 
 def _run_out(world: World) -> None:

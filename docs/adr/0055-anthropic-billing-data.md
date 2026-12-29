@@ -170,8 +170,9 @@ as the script, with the same code, and the file they make goes through the same 
   connection is saved and again before Entra is asked. A token for Azure's own services would work there, for whoever
   received it.
 - A rule is for billing or for gateways. Each side refuses the other's when it's saved, and a connection checks again
-  before each sign-in. A gateway with the billing rule could manage the organization. Both sides hold one lease, and
-  renew it right before the save. If the look took longer than the lease, nothing is saved.
+  before each sign-in, also the second one of a fetch. A gateway with the billing rule could manage the organization.
+  Both sides hold one lease, and renew it right before the save. If the look took longer than the lease, nothing is
+  saved.
 - What Anthropic answers to a failed sign-in is never repeated, because it could quote the request.
 
 **The identity is the API's system-assigned one**, for a person's fetch and for the schedule, because both use the same

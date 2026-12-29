@@ -15,7 +15,7 @@ Nothing here has been run against Anthropic.
 
 import asyncio
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from time import monotonic
@@ -160,15 +160,26 @@ class AnthropicBillingConnector:
         )
 
     async def fetch(
-        self, sign_in: AnthropicBillingSignIn, *, month: str, scheduled: bool
+        self,
+        sign_in: AnthropicBillingSignIn,
+        *,
+        month: str,
+        scheduled: bool,
+        before_signing_in_again: Callable[[], Awaitable[None]],
     ) -> BillingConnectorStepResult:
-        """One month, whole or not at all. There's never anything to come back for."""
+        """One month, whole or not at all. There's never anything to come back for.
+
+        ``before_signing_in_again`` raises if the rule may no longer be used. Minutes can have
+        passed since the caller looked.
+        """
 
         seconds = self._scheduled_fetch_seconds if scheduled else self._fetch_seconds
         longest_wait = LONGEST_WAIT_SECONDS if scheduled else PERSON_WAIT_SECONDS
         try:
             async with asyncio.timeout(seconds):
-                figures = await self._month(sign_in, month, longest_wait)
+                figures = await self._month(
+                    sign_in, month, longest_wait, before_signing_in_again
+                )
         except TimeoutError:
             raise _took_too_long(seconds) from None
         content = template_csv(figures).encode()
@@ -187,7 +198,11 @@ class AnthropicBillingConnector:
         )
 
     async def _month(
-        self, sign_in: AnthropicBillingSignIn, month: str, longest_wait: float
+        self,
+        sign_in: AnthropicBillingSignIn,
+        month: str,
+        longest_wait: float,
+        before_signing_in_again: Callable[[], Awaitable[None]],
     ) -> MonthFigures:
         signed_in = await self._sign_in(sign_in)
         try:
@@ -195,6 +210,7 @@ class AnthropicBillingConnector:
         except UpstreamError as error:
             if error.details.get("statusCode") != 401 or not signed_in.ran_out():
                 raise
+        await before_signing_in_again()
         # Once more and no further. A rule whose tokens are too short would go on for ever.
         signed_in = await self._sign_in(sign_in)
         try:
