@@ -197,6 +197,7 @@ from mosaic_api.services.directory import Actor
 from mosaic_api.services.environments import load_environment_catalog
 from mosaic_api.services.model_access import (
     NO_SAVED_RUN,
+    RELEASED_WITHOUT_A_RUN,
     cost_center_intent,
     custom_grant_supported,
     denied_access_snapshot,
@@ -209,7 +210,10 @@ from mosaic_api.services.model_access import (
     leaves_callers,
     local_mutation_active,
     publication_lock,
+    release_if_held,
     safe_access_snapshot,
+    save_new_run,
+    save_release,
     taken_for_a_run,
 )
 from mosaic_api.services.policy_capabilities import (
@@ -2815,7 +2819,7 @@ class PublishingService:
             return await self._apply_locked(actor, target_id, plan_id, owner, authorize)
         except BaseException:
             self._active.discard(target_id)
-            await self._repository.release_publication_lock(actor.tenant_id, target_id, owner)
+            await release_if_held(self._repository, actor.tenant_id, target_id, owner)
             raise
 
     async def _apply_locked(
@@ -2930,7 +2934,7 @@ class PublishingService:
         run = self._claim(actor, publication, plan, owner)
         # If an operator released this lock meanwhile, stop before anything is saved.
         await self._assert_lock(publication, run)
-        await self._repository.save_publish_run(run)
+        await save_new_run(self._repository, run)
         await self._mark_applying(publication, run.id)
         resource = gateway.arm_resource()
         client = self._client_factory(resource)
@@ -2992,7 +2996,7 @@ class PublishingService:
             return await self._unpublish_locked(actor, target_id, plan_id, owner)
         except BaseException:
             self._active.discard(target_id)
-            await self._repository.release_publication_lock(actor.tenant_id, target_id, owner)
+            await release_if_held(self._repository, actor.tenant_id, target_id, owner)
             raise
 
     async def _unpublish_locked(
@@ -3027,7 +3031,7 @@ class PublishingService:
             )
         # If an operator released this lock meanwhile, stop before anything is saved.
         await self._assert_lock(publication, run)
-        await self._repository.save_publish_run(run)
+        await save_new_run(self._repository, run)
         await self._mark_applying(publication, run.id)
         self._spawn(self._run_unpublish(publication, gateway, plan, run))
         return run
@@ -4971,14 +4975,14 @@ class PublishingService:
         automated lock theft, lease expiry, or startup recovery.
         """
 
+        publication = await self._repository.get_publication(actor.tenant_id, target_id)
+        run = await self._repository.get_publish_run(actor.tenant_id, run_id)
+        # Read last. If it's still this lock, no later change is in what was just read.
         owner = await self._repository.get_publication_lock(actor.tenant_id, target_id)
         if owner != run_id:
             raise ConflictError("Recovery must name the exact run holding this publication's lock")
-        publication = await self._repository.get_publication(actor.tenant_id, target_id)
-        run = await self._repository.get_publish_run(actor.tenant_id, run_id)
-        if has_no_run(
-            run_id, run, "model", target_id, on_record=publication is not None
-        ):
+        on_record = publication is not None
+        if has_no_run(run_id, run, "model", target_id, on_record=on_record):
             unsaved = taken_for_a_run(run_id)
             diagnostic = PublishRun(
                 id=run_id,
@@ -4990,7 +4994,8 @@ class PublishingService:
                 actor_object_id=actor.object_id,
                 status=PublishRunStatus.INTERRUPTED,
                 errors=[
-                    NO_SAVED_RUN if unsaved else
+                    (RELEASED_WITHOUT_A_RUN if confirm_quiesced else NO_SAVED_RUN)
+                    if unsaved else
                     "Retained mutation or credential-read lock; process liveness is unknown. "
                     "No ARM apply was admitted. Confirm the original process is stopped before "
                     "releasing this lock."
@@ -5004,26 +5009,30 @@ class PublishingService:
                 raise ConflictError(
                     "This process still has an active writer. Stop it before attempting recovery."
                 )
-            if publication:
-                await self._repository.save_publication(
-                    publication.model_copy(
-                        update={
-                            "last_plan_id": None,
-                            "last_plan_digest": None,
-                            "updated_at": utc_now(),
-                        }
-                    ),
-                    self._audit(
-                        actor,
-                        "publication.unsavedRunRecovered" if unsaved
-                        else "publication.mutationRecovered",
-                        target_id,
-                    ),
-                )
             diagnostic.completed_at = utc_now()
-            await self._repository.save_publish_run(diagnostic)
-            await self._repository.release_publication_lock(actor.tenant_id, target_id, run_id)
-            return diagnostic
+            run = await save_release(self._repository, diagnostic)
+            if has_no_run(run_id, run, "model", target_id, on_record=on_record):
+                if publication:
+                    await self._repository.replace_published(
+                        publication.model_copy(
+                            update={
+                                "last_plan_id": None,
+                                "last_plan_digest": None,
+                                "updated_at": utc_now(),
+                            }
+                        ),
+                        self._audit(
+                            actor,
+                            "publication.unsavedRunRecovered" if unsaved
+                            else "publication.mutationRecovered",
+                            target_id,
+                        ),
+                        expected=publication,
+                    )
+                await release_if_held(self._repository, actor.tenant_id, target_id, run_id)
+                return run
+            # A run was saved after all, so it's recovered like any other.
+            publication = await self._repository.get_publication(actor.tenant_id, target_id)
         if (
             run is None
             or run.target != "model"

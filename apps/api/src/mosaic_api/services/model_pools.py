@@ -221,6 +221,7 @@ from mosaic_api.services.directory import Actor
 from mosaic_api.services.environments import load_environment_catalog
 from mosaic_api.services.model_access import (
     NO_SAVED_RUN,
+    RELEASED_WITHOUT_A_RUN,
     cost_center_intent,
     custom_grant_supported,
     effective_enforcement,
@@ -230,6 +231,9 @@ from mosaic_api.services.model_access import (
     local_mutation_active,
     model_api_offered,
     publication_lock,
+    release_if_held,
+    save_new_run,
+    save_release,
     taken_for_a_run,
 )
 from mosaic_api.services.policy_capabilities import (
@@ -4097,7 +4101,7 @@ class ModelPoolService:
             return await self._apply_locked(actor, pool_id, plan_id, owner, authorize)
         except BaseException:
             self._active.discard(pool_id)
-            await self._repository.release_publication_lock(actor.tenant_id, pool_id, owner)
+            await release_if_held(self._repository, actor.tenant_id, pool_id, owner)
             raise
 
     async def _apply_locked(
@@ -4150,7 +4154,7 @@ class ModelPoolService:
         run = self._claim(actor, pool, plan, owner)
         # If an operator released this lock meanwhile, stop before anything is saved.
         await self._assert_lock(pool, run)
-        await self._repository.save_publish_run(run)
+        await save_new_run(self._repository, run)
         await self._mark_applying(pool, run.id)
         if snapshot is None:
             self._spawn(self._run_apply(pool, gateway, client, plan, policy, desired, run))
@@ -5894,7 +5898,7 @@ class ModelPoolService:
             return await self._unpublish_locked(actor, pool_id, plan_id, owner)
         except BaseException:
             self._active.discard(pool_id)
-            await self._repository.release_publication_lock(actor.tenant_id, pool_id, owner)
+            await release_if_held(self._repository, actor.tenant_id, pool_id, owner)
             raise
 
     async def _unpublish_locked(
@@ -5920,7 +5924,7 @@ class ModelPoolService:
         run = self._claim(actor, pool, plan, owner)
         # If an operator released this lock meanwhile, stop before anything is saved.
         await self._assert_lock(pool, run)
-        await self._repository.save_publish_run(run)
+        await save_new_run(self._repository, run)
         await self._mark_applying(pool, run.id)
         self._spawn(self._run_unpublish(pool, gateway, plan, run))
         return run
@@ -6057,12 +6061,14 @@ class ModelPoolService:
         created is recorded as the pool's, so the next apply or an unpublish deals with it.
         """
 
+        pool = await self._repository.get_model_pool(actor.tenant_id, pool_id)
+        run = await self._repository.get_publish_run(actor.tenant_id, run_id)
+        # Read last. If it's still this lock, no later change is in what was just read.
         owner = await self._repository.get_publication_lock(actor.tenant_id, pool_id)
         if owner != run_id:
             raise ConflictError("Recovery must name the exact run holding this pool's lock")
-        pool = await self._repository.get_model_pool(actor.tenant_id, pool_id)
-        run = await self._repository.get_publish_run(actor.tenant_id, run_id)
-        if has_no_run(run_id, run, "pool", pool_id, on_record=pool is not None):
+        on_record = pool is not None
+        if has_no_run(run_id, run, "pool", pool_id, on_record=on_record):
             unsaved = taken_for_a_run(run_id)
             diagnostic = PublishRun(
                 id=run_id,
@@ -6075,7 +6081,8 @@ class ModelPoolService:
                 actor_object_id=actor.object_id,
                 status=PublishRunStatus.INTERRUPTED,
                 errors=[
-                    NO_SAVED_RUN if unsaved else
+                    (RELEASED_WITHOUT_A_RUN if confirm_quiesced else NO_SAVED_RUN)
+                    if unsaved else
                     "Retained mutation lock; process liveness is unknown. Confirm the original "
                     "process is stopped before releasing this lock."
                 ],
@@ -6086,26 +6093,30 @@ class ModelPoolService:
                 raise ConflictError("This process still has an active change to this pool")
             if unsaved and pool_id in self._active:
                 raise ConflictError("This process still has an active run for this pool")
-            if pool:
-                await self._repository.save_model_pool(
-                    pool.model_copy(
-                        update={
-                            "last_plan_id": None,
-                            "last_plan_digest": None,
-                            "updated_at": utc_now(),
-                        }
-                    ),
-                    self._audit(
-                        actor,
-                        "modelPool.unsavedRunRecovered" if unsaved
-                        else "modelPool.mutationRecovered",
-                        pool_id,
-                    ),
-                )
             diagnostic.completed_at = utc_now()
-            await self._repository.save_publish_run(diagnostic)
-            await self._repository.release_publication_lock(actor.tenant_id, pool_id, run_id)
-            return diagnostic
+            run = await save_release(self._repository, diagnostic)
+            if has_no_run(run_id, run, "pool", pool_id, on_record=on_record):
+                if pool:
+                    await self._repository.replace_published(
+                        pool.model_copy(
+                            update={
+                                "last_plan_id": None,
+                                "last_plan_digest": None,
+                                "updated_at": utc_now(),
+                            }
+                        ),
+                        self._audit(
+                            actor,
+                            "modelPool.unsavedRunRecovered" if unsaved
+                            else "modelPool.mutationRecovered",
+                            pool_id,
+                        ),
+                        expected=pool,
+                    )
+                await release_if_held(self._repository, actor.tenant_id, pool_id, run_id)
+                return run
+            # A run was saved after all, so it's recovered like any other.
+            pool = await self._repository.get_model_pool(actor.tenant_id, pool_id)
         if run is None or pool is None or run.target != "pool":
             raise ConflictError("The retained lock has no matching pool or run")
         if not confirm_quiesced:

@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import json
 from collections.abc import AsyncIterator, Iterable
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -74,11 +74,16 @@ def local_mutation_active(owner_id: str) -> bool:
     return owner_id in _LOCAL_MUTATIONS
 
 
-# What recovery says about a lock that an apply or an unpublish took and saved no run for.
+# What recovery says about a lock that an apply or an unpublish took and saved no run for, before
+# an operator confirms that its process has stopped. Until then it could still save one.
 NO_SAVED_RUN = (
-    "This lock was taken for an apply or an unpublish, and no run was saved for it. Nothing was "
-    "written to API Management. MOSAIC can't tell whether its process is still running. Confirm "
-    "that it has stopped before you release the lock."
+    "This lock was taken for an apply or an unpublish, and no run has been saved for it. Nothing "
+    "has been written to API Management yet. MOSAIC can't tell whether its process is still "
+    "running. Make sure that it has stopped, then ask again before you release the lock."
+)
+RELEASED_WITHOUT_A_RUN = (
+    "This apply or unpublish stopped before its run was saved. Nothing was written to API "
+    "Management. An operator confirmed that its process had stopped, to release its lock."
 )
 _RECORD_IDS = {"model": "publication_", "mcp": "mcpPublication_", "pool": "modelPool_"}
 
@@ -106,6 +111,46 @@ def has_no_run(
     if not taken_for_a_run(owner_id):
         return True
     return on_record or target_id.startswith(_RECORD_IDS[target])
+
+
+async def save_new_run(repository: GatewayRepository, run: PublishRun) -> None:
+    """Save a run before it changes anything, unless its lock has been released without one."""
+
+    if await repository.create_publish_run(run):
+        return
+    saved = await repository.get_publish_run(run.tenant_id, run.id)
+    if saved is not None and saved.plan_id:
+        # It's this run. Cosmos DB's client sends a save again if the first answer was a 503.
+        return
+    raise ConflictError(
+        "An operator released this lock before the run was saved, so nothing was changed. Review "
+        "a new plan to try again.",
+        details={"id": run.publication_id},
+    )
+
+
+async def save_release(repository: GatewayRepository, record: PublishRun) -> PublishRun:
+    """Put recovery's record where the run would be, and return what's there: only one can be.
+
+    Reading that there's no run isn't enough. The answer can be old, and the process can save its
+    run right after it.
+    """
+
+    if await repository.create_publish_run(record):
+        return record
+    saved = await repository.get_publish_run(record.tenant_id, record.id)
+    if saved is None:
+        raise ConflictError("A run was just saved for this lock. Ask about it again.")
+    return saved
+
+
+async def release_if_held(
+    repository: GatewayRepository, tenant_id: str, item_id: str, owner_id: str
+) -> None:
+    """Let go of a lock, unless its owner doesn't hold it any more."""
+
+    with suppress(ConflictError):
+        await repository.release_publication_lock(tenant_id, item_id, owner_id)
 
 
 def gateway_mutation_scope(gateway_id: str) -> str:

@@ -442,20 +442,35 @@ working for a while beside the new one.
 
 ### A lock whose run was never saved
 
-An apply or an unpublish takes the lock first, checks everything, and then saves its run. If its
-process stops in between, the lock's `ownerId` starts with `publishrun_`, but no run has that ID.
-Every later change to that model, MCP server or pool is then refused, even one that turns access off.
-The refusal names the publication as `id` and the lock's owner as `lockOwner`.
+An apply or an unpublish takes the lock first, checks everything, and then saves its run. Only after
+that does it write to API Management. If its process stops before the save, the lock's `ownerId`
+starts with `publishrun_`, but no run has that ID. Every later change to that model, MCP server or
+pool is then refused, even one that turns access off. The refusal names the publication as `id` and
+the lock's owner as `lockOwner`.
 
-Nothing was written to API Management, so there's no Azure operation to wait for. Send the same
-request as above, for an MCP server to `/mcp-publications/{id}/recover` and for a pool to
-`/model-pools/{id}/recover`. With `confirmQuiesced:false`, the answer says that no run was saved.
-[Make sure that the old process has stopped](#make-sure-that-the-old-process-has-stopped), then send
-`confirmQuiesced:true`:
+To release it:
+
+1. [Make sure that the old process has stopped](#make-sure-that-the-old-process-has-stopped).
+   Until then it could still save its run and go on.
+2. Send the request above with `confirmQuiesced:false`. For an MCP server, send it to
+   `/mcp-publications/{id}/recover`, and for a pool to `/model-pools/{id}/recover`.
+3. If the answer says that no run has been saved, nothing was written to API Management, so there's
+   no Azure operation to wait for. Send the request again with `confirmQuiesced:true`. If the answer
+   has a `planId`, the run was saved after all, and you recover it as described further up.
+
+What happens then:
 
 - The lock is released. For an MCP server, so is the lock that its gateway's MCP servers share.
-- Who can call it stays as it was. Review a new plan before you apply or unpublish again.
+- Who can call it stays as it was.
+- The next change has to name its plan, so review a new one. The earlier plan is refused for an apply
+  of an MCP server or a pool. For an apply of a model, and for any unpublish, it still runs if you
+  name it, but only if MOSAIC finds that it still matches.
 - On a self-hosted gateway you need no proof run and no report that the gateway is gone, and a
   24-hour wait doesn't start again.
 - It also works if the publication or pool has been removed since. Publishing it again under the same
   name would otherwise meet the old lock.
+
+MOSAIC settles it when it releases the lock, not when it looks. If a run turns out to be saved by
+then, it's recovered like any other run. If the old process was still running after all, it stops
+before it saves or writes anything. If somebody changed the publication in the meantime, the release
+is refused and nothing is overwritten.

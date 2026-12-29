@@ -15,7 +15,11 @@ from typing import Any, Literal
 import pytest
 from mosaic_api.domain import PublicationCreate, PublishRun, PublishRunStatus, new_id
 from mosaic_api.errors import ConflictError
-from mosaic_api.services.model_access import NO_SAVED_RUN, has_no_run
+from mosaic_api.services.model_access import (
+    NO_SAVED_RUN,
+    RELEASED_WITHOUT_A_RUN,
+    has_no_run,
+)
 from test_governed_lifecycle import ACTOR as MODEL_ACTOR
 from test_governed_lifecycle import Harness
 from test_governed_lifecycle import harness as managed_model
@@ -68,7 +72,8 @@ class Target:
     async def finish(self, change: str) -> PublishRun:
         run = await (await self.planned(change))()
         await self.service.wait_for_idle()
-        return self.repository.publish_runs[run.id]  # type: ignore[no-any-return]
+        ended: PublishRun = await self.repository.get_publish_run(self.actor.tenant_id, run.id)
+        return ended
 
     async def recover(self, owner: str, *, confirm: bool = True, by: Any = None) -> PublishRun:
         run: PublishRun = await (by or self.service).recover_interrupted(
@@ -106,7 +111,7 @@ async def dies_before_its_run_is_saved(
 
     start = await target.planned(change)
     with monkeypatch.context() as patched:
-        patched.setattr(target.repository, "save_publish_run", dies)
+        patched.setattr(target.repository, "create_publish_run", dies)
         patched.setattr(
             target.repository, "release_publication_lock", keeps_run_locks(target.repository)
         )
@@ -193,7 +198,7 @@ async def test_a_lock_whose_run_was_never_saved_can_be_released(
     released = await target.recover(owner)
     assert target.locks() == {}, "an MCP server's change holds its gateway's shared lock too"
     record = target.repository.publish_runs[owner]
-    assert record == released
+    assert record == released and record.errors == [RELEASED_WITHOUT_A_RUN]
     assert (record.target, record.publication_id) == (target.kind, target.id)
     assert (record.status, record.plan_id) == (PublishRunStatus.INTERRUPTED, "")
     assert record.completed_at and record.actor_object_id == target.actor.object_id
@@ -213,7 +218,7 @@ async def test_only_the_exact_owner_is_released_and_never_one_this_process_runs(
 ) -> None:
     await target.publish()
     start = await target.planned("apply")
-    reached, go_on, save = asyncio.Event(), asyncio.Event(), target.repository.save_publish_run
+    reached, go_on, save = asyncio.Event(), asyncio.Event(), target.repository.create_publish_run
 
     async def held(run: PublishRun) -> Any:
         reached.set()
@@ -221,7 +226,7 @@ async def test_only_the_exact_owner_is_released_and_never_one_this_process_runs(
         return await save(run)
 
     with monkeypatch.context() as patched:
-        patched.setattr(target.repository, "save_publish_run", held)
+        patched.setattr(target.repository, "create_publish_run", held)
         applying = asyncio.ensure_future(start())
         await asyncio.wait_for(reached.wait(), timeout=10)
         owner = await target.holder()
@@ -264,7 +269,8 @@ async def test_a_process_that_was_still_alive_stops_before_it_saves_anything(
     released = await target.recover(owner, by=other)
     before, runs = await target.stored(), set(target.repository.publish_runs)
     go_on.set()
-    with pytest.raises(ConflictError, match="no longer owned"):
+    # It says why it stopped, and not that there was no lock left to release.
+    with pytest.raises(ConflictError, match="write lock is no longer owned by this run"):
         await going
     await target.service.wait_for_idle()
 
