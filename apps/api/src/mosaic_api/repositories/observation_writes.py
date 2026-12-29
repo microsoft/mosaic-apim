@@ -12,6 +12,8 @@ from mosaic_api.domain import (
 )
 from mosaic_api.endpoint_readiness import readiness_freshness
 
+PUBLISHED_CHANGED = "This changed in the meantime and wasn't overwritten. Reload it and try again."
+
 # Fields authored by administrators must survive stale preflight/sync writes. Observation writes
 # still refresh every other field, which closes the existing race for names, labels, and now
 # environment classification.

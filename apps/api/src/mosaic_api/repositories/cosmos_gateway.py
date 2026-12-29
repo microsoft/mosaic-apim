@@ -28,7 +28,7 @@ from mosaic_api.governed_apis import GovernedApi
 from mosaic_api.model_pools import MODEL_POOL_ENTITY, ModelPool
 from mosaic_api.observed import ObservedEntity
 from mosaic_api.repositories.cosmos import CosmosRepositoryBase
-from mosaic_api.repositories.observation_writes import GATEWAY_AUTHORED_FIELDS
+from mosaic_api.repositories.observation_writes import GATEWAY_AUTHORED_FIELDS, PUBLISHED_CHANGED
 
 logger = structlog.get_logger()
 
@@ -587,6 +587,17 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
             conflict_message="The model pool changed; reload it and try again",
         )
 
+    async def replace_published(
+        self, record: Publication | McpPublication | ModelPool, audit_event: AuditEvent, *,
+        expected: Publication | McpPublication | ModelPool,
+    ) -> None:
+        if expected.etag is None:
+            raise ValueError("A conditional update needs the version that was read")
+        await self._mutate(
+            record.model_copy(update={"etag": expected.etag}), None, audit_event, "replace",
+            conflict_message=PUBLISHED_CHANGED,
+        )
+
     # Plans and runs are reconciliation records rather than administrator-authored intent, so they
     # live in the sync-operations container alongside gateway sync runs. See ADR 0002.
     async def save_publish_plan(self, plan: PublishPlan) -> PublishPlan:
@@ -600,6 +611,13 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
             return None
         plan = self._model(PublishPlan, item)
         return plan if plan.tenant_id == tenant_id else None
+
+    async def create_publish_run(self, run: PublishRun) -> bool:
+        try:
+            await self._sync.create_item(self._document(run))
+        except exceptions.CosmosResourceExistsError:
+            return False
+        return True
 
     async def save_publish_run(self, run: PublishRun) -> PublishRun:
         await self._sync.upsert_item(self._document(run))

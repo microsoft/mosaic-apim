@@ -414,7 +414,8 @@ POST /api/v1/publications/{id}/recover
 {"runId":"<exact-owner-id>","confirmQuiesced":false}
 ```
 
-Before submitting `confirmQuiesced:true`, the operator must stop the original worker and confirm
+Before submitting `confirmQuiesced:true`, the operator must
+[stop the original worker](#make-sure-that-the-old-process-has-stopped) and confirm
 that **every ARM operation it submitted has reached a terminal state**. Do not infer this from a
 restart, elapsed time, or an `interrupted` status. Confirmed recovery establishes denial where
 needed, preserves ownership, and releases the lock only after durable recovery results. Refetch
@@ -422,3 +423,58 @@ the publication afterward and review a fresh plan; failure to establish safe sta
 unknown/locked. This is not an automatic retry, and the UI never sends that confirmation.
 Recovery leaves the run `interrupted`, so a run that was already notified as interrupted isn't
 notified again.
+
+### Make sure that the old process has stopped
+
+The process is the copy of MOSAIC's API that was making the change. MOSAIC can't see whether it's
+still running. To be sure, stop the API yourself:
+
+1. Let any other apply or unpublish finish first, because stopping the API interrupts those too. The
+   console and the portal don't work while it's stopped.
+2. In the Azure portal, open the API's web app, the one with `-api-` in its name, and select **Stop**.
+   Do the same for every other copy that uses the same MOSAIC data, such as a deployment slot or an
+   API that somebody runs on their own computer.
+3. Check that each one shows as stopped, and leave it stopped for a few minutes.
+4. Start the API again.
+
+A restart, a new deployment or a long wait isn't enough on its own, because an old copy can keep
+working for a while beside the new one.
+
+### A lock whose run was never saved
+
+An apply or an unpublish takes the lock first, checks everything, and then saves its run. Only after
+that does it write to API Management. If its process stops before the save, the lock's `ownerId`
+starts with `publishrun_`, but no run has that ID. Every later change to that model, MCP server or
+pool is then refused, even one that turns access off. The refusal names the publication as `id` and
+the lock's owner as `lockOwner`.
+
+To release it:
+
+1. [Make sure that the old process has stopped](#make-sure-that-the-old-process-has-stopped).
+   Until then it could still save its run and go on.
+2. Send the request above with `confirmQuiesced:false`. For an MCP server, send it to
+   `/mcp-publications/{id}/recover`, and for a pool to `/model-pools/{id}/recover`.
+3. If the answer says that no run has been saved, nothing was written to API Management, so there's
+   no Azure operation to wait for. Send the request again with `confirmQuiesced:true`. If the answer
+   has a `planId`, the run was saved after all, and you recover it as described further up.
+
+What happens then:
+
+- The lock is released. For an MCP server, so is the lock that its gateway's MCP servers share.
+- Who can call it stays as it was.
+- The next change has to name its plan, so review a new one. The earlier plan is refused for an apply
+  of an MCP server or a pool. For an apply of a model, and for any unpublish, it still runs if you
+  name it, but only if MOSAIC finds that it still matches.
+- On a self-hosted gateway you need no proof run and no report that the gateway is gone, and a
+  24-hour wait doesn't start again.
+- It also works if the publication or pool has been removed since. Publishing it again under the same
+  name would otherwise meet the old lock.
+
+MOSAIC settles it when it releases the lock, not when it looks:
+
+- If a run turns out to be saved by then, the release is refused and nothing changes. Ask again with
+  `confirmQuiesced:false`. The answer now shows the run. Once its Azure operations have ended, you
+  recover it as a saved run.
+- If the old process was still running after all, it stops before it saves or writes anything.
+- If somebody changed the publication in the meantime, the release is refused and nothing is
+  overwritten.
