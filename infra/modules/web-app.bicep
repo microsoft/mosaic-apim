@@ -6,11 +6,12 @@ param containerPort int
 param healthCheckPath string
 param azdServiceName string
 param appSettings array = []
+param optionalAppSettings array = []
 param corsAllowedOrigins array = []
 param tags object = {}
 param userAssignedIdentityResourceIds array = []
 
-var siteAppSettings = concat(appSettings, [
+var siteAppSettings = concat(appSettings, optionalAppSettings, [
   {
     name: 'WEBSITES_PORT'
     value: string(containerPort)

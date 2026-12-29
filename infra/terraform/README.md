@@ -90,7 +90,8 @@ terraform -chdir=infra\terraform output -json deployment
 
 Use the generated `mosaic.auto.tfvars.json` for infrastructure options such as
 `app_service_plan_sku`, `app_service_location`, `apim_sku_name`, `tags`, `localhost_origins`,
-`teams_workflow_allowed_hosts`, and `mcp_discovery_timeout_seconds`. `location` defaults to
+`teams_workflow_allowed_hosts`, `billing_federation_audience`, and
+`mcp_discovery_timeout_seconds`. `location` defaults to
 `eastus2`. This first Terraform reference leaves private Teams bot hosting/authentication
 disabled; Graph email/shared Teams setup and external integrations remain separate.
 

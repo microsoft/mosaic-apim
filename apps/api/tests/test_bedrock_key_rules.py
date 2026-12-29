@@ -305,7 +305,7 @@ class Chaos(World):
         role = self.random.choice((ROLE, OTHER_ROLE))
         await self.pricing.create_billing_connection(ACTOR, BillingConnectionCreate.model_validate({
             "name": "AWS costs", "provider": "aws", "pricingCloud": "aws", "awsRoleArn": role,
-            "awsAudience": "api://AzureADTokenExchange", "awsRegion": "us-east-1",
+            "awsAudience": "api://contoso-billing", "awsRegion": "us-east-1",
             "awsCurBucket": "contoso-cur", "awsCurPrefix": "cur", "awsExportName": "mosaic",
             "costNoticeAcknowledged": True,
         }))

@@ -271,6 +271,38 @@ Provider operations and access checks can incur object-read, query, storage, and
   token. Arbitrary/private download hosts are refused. Configure an export for the selected
   observation month; MOSAIC does not create it or silently substitute ActualCost/retail prices.
 
+**Signing in to AWS or Google without a stored key**
+
+MOSAIC's API can sign in with its own Azure identity. It asks Microsoft Entra for a short-lived token,
+and AWS or Google checks that token and gives back a short-lived one of its own. Nothing is stored. This
+is the way to choose for a schedule, because a stored token expires. It has been tested only against
+stand-ins, not yet with a real AWS or Google account.
+
+1. Register an application in Microsoft Entra ID. It's only a name that both sides agree on, so it needs no
+   secret, no certificate and no permissions. Under **Expose an API**, accept the suggested application
+   ID URI, `api://<application ID>`. Check that the application is listed under **Enterprise applications**.
+   One registration can serve AWS and Google.
+2. Set `MOSAIC_BILLING_FEDERATION_AUDIENCE` on MOSAIC's API to that URI. With azd, run
+   `azd env set MOSAIC_BILLING_FEDERATION_AUDIENCE api://<application ID>` and provision. With Terraform, set
+   `billing_federation_audience`. A value typed only into the web app's settings is removed the next time
+   you provision.
+3. Have AWS or Google accept that audience, and only MOSAIC's identity: the object ID of the API's managed
+   identity. The next two sections say where. If your tenant gives version 2 tokens, the audience in the
+   token is the application ID alone, without `api://`.
+
+MOSAIC checks the setting each time it signs in:
+
+- **Empty:** it doesn't sign in this way. **Check access** and a fetch stop and name the setting. A connection
+  with a stored credential still uses that.
+- **Not an application ID URI**, or `api://AzureADTokenExchange` in any Azure cloud: refused. A token for
+  that one could be used to sign in to Entra itself, so MOSAIC doesn't read bills with it.
+
+The token goes only to the provider's own sign-in address, which is fixed in MOSAIC, and no redirect is
+followed.
+
+If MOSAIC's API runs in Azure Government, both this sign-in and the billing data cross between Azure
+Government and commercial AWS or Google. Check that your rules allow it. It hasn't been tested from there.
+
 **AWS**
 
 - Use a role that only reads billing data. MOSAIC refuses one that makes keys for a Bedrock endpoint
@@ -280,8 +312,9 @@ Provider operations and access checks can incur object-read, query, storage, and
   month and reads every referenced object rather than double-counting export reruns.
 - The default auth path exchanges a short-lived Entra OIDC token for STS
   `AssumeRoleWithWebIdentity`; configure the AWS OIDC provider and role trust for the API
-  identity's actual issuer, audience and subject. `awsAudience` defaults to
-  `api://AzureADTokenExchange`. This is not an implicit AWS ambient credential chain or a
+  identity's actual issuer, audience and subject. The audience is the connection's **OIDC Audience**
+  (`awsAudience`) if it has one, and otherwise `MOSAIC_BILLING_FEDERATION_AUDIENCE`. The same rules apply to
+  both, and there's no other default. This is not an implicit AWS ambient credential chain or a
   runtime Bedrock key. `awsExternalId` is not supported by direct
   `AssumeRoleWithWebIdentity`; that combination is rejected. External-ID trust requires signed
   `AssumeRole`, which the built-in connector does not perform. For that trust model, obtain
@@ -316,12 +349,20 @@ Provider operations and access checks can incur object-read, query, storage, and
   administrator or data-editor permissions. OAuth must permit `jobs.insert` (the `bigquery` or
   `cloud-platform` scope); the narrower `bigquery.readonly` OAuth scope cannot submit these jobs.
   Dataset/table read-only enforcement comes from IAM, not that unsupported job-submission scope.
-- Prefer Workload Identity Federation via `gcpWorkloadIdentityAudience`, optionally
-  `gcpServiceAccountEmail` for impersonation. Establish the external identity trust and the
+- Prefer Workload Identity Federation. Two names are involved, and they aren't the same:
+  - **Workload Identity Audience** (`gcpWorkloadIdentityAudience`) is Google's name for the identity
+    provider you made there. It starts with `//iam.googleapis.com/projects/`. MOSAIC sends it only to Google.
+  - `MOSAIC_BILLING_FEDERATION_AUDIENCE` is what MOSAIC asks Entra for a token for. List it under the
+    provider's allowed audiences in Google.
+- Optionally give `gcpServiceAccountEmail` for impersonation. Establish the external identity trust and the
   narrowly scoped service-account impersonation permissions yourself. Alternatives are vault
   `service_account` JSON or supported `external_account` JSON. The latter uses an embedded
   `subject_token` or the API's Entra credential; arbitrary Google ADC file/URL/executable
   `credential_source` providers are not implemented. A stored subject token expires.
+- MOSAIC signs in only at `sts.googleapis.com`, `iamcredentials.googleapis.com` and
+  `oauth2.googleapis.com`. It never takes an address from a stored file. If a file names another one,
+  including a regional one, MOSAIC refuses the file before it sends anything. The files Google gives
+  you today name the right ones. A file and its connection also have to name the same service account.
 - Check access reads table/schema and performs a dry run. Acquisition uses parameterized usage
   bounds and a deterministic job ID with polling/pagination. A view must expose the nested fields
   referenced by the query (`service`, `sku`, `usage`, `location`, `resource`, `price`, `invoice`,

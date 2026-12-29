@@ -21,7 +21,6 @@ from mosaic_api.billing_pricing import (
 from mosaic_api.errors import UpstreamAuthorizationError, ValidationError
 from mosaic_api.integrations.billing_aws import (
     COST_EXPLORER_UNSUPPORTED_NOTE,
-    DEFAULT_AWS_OIDC_AUDIENCE,
     AwsBillingConnector,
     AwsSessionCredentials,
     BillingIngestionEngine,
@@ -33,6 +32,7 @@ from mosaic_api.integrations.parquet_cur import write_parquet_table
 from mosaic_api.services.billing_ingestion import BillingPayloadTooLargeError
 
 TENANT = "tenant-aws-billing"
+FEDERATION_AUDIENCE = "api://contoso-billing-reader"
 FIXED_NOW = datetime(2026, 10, 15, 12, 30, 0, tzinfo=UTC)
 
 
@@ -75,7 +75,7 @@ def _aws_connection(
     export_name: str | None = "bedrock-cur",
     region: str | None = "us-east-1",
     external_id: str | None = None,
-    audience: str | None = None,
+    audience: str | None = FEDERATION_AUDIENCE,
 ) -> BillingConnection:
     return BillingConnection(
         id="conn-aws-1",
@@ -181,6 +181,7 @@ async def test_sts_assume_role_with_web_identity_and_sigv4_headers() -> None:
     connector = AwsBillingConnector(
         azure_credential=entra_cred,
         client=client,
+        federation_audience=FEDERATION_AUDIENCE,
         clock=_clock,
     )
     conn = _aws_connection(audience=None)
@@ -189,8 +190,8 @@ async def test_sts_assume_role_with_web_identity_and_sigv4_headers() -> None:
     assert check.status == "ready"
     assert check.supported_source_months == ["2026-09"]
 
-    # Verify Entra OIDC audience defaulted to api://AzureADTokenExchange/.default
-    assert entra_cred.requested_scopes == [(f"{DEFAULT_AWS_OIDC_AUDIENCE}/.default",)]
+    # A connection without an audience of its own uses the deployment's
+    assert entra_cred.requested_scopes == [(f"{FEDERATION_AUDIENCE}/.default",)]
 
     # Verify STS AssumeRoleWithWebIdentity form payload
     assert len(sts_requests) == 1
