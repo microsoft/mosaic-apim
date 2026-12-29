@@ -652,8 +652,10 @@ returned owner, including a retained metadata-mutation owner where applicable. D
 with `confirmQuiesced:false` does not release the lock. Only an operator who stopped the original
 worker and confirmed every submitted ARM operation terminal may attest `confirmQuiesced:true`.
 Confirmed recovery may deliberately deny access; failed safe-state establishment remains
-unknown/locked. Refetch the publication and review a fresh plan before restoring access. The same
-ownership boundary applies to [pools](model-pools.md#publishing-and-ownership) and
+unknown/locked. A lock
+[whose run was never saved](access.md#a-lock-whose-run-was-never-saved) wrote nothing, so releasing
+it leaves access as it was. Refetch the publication and review a fresh plan before restoring access.
+The same ownership boundary applies to [pools](model-pools.md#publishing-and-ownership) and
 [MCP publications](publish-mcp-servers.md); never infer ownership from a resource's name.
 
 An image from before [ADR 0038](adr/0038-cost-center-attribution.md) refuses to load cost-center

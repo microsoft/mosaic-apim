@@ -180,17 +180,19 @@ async def test_recovering_a_run_never_stops_later_notifications(
     assert {key: repository.events[key] for key in notified} == notified
 
 
-@pytest.mark.parametrize("publication", ["gone", "stillThere"])
-async def test_a_released_change_lock_is_not_an_apply_to_recover(
-    interrupted: Interrupted, publication: str
+@pytest.mark.parametrize(("publication", "owner"), [
+    ("gone", "mutation_1"), ("stillThere", "mutation_1"), ("stillThere", "publishrun_1"),
+])
+async def test_a_released_lock_without_a_run_is_not_an_apply_to_recover(
+    interrupted: Interrupted, publication: str, owner: str
 ) -> None:
     """Nothing was applied and the lock is free again, so there's nothing to tell anybody."""
 
     target = await interrupted.publish() if publication == "stillThere" else "gone"
     tenant = interrupted.actor.tenant_id
     interrupted.runs.clear()
-    await interrupted.service._repository.acquire_publication_lock(tenant, target, "mutation_1")
-    run = await interrupted.release(target, "mutation_1")
+    await interrupted.service._repository.acquire_publication_lock(tenant, target, owner)
+    run = await interrupted.release(target, owner)
     assert run.status == PublishRunStatus.INTERRUPTED and run.id in interrupted.runs
     repository = InMemoryNotificationRepository()
     syncs = {"sync": GatewaySyncRun(

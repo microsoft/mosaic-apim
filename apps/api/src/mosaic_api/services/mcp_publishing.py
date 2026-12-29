@@ -126,13 +126,20 @@ from mosaic_api.services.cost_centers import load_book
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.environments import load_environment_catalog
 from mosaic_api.services.model_access import (
+    NO_SAVED_RUN,
+    RELEASED_WITHOUT_A_RUN,
     cost_center_intent,
     custom_grant_supported,
     effective_enforcement,
     entitlement_intent_digest,
     environment_guard,
+    has_no_run,
     local_mutation_active,
     publication_lock,
+    release_if_held,
+    save_new_run,
+    save_release,
+    taken_for_a_run,
 )
 from mosaic_api.services.policy_capabilities import pooled_limit_policies, refresh_policy_gateway
 from mosaic_api.services.publishing import _KIND_NOUNS as _KIND_NOUNS
@@ -886,8 +893,10 @@ class McpPublishingService:
         except BaseException:
             self._active.discard(publication_id)
             if publication is not None:
-                await self._release_metadata_lock(publication, owner)
-            await self._repository.release_publication_lock(actor.tenant_id, publication_id, owner)
+                await release_if_held(
+                    self._repository, actor.tenant_id, self._metadata_lock_id(publication), owner
+                )
+            await release_if_held(self._repository, actor.tenant_id, publication_id, owner)
             raise
 
     async def _apply_locked(
@@ -969,7 +978,9 @@ class McpPublishingService:
                 "review the new changes before applying."
             )
         run = self._claim(actor, publication, plan, owner)
-        await self._repository.save_publish_run(run)
+        # If an operator released this lock meanwhile, stop before anything is saved.
+        await self._assert_lock(publication, run)
+        await save_new_run(self._repository, run)
         await self._mark_applying(publication, run.id)
         resource = gateway.arm_resource()
         self._spawn(self._run_apply(
@@ -1102,15 +1113,19 @@ class McpPublishingService:
                     publication, self._client_factory(gateway.arm_resource()),
                     await require_runtime(self._repository, gateway, publication.runtime_target),
                 )
-            await self._repository.save_publish_run(run)
+            # If an operator released this lock meanwhile, stop before anything is saved.
+            await self._assert_lock(publication, run)
+            await save_new_run(self._repository, run)
             await self._mark_applying(publication, run.id)
             self._spawn(self._run_unpublish(publication, gateway, plan, run))
             return run
         except BaseException:
             self._active.discard(publication_id)
             if publication is not None:
-                await self._release_metadata_lock(publication, owner)
-            await self._repository.release_publication_lock(actor.tenant_id, publication_id, owner)
+                await release_if_held(
+                    self._repository, actor.tenant_id, self._metadata_lock_id(publication), owner
+                )
+            await release_if_held(self._repository, actor.tenant_id, publication_id, owner)
             raise
 
     async def list_runs(self, actor: Actor, publication_id: str) -> list[PublishRun]:
@@ -1130,12 +1145,14 @@ class McpPublishingService:
     async def recover_interrupted(
         self, actor: Actor, publication_id: str, *, run_id: str, confirm_quiesced: bool
     ) -> PublishRun:
+        publication = await self._repository.get_mcp_publication(actor.tenant_id, publication_id)
+        run = await self._repository.get_publish_run(actor.tenant_id, run_id)
+        # Read last. If it's still this lock, no later change is in what was just read.
         owner = await self._repository.get_publication_lock(actor.tenant_id, publication_id)
         if owner != run_id:
             raise ConflictError("Recovery must name the exact run holding this publication's lock")
-        publication = await self._repository.get_mcp_publication(actor.tenant_id, publication_id)
-        run = await self._repository.get_publish_run(actor.tenant_id, run_id)
-        if run is None and run_id.startswith("mutation_"):
+        if has_no_run(run_id, run, "mcp", publication_id, on_record=publication is not None):
+            unsaved = taken_for_a_run(run_id)
             diagnostic = PublishRun(
                 id=run_id,
                 tenant_id=actor.tenant_id,
@@ -1147,6 +1164,8 @@ class McpPublishingService:
                 actor_object_id=actor.object_id,
                 status=PublishRunStatus.INTERRUPTED,
                 errors=[
+                    (RELEASED_WITHOUT_A_RUN if confirm_quiesced else NO_SAVED_RUN)
+                    if unsaved else
                     "Retained mutation lock; process liveness is unknown. Confirm the original "
                     "process is stopped before releasing this lock."
                 ],
@@ -1155,8 +1174,12 @@ class McpPublishingService:
                 return diagnostic
             if local_mutation_active(run_id):
                 raise ConflictError("This process still has an active desired-state mutation")
+            if unsaved and publication_id in self._active:
+                raise ConflictError("This process still has an active writer.")
+            diagnostic.completed_at = utc_now()
+            run = await save_release(self._repository, diagnostic)
             if publication:
-                await self._repository.save_mcp_publication(
+                await self._repository.replace_published(
                     publication.model_copy(
                         update={
                             "last_plan_id": None,
@@ -1164,12 +1187,21 @@ class McpPublishingService:
                             "updated_at": utc_now(),
                         }
                     ),
-                    self._audit(actor, "mcpPublication.mutationRecovered", publication_id),
+                    self._audit(
+                        actor,
+                        "mcpPublication.unsavedRunRecovered" if unsaved
+                        else "mcpPublication.mutationRecovered",
+                        publication_id,
+                    ),
+                    expected=publication,
                 )
-            diagnostic.completed_at = utc_now()
-            await self._repository.save_publish_run(diagnostic)
-            await self._repository.release_publication_lock(actor.tenant_id, publication_id, run_id)
-            return diagnostic
+                # Every MCP server of the gateway waits for this one. A publication whose record is
+                # gone never got as far as taking it, because removing a record needs the lock.
+                await release_if_held(
+                    self._repository, actor.tenant_id, self._metadata_lock_id(publication), run_id
+                )
+            await release_if_held(self._repository, actor.tenant_id, publication_id, run_id)
+            return run
         if (
             run is None or publication is None or run.target != "mcp"
             or run.publication_id != publication_id or run.gateway_id != publication.gateway_id

@@ -21,7 +21,11 @@ from mosaic_api.errors import ConflictError
 from mosaic_api.governed_apis import GovernedApi
 from mosaic_api.model_pools import ModelPool
 from mosaic_api.observed import ObservedEntity
-from mosaic_api.repositories.observation_writes import GATEWAY_AUTHORED_FIELDS, merge_observation
+from mosaic_api.repositories.observation_writes import (
+    GATEWAY_AUTHORED_FIELDS,
+    PUBLISHED_CHANGED,
+    merge_observation,
+)
 
 OBSERVATION_WRITE_ATTEMPTS = 3
 
@@ -478,6 +482,19 @@ class InMemoryGatewayRepository:
         self.model_pools.pop(pool.id, None)
         self.audit_events[audit_event.id] = audit_event
 
+    async def replace_published(
+        self, record: Publication | McpPublication | ModelPool, audit_event: AuditEvent, *,
+        expected: Publication | McpPublication | ModelPool,
+    ) -> None:
+        records: dict[str, Any] = (
+            self.publications if isinstance(record, Publication)
+            else self.mcp_publications if isinstance(record, McpPublication) else self.model_pools
+        )
+        if records.get(record.id) != expected:
+            raise ConflictError(PUBLISHED_CHANGED)
+        records[record.id] = record
+        self.audit_events[audit_event.id] = audit_event
+
     async def save_publish_plan(self, plan: PublishPlan) -> PublishPlan:
         self.publish_plans[plan.id] = plan.model_copy(deep=True)
         return plan
@@ -485,6 +502,12 @@ class InMemoryGatewayRepository:
     async def get_publish_plan(self, tenant_id: str, plan_id: str) -> PublishPlan | None:
         plan = self.publish_plans.get(plan_id)
         return plan if plan and plan.tenant_id == tenant_id else None
+
+    async def create_publish_run(self, run: PublishRun) -> bool:
+        if run.id in self.publish_runs:
+            return False
+        await self.save_publish_run(run)
+        return True
 
     async def save_publish_run(self, run: PublishRun) -> PublishRun:
         self.publish_runs[run.id] = run.model_copy(deep=True)
