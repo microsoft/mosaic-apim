@@ -169,8 +169,9 @@ as the script, with the same code, and the file they make goes through the same 
 - Entra is asked only for an application ID URI, and never for its own token-exchange audience. Both are checked when a
   connection is saved and again before Entra is asked. A token for Azure's own services would work there, for whoever
   received it.
-- A rule is for billing or for gateways. Each side refuses the other's when it's saved, under one lease, and a connection
-  checks again before each sign-in. A gateway with the billing rule could manage the organization.
+- A rule is for billing or for gateways. Each side refuses the other's when it's saved, and a connection checks again
+  before each sign-in. A gateway with the billing rule could manage the organization. Both sides hold one lease, and
+  renew it right before the save. If the look took longer than the lease, nothing is saved.
 - What Anthropic answers to a failed sign-in is never repeated, because it could quote the request.
 
 **The identity is the API's system-assigned one**, for a person's fetch and for the schedule, because both use the same
@@ -180,11 +181,16 @@ connector object. A user-assigned identity on the same App Service isn't used, b
 in the same record type would stop an earlier version from listing any connection. The console shipped before this lists
 those connections and has no form for this one, so a separate address keeps it from showing one that it can't edit. The
 schedule's own state is in the new record too. A fetched month is stored exactly as an uploaded one is, so an earlier
-version reads it.
+version reads it. A connection keeps its organization and workspace, or a month it fetched would pass for another
+workspace's.
 
 **A time limit, and one fetch at a time.** App Service ends a request after 230 seconds, and the script may wait longer
 than that for one page. A person's fetch gets 150 seconds, with waits of at most 15. When they run out, it fails with
-nothing saved. A scheduled fetch gets 15 minutes. A token that runs out during a fetch is replaced once.
+nothing saved. A scheduled fetch gets 15 minutes, and waits as long as the script does. A token that runs out during a
+fetch is replaced once.
+
+**Azure Government gets a notice, not a refusal.** The API knows that it runs there from the address of its own database,
+and **Check access** then says that the sign-in and the reports go outside it.
 
 **Day 8 by default.** Anthropic can correct a month for about seven days after it ends. The cloud connections keep day 3.
 

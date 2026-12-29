@@ -11,7 +11,8 @@ import inspect
 import json
 import logging
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from functools import partial
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -30,21 +31,28 @@ from mosaic_api.billing_pricing import (
     BillingConnection,
     BillingRunTriggerRequest,
 )
+from mosaic_api.clouds import runs_in_government
 from mosaic_api.config import AuthMode, Environment, RepositoryBackend, Settings
-from mosaic_api.domain import AuditEvent, ModelEndpointUpdate, new_id
+from mosaic_api.domain import AuditEvent, ModelEndpointUpdate, new_id, utc_now
 from mosaic_api.errors import ConflictError, NotFoundError, UpstreamError, ValidationError
 from mosaic_api.integrations import billing_anthropic, billing_anthropic_connection
-from mosaic_api.integrations.billing_anthropic import read_month, template_csv
+from mosaic_api.integrations.billing_anthropic import (
+    LONGEST_WAIT_SECONDS,
+    read_month,
+    template_csv,
+)
 from mosaic_api.integrations.billing_anthropic_connection import (
     FETCH_SECONDS,
-    LONGEST_WAIT_SECONDS,
+    GOVERNMENT_NOTICE,
+    PERSON_WAIT_SECONDS,
     AnthropicBillingConnector,
 )
 from mosaic_api.main import create_app
 from mosaic_api.repositories import InMemoryPricingRepository
 from mosaic_api.repositories.cosmos_pricing import CosmosPricingRepository
+from mosaic_api.services import anthropic_billing, anthropic_rules
 from mosaic_api.services.anthropic_billing import FETCH_BUSY
-from mosaic_api.services.anthropic_rules import billing_connection_with_rule
+from mosaic_api.services.anthropic_rules import RULE_SCOPE, billing_connection_with_rule
 from mosaic_api.services.billing_scheduler import BillingPricingScheduler
 from mosaic_api.services.pricing import PricingService
 from pydantic import ValidationError as SchemaError
@@ -52,7 +60,7 @@ from structlog.testing import capture_logs
 from test_anthropic_billing import MONTH, TOKEN, WORKSPACE, Reports
 from test_anthropic_federation import AUDIENCE, ORGANIZATION, _create, _federation
 from test_key_endpoints import ACTOR, KeyWorld
-from test_model_access_repositories import Cosmos
+from test_model_access_repositories import Container, Cosmos
 
 RULE, ENTRA_TOKEN = "fdrl_01Billing", "eyJ-fictional-entra-token"
 SIGN_IN = AnthropicBillingSignIn(
@@ -112,7 +120,7 @@ class Organization(Reports):
 class World:
     """MOSAIC with one keyless-capable endpoint service, a billing service and its schedule."""
 
-    def __init__(self, **limits: float) -> None:
+    def __init__(self, **limits: Any) -> None:
         self.now = datetime(2026, 12, 9, 5, 0, tzinfo=UTC)
         self.anthropic, self.entra = Organization(), Entra()
         self.anthropic.add(tokens={"output_tokens": 1_000_000}, cents={"output_tokens": "2000"})
@@ -164,6 +172,12 @@ class World:
 @pytest.fixture
 def world() -> World:
     return World()
+
+
+@pytest.fixture
+def both_sides(world: World) -> World:
+    world.keys.service._billing_rule_user = partial(billing_connection_with_rule, world.repository)
+    return world
 
 
 @pytest.fixture
@@ -242,6 +256,21 @@ async def test_a_refused_sign_in_is_not_repeated_or_quoted(world: World, status:
     )
     assert "Authentication failed" not in said
     assert (len(world.anthropic.sign_ins), world.anthropic.asked) == (1, [])
+
+
+@pytest.mark.parametrize(
+    "number", [ENTRA_TOKEN, f"req_{TOKEN}", "req_1 and more", "req_" + "1" * 65]
+)
+@pytest.mark.parametrize("refused", ["answers", "first"])
+async def test_only_a_request_id_is_repeated_as_one(
+    world: World, refused: str, number: str
+) -> None:
+    setattr(world.anthropic, refused, [httpx.Response(403, headers={"request-id": number})])
+    with pytest.raises(UpstreamError) as raised:
+        await world.connector.fetch(SIGN_IN, month=MONTH, scheduled=False)
+    said = f"{raised.value} {raised.value.details}"
+    assert "Anthropic answered 403" in said
+    assert ("request ID" in said, number in said) == (False, False)
 
 
 @pytest.mark.parametrize(
@@ -337,11 +366,14 @@ async def test_a_token_refused_before_its_time_is_not_replaced(
 
 def test_a_persons_fetch_ends_well_before_the_host_ends_the_request() -> None:
     assert FETCH_SECONDS <= 230 - 60
-    assert LONGEST_WAIT_SECONDS <= FETCH_SECONDS / 10
+    assert PERSON_WAIT_SECONDS <= FETCH_SECONDS / 10
 
 
+@pytest.mark.parametrize(
+    ("scheduled", "longest"), [(False, PERSON_WAIT_SECONDS), (True, LONGEST_WAIT_SECONDS)]
+)
 async def test_a_wait_anthropic_asks_for_is_cut_short(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, monkeypatch: pytest.MonkeyPatch, scheduled: bool, longest: float
 ) -> None:
     waited: list[float] = []
 
@@ -349,9 +381,10 @@ async def test_a_wait_anthropic_asks_for_is_cut_short(
         waited.append(seconds)
 
     monkeypatch.setattr(billing_anthropic, "asyncio", SimpleNamespace(sleep=sleep))
-    world.anthropic.first = [httpx.Response(429, headers={"retry-after": "600"})]
-    await world.connector.fetch(SIGN_IN, month=MONTH, scheduled=False)
-    assert waited == [LONGEST_WAIT_SECONDS]
+    world.anthropic.first = [httpx.Response(429, headers={"retry-after": "600"})] * 3
+    await world.connector.fetch(SIGN_IN, month=MONTH, scheduled=scheduled)
+    assert waited == [longest] * 3
+    assert longest == (60 if scheduled else 15)
 
 
 async def test_a_fetch_that_runs_out_of_time_leaves_nothing_behind() -> None:
@@ -465,6 +498,60 @@ async def test_a_check_is_kept_and_says_what_the_token_is(world: World) -> None:
     assert (changed.status, changed.status_message, changed.checked_at) == ("untested", None, None)
 
 
+@pytest.mark.parametrize(
+    "other", [{"workspaceId": "wrkspc_01Other"}, {"organizationId": ORGANIZATION[:-1] + "9"}]
+)
+async def test_a_connection_stays_with_its_workspace(world: World, other: dict[str, str]) -> None:
+    connection = await world.connect()
+    await world.fetch(connection.id)
+    before = await world.billing.get(ACTOR, connection.id)
+
+    async def change(sign_in: dict[str, str]) -> AnthropicBillingConnectionView:
+        body = {"name": "New", "signIn": {**SIGN_IN.model_dump(by_alias=True), **sign_in}}
+        update = AnthropicBillingConnectionUpdate.model_validate(body)
+        return await world.billing.update(ACTOR, connection.id, update)
+
+    with pytest.raises(ValidationError, match="Add a new connection for another one"):
+        await change(other)
+    assert await world.billing.get(ACTOR, connection.id) == before
+    # How it signs in to the same workspace can change.
+    changed = await change({"ruleId": "fdrl_01Newer", "entraAudience": "api://another"})
+    assert (changed.name, changed.sign_in.rule_id, changed.sign_in.entra_audience) == (
+        "New", "fdrl_01Newer", "api://another"
+    )
+
+
+async def test_in_azure_government_a_check_says_where_it_goes() -> None:
+    world = World(in_government=True)
+    connection = await world.connect()
+    assert (await world.billing.check(ACTOR, connection.id)).warnings == [GOVERNMENT_NOTICE]
+    # Also when it fails, and nothing is refused because of it.
+    world.anthropic.answers = [_refusal(401)]
+    result = await world.billing.check(ACTOR, connection.id)
+    assert (result.status, result.warnings) == ("failed", [GOVERNMENT_NOTICE])
+    assert (await world.fetch(connection.id)).status == "readyForReview"
+
+
+@pytest.mark.parametrize(
+    ("database", "government"),
+    [
+        ("https://mosaic.documents.azure.us:443/", True),
+        ("https://MOSAIC.Documents.Azure.US", True),
+        ("https://mosaic.documents.azure.com:443/", False),
+        ("https://mosaic.documents.azure.us.example.com", False),
+        ("https://localhost:8081", False),
+        (None, False),
+    ],
+)
+def test_the_api_knows_its_cloud_from_its_own_database(
+    database: str | None, government: bool
+) -> None:
+    assert runs_in_government(database) is government
+    with _app(["Admin"], cosmos_endpoint=database) as client:
+        connector = client.app.state.pricing_service.anthropic_billing._connector
+        assert connector.in_government is government
+
+
 async def test_a_workspace_without_figures_passes_with_a_warning(world: World) -> None:
     world.anthropic.rows = {"usage": [], "cost": []}
     result = await world.connector.check(SIGN_IN)
@@ -576,12 +663,8 @@ async def test_a_connection_refuses_a_rule_that_gateways_use(world: World) -> No
     assert (world.entra.asked, world.anthropic.sign_ins) == ([], [])
 
 
-async def test_an_endpoint_refuses_a_rule_that_billing_uses(world: World) -> None:
-    async def user(tenant_id: str, rule_id: str) -> str | None:
-        return await billing_connection_with_rule(world.repository, tenant_id, rule_id)
-
-    world.keys.service._billing_rule_user = user
-    service = world.keys.service
+async def test_an_endpoint_refuses_a_rule_that_billing_uses(both_sides: World) -> None:
+    world, service = both_sides, both_sides.keys.service
     kept = await service.register(ACTOR, _create(_federation(ruleId="fdrl_01Gateways")))
     await world.connect()
     with pytest.raises(ConflictError, match="The billing connection Claude signs in with this"):
@@ -596,10 +679,74 @@ async def test_an_endpoint_refuses_a_rule_that_billing_uses(world: World) -> Non
         await service.update(ACTOR, kept.id, change)
 
 
+def _run_out(world: World) -> None:
+    key = (ACTOR.tenant_id, RULE_SCOPE)
+    owner, _ = world.gateways.scope_leases[key]
+    world.gateways.scope_leases[key] = (owner, utc_now() - timedelta(seconds=1))
+
+
+async def test_a_connection_saves_nothing_once_its_lease_ran_out(
+    both_sides: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, service = both_sides, both_sides.keys.service
+    look = anthropic_billing.endpoint_with_rule
+
+    async def slow(*asked: Any) -> str | None:
+        found = await look(*asked)
+        monkeypatch.setattr(anthropic_billing, "endpoint_with_rule", look)
+        _run_out(world)
+        await service.register(ACTOR, _create(_federation(ruleId=RULE)))
+        return found
+
+    monkeypatch.setattr(anthropic_billing, "endpoint_with_rule", slow)
+    with pytest.raises(ConflictError, match="This took too long"):
+        await world.connect()
+    assert world.repository.anthropic_billing_connections == {}
+    assert len(await service.list_endpoints(ACTOR)) == 1
+
+
+@pytest.mark.parametrize("environment", [None, "production"])
+async def test_an_endpoint_saves_nothing_once_its_lease_ran_out(
+    both_sides: World, environment: str | None
+) -> None:
+    world, service = both_sides, both_sides.keys.service
+    look = service._billing_rule_user
+
+    async def slow(*asked: Any) -> str | None:
+        found = await look(*asked)
+        _run_out(world)
+        await world.connect()
+        return found
+
+    service._billing_rule_user = slow
+    with pytest.raises(ConflictError, match="This took too long"):
+        await service.register(ACTOR, _create(_federation(ruleId=RULE), environment=environment))
+    assert await service.list_endpoints(ACTOR) == []
+    assert len(world.repository.anthropic_billing_connections) == 1
+
+
+async def test_a_save_is_given_up_before_its_lease_runs_out(
+    both_sides: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert anthropic_rules.LEASED_WRITE_SECONDS < 60
+
+    async def never(*_: Any, **__: Any) -> None:
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(anthropic_rules, "LEASED_WRITE_SECONDS", 0.05)
+    monkeypatch.setattr(both_sides.repository, "create_billing_connection", never)
+    monkeypatch.setattr(both_sides.keys.endpoint_repository, "create_endpoint", never)
+    async with asyncio.timeout(5):
+        with pytest.raises(UpstreamError, match="couldn't tell whether this was saved"):
+            await both_sides.connect()
+        with pytest.raises(UpstreamError, match="couldn't tell whether this was saved"):
+            await both_sides.keys.service.register(ACTOR, _create(_federation(ruleId=RULE)))
+
+
 # -- who may do it --------------------------------------------------------------------------------
 
 
-def _app(roles: list[str]) -> TestClient:
+def _app(roles: list[str], **settings: Any) -> TestClient:
     return TestClient(
         create_app(
             Settings(
@@ -608,6 +755,7 @@ def _app(roles: list[str]) -> TestClient:
                 repository_backend=RepositoryBackend.MEMORY,
                 tenant_id=ACTOR.tenant_id,
                 local_roles=roles,
+                **settings,
             )
         )
     )
@@ -669,6 +817,59 @@ def test_the_routes_keep_to_their_own_tenant_and_kind() -> None:
         assert (renamed.json()["name"], renamed.json()["signIn"]) == ("New", mine["signIn"])
         assert client.delete(mine_path, headers=current).status_code == 409
         assert client.delete(mine_path).status_code == 204
+
+
+class QuotedContainer(Container):
+    """Keeps versions as Cosmos DB does, with the quotes in them."""
+
+    def _quote(self) -> None:
+        for item in self.items.values():
+            item["_etag"] = '"' + item["_etag"].strip('"') + '"'
+
+    async def create_item(self, body: dict[str, Any]) -> dict[str, Any]:
+        document = await super().create_item(body)
+        self._quote()
+        return document
+
+    async def execute_item_batch(self, **options: Any) -> list[dict[str, Any]]:
+        done = await super().execute_item_batch(**options)
+        self._quote()
+        return done
+
+
+@pytest.mark.parametrize("kind", ["anthropic-connections", "connections"])
+def test_a_version_can_be_sent_back_as_it_was_read(kind: str) -> None:
+    cosmos = Cosmos()
+    cosmos.containers["desired"] = QuotedContainer()
+    repository = CosmosPricingRepository(
+        cast(CosmosClient, cosmos), "db", "desired", "audit", owns_client=False
+    )
+    with _app(["Admin"]) as client:
+        pricing = client.app.state.pricing_service
+        pricing._repository = pricing.anthropic_billing._repository = repository
+        body = BODY if kind == "anthropic-connections" else {
+            "name": "Azure", "provider": "azure", "pricingCloud": "azure",
+            "azureScope": f"/subscriptions/{ORGANIZATION}",
+        }
+        path = f"/api/v1/pricing/billing/{kind}"
+        made = client.post(path, json=body)
+        assert made.status_code == 201, made.text
+        path, first = f"{path}/{made.json()['id']}", made.json()["version"]
+        assert first.startswith('"') and first.endswith('"')
+
+        named = client.patch(path, json={"name": "Second", "version": first})
+        assert named.status_code == 200, named.text
+        second = named.json()["version"]
+        for stale in ({"json": {"name": "x", "version": first}},
+                      {"json": {"name": "x"}, "headers": {"If-Match": first}}):
+            assert client.patch(path, **stale).status_code == 409
+        again = client.patch(path, json={"name": "Third"}, headers={"If-Match": second})
+        assert again.status_code == 200, again.text
+        third = again.json()["version"]
+        # As the console sends it.
+        assert client.delete(path, params={"version": second}).status_code == 409
+        assert client.delete(path, params={"version": third}).status_code == 204
+        assert client.get(path).status_code == 404
 
 
 def test_a_person_and_the_schedule_sign_in_as_the_same_identity() -> None:

@@ -10,7 +10,7 @@ Key Vault, where it keeps an API key an administrator gave it (ADR 0021).
 import asyncio
 import re
 from collections.abc import Awaitable, Callable, Sequence
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from itertools import count
@@ -175,7 +175,7 @@ from mosaic_api.repositories import (
     GatewayRepository,
     ModelEndpointRepository,
 )
-from mosaic_api.services.anthropic_rules import RULE_BUSY, RULE_SCOPE
+from mosaic_api.services.anthropic_rules import Saving, rule_lease
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.environments import load_environment_catalog
 from mosaic_api.services.model_access import (
@@ -1157,9 +1157,7 @@ class ModelEndpointService:
         """Register the Anthropic API with the settings a gateway signs in with instead of a key."""
 
         name = request.name or ANTHROPIC_LABEL
-        async with scope_lease(
-            self._gateways, actor.tenant_id, RULE_SCOPE, busy_message=RULE_BUSY
-        ):
+        async with rule_lease(self._gateways, actor.tenant_id) as saving:
             await self._refuse_billing_rule(actor.tenant_id, federation)
             return await self._register_keyless(
                 actor,
@@ -1175,6 +1173,7 @@ class ModelEndpointService:
                     anthropic=stored_settings(request.anthropic),
                 ),
                 federation.gateways,
+                saving,
             )
 
     async def _refuse_billing_rule(self, tenant_id: str, federation: AnthropicFederation) -> None:
@@ -1225,10 +1224,12 @@ class ModelEndpointService:
         request: ModelEndpointCreate,
         named: ModelEndpoint,
         gateways: Sequence[CoveredGateway],
+        saving: Saving = nullcontext,
     ) -> ModelEndpoint:
         """Save an endpoint only its ticked gateways can sign in to, with what was asked for it.
 
         There is no secret to store or read, and nothing to check until a gateway makes a call.
+        ``saving`` goes around the save, for a caller whose lease has to hold until it's done.
         """
 
         try:
@@ -1250,13 +1251,15 @@ class ModelEndpointService:
         await self._require_seen_identities(endpoint, gateways)
         endpoint = await self._apply_preflight(endpoint)
         if request.environment is None:
-            return await self._save_keyed(actor, endpoint, None)
+            async with saving():
+                return await self._save_keyed(actor, endpoint, None)
         async with scope_lease(self._gateways, actor.tenant_id, ENVIRONMENTS_SCOPE):
             catalog = await load_environment_catalog(self._environments, actor.tenant_id)
             _validate_environment_key(
                 {environment.key for environment in catalog.environments}, request.environment
             )
-            return await self._save_keyed(actor, endpoint, None)
+            async with saving():
+                return await self._save_keyed(actor, endpoint, None)
 
     @staticmethod
     def _sign_in_words(endpoint: ModelEndpoint) -> SignInWords:

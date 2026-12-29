@@ -255,6 +255,11 @@ ask or once a month. It keeps no key. It's off until you set it up, and
 Whoever can run code as MOSAIC's API in Azure could get that token too. If that's more than you want to allow, use the
 upload.
 
+> **If MOSAIC's API runs in Azure Government, this leaves it.** The sign-in and the two reports go to Anthropic, a
+> commercial service outside Azure Government. What MOSAIC sends is a Microsoft Entra token, the connection's IDs and the
+> month it asks for, never a prompt. This hasn't been tested from there. **Check access** says so too. Register the issuer
+> with the [Azure Government address](model-endpoints.md#sign-in-to-anthropic-without-a-key).
+
 It has been tested only against stand-ins for Anthropic and Microsoft Entra. **There's no page for it in the console
 yet**, so for now an administrator sets it up through MOSAIC's API.
 
@@ -299,7 +304,7 @@ az webapp identity show --resource-group <resource group> --name <API app> --que
 | --- | --- |
 | Check access | `POST .../anthropic-connections/<id>/check`. It signs in, asks each report for one row, and warns if the token lasts over an hour |
 | Fetch a month | `POST .../anthropic-connections/<id>/runs`, with `{"sourceMonth": "<YYYY-MM>"}` or nothing for the last complete month |
-| Change or remove it | `PATCH` or `DELETE .../anthropic-connections/<id>`. Months it fetched stay. **Removing it doesn't archive the rule** |
+| Change or remove it | `PATCH` or `DELETE .../anthropic-connections/<id>`. The organization and the workspace can't change: add a new connection for another one. Months it fetched stay. **Removing it doesn't archive the rule** |
 
 A fetched month appears in **Billing data** as a draft, with the same review, exclusions and comparison as an uploaded
 file. Nothing is published until you publish it.
@@ -308,7 +313,8 @@ file. Nothing is published until you publish it.
   sign in with, and an endpoint whose rule a connection uses. It checks again each time before it signs in. It can't see
   a rule that something else uses.
 - **A token is used for one check or one fetch.** It stays in memory and is never stored, logged or shown. If it runs
-  out during a fetch, MOSAIC signs in once more, and then gives up.
+  out during a fetch, MOSAIC signs in once more and starts both reports again, and then gives up. So a month that takes
+  longer to read than a token lasts can't be fetched. Give the rule a longer token lifetime if that happens.
 - **A fetch is whole or nothing.** One you ask for has 150 seconds, because App Service ends a request after 230. A
   scheduled one has 15 minutes. A connection runs one fetch at a time.
 - **The schedule is off until you turn it on.** It fetches on day 8, because Anthropic can correct a month for about

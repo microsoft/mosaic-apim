@@ -30,6 +30,7 @@ from mosaic_api.azure_connections_api import azure_connections_router
 from mosaic_api.bedrock_keys_api import bedrock_keys_router
 from mosaic_api.billing_pricing import BillingConnector
 from mosaic_api.budgets_api import budgets_router, portal_budgets_router
+from mosaic_api.clouds import runs_in_government
 from mosaic_api.config import AuthMode, Environment, RepositoryBackend, Settings, get_settings
 from mosaic_api.cost_center_contacts_api import change_requests_router, contacts_router
 from mosaic_api.cost_center_delegation_api import delegation_router
@@ -963,7 +964,9 @@ def create_app(
             billing_connectors=billing_connectors,
             # The same identity for a person's fetch and for the schedule: the API's own.
             anthropic_billing=AnthropicBillingConnector(
-                http=feature_http_client, credential=credential
+                http=feature_http_client,
+                credential=credential,
+                in_government=runs_in_government(str(app_settings.cosmos_endpoint or "")),
             ),
             secret_store=management_vault_writer,
             secret_reader=management_vault_reader,

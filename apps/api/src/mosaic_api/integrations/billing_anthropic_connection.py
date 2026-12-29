@@ -37,10 +37,12 @@ from mosaic_api.domain import utc_now
 from mosaic_api.errors import UpstreamAuthorizationError, UpstreamError, ValidationError
 from mosaic_api.integrations.anthropic_federation import TOKEN_URL, exchange_fields
 from mosaic_api.integrations.billing_anthropic import (
+    LONGEST_WAIT_SECONDS,
     MonthFigures,
     has_figures,
     read_month,
     reports_nothing,
+    request_id,
     settles_on,
     template_csv,
 )
@@ -49,7 +51,7 @@ from mosaic_api.integrations.mcp.credentials import EntraTokenProvider
 
 ADMIN_SCOPE = "org:admin"
 # The API's host ends a request after 230 seconds, and what was fetched still has to be saved.
-FETCH_SECONDS, LONGEST_WAIT_SECONDS = 150, 15
+FETCH_SECONDS, PERSON_WAIT_SECONDS = 150, 15
 CHECK_SECONDS = 60
 # Nobody waits for a scheduled fetch, but the next connection's does.
 SCHEDULED_FETCH_SECONDS = 900
@@ -57,7 +59,6 @@ _LONG_TOKEN_SECONDS = 3600
 
 _APPLICATION_ID_URI = re.compile(r"api://[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 _SCOPES = re.compile(r"[a-z_]{1,40}:[a-z_]{1,40}( [a-z_]{1,40}:[a-z_]{1,40}){0,9}")
-_REQUEST_ID = re.compile(r"req_[A-Za-z0-9]{1,64}")
 
 _REFUSED = (
     "Anthropic never says why. The authentication history in the Claude Console does. If it says "
@@ -69,6 +70,10 @@ _SIGN_IN_HINTS = {
     401: _REFUSED,
     429: "It's getting too many requests. Try again in a few minutes.",
 }
+GOVERNMENT_NOTICE = (
+    "MOSAIC's API runs in Azure Government, and Anthropic doesn't. The sign-in and the two reports "
+    "go to a commercial service outside it. MOSAIC hasn't been tested from there."
+)
 _REPORT_HINTS = {
     401: "It refused the token it had just given MOSAIC.",
     403: (
@@ -103,6 +108,7 @@ class AnthropicBillingConnector:
         http: httpx.AsyncClient,
         credential: AsyncTokenCredential,
         clock: Callable[[], datetime] = utc_now,
+        in_government: bool = False,
         fetch_seconds: float = FETCH_SECONDS,
         scheduled_fetch_seconds: float = SCHEDULED_FETCH_SECONDS,
         check_seconds: float = CHECK_SECONDS,
@@ -110,6 +116,7 @@ class AnthropicBillingConnector:
         self._http = http
         self._entra = EntraTokenProvider(credential)
         self._clock = clock
+        self.in_government = in_government
         self._fetch_seconds = fetch_seconds
         self._scheduled_fetch_seconds = scheduled_fetch_seconds
         self._check_seconds = check_seconds
@@ -126,7 +133,7 @@ class AnthropicBillingConnector:
                     signed_in.token,
                     workspace_id=sign_in.workspace_id,
                     month=month,
-                    longest_wait=LONGEST_WAIT_SECONDS,
+                    longest_wait=PERSON_WAIT_SECONDS,
                     hints=_REPORT_HINTS,
                 )
         except TimeoutError:
@@ -158,9 +165,10 @@ class AnthropicBillingConnector:
         """One month, whole or not at all. There's never anything to come back for."""
 
         seconds = self._scheduled_fetch_seconds if scheduled else self._fetch_seconds
+        longest_wait = LONGEST_WAIT_SECONDS if scheduled else PERSON_WAIT_SECONDS
         try:
             async with asyncio.timeout(seconds):
-                figures = await self._month(sign_in, month)
+                figures = await self._month(sign_in, month, longest_wait)
         except TimeoutError:
             raise _took_too_long(seconds) from None
         content = template_csv(figures).encode()
@@ -178,17 +186,19 @@ class AnthropicBillingConnector:
             warnings=warnings,
         )
 
-    async def _month(self, sign_in: AnthropicBillingSignIn, month: str) -> MonthFigures:
+    async def _month(
+        self, sign_in: AnthropicBillingSignIn, month: str, longest_wait: float
+    ) -> MonthFigures:
         signed_in = await self._sign_in(sign_in)
         try:
-            return await self._read(signed_in, sign_in, month)
+            return await self._read(signed_in, sign_in, month, longest_wait)
         except UpstreamError as error:
             if error.details.get("statusCode") != 401 or not signed_in.ran_out():
                 raise
         # Once more and no further. A rule whose tokens are too short would go on for ever.
         signed_in = await self._sign_in(sign_in)
         try:
-            return await self._read(signed_in, sign_in, month)
+            return await self._read(signed_in, sign_in, month, longest_wait)
         except UpstreamError as error:
             if error.details.get("statusCode") != 401:
                 raise
@@ -199,14 +209,18 @@ class AnthropicBillingConnector:
             ) from None
 
     async def _read(
-        self, signed_in: _SignedIn, sign_in: AnthropicBillingSignIn, month: str
+        self,
+        signed_in: _SignedIn,
+        sign_in: AnthropicBillingSignIn,
+        month: str,
+        longest_wait: float,
     ) -> MonthFigures:
         return await read_month(
             self._http,
             signed_in.token,
             workspace_id=sign_in.workspace_id,
             month=month,
-            longest_wait=LONGEST_WAIT_SECONDS,
+            longest_wait=longest_wait,
             hints=_REPORT_HINTS,
         )
 
@@ -247,10 +261,11 @@ class AnthropicBillingConnector:
 def _sign_in_refused(reply: httpx.Response) -> UpstreamError:
     # Not the body, which can repeat part of the request.
     status = reply.status_code
-    said = [f"Anthropic answered {status} when MOSAIC signed in.", _SIGN_IN_HINTS.get(status, "")]
-    number = reply.headers.get("request-id", "")
-    if _REQUEST_ID.fullmatch(number):
-        said.append(f"Its request ID is {number}.")
+    said = [
+        f"Anthropic answered {status} when MOSAIC signed in.",
+        _SIGN_IN_HINTS.get(status, ""),
+        request_id(reply),
+    ]
     return UpstreamError(" ".join(filter(None, said)), details={"signInStatusCode": status})
 
 

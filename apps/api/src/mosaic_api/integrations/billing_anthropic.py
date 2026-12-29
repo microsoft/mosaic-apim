@@ -13,6 +13,7 @@ read 28 December 2026.
 import asyncio
 import csv
 import io
+import re
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -41,7 +42,8 @@ _DIMENSIONS = ("model", "service_tier", "context_window", "inference_geo", "spee
 _PAGE_ROWS, _MOST_PAGES = 1000, 100
 # A page's cursor expires when Anthropic refreshes the figures, and reading starts again.
 _READS = 3
-_WAITS, _LONGEST_WAIT_SECONDS = 3, 60
+_WAITS, LONGEST_WAIT_SECONDS = 3, 60
+_REQUEST_ID = re.compile(r"req_[A-Za-z0-9]{1,64}")
 
 _FIRST_DAY = date(2026, 1, 1)
 # The API reference says a month's figures can change until about this long after it ends. The guide
@@ -174,7 +176,7 @@ async def has_figures(
     *,
     workspace_id: str,
     month: str,
-    longest_wait: float = _LONGEST_WAIT_SECONDS,
+    longest_wait: float = LONGEST_WAIT_SECONDS,
     hints: Mapping[int, str] | None = None,
 ) -> bool:
     """Ask for one row of each report. It raises when the credential can't read them."""
@@ -195,7 +197,7 @@ async def read_month(
     *,
     workspace_id: str,
     month: str,
-    longest_wait: float = _LONGEST_WAIT_SECONDS,
+    longest_wait: float = LONGEST_WAIT_SECONDS,
     hints: Mapping[int, str] | None = None,
 ) -> MonthFigures:
     """Read a complete month of one workspace, or say why its figures can't be used.
@@ -313,9 +315,7 @@ async def _get(
     if status != 200:
         # Not the body, which can repeat part of a request.
         hint = caller.hints.get(status, "")
-        said = [f"Anthropic answered {status} to the {report} report.", hint]
-        if number := reply.headers.get("request-id"):
-            said.append(f"Its request ID is {number}.")
+        said = [f"Anthropic answered {status} to the {report} report.", hint, request_id(reply)]
         raise UpstreamError(" ".join(filter(None, said)), details={"statusCode": status})
     try:
         page = reply.json()
@@ -324,6 +324,13 @@ async def _get(
     if not isinstance(page, Mapping):
         raise _unreadable(report)
     return page
+
+
+def request_id(reply: httpx.Response) -> str:
+    """Says Anthropic's own number for a request, if it's one. Records keep it, so nothing else."""
+
+    number = reply.headers.get("request-id", "")
+    return f"Its request ID is {number}." if _REQUEST_ID.fullmatch(number) else ""
 
 
 def _unreadable(report: str) -> UpstreamError:

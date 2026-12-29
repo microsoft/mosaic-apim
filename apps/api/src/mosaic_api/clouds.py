@@ -136,6 +136,16 @@ def is_azure_service_host(url: str | None) -> bool:
     return any(host == item or host.endswith(f".{item}") for item in _SERVICE_DOMAINS)
 
 
+def runs_in_government(cosmos_endpoint: str | None) -> bool:
+    """Whether MOSAIC's API runs in Azure Government, which the address of its own database says."""
+
+    try:
+        host = (urlsplit(cosmos_endpoint or "").hostname or "").casefold().rstrip(".")
+    except ValueError:
+        return False
+    return host.endswith(".documents.azure.us")
+
+
 def cloud_qualified_key(value: str, cloud: AzureCloud) -> str:
     """Preserve existing commercial IDs while isolating otherwise identical sovereign targets."""
 

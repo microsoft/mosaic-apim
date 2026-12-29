@@ -22,12 +22,16 @@ from mosaic_api.billing_pricing import (
     BillingConnectorStepResult,
     BillingSchedule,
     anthropic_billing_connection_view,
+    same_version,
 )
 from mosaic_api.domain import AuditEvent, new_id
 from mosaic_api.errors import ConflictError, DomainError, NotFoundError, ValidationError
-from mosaic_api.integrations.billing_anthropic_connection import AnthropicBillingConnector
+from mosaic_api.integrations.billing_anthropic_connection import (
+    GOVERNMENT_NOTICE,
+    AnthropicBillingConnector,
+)
 from mosaic_api.repositories import GatewayRepository, ModelEndpointRepository, PricingRepository
-from mosaic_api.services.anthropic_rules import RULE_BUSY, RULE_SCOPE, endpoint_with_rule
+from mosaic_api.services.anthropic_rules import endpoint_with_rule, rule_lease
 from mosaic_api.services.billing_leases import (
     DEFAULT_BILLING_LEASE_SECONDS,
     LeaseRenewer,
@@ -130,6 +134,15 @@ class AnthropicBillingService:
                 update=request.schedule.model_dump(by_alias=False, exclude_unset=True)
             )
         sign_in = request.sign_in or current.sign_in
+        if (sign_in.organization_id, sign_in.workspace_id) != (
+            current.sign_in.organization_id, current.sign_in.workspace_id
+        ):
+            # A month it fetched would then pass for the new workspace's.
+            raise ValidationError(
+                "A connection stays with its organization and workspace, because the months it "
+                "fetched are that workspace's. Add a new connection for another one.",
+                details={"field": "signIn.workspaceId"},
+            )
         if sign_in != current.sign_in:
             # The last check was of other settings.
             changes |= {
@@ -160,8 +173,10 @@ class AnthropicBillingService:
                 status="failed", message=error.summary, details=error.details
             )
         checked_at = self._clock()
+        notices = [GOVERNMENT_NOTICE] if self._connector and self._connector.in_government else []
         result = result.model_copy(
             update={
+                "warnings": [*notices, *result.warnings],
                 "connection_id": connection.id,
                 "scope_summary": f"Workspace {connection.sign_in.workspace_id}",
                 "checked_at": checked_at,
@@ -236,18 +251,19 @@ class AnthropicBillingService:
     ) -> AsyncIterator[None]:
         """Around a save, so no endpoint takes the rule in between."""
 
-        async with scope_lease(self._gateways, tenant_id, RULE_SCOPE, busy_message=RULE_BUSY):
+        async with rule_lease(self._gateways, tenant_id) as saving:
             if problem := await self._shared_rule(tenant_id, sign_in):
                 raise ConflictError(
                     problem, details={"field": "signIn.ruleId", "reason": "ruleInUse"}
                 )
-            yield
+            async with saving():
+                yield
 
     async def _require_version(
         self, actor: Actor, connection_id: str, version: str | None
     ) -> AnthropicBillingConnection:
         current = await self.require(actor, connection_id)
-        if version is not None and version != current.etag:
+        if version is not None and not same_version(version, current.etag):
             raise ConflictError(_CHANGED, details={"id": connection_id})
         return current
 

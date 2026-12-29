@@ -51,6 +51,7 @@ from mosaic_api.billing_pricing import (
     billing_run_detail_view,
     billing_run_summary_view,
     parse_source_month,
+    same_version,
     validate_source_month,
 )
 from mosaic_api.domain import (
@@ -1744,7 +1745,7 @@ class PricingService:
             raise NotFoundError(
                 "Billing connection was not found", details={"id": connection_id}
             )
-        if request.version is not None and request.version != current.etag:
+        if request.version is not None and not same_version(request.version, current.etag):
             raise ConflictError(
                 "The billing connection changed; reload it and try again",
                 details={"id": connection_id},
@@ -1913,7 +1914,7 @@ class PricingService:
             raise NotFoundError(
                 "Billing connection was not found", details={"id": connection_id}
             )
-        if version is not None and version != current.etag:
+        if version is not None and not same_version(version, current.etag):
             raise ConflictError(
                 "The billing connection changed; reload it and try again",
                 details={"id": connection_id},

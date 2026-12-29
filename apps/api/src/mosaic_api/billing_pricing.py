@@ -628,6 +628,12 @@ def billing_connection_view(connection: BillingConnection) -> BillingConnectionV
     )
 
 
+def same_version(given: str, stored: str | None) -> bool:
+    """Whether a caller means the stored version. Cosmos DB's has quotes, which a route may drop."""
+
+    return given.strip().strip('"') == (stored or "").strip('"')
+
+
 # Anthropic can change a month's figures for about a week after it ends.
 ANTHROPIC_SCHEDULE_DAY = 8
 
