@@ -58,11 +58,17 @@ bound to the latest run, because any later apply may have sent the runtime an al
 MOSAIC checks this before it claims the run, so a refusal leaves nothing to recover.
 
 What counts is when the proof was measured, not when its report is recorded. MOSAIC refuses a report
-measured before the publication's last run ended, whether that run succeeded or not. A run that was
-cut off has no end on record, and nothing marks one whose process died. So its report is compared
-with the last progress MOSAIC saved, and allows only recovering that run, which refuses every call
-and enables nobody. Refusing every report until the run is closed would leave no way to close it,
-because recovery needs a proof too. After recovery, unpublishing needs another proof.
+measured before the publication's last run ended, whether that run succeeded or not.
+
+A fence is also bound to the end that was on record for that run when the report was recorded. A run
+saves its result before its end, and nothing marks one whose process died. Ending a run, or
+recovering it, records a new end. So a proof recorded before that can't allow an unpublish after it.
+Until the run is over, its report is compared with the last progress MOSAIC saved, which includes
+what a failed recovery saved.
+
+Such a proof does allow recovering the run, which refuses every call and enables nobody. Refusing
+every report until the run is over would leave no way to end one that was cut off, because recovery
+needs a proof too. After recovery, unpublishing needs another one.
 
 ## Consequences
 

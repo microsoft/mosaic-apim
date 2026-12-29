@@ -187,13 +187,14 @@ under their name. MOSAIC refuses a report that:
   you start proving again.
 - **Unpublish.** A gateway that has lost contact with Azure keeps serving its last configuration. In
   the [proof run](e2e/self-hosted-proof.md) it served a revoked caller for as long as it was cut off.
-  So disable the grants, apply, then run `--stage fence` with the token of someone whose grant you
-  disabled. Only the grant lookup's own refusal counts: a spent quota or a blocked budget can lift by
-  itself. Unpublish within an hour of that run. Any apply in between voids it, even one that fails. If
-  the runtime no longer exists, [report it as gone](#if-the-runtime-is-gone) instead.
+  So disable the grants, apply, wait until that has finished, then run `--stage fence` with the token of
+  someone whose grant you disabled. Only the grant lookup's own refusal counts: a spent quota or a
+  blocked budget can lift by itself. Unpublish within an hour of that run. Any apply in between voids
+  it, even one that fails. If the runtime no longer exists,
+  [report it as gone](#if-the-runtime-is-gone) instead.
 - **Recover a run that was cut off.** An operator needs a `--stage fence` proof for this too. Make it once
   the old process has stopped. It allows the recovery and nothing else, because MOSAIC can't tell when
-  that run stopped. Before you unpublish, make another.
+  that run stopped. Before you unpublish, make another one after the recovery.
 
 An apply still needs MOSAIC's write access to API Management and a service-level policy this profile
 supports, even when it only closes the API. If you can't apply, stop the runtime in your cluster.

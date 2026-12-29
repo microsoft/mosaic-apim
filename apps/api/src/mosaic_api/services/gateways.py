@@ -551,11 +551,9 @@ class GatewayService:
         )
         if publication is None:
             raise NotFoundError("The publication isn't on this self-hosted gateway.")
-        last_run = (
-            await self._repository.get_publish_run(actor.tenant_id, publication.last_run_id)
-            if publication.last_run_id else None
+        record = await evidence_record(
+            self._repository, runtime, publication, payload, actor.object_id
         )
-        record = evidence_record(runtime, publication, last_run, payload, actor.object_id)
         return await self._repository.add_self_hosted_evidence(
             record, self._audit(actor, "gateway.runtimeEvidenceRecorded", runtime.id)
         )

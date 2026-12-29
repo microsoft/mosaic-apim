@@ -773,55 +773,64 @@ async def missing_evidence(
     return missing_checks(evidence, scope, required, rules=rules, limits=limits)
 
 
-def teardown_scope(publication: Publication | McpPublication, runtime: SelfHostedGateway) -> str:
-    """What a fence covers: this runtime as the latest apply left it.
+async def last_run_of(
+    repo: GatewayRepository, publication: Publication | McpPublication
+) -> PublishRun | None:
+    """The last apply or unpublish of a publication, whether or not it succeeded."""
+
+    if publication.last_run_id is None:
+        return None
+    return await repo.get_publish_run(publication.tenant_id, publication.last_run_id)
+
+
+def teardown_scope(
+    publication: Publication | McpPublication, runtime: SelfHostedGateway,
+    last_run: PublishRun | None,
+) -> str:
+    """What a fence covers: this runtime as the latest run left it.
 
     Any later apply, even one that failed, may have sent the runtime an allow it still holds. So
     a fence stands only until the next run, and cleanup after one needs a new measurement.
 
-    A fence recorded while that run has no end covers only recovering it. Nothing marks a run whose
-    process died, so the fence may have been measured before the last allow the run sent. Recovery
-    needs one all the same, and only closes. Once the run has ended, cleanup needs another.
+    The run's end is part of it. The publication shows a result before its run has ended, and
+    nothing marks a run whose process died. So a fence recorded while the run has no end, or before
+    it was recovered, can only be used to recover it. Recovery sets a new end, and only closes.
     """
 
     applied = publication.last_applied_at
+    ended = last_run.completed_at if last_run is not None else None
     return fingerprint({
         "teardown": publication.id, "runtime": runtime_fingerprint(runtime),
-        "run": publication.last_run_id, "applied": applied.isoformat() if applied else None,
-        **({"unfinished": True} if _unfinished(publication) else {}),
+        "run": publication.last_run_id, "ended": ended.isoformat() if ended else None,
+        "applied": applied.isoformat() if applied else None,
     })
 
 
-def _unfinished(publication: Publication | McpPublication) -> bool:
-    """Whether the last run on a publication is still going, or was cut off and not recovered."""
-
-    return (
-        publication.status == PublicationStatus.APPLYING
-        or publication.access_state in {"applying", "unknown"}
-    )
-
-
-def _last_written(
-    publication: Publication | McpPublication, last_run: PublishRun | None
+async def _last_written(
+    repo: GatewayRepository, publication: Publication | McpPublication,
+    last_run: PublishRun | None,
 ) -> datetime | None:
     """The latest time MOSAIC knows the last run on a publication was still at work.
 
-    That's when the run ended. One that never finished has no end on record, so it's when it last
-    saved its progress. It may have written once more after that, which is why ``teardown_scope``
-    doesn't let such a proof allow cleanup.
+    That's when the run ended, once it has given up the publication's lock. Until then it's when
+    progress was last saved: a run can have an end and still need recovering, and an attempt at that
+    may have written since. A process that died may also have written once more after its last save.
+    ``teardown_scope`` keeps a fence recorded meanwhile from allowing cleanup.
     """
 
     if publication.last_run_id is None:
         return publication.last_applied_at
     if last_run is not None and last_run.completed_at is not None:
-        return last_run.completed_at
+        holder = await repo.get_publication_lock(publication.tenant_id, publication.id)
+        if holder != last_run.id:
+            return last_run.completed_at
     saved = publication.updated_at
     return saved if last_run is None else max(saved, last_run.updated_at)
 
 
 async def require_fenced_ingress(
-    reader: EvidenceReader | None, publication: Publication | McpPublication,
-    runtime: SelfHostedGateway,
+    repo: GatewayRepository, reader: EvidenceReader | None,
+    publication: Publication | McpPublication, runtime: SelfHostedGateway,
 ) -> None:
     """Refuse cleanup until the local ingress was seen refusing the callers it used to serve.
 
@@ -835,9 +844,9 @@ async def require_fenced_ingress(
             details={"reason": "localGatewayNotFenced"},
         )
     rules = runtime_rules(publication, applied=True)
+    scope = teardown_scope(publication, runtime, await last_run_of(repo, publication))
     if await missing_evidence(
-        reader, publication.tenant_id, teardown_scope(publication, runtime),
-        QUALIFYING_CHECKS, rules=rules,
+        reader, publication.tenant_id, scope, QUALIFYING_CHECKS, rules=rules,
     ):
         raise ConflictError(
             "The local ingress is not confirmed fenced. Make a new proof run that shows the "
@@ -1094,7 +1103,7 @@ async def require_fenced_or_gone(
 
     gone, proven = runtime.gone, True
     try:
-        await require_fenced_ingress(reader, publication, runtime)
+        await require_fenced_ingress(repo, reader, publication, runtime)
     except ConflictError:
         if gone is None:
             raise
@@ -1361,14 +1370,11 @@ async def recording_gone(
         yield
 
 
-def evidence_record(
-    runtime: SelfHostedGateway, publication: Publication | McpPublication,
-    last_run: PublishRun | None, payload: SelfHostedEvidenceCreate, recorded_by: str,
+async def evidence_record(
+    repo: GatewayRepository, runtime: SelfHostedGateway,
+    publication: Publication | McpPublication, payload: SelfHostedEvidenceCreate, recorded_by: str,
 ) -> SelfHostedEvidence:
-    """Check a proof run against what is applied now, and bound what it can confirm.
-
-    ``last_run`` is the publication's last apply or unpublish, whether or not it succeeded.
-    """
+    """Check a proof run against what is applied now, and bound what it can confirm."""
 
     now = utc_now()
     is_mcp = isinstance(publication, McpPublication)
@@ -1386,7 +1392,8 @@ def evidence_record(
     if not made and payload.fence == "notRun":
         raise ValidationError("The report doesn't contain any result to record.")
     applied = publication.applied_runtime
-    written = _last_written(publication, last_run)
+    last_run = await last_run_of(repo, publication)
+    written = await _last_written(repo, publication, last_run)
     if written is not None and payload.checked_at < written:
         raise ConflictError(
             "MOSAIC was still changing this publication after this proof run was made, so the "
@@ -1435,7 +1442,7 @@ def evidence_record(
         target="mcp" if is_mcp else "model",
         rules_revision=rules,
         evidence_scope=payload.evidence_scope if made else None,
-        fence_scope=teardown_scope(publication, runtime) if fenced else None,
+        fence_scope=teardown_scope(publication, runtime, last_run) if fenced else None,
         checked_at=payload.checked_at,
         expires_at=payload.checked_at + EVIDENCE_LIFETIME,
         fence_expires_at=payload.checked_at + FENCE_LIFETIME if fenced else None,

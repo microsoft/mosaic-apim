@@ -6,10 +6,12 @@ Each test runs for a model and for an MCP server. Every gateway, service and per
 """
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
 from mosaic_api.domain import (
+    PublishedResourceKind,
     PublishRun,
     PublishRunStatus,
     SelfHostedEvidence,
@@ -66,10 +68,54 @@ class Local:
 
         await self.let_somebody_in()
         monkeypatch.setattr(self.service, self.activation, hold)
-        plan = await self.service.plan(self.actor, self.publication_id)
-        run = await self.service.apply(self.actor, self.publication_id, plan.id)
+        run_id = await self.apply()
         await asyncio.wait_for(self.reached.wait(), timeout=10)
-        return run.id
+        return run_id
+
+    async def apply(self) -> str:
+        plan = await self.service.plan(self.actor, self.publication_id)
+        return (await self.service.apply(self.actor, self.publication_id, plan.id)).id
+
+    async def stop_before_its_end(
+        self, monkeypatch: pytest.MonkeyPatch, state: str
+    ) -> tuple[str, Callable[[bool], Awaitable[PublishRun]]]:
+        """Run an apply until its result is on the publication, but not yet its end on the run.
+
+        Returns the run and what lets it go on, or with ``dies`` ends its process right there.
+        """
+
+        reached, release, finish_run = asyncio.Event(), asyncio.Event(), self.service._finish_run
+        dying = False
+
+        async def held(*args: Any, **kwargs: Any) -> None:
+            reached.set()
+            await release.wait()
+            if dying:
+                raise asyncio.CancelledError
+            await finish_run(*args, **kwargs)
+
+        async def go_on(dies: bool) -> PublishRun:
+            nonlocal dying
+            dying = dies
+            with monkeypatch.context() as patched:
+                if dies:
+                    patched.setattr(self.service, "_interrupted", unrecorded)
+                release.set()
+                await self.service.wait_for_idle()
+            monkeypatch.setattr(self.service, "_finish_run", finish_run)
+            return await self.run(run_id)
+
+        monkeypatch.setattr(self.service, "_finish_run", held)
+        if state == "failed":
+            run_id = await self.start(monkeypatch, ConflictError("The apply failed."))
+            self.release.set()
+        else:
+            run_id = await self.apply()
+        await asyncio.wait_for(reached.wait(), timeout=10)
+        stored = await self.service.get_publication(self.actor, self.publication_id)
+        assert stored.access_state == state and stored.last_run_id == run_id
+        assert (await self.run(run_id)).completed_at is None
+        return run_id, go_on
 
     async def finish(self, run_id: str) -> PublishRun:
         self.release.set()
@@ -102,6 +148,10 @@ class Local:
         await self.record(await self.measure())
         run = await self.unpublish()
         assert run.status == PublishRunStatus.SUCCEEDED, run.errors
+
+
+async def unrecorded(*_args: object, **_kwargs: object) -> None:
+    """A process that died records nothing about it."""
 
 
 class LocalModel(Local):
@@ -218,10 +268,7 @@ async def test_a_run_that_never_finished_can_be_recovered_but_needs_another_proo
     before = await local.measure()
     clock.advance(minutes=1)
     if not noticed:
-        async def nothing(*_args: object, **_kwargs: object) -> None:
-            return None
-
-        monkeypatch.setattr(local.service, "_interrupted", nothing)
+        monkeypatch.setattr(local.service, "_interrupted", unrecorded)
     run_id = await local.start(monkeypatch, asyncio.CancelledError())
     clock.advance(minutes=1)
     run = await local.finish(run_id)
@@ -263,4 +310,74 @@ async def test_sending_a_report_again_never_moves_what_it_proved(
     with pytest.raises(ConflictError, match=TOO_EARLY):
         await local.record(report)
     assert local.records[recorded.id] == recorded
+    await local.needs_a_new_proof()
+
+
+@pytest.mark.parametrize("dies", [False, True], ids=["ends", "diesThenRecovered"])
+@pytest.mark.parametrize("state", ["failed", "applied"])
+async def test_a_proof_recorded_just_before_a_run_ends_never_allows_an_unpublish(
+    local: Local, clock: Clock, monkeypatch: pytest.MonkeyPatch, state: str, dies: bool
+) -> None:
+    """The publication already shows the result then, but the run hasn't said that it's over."""
+
+    await local.publish()
+    clock.advance(minutes=1)
+    run_id, go_on = await local.stop_before_its_end(monkeypatch, state)
+    clock.advance(minutes=1)
+    report = await local.measure()
+    await local.record(report)
+    clock.advance(minutes=1)
+    run = await go_on(dies)
+    if dies:
+        assert run.status == PublishRunStatus.RUNNING and run.completed_at is None
+        run = await local.recover(run_id)
+    assert run.completed_at and run.completed_at > report.checked_at
+    clock.advance(minutes=1)
+    await local.needs_a_new_proof()
+
+
+@pytest.mark.parametrize("attempt", ["failed", "died"])
+async def test_a_recovery_that_didnt_work_makes_earlier_reports_too_old(
+    local: Local, clock: Clock, monkeypatch: pytest.MonkeyPatch, attempt: str
+) -> None:
+    """The run has an end on record, because it could say itself that it couldn't close access."""
+
+    async def not_confirmed(*_args: object, **_kwargs: object) -> tuple[bool, list[str]]:
+        return False, ["The refusal couldn't be confirmed."]
+
+    async def dies_after_a_write(*args: Any, **_kwargs: object) -> tuple[bool, list[str]]:
+        await args[3](PublishedResourceKind.API_POLICY, "policy", False, "policy")
+        raise asyncio.CancelledError
+
+    await local.publish()
+    clock.advance(minutes=1)
+    run_id = await local.start(monkeypatch, ConflictError("The apply failed."))
+    with monkeypatch.context() as patched:
+        patched.setattr(local.service, "_establish_deny", not_confirmed)
+        run = await local.finish(run_id)
+    assert run.status == PublishRunStatus.INTERRUPTED and run.completed_at
+
+    clock.advance(minutes=1)
+    await local.record(await local.measure())
+    unrecorded_yet = await local.measure()
+    clock.advance(minutes=1)
+    with monkeypatch.context() as patched:
+        if attempt == "failed":
+            patched.setattr(local.service, "_establish_deny", not_confirmed)
+            assert (await local.recover(run_id)).status == PublishRunStatus.INTERRUPTED
+        else:
+            patched.setattr(local.service, "_establish_deny", dies_after_a_write)
+            with pytest.raises(asyncio.CancelledError):
+                await local.recover(run_id)
+    assert (await local.run(run_id)).completed_at == run.completed_at
+
+    clock.advance(minutes=1)
+    with pytest.raises(ConflictError, match=TOO_EARLY):
+        await local.record(unrecorded_yet)
+    after_it = await local.measure()
+    await local.record(after_it)
+    clock.advance(minutes=1)
+    recovered = await local.recover(run_id)
+    assert recovered.completed_at and recovered.completed_at > after_it.checked_at
+    clock.advance(minutes=1)
     await local.needs_a_new_proof()
