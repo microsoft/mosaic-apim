@@ -87,6 +87,7 @@ from mosaic_api.integrations.teams import (
     WorkflowEndpointPolicy,
 )
 from mosaic_api.mcp_publishing_api import mcp_publishing_router
+from mosaic_api.model_classes_api import model_classes_router
 from mosaic_api.model_deployments_api import model_deployments_router
 from mosaic_api.model_lifecycle_api import model_lifecycle_router
 from mosaic_api.model_onboarding_api import model_onboarding_router
@@ -187,6 +188,7 @@ from mosaic_api.services.feature_readiness import (
 from mosaic_api.services.mcp_endpoints import build_mcp_client_factory
 from mosaic_api.services.mcp_publishing import McpPublishingService
 from mosaic_api.services.model_advisor import ModelAdvisorService
+from mosaic_api.services.model_classes import ModelClassService
 from mosaic_api.services.model_deployments import ModelDeploymentService
 from mosaic_api.services.model_lifecycle import ModelLifecycleService
 from mosaic_api.services.model_onboarding import build_model_onboarding
@@ -797,6 +799,9 @@ def create_app(
             directory_lookup=directory_lookup,
         )
         app.state.tag_service = TagService(
+            cost_center_repository, gateway_repository=gateway_repository
+        )
+        app.state.model_class_service = ModelClassService(
             cost_center_repository, gateway_repository=gateway_repository
         )
         app.state.cost_center_request_service = CostCenterRequestService(
@@ -1697,6 +1702,7 @@ def create_app(
     app.include_router(pricing_router)
     app.include_router(cost_centers_router)
     app.include_router(tags_router)
+    app.include_router(model_classes_router)
     app.include_router(governed_apis_router)
     app.include_router(portal_cost_centers_router)
     app.include_router(cost_center_requests_router)

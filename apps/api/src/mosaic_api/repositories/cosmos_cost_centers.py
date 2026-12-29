@@ -13,6 +13,7 @@ from mosaic_api.cost_center_directory import (
 from mosaic_api.cost_centers import CostCenter, CostCenterSettings, cost_center_settings_id
 from mosaic_api.domain import AuditEvent
 from mosaic_api.errors import ConflictError
+from mosaic_api.model_classes import ModelClassSettings, model_class_settings_id
 from mosaic_api.repositories.cosmos import BatchOperation, CosmosRepositoryBase
 from mosaic_api.repositories.cost_center_writes import (
     COST_CENTER_CHANGED,
@@ -32,6 +33,7 @@ from mosaic_api.tags import TagSettings, tag_settings_id
 
 SETTINGS_CHANGED = "The cost center settings changed; reload them and try again"
 TAGS_CHANGED = "The tags changed; reload them and try again"
+CLASSES_CHANGED = "The model classes changed; reload them and try again"
 
 
 class CosmosCostCenterRepository(CosmosRepositoryBase):
@@ -359,4 +361,22 @@ class CosmosCostCenterRepository(CosmosRepositoryBase):
             )
         except exceptions.CosmosResourceExistsError as exc:
             raise ConflictError(TAGS_CHANGED) from exc
+        return settings
+
+    async def get_model_class_settings(self, tenant_id: str) -> ModelClassSettings | None:
+        return await self._read(ModelClassSettings, tenant_id, model_class_settings_id(tenant_id))
+
+    async def save_model_class_settings(
+        self, settings: ModelClassSettings, audit_event: AuditEvent
+    ) -> ModelClassSettings:
+        try:
+            await self._mutate(
+                settings,
+                None,
+                audit_event,
+                "replace" if settings.etag else "create",
+                conflict_message=CLASSES_CHANGED,
+            )
+        except exceptions.CosmosResourceExistsError as exc:
+            raise ConflictError(CLASSES_CHANGED) from exc
         return settings
