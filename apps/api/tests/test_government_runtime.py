@@ -244,6 +244,29 @@ async def test_government_initial_key_follows_apply_and_delete_is_durable(
     assert (await government.keys().connection(owner, grant.id)).key_exists
 
 
+async def test_government_apply_that_closes_issues_no_key_after_saving_its_result(
+    government: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keys are issued after the result is saved, so only for whoever that result lets in."""
+
+    record_state, saved_at = government.service._record_state, 0
+
+    async def record(*args: Any, **kwargs: Any) -> None:
+        nonlocal saved_at
+        await record_state(*args, **kwargs)
+        saved_at = len(government.apim.writes)
+
+    monkeypatch.setattr(government.service, "_record_state", record)
+    grant = await government.grant()
+    key = f"subscriptions/{government.subscription(grant)}"
+    assert (await government.apply()).status == PublishRunStatus.SUCCEEDED
+    assert ("PUT", key) in government.apim.writes[saved_at:]
+
+    await government.grants.update_entitlement(ACTOR, grant.id, EntitlementUpdate(enabled=False))
+    assert (await government.apply()).status == PublishRunStatus.SUCCEEDED
+    assert government.apim.writes[saved_at:] == []
+
+
 def _fail_recording_success(repository: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """Storage fails once, when the run is recorded as done. By then its keys have been issued."""
 

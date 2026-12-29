@@ -931,6 +931,10 @@ def _wait(
         return PublicationWait(publication, "running")
     if serves_callers(publication.applied_access):
         return PublicationWait(publication, "enabled")
+    if run is not None and run.completed_at is None:
+        # Its result is saved before its end. If its process died in between, nothing says when it
+        # stopped writing. Recovering it sets an end, and only closes, so the wait starts there.
+        return PublicationWait(publication, "running")
     if run is None or run.status == PublishRunStatus.SUCCEEDED:
         since = publication.last_applied_at
     else:
@@ -1255,7 +1259,7 @@ async def retirement_publications(
         if wait is None or busy or wait.state == "running":
             run = (
                 await repo.get_publish_run(item.tenant_id, item.last_run_id)
-                if busy and item.last_run_id else None
+                if item.last_run_id else None
             )
             plan = await repo.get_publish_plan(item.tenant_id, run.plan_id) if run else None
             removing = plan is not None and plan.operation == "unpublish"

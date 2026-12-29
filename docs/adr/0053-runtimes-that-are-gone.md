@@ -50,7 +50,7 @@ change until it's removed, and the proof run that allowed the removal stays on r
 | --- | --- |
 | Closed: applied with no caller enabled | When it was closed |
 | Its last apply or unpublish failed | When that run ended, because it may have let someone in for a moment |
-| Its last run was cut off, for example by a restart | When it was recovered |
+| Its last run was cut off, for example by a restart, and left no saved result, or one that lets nobody in | When it was recovered, also if API Management lost the link |
 | API Management lost its API's link to this gateway | When the gateway was reported as gone, unless it was closed first and nothing was heard since |
 | Still allows a caller, and still linked | Never. Close it first |
 
@@ -75,6 +75,15 @@ a report as it records its result, and closes the publication again if there is 
 first, while the report is being made, the report is refused. A run whose process died doesn't hold up a report,
 because recovering it can need one. Nothing marks such a run: it keeps its lock and looks unfinished until an
 operator recovers it. So the page says when a run started, and after ten minutes it offers the report beside it.
+
+**A run is over when its end is recorded, not when its result is.** MOSAIC saves the result on the publication
+first, so a process that dies in between leaves a publication that looks finished. MOSAIC treats that run as
+unfinished too. If the result lets nobody in, the report is accepted, but it allows no unpublish on the gateway
+until the run is recovered, and the 24 hours start then. An unpublish that the report itself allowed is the
+exception described above. MOSAIC can't tell such a run from one that's still going. That's safe because what a run
+does after it saved that result gives nobody access. If the result does let someone in, the report is refused, as
+for any publication that still allows a caller and is still linked. If the link is lost, that publication counts
+from the report until its run is recovered, and from the recovery after that.
 
 **Reporting again can't shorten the wait.** A second report is refused while one stands. A withdrawn report is
 over, and a new one counts from its own time. Closing and recovering keep their own times either way. An apply
