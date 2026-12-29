@@ -1239,22 +1239,50 @@ def _could_call(snapshot: AccessSnapshot | None) -> list[str]:
     ]
 
 
-async def _unfinished_run(
-    repo: GatewayRepository, publication: Publication | McpPublication
-) -> PublishRun | None:
-    """The run that still holds a publication's lock, whatever result or end is on record.
+@dataclass(frozen=True)
+class _Holder:
+    """What holds a publication's lock, and so refuses every change to it."""
 
-    Giving up the lock is the last thing a run does, and until then it refuses every change. Nothing
-    marks a run whose process died before that. The lock names its run even if the publication
-    doesn't yet. A change that isn't a run holds the lock too, for a moment, and has none to show.
+    # The run it belongs to, whatever result or end that has on record.
+    run: PublishRun | None
+    since: datetime | None
+
+    @property
+    def cut_off(self) -> bool:
+        """Whether MOSAIC saved that the run was interrupted. The publication may not say so yet.
+
+        A recovery saves the same, but with an end.
+        """
+
+        return (
+            self.run is not None and self.run.status == PublishRunStatus.INTERRUPTED
+            and self.run.completed_at is None
+        )
+
+
+async def _lock_holder(
+    repo: GatewayRepository, publication: Publication | McpPublication
+) -> _Holder | None:
+    """What holds a publication's lock, or None while nothing does.
+
+    Giving up the lock is the last thing a run does. Nothing marks a run whose process died before
+    that. The lock names its run even if the publication doesn't yet. A holder without a run is a
+    change that isn't one, for a moment, or an apply or an unpublish that hasn't saved its run. That
+    one may never do so. Letting go of its lock then changes nothing else.
     """
 
-    holder = await repo.get_publication_lock(publication.tenant_id, publication.id)
-    return await repo.get_publish_run(publication.tenant_id, holder) if holder else None
+    lock = await repo.read_publication_lock(publication.tenant_id, publication.id)
+    if lock is None:
+        return None
+    run = await repo.get_publish_run(publication.tenant_id, lock.owner_id)
+    if run is None or not run.plan_id:
+        # Without a plan it's the record of letting go of the lock, which was cut off.
+        return _Holder(None, lock.taken_at)
+    return _Holder(run, run.started_at)
 
 
-# What the lock answers to any change while a run holds it, word for word.
-_RUN_HOLDS_LOCK = (
+# What the lock answers to any change while it's held, word for word.
+_LOCK_IS_HELD = (
     "An apply or mutation is already running for this publication. "
     "Interrupted runs require explicit recovery."
 )
@@ -1262,17 +1290,19 @@ _RUN_HOLDS_LOCK = (
 
 def _shows_its_wait(
     publication: Publication | McpPublication, wait: PublicationWait,
-    unfinished: PublishRun | None, declared_at: datetime | None,
+    holder: _Holder | None, declared_at: datetime | None,
 ) -> bool:
-    """Whether a row says what a publication's wait does, or that a run on it hasn't finished.
+    """Whether a row says what a publication's wait does, or that a change to it hasn't finished.
 
-    While a run holds the lock, three things matter more than the run: that it was cut off, that the
-    publication was never closed to somebody, and that the gateway answered since it was closed. The
-    last only if recovery keeps the wait. Otherwise recovery starts one that no earlier answer
-    counts against.
+    While something holds the lock, three things matter more than that: that a run was cut off, that
+    the publication was never closed to somebody, and that the gateway answered since it was closed.
+    The last only if letting go of the lock keeps the wait. Otherwise recovery starts one that no
+    earlier answer counts against.
     """
 
-    if wait.state == "answered" and _kept_close(unfinished, declared_at):
+    if wait.state == "answered" and holder is not None and (
+        holder.run is None or _kept_close(holder.run, declared_at)
+    ):
         return True
     if (
         publication.access_state == "applying" or publication.status == PublicationStatus.APPLYING
@@ -1280,7 +1310,7 @@ def _shows_its_wait(
     ):
         return False
     return (
-        unfinished is None or wait.state == "interrupted"
+        holder is None or wait.state == "interrupted"
         or serves_callers(publication.applied_access)
     )
 
@@ -1308,8 +1338,8 @@ async def retirement_publications(
     """Where each publication on a runtime stands, and whether it could be removed now.
 
     The checks that guard an unpublish and a removal answer that, so what's offered is what's
-    allowed. Nothing is offered while a run holds the publication's lock. ``grants`` counts each MCP
-    publication's, and ``read_only`` is why the parent can't be changed.
+    allowed. Nothing is offered while anything holds the publication's lock. ``grants`` counts each
+    MCP publication's, and ``read_only`` is why the parent can't be changed.
     """
 
     waits = {wait.publication.id: wait for wait in review.waits}
@@ -1323,35 +1353,43 @@ async def retirement_publications(
             record_only=not item.may_own_gateway_state(), grants=grants.get(item.id, 0),
         )
         shown.append(row)
-        unfinished = await _unfinished_run(repo, item)
-        if unfinished is None and not waits_with_its_gateway(item):
+        holder = await _lock_holder(repo, item)
+        if holder is None and not waits_with_its_gateway(item):
             _offer(row, read_only)
             continue
         row.callers = _could_call(item.applied_access)
-        if wait is None or not _shows_its_wait(item, wait, unfinished, declared_at):
-            run = unfinished or await last_run_of(repo, item)
-            # The record that releasing a lock without a run leaves has no plan.
-            planned = run is not None and run.plan_id
-            plan = await repo.get_publish_plan(item.tenant_id, planned) if planned else None
+        row.run_started_at = holder.since if holder else None
+        if holder is not None and holder.cut_off:
+            row.state, row.record_only = "interrupted", False
+            continue
+        since = None
+        if wait is not None and (wait.state != "notAttached" or declared_at is not None):
+            since = wait.since
+        if wait is None or not _shows_its_wait(item, wait, holder, declared_at):
+            run = holder.run if holder else await last_run_of(repo, item)
+            plan = await repo.get_publish_plan(item.tenant_id, run.plan_id) if run else None
             removing = plan is not None and plan.operation == "unpublish"
             allowed = removing and run is not None and _still_allowed(run, wait, declared_at)
             row.state = "unpublishing" if allowed else "running"
-            row.run_started_at = run.started_at if run else None
+            if holder is None and run is not None:
+                row.run_started_at = run.started_at
             # An unpublish that removed everything has only a record left, but not one to offer yet.
             row.record_only = False
-            if allowed and item.access_state != "applying":
+            if holder is not None and holder.run is None:
+                # Letting go of its lock starts no wait again.
+                row.since = since
+            elif allowed and item.access_state != "applying":
                 row.since = _kept_close(run, declared_at)
             continue
         row.state, row.answered_at = wait.state, wait.answered_at
-        row.run_started_at = unfinished.started_at if unfinished else None
         if wait.state == "interrupted":
             continue
-        if unfinished is not None and wait.state == "notAttached":
-            # Recovering the run starts its wait again, so there's no time to show yet.
-            row.blocked_message = _RUN_HOLDS_LOCK
+        if holder is not None and wait.state == "notAttached":
+            # Recovering a run starts its wait again, so there's no time to show yet.
+            row.since = since if holder.run is None else None
+            row.blocked_message = _LOCK_IS_HELD
             continue
-        if wait.state != "notAttached" or declared_at is not None:
-            row.since = wait.since
+        row.since = since
         try:
             await require_fenced_or_gone(repo, reader, calls, client, item, runtime, review=review)
         except ConflictError as error:
@@ -1359,10 +1397,13 @@ async def retirement_publications(
             row.blocked_reason = reason if isinstance(reason, str) else None
             row.blocked_message = error.message
         else:
-            if unfinished is None:
+            if holder is None:
                 _offer(row, read_only)
+            elif holder.run is None and wait.state == "answered":
+                # What answered was a proof run that lets it go, so only the lock is in the way.
+                row.state, row.answered_at, row.record_only = "running", None, False
             else:
-                row.blocked_message = _RUN_HOLDS_LOCK
+                row.blocked_message = _LOCK_IS_HELD
     return shown
 
 

@@ -1,14 +1,19 @@
-"""What the retire page says about a run that still holds its publication's lock (ADR 0053).
+"""What the retire page says while something holds a publication's lock (ADR 0053).
 
 A run gives up the lock as its last act. If its process died before that, the lock refuses every
 change until an operator recovers the run, whatever the publication shows. So the page has to show
 the run as unfinished and offer nothing. Beside "unpublishing" it also says that the wait is over,
-or that a proof run shows the gateway refuses everyone, so that's only sent while it's so. Every
-gateway, service and person here is fictional.
+or that a proof run shows the gateway refuses everyone, so that's only sent while it's so.
+
+A lock can also be held without a run: by a save or a plan for a moment, or by an apply or an
+unpublish that died before its run was saved. Nothing is offered then either. Every gateway,
+service and person here is fictional.
 """
 
 import asyncio
-from datetime import datetime
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from typing import Any
 
 import mosaic_api.services.gateways as gateways_module
@@ -19,9 +24,11 @@ from mosaic_api.domain import (
     SelfHostedGoneCreate,
     SelfHostedRetirement,
     SelfHostedRetirementPublication,
+    new_id,
     utc_now,
 )
 from mosaic_api.errors import ConflictError, UpstreamAuthorizationError, ValidationError
+from mosaic_api.services.model_access import publication_lock
 from mosaic_api.services.self_hosted import serves_callers
 from test_self_hosted_fence import (
     Local,
@@ -578,3 +585,197 @@ async def test_a_live_run_is_unfinished_only_until_it_gives_up_the_lock(
     await local.service.wait_for_idle()
     shown, row = await retirement(local)
     assert row.state == "closed" and row.since and shown.ready_at == row.since + DAY
+
+
+@asynccontextmanager
+async def no_run(local: Local, clock: Clock, taken_for: str) -> AsyncIterator[datetime]:
+    """Hold the lock without a run for twenty minutes, then let go of it the way MOSAIC does.
+
+    A save lets go by itself. An apply or an unpublish that died first needs an operator.
+    """
+
+    taken_at, tenant = utc_now(), local.actor.tenant_id
+    repository = local.service._repository
+    if taken_for == "aSave":
+        async with publication_lock(repository, tenant, local.publication_id):
+            clock.advance(minutes=20)
+            yield taken_at
+        return
+    owner = new_id("publishrun")
+    await repository.acquire_publication_lock(tenant, local.publication_id, owner)
+    clock.advance(minutes=20)
+    yield taken_at
+    await local.recover(owner)
+
+
+def assert_held(row: SelfHostedRetirementPublication, taken_at: datetime) -> None:
+    """The row says since when something holds its lock, and offers nothing."""
+
+    assert row.run_started_at is not None
+    assert taken_at <= row.run_started_at < taken_at + timedelta(minutes=1)
+    assert not row.can_unpublish and not row.can_remove
+
+
+@pytest.mark.parametrize("taken_for", ["aSave", "aRunNeverSaved"])
+@pytest.mark.parametrize("gone", [False, True], ids=["proven", "reported"])
+async def test_nothing_is_offered_while_the_lock_is_held_without_a_run(
+    local: Local, clock: Clock, gone: bool, taken_for: str
+) -> None:
+    """Letting go of such a lock starts no wait again, so no time moves."""
+
+    await local.publish()
+    clock.advance(minutes=1)
+    if gone:
+        await report_gone(local)
+        clock.advance(hours=25)
+    else:
+        await local.record(await local.measure())
+    before = await retirement(local)
+    assert before[1].can_unpublish and before[1].since and before[0].ready_at
+    clock.advance(minutes=1)
+    async with no_run(local, clock, taken_for) as taken_at:
+        shown, row = await retirement(local)
+        assert_held(row, taken_at)
+        assert row.state == "running" and not row.record_only
+        assert row.blocked_reason is None and row.blocked_message is None
+        assert (row.since, shown.ready_at) == (before[1].since, before[0].ready_at)
+        with pytest.raises(ConflictError, match=LOCKED):
+            await local.unpublish()
+    assert await retirement(local) == before
+    done = await local.unpublish()
+    assert done.status == PublishRunStatus.SUCCEEDED, done.errors
+
+
+@pytest.mark.parametrize("taken_for", ["aSave", "aRunNeverSaved"])
+async def test_a_record_isnt_offered_for_removal_while_its_lock_is_held(
+    local: Local, clock: Clock, taken_for: str
+) -> None:
+    await local.publish()
+    clock.advance(minutes=1)
+    await local.record(await local.measure())
+    assert (await local.unpublish()).status == PublishRunStatus.SUCCEEDED
+    before = await retirement(local)
+    assert before[1].record_only and before[1].can_remove
+    async with no_run(local, clock, taken_for) as taken_at:
+        _, row = await retirement(local)
+        assert_held(row, taken_at)
+        assert row.state == "running" and not row.record_only
+        with pytest.raises(ConflictError, match=LOCKED):
+            await local.service.delete(local.actor, local.publication_id)
+    assert await retirement(local) == before
+    await local.service.delete(local.actor, local.publication_id)
+
+
+@pytest.mark.parametrize("taken_for", ["aSave", "aRunNeverSaved"])
+@pytest.mark.parametrize("state", ["enabled", "notAttached", "interrupted", "answered"])
+async def test_what_matters_more_than_a_lock_without_a_run_is_still_shown(
+    local: Local, clock: Clock, state: str, taken_for: str
+) -> None:
+    await local.publish()
+    clock.advance(minutes=1)
+    if state in {"enabled", "notAttached"}:
+        await local.let_somebody_in()
+        if isinstance(local, LocalMcp):
+            local.service._self_hosted_evidence = mcp_verified
+        await local.apply()
+        await local.service.wait_for_idle()
+        if isinstance(local, LocalMcp):
+            local.mcp.use_recorded_evidence()
+    if state == "notAttached":
+        apim_of(local).delete_self_hosted("plant-edge")
+        await report_gone(local)
+        clock.advance(hours=25)
+    if state == "interrupted":
+        await getattr(local.service._repository, record_state(local))(
+            (await stored(local)).model_copy(update={"access_state": "unknown"})
+        )
+    if state == "answered":
+        await called(local, utc_now())
+        clock.advance(minutes=1)
+    before = await retirement(local)
+    assert before[1].state == state and before[1].run_started_at is None
+    assert before[1].can_unpublish is (state == "notAttached")
+    async with no_run(local, clock, taken_for) as taken_at:
+        shown, row = await retirement(local)
+        assert_held(row, taken_at)
+        assert (row.state, row.callers) == (state, before[1].callers)
+        assert row.record_only is before[1].record_only
+        assert (row.since, row.answered_at) == (before[1].since, before[1].answered_at)
+        assert shown.ready_at == before[0].ready_at
+        if state == "notAttached":
+            assert LOCKED in (row.blocked_message or "") and row.blocked_reason is None
+        else:
+            assert row.blocked_reason == before[1].blocked_reason
+    assert await retirement(local) == before
+
+
+def record_state(local: Local) -> str:
+    kind = "publication" if isinstance(local, LocalModel) else "mcp_publication"
+    return f"record_{kind}_state"
+
+
+async def interrupted_by_halves(
+    local: Local, monkeypatch: pytest.MonkeyPatch, kind: str, lost: str
+) -> PublishRun:
+    """Run a change that MOSAIC saves as interrupted while it can't update the publication."""
+
+    repository, name = local.service._repository, record_state(local)
+    save, going = getattr(repository, name), []
+
+    async def refuses(record: Any) -> Any:
+        if record.access_state == "applying":
+            going.append(record.id)
+        elif record.access_state == "unknown" or (lost == "itsResult" and going):
+            raise ConflictError("The database didn't answer.")
+        return await save(record)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(repository, name, refuses)
+        if lost == "itsEnd":
+            patched.setattr(local.service, "_finish_run", fails)
+        with pytest.raises(ConflictError, match=r"database didn't answer|removal failed"):
+            if kind == "apply":
+                await local.apply()
+                await local.service.wait_for_idle()
+            else:
+                await local.unpublish()
+    holder = await lock_holder(local)
+    assert holder
+    run = await local.run(holder)
+    assert run.status == PublishRunStatus.INTERRUPTED and run.completed_at is None
+    left = (await stored(local)).access_state
+    assert left == "applying" if lost == "itsResult" else left not in {"applying", "unknown"}
+    return run
+
+
+@pytest.mark.parametrize("lost", ["itsResult", "itsEnd"])
+@pytest.mark.parametrize("kind", ["apply", "unpublish"])
+async def test_a_run_saved_as_interrupted_is_cut_off_whatever_its_publication_says(
+    local: Local, clock: Clock, monkeypatch: pytest.MonkeyPatch, kind: str, lost: str
+) -> None:
+    """The run is saved first. MOSAIC knows then, so nobody has to wait to be told."""
+
+    await local.publish()
+    clock.advance(minutes=1)
+    if kind == "unpublish":
+        await local.record(await local.measure())
+    run = await interrupted_by_halves(local, monkeypatch, kind, lost)
+    shown, row = await assert_unfinished(local, run, "interrupted")
+    assert row.since is None and row.answered_at is None and shown.ready_at is None
+    clock.advance(minutes=1)
+    await report_gone(local)
+    clock.advance(hours=48)
+    shown, row = await assert_unfinished(local, run, "interrupted")
+    assert row.since is None and row.answered_at is None and shown.ready_at is None
+    with pytest.raises(ConflictError, match=LOCKED):
+        await local.unpublish()
+
+    recovered = await local.recover(run.id)
+    assert recovered.status == PublishRunStatus.INTERRUPTED and recovered.completed_at
+    shown, row = await retirement(local)
+    assert row.run_started_at is None
+    if kind == "unpublish":
+        assert row.state == "notPublished" and row.can_remove, "it had removed everything"
+    else:
+        assert row.state == "recovered" and row.since == recovered.completed_at
+        assert shown.ready_at == recovered.completed_at + DAY
