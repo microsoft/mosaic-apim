@@ -470,7 +470,11 @@ What happens then:
 - It also works if the publication or pool has been removed since. Publishing it again under the same
   name would otherwise meet the old lock.
 
-MOSAIC settles it when it releases the lock, not when it looks. If a run turns out to be saved by
-then, it's recovered like any other run. If the old process was still running after all, it stops
-before it saves or writes anything. If somebody changed the publication in the meantime, the release
-is refused and nothing is overwritten.
+MOSAIC settles it when it releases the lock, not when it looks:
+
+- If a run turns out to be saved by then, the release is refused and nothing changes. Ask again with
+  `confirmQuiesced:false`. The answer now shows the run. Once its Azure operations have ended, you
+  recover it as a saved run.
+- If the old process was still running after all, it stops before it saves or writes anything.
+- If somebody changed the publication in the meantime, the release is refused and nothing is
+  overwritten.

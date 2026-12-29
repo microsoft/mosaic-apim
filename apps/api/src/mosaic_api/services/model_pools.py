@@ -6067,8 +6067,7 @@ class ModelPoolService:
         owner = await self._repository.get_publication_lock(actor.tenant_id, pool_id)
         if owner != run_id:
             raise ConflictError("Recovery must name the exact run holding this pool's lock")
-        on_record = pool is not None
-        if has_no_run(run_id, run, "pool", pool_id, on_record=on_record):
+        if has_no_run(run_id, run, "pool", pool_id, on_record=pool is not None):
             unsaved = taken_for_a_run(run_id)
             diagnostic = PublishRun(
                 id=run_id,
@@ -6095,28 +6094,25 @@ class ModelPoolService:
                 raise ConflictError("This process still has an active run for this pool")
             diagnostic.completed_at = utc_now()
             run = await save_release(self._repository, diagnostic)
-            if has_no_run(run_id, run, "pool", pool_id, on_record=on_record):
-                if pool:
-                    await self._repository.replace_published(
-                        pool.model_copy(
-                            update={
-                                "last_plan_id": None,
-                                "last_plan_digest": None,
-                                "updated_at": utc_now(),
-                            }
-                        ),
-                        self._audit(
-                            actor,
-                            "modelPool.unsavedRunRecovered" if unsaved
-                            else "modelPool.mutationRecovered",
-                            pool_id,
-                        ),
-                        expected=pool,
-                    )
-                await release_if_held(self._repository, actor.tenant_id, pool_id, run_id)
-                return run
-            # A run was saved after all, so it's recovered like any other.
-            pool = await self._repository.get_model_pool(actor.tenant_id, pool_id)
+            if pool:
+                await self._repository.replace_published(
+                    pool.model_copy(
+                        update={
+                            "last_plan_id": None,
+                            "last_plan_digest": None,
+                            "updated_at": utc_now(),
+                        }
+                    ),
+                    self._audit(
+                        actor,
+                        "modelPool.unsavedRunRecovered" if unsaved
+                        else "modelPool.mutationRecovered",
+                        pool_id,
+                    ),
+                    expected=pool,
+                )
+            await release_if_held(self._repository, actor.tenant_id, pool_id, run_id)
+            return run
         if run is None or pool is None or run.target != "pool":
             raise ConflictError("The retained lock has no matching pool or run")
         if not confirm_quiesced:

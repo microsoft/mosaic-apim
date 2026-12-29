@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from mosaic_api.domain import AuditEvent, PublishRun, PublishRunStatus, new_id
 from mosaic_api.errors import ConflictError
-from mosaic_api.services.model_access import RELEASED_WITHOUT_A_RUN
+from mosaic_api.services.model_access import NO_SAVED_RUN, RELEASED_WITHOUT_A_RUN
 from test_model_access_repositories import Container, Cosmos, gateway_repository
 from test_pool_governed import governed
 from test_self_hosted_fence import clock, edge, mcp
@@ -160,33 +160,34 @@ async def dies_after_its_run_is_saved(
     return await saved_run(target, owner)
 
 
+@pytest.mark.parametrize("reads_too_old", [1, 2])
 @pytest.mark.parametrize("change", ["apply", "unpublish"])
-async def test_a_run_that_was_saved_first_is_recovered_like_any_other(
-    published: Target, monkeypatch: pytest.MonkeyPatch, change: str
+async def test_a_release_that_meets_a_saved_run_is_refused(
+    published: Target, monkeypatch: pytest.MonkeyPatch, change: str, reads_too_old: int
 ) -> None:
-    """Recovery saw no run, because its read was old. It must not write over the run's journal."""
+    """Recovery saw no run, because its read was old, and told the operator nothing was written.
+
+    They confirmed that, and not that the run's Azure operations have ended. So the run isn't
+    recovered until they've been shown it.
+    """
 
     run = await dies_after_its_run_is_saved(published, monkeypatch, change)
-    assert run.plan_id
-    late = instance(published, get_publish_run=answers_late(published, 1))
-    recovered = await published.recover(run.id, by=late)
-    kept = await saved_run(published, run.id)
-    assert (kept.plan_id, kept.plan_digest) == (run.plan_id, run.plan_digest)
-    assert recovered.plan_id == run.plan_id and kept.errors != [RELEASED_WITHOUT_A_RUN]
+    before, locks = await published.stored(), published.locks()
+    written = len(published.apim.writes)
+    late = instance(published, get_publish_run=answers_late(published, reads_too_old))
+    with pytest.raises(ConflictError, match="A run was saved for this lock after all"):
+        await published.recover(run.id, by=late)
+    assert await saved_run(published, run.id) == run, "its journal is still there"
+    assert await published.stored() == before and published.locks() == locks
+    assert len(published.apim.writes) == written, "nobody's access was changed"
+    assert not published.audited("unsavedRunRecovered")
+
+    shown = await published.recover(run.id, confirm=False)
+    assert shown == run and shown.plan_id and shown.errors != [NO_SAVED_RUN]
+    recovered = await published.recover(run.id)
+    assert recovered.plan_id == run.plan_id and recovered.errors != [RELEASED_WITHOUT_A_RUN]
     assert (await published.stored()).access_state != "applied", "it was closed, as for any run"
     assert published.locks() == {} and not published.audited("unsavedRunRecovered")
-
-
-async def test_nothing_is_released_while_the_saved_run_cannot_be_read(
-    published: Target, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    run = await dies_after_its_run_is_saved(published, monkeypatch, "apply")
-    before, locks = await published.stored(), published.locks()
-    late = instance(published, get_publish_run=answers_late(published, 2))
-    with pytest.raises(ConflictError, match="A run was just saved for this lock"):
-        await published.recover(run.id, by=late)
-    assert await saved_run(published, run.id) == run
-    assert await published.stored() == before and published.locks() == locks
 
 
 @pytest.mark.parametrize("change", ["apply", "unpublish"])

@@ -1151,8 +1151,7 @@ class McpPublishingService:
         owner = await self._repository.get_publication_lock(actor.tenant_id, publication_id)
         if owner != run_id:
             raise ConflictError("Recovery must name the exact run holding this publication's lock")
-        on_record = publication is not None
-        if has_no_run(run_id, run, "mcp", publication_id, on_record=on_record):
+        if has_no_run(run_id, run, "mcp", publication_id, on_record=publication is not None):
             unsaved = taken_for_a_run(run_id)
             diagnostic = PublishRun(
                 id=run_id,
@@ -1179,37 +1178,30 @@ class McpPublishingService:
                 raise ConflictError("This process still has an active writer.")
             diagnostic.completed_at = utc_now()
             run = await save_release(self._repository, diagnostic)
-            if has_no_run(run_id, run, "mcp", publication_id, on_record=on_record):
-                if publication:
-                    await self._repository.replace_published(
-                        publication.model_copy(
-                            update={
-                                "last_plan_id": None,
-                                "last_plan_digest": None,
-                                "updated_at": utc_now(),
-                            }
-                        ),
-                        self._audit(
-                            actor,
-                            "mcpPublication.unsavedRunRecovered" if unsaved
-                            else "mcpPublication.mutationRecovered",
-                            publication_id,
-                        ),
-                        expected=publication,
-                    )
-                    # Every MCP server of the gateway waits for this one. A publication whose
-                    # record is gone never got as far as taking it, because removing a record
-                    # needs the lock.
-                    await release_if_held(
-                        self._repository, actor.tenant_id, self._metadata_lock_id(publication),
-                        run_id,
-                    )
-                await release_if_held(self._repository, actor.tenant_id, publication_id, run_id)
-                return run
-            # A run was saved after all, so it's recovered like any other.
-            publication = await self._repository.get_mcp_publication(
-                actor.tenant_id, publication_id
-            )
+            if publication:
+                await self._repository.replace_published(
+                    publication.model_copy(
+                        update={
+                            "last_plan_id": None,
+                            "last_plan_digest": None,
+                            "updated_at": utc_now(),
+                        }
+                    ),
+                    self._audit(
+                        actor,
+                        "mcpPublication.unsavedRunRecovered" if unsaved
+                        else "mcpPublication.mutationRecovered",
+                        publication_id,
+                    ),
+                    expected=publication,
+                )
+                # Every MCP server of the gateway waits for this one. A publication whose record is
+                # gone never got as far as taking it, because removing a record needs the lock.
+                await release_if_held(
+                    self._repository, actor.tenant_id, self._metadata_lock_id(publication), run_id
+                )
+            await release_if_held(self._repository, actor.tenant_id, publication_id, run_id)
+            return run
         if (
             run is None or publication is None or run.target != "mcp"
             or run.publication_id != publication_id or run.gateway_id != publication.gateway_id

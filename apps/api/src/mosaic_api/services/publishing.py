@@ -4981,8 +4981,7 @@ class PublishingService:
         owner = await self._repository.get_publication_lock(actor.tenant_id, target_id)
         if owner != run_id:
             raise ConflictError("Recovery must name the exact run holding this publication's lock")
-        on_record = publication is not None
-        if has_no_run(run_id, run, "model", target_id, on_record=on_record):
+        if has_no_run(run_id, run, "model", target_id, on_record=publication is not None):
             unsaved = taken_for_a_run(run_id)
             diagnostic = PublishRun(
                 id=run_id,
@@ -5011,28 +5010,25 @@ class PublishingService:
                 )
             diagnostic.completed_at = utc_now()
             run = await save_release(self._repository, diagnostic)
-            if has_no_run(run_id, run, "model", target_id, on_record=on_record):
-                if publication:
-                    await self._repository.replace_published(
-                        publication.model_copy(
-                            update={
-                                "last_plan_id": None,
-                                "last_plan_digest": None,
-                                "updated_at": utc_now(),
-                            }
-                        ),
-                        self._audit(
-                            actor,
-                            "publication.unsavedRunRecovered" if unsaved
-                            else "publication.mutationRecovered",
-                            target_id,
-                        ),
-                        expected=publication,
-                    )
-                await release_if_held(self._repository, actor.tenant_id, target_id, run_id)
-                return run
-            # A run was saved after all, so it's recovered like any other.
-            publication = await self._repository.get_publication(actor.tenant_id, target_id)
+            if publication:
+                await self._repository.replace_published(
+                    publication.model_copy(
+                        update={
+                            "last_plan_id": None,
+                            "last_plan_digest": None,
+                            "updated_at": utc_now(),
+                        }
+                    ),
+                    self._audit(
+                        actor,
+                        "publication.unsavedRunRecovered" if unsaved
+                        else "publication.mutationRecovered",
+                        target_id,
+                    ),
+                    expected=publication,
+                )
+            await release_if_held(self._repository, actor.tenant_id, target_id, run_id)
+            return run
         if (
             run is None
             or run.target != "model"

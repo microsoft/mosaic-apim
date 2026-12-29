@@ -130,17 +130,23 @@ async def save_new_run(repository: GatewayRepository, run: PublishRun) -> None:
 
 
 async def save_release(repository: GatewayRepository, record: PublishRun) -> PublishRun:
-    """Put recovery's record where the run would be, and return what's there: only one can be.
+    """Put recovery's record where the run would be, unless a run was saved there after all.
 
     Reading that there's no run isn't enough. The answer can be old, and the process can save its
-    run right after it.
+    run right after it. That run isn't recovered in the same request, because the operator was told
+    that nothing was written. They haven't confirmed that its Azure operations have ended.
     """
 
     if await repository.create_publish_run(record):
         return record
     saved = await repository.get_publish_run(record.tenant_id, record.id)
-    if saved is None:
-        raise ConflictError("A run was just saved for this lock. Ask about it again.")
+    if saved is None or saved.plan_id:
+        raise ConflictError(
+            "A run was saved for this lock after all, so the lock wasn't released. The run may "
+            "have changed API Management. Ask about it again without confirming, then recover it "
+            "as a saved run, once every Azure operation that it submitted has ended.",
+            details={"id": record.publication_id},
+        )
     return saved
 
 
