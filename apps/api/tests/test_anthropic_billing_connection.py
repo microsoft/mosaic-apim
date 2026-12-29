@@ -358,8 +358,9 @@ async def test_a_fetch_that_runs_out_of_time_leaves_nothing_behind() -> None:
     world = World(fetch_seconds=0.05)
     connection = await world.connect()
     world.anthropic.hold = asyncio.Event()
-    with pytest.raises(UpstreamError, match="so MOSAIC stopped and kept nothing"):
-        await world.fetch(connection.id)
+    async with asyncio.timeout(10):
+        with pytest.raises(UpstreamError, match="so MOSAIC stopped and kept nothing"):
+            await world.fetch(connection.id)
     assert await world.runs() == []
     # The connection is free again at once.
     world.anthropic.hold = None
@@ -375,10 +376,12 @@ async def test_one_connection_fetches_once_at_a_time(world: World) -> None:
     first = asyncio.create_task(world.fetch(connection.id))
     await world.anthropic.reached.wait()
 
-    with pytest.raises(ConflictError) as raised:
-        await world.fetch(connection.id)
+    # A second one that isn't refused would wait with the first, so give it a moment only.
+    async with asyncio.timeout(10):
+        with pytest.raises(ConflictError) as raised:
+            await world.fetch(connection.id)
+        tick = await world.scheduler.run_once()
     assert raised.value.message == FETCH_BUSY
-    tick = await world.scheduler.run_once()
     assert (len(tick.lease_conflicts), tick.failed_run_ids) == (1, [])
     second = asyncio.create_task(world.fetch(other.id))
     world.anthropic.hold.set()
