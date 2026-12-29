@@ -1397,7 +1397,6 @@ class PricingService:
             ),
             source_scope=ingested.source_scope,
             source_file_name=cleaned_file_name,
-            file_provider=ingested.file_provider,
             content_fingerprint=fingerprint,
             duplicate_of_run_id=duplicate_run.id if duplicate_run is not None else None,
             started_at=now,

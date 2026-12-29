@@ -22,10 +22,13 @@ from typing import Any
 
 import httpx
 
-from mosaic_api.billing_pricing import BillingUsageCategory, parse_source_month
+from mosaic_api.billing_pricing import (
+    MOSAIC_TEMPLATE_SCHEMA_VERSION,
+    BillingUsageCategory,
+    parse_source_month,
+)
 from mosaic_api.errors import UpstreamError, ValidationError
 from mosaic_api.integrations.anthropic import ANTHROPIC_CLOUD, ANTHROPIC_ORIGIN
-from mosaic_api.services.billing_ingestion import MOSAIC_TEMPLATE_SCHEMA_VERSION
 
 _REPORTS = f"{ANTHROPIC_ORIGIN}/v1/organizations/analytics"
 _HEADERS = {

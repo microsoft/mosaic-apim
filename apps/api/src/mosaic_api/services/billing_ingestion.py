@@ -16,6 +16,7 @@ from functools import cache
 from typing import Any, cast
 
 from mosaic_api.billing_pricing import (
+    MOSAIC_TEMPLATE_SCHEMA_VERSION,
     BillingCandidateMapping,
     BillingCandidateRate,
     BillingConnectorPayloadPart,
@@ -32,6 +33,7 @@ from mosaic_api.billing_pricing import (
 )
 from mosaic_api.domain import deterministic_id
 from mosaic_api.errors import ValidationError
+from mosaic_api.integrations.anthropic import ANTHROPIC_CLOUD
 from mosaic_api.integrations.parquet_cur import PARQUET_MAGIC, read_parquet_table
 from mosaic_api.pricing import (
     DeploymentFacts,
@@ -48,7 +50,9 @@ DEFAULT_MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 DEFAULT_MAX_DECOMPRESSED_BYTES = 50 * 1024 * 1024
 DEFAULT_MAX_ROWS = 100_000
 EVIDENCE_CHUNK_SIZE = 100
-MOSAIC_TEMPLATE_SCHEMA_VERSION = "mosaic_billing_v1"
+# The warning on a file imported for Anthropic whose rows name another provider. It's how a stored
+# run says so: an earlier version reads any warning, and refuses a run with a field it doesn't know.
+OTHER_PROVIDER_ISSUE = "fileProviderDiffers"
 
 _MILLION = Decimal("1000000")
 _THOUSAND = Decimal("1000")
@@ -272,8 +276,6 @@ def _catalog_meter_lookup(book: PriceBook, cloud: str) -> _MeterLookup:
 @dataclass
 class _NormalizedRowRecord:
     provider: BillingProvider
-    # The provider a MOSAIC template's row names. ``provider`` is the format it was read as.
-    named_provider: str | None = None
     source_scope: str | None = None
     source_account_id: str | None = None
     source_resource_id: str | None = None
@@ -324,8 +326,6 @@ class BillingIngestionResult:
     candidates: list[BillingCandidateRate]
     mappings: list[BillingCandidateMapping]
     issues: list[BillingReviewIssue]
-    # The one provider every row of a MOSAIC template names, or None.
-    file_provider: str | None = None
 
 
 @cache
@@ -2671,6 +2671,7 @@ def _normalize_mosaic_template_rows(
     records: list[_NormalizedRowRecord] = []
     issues: list[BillingReviewIssue] = []
     other_clouds: set[str] = set()
+    other_providers: set[str] = set()
 
     for idx, row in enumerate(rows, start=1):
         schema_ver = str(_get_ci(row, "schema_version") or "").strip()
@@ -2731,6 +2732,9 @@ def _normalize_mosaic_template_rows(
         )
         excluded_reason = str(_get_ci(row, "excluded_reason") or "").strip() or None
         row_provider_raw = str(_get_ci(row, "provider") or "mosaicTemplate").strip().casefold()
+        # The template's own name, which is also what a row without a provider gets, names nobody.
+        if row_provider_raw not in {"mosaictemplate", ANTHROPIC_CLOUD}:
+            other_providers.add(row_provider_raw)
         model = str(_get_ci(row, "model") or "").strip() or None
         model_version = str(_get_ci(row, "model_version") or "").strip() or None
         publisher = str(_get_ci(row, "publisher") or "").strip() or _infer_publisher("", model)
@@ -2785,7 +2789,6 @@ def _normalize_mosaic_template_rows(
         records.append(
             _NormalizedRowRecord(
                 provider="mosaicTemplate",
-                named_provider=row_provider_raw,
                 source_scope=source_scope,
                 source_account_id=source_account_id,
                 source_resource_id=source_resource_id,
@@ -2827,6 +2830,24 @@ def _normalize_mosaic_template_rows(
                     "choose the pricing cloud it names."
                 ),
                 details={"filePricingClouds": sorted(other_clouds), "pricingCloud": pricing_cloud},
+            ),
+        )
+    if other_providers and pricing_cloud.strip().casefold() == ANTHROPIC_CLOUD:
+        # A file with a wrong column can name thousands, and the run is stored with this.
+        shown = sorted(other_providers)[:3]
+        rest = len(other_providers) - len(shown)
+        *first, last = [*shown, f"{rest} more"] if rest else shown
+        named = f"{', '.join(first)} and {last}" if first else last
+        issues.insert(
+            0,
+            BillingReviewIssue(
+                code=OTHER_PROVIDER_ISSUE,
+                severity="warning",
+                message=(
+                    f"This file has rows that name {named} as the provider, so it isn't compared "
+                    "with MOSAIC's own figures."
+                ),
+                details={"fileProviders": shown, "count": len(other_providers)},
             ),
         )
     return records, issues
@@ -3802,9 +3823,7 @@ def ingest_billing_parts(
             )
         )
 
-    named = {record.named_provider for record in all_records}
     return BillingIngestionResult(
-        file_provider=named.pop() if len(named) == 1 else None,
         provider=provider,
         pricing_cloud=pricing_cloud,
         source_month=source_month,

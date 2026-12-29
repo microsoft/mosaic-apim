@@ -216,7 +216,8 @@ for reading only: it never changes a price, a report or a budget.
 | **Endpoint used by two models** | Map each model to its own endpoint |
 | **Not explained** | Compare the two sets of figures yourself |
 
-- It's only for a file whose rows all name Anthropic as the provider, as the script's do.
+- It's only for a file imported for Anthropic. If any of its rows name another provider, there's no comparison and the
+  review says so. A template you filled in yourself is compared, also if you left the provider empty.
 - MOSAIC's side is the endpoints that the review maps the model to. Until you map one, it's every Anthropic endpoint
   that serves the model, also one you gave another cloud's prices. **Figures** names them.
 - MOSAIC's tokens and cost come from the record that **Analytics > Cost** reads for a whole month, as in its 12-month

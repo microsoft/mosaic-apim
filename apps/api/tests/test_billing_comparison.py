@@ -19,6 +19,7 @@ from mosaic_api.billing_pricing import (
     BillingMappingsUpdateRequest,
     BillingModelComparison,
     BillingPublishRequest,
+    BillingReviewIssue,
     BillingRunDetailView,
 )
 from mosaic_api.domain import (
@@ -54,6 +55,7 @@ from mosaic_api.repositories.memory_usage import InMemoryUsageRollupRepository
 from mosaic_api.services.analytics import AnalyticsService
 from mosaic_api.services.analytics.cost import CostBook
 from mosaic_api.services.analytics.models import AnalyticsFilters
+from mosaic_api.services.billing_ingestion import OTHER_PROVIDER_ISSUE, ingest_billing_bytes
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.pricing import PricingService
 from mosaic_api.services.usage_rollup import summary_items
@@ -1630,25 +1632,135 @@ async def test_only_anthropics_own_figures_are_compared(estate: Estate) -> None:
     assert (run.comparison, run.comparison_unavailable) == (None, False)
 
 
-@pytest.mark.parametrize("others", ["every row", "one row"])
-async def test_a_file_from_another_provider_is_never_called_anthropics(
-    estate: Estate, others: str
-) -> None:
-    """Any provider's template can be imported for the cloud ``anthropic``. That proves nothing."""
+async def _file(
+    estate: Estate, *providers: str, cloud: str = "anthropic", month: str = MONTH
+) -> BillingRunDetailView:
+    """Import two rows of a MOSAIC template, each naming its own provider."""
 
-    figures = MonthFigures("wrkspc_01Fictional", MONTH, NOW, tuple(_tokens(10 * M, 1 * M)))
+    figures = MonthFigures("wrkspc_01Fictional", month, NOW, tuple(_tokens(10 * M, 1 * M)))
     content = template_csv(figures)
-    given, another = "mosaic_billing_v1,anthropic,", "mosaic_billing_v1,aws,"
-    assert content.count(given) == 2
-    content = content.replace(given, another, 2 if others == "every row" else 1)
-
-    run = await estate.pricing.import_billing_data(
+    given = "mosaic_billing_v1,anthropic,anthropic,"
+    assert content.count(given) == len(providers) == 2
+    for provider in providers:
+        content = content.replace(given, f"mosaic_billing_v1,{provider},{cloud},", 1)
+    return await estate.pricing.import_billing_data(
         ACTOR,
         provider="mosaicTemplate",
-        pricing_cloud="anthropic",
-        source_month=MONTH,
+        pricing_cloud=cloud,
+        source_month=month,
         file_name="other.csv",
         content=content.encode(),
     )
 
-    assert (run.comparison, run.comparison_unavailable) == (None, False)
+
+def _other_provider(run: BillingRunDetailView) -> list[str]:
+    return [issue.message for issue in run.issues if issue.code == OTHER_PROVIDER_ISSUE]
+
+
+@pytest.mark.parametrize("providers", [("aws", "aws"), ("anthropic", "AWS")])
+async def test_a_file_from_another_provider_is_never_called_anthropics(
+    estate: Estate, providers: tuple[str, str]
+) -> None:
+    """Any provider's template can be imported for the cloud ``anthropic``. That proves nothing."""
+
+    run = await _file(estate, *providers)
+    saved = await _map(estate, run, (OPUS, "deployment", KEY))
+
+    for view in (run, saved):
+        assert (view.comparison, view.comparison_unavailable) == (None, False)
+        # Said once for the file, and it blocks nothing.
+        assert _other_provider(view) == [
+            "This file has rows that name aws as the provider, so it isn't compared with MOSAIC's "
+            "own figures."
+        ]
+        assert view.blocker_count == 0
+
+
+@pytest.mark.parametrize("provider", ["", " ", "mosaicTemplate", "Anthropic"])
+async def test_a_file_that_names_nobody_else_is_anthropics(estate: Estate, provider: str) -> None:
+    """Someone who fills in the template and imports it for Anthropic says whose figures it has."""
+
+    await estate.measured({KEY: _served(500, 10 * M, 1 * M)})
+
+    run = await _file(estate, provider, provider)
+
+    assert run.comparison is not None
+    assert [model.tokens for model in run.comparison.models] == ["same"]
+    assert _other_provider(run) == []
+
+
+def test_the_warning_names_a_few_providers_and_counts_the_rest() -> None:
+    """A file with a wrong column can name thousands, and all of it is stored with the run."""
+
+    figures = MonthFigures("wrkspc_01Fictional", MONTH, NOW, tuple(_tokens(10 * M, 1 * M)))
+    head, row, *_ = template_csv(figures).splitlines()
+
+    def warned(*providers: str) -> BillingReviewIssue:
+        rows = [row.replace("v1,anthropic,", f"v1,{provider},", 1) for provider in providers]
+        ingested = ingest_billing_bytes(
+            "\n".join([head, *rows]).encode(),
+            file_name="other.csv",
+            provider="mosaicTemplate",
+            pricing_cloud="anthropic",
+            source_month=MONTH,
+        )
+        [warning] = [issue for issue in ingested.issues if issue.code == OTHER_PROVIDER_ISSUE]
+        return warning
+
+    assert "name aws and gcp as the provider" in warned("gcp", "aws", "gcp").message
+    assert "name aws, azure and gcp as the provider" in warned("gcp", "azure", "aws").message
+    many = warned(*(f"p{number:04}" for number in range(2_000)))
+    assert "name p0000, p0001, p0002 and 1997 more as the provider" in many.message
+    assert many.details == {"fileProviders": ["p0000", "p0001", "p0002"], "count": 2_000}
+
+
+async def test_a_file_for_another_cloud_is_never_asked_who_its_provider_is(estate: Estate) -> None:
+    assert _other_provider(await _file(estate, "azure", "gcp", cloud="contoso")) == []
+
+
+# -- what an earlier version can still read -------------------------------------------------------
+
+# Every field of a stored run on 29 December 2026. An earlier version refuses a document with one
+# it doesn't know, and its Billing data page then loads nothing. A new field needs ``exclude_if``,
+# so that only the runs that need it have it, a note in docs/upgrades.md, and its name here.
+STORED = set(
+    """
+    acquisitionKind candidates completedAt connectionId connectionName contentFingerprint
+    continuationToken costBasis createdAt createdBy currency derivationVersion
+    duplicateOfRunId effectiveFromDefault eligibleRowCount entityType evidenceChunkCount
+    evidenceItemCount excludedRowCount id invoiceMonths issues mappings operationId
+    operationLocation pollAfter previewRevision pricingCloud provider publicationId
+    publishedAt publishedBy rawRowCount sourceFileName sourceManifestId sourceMonth
+    sourceScope startedAt status statusMessage tenantId totalEligibleCostUsd
+    totalExcludedCostUsd totalReadBytes updatedAt
+    """.split()
+)
+
+
+async def test_an_earlier_version_can_read_every_run_this_one_saves(estate: Estate) -> None:
+    repository = estate.pricing._repository
+
+    async def stored(run: BillingRunDetailView) -> dict[str, Any]:
+        """As the Cosmos store writes it, which is with every field that's None."""
+
+        saved = await repository.get_billing_run(ACTOR.tenant_id, run.id)
+        assert saved is not None
+        return saved.model_dump(mode="json", by_alias=True, exclude={"etag"})
+
+    run = await estate.imported(_tokens(10 * M, 1 * M))
+    documents = [await stored(run)]
+    await _map(estate, run, (OPUS, "deployment", KEY))
+    documents.append(await stored(run))
+    await estate.pricing.publish_billing_run(
+        ACTOR,
+        run.id,
+        BillingPublishRequest(effective_from=FIRST, acknowledge_backdate_impact=True),
+    )
+    documents.append(await stored(run))
+    documents.append(await stored(await _file(estate, "aws", "aws", month="2026-10")))
+    documents.append(await stored(await _file(estate, "aws", "aws", cloud="contoso")))
+
+    assert [sorted(set(document) - STORED) for document in documents] == [[]] * 5
+    assert {key for document in documents for issue in document["issues"] for key in issue} <= {
+        "code", "details", "message", "model", "region", "severity", "sourceResourceId",
+    }

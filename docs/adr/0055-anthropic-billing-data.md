@@ -86,8 +86,10 @@ tokens and the cost agree, and what a difference shows.
 - It's worked out from the evidence and the usage rollups each time a run is read. Nothing is stored, and nothing reads it
   to set a price, a report or a budget. An administrator alone reads a run, so nobody else gets these figures.
 - It never fails an import, a save or a read. If it can't be worked out, the answer says so, and the log says why.
-- It's only for a file whose rows all name Anthropic as the provider. The pricing cloud is the importing person's choice,
-  so it doesn't show whose figures these are.
+- It's only for a file imported for Anthropic's pricing cloud. That choice says whose figures these are, unless the file's
+  own rows name another provider. The import then adds a warning to the review, and there's no comparison. The warning is
+  how a stored run says so: an earlier version of MOSAIC reads any warning, and refuses a run with a field it doesn't
+  know, so its Billing data page would stop loading after a rollback.
 - MOSAIC's counts and cost are the ones a cost report shows for the whole month, at the month's own prices: the same
   record, chosen by the same rule, and the same function. The report reads the month's record, or its days if a price
   changes in it and they're all kept.

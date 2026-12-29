@@ -10,6 +10,8 @@ import csv
 import importlib
 import io
 import json
+import os
+import subprocess
 import sys
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
@@ -657,6 +659,28 @@ async def test_a_file_imported_for_another_cloud_is_a_warning_in_the_review() ->
     unnamed = text.replace(",anthropic,anthropic,", ",anthropic,,")
     for same in (imported("anthropic"), imported("commercial", unnamed)):
         assert not [issue for issue in same.issues if issue.code == "pricingCloudDiffers"]
+
+
+@pytest.mark.parametrize("first", ["the script", "its reader"])
+def test_the_script_starts_with_nothing_loaded_before_it(first: str) -> None:
+    """An administrator runs it alone. Here, other tests have already loaded what it needs."""
+
+    alone = {name: value for name, value in os.environ.items() if "ANTHROPIC" not in name.upper()}
+    command = {
+        "the script": [str(Path(__file__).parents[3] / "scripts" / "export_anthropic_billing.py")],
+        "its reader": ["-c", "import mosaic_api.integrations.billing_anthropic"],
+    }[first]
+
+    ran = subprocess.run(
+        [sys.executable, *command], capture_output=True, text=True, check=False, env=alone
+    )
+
+    assert "Traceback" not in ran.stderr, ran.stderr
+    # Without a sign-in it stops there, and so it asks nobody for anything.
+    if first == "the script":
+        assert ran.returncode != 0 and "ANTHROPIC_AUTH_TOKEN" in ran.stdout + ran.stderr
+    else:
+        assert ran.returncode == 0
 
 
 def test_when_a_month_settles() -> None:

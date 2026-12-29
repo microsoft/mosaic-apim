@@ -44,7 +44,7 @@ from mosaic_api.integrations.anthropic import ANTHROPIC_CLOUD, US_PROCESSING_MUL
 from mosaic_api.integrations.apim.model_apis import token_metrics_emitted
 from mosaic_api.integrations.billing_anthropic import no_charge, not_for_tokens
 from mosaic_api.pricing import WILDCARD_MODEL, DeploymentFacts, Pricer
-from mosaic_api.services.billing_ingestion import tokens_in
+from mosaic_api.services.billing_ingestion import OTHER_PROVIDER_ISSUE, tokens_in
 from mosaic_api.usage_telemetry import (
     SummaryDimension,
     UsageMetrics,
@@ -82,13 +82,14 @@ _SHOWN: tuple[BillingComparisonFinding, ...] = (
 def compares(run: BillingAcquisitionRun) -> bool:
     """Whether this run holds Anthropic's own figures, which only an upload brings.
 
-    Its rows have to say so. The pricing cloud is whatever the person importing the file chose.
+    Importing a file for Anthropic's pricing cloud says that it does, unless its rows name another
+    provider. The import keeps that as a warning in the review.
     """
 
     return (
         run.provider == "mosaicTemplate"
         and run.pricing_cloud == ANTHROPIC_CLOUD
-        and run.file_provider == ANTHROPIC_CLOUD
+        and all(issue.code != OTHER_PROVIDER_ISSUE for issue in run.issues)
     )
 
 

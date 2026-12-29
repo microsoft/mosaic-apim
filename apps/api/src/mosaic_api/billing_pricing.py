@@ -48,6 +48,7 @@ _AWS_ROLE_ARN_PATTERN = re.compile(
 )
 _GCP_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _CLOUD_KEY_PATTERN = r"^[a-z0-9][a-z0-9-]{0,39}$"
+MOSAIC_TEMPLATE_SCHEMA_VERSION = "mosaic_billing_v1"
 
 
 def _clean_optional_str(value: str | None) -> str | None:
@@ -768,8 +769,6 @@ class BillingAcquisitionRun(Entity):
     status_message: str | None = None
     source_scope: str | None = None
     source_file_name: str | None = None
-    # The provider every row of an uploaded MOSAIC template names. None when they don't agree.
-    file_provider: str | None = None
     source_manifest_id: str | None = None
     content_fingerprint: str | None = None
     duplicate_of_run_id: str | None = None
