@@ -239,8 +239,10 @@ Management without being closed first, access can't be turned off there any more
 run off, so that run keeps looking unfinished, even if the publication already shows its result. After ten minutes
 the page offers the report beside it. Use it only if the gateway is gone. Then:
 
-1. **Report the gateway as gone.** That allows the recovery straight away. It's refused while somebody can still
-   call a publication here.
+1. **Report the gateway as gone.** That allows the recovery straight away. MOSAIC refuses the report while somebody
+   can still call a publication whose API is still attached to this gateway in API Management. If the run was an
+   unpublish that your report already allowed, keep that report and go to step 2. If you withdraw it and make a new
+   one, the 24 hours start again when the run is recovered.
 2. **Recover the run** through the API, because the page can't do it. First make sure that the old process has
    stopped and that every change it sent to API Management has finished. Read the run's ID, `ownerId`, from
    `GET /api/v1/publications/{id}/lock`, then send it with your confirmation. For an MCP server, use
@@ -251,8 +253,17 @@ the page offers the report beside it. Use it only if the gateway is gone. Then:
    {"runId":"<ownerId>","confirmQuiesced":true}
    ```
 
-3. **Wait 24 hours** from the end of the recovery. Every publication on this gateway waits for it.
+3. **Wait 24 hours** from the end of the recovery. Every publication on this gateway waits for it, with the two
+   exceptions below.
 4. **Unpublish** each publication.
+
+The wait is different in two cases:
+
+- **The run was an unpublish that the same report allowed.** Recovering it doesn't start the 24 hours again, so you
+  can unpublish as soon as it's recovered.
+- **The run's saved result still lets somebody in, and the API is no longer attached to this gateway in API
+  Management.** Until you recover that run, the gateway's other publications wait 24 hours from the report. Once you
+  recover it, they wait 24 hours from the recovery, like the publication itself.
 
 [Recovering an interrupted operation](access.md#recovering-an-interrupted-operation) says what to check before you
 confirm.

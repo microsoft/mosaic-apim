@@ -50,7 +50,7 @@ change until it's removed, and the proof run that allowed the removal stays on r
 | --- | --- |
 | Closed: applied with no caller enabled | When it was closed |
 | Its last apply or unpublish failed | When that run ended, because it may have let someone in for a moment |
-| Its last run was cut off, for example by a restart, or never recorded its end | When it was recovered, also if API Management lost the link |
+| Its last run was cut off, for example by a restart, and left no saved result, or one that lets nobody in | When it was recovered, also if API Management lost the link |
 | API Management lost its API's link to this gateway | When the gateway was reported as gone, unless it was closed first and nothing was heard since |
 | Still allows a caller, and still linked | Never. Close it first |
 
@@ -83,7 +83,7 @@ until the run is recovered, and the 24 hours start then. An unpublish that the r
 exception described above. MOSAIC can't tell such a run from one that's still going. That's safe because what a run
 does after it saved that result gives nobody access. If the result does let someone in, the report is refused, as
 for any publication that still allows a caller and is still linked. If the link is lost, that publication counts
-from the report until its run is recovered.
+from the report until its run is recovered, and from the recovery after that.
 
 **Reporting again can't shorten the wait.** A second report is refused while one stands. A withdrawn report is
 over, and a new one counts from its own time. Closing and recovering keep their own times either way. An apply
