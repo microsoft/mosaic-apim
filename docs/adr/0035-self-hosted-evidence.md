@@ -57,6 +57,19 @@ proof run from the last hour in which the runtime's grant lookup refused a forme
 bound to the latest run, because any later apply may have sent the runtime an allow it still holds.
 MOSAIC checks this before it claims the run, so a refusal leaves nothing to recover.
 
+What counts is when the proof was measured, not when its report is recorded. MOSAIC refuses a report
+measured before the publication's last run ended, whether that run succeeded or not.
+
+A fence is also bound to the end that was on record for that run when the report was recorded. A run
+saves its result before its end, and nothing marks one whose process died. Ending a run, or
+recovering it, records a new end. So a proof recorded before that can't allow an unpublish after it.
+Until the run is over, its report is compared with the last progress MOSAIC saved, which includes
+what a failed recovery saved.
+
+Such a proof does allow recovering the run, which refuses every call and enables nobody. Refusing
+every report until the run is over would leave no way to end one that was cut off, because recovery
+needs a proof too. After recovery, unpublishing needs another one.
+
 ## Consequences
 
 - The administrator is trusted to record what the verifier produced. The hash and the audit event say

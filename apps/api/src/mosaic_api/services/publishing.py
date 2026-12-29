@@ -3147,7 +3147,11 @@ class PublishingService:
         resources: list[PublishedResource],
     ) -> None:
         await self._assert_lock(publication, run)
-        await self._repository.save_publish_run(run.model_copy(update={"steps": list(results)}))
+        # The run is saved first, so its own time has to say when that was. A process can die before
+        # the publication is saved too, and a proof run made earlier would then still look current.
+        await self._repository.save_publish_run(
+            run.model_copy(update={"steps": list(results), "updated_at": utc_now()})
+        )
         await self._record_state(
             publication,
             status=PublicationStatus.APPLYING,
