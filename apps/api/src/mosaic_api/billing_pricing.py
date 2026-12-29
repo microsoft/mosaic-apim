@@ -965,6 +965,7 @@ BillingFiguresVerdict = Literal["same", "anthropicMore", "mosaicMore", "unclear"
 BillingComparisonFinding = Literal[
     # Why MOSAIC's side can't be read, or can't be tied to this model.
     "noEndpoint",
+    "mappingFindsNone",
     "sharedEndpoint",
     "notMeasured",
     "partlyMeasured",

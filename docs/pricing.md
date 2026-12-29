@@ -205,6 +205,7 @@ for reading only: it never changes a price, a report or a budget.
 | **Anthropic reports more** | Look for callers that go to Anthropic directly, or anything else that uses the workspace |
 | **MOSAIC measured more** | Check which workspace each endpoint's key belongs to, then map the model to this workspace's endpoint |
 | **No endpoint in MOSAIC** | Check the model's name on the endpoint, and whether the endpoint was removed or renamed since |
+| **Mapping finds no endpoint** | You mapped the rate by cloud and model, and no endpoint for the model has that pricing cloud. To compare one, map the rate to a specific deployment |
 | **Cache not counted separately**, **Processed in the United States**, **Some tokens at other prices** | Nothing. MOSAIC has one input and one output price for a model, so it can't show these |
 | **Price differs** | Compare the price in MOSAIC with your agreement, or publish this month's rate. Beside one of the three above, it's for what they don't explain, and it says how much that is |
 | **Charge without a token count** | Nothing. Anthropic charged for tokens without saying how many, so the figures can't be compared |

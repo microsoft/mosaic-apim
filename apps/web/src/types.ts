@@ -4936,6 +4936,7 @@ export interface BillingRunSummaryView {
 
 export type BillingComparisonFinding =
   | 'noEndpoint'
+  | 'mappingFindsNone'
   | 'sharedEndpoint'
   | 'notMeasured'
   | 'partlyMeasured'

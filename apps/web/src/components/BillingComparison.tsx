@@ -55,7 +55,12 @@ function MeasuredFigures({ line }: { line: BillingModelComparison }) {
     return (
       <dl>
         <dt>MOSAIC measured</dt>
-        <dd>Nothing, because it has no endpoint for this model</dd>
+        <dd>
+          Nothing, because{' '}
+          {line.findings.includes('mappingFindsNone')
+            ? 'the mapping finds no endpoint'
+            : 'it has no endpoint for this model'}
+        </dd>
       </dl>
     )
   }

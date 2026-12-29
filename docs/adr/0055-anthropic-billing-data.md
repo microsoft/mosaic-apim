@@ -106,10 +106,13 @@ tokens and the cost agree, and what a difference shows.
   for. What's left is a price that differs, and the review says how much.
 - A charge for tokens that Anthropic gives no count of is kept apart. Its count is then only the least it can be, so the
   review concludes nothing except that Anthropic has more, when it does. The other way round, tokens without a charge are
-  still counted, and the cost isn't compared.
+  still counted, and the cost isn't compared. That's also so for a long prompt or fast mode: its other price explains
+  nothing when there's no charge. Priority Tier is the exception, because a commitment pays for it.
 - It reads the endpoints the review maps a model to. A new import maps none, because the workspace proves no endpoint. Until
   one is mapped, it reads every Anthropic endpoint that serves the model. An endpoint's provider decides that and not its
-  pricing cloud, which an administrator can change, because the provider is who sends the bill.
+  pricing cloud, which an administrator can change, because the provider is who sends the bill. A mapping that an
+  administrator confirmed is kept also when it finds no endpoint, because publishing that rate would price none. The
+  review then says that the mapping finds none, and not that MOSAIC has none.
 - Tokens that can't become a rate are still compared, because MOSAIC's count includes those calls. Batches aren't,
   because a published model offers only messages and token counting.
 - A month MOSAIC holds nothing for is said to be unmeasured, never to have no usage.

@@ -62,6 +62,7 @@ _SHOWN: tuple[BillingComparisonFinding, ...] = (
     "anthropicMore",
     "mosaicMore",
     "noEndpoint",
+    "mappingFindsNone",
     "unclear",
     "batch",
     "cache",
@@ -291,8 +292,12 @@ def _billed_by_anthropic(facts: Iterable[DeploymentFacts]) -> list[DeploymentFac
 
 def _endpoints(
     run: BillingAcquisitionRun, models: Mapping[str, _Reported], pricer: Pricer
-) -> dict[str, list[str]]:
-    """The endpoints each model's calls went through, each once, by the review's own mappings."""
+) -> tuple[dict[str, list[str]], set[str]]:
+    """The endpoints each model's calls went through, each once, by the review's own mappings.
+
+    With them, the models an administrator mapped, whatever that finds. Any other model gets every
+    endpoint that serves it and is on Anthropic's bill.
+    """
 
     decided = {mapping.candidate_id: mapping for mapping in run.mappings}
     chosen: dict[str, dict[str, str]] = defaultdict(dict)
@@ -307,10 +312,13 @@ def _endpoints(
         else:
             key = mapping.deployment_key if mapping else candidate.suggested_deployment_key
             keys = [key] if key else candidate.ambiguous_deployment_keys
-        chosen[candidate.model.casefold()].update({key.casefold(): key for key in keys})
-    return {
+        # What the import suggests isn't a choice until someone confirms it. One that finds nothing
+        # leaves the model unmapped, and a confirmed one is kept: publishing would price nothing.
+        if keys or (mapping and mapping.confirmed):
+            chosen[candidate.model.casefold()].update({key.casefold(): key for key in keys})
+    endpoints = {
         model: list(chosen[model].values())
-        if chosen.get(model)
+        if model in chosen
         else [
             item.key
             for item in _billed_by_anthropic(pricer.facts.values())
@@ -318,6 +326,7 @@ def _endpoints(
         ]
         for model in models
     }
+    return endpoints, set(chosen)
 
 
 def _records(summaries: Iterable[UsageSummary]) -> dict[str, list[_Record]]:
@@ -519,7 +528,7 @@ def _matters(amount: float, charged: float) -> bool:
 
 
 def _judge(
-    reported: _Reported, side: _Side, pricer: Pricer, *, shared: bool
+    reported: _Reported, side: _Side, pricer: Pricer, *, mapped: bool, shared: bool
 ) -> BillingModelComparison:
     """What one model's two sets of figures show, and no more than they show."""
 
@@ -529,7 +538,8 @@ def _judge(
     )
     if not measured.endpoints:
         result.measured = None
-        result.findings.append("noEndpoint")
+        # A mapping can find none where MOSAIC has one, such as one with another cloud's prices.
+        result.findings.append("mappingFindsNone" if mapped else "noEndpoint")
     elif shared:
         result.findings.append("sharedEndpoint")
     elif measured.behind:
@@ -665,7 +675,7 @@ def compare(
     )
     if not summaries:
         return result
-    endpoints = _endpoints(run, reported, pricer)
+    endpoints, mapped = _endpoints(run, reported, pricer)
     lines: dict[str, int] = defaultdict(int)
     for keys in endpoints.values():
         for key in keys:
@@ -681,6 +691,7 @@ def compare(
                 model,
                 _side(endpoints[folded], records, pricer, days, by_id, unplaced, daily=daily),
                 pricer,
+                mapped=folded in mapped,
                 shared=any(lines[key.casefold()] > 1 for key in endpoints[folded]),
             )
             for folded, model in reported.items()

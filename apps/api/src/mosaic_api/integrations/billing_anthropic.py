@@ -366,14 +366,15 @@ def _why_left_out(of: Combination, kind: str, tokens: int, charged: Decimal) -> 
         return "Anthropic reported this cost without tokens."
     if of.service_tier == "priority":
         return "Priority Tier. A commitment covers these tokens, and its fee isn't in the figures."
+    # Also before that, or a missing charge would pass for another price.
+    if charged <= 0:
+        return _NO_CHARGE
     if of.service_tier != "standard":
         return f"Service tier {of.service_tier or 'not given'}. A price is for the standard tier."
     if of.speed not in {None, "standard"}:
         return f"The {of.speed} speed has its own price, and MOSAIC can't tell its calls apart."
     if of.context_window not in {None, "0-200k"}:
         return "Prompts over 200,000 tokens. MOSAIC can't tell them from shorter ones."
-    if charged <= 0:
-        return _NO_CHARGE
     return None
 
 

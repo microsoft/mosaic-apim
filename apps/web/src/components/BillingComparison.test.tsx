@@ -287,6 +287,11 @@ const CASES: [string, Partial<BillingModelComparison>, string][] = [
     'MOSAIC has no endpoint for this model, so it has nothing to compare. MOSAIC may know the model under another name, its endpoint may have been removed or renamed since November 2026, or these calls never passed MOSAIC.',
   ],
   [
+    'a mapping that finds no endpoint',
+    { findings: ['mappingFindsNone'], tokens: null, cost: null, measured: null },
+    'This model’s rate is mapped by cloud and model, and that finds no endpoint in MOSAIC, so there’s nothing to compare. Its endpoint may have another pricing cloud. To compare it, map the rate to a specific deployment.',
+  ],
+  [
     'one endpoint behind two models',
     { findings: ['sharedEndpoint'], tokens: null, cost: null },
     'This model and another one are mapped to the same endpoint, so MOSAIC’s figures can’t be divided between them.',
@@ -438,6 +443,26 @@ describe('BillingComparison', () => {
     ]) {
       expect(row.getByText((_, element) => element?.textContent === figure && /^D[DT]$/.test(element.tagName))).toBeVisible()
     }
+  })
+
+  it('says that MOSAIC has no endpoint only when it has none', async () => {
+    const user = userEvent.setup()
+    const nothing = { tokens: null, cost: null, measured: null } as const
+    show(
+      comparison(
+        line({ ...nothing, model: 'one', findings: ['noEndpoint'] }),
+        line({ ...nothing, model: 'two', findings: ['mappingFindsNone'] }),
+      ),
+    )
+    const [without, mapped] = screen.getAllByRole('listitem').map((row) => within(row))
+    await user.click(without.getByText('Figures'))
+    await user.click(mapped.getByText('Figures'))
+
+    expect(without.getByText('No endpoint in MOSAIC')).toBeVisible()
+    expect(without.getByText('Nothing, because it has no endpoint for this model')).toBeVisible()
+    expect(mapped.getByText('Mapping finds no endpoint')).toBeVisible()
+    expect(mapped.getByText('Nothing, because the mapping finds no endpoint')).toBeVisible()
+    expect(mapped.queryByText(/no endpoint for this model/)).toBeNull()
   })
 
   it('names the tier only when it is the reason', () => {

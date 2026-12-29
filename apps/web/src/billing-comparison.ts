@@ -21,6 +21,7 @@ const BADGES: Record<BillingComparisonFinding, [label: string, color: FindingCol
   mosaicMore: ['MOSAIC measured more', 'warning'],
   unclear: ['Not explained', 'warning'],
   noEndpoint: ['No endpoint in MOSAIC', 'warning'],
+  mappingFindsNone: ['Mapping finds no endpoint', 'warning'],
   sharedEndpoint: ['Endpoint used by two models', 'subtle'],
   notMeasured: ['Not measured', 'subtle'],
   partlyMeasured: ['Partly measured', 'subtle'],
@@ -188,6 +189,11 @@ function explain(
       return [
         'MOSAIC has no endpoint for this model, so it has nothing to compare.',
         `MOSAIC may know the model under another name, its endpoint may have been removed or renamed since ${monthName(month)}, or these calls never passed MOSAIC.`,
+      ]
+    case 'mappingFindsNone':
+      return [
+        'This model’s rate is mapped by cloud and model, and that finds no endpoint in MOSAIC, so there’s nothing to compare.',
+        'Its endpoint may have another pricing cloud. To compare it, map the rate to a specific deployment.',
       ]
     case 'sharedEndpoint':
       return [

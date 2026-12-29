@@ -737,6 +737,37 @@ async def test_the_export_script_says_which_tokens_have_no_charge() -> None:
     assert [no_charge(reason) for reason in without] == [True, False]
 
 
+AT_ANOTHER_PRICE = {
+    "a long prompt": Combination(OPUS, "standard", "200k-1M", "global", "standard"),
+    "fast mode": Combination(OPUS, "standard", "0-200k", "global", "fast"),
+    "flex": Combination(OPUS, "flex", "0-200k", "global", "standard"),
+}
+
+
+@pytest.mark.parametrize("row", AT_ANOTHER_PRICE)
+async def test_tokens_at_another_price_without_their_charge_are_missing_it_too(
+    estate: Estate, row: str
+) -> None:
+    """Their price is another one, and that explains nothing when Anthropic gave no charge."""
+
+    await estate.price()
+    await estate.measured({KEY: _served(500, 10 * M, 1 * M)})
+    of = AT_ANOTHER_PRICE[row]
+
+    def line(charged: str) -> Line:
+        left_out = _why_left_out(of, "output_tokens", 1 * M, Decimal(charged))
+        return Line(of, "output_tokens", 1 * M, Decimal(charged), Decimal(charged), left_out)
+
+    without = await estate.one([*_tokens(10 * M), line("0")])
+
+    assert (without.findings, without.tokens) == (["tokensWithoutCharge"], "same")
+    assert (without.cost, without.cost_difference_usd) == (None, None)
+    assert (without.reported.uncharged_tokens, without.reported.other_tokens) == (1 * M, 0)
+    # With a charge they're at another price, as before.
+    charged = _why_left_out(of, "output_tokens", 1 * M, Decimal(40))
+    assert charged is not None and not no_charge(charged)
+
+
 async def test_a_batch_charge_without_tokens_is_still_a_batch(estate: Estate) -> None:
     await estate.price()
     await estate.measured({KEY: _served(500, 10 * M, 1 * M)})
@@ -1432,6 +1463,68 @@ async def test_a_mapping_to_a_cloud_still_reads_every_endpoint_with_its_prices(
     assert [item.name for item in model.measured.endpoints] == ["Claude elsewhere"]
     # Anthropic bills this one, and the mapping leaves it out, so it's said.
     assert [item.name for item in saved.comparison.unread] == ["Claude main"]
+
+
+async def test_a_saved_mapping_that_finds_no_endpoint_stays_empty(estate: Estate) -> None:
+    """Publishing that rate would price no endpoint, so none is read in its place."""
+
+    await estate.price()
+    await _priced_as(estate, "main", "contoso")
+    await estate.measured({KEY: _served(500, 10 * M, 1 * M)})
+    run = await estate.imported(_tokens(10 * M, 1 * M))
+    assert run.comparison is not None
+    assert [model.tokens for model in run.comparison.models] == ["same"]
+
+    saved = await _map(estate, run, (OPUS, "cloudModel", None))
+
+    assert saved.comparison is not None
+    [model] = saved.comparison.models
+    # MOSAIC has an endpoint for the model, so it doesn't say that it has none.
+    assert model.findings == ["mappingFindsNone"]
+    assert (model.measured, model.tokens, model.cost) == (None, None, None)
+    assert [item.name for item in saved.comparison.unread] == ["Claude main"]
+
+
+async def test_one_rates_empty_mapping_is_the_models_only_when_no_other_finds_one(
+    estate: Estate,
+) -> None:
+    await estate.price()
+    await _priced_as(estate, "main", "contoso")
+    await estate.measured({KEY: _served(500, 10 * M, 1 * M)})
+    run = await estate.imported([*_tokens(6 * M, 600_000), *_tokens(4 * M, 400_000, geo="us")])
+
+    # The other rate isn't mapped, and that's no reason to read what this one leaves out.
+    empty = await _map(estate, run, ("us", "cloudModel", None))
+    both = await _map(estate, run, ("global", "deployment", KEY))
+
+    assert empty.comparison is not None and both.comparison is not None
+    assert [model.findings for model in empty.comparison.models] == [["mappingFindsNone"]]
+    [model] = both.comparison.models
+    assert model.measured is not None
+    assert [item.key for item in model.measured.endpoints] == [KEY]
+
+
+async def test_a_suggestion_that_finds_no_endpoint_is_nobodys_choice(estate: Estate) -> None:
+    """A template without an account gets one from the import, for an administrator to confirm."""
+
+    await estate.price()
+    await _priced_as(estate, "main", "contoso")
+    await estate.measured({KEY: _served(500, 10 * M, 1 * M)})
+    figures = MonthFigures("wrkspc_01Fictional", MONTH, NOW, tuple(_tokens(10 * M, 1 * M)))
+    content = template_csv(figures).replace("wrkspc_01Fictional", "")
+
+    run = await estate.pricing.import_billing_data(
+        ACTOR,
+        provider="mosaicTemplate",
+        pricing_cloud="anthropic",
+        source_month=MONTH,
+        file_name="by-hand.csv",
+        content=content.encode(),
+    )
+
+    assert [(item.scope, item.confirmed) for item in run.mappings] == [("cloudModel", False)]
+    assert run.comparison is not None
+    assert [model.tokens for model in run.comparison.models] == ["same"]
 
 
 async def test_an_endpoint_with_only_lost_calls_is_said_and_never_as_served(
