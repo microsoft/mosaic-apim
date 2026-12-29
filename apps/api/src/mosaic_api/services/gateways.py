@@ -505,7 +505,10 @@ class GatewayService:
             runtime, review, grants=await self._grants(actor, held), read_only=shown.read_only,
         )
         waiting = [item for item in publications if item.state != "notPublished"]
-        started = bool(waiting) and all(item.since for item in waiting)
+        # An unpublish that removed everything can still be unfinished. Nothing waits for that one.
+        counted = {wait.publication.id for wait in review.waits}
+        starts = [item.since for item in waiting if item.publication_id in counted]
+        started = bool(starts) and all(starts)
         return shown.model_copy(update={
             "publications": publications,
             "voided": review.voided if gone else None,

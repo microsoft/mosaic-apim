@@ -914,6 +914,20 @@ def waits_with_its_gateway(publication: Publication | McpPublication) -> bool:
     return publication.may_own_gateway_state() or publication.applied_runtime is not None
 
 
+def _kept_close(run: PublishRun | None, declared_at: datetime | None) -> datetime | None:
+    """When its publication was closed, if the run is an unpublish this same report allowed.
+
+    It only takes access away, so one that stopped partway, or is still going, doesn't start the
+    wait again. It keeps its own start: the gateway's may be later, and would hide a call that was
+    counted late.
+    """
+
+    basis = run.fence_basis if run is not None else None
+    if basis is None or declared_at is None or basis.declared_at != declared_at:
+        return None
+    return basis.closed_at
+
+
 def _wait(
     publication: Publication | McpPublication, run: PublishRun | None, declared_at: datetime
 ) -> PublicationWait:
@@ -921,12 +935,8 @@ def _wait(
 
     if publication.access_state == "unknown":
         return PublicationWait(publication, "interrupted")
-    basis = run.fence_basis if run is not None else None
-    if basis is not None and basis.closed_at and basis.declared_at == declared_at:
-        # An unpublish this same report allowed. It only takes access away, so one that stopped
-        # partway, or is still going, doesn't start the wait again. It keeps its own start: the
-        # gateway's may be later, and would hide a call that was counted late.
-        return PublicationWait(publication, "closed", basis.closed_at)
+    if kept := _kept_close(run, declared_at):
+        return PublicationWait(publication, "closed", kept)
     if publication.access_state == "applying" or publication.status == PublicationStatus.APPLYING:
         return PublicationWait(publication, "running")
     if serves_callers(publication.applied_access):
@@ -1229,6 +1239,20 @@ def _could_call(snapshot: AccessSnapshot | None) -> list[str]:
     ]
 
 
+async def _unfinished_run(
+    repo: GatewayRepository, publication: Publication | McpPublication
+) -> PublishRun | None:
+    """The run that still holds a publication's lock, whatever result or end is on record.
+
+    Giving up the lock is the last thing a run does, and until then it refuses every change. Nothing
+    marks a run whose process died before that. The lock names its run even if the publication
+    doesn't yet. A change that isn't a run holds the lock too, for a moment, and has none to show.
+    """
+
+    holder = await repo.get_publication_lock(publication.tenant_id, publication.id)
+    return await repo.get_publish_run(publication.tenant_id, holder) if holder else None
+
+
 async def retirement_publications(
     repo: GatewayRepository, reader: EvidenceReader | None, calls: CountedCalls | None,
     client: ApimClient, runtime: SelfHostedGateway, review: GoneReview, *,
@@ -1237,8 +1261,8 @@ async def retirement_publications(
     """Where each publication on a runtime stands, and whether it could be removed now.
 
     The checks that guard an unpublish and a removal answer that, so what's offered is what's
-    allowed. ``grants`` counts each MCP publication's, and ``read_only`` is why the parent can't be
-    changed.
+    allowed. Nothing is offered while a run holds the publication's lock. ``grants`` counts each MCP
+    publication's, and ``read_only`` is why the parent can't be changed.
     """
 
     waits = {wait.publication.id: wait for wait in review.waits}
@@ -1251,13 +1275,16 @@ async def retirement_publications(
             record_only=not item.may_own_gateway_state(), grants=grants.get(item.id, 0),
         )
         shown.append(row)
-        if not waits_with_its_gateway(item):
+        unfinished = await _unfinished_run(repo, item)
+        if unfinished is None and not waits_with_its_gateway(item):
             _offer(row, read_only)
             continue
         row.callers = _could_call(item.applied_access)
         busy = item.access_state == "applying" or item.status == PublicationStatus.APPLYING
-        if wait is None or busy or wait.state == "running":
-            run = (
+        # These two say more: that somebody can still call it, or that its run was cut off.
+        says_more = wait is not None and wait.state in {"enabled", "interrupted"}
+        if wait is None or busy or wait.state == "running" or (unfinished and not says_more):
+            run = unfinished or (
                 await repo.get_publish_run(item.tenant_id, item.last_run_id)
                 if item.last_run_id else None
             )
@@ -1265,6 +1292,10 @@ async def retirement_publications(
             removing = plan is not None and plan.operation == "unpublish"
             row.state = "unpublishing" if removing else "running"
             row.run_started_at = run.started_at if run else None
+            # An unpublish that removed everything has only a record left, but not one to offer yet.
+            row.record_only = False
+            if not busy and runtime.gone is not None:
+                row.since = _kept_close(run, runtime.gone.declared_at)
             continue
         row.state, row.answered_at = wait.state, wait.answered_at
         if wait.state != "notAttached" or runtime.gone is not None:

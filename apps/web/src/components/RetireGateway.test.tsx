@@ -344,6 +344,27 @@ describe('RetireGateway', () => {
     expect(step.getByRole('button', { name: 'Report as gone' })).toBeVisible()
   })
 
+  it('says an unpublish that the report allowed never finished, and offers nothing else for it', async () => {
+    show({ ...waiting, readyAt: ago(1), publications: [assistant({ state: 'unpublishing', since: ago(25), runStartedAt: ago(2), blockedReason: null })] })
+    expect(await title()).toBe('Unpublish what’s on it')
+    const step = await now()
+    expect(step.getByText(`Unpublishing since ${shown(ago(2))}`)).toBeVisible()
+    expect(step.getByText(/an operator has to recover it\. The report allows that now\./)).toBeVisible()
+    expect(step.queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('keeps the wait of the rest while an unpublish that removed everything hasn’t finished', async () => {
+    const stuck = assistant({
+      publicationId: 'pub_2', target: 'mcp', displayName: 'Work orders', state: 'unpublishing', since: null, runStartedAt: ago(2), grants: 1, blockedReason: null,
+    })
+    show({ ...waiting, publications: [waiting.publications[0], stuck] })
+    expect(await title()).toBe(`Wait until ${shown(waiting.readyAt!)}`)
+    expect(screen.getByRole('progressbar')).toBeVisible()
+    expect(screen.getByText(`Unpublishing since ${shown(stuck.runStartedAt!)}`)).toBeVisible()
+    expect(screen.queryByRole('button', { name: /Work orders/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Open grants' })).not.toBeInTheDocument()
+  })
+
   it('has an MCP server’s grants removed before its record', async () => {
     show({ ...closed, publications: [
       record({ target: 'mcp', displayName: 'Work orders', grants: 2, canRemove: false, blockedReason: 'grantsLeft' }),
