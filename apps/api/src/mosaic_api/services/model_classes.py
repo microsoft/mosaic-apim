@@ -4,7 +4,7 @@ Saving writes one MOSAIC record. It changes no cost center, grant, publication o
 """
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from typing import Any
 
@@ -24,17 +24,32 @@ from mosaic_api.model_classes import (
     ModelClassSettingsUpdate,
     ModelClassSettingsView,
     default_model_class_settings,
-    model_class_settings_id,
 )
 from mosaic_api.repositories import CostCenterRepository, GatewayRepository
 from mosaic_api.repositories.model_adoption import ModelAdoptionRepository
 from mosaic_api.services.cost_centers import load_book
 from mosaic_api.services.directory import Actor
+from mosaic_api.services.model_access import keep_lease, scope_lease
 from mosaic_api.tags import Place, resource_place
 
 logger = structlog.get_logger()
 
 CHANGED = "The model classes changed since you opened them. Reload and try again."
+# Classes, bounds and rules name each other, so one save at a time may check and change them.
+ADOPTION_SCOPE = "model-adoption"
+ADOPTION_BUSY = "Someone is changing classes or rules for new models. Try again in a moment."
+
+
+def classes_by_model(
+    assignments: Iterable[ModelClassAssignment],
+) -> dict[tuple[Place, datetime | None], str]:
+    """Each class under the exact model it was given to: its place, and when its record was made.
+
+    Anything that joins classes with models it read separately looks them up this way. By place
+    alone, a model that was replaced between the two reads would get the old one's class.
+    """
+
+    return {(item.place, item.model_created_at): item.class_key for item in assignments}
 
 
 class ModelClassService:
@@ -53,12 +68,9 @@ class ModelClassService:
         """The saved classes, without models that have been removed since they were classified."""
 
         saved = await self._repository.get_model_class_settings(actor.tenant_id)
-        settings = saved or default_model_class_settings(actor.tenant_id)
-        current = _current(await self._models(actor.tenant_id))
-        return ModelClassSettingsView(
-            revision=settings.etag,
-            classes=settings.classes,
-            assignments=[item for item in settings.assignments if current(item)],
+        return _view(
+            saved or default_model_class_settings(actor.tenant_id),
+            await self._models(actor.tenant_id),
         )
 
     async def _models(self, tenant_id: str) -> dict[Place, datetime | None]:
@@ -84,11 +96,20 @@ class ModelClassService:
     async def save(
         self, actor: Actor, request: ModelClassSettingsUpdate
     ) -> ModelClassSettingsView:
-        """Replace every class over the revision that was read.
+        """Replace every class over the revision that was read, and answer with what was saved.
 
-        The store refuses the write if another save landed after that read.
+        The lease keeps a class from being removed while a save of rules or bounds names it. The
+        store refuses the write if another save landed after the read, whatever the lease did.
         """
 
+        async with scope_lease(
+            self._gateways, actor.tenant_id, ADOPTION_SCOPE, busy_message=ADOPTION_BUSY
+        ) as lease:
+            return await self._save(actor, request, lease)
+
+    async def _save(
+        self, actor: Actor, request: ModelClassSettingsUpdate, lease: str
+    ) -> ModelClassSettingsView:
         saved = await self._repository.get_model_class_settings(actor.tenant_id)
         if (saved.etag if saved else None) != request.revision:
             raise _changed()
@@ -111,9 +132,8 @@ class ModelClassService:
                         "resource": choice.resource.model_dump(mode="json", by_alias=True),
                     },
                 )
-        before = saved or ModelClassSettings(
-            id=model_class_settings_id(actor.tenant_id), tenant_id=actor.tenant_id
-        )
+        # Until someone saves, these are the classes everyone sees, and bounds can already name one.
+        before = saved or default_model_class_settings(actor.tenant_id)
         current = _current(models)
         held = {item.place: item for item in before.assignments if current(item)}
         removed = {item.key for item in before.classes} - {item.key for item in request.classes}
@@ -151,7 +171,9 @@ class ModelClassService:
             update={"classes": request.classes, "assignments": assignments, "updated_at": now}
         )
         changes = _changes(before, settings, held)
-        if saved is None or changes:
+        if saved is None:
+            changes["firstSave"] = True
+        if changes:
             audit = AuditEvent(
                 id=new_id("audit"),
                 tenant_id=actor.tenant_id,
@@ -161,8 +183,9 @@ class ModelClassService:
                 actor_object_id=actor.object_id,
                 details=changes,
             )
+            await keep_lease(self._gateways, actor.tenant_id, ADOPTION_SCOPE, lease)
             try:
-                await self._repository.save_model_class_settings(settings, audit)
+                settings = await self._repository.save_model_class_settings(settings, audit)
             except ConflictError as exc:
                 raise _changed() from exc
             logger.info(
@@ -171,11 +194,7 @@ class ModelClassService:
                 classes=len(settings.classes),
                 classified_models=len(settings.assignments),
             )
-        view = await self.get(actor)
-        if saved is not None and not changes and view.revision != request.revision:
-            # Nothing to write, but someone else's save landed since. This isn't what was sent.
-            raise _changed()
-        return view
+        return _view(settings, models)
 
     async def _named_by_rules(self, tenant_id: str) -> set[str]:
         """The classes that adoption rules and bounds name, in cost centers that still exist."""
@@ -201,6 +220,17 @@ class ModelClassService:
                 for item in own.classes or []
             }
         return named
+
+
+def _view(
+    settings: ModelClassSettings, models: dict[Place, datetime | None]
+) -> ModelClassSettingsView:
+    current = _current(models)
+    return ModelClassSettingsView(
+        revision=settings.etag,
+        classes=settings.classes,
+        assignments=[item for item in settings.assignments if current(item)],
+    )
 
 
 def _changed() -> ConflictError:

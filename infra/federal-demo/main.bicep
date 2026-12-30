@@ -34,6 +34,9 @@ param appServicePlanSku string = 'B1'
 @description('Optional application ID URI the API asks Entra for a token for to read AWS or Google billing data without a stored key. Creates no app registration.')
 param billingFederationAudience string = ''
 
+@description('Optional application ID URI the API asks Entra for a token for to sign in to an AWS role, to renew a Bedrock API key or read AWS model lists. Creates no app registration.')
+param awsFederationAudience string = ''
+
 @description('Reviewed original tags to preserve ONLY on Cosmos and the three core vaults. Defaults empty. Retain the same originally approved expiration; the operator expiry fence, not this template, enforces expiry and must never renew it.')
 param coreBackingResourceTags object = {}
 
@@ -131,6 +134,7 @@ module core '../main.bicep' = {
     apimPublisherEmail: apimPublisherEmail
     appServicePlanSku: appServicePlanSku
     billingFederationAudience: billingFederationAudience
+    awsFederationAudience: awsFederationAudience
     apiPlaceholderImage: apiPlaceholderImage
     webPlaceholderImage: webPlaceholderImage
     portalPlaceholderImage: portalPlaceholderImage

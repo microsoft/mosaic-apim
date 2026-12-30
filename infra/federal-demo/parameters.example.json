@@ -9,6 +9,7 @@
     "portalPlaceholderImage": {"value": "mcr.microsoft.com/appsvc/staticsite:latest"},
     "coreBackingResourceTags": {"value": {}},
     "billingFederationAudience": {"value": ""},
+    "awsFederationAudience": {"value": ""},
     "provisionProductionLuna": {"value": false},
     "productionLunaSkuName": {"value": "DataZoneStandard"},
     "tenantId": {"value": "<tenant-id>"},

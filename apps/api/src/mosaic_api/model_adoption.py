@@ -35,11 +35,12 @@ from mosaic_api.model_classes import (
 )
 
 MAX_RULES = 20
-MAX_CENTER_BOUNDS = 500
+# With every one of them changed at once, the record and its audit entry still fit one transaction.
+MAX_CENTER_BOUNDS = 200
 
 ClassKey = Annotated[str, Field(pattern=CLASS_KEY_PATTERN)]
 RecordId = Annotated[str, Field(min_length=1, max_length=128)]
-Count = Annotated[int, Field(ge=1, strict=True)]
+Count = Annotated[int, Field(ge=1, le=1_000_000_000_000_000, strict=True)]
 Dollars = Annotated[float, Field(ge=0, le=100_000_000, allow_inf_nan=False)]
 # ``hold`` prepares the add and waits for a person. ``add`` doesn't ask.
 AdoptionMode = Literal["hold", "add"]
@@ -212,9 +213,19 @@ def adoption_policy_id(tenant_id: str, cost_center_id: str) -> str:
     return deterministic_id("costCenterAdoptionPolicy", tenant_id, cost_center_id)
 
 
+class AdoptionPolicyView(AdoptionPolicy):
+    """The rules, with the version that a save or a removal has to name.
+
+    ``revision`` counts saves, and starts again if the rules are removed and written anew. The
+    version never comes back.
+    """
+
+    version: str
+
+
 class AdoptionPolicySave(MosaicModel):
     # None when the cost center has no policy yet.
-    expected_revision: int | None = Field(default=None, ge=1)
+    expected_version: str | None = Field(default=None, min_length=1, max_length=256)
     enabled: bool = False
     # Required to save rules that are on, so nothing starts from an unread form.
     enable_confirmed: bool = False
@@ -228,6 +239,9 @@ class AdoptionPolicyPreviewRequest(MosaicModel):
 
     enabled: bool = False
     rules: list[AdoptionRule] = Field(max_length=MAX_RULES)
+    # Only this model. Without it, the classified models in order, from ``skip``.
+    resource: EntitlementResource | None = None
+    skip: int = Field(default=0, ge=0, le=100_000)
 
     _validate_rules = field_validator("rules")(_named_apart)
 
@@ -278,8 +292,8 @@ class AdoptionPreview(MosaicModel):
     items: list[AdoptionPreviewItem] = Field(default_factory=list)
     # Published models no rule can match until someone gives them a class.
     unclassified_models: int = 0
-    # There were more classified models than one preview reads.
-    truncated: bool = False
+    # What to send as ``skip`` for the models that come next. None when there are no more.
+    next_skip: int | None = None
 
 
 AdoptionRecord = AdoptionSettings | AdoptionPolicy

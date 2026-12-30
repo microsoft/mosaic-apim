@@ -8,23 +8,35 @@ The token and the session are secrets. They live in the caller's memory for the 
 renewal. No error here repeats either, or anything AWS answered apart from its error code.
 """
 
-import base64
-import json
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 
 import httpx
 from azure.core.credentials_async import AsyncTokenCredential
 from azure.core.exceptions import AzureError
 
 from mosaic_api.bedrock_key_lifecycle import KEY_LIFETIME, KeyFailureStep
+from mosaic_api.errors import ValidationError
 from mosaic_api.integrations.billing_aws import AwsSessionCredentials
+from mosaic_api.integrations.entra_audiences import (
+    AWS_TOKEN_VERSION_REMEDY,
+    application_audience,
+    aws_token_claims,
+)
 from mosaic_api.integrations.mcp.credentials import scope_for_audience
 
 STS_API_VERSION = "2011-06-15"
+AWS_AUDIENCE_SETTING = "MOSAIC_AWS_FEDERATION_AUDIENCE"
+# The page shows the policies only while someone is turning renewal on. Turning it off to see them
+# would also end the reading of AWS's model list, so this never asks for that.
+_UPDATE_AWS = (
+    "Then give the AWS role the new audience. If renewal is off, turning it on shows the policies "
+    "to paste. If it's on, leave it on: MOSAIC's upgrade guide says how to get the same policies."
+)
 _ROLE_ARN = re.compile(
     r"^arn:(?P<partition>aws|aws-us-gov):iam::(?P<account>\d{12}):role/"
     r"(?P<name>[\w+=,.@/-]{1,512})$",
@@ -126,9 +138,38 @@ class AwsRoleSignIn:
         if self._owns_client:
             await self._client.aclose()
 
-    async def _token(self) -> str:
+    def _checked_audience(self) -> str:
+        """The deployment's audience, checked each time it's used. A bad one stops only this."""
+
+        audience = self._audience.strip()
+        if not audience:
+            raise KeyStepError(
+                KeyFailureStep.SIGN_IN,
+                f"MOSAIC can't sign in to AWS until {AWS_AUDIENCE_SETTING} is set.",
+                code="AudienceNotSet",
+                remedy=(
+                    "Set it to the application ID URI of an app registration, such as "
+                    f"api://<application ID>. {_UPDATE_AWS}"
+                ),
+            )
         try:
-            return (await self._credential.get_token(scope_for_audience(self._audience))).token
+            return application_audience(
+                audience, named=AWS_AUDIENCE_SETTING, reason="awsAudienceInvalid"
+            )
+        except ValidationError as error:
+            raise KeyStepError(
+                KeyFailureStep.SIGN_IN,
+                f"MOSAIC can't sign in to AWS with the audience in {AWS_AUDIENCE_SETTING}.",
+                code="AudienceRefused",
+                remedy=f"{error.message} {_UPDATE_AWS}",
+            ) from None
+
+    async def _token(self) -> tuple[str, dict[str, Any]]:
+        """MOSAIC's own token and what it says, checked before AWS or an administrator sees it."""
+
+        audience = self._checked_audience()
+        try:
+            token = (await self._credential.get_token(scope_for_audience(audience))).token
         except AzureError as error:
             raise KeyStepError(
                 KeyFailureStep.SIGN_IN,
@@ -136,25 +177,31 @@ class AwsRoleSignIn:
                 code=type(error).__name__,
                 remedy=(
                     "Check that MOSAIC runs with its managed identity, and that the audience in "
-                    "MOSAIC_AWS_FEDERATION_AUDIENCE exists in the tenant."
+                    f"{AWS_AUDIENCE_SETTING} exists in the tenant."
                 ),
+            ) from None
+        try:
+            return token, aws_token_claims(token)
+        except ValidationError as error:
+            version = error.details["reason"] == "entraTokenVersion"
+            raise KeyStepError(
+                KeyFailureStep.SIGN_IN,
+                error.message,
+                code="TokenVersion2" if version else "TokenUnreadable",
+                remedy=f"{AWS_TOKEN_VERSION_REMEDY} {_UPDATE_AWS}" if version else None,
             ) from None
 
     async def identity(self) -> MosaicIdentity:
         """The issuer, audience and subject of MOSAIC's token. None of them is a secret."""
 
-        parts = (await self._token()).split(".")
+        _, claims = await self._token()
         try:
-            body = parts[1]
-            claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
-            # AWS compares its ``aud`` condition with ``azp`` when a token has one.
-            audience = claims.get("azp") or claims["aud"]
-            found = MosaicIdentity(str(claims["iss"]), str(audience), str(claims["sub"]))
-        except (IndexError, KeyError, ValueError, AttributeError, TypeError):
+            return MosaicIdentity(str(claims["iss"]), str(claims["aud"]), str(claims["sub"]))
+        except KeyError:
             raise KeyStepError(
-                KeyFailureStep.SIGN_IN, "MOSAIC couldn't read its own Microsoft Entra token."
+                KeyFailureStep.SIGN_IN, "MOSAIC couldn't read its own Microsoft Entra token.",
+                code="TokenUnreadable",
             ) from None
-        return found
 
     async def session(
         self,
@@ -170,7 +217,7 @@ class AwsRoleSignIn:
         AWS, and raises to stop it.
         """
 
-        token = await self._token()
+        token, _ = await self._token()
         if allow is not None:
             await allow()
         try:

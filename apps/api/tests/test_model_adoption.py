@@ -1,8 +1,11 @@
 """Saving and previewing cost centers' rules for new models. Nothing runs them. ADR 0058."""
 
+import asyncio
+import json
+from collections import Counter
 from collections.abc import AsyncIterator
 from copy import deepcopy
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import pytest
@@ -10,18 +13,21 @@ from azure.cosmos.aio import CosmosClient
 from fastapi.testclient import TestClient
 from mosaic_api.budgets import Budget, budget_id
 from mosaic_api.config import Settings
-from mosaic_api.cost_centers import CostCenterLimit
+from mosaic_api.cost_centers import CostCenterLimit, CostCenterResourceAccess
 from mosaic_api.domain import EntitlementResource, general_cost_center_id
 from mosaic_api.environments import EnvironmentCatalog
 from mosaic_api.errors import ConflictError, NotFoundError, ValidationError
 from mosaic_api.main import create_app
 from mosaic_api.model_adoption import (
+    MAX_CENTER_BOUNDS,
     AdoptionPolicy,
     AdoptionPolicyPreviewRequest,
     AdoptionPolicySave,
+    AdoptionPolicyView,
     AdoptionPreview,
     AdoptionSettings,
     AdoptionSettingsUpdate,
+    CenterBounds,
     adoption_policy_id,
     adoption_settings_id,
 )
@@ -36,7 +42,11 @@ from mosaic_api.repositories.cosmos_model_adoption import CosmosModelAdoptionRep
 from mosaic_api.repositories.memory_model_adoption import InMemoryModelAdoptionRepository
 from mosaic_api.repositories.model_adoption import ModelAdoptionRepository
 from mosaic_api.services.directory import Actor
-from mosaic_api.services.model_adoption import ModelAdoptionService
+from mosaic_api.services.model_adoption import (
+    MAX_PREVIEWED,
+    ModelAdoptionService,
+    _bounds_changed,
+)
 from mosaic_api.services.model_classes import ModelClassService
 from mosaic_api.services.pricing import PricingService
 from pydantic import ValidationError as ModelValidationError
@@ -100,9 +110,30 @@ class Desk(Estate):
             clock=lambda: NOW,
         )
 
-    async def classify(self, key: str) -> None:
+    async def another_model(self, number: int) -> None:
+        """One more published model, like the estate's own."""
+
         model = await self.gateways.get_model_api(TENANT, self.model_id)
-        assert model is not None
+        publication = await self.gateways.get_publication(TENANT, self.publication_id)
+        assert model is not None and publication is not None
+        copy = publication.model_copy(
+            update={"id": f"publication-{number}", "model_api_id": f"model-{number}"}
+        )
+        await self.gateways.save_publication(copy, audit())
+        await self.gateways.save_model_api(
+            model.model_copy(
+                update={
+                    "id": f"model-{number}",
+                    "publication_id": copy.id,
+                    "display_name": f"Model {number:03}",
+                }
+            ),
+            audit(),
+        )
+
+    async def classify(self, key: str) -> None:
+        """Give every published model the class."""
+
         current = await self.classes.get(ACTOR)
         await self.classes.save(
             ACTOR,
@@ -116,6 +147,7 @@ class Desk(Estate):
                             "class_key": key,
                             "model_created_at": model.created_at,
                         }
+                        for model in await self.gateways.list_model_apis(TENANT)
                     ],
                 }
             ),
@@ -132,18 +164,20 @@ class Desk(Estate):
 
     async def save(
         self, *rules: dict[str, Any], center: str = CENTER, **values: Any
-    ) -> AdoptionPolicy:
+    ) -> AdoptionPolicyView:
         return await self.rules.save_policy(
             ACTOR, center, AdoptionPolicySave.model_validate({"rules": list(rules), **values})
         )
 
     async def preview(
-        self, *rules: dict[str, Any], center: str = CENTER, enabled: bool = True
+        self, *rules: dict[str, Any], center: str = CENTER, enabled: bool = True, **values: Any
     ) -> AdoptionPreview:
         return await self.rules.preview(
             ACTOR,
             center,
-            AdoptionPolicyPreviewRequest.model_validate({"rules": list(rules), "enabled": enabled}),
+            AdoptionPolicyPreviewRequest.model_validate(
+                {"rules": list(rules), "enabled": enabled, **values}
+            ),
         )
 
 
@@ -235,7 +269,7 @@ async def test_a_class_that_bounds_or_rules_name_cannot_be_removed(desk: Desk) -
         assert refused.value.details == {"reason": "classInRules", "classes": ["small"]}
         # The rules go, and the bounds still name it.
         if policy is not None:
-            await desk.rules.delete_policy(ACTOR, CENTER, policy.revision)
+            await desk.rules.delete_policy(ACTOR, CENTER, policy.version)
             policy = None  # type: ignore[assignment]
     await desk.bound(bounds={**saved.bounds.model_dump(), "classes": []})
     await remove()
@@ -251,17 +285,128 @@ async def test_rules_are_saved_read_changed_and_removed(desk: Desk) -> None:
     first = await desk.save(rule())
     assert (first.revision, first.enabled, first.saved_as) == (1, False, "administrator")
     assert first.saved_by == ACTOR.object_id and first.saved_at == NOW
-    second = await desk.save(rule(mode="add"), expected_revision=1)
+    second = await desk.save(rule(mode="add"), expected_version=first.version)
     assert second.revision == 2 and second.created_at == first.created_at
-    for stale in (None, 1):
+    for stale in (None, first.version):
         with pytest.raises(ConflictError) as refused:
-            await desk.save(rule(), expected_revision=stale)
+            await desk.save(rule(), expected_version=stale)
         assert refused.value.details["reason"] == "adoptionPolicyChanged"
-    assert [item.id for item in await desk.rules.list_policies(ACTOR)] == [second.id]
-    with pytest.raises(ConflictError):
-        await desk.rules.delete_policy(ACTOR, CENTER, 1)
-    await desk.rules.delete_policy(ACTOR, CENTER, 2)
+    assert await desk.rules.list_policies(ACTOR) == [second]
+    with pytest.raises(ConflictError) as refused:
+        await desk.rules.delete_policy(ACTOR, CENTER, first.version)
+    assert refused.value.details["reason"] == "adoptionPolicyChanged"
+    await desk.rules.delete_policy(ACTOR, CENTER, second.version)
     assert await desk.rules.list_policies(ACTOR) == []
+
+
+async def test_a_version_from_before_a_removal_never_works_on_the_rules_after_it(
+    desk: Desk,
+) -> None:
+    await desk.bound()
+    old = await desk.save(rule())
+    await desk.rules.delete_policy(ACTOR, CENTER, old.version)
+    new = await desk.save(rule(mode="add"))
+    # Both are the first save of their rules, so the count of saves can't tell them apart.
+    assert old.revision == new.revision == 1 and old.version != new.version
+    with pytest.raises(ConflictError):
+        await desk.save(rule(), expected_version=old.version)
+    with pytest.raises(ConflictError):
+        await desk.rules.delete_policy(ACTOR, CENTER, old.version)
+    assert await desk.rules.get_policy(ACTOR, CENTER) == new
+
+
+async def test_a_save_answers_with_what_it_saved_and_not_with_what_came_next(desk: Desk) -> None:
+    store = desk.adoption
+    commit = store.save
+
+    async def then_another(record: Any, entry: Any) -> Any:
+        saved = await commit(record, entry)
+        await commit(saved.model_copy(update={"revision": 99}), audit())
+        return saved
+
+    store.save = then_another  # type: ignore[method-assign]
+    settings = await desk.bound()
+    policy = await desk.save(rule())
+    assert (settings.revision, policy.revision) == (1, 1)
+    # Its version is the one it saved, so the next save over it is refused.
+    assert policy.version != (await desk.rules.get_policy(ACTOR, CENTER)).version
+
+
+async def test_the_stores_refusal_says_the_same_as_the_services(desk: Desk) -> None:
+    await desk.bound()
+    policy = await desk.save(rule())
+
+    async def taken(*_: Any) -> Any:
+        raise ConflictError("Someone was faster")
+
+    desk.adoption.save = taken  # type: ignore[method-assign]
+    desk.adoption.delete_policy = taken  # type: ignore[method-assign]
+    for attempt, reason in (
+        (desk.bound(), "adoptionSettingsChanged"),
+        (desk.save(rule(), expected_version=policy.version), "adoptionPolicyChanged"),
+        (desk.rules.delete_policy(ACTOR, CENTER, policy.version), "adoptionPolicyChanged"),
+    ):
+        with pytest.raises(ConflictError) as refused:
+            await attempt
+        assert refused.value.details == {"reason": reason}
+
+
+async def test_a_class_cannot_be_removed_while_bounds_that_name_it_are_being_saved(
+    desk: Desk,
+) -> None:
+    """The save has found the class and hasn't written yet. The removal has to wait for it.
+
+    Rules need no case of their own: they can only name a class that the bounds already do.
+    """
+
+    commit = desk.adoption.save
+    checked, go = asyncio.Event(), asyncio.Event()
+
+    async def paused(record: Any, entry: Any) -> Any:
+        checked.set()
+        await go.wait()
+        return await commit(record, entry)
+
+    desk.adoption.save = paused  # type: ignore[method-assign]
+    save = asyncio.create_task(desk.bound())
+    await checked.wait()
+    current = await desk.classes.get(ACTOR)
+    removal = asyncio.create_task(
+        desk.classes.save(
+            ACTOR,
+            ModelClassSettingsUpdate(
+                revision=current.revision,
+                classes=[item for item in current.classes if item.key != "small"],
+                assignments=[],
+            ),
+        )
+    )
+    await asyncio.sleep(0.05)
+    go.set()
+    await save
+    with pytest.raises(ConflictError) as refused:
+        await removal
+    assert refused.value.details["reason"] == "classInRules"
+
+
+async def test_a_suggested_class_that_bounds_name_survives_the_first_save_of_classes(
+    desk: Desk,
+) -> None:
+    """Nobody has saved classes, so the bounds name one of those everyone is shown."""
+
+    await desk.bound()
+    with pytest.raises(ConflictError) as refused:
+        await desk.classes.save(
+            ACTOR,
+            ModelClassSettingsUpdate.model_validate(
+                {
+                    "revision": None,
+                    "classes": [{"key": "tiny", "label": "Tiny"}],
+                    "assignments": [],
+                }
+            ),
+        )
+    assert refused.value.details == {"reason": "classInRules", "classes": ["frontier", "small"]}
 
 
 async def test_turning_rules_on_needs_a_confirmation(desk: Desk) -> None:
@@ -294,6 +439,22 @@ async def test_rules_outside_the_bounds_are_refused(
     assert refused.value.details["reason"] == "outsideBounds"
     assert message in str(refused.value.details["problems"])
     assert await desk.rules.list_policies(ACTOR) == []
+
+
+@pytest.mark.parametrize("copied", [False, True])
+async def test_a_quota_of_calls_is_refused_where_the_monthly_cost_is_limited(
+    desk: Desk, copied: bool
+) -> None:
+    """It would be saved, and then blocked every time."""
+
+    await desk.bound(bounds={**BOUNDS, "max_pooled_monthly_tokens": None, "max_monthly_cost": 5})
+    calls = {"monthly_calls": 5}
+    usual = EntitlementResource(kind="modelApi", id="usual")
+    await desk.change_center(limits=[CostCenterLimit(resource=usual, pool=calls)])
+    limits = {"kind": "copy", "resource": usual} if copied else {"kind": "explicit", "pool": calls}
+    with pytest.raises(ValidationError) as refused:
+        await desk.save(rule(limits=limits))
+    assert "pooled quota of tokens" in str(refused.value.details["problems"])
 
 
 async def test_with_the_bounds_nobody_has_set_no_rule_can_be_saved(desk: Desk) -> None:
@@ -359,9 +520,11 @@ async def test_a_deleted_cost_center_leaves_no_rules_or_bounds_behind(desk: Desk
 
 async def test_every_save_is_audited_without_the_names_people_typed(desk: Desk) -> None:
     await desk.bound()
-    await desk.save(rule(name="Private words"))
-    await desk.save(rule(name="Private words", mode="add"), expected_revision=1)
-    await desk.rules.delete_policy(ACTOR, CENTER, 2)
+    first = await desk.save(rule(name="Private words"))
+    second = await desk.save(
+        rule(name="Private words", mode="add"), expected_version=first.version
+    )
+    await desk.rules.delete_policy(ACTOR, CENTER, second.version)
     assert isinstance(desk.adoption, InMemoryModelAdoptionRepository)
     entries = list(desk.adoption.audit_events.values())
     assert [item.action for item in entries] == [
@@ -372,7 +535,7 @@ async def test_every_save_is_audited_without_the_names_people_typed(desk: Desk) 
     ]
     assert {item.resource_type for item in entries} == {"modelAdoption"}
     assert {item.actor_object_id for item in entries} == {ACTOR.object_id}
-    assert entries[0].details["bounds"]["to"]["maxPooledMonthlyTokens"] == 1000
+    assert entries[0].details["bounds"]["maxPooledMonthlyTokens"] == {"from": None, "to": 1000}
     assert entries[1].details == {
         "costCenterId": CENTER,
         "revision": 1,
@@ -390,6 +553,70 @@ async def test_every_save_is_audited_without_the_names_people_typed(desk: Desk) 
         ],
     }
     assert "Private words" not in str(entries)
+
+
+async def test_an_audit_entry_holds_only_the_bounds_that_changed(desk: Desk) -> None:
+    mine, general = {"cost_center_id": CENTER, "max_adds": 1}, {"cost_center_id": GENERAL}
+    await desk.bound(center_bounds=[mine, general])
+    await desk.bound(
+        bounds={**BOUNDS, "max_pooled_monthly_tokens": 900},
+        center_bounds=[{**mine, "max_adds": 2}, general],
+    )
+    await desk.bound(
+        bounds={**BOUNDS, "max_pooled_monthly_tokens": 900}, center_bounds=[general]
+    )
+    assert isinstance(desk.adoption, InMemoryModelAdoptionRepository)
+    _, changed, removed = (item.details for item in desk.adoption.audit_events.values())
+    assert changed["bounds"] == {"maxPooledMonthlyTokens": {"from": 1000, "to": 900}}
+    assert changed["centerBounds"] == [
+        {"costCenterId": CENTER, "change": "changed", "fields": {"maxAdds": {"from": 1, "to": 2}}}
+    ]
+    assert "bounds" not in removed
+    assert [(item["costCenterId"], item["change"]) for item in removed["centerBounds"]] == [
+        (CENTER, "removed")
+    ]
+
+
+def test_the_largest_change_of_bounds_fits_one_transaction() -> None:
+    """Cosmos takes 2 MB for one transaction, which holds the record and its audit entry."""
+
+    def largest(number: int, most: str) -> AdoptionSettings:
+        bounds: dict[str, Any] = {
+            name: number == 1
+            for name in (
+                *("automatic_access_allowed", "production_allowed"),
+                *("pooled_quota_required", "budget_required"),
+            )
+        }
+        for name in CenterBounds.model_fields:
+            if name.startswith("max_"):
+                bounds[name] = 10**14 + number
+        bounds |= {
+            "max_adds": number,
+            **{
+                name: 1234567.123456 + number
+                for name in ("max_input_price", "max_output_price", "max_monthly_cost")
+            },
+            "classes": [
+                {"class_key": f"c{index:02}".ljust(32, "x"), "most": most} for index in range(20)
+            ],
+        }
+        return AdoptionSettings.model_validate(
+            {
+                "id": adoption_settings_id(TENANT),
+                "tenant_id": TENANT,
+                "bounds": bounds,
+                "center_bounds": [
+                    {"cost_center_id": f"costCenter_{index:064}", **bounds}
+                    for index in range(MAX_CENTER_BOUNDS)
+                ],
+            }
+        )
+
+    before, after = largest(0, "hold"), largest(1, "add")
+    record = json.dumps(after.model_dump(mode="json", by_alias=True))
+    entry = json.dumps(_bounds_changed(before, after))
+    assert len(record.encode()) + len(entry.encode()) < 1_800_000
 
 
 # -- the preview ---------------------------------------------------------------------------------
@@ -474,6 +701,79 @@ async def test_the_preview_leaves_a_model_the_cost_center_has(desk: Desk) -> Non
     assert "already has settings" in (item.when_on.reason or "")
 
 
+async def test_a_model_replaced_between_the_two_reads_has_no_class(desk: Desk) -> None:
+    """The classes were read for the old model, and the models after it was replaced."""
+
+    await desk.classify("small")
+    await desk.bound()
+    read_before = await desk.classes.get(ACTOR)
+    assert read_before.assignments
+
+    async def earlier(_actor: Actor) -> Any:
+        return read_before
+
+    model = await desk.gateways.get_model_api(TENANT, desk.model_id)
+    assert model is not None
+    await desk.gateways.save_model_api(
+        model.model_copy(update={"created_at": model.created_at + timedelta(seconds=1)}), audit()
+    )
+    desk.classes.get = earlier  # type: ignore[method-assign]
+    preview = await desk.preview(rule(mode="add"))
+    assert preview.items == [] and preview.unclassified_models == 1
+
+
+async def test_the_preview_counts_what_the_cost_center_already_has(desk: Desk) -> None:
+    """By hand, the whole list is checked, so one setting that no longer works stops the next."""
+
+    await desk.classify("small")
+    await desk.bound()
+    [item] = (await desk.preview(rule())).items
+    assert item.when_on.outcome == "hold"
+    gone = EntitlementResource(kind="modelApi", id="gone")
+    await desk.change_center(
+        resource_access=[CostCenterResourceAccess(resource=gone, mode="requestOnly")]
+    )
+    [item] = (await desk.preview(rule())).items
+    assert item.when_on.outcome == "blocked"
+    assert "notPossible" in {check.code for check in item.when_on.checks}
+
+
+async def test_every_classified_model_can_be_previewed(desk: Desk) -> None:
+    for number in range(MAX_PREVIEWED + 1):
+        await desk.another_model(number)
+    await desk.classify("small")
+    await desk.bound()
+    reads: Counter[str] = Counter()
+    for name in ("list_model_apis", "list_publications", "list_gateways", "list_model_pools"):
+
+        def counted(name: str = name) -> Any:
+            read = getattr(desk.gateways, name)
+
+            async def once(*args: Any, **values: Any) -> Any:
+                reads[name] += 1
+                return await read(*args, **values)
+
+            return once
+
+        setattr(desk.gateways, name, counted())
+    first = await desk.preview(rule())
+    assert len(first.items) == MAX_PREVIEWED and first.next_skip == MAX_PREVIEWED
+    # The classes read the models once for themselves. Nothing is read again for each model.
+    assert reads == {
+        "list_model_apis": 2, "list_model_pools": 1, "list_publications": 1, "list_gateways": 1,
+    }
+    rest = await desk.preview(rule(), skip=first.next_skip)
+    assert len(rest.items) == 2 and rest.next_skip is None
+    seen = {item.resource.id for item in (*first.items, *rest.items)}
+    assert len(seen) == MAX_PREVIEWED + 2
+
+    [one] = (await desk.preview(rule(), resource={"kind": "modelApi", "id": "model-50"})).items
+    assert one.resource.id == "model-50"
+    with pytest.raises(ValidationError) as refused:
+        await desk.preview(rule(), resource={"kind": "modelApi", "id": "gone"})
+    assert refused.value.details["reason"] == "unknownModel"
+
+
 async def test_a_model_without_a_class_is_only_counted(desk: Desk) -> None:
     await desk.bound()
     preview = await desk.preview(rule())
@@ -530,19 +830,23 @@ async def test_each_record_is_saved_only_over_the_version_that_was_read(backend:
     )
     assert await records.get_settings(TENANT) is None
     assert await records.get_policy(TENANT, CENTER) is None
-    for record in (settings, policy):
-        await records.save(record, audit())
-        with pytest.raises(ConflictError):
-            await records.save(record, audit())
+    first = await records.save(settings, audit())
+    assert first.etag and first == await records.get_settings(TENANT)
+    with pytest.raises(ConflictError):
+        await records.save(settings, audit())
+    created = await records.save(policy, audit())
+    with pytest.raises(ConflictError):
+        await records.save(policy, audit())
     read = await records.get_policy(TENANT, CENTER)
-    assert read is not None and read.etag and read.rules == policy.rules
-    await records.save(read.model_copy(update={"enabled": True}), audit())
+    # A save says which version it made, so nobody has to read it back.
+    assert read is not None and read.etag and read == created and read.rules == policy.rules
+    replaced = await records.save(read.model_copy(update={"enabled": True}), audit())
     with pytest.raises(ConflictError):
         await records.save(read, audit())
     with pytest.raises(ConflictError):
         await records.delete_policy(read, audit())
     latest = await records.get_policy(TENANT, CENTER)
-    assert latest is not None and latest.enabled
+    assert latest is not None and latest.enabled and latest == replaced
     assert await records.list_policies(TENANT) == [latest]
     assert await records.list_policies("other") == []
     stored = await records.get_settings(TENANT)
@@ -604,13 +908,16 @@ def test_the_routes_save_preview_and_remove_rules() -> None:
         assert ok(admin.get(policy)) == saved
         assert ok(admin.get(f"{ROUTES}/policies")) == [saved]
         preview = ok(admin.post(f"{policy}/preview", json={"rules": rules}))
-        assert preview == {"items": [], "unclassifiedModels": 0, "truncated": False}
-        assert admin.delete(policy, params={"expected_revision": 1}).status_code == 204
+        assert preview == {"items": [], "unclassifiedModels": 0, "nextSkip": None}
+        stale = admin.delete(policy, params={"expected_version": "another"})
+        assert stale.status_code == 409
+        version = {"expected_version": saved["version"]}
+        assert admin.delete(policy, params=version).status_code == 204
         assert ok(admin.get(f"{ROUTES}/policies")) == []
 
 
 def test_only_an_administrator_reaches_any_of_them() -> None:
-    body: dict[str, Any] = {"rules": [], "expectedRevision": 0}
+    body: dict[str, Any] = {"rules": [], "expectedRevision": 0, "expectedVersion": "1"}
     with client("User") as person:
         for method, path in (
             ("GET", "/settings"),
@@ -618,7 +925,7 @@ def test_only_an_administrator_reaches_any_of_them() -> None:
             ("GET", "/policies"),
             ("GET", f"/policies/{GENERAL}"),
             ("PUT", f"/policies/{GENERAL}"),
-            ("DELETE", f"/policies/{GENERAL}?expected_revision=1"),
+            ("DELETE", f"/policies/{GENERAL}?expected_version=1"),
             ("POST", f"/policies/{GENERAL}/preview"),
         ):
             assert person.request(method, f"{ROUTES}{path}", json=body).status_code == 403, path

@@ -6,6 +6,7 @@ preview runs the same decision as the parts still to come, over facts read at th
 
 import asyncio
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
 from typing import Any
 
@@ -17,6 +18,7 @@ from mosaic_api.cost_centers import (
     CostCenterBook,
     CostCenterResourceAccess,
     CostCenterResourceAccessMode,
+    exact_resource_key,
 )
 from mosaic_api.domain import (
     AuditEvent,
@@ -32,6 +34,7 @@ from mosaic_api.model_adoption import (
     AdoptionPolicy,
     AdoptionPolicyPreviewRequest,
     AdoptionPolicySave,
+    AdoptionPolicyView,
     AdoptionPreview,
     AdoptionPreviewItem,
     AdoptionRule,
@@ -61,10 +64,15 @@ from mosaic_api.services.adoption_rules import (
 )
 from mosaic_api.services.cost_centers import load_book
 from mosaic_api.services.directory import Actor
-from mosaic_api.services.entitlements import EntitlementService
+from mosaic_api.services.entitlements import EntitlementService, GovernedRecords
 from mosaic_api.services.environments import load_environment_catalog
-from mosaic_api.services.model_access import model_api_offered
-from mosaic_api.services.model_classes import ModelClassService
+from mosaic_api.services.model_access import keep_lease, model_api_offered, scope_lease
+from mosaic_api.services.model_classes import (
+    ADOPTION_BUSY,
+    ADOPTION_SCOPE,
+    ModelClassService,
+    classes_by_model,
+)
 from mosaic_api.services.policy_capabilities import person_limit_policies, pooled_limit_policies
 from mosaic_api.services.pricing import PricingService
 from mosaic_api.tags import resource_place
@@ -114,13 +122,23 @@ class ModelAdoptionService:
         settings, book = await asyncio.gather(
             self._settings(actor.tenant_id), load_book(self._centers, actor.tenant_id)
         )
-        return settings.model_copy(
-            update={
-                "center_bounds": [
-                    item for item in settings.center_bounds if book.get(item.cost_center_id)
-                ]
-            }
-        )
+        return _shown(settings, book)
+
+    def _lease(self, tenant_id: str) -> AbstractAsyncContextManager[str]:
+        """Held by every save of classes, bounds or rules, because each checks what others hold."""
+
+        return scope_lease(self._gateways, tenant_id, ADOPTION_SCOPE, busy_message=ADOPTION_BUSY)
+
+    async def _commit[R: (AdoptionSettings, AdoptionPolicy)](
+        self, record: R, audit: AuditEvent, lease: str, reason: str
+    ) -> R:
+        """Save over the version that was read, while the lease still holds."""
+
+        await keep_lease(self._gateways, record.tenant_id, ADOPTION_SCOPE, lease)
+        try:
+            return await self._repository.save(record, audit)
+        except ConflictError as exc:
+            raise ConflictError(CHANGED, details={"reason": reason}) from exc
 
     async def update_settings(
         self, actor: Actor, payload: AdoptionSettingsUpdate
@@ -132,6 +150,12 @@ class ModelAdoptionService:
                 "them.",
                 details={"reason": "notBuilt"},
             )
+        async with self._lease(actor.tenant_id) as lease:
+            return await self._update_settings(actor, payload, lease)
+
+    async def _update_settings(
+        self, actor: Actor, payload: AdoptionSettingsUpdate, lease: str
+    ) -> AdoptionSettings:
         current, book, classes = await asyncio.gather(
             self._settings(actor.tenant_id),
             load_book(self._centers, actor.tenant_id),
@@ -178,7 +202,7 @@ class ModelAdoptionService:
                 "updated_at": self._clock(),
             }
         )
-        await self._repository.save(
+        committed = await self._commit(
             updated,
             _audit(
                 actor,
@@ -189,33 +213,27 @@ class ModelAdoptionService:
                     "enabled": updated.enabled,
                     "automationEnabled": updated.automation_enabled,
                     "contactsMayWrite": updated.contacts_may_write,
-                    **{
-                        name: {"from": old, "to": new}
-                        for name, old, new in (
-                            ("bounds", _json(current.bounds), _json(updated.bounds)),
-                            (
-                                "centerBounds",
-                                [_json(item) for item in current.center_bounds],
-                                [_json(item) for item in updated.center_bounds],
-                            ),
-                        )
-                        if old != new
-                    },
+                    **_bounds_changed(current, updated),
                 },
             ),
+            lease,
+            "adoptionSettingsChanged",
         )
-        return await self.settings(actor)
+        return _shown(committed, book)
 
     # -- a cost center's rules ------------------------------------------------------------------
 
-    async def list_policies(self, actor: Actor) -> list[AdoptionPolicy]:
+    async def list_policies(self, actor: Actor) -> list[AdoptionPolicyView]:
         policies, book = await asyncio.gather(
             self._repository.list_policies(actor.tenant_id),
             load_book(self._centers, actor.tenant_id),
         )
-        return [item for item in policies if book.get(item.cost_center_id)]
+        return [_versioned(item) for item in policies if book.get(item.cost_center_id)]
 
-    async def get_policy(self, actor: Actor, cost_center_id: str) -> AdoptionPolicy:
+    async def get_policy(self, actor: Actor, cost_center_id: str) -> AdoptionPolicyView:
+        return _versioned(await self._policy(actor, cost_center_id))
+
+    async def _policy(self, actor: Actor, cost_center_id: str) -> AdoptionPolicy:
         await self._center(actor, cost_center_id)
         policy = await self._repository.get_policy(actor.tenant_id, cost_center_id)
         if policy is None:
@@ -231,14 +249,20 @@ class ModelAdoptionService:
 
     async def save_policy(
         self, actor: Actor, cost_center_id: str, payload: AdoptionPolicySave
-    ) -> AdoptionPolicy:
+    ) -> AdoptionPolicyView:
+        async with self._lease(actor.tenant_id) as lease:
+            return await self._save_policy(actor, cost_center_id, payload, lease)
+
+    async def _save_policy(
+        self, actor: Actor, cost_center_id: str, payload: AdoptionPolicySave, lease: str
+    ) -> AdoptionPolicyView:
         center = await self._center(actor, cost_center_id)
         current, settings, classes = await asyncio.gather(
             self._repository.get_policy(actor.tenant_id, center.id),
             self._settings(actor.tenant_id),
             self._classes.get(actor),
         )
-        if (current.revision if current else None) != payload.expected_revision:
+        if (current.etag if current else None) != payload.expected_version:
             raise ConflictError(CHANGED, details={"reason": "adoptionPolicyChanged"})
         if payload.enabled and not payload.enable_confirmed:
             raise ValidationError(
@@ -263,7 +287,7 @@ class ModelAdoptionService:
             saved_as="administrator",
             saved_at=now,
         )
-        await self._repository.save(
+        committed = await self._commit(
             policy,
             _audit(
                 actor,
@@ -275,8 +299,10 @@ class ModelAdoptionService:
                     "boundsRevision": settings.revision,
                 },
             ),
+            lease,
+            "adoptionPolicyChanged",
         )
-        return await self.get_policy(actor, center.id)
+        return _versioned(committed)
 
     @staticmethod
     def _require_within_bounds(
@@ -304,14 +330,18 @@ class ModelAdoptionService:
             )
 
     async def delete_policy(
-        self, actor: Actor, cost_center_id: str, expected_revision: int
+        self, actor: Actor, cost_center_id: str, expected_version: str
     ) -> None:
-        policy = await self.get_policy(actor, cost_center_id)
-        if policy.revision != expected_revision:
-            raise ConflictError(CHANGED, details={"reason": "adoptionPolicyChanged"})
-        await self._repository.delete_policy(
-            policy, _audit(actor, "modelAdoptionPolicy.removed", policy.id, _described(policy))
-        )
+        policy = await self._policy(actor, cost_center_id)
+        changed = ConflictError(CHANGED, details={"reason": "adoptionPolicyChanged"})
+        if policy.etag != expected_version:
+            raise changed
+        try:
+            await self._repository.delete_policy(
+                policy, _audit(actor, "modelAdoptionPolicy.removed", policy.id, _described(policy))
+            )
+        except ConflictError as exc:
+            raise changed from exc
 
     # -- the preview ----------------------------------------------------------------------------
 
@@ -320,24 +350,35 @@ class ModelAdoptionService:
     ) -> AdoptionPreview:
         """What these rules would do with each published model, if it were published now.
 
-        Reads only. Nothing is saved, and no model, cost center or gateway changes.
+        Reads only. Nothing is saved, and no model, cost center or gateway changes. The tenant's
+        lists are read once, however many models there are.
         """
 
         center = await self._center(actor, cost_center_id)
         _require_access(payload.rules, center)
+        records = self._entitlements.governed_records(actor.tenant_id)
         settings, models, budget = await asyncio.gather(
             self._settings(actor.tenant_id),
-            self._models(actor),
+            self._models(actor, records),
             self._budgets.get_budget(actor.tenant_id, budget_id(actor.tenant_id, center.id)),
         )
+        if payload.resource is not None:
+            asked = exact_resource_key(payload.resource)
+            models = [item for item in models if exact_resource_key(item.resource) == asked]
+            if not models:
+                raise ValidationError(
+                    "MOSAIC doesn't publish that model by itself, so no rule can cover it.",
+                    details={"reason": "unknownModel"},
+                )
         classified = [item for item in models if item.class_key is not None]
+        end = payload.skip + MAX_PREVIEWED
         bounds = effective_bounds(settings.bounds, settings.own(center.id))
         on = settings.model_copy(update={"enabled": True, "automation_enabled": True})
         items: list[AdoptionPreviewItem] = []
-        for model in classified[:MAX_PREVIEWED]:
+        for model in classified[payload.skip : end]:
             proposal = propose(payload.rules, center, model)
             refused = (
-                await self._refused(actor, center, model.resource, proposal)
+                await self._refused(actor, center, model.resource, proposal, records)
                 if isinstance(proposal, Proposal)
                 else []
             )
@@ -380,26 +421,25 @@ class ModelAdoptionService:
         return AdoptionPreview(
             items=items,
             unclassified_models=len(models) - len(classified),
-            truncated=len(classified) > MAX_PREVIEWED,
+            next_skip=end if len(classified) > end else None,
         )
 
-    async def _models(self, actor: Actor) -> list[ModelFacts]:
+    async def _models(self, actor: Actor, records: GovernedRecords) -> list[ModelFacts]:
         """Every model MOSAIC publishes by itself. Pools' models can't be adopted by rule yet."""
 
         tenant_id = actor.tenant_id
-        apis, publications, gateways, catalog, classes = await asyncio.gather(
-            self._gateways.list_model_apis(tenant_id),
-            self._gateways.list_publications(tenant_id),
-            self._gateways.list_gateways(tenant_id),
+        apis, published, on, catalog, classes = await asyncio.gather(
+            records.model_apis(),
+            records.publications(),
+            records.gateways(),
             load_environment_catalog(self._environments, tenant_id),
             self._classes.get(actor),
         )
-        published = {item.id: item for item in publications}
-        on = {item.id: item for item in gateways}
-        keys = {item.place: item.class_key for item in classes.assignments}
+        # The classes were read apart from the models, so each is matched to the exact model.
+        keys = classes_by_model(classes.assignments)
         fronting = [
             (api, publication)
-            for api in apis
+            for api in apis.values()
             if (publication := published.get(api.publication_id or "")) is not None
             and model_api_offered(api, publication)
         ]
@@ -422,7 +462,7 @@ class ModelAdoptionService:
                     resource=resource,
                     name=api.display_name,
                     provider=publication.provider,
-                    class_key=keys.get(resource_place(resource)),
+                    class_key=keys.get((resource_place(resource), api.created_at)),
                     published=True,
                     government="government"
                     in {publication.azure_cloud, gateway.azure_cloud if gateway else None},
@@ -434,23 +474,33 @@ class ModelAdoptionService:
         return sorted(facts, key=lambda item: (item.name.casefold(), item.resource.id))
 
     async def _refused(
-        self, actor: Actor, center: CostCenter, resource: EntitlementResource, proposal: Proposal
+        self,
+        actor: Actor,
+        center: CostCenter,
+        resource: EntitlementResource,
+        proposal: Proposal,
+        records: GovernedRecords,
     ) -> list[str]:
-        """What stops an administrator making the same add by hand. These checks only read."""
+        """What stops an administrator making the same add by hand. These checks only read.
+
+        They get the cost center as it would be, with everything it has now. By hand, a setting it
+        already has that is no longer valid stops the next one too.
+        """
 
         limit = proposal.limit(resource)
         if limit is None:
             return []
-        changes: dict[str, Any] = {"limits": [limit]}
+        changes: dict[str, Any] = {"limits": [*center.limits, limit]}
         if proposal.access is not None:
             changes["resource_access"] = [
+                *center.resource_access,
                 CostCenterResourceAccess(
                     resource=resource, mode=CostCenterResourceAccessMode(proposal.access)
-                )
+                ),
             ]
         try:
             await self._entitlements.validate_cost_center_access(
-                actor, center.model_copy(update=changes)
+                actor, center.model_copy(update=changes), records=records
             )
             await self._entitlements.require_resource_limit_policies(
                 actor,
@@ -487,8 +537,47 @@ def _require_classes(classes: ModelClassSettingsView, named: Sequence[str]) -> N
         )
 
 
+def _shown(settings: AdoptionSettings, book: CostCenterBook) -> AdoptionSettings:
+    kept = [item for item in settings.center_bounds if book.get(item.cost_center_id)]
+    return settings.model_copy(update={"center_bounds": kept})
+
+
+def _versioned(policy: AdoptionPolicy) -> AdoptionPolicyView:
+    return AdoptionPolicyView(**policy.model_dump(by_alias=False), version=policy.etag or "")
+
+
 def _json(record: Any) -> Any:
     return record.model_dump(mode="json", by_alias=True, exclude_none=True)
+
+
+def _differences(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        name: {"from": old.get(name), "to": new.get(name)}
+        for name in sorted({*old, *new})
+        if old.get(name) != new.get(name)
+    }
+
+
+def _bounds_changed(before: AdoptionSettings, after: AdoptionSettings) -> dict[str, Any]:
+    """Each bound that changed, before and after. Cost centers whose bounds didn't are left out."""
+
+    old, new = (
+        {item.cost_center_id: _json(item) for item in side.center_bounds}
+        for side in (before, after)
+    )
+    centers = []
+    for center in sorted({*old, *new}):
+        if old.get(center) == new.get(center):
+            continue
+        fields = _differences(old.get(center, {}), new.get(center, {}))
+        fields.pop("costCenterId", None)
+        change = "added" if center not in old else "changed" if center in new else "removed"
+        centers.append({"costCenterId": center, "change": change, "fields": fields})
+    changes = {
+        "bounds": _differences(_json(before.bounds), _json(after.bounds)),
+        "centerBounds": centers,
+    }
+    return {name: value for name, value in changes.items() if value}
 
 
 def _described(policy: AdoptionPolicy) -> dict[str, Any]:

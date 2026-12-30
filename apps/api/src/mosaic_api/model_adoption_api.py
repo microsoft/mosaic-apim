@@ -9,9 +9,9 @@ from fastapi import APIRouter, Query, Request, Response
 
 from mosaic_api.api import Admin, _actor
 from mosaic_api.model_adoption import (
-    AdoptionPolicy,
     AdoptionPolicyPreviewRequest,
     AdoptionPolicySave,
+    AdoptionPolicyView,
     AdoptionPreview,
     AdoptionSettings,
     AdoptionSettingsUpdate,
@@ -40,21 +40,21 @@ async def update_adoption_settings(
 
 
 @model_adoption_router.get("/policies")
-async def list_adoption_policies(request: Request, auth: Admin) -> list[AdoptionPolicy]:
+async def list_adoption_policies(request: Request, auth: Admin) -> list[AdoptionPolicyView]:
     return await _service(request).list_policies(_actor(auth))
 
 
 @model_adoption_router.get("/policies/{cost_center_id}")
 async def get_adoption_policy(
     request: Request, auth: Admin, cost_center_id: str
-) -> AdoptionPolicy:
+) -> AdoptionPolicyView:
     return await _service(request).get_policy(_actor(auth), cost_center_id)
 
 
 @model_adoption_router.put("/policies/{cost_center_id}")
 async def save_adoption_policy(
     request: Request, auth: Admin, cost_center_id: str, payload: AdoptionPolicySave
-) -> AdoptionPolicy:
+) -> AdoptionPolicyView:
     """Replace one cost center's rules. Nothing runs them yet, even when they're on."""
 
     return await _service(request).save_policy(_actor(auth), cost_center_id, payload)
@@ -62,9 +62,12 @@ async def save_adoption_policy(
 
 @model_adoption_router.delete("/policies/{cost_center_id}", status_code=204)
 async def delete_adoption_policy(
-    request: Request, auth: Admin, cost_center_id: str, expected_revision: int = Query(ge=1)
+    request: Request,
+    auth: Admin,
+    cost_center_id: str,
+    expected_version: str = Query(min_length=1, max_length=256),
 ) -> Response:
-    await _service(request).delete_policy(_actor(auth), cost_center_id, expected_revision)
+    await _service(request).delete_policy(_actor(auth), cost_center_id, expected_version)
     return Response(status_code=204)
 
 
