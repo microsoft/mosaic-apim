@@ -70,7 +70,7 @@ until an administrator enters or publishes a suitable billing-derived rate. Thes
 ## Billing data: import, review, publish
 
 **Pricing > Billing data** accepts an uploaded extraction or a read-only connection to Azure,
-AWS, or GCP. Both paths use the same normalization and review pipeline. No billing data changes a
+AWS, or GCP. It can also [connect to Anthropic](#anthropic-let-mosaic-fetch-a-month), with more than read access. All paths use the same normalization and review pipeline. No billing data changes a
 price until an administrator chooses **Publish rates**.
 
 1. Choose the **pricing cloud** and **source month**. The default is the previous complete UTC
@@ -257,15 +257,15 @@ upload.
 
 > **If MOSAIC's API runs in Azure Government, this leaves it.** The sign-in and the two reports go to Anthropic, a
 > commercial service outside Azure Government. What MOSAIC sends is a Microsoft Entra token, the connection's IDs and the
-> month it asks for, never a prompt. This hasn't been tested from there. **Check access** says so too. Register the issuer
+> month it asks for, never a prompt. This hasn't been tested from there. The page and **Check access** say so too. Register the issuer
 > with the [Azure Government address](model-endpoints.md#sign-in-to-anthropic-without-a-key).
 
-It has been tested only against stand-ins for Anthropic and Microsoft Entra. **There's no page for it in the console
-yet**, so for now an administrator sets it up through MOSAIC's API.
+It has been tested only against stand-ins for Anthropic and Microsoft Entra.
+[The walkthrough](walkthroughs/anthropic-billing.md) goes through the setup step by step, in the console.
 
 **The identity that signs in is the API's own**: the system-assigned identity of the App Service that runs MOSAIC's API.
 It's the same one for a fetch you ask for and a scheduled one, and never a gateway's or one of MOSAIC's app
-registrations. Its object ID goes into the rule:
+registrations. Its object ID goes into the rule. The console's page shows it, if MOSAIC can look it up. So does this:
 
 ```powershell
 az webapp identity show --resource-group <resource group> --name <API app> --query principalId --output tsv
@@ -285,7 +285,11 @@ az webapp identity show --resource-group <resource group> --name <API app> --que
    as the audience, and the object ID above. **A rule that names no object ID would let every identity in your tenant
    manage your Anthropic organization.**
 
-**In MOSAIC**, send the settings to `POST /api/v1/pricing/billing/anthropic-connections`. None of them is secret.
+**In MOSAIC**, open **Pricing > Billing data**, select **New billing connection** and choose **Anthropic (Claude API)**.
+The page compares this with the upload. Choose **MOSAIC fetches them**, then enter the four IDs. None of them is secret.
+A saved connection is listed with the others, with **Check access**, **Fetch month**, **Edit** and **Delete**.
+
+**Through the API**, send the same settings to `POST /api/v1/pricing/billing/anthropic-connections`:
 
 ```json
 {

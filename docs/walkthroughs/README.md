@@ -37,6 +37,7 @@ The examples use a fictional organization, Contoso, and a cost center named Rese
 | [Look after a cost center as its contact](contact-reviews-a-cost-center.md) | A contact who knows what their cost center spends, and a budget change asked for, approved and applied |
 | [Limit how fast and how much someone can call](grant-limits.md) | Call-rate limits and token quotas on a grant, and a quota a team shares |
 | [Charge the right cost center when a call names none](charge-calls-without-the-header.md) | Calls without the header charged where you decided, and a check that proves it |
+| [Bring Anthropic's billing figures into MOSAIC](anthropic-billing.md) | Last month's usage and cost from one Anthropic workspace, ready to review as rates |
 | [See who spent what and charge it back](chargeback.md) | Spend by cost center and by person, every deployment priced, and an export for finance |
 
 ## Maintain MOSAIC

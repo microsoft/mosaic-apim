@@ -2,8 +2,8 @@
 
 **Status:** Accepted. The upload is built and tested offline, against a stand-in written from Anthropic's
 documentation. So is the comparison with MOSAIC's own figures, with invented months. No figures have been read from
-Anthropic. [Federation](#amendment-2026-12-29-mosaics-api-signs-in-itself) is built the same way, in the API only: the
-console has no page for it yet.
+Anthropic. [Federation](#amendment-2026-12-29-mosaics-api-signs-in-itself) is built the same way, in the API and the
+console.
 
 **Extends:** [ADR 0031](0031-billing-derived-pricing.md), whose import, review and publication it uses
 unchanged. **Changes:** [ADR 0039](0039-anthropic-api.md), which left these figures out.
@@ -191,7 +191,7 @@ nothing saved. A scheduled fetch gets 15 minutes, and waits as long as the scrip
 fetch is replaced once.
 
 **Azure Government gets a notice, not a refusal.** The API knows that it runs there from the address of its own database,
-and **Check access** then says that the sign-in and the reports go outside it.
+and the console's page and **Check access** then say that the sign-in and the reports go outside it.
 
 **Day 8 by default.** Anthropic can correct a month for about seven days after it ends. The cloud connections keep day 3.
 

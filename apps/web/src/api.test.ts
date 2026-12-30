@@ -71,6 +71,31 @@ describe('useMosaicApi', () => {
     expect(fetchMock.mock.calls[1][1].method).toBe('POST')
   })
 
+  it('keeps Anthropic’s billing connections on routes of their own', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => new Response('{}'))
+    vi.stubGlobal('fetch', fetchMock)
+    const { result } = renderHook(() => useMosaicApi())
+    const update = { name: 'Claude', schedule: { enabled: false }, version: 'etag-1' }
+
+    await result.current.listAnthropicBillingConnections()
+    await result.current.updateAnthropicBillingConnection('connection/one', update)
+    await result.current.checkAnthropicBillingConnection('connection/one')
+    await result.current.startAnthropicBillingRun('connection/one', { sourceMonth: '2026-11' })
+    await result.current.deleteAnthropicBillingConnection('connection/one', '"etag/1"')
+
+    const route = '/api/v1/pricing/billing/anthropic-connections'
+    const calls = fetchMock.mock.calls.map(([url, options]) => [options.method, String(url).slice(String(url).indexOf('/api/v1'))])
+    expect(calls).toEqual([
+      ['GET', route],
+      ['PATCH', `${route}/connection%2Fone`],
+      ['POST', `${route}/connection%2Fone/check`],
+      ['POST', `${route}/connection%2Fone/runs`],
+      ['DELETE', `${route}/connection%2Fone?version=%22etag%2F1%22`],
+    ])
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1].body))).toEqual(update)
+    expect(JSON.parse(String(fetchMock.mock.calls[3][1].body))).toEqual({ sourceMonth: '2026-11' })
+  })
+
   it('sends discovery and context updates as JSON objects', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response('{}'))

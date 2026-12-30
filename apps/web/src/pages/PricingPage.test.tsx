@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../api'
 import { PricingPage } from './PricingPage'
 import type {
+  AnthropicBillingConnectionView,
   BillingConnectionCheckResult,
   BillingConnectionView,
   BillingPublicationView,
@@ -432,6 +433,30 @@ const api = {
   deleteBillingConnection: vi.fn(),
   checkBillingConnection: vi.fn(),
   startBillingConnectionRun: vi.fn(),
+  listAnthropicBillingConnections: vi.fn(),
+  deleteAnthropicBillingConnection: vi.fn(),
+  checkAnthropicBillingConnection: vi.fn(),
+  startAnthropicBillingRun: vi.fn(),
+  getDirectoryStatus: vi.fn(),
+}
+
+const claudeConnection: AnthropicBillingConnectionView = {
+  id: 'billconn_claude',
+  name: 'Contoso Claude billing',
+  pricingCloud: 'anthropic',
+  pricingCloudLabel: 'Anthropic',
+  signIn: {
+    organizationId: '3f7c1a52-9d40-4e1b-8c26-51a0b7e2d914',
+    ruleId: 'fdrl_01FictionalBilling',
+    workspaceId: 'wrkspc_01Fictional',
+    entraAudience: 'api://8b1f6f0e-3c55-4a0d-9b6e-0a4f7a1c2d3e',
+  },
+  schedule: { enabled: true, dayOfMonth: 8, timeUtc: '04:00', timeZone: 'UTC' },
+  status: 'untested',
+  revision: 1,
+  createdAt: '2026-12-08T04:00:00Z',
+  updatedAt: '2026-12-08T04:00:00Z',
+  version: 'etag-claude',
 }
 
 vi.mock('../api', async (importOriginal) => {
@@ -513,6 +538,10 @@ describe('PricingPage', { timeout: 15000 }, () => {
     api.pollBillingRun.mockResolvedValue(billingRunDetail)
     api.listBillingPublications.mockResolvedValue([billingPublication])
     api.startBillingConnectionRun.mockResolvedValue(billingRunDetail)
+    api.listAnthropicBillingConnections.mockResolvedValue([])
+    api.deleteAnthropicBillingConnection.mockResolvedValue(undefined)
+    api.startAnthropicBillingRun.mockResolvedValue(billingRunDetail)
+    api.getDirectoryStatus.mockResolvedValue({ permissions: [] })
   })
 
   it('navigates real sections while retaining cloud filters and clearing endpoint focus', async () => {
@@ -1054,6 +1083,89 @@ describe('PricingPage', { timeout: 15000 }, () => {
       previewRevision: 4,
       version: 'etag-run-4',
     })))
+  })
+
+  it('opens Anthropic’s own page from the provider list, and its upload with the right template', async () => {
+    const user = userEvent.setup()
+    api.getPricingOverview.mockResolvedValue({ ...overview, anthropicBillingNotice: 'MOSAIC’s API runs in Azure Government.' })
+    renderPage('/pricing?tab=billing')
+
+    await user.click(await screen.findByRole('button', { name: 'New billing connection' }))
+    await fill(user, screen.getByRole('textbox', { name: /Connection name/ }), 'Claude production')
+    await user.selectOptions(screen.getByRole('combobox', { name: /Billing provider/ }), 'anthropic')
+    expect(await screen.findByRole('heading', { name: 'Anthropic billing figures' })).toBeVisible()
+    expect(screen.getByText('MOSAIC’s API runs in Azure Government.')).toBeVisible()
+    await user.click(screen.getByRole('radio', { name: 'MOSAIC fetches them' }))
+    expect(screen.getByRole('textbox', { name: /Connection name/ })).toHaveValue('Claude production')
+
+    await user.click(screen.getByRole('radio', { name: 'You export a file and upload it' }))
+    await user.click(screen.getByRole('button', { name: 'Import billing file' }))
+    expect(await screen.findByRole('combobox', { name: /Billing source/ })).toHaveValue('mosaicTemplate')
+    expect(screen.getByRole('combobox', { name: /Target pricing cloud/ })).toHaveValue('anthropic')
+  })
+
+  it('checks, fetches and removes an Anthropic connection through its own routes', async () => {
+    const user = userEvent.setup()
+    api.listAnthropicBillingConnections.mockResolvedValue([claudeConnection])
+    api.checkAnthropicBillingConnection.mockResolvedValue({
+      connectionId: 'billconn_claude',
+      status: 'ready',
+      message: 'Signed in to Anthropic and read both reports. The token lasts 2 hours.',
+      checkedAt: '2026-12-08T04:00:00Z',
+      scopeSummary: 'Workspace wrkspc_01Fictional',
+      supportedSourceMonths: [],
+      warnings: ['Each token lasts 2 hours.', 'Anthropic reports nothing for November 2026.'],
+    } satisfies BillingConnectionCheckResult)
+    renderPage('/pricing?tab=billing')
+
+    const table = await screen.findByRole('table', { name: 'Connected billing sources' })
+    expect(await within(table).findByText('Contoso Claude billing')).toBeVisible()
+    // The clouds' connections stay beside it.
+    expect(within(table).getByText('Contoso EA Amortized')).toBeVisible()
+    const row = within(within(table).getByText('Contoso Claude billing').closest('tr') as HTMLElement)
+    expect(row.getByText('Anthropic (Claude API)')).toBeVisible()
+    expect(row.getByText('Workspace wrkspc_01Fictional')).toBeVisible()
+    expect(row.getByText(/Day 8 at 04:00 UTC/)).toBeVisible()
+
+    await user.click(row.getByRole('button', { name: 'Check access' }))
+    expect(await screen.findByText(/MOSAIC can read both reports/)).toBeVisible()
+    expect(screen.getByText('Each token lasts 2 hours.')).toBeVisible()
+    expect(screen.getByText('Anthropic reports nothing for November 2026.')).toBeVisible()
+    expect(api.checkAnthropicBillingConnection).toHaveBeenCalledExactlyOnceWith('billconn_claude')
+    expect(api.checkBillingConnection).not.toHaveBeenCalled()
+
+    await user.click(row.getByRole('button', { name: 'Delete' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Delete billing connection?' }))
+    expect(dialog.getByText(/doesn’t archive the rule at Anthropic/)).toBeVisible()
+    await user.click(dialog.getByRole('button', { name: 'Delete connection' }))
+    await waitFor(() => expect(api.deleteAnthropicBillingConnection).toHaveBeenCalledExactlyOnceWith('billconn_claude', 'etag-claude'))
+    expect(api.deleteBillingConnection).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    const month = screen.getByRole('textbox', { name: 'Source month to fetch' })
+    await user.clear(month)
+    await fill(user, month, '2026-11')
+    await user.click(row.getByRole('button', { name: 'Fetch month' }))
+    await waitFor(() => expect(api.startAnthropicBillingRun).toHaveBeenCalledExactlyOnceWith('billconn_claude', { sourceMonth: '2026-11' }))
+    expect(api.startBillingConnectionRun).not.toHaveBeenCalled()
+  })
+
+  it('opens a saved Anthropic connection on its own page', async () => {
+    const user = userEvent.setup()
+    api.listAnthropicBillingConnections.mockResolvedValue([claudeConnection])
+    renderPage('/pricing?tab=billing')
+    const name = await screen.findByText('Contoso Claude billing')
+    await user.click(within(name.closest('tr') as HTMLElement).getByRole('button', { name: 'Edit' }))
+    expect(await screen.findByRole('heading', { name: 'Edit Contoso Claude billing' })).toBeVisible()
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument()
+  })
+
+  it('still lists the clouds’ connections when Anthropic’s can’t be read', async () => {
+    api.listAnthropicBillingConnections.mockRejectedValue(new Error('Anthropic connections are unavailable'))
+    renderPage('/pricing?tab=billing')
+    const table = await screen.findByRole('table', { name: 'Connected billing sources' })
+    expect(within(table).getByText('Contoso EA Amortized')).toBeVisible()
+    expect(await screen.findByText('Anthropic connections are unavailable')).toBeVisible()
   })
 
   it('renders billing-derived price origin and internal evidence links in Prices and Price history', async () => {

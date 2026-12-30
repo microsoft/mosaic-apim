@@ -37,8 +37,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ChangeEvent, type FormEvent, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Link as RouterLink } from 'react-router-dom'
+import { AnthropicBillingWorkspace } from '../components/AnthropicBillingWorkspace'
 import { BillingComparison } from '../components/BillingComparison'
 import { SectionLayout } from '../components/SectionLayout'
+import { isAnthropicConnection } from '../anthropic-billing'
 import { ApiError, useMosaicApi } from '../api'
 import { COMPARISON_UNAVAILABLE } from '../billing-comparison'
 import { EmptyState, ErrorState, Loading } from '../components/AsyncState'
@@ -52,6 +54,8 @@ import { formatRate } from '../cost-format'
 import { plural } from '../labels'
 import { typeLabel } from '../pricing-labels'
 import type {
+  AnthropicBillingConnectionView,
+  AnyBillingConnection,
   AzureBillingRetrievalMode,
   BillingCandidateMapping,
   BillingCandidateRate,
@@ -189,6 +193,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   aws: 'AWS CUR 2.0 (S3)',
   gcp: 'GCP BigQuery Billing Export',
   mosaicTemplate: 'MOSAIC Billing Template',
+  anthropic: 'Anthropic (Claude API)',
 }
 
 function providerLabel(provider: string | null | undefined) {
@@ -1063,7 +1068,8 @@ function runStatusColor(status: BillingRunStatus): 'success' | 'warning' | 'dang
   }
 }
 
-function connectionScopeSummary(conn: BillingConnectionView): string {
+function connectionScopeSummary(conn: AnyBillingConnection): string {
+  if (isAnthropicConnection(conn)) return `Workspace ${conn.signIn.workspaceId}`
   if (conn.provider === 'azure') {
     return conn.azureScope ?? 'Azure scope not set'
   }
@@ -1148,18 +1154,20 @@ function defaultMappingsForRun(run: BillingRunDetailView): Record<string, Billin
 
 function BillingImportWorkspace({
   defaultCloud,
+  defaultProvider = 'azure',
   clouds,
   onClose,
   onImported,
 }: {
   defaultCloud: string
+  defaultProvider?: BillingProvider
   clouds: PricingCloud[]
   onClose: () => void
   onImported: (runId: string) => void
 }) {
   const api = useMosaicApi()
   const queryClient = useQueryClient()
-  const [provider, setProvider] = useState<BillingProvider>('azure')
+  const [provider, setProvider] = useState<BillingProvider>(defaultProvider)
   const [pricingCloud, setPricingCloud] = useState(defaultCloud || 'commercial')
   const [sourceMonth, setSourceMonth] = useState(previousCompleteMonth)
   const [sourceScope, setSourceScope] = useState('')
@@ -1401,11 +1409,14 @@ function BillingConnectionWorkspace({
   defaultCloud,
   clouds,
   onClose,
+  onAnthropic,
 }: {
   connection: BillingConnectionView | null
   defaultCloud: string
   clouds: PricingCloud[]
   onClose: () => void
+  /** Anthropic has a page of its own, because it's the one with two ways to choose from. */
+  onAnthropic: (name: string) => void
 }) {
   const api = useMosaicApi()
   const queryClient = useQueryClient()
@@ -1616,6 +1627,10 @@ function BillingConnectionWorkspace({
                 value={provider}
                 disabled={Boolean(connection)}
                 onChange={(_, data) => {
+                  if (data.value === 'anthropic') {
+                    onAnthropic(name)
+                    return
+                  }
                   const next = data.value as ConnectedBillingProvider
                   setProvider(next)
                   if (next === 'aws' && pricingCloud === 'commercial') setPricingCloud('aws')
@@ -1627,6 +1642,7 @@ function BillingConnectionWorkspace({
                 <option value="azure">Azure Cost Management</option>
                 <option value="aws">AWS CUR 2.0 (S3)</option>
                 <option value="gcp">GCP BigQuery Billing Export</option>
+                {!connection && <option value="anthropic">Anthropic (Claude API)</option>}
               </Select>
             </Field>
             <Field label="Target pricing cloud" required hint="Cloud key these rates price, such as commercial, aws, or gcp">
@@ -2567,10 +2583,36 @@ function BillingRunReviewWorkspace({
   )
 }
 
+function ConnectionCheck({ connection, result }: {
+  connection: AnyBillingConnection
+  result: BillingConnectionCheckResult
+}) {
+  const anthropic = isAnthropicConnection(connection)
+  const verified = anthropic ? 'MOSAIC can read both reports' : 'Dataset access verified'
+  return (
+    <MessageBar
+      intent={result.status === 'ready' ? 'success' : result.status === 'failed' ? 'error' : 'info'}
+      layout="multiline"
+    >
+      <MessageBarBody>
+        <MessageBarTitle>
+          Connection check: {result.status === 'ready' ? verified : 'Access issue'}
+        </MessageBarTitle>
+        {result.message}
+        {result.scopeSummary && ` (${result.scopeSummary})`}
+        {anthropic
+          ? result.warnings.map((warning) => <Text block key={warning}>{warning}</Text>)
+          : result.warnings.length > 0 && ` · Warnings: ${result.warnings.join('; ')}`}
+      </MessageBarBody>
+    </MessageBar>
+  )
+}
+
 type BillingEditorState =
-  | { kind: 'import' }
+  | { kind: 'import'; anthropic?: boolean }
   | { kind: 'createConnection' }
   | { kind: 'editConnection'; connection: BillingConnectionView }
+  | { kind: 'anthropic'; connection: AnthropicBillingConnectionView | null; name?: string }
   | null
 
 function BillingTab({
@@ -2578,20 +2620,25 @@ function BillingTab({
   clouds,
   activeRunId,
   schedulerAlwaysOn,
+  anthropicNotice,
   onSelectRun,
 }: {
   cloud: string
   clouds: PricingCloud[]
   activeRunId: string | null
   schedulerAlwaysOn?: boolean
+  anthropicNotice?: string | null
   onSelectRun: (runId: string | null) => void
 }) {
   const api = useMosaicApi()
   const queryClient = useQueryClient()
   const [editor, setEditor] = useState<BillingEditorState>(null)
   const [fetchMonth, setFetchMonth] = useState(previousCompleteMonth)
-  const [checkResult, setCheckResult] = useState<BillingConnectionCheckResult | null>(null)
-  const [removingConnection, setRemovingConnection] = useState<BillingConnectionView | null>(null)
+  const [checked, setChecked] = useState<{
+    connection: AnyBillingConnection
+    result: BillingConnectionCheckResult
+  } | null>(null)
+  const [removingConnection, setRemovingConnection] = useState<AnyBillingConnection | null>(null)
   const surfaceRef = useRef<HTMLDivElement>(null)
   const outcomeRef = useRef<HTMLDivElement>(null)
   const fallbackRef = useRef<HTMLHeadingElement>(null)
@@ -2604,22 +2651,35 @@ function BillingTab({
     queryKey: ['pricing', 'billing', 'connections'],
     queryFn: () => api.listBillingConnections(),
   })
+  const anthropicConnections = useQuery({
+    queryKey: ['pricing', 'billing', 'anthropic-connections'],
+    queryFn: () => api.listAnthropicBillingConnections(),
+  })
   const runs = useQuery({
     queryKey: ['pricing', 'billing', 'runs'],
     queryFn: () => api.listBillingRuns(),
   })
 
+  const refreshConnections = (conn: AnyBillingConnection) => queryClient.invalidateQueries({
+    queryKey: ['pricing', 'billing', isAnthropicConnection(conn) ? 'anthropic-connections' : 'connections'],
+  })
+
   const checkMutation = useMutation({
-    mutationFn: (connectionId: string) => api.checkBillingConnection(connectionId),
-    onSuccess: async (result) => {
-      setCheckResult(result)
-      await queryClient.invalidateQueries({ queryKey: ['pricing', 'billing', 'connections'] })
+    mutationFn: (conn: AnyBillingConnection) =>
+      isAnthropicConnection(conn) ? api.checkAnthropicBillingConnection(conn.id) : api.checkBillingConnection(conn.id),
+    onSuccess: async (result, connection) => {
+      setChecked({ connection, result })
+      await refreshConnections(connection)
     },
   })
 
   const fetchRunMutation = useMutation({
-    mutationFn: (connectionId: string) =>
-      api.startBillingConnectionRun(connectionId, { sourceMonth: fetchMonth.trim() || null }),
+    mutationFn: (conn: AnyBillingConnection) => {
+      const month = { sourceMonth: fetchMonth.trim() || null }
+      return isAnthropicConnection(conn)
+        ? api.startAnthropicBillingRun(conn.id, month)
+        : api.startBillingConnectionRun(conn.id, month)
+    },
     onSuccess: async (run) => {
       queryClient.setQueryData(['pricing', 'billing', 'run', run.id], run)
       await queryClient.invalidateQueries({ queryKey: ['pricing', 'billing', 'runs'] })
@@ -2640,10 +2700,12 @@ function BillingTab({
   })
 
   const deleteConnectionMutation = useMutation({
-    mutationFn: (conn: BillingConnectionView) => api.deleteBillingConnection(conn.id, conn.version),
-    onSuccess: async () => {
+    mutationFn: (conn: AnyBillingConnection) => isAnthropicConnection(conn)
+      ? api.deleteAnthropicBillingConnection(conn.id, conn.version)
+      : api.deleteBillingConnection(conn.id, conn.version),
+    onSuccess: async (_, conn) => {
       setRemovingConnection(null)
-      await queryClient.invalidateQueries({ queryKey: ['pricing', 'billing', 'connections'] })
+      await refreshConnections(conn)
       await queryClient.invalidateQueries({ queryKey: ['pricing', 'overview'] })
       announce('Billing connection deleted. Existing runs and published prices are retained.', { polite: true })
     },
@@ -2657,13 +2719,27 @@ function BillingTab({
   if (editor?.kind === 'import') {
     return (
       <BillingImportWorkspace
-        defaultCloud={cloud}
+        defaultCloud={editor.anthropic ? 'anthropic' : cloud}
+        defaultProvider={editor.anthropic ? 'mosaicTemplate' : undefined}
         clouds={clouds}
         onClose={() => setEditor(null)}
         onImported={(runId) => {
           setEditor(null)
           onSelectRun(runId)
         }}
+      />
+    )
+  }
+
+  if (editor?.kind === 'anthropic') {
+    return (
+      <AnthropicBillingWorkspace
+        key={editor.connection?.id ?? 'create'}
+        connection={editor.connection}
+        initialName={editor.name}
+        notice={anthropicNotice}
+        onClose={() => setEditor(null)}
+        onUpload={() => setEditor({ kind: 'import', anthropic: true })}
       />
     )
   }
@@ -2676,11 +2752,14 @@ function BillingTab({
         defaultCloud={cloud}
         clouds={clouds}
         onClose={() => setEditor(null)}
+        onAnthropic={(name) => setEditor({ kind: 'anthropic', connection: null, name })}
       />
     )
   }
 
-  const anyScheduled = (connections.data ?? []).some((conn) => conn.schedule?.enabled)
+  const connectionRows: AnyBillingConnection[] = [...(connections.data ?? []), ...(anthropicConnections.data ?? [])]
+  const anyScheduled = connectionRows.some((conn) => conn.schedule?.enabled)
+  const listed = connections.isSuccess && anthropicConnections.isSuccess
 
   return (
     <div className={styles.stack}>
@@ -2717,21 +2796,7 @@ function BillingTab({
         </MessageBar>
       )}
 
-      {checkResult && (
-        <MessageBar
-          intent={checkResult.status === 'ready' ? 'success' : checkResult.status === 'failed' ? 'error' : 'info'}
-          layout="multiline"
-        >
-          <MessageBarBody>
-            <MessageBarTitle>
-              Connection check: {checkResult.status === 'ready' ? 'Dataset access verified' : 'Access issue'}
-            </MessageBarTitle>
-            {checkResult.message}
-            {checkResult.scopeSummary && ` (${checkResult.scopeSummary})`}
-            {checkResult.warnings.length > 0 && ` · Warnings: ${checkResult.warnings.join('; ')}`}
-          </MessageBarBody>
-        </MessageBar>
-      )}
+      {checked && <ConnectionCheck {...checked} />}
 
       {(checkMutation.isError || fetchRunMutation.isError || pollRunMutation.isError) && (
         <ErrorState error={checkMutation.error ?? fetchRunMutation.error ?? pollRunMutation.error} />
@@ -2751,14 +2816,15 @@ function BillingTab({
           </label>
         </div>
 
-        {connections.isPending && <Loading label="Loading billing connections" />}
+        {(connections.isPending || anthropicConnections.isPending) && <Loading label="Loading billing connections" />}
         {connections.isError && <ErrorState error={connections.error} />}
-        {connections.data && connections.data.length === 0 && (
+        {anthropicConnections.isError && <ErrorState error={anthropicConnections.error} />}
+        {listed && connectionRows.length === 0 && (
           <EmptyState title="No connected billing sources">
-            Connect Azure Cost Management, AWS CUR 2.0 in S3, or GCP BigQuery Billing Export for read-only monthly retrieval, or import a billing file directly.
+            Connect Azure Cost Management, AWS CUR 2.0 in S3, or GCP BigQuery Billing Export for read-only monthly retrieval, connect Anthropic, or import a billing file directly.
           </EmptyState>
         )}
-        {connections.data && connections.data.length > 0 && (
+        {connectionRows.length > 0 && (
           <div className="table-scroll">
             <table aria-label="Connected billing sources">
               <thead>
@@ -2772,13 +2838,13 @@ function BillingTab({
                 </tr>
               </thead>
               <tbody>
-                {connections.data.map((conn) => (
+                {connectionRows.map((conn) => (
                   <tr key={conn.id}>
                     <td>
                       <strong>{conn.name}</strong>
                     </td>
                     <td>
-                      {providerLabel(conn.provider)}
+                      {providerLabel(isAnthropicConnection(conn) ? 'anthropic' : conn.provider)}
                       <Text block size={200} className={styles.muted}>
                         {conn.pricingCloudLabel}
                       </Text>
@@ -2822,20 +2888,23 @@ function BillingTab({
                         size="small"
                         appearance="primary"
                         disabled={fetchRunMutation.isPending}
-                        onClick={() => fetchRunMutation.mutate(conn.id)}
+                        onClick={() => fetchRunMutation.mutate(conn)}
                       >
-                        Fetch month
+                        {/* Anthropic's two reports can take a couple of minutes to read. */}
+                        {fetchRunMutation.isPending && fetchRunMutation.variables.id === conn.id ? 'Fetching…' : 'Fetch month'}
                       </Button>
                       <Button
                         size="small"
                         disabled={checkMutation.isPending}
-                        onClick={() => checkMutation.mutate(conn.id)}
+                        onClick={() => checkMutation.mutate(conn)}
                       >
                         Check access
                       </Button>
                       <Button
                         size="small"
-                        onClick={() => setEditor({ kind: 'editConnection', connection: conn })}
+                        onClick={() => setEditor(isAnthropicConnection(conn)
+                          ? { kind: 'anthropic', connection: conn }
+                          : { kind: 'editConnection', connection: conn })}
                       >
                         Edit
                       </Button>
@@ -2988,7 +3057,9 @@ function BillingTab({
           <DialogBody>
             <DialogTitle>Delete billing connection?</DialogTitle>
             <DialogContent>
-              Remove {removingConnection?.name} from MOSAIC and delete any stored credential secret. Existing billing runs and published prices are retained.
+              {removingConnection && isAnthropicConnection(removingConnection)
+                ? `Remove ${removingConnection.name} from MOSAIC. Existing billing runs and published prices are retained. This doesn’t archive the rule at Anthropic, so MOSAIC’s API could still sign in with it. Archive it in the Claude Console.`
+                : `Remove ${removingConnection?.name} from MOSAIC and delete any stored credential secret. Existing billing runs and published prices are retained.`}
               {deleteConnectionMutation.isError && <AnnounceProvider value={announcement}><div ref={outcomeRef} tabIndex={-1}><ErrorState context="action" title="Unable to delete the billing connection" error={deleteConnectionMutation.error} announcementKey={deleteConnectionMutation.submittedAt} /></div></AnnounceProvider>}
             </DialogContent>
             <DialogActions>
@@ -3119,6 +3190,7 @@ export function PricingPage() {
             clouds={clouds}
             activeRunId={activeRunId}
             schedulerAlwaysOn={overview.data?.billingSchedulerAlwaysOn}
+            anthropicNotice={overview.data?.anthropicBillingNotice}
             onSelectRun={(runId) => update({ tab: 'billing', run: runId })}
           />
         )}

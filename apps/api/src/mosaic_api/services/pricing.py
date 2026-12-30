@@ -292,6 +292,8 @@ class PricingOverview(MosaicModel):
     scheduled_workers_always_on: bool = False
     scheduled_billing_connections: int = 0
     billing_schedule_warning: str | None = None
+    # Set in Azure Government, where the console says it before anyone connects Anthropic.
+    anthropic_billing_notice: str | None = None
 
 
 class UnpricedRow(MosaicModel):
@@ -849,6 +851,7 @@ class PricingService:
             scheduled_workers_always_on=self._scheduled_workers_always_on,
             scheduled_billing_connections=scheduled_connections,
             billing_schedule_warning=schedule_warning,
+            anthropic_billing_notice=self.anthropic_billing.notice,
         )
 
     async def price_list(self, actor: Actor, cloud: str) -> PriceListView:
