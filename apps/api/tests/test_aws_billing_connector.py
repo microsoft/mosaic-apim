@@ -33,6 +33,8 @@ from mosaic_api.services.billing_ingestion import BillingPayloadTooLargeError
 
 TENANT = "tenant-aws-billing"
 FEDERATION_AUDIENCE = "api://contoso-billing-reader"
+# A version 1 token that says no more than its version.
+ENTRA_JWT = "header.eyJ2ZXIiOiAiMS4wIn0.signature"
 FIXED_NOW = datetime(2026, 10, 15, 12, 30, 0, tzinfo=UTC)
 
 
@@ -161,7 +163,7 @@ def _list_objects_xml(entries: list[tuple[str, str, int]]) -> str:
 async def test_sts_assume_role_with_web_identity_and_sigv4_headers() -> None:
     sts_requests: list[httpx.Request] = []
     s3_requests: list[httpx.Request] = []
-    entra_cred = _FakeEntraCredential("federated-jwt-token-xyz123")
+    entra_cred = _FakeEntraCredential(ENTRA_JWT)
 
     manifest_key = (
         "cur/bedrock-exports/bedrock-cur/metadata/20260901-20261001/bedrock-cur-Manifest.json"
@@ -197,12 +199,12 @@ async def test_sts_assume_role_with_web_identity_and_sigv4_headers() -> None:
     assert len(sts_requests) == 1
     sts_req = sts_requests[0]
     assert sts_req.method == "POST"
-    assert "federated-jwt-token-xyz123" not in str(sts_req.url)
+    assert ENTRA_JWT not in str(sts_req.url)
     sts_form = parse_qs(sts_req.content.decode("utf-8"))
     assert sts_form["Action"] == ["AssumeRoleWithWebIdentity"]
     assert sts_form["Version"] == ["2011-06-15"]
     assert sts_form["RoleArn"] == ["arn:aws:iam::123456789012:role/MosaicCurReader"]
-    assert sts_form["WebIdentityToken"] == ["federated-jwt-token-xyz123"]
+    assert sts_form["WebIdentityToken"] == [ENTRA_JWT]
     assert "ExternalId" not in sts_form
 
     # Verify S3 SigV4 headers

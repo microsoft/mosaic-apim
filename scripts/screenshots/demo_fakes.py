@@ -1327,7 +1327,7 @@ class DemoAws:
     async def identity(self) -> MosaicIdentity:
         return MosaicIdentity(
             "https://sts.windows.net/5f2d7c1e-8a3b-4c9d-b0e1-f2a3b4c5d6e7/",
-            "api://AzureADTokenExchange", "6e3f8d2a-9b4c-4d0e-a1f2-a3b4c5d6e7f8",
+            "api://3c9d1f0e-7b2a-4e6d-8f51-a2b3c4d5e6f7", "6e3f8d2a-9b4c-4d0e-a1f2-a3b4c5d6e7f8",
         )
 
     async def session(

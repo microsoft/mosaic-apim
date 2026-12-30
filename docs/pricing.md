@@ -376,8 +376,11 @@ stand-ins, not yet with a real AWS or Google account.
    `billing_federation_audience`. A value typed only into the web app's settings is removed the next time
    you provision.
 3. Have AWS or Google accept that audience, and only MOSAIC's identity: the object ID of the API's managed
-   identity. The next two sections say where. If your tenant gives version 2 tokens, the audience in the
-   token is the application ID alone, without `api://`.
+   identity. The next two sections say where.
+4. **For AWS, the registration has to give version 1 tokens.** Under **Manifest**, check that
+   `requestedAccessTokenVersion` is `null` or `1`. AWS doesn't compare the audience of a version 2 token, so MOSAIC
+   refuses to sign in with one. A registration made for Anthropic or OpenAI gives version 2, so don't use that one.
+   Google takes either kind. In a version 2 token the audience is the application ID alone, without `api://`.
 
 MOSAIC checks the setting each time it signs in:
 

@@ -118,12 +118,11 @@ class Settings(BaseSettings):
         ),
     )
     aws_federation_audience: str = Field(
-        default="api://AzureADTokenExchange",
-        min_length=1,
-        max_length=512,
+        default="",
         description=(
-            "The Microsoft Entra audience MOSAIC asks for when it signs in to an AWS role to renew "
-            "a Bedrock API key."
+            "The application ID URI MOSAIC asks Microsoft Entra for a token for when it signs in "
+            "to an AWS role, to renew a Bedrock API key or read AWS's model list. Checked when "
+            "it's used. Empty means that it doesn't sign in to one."
         ),
     )
     model_onboarding_enabled: bool = Field(

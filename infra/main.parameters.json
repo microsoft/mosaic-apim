@@ -67,6 +67,9 @@
     },
     "billingFederationAudience": {
       "value": "${MOSAIC_BILLING_FEDERATION_AUDIENCE=}"
+    },
+    "awsFederationAudience": {
+      "value": "${MOSAIC_AWS_FEDERATION_AUDIENCE=}"
     }
   }
 }
