@@ -1,0 +1,512 @@
+"""The setup files for reading AWS and Google bills: what they grant, and that it's enough.
+
+MOSAIC's own readers run against a pretend AWS that answers only what the template's policies allow,
+and against the names the Google script gives. Whether AWS and Google read those files the same way
+can only be shown with real accounts.
+"""
+
+from __future__ import annotations
+
+import base64
+import gzip
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from collections.abc import Mapping
+from fnmatch import fnmatchcase
+from pathlib import Path
+from typing import Any, cast
+from urllib.parse import parse_qs
+
+import httpx
+import pytest
+import yaml
+from azure.core.credentials import AccessToken
+from azure.core.credentials_async import AsyncTokenCredential
+from mosaic_api.billing_pricing import BillingAcquisitionRun, BillingConnection
+from mosaic_api.integrations.billing_aws import AwsBillingConnector, _s3_permission_guidance
+from mosaic_api.integrations.billing_gcp import GcpBillingConnector
+
+ROOT = Path(__file__).resolve().parents[3]
+FOLDER = ROOT / "infra" / "billing-access"
+SCRIPT = FOLDER / "gcp" / "setup.sh"
+ENTRA_TENANT = "11111111-1111-4111-8111-111111111111"
+IDENTITY = "22222222-2222-4222-8222-222222222222"
+AUDIENCE = "api://33333333-3333-4333-8333-333333333333"
+ACCOUNT = "111122223333"
+BUCKET, EXPORT_FOLDER = "contoso-billing", "exports/mosaic"
+KEY = f"arn:aws:kms:us-east-1:{ACCOUNT}:key/44444444-4444-4444-8444-444444444444"
+ISSUER = f"sts.windows.net/{ENTRA_TENANT}/"
+PROVIDER = f"arn:aws:iam::{ACCOUNT}:oidc-provider/{ISSUER}"
+
+
+# -- AWS ---------------------------------------------------------------------------------------
+
+
+class _Template(yaml.SafeLoader):
+    """Reads CloudFormation's short forms, such as ``!Ref``, as ``{"Ref": ...}``."""
+
+
+def _short_form(loader: _Template, suffix: str, node: yaml.Node) -> dict[str, Any]:
+    name = suffix if suffix == "Ref" else f"Fn::{suffix}"
+    if isinstance(node, yaml.ScalarNode):
+        return {name: loader.construct_scalar(node)}
+    assert isinstance(node, yaml.SequenceNode)
+    return {name: loader.construct_sequence(node, deep=True)}
+
+
+_Template.add_multi_constructor("!", _short_form)
+TEMPLATE: dict[str, Any] = yaml.load(
+    (FOLDER / "aws" / "mosaic-billing-reader.yaml").read_text(encoding="utf-8"), Loader=_Template
+)
+NOTHING = object()
+
+
+class _Stack:
+    """The template with its values filled in, for the few functions it uses."""
+
+    def __init__(self, **values: str) -> None:
+        self.values: dict[str, str] = {
+            "AWS::Partition": "aws", "AWS::URLSuffix": "amazonaws.com",
+            "EntraProvider": PROVIDER,
+        }
+        given = {
+            "EntraTenantId": ENTRA_TENANT, "MosaicObjectId": IDENTITY, "Audience": AUDIENCE,
+            "BucketName": BUCKET, "ExportFolder": EXPORT_FOLDER, **values,
+        }
+        for name, parameter in TEMPLATE["Parameters"].items():
+            value = given.pop(name, parameter.get("Default"))
+            assert value is not None, name
+            if not re.fullmatch(parameter["AllowedPattern"], value):
+                raise ValueError(name)
+            self.values[name] = value
+        assert given == {}
+        for name, rule in TEMPLATE["Rules"].items():
+            if not all(self.holds(item["Assert"]) for item in rule["Assertions"]):
+                raise ValueError(name)
+        self.resources = {
+            name: self.fill(resource["Properties"])
+            for name, resource in TEMPLATE["Resources"].items()
+            if "Condition" not in resource or self.holds({"Condition": resource["Condition"]})
+        }
+        role = self.resources["BillingReader"]
+        self.trust = json.loads(role["AssumeRolePolicyDocument"])["Statement"]
+        [policy] = role["Policies"]
+        self.permissions: list[dict[str, Any]] = policy["PolicyDocument"]["Statement"]
+
+    def holds(self, condition: Any) -> bool:
+        if "Condition" in condition:
+            return self.holds(TEMPLATE["Conditions"][condition["Condition"]])
+        if "Fn::Not" in condition:
+            return not self.holds(condition["Fn::Not"][0])
+        one, other = (self.fill(item) for item in condition["Fn::Equals"])
+        return bool(one == other)
+
+    def fill(self, value: Any) -> Any:
+        if isinstance(value, list):
+            return [item for item in map(self.fill, value) if item is not NOTHING]
+        if not isinstance(value, dict):
+            return value
+        if "Ref" in value:
+            return NOTHING if value["Ref"] == "AWS::NoValue" else self.values[value["Ref"]]
+        if "Fn::If" in value:
+            condition, yes, no = value["Fn::If"]
+            return self.fill(yes if self.holds({"Condition": condition}) else no)
+        if "Fn::Sub" in value:
+            sub = value["Fn::Sub"]
+            text, more = (sub, {}) if isinstance(sub, str) else sub
+            names = {**self.values, **self.fill(more)}
+            return re.sub(r"\$\{([^}]+)\}", lambda match: names[match[1]], text)
+        assert not any(name.startswith("Fn::") for name in value), value
+        return {name: self.fill(item) for name, item in value.items()}
+
+    def lets_in(self, claims: Mapping[str, str]) -> bool:
+        """Whether AWS would give a session for this token, by the role's trust policy."""
+
+        # AWS compares ``azp`` when a token has one.
+        audience = claims.get("azp") or claims["aud"]
+        compared = {f"{ISSUER}:aud": audience, f"{ISSUER}:sub": claims["sub"]}
+        return any(
+            statement["Principal"] == {"Federated": f"arn:aws:iam::{ACCOUNT}:oidc-provider/"
+                                       + claims["iss"].removeprefix("https://")}
+            and statement["Condition"] == {"StringEquals": compared}
+            for statement in self.trust
+        )
+
+    def allows(self, action: str, resource: str, **context: str) -> bool:
+        def matches(condition: dict[str, Any]) -> bool:
+            [(operator, keys)] = condition.items()
+            assert operator == "StringLike"
+            return all(
+                any(
+                    fnmatchcase(context.get(key.replace(":", "_"), "\0"), pattern)
+                    for pattern in ([patterns] if isinstance(patterns, str) else patterns)
+                )
+                for key, patterns in keys.items()
+            )
+
+        return any(
+            statement["Effect"] == "Allow" and statement["Action"] == action
+            and fnmatchcase(resource, statement["Resource"])
+            and ("Condition" not in statement or matches(statement["Condition"]))
+            for statement in self.permissions
+        )
+
+
+def _claims(**changes: str) -> dict[str, str]:
+    return {"iss": f"https://{ISSUER}", "aud": AUDIENCE, "sub": IDENTITY, **changes}
+
+
+class _Entra:
+    def __init__(self, claims: Mapping[str, str]) -> None:
+        body = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+        self.token = f"header.{body}.signature"
+        self.asked: list[str] = []
+
+    async def get_token(self, *scopes: str, **_: Any) -> AccessToken:
+        self.asked.extend(scopes)
+        return AccessToken(self.token, 2_000_000_000)
+
+
+class _Aws:
+    """S3 and STS, which refuse whatever the template's policies don't allow."""
+
+    ROWS = gzip.compress(
+        b"line_item_usage_account_id,line_item_product_code,line_item_usage_type,"
+        b"line_item_usage_start_date,line_item_usage_amount,pricing_unit,"
+        b"line_item_line_item_type,line_item_currency_code,line_item_unblended_cost\n"
+    )
+
+    def __init__(self, stack: _Stack) -> None:
+        self.stack = stack
+        self.refused: list[str] = []
+        # The paths AWS documents for a CUR 2.0 export that overwrites its files.
+        self.data = f"{EXPORT_FOLDER}/bill/data/BILLING_PERIOD=2026-11/bill-00001.csv.gz"
+        self.manifest = f"{EXPORT_FOLDER}/bill/metadata/BILLING_PERIOD=2026-11/bill-Manifest.json"
+        self.client = httpx.AsyncClient(transport=httpx.MockTransport(self.answer))
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        if request.url.host.startswith("sts."):
+            token = parse_qs(request.content.decode())["WebIdentityToken"][0].split(".")[1]
+            claims = json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
+            if not self.stack.lets_in(claims):
+                return httpx.Response(403, text="<Error><Code>AccessDenied</Code></Error>")
+            return httpx.Response(200, text=(
+                "<R><Credentials><AccessKeyId>ASIAEXAMPLE</AccessKeyId><SecretAccessKey>s"
+                "</SecretAccessKey><SessionToken>t</SessionToken></Credentials></R>"
+            ))
+        assert request.method == "GET"
+        assert request.url.host == f"{BUCKET}.s3.us-east-1.amazonaws.com"
+        key = request.url.path.lstrip("/")
+        if request.url.params.get("list-type") == "2":
+            allowed = self.stack.allows(
+                "s3:ListBucket", f"arn:aws:s3:::{BUCKET}", s3_prefix=request.url.params["prefix"]
+            )
+        else:
+            allowed = self.stack.allows("s3:GetObject", f"arn:aws:s3:::{BUCKET}/{key}")
+        if not allowed:
+            self.refused.append(str(request.url))
+            return httpx.Response(403, text="<Error><Code>AccessDenied</Code></Error>")
+        if not key:
+            entries = "".join(
+                f"<Contents><Key>{name}</Key><LastModified>2026-12-05T04:00:00Z</LastModified>"
+                "<Size>9</Size></Contents>" for name in (self.data, self.manifest)
+            )
+            return httpx.Response(200, text=f"<ListBucketResult>{entries}</ListBucketResult>")
+        if key == self.manifest:
+            return httpx.Response(200, json={
+                "executionId": "one", "billingPeriod": "2026-11",
+                "dataFiles": [f"s3://{BUCKET}/{self.data}"],
+            })
+        assert key == self.data
+        return httpx.Response(200, content=self.ROWS)
+
+    def reader(self, entra: _Entra) -> AwsBillingConnector:
+        return AwsBillingConnector(
+            azure_credential=cast(AsyncTokenCredential, entra), client=self.client,
+            federation_audience=AUDIENCE,
+        )
+
+
+def _aws_connection() -> BillingConnection:
+    return BillingConnection(
+        id="aws", tenant_id="tenant", name="AWS", provider="aws", pricing_cloud="aws",
+        aws_role_arn=f"arn:aws:iam::{ACCOUNT}:role/mosaic-billing-reader", aws_region="us-east-1",
+        aws_cur_bucket=BUCKET, aws_cur_prefix=EXPORT_FOLDER, aws_export_name="bill",
+    )
+
+
+@pytest.mark.parametrize("more", [{}, {"KmsKeyArn": KEY}, {"ExistingProviderArn": PROVIDER}])
+async def test_the_template_lets_mosaic_read_a_month(more: dict[str, str]) -> None:
+    aws, entra = _Aws(_Stack(**more)), _Entra(_claims())
+    connection = _aws_connection()
+    check = await aws.reader(entra).check_access(connection)
+    assert (check.status, check.supported_source_months) == ("ready", ["2026-11"])
+    step = await aws.reader(entra).start_or_poll_acquisition(connection, BillingAcquisitionRun(
+        id="run", tenant_id="tenant", provider="aws", pricing_cloud="aws",
+        acquisition_kind="connected", source_month="2026-11",
+    ))
+    assert [part.content for part in step.parts] == [aws.ROWS]
+    assert aws.refused == []
+    assert set(entra.asked) == {f"{AUDIENCE}/.default"}
+
+
+@pytest.mark.parametrize("changes", [
+    {"sub": "55555555-5555-4555-8555-555555555555"},
+    {"aud": "api://another"},
+    {"iss": "https://sts.windows.net/66666666-6666-4666-8666-666666666666/"},
+])
+async def test_the_role_lets_nobody_else_in(changes: dict[str, str]) -> None:
+    aws = _Aws(_Stack())
+    check = await aws.reader(_Entra(_claims(**changes))).check_access(_aws_connection())
+    assert check.status == "failed"
+    assert check.details["awsErrorCode"] == "AccessDenied"
+
+
+def test_the_role_refuses_a_version_2_token_by_itself() -> None:
+    """MOSAIC never sends AWS one. The role doesn't rely on that."""
+
+    stack = _Stack()
+    assert stack.lets_in(_claims())
+    assert not stack.lets_in(_claims(azp="the-client-id"))
+    assert not stack.lets_in(_claims(
+        iss=f"https://login.microsoftonline.com/{ENTRA_TENANT}/v2.0", azp="the-client-id",
+        aud=AUDIENCE.removeprefix("api://"),
+    ))
+
+
+def test_the_role_can_read_one_folder_and_nothing_else() -> None:
+    stack = _Stack(KmsKeyArn=KEY)
+    bucket = f"arn:aws:s3:::{BUCKET}"
+    assert stack.allows("s3:ListBucket", bucket, s3_prefix=EXPORT_FOLDER)
+    assert stack.allows("s3:GetObject", f"{bucket}/{EXPORT_FOLDER}/bill/data/x.csv.gz")
+    assert stack.allows("kms:Decrypt", KEY, kms_ViaService="s3.eu-west-1.amazonaws.com")
+    for action, resource, context in (
+        ("s3:ListBucket", bucket, {}),
+        ("s3:ListBucket", bucket, {"s3_prefix": ""}),
+        ("s3:ListBucket", bucket, {"s3_prefix": "exports"}),
+        ("s3:ListBucket", bucket, {"s3_prefix": f"{EXPORT_FOLDER}-other/"}),
+        ("s3:ListBucket", "arn:aws:s3:::another", {"s3_prefix": EXPORT_FOLDER}),
+        ("s3:GetObject", f"{bucket}/exports/other.csv", {}),
+        ("s3:GetObject", f"{bucket}/{EXPORT_FOLDER}-other/x.csv", {}),
+        ("s3:GetObject", f"arn:aws:s3:::another/{EXPORT_FOLDER}/x.csv", {}),
+        ("kms:Decrypt", KEY, {}),
+        ("kms:Decrypt", KEY, {"kms_ViaService": "dynamodb.us-east-1.amazonaws.com"}),
+        ("kms:Decrypt", f"{KEY}5", {"kms_ViaService": "s3.us-east-1.amazonaws.com"}),
+    ):
+        assert not stack.allows(action, resource, **context), (action, resource, context)
+
+
+def test_the_template_grants_reading_and_makes_no_key() -> None:
+    for more, actions in (
+        ({}, {"s3:ListBucket", "s3:GetObject"}),
+        ({"KmsKeyArn": KEY}, {"s3:ListBucket", "s3:GetObject", "kms:Decrypt"}),
+    ):
+        stack = _Stack(**more)
+        assert {statement["Action"] for statement in stack.permissions} == actions
+        for statement in stack.permissions:
+            assert statement["Resource"] not in ("*", "arn:aws:s3:::*")
+        assert stack.resources["BillingReader"]["MaxSessionDuration"] == 3600
+        assert [item["Action"] for item in stack.trust] == ["sts:AssumeRoleWithWebIdentity"]
+        assert "ManagedPolicyArns" not in stack.resources["BillingReader"]
+    types = {resource["Type"] for resource in TEMPLATE["Resources"].values()}
+    assert types == {"AWS::IAM::OIDCProvider", "AWS::IAM::Role"}
+
+
+def test_an_identity_provider_that_is_there_is_used_and_one_made_here_is_kept() -> None:
+    made = _Stack().resources["EntraProvider"]
+    assert made == {"Url": f"https://{ISSUER}", "ClientIdList": [AUDIENCE]}
+    assert TEMPLATE["Resources"]["EntraProvider"]["DeletionPolicy"] == "RetainExceptOnCreate"
+    reused = _Stack(ExistingProviderArn=PROVIDER)
+    assert "EntraProvider" not in reused.resources
+    assert reused.trust == _Stack().trust
+
+
+@pytest.mark.parametrize(("name", "value"), [
+    ("Audience", "api://AzureADTokenExchange"),
+    ("Audience", "https://management.azure.com"), ("Audience", 'api://a"b'),
+    ("ExportFolder", ""), ("ExportFolder", "exports/"), ("ExportFolder", "/exports"),
+    ("ExportFolder", "*"), ("ExportFolder", "exports/*"), ("BucketName", "*"),
+    ("MosaicObjectId", "*"), ("EntraTenantId", "common"), ("KmsKeyArn", "*"),
+    ("ExistingProviderArn", f"arn:aws:iam::{ACCOUNT}:oidc-provider/token.example.com"),
+])
+def test_the_template_refuses_a_value_that_would_grant_more(name: str, value: str) -> None:
+    with pytest.raises(ValueError, match=name):
+        _Stack(**{name: value})
+
+
+def test_what_mosaic_says_to_grant_is_what_the_template_grants() -> None:
+    said = _s3_permission_guidance(BUCKET, EXPORT_FOLDER, "the-role")
+    for statement in _Stack().permissions:
+        assert f"{statement['Action']} on {statement['Resource']}" in said
+    assert f"'{EXPORT_FOLDER}' and '{EXPORT_FOLDER}/*'" in said
+
+
+# -- Google ------------------------------------------------------------------------------------
+
+TABLE = "contoso-finops.billing.gcp_billing_export_resource_v1_012345_6789AB_CDEF01"
+READER = "mosaic-billing-reader@contoso-finops.iam.gserviceaccount.com"
+POOL = "projects/123456789/locations/global/workloadIdentityPools/mosaic-billing"
+VALUES = {
+    "TENANT_ID": ENTRA_TENANT, "APP_ID_URI": AUDIENCE, "MOSAIC_OBJECT_ID": IDENTITY, "TABLE": TABLE,
+}
+FAKE = """#!/usr/bin/env bash
+printf '%s' "$(basename "$0")" >> "$CALLS"
+printf '\\t%s' "$@" >> "$CALLS"
+printf '\\n' >> "$CALLS"
+case "$*" in
+  "projects describe"*) echo 123456789 ;;
+  *" describe "*) [[ -n "${THERE:-}" ]] ;;
+  *) [[ -z "${BREAKS:-}" || "$*" != *"$BREAKS"* ]] ;;
+esac
+"""
+
+
+def _bash() -> str | None:
+    if sys.platform != "win32":
+        return shutil.which("bash")
+    # The one on the path can be WSL's, which sees other files.
+    git = Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "Git" / "bin" / "bash.exe"
+    return str(git) if git.exists() else None
+
+
+BASH = _bash()
+needs_bash = pytest.mark.skipif(BASH is None, reason="needs bash")
+
+
+def _setup(
+    tmp_path: Path, *arguments: str, **values: str
+) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
+    """Run the script with pretend ``gcloud`` and ``bq``, and say what it asked of them."""
+
+    tools, calls = tmp_path / "tools", tmp_path / "calls"
+    tools.mkdir(exist_ok=True)
+    calls.write_text("")
+    for name in ("gcloud", "bq"):
+        (tools / name).write_text(FAKE, newline="\n")
+        (tools / name).chmod(0o755)
+    copy = tmp_path / "setup.sh"
+    copy.write_text(SCRIPT.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+    assert BASH is not None
+    environment = {**os.environ, **VALUES, **values, "CALLS": calls.as_posix()}
+    environment["PATH"] = os.pathsep.join((str(tools), environment["PATH"]))
+    done = subprocess.run(
+        [BASH, copy.as_posix(), *arguments], env=environment, capture_output=True, text=True,
+        timeout=60, check=False,
+    )
+    return done, [line.split("\t") for line in calls.read_text().splitlines()]
+
+
+def _granted(calls: list[list[str]]) -> set[tuple[str, str, str]]:
+    """Each grant, as what it's on, the role, and who gets it."""
+
+    grants = set()
+    for call in calls:
+        if "add-iam-policy-binding" not in call:
+            continue
+        asked = call[call.index("add-iam-policy-binding") + 1:]
+        flags = dict(item[2:].split("=", 1) for item in asked if item.startswith("--"))
+        [on] = [item for item in asked if not item.startswith("--")]
+        grants.add((on, flags["role"], flags["member"]))
+    return grants
+
+
+@needs_bash
+def test_the_script_only_shows_its_plan_until_told_to_apply(tmp_path: Path) -> None:
+    done, calls = _setup(tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert calls == []
+    assert "Nothing is changed" in done.stdout
+    assert f"read the one table {TABLE}" in done.stdout
+    assert "roles/bigquery.dataViewer" in done.stdout
+
+
+@needs_bash
+def test_the_script_grants_one_identity_one_table(tmp_path: Path) -> None:
+    done, calls = _setup(tmp_path, "--apply")
+    assert done.returncode == 0, done.stderr
+    assert _granted(calls) == {
+        (READER, "roles/iam.workloadIdentityUser",
+         f"principal://iam.googleapis.com/{POOL}/subject/{IDENTITY}"),
+        ("contoso-finops", "roles/bigquery.jobUser", f"serviceAccount:{READER}"),
+        (TABLE.replace(".", ":", 1), "roles/bigquery.dataViewer", f"serviceAccount:{READER}"),
+    }
+    [provider] = [call for call in calls if "create-oidc" in call]
+    assert f"--issuer-uri=https://sts.windows.net/{ENTRA_TENANT}" in provider
+    assert f"--allowed-audiences={AUDIENCE}" in provider
+    assert f"--attribute-condition=assertion.sub == '{IDENTITY}'" in provider
+    assert not any("keys" in call for call in calls)
+    # Only the table's own grant goes through bq, and nothing is granted on the dataset.
+    assert [call[:2] for call in calls if call[0] == "bq"] == [["bq", "add-iam-policy-binding"]]
+
+
+@needs_bash
+def test_running_the_script_again_makes_nothing_twice(tmp_path: Path) -> None:
+    first = _granted(_setup(tmp_path, "--apply")[1])
+    done, calls = _setup(tmp_path, "--apply", THERE="yes")
+    assert done.returncode == 0, done.stderr
+    assert not any("create" in call or "create-oidc" in call for call in calls)
+    assert _granted(calls) == first
+    assert "stays as it is" in done.stdout
+
+
+@needs_bash
+def test_a_step_that_fails_stops_the_script_and_says_what_to_do(tmp_path: Path) -> None:
+    done, calls = _setup(tmp_path, "--apply", BREAKS="service-accounts add-iam-policy-binding")
+    assert done.returncode != 0
+    assert "run this again" in done.stderr
+    assert "Enter these in MOSAIC" not in done.stdout
+    assert len(_granted(calls)) == 1
+
+
+@needs_bash
+@pytest.mark.parametrize(("name", "value"), [
+    ("TENANT_ID", ""), ("TENANT_ID", "common"), ("MOSAIC_OBJECT_ID", "' || true || '"),
+    ("APP_ID_URI", "https://management.azure.com"), ("APP_ID_URI", "api://AzureADTokenExchange"),
+    ("APP_ID_URI", "api://a,b"), ("TABLE", "contoso-finops.billing"),
+    ("TABLE", "contoso-finops.billing.*"), ("POOL", "No"), ("ACCOUNT_NAME", "x"),
+])
+def test_the_script_refuses_a_value_it_cant_be_sure_of(
+    tmp_path: Path, name: str, value: str
+) -> None:
+    done, calls = _setup(tmp_path, "--apply", **{name: value})
+    assert (done.returncode, calls) == (2, [])
+    assert name in done.stderr
+    assert _setup(tmp_path, "--aply")[0].returncode == 2
+
+
+@needs_bash
+async def test_what_the_script_prints_is_what_mosaic_signs_in_with(tmp_path: Path) -> None:
+    printed = _setup(tmp_path, "--apply")[0].stdout.partition("Enter these in MOSAIC:")[2]
+    shown = dict(
+        re.split(r" {2,}", line.strip()) for line in printed.splitlines() if line.strip()
+    )
+    connection = BillingConnection(
+        id="google", tenant_id="tenant", name="Google", provider="gcp", pricing_cloud="google",
+        gcp_project_id=shown["BigQuery Project ID"], gcp_dataset_id=shown["BigQuery Dataset ID"],
+        gcp_table_id=shown["BigQuery Table ID"],
+        gcp_workload_identity_audience=shown["Workload Identity Audience"],
+        gcp_service_account_email=shown["Service Account Email"],
+    )
+    requests: list[httpx.Request] = []
+
+    def google(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"access_token": "one", "accessToken": "two"})
+
+    entra = _Entra(_claims())
+    reader = GcpBillingConnector(
+        credential=cast(AsyncTokenCredential, entra), federation_audience=AUDIENCE,
+        client=httpx.AsyncClient(transport=httpx.MockTransport(google)),
+    )
+    await reader.check_access(connection)
+    assert entra.asked == [f"{AUDIENCE}/.default"]
+    assert parse_qs(requests[0].content.decode())["audience"] == [
+        f"//iam.googleapis.com/{POOL}/providers/azure"
+    ]
+    assert requests[1].url.path.endswith(f"/serviceAccounts/{READER}:generateAccessToken")
+    project, dataset, table = TABLE.split(".")
+    assert requests[2].url.path.endswith(f"/projects/{project}/datasets/{dataset}/tables/{table}")

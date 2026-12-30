@@ -102,8 +102,15 @@ to issue #165's actual-cost direction but does **not** close its additional mark
 **Rejected:** keeping the old AWS default for connections that relied on it. They stop until someone names
 another audience, which is a small change in AWS. The [upgrade guide](../upgrades.md) says how.
 
+**Setup files, and still no provisioning by MOSAIC.** `infra/billing-access/` has a CloudFormation template for AWS
+and a script for Google. An administrator of that cloud runs them, so they need nothing but that cloud's own
+console or shell. Each grants reading one folder or one table, to MOSAIC's identity only. MOSAIC itself creates
+nothing there and holds no permission to. The API's tests run both readers against what the files grant, so a
+reader that comes to need more fails a test.
+
 **Not known yet.** All of this is tested against stand-ins. No real AWS or Google account has accepted
-the sign-in.
+the sign-in, or run these files. [Verification](../verification.md#billing-connections) says what the first run has
+to show.
 
 See [Pricing](../pricing.md) for supported schemas, credential forms, exact deployment settings,
 least-privilege guidance, source/query limits and recovery.

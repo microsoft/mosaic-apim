@@ -351,7 +351,8 @@ function TurnOnDialog({ endpoint, view, open, onClose, onTurnedOn }: {
                   <AccordionPanel>
                     {setup.isPending && <Loading label="Loading the policies" />}
                     {setup.isError && <ErrorState title="MOSAIC couldn't write the policies" error={setup.error} />}
-                    {setup.data && <>
+                    {/* Not what an earlier load gave, once a later one fails: MOSAIC may refuse that audience now. */}
+                    {setup.isSuccess && <>
                       <Text block className={styles.provider} size={200}>
                         First add an identity provider in AWS IAM for {setup.data.issuer} with
                         audience {setup.data.audience}.

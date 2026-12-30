@@ -425,6 +425,42 @@ It can't tell why Anthropic refused the second rule. After the run, check in the
 
 [Self-hosted vLLM and NVIDIA NIM servers](#self-hosted-model-servers) have checks of their own.
 
+### Billing connections
+
+Nobody has read a real AWS or Google bill with MOSAIC yet.
+
+| Connection | Result |
+| --- | --- |
+| AWS cost and usage export | Not run |
+| Google BigQuery billing export | Not run |
+
+The first run needs a deployed MOSAIC, because the API's own identity signs in, and an account
+[set up for it](billing-access-setup.md) that used some models in one complete month. It has to show that:
+
+- AWS or Google accepts MOSAIC's identity with the setup files as they are: the issuer, the audience and the
+  object ID;
+- another identity, or the same one without the grant, is refused, and the message says which grant is missing;
+- MOSAIC can't read another folder, bucket or table. Try one by changing the connection, then change it back;
+- the bill's rows for models are found, with the model, the kind of token, the tier and the unit, and none is
+  left out without a reason;
+- the month's total in the review matches the provider's own page, once what the review leaves out is added.
+
+`scripts\verify_billing_connection.py` runs the first and the last two through MOSAIC. **It hasn't been run.** Put an
+administrator's token for MOSAIC's API in `MOSAIC_SMOKE_ADMIN_CONTROL_TOKEN`. It takes no AWS or Google key, and
+refuses a connection that has a stored credential:
+
+```powershell
+python scripts\verify_billing_connection.py --api-base-url https://<api-host> `
+  --connection-id <connection ID> --report billing.json
+```
+
+Without `--run` it only reads what MOSAIC saved. `--run check` signs in and looks for the export. `--run month`
+fetches a month as a draft too, and publishes nothing. AWS charges a fraction of a cent for the requests. Google
+charges for one query, up to the connection's limit, once the month's free amount is used.
+
+The report has figures, model names and codes. It has no name of an account, bucket, table or role, and no message
+from the provider. The amounts are your own spend, so decide who sees it.
+
 ### Keyless sign-in to OpenAI
 
 The OpenAI check has to show the same four things about OpenAI. `scripts\verify_keyless_sign_in.py --provider openAi`

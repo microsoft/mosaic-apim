@@ -66,6 +66,7 @@ environment, and cost center. An MCP grant does not substitute for a model grant
 | Find console/portal views and their API routes | [Analytics reference](analytics-reference.md) |
 | Understand price sources, effective dates, overrides, and missing prices | [Pricing](pricing.md) |
 | Bring in newer public prices, or review the weekly refresh | [The published package](pricing.md#the-published-package) and [reviewing a price refresh](walkthroughs/review-price-refresh.md) |
+| Give MOSAIC read-only access to an AWS or Google bill, without a stored key | [Let MOSAIC read your AWS or Google bill](billing-access-setup.md) |
 | Import or retrieve USD cloud billing, configure credentials and draft schedules, then review and publish rates | [Billing-derived pricing](pricing.md#billing-data-import-review-publish) and [ADR 0031](adr/0031-billing-derived-pricing.md) |
 | Configure Entra membership, charging, resource modes, individual keys, and pooled quotas | [Cost centers](cost-centers.md) |
 | Split usage and cost by department, project or program | [Tags](tags.md) |
