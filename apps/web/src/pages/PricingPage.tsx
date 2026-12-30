@@ -1465,6 +1465,8 @@ function BillingConnectionWorkspace({
     connection ? connection.costNoticeAcknowledged : false,
   )
   const [dirty, setDirty] = useState(false)
+  // Whether anything but the name was filled in. Only the name goes along to Anthropic's page.
+  const [filledIn, setFilledIn] = useState(false)
 
   function applyConnectionState(latest: BillingConnectionView) {
     setOpenedVersion(latest.version ?? null)
@@ -1608,9 +1610,12 @@ function BillingConnectionWorkspace({
         onClick: () => saveMutation.mutate(),
       }}
     >
-      <form
+      {(requestLeave) => <form
         className={styles.workspaceForm}
-        onChangeCapture={() => setDirty(true)}
+        onChangeCapture={(event) => {
+          setDirty(true)
+          if (!(event.target instanceof Element && event.target.closest('[data-goes-along]'))) setFilledIn(true)
+        }}
         onSubmit={(event) => {
           event.preventDefault()
           if (canSave) saveMutation.mutate()
@@ -1619,16 +1624,18 @@ function BillingConnectionWorkspace({
         <div className={styles.workspaceSection}>
           <h3>Connection identity</h3>
           <div className={styles.formGrid}>
-            <Field label="Connection name" required>
+            <Field label="Connection name" required data-goes-along>
               <Input value={name} onChange={(_, data) => setName(data.value)} maxLength={120} />
             </Field>
-            <Field label="Billing provider" required>
+            <Field label="Billing provider" required data-goes-along>
               <Select
                 value={provider}
-                disabled={Boolean(connection)}
+                disabled={Boolean(connection) || saveMutation.isPending}
                 onChange={(_, data) => {
                   if (data.value === 'anthropic') {
-                    onAnthropic(name)
+                    const open = () => onAnthropic(name)
+                    if (filledIn) requestLeave(open)
+                    else open()
                     return
                   }
                   const next = data.value as ConnectedBillingProvider
@@ -1903,7 +1910,7 @@ function BillingConnectionWorkspace({
             onChange={(_, data) => setCostNoticeAcknowledged(Boolean(data.checked))}
           />
         </div>
-      </form>
+      </form>}
     </WorkspaceEditorFrame>
   )
 }

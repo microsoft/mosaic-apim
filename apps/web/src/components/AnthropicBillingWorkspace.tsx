@@ -17,6 +17,8 @@ import styles from './AnthropicBillingWorkspace.module.css'
 
 // Anthropic's own guide gives only the commercial address.
 const GOVERNMENT_ISSUER = 'https://login.microsoftonline.us/<tenant ID>/v2.0'
+const CLOUD_UNKNOWN = 'MOSAIC can’t tell whether its API runs in Azure Government. If it does, the sign-in and '
+  + 'the two reports go to a commercial service outside it.'
 
 type Way = 'upload' | 'connect'
 type FormProps = {
@@ -146,7 +148,7 @@ function Setup({ government }: { government: boolean }) {
           In the Claude Console, open <strong>Workload identity</strong>, choose <strong>Connect workload</strong> &gt;{' '}
           <strong>Microsoft Entra</strong>, and pick version 2 as the token issuer. Then edit the issuer so that it
           accepts tokens that last 24 hours. If a gateway of yours already signs in this way, this is done.
-          {government && <> In Azure Government, register the issuer as <code>{GOVERNMENT_ISSUER}</code>.</>}
+          {government && <> If MOSAIC’s API runs in Azure Government, register the issuer as <code>{GOVERNMENT_ISSUER}</code>.</>}
         </li>
         <li>Make a service account with the <strong>admin</strong> role, and add it to the workspace.</li>
         <li>
@@ -256,8 +258,8 @@ export function AnthropicBillingWorkspace({ connection, initialName, notice, onC
   connection: AnthropicBillingConnectionView | null
   /** What was already typed as the name before Anthropic was chosen. */
   initialName?: string
-  /** What the API says when it runs in Azure Government, which this leaves. */
-  notice?: string | null
+  /** What the API says in Azure Government, which this leaves. Null in another cloud, undefined if it isn't known. */
+  notice: string | null | undefined
   onClose: () => void
   onUpload: () => void
 }) {
@@ -340,37 +342,41 @@ export function AnthropicBillingWorkspace({ connection, initialName, notice, onC
         ? { label: opened ? 'Save connection' : 'Create connection', onClick: submit }
         : undefined}
     >
-      {!opened && <Ways way={way} onChange={setWay} />}
-      {notice && (
-        <MessageBar intent="warning" layout="multiline"><MessageBarBody>{notice}</MessageBarBody></MessageBar>
-      )}
-      {opened ? (
-        <details className={styles.details}>
-          <summary>What this connection can do at Anthropic</summary>
-          <WhatEachWayMeans />
-        </details>
-      ) : (
-        <div className={styles.section}>
-          <h3>What each way means</h3>
-          <WhatEachWayMeans />
-        </div>
-      )}
-      {way === 'upload' && (
-        <div className={styles.section}>
-          <h3>Upload a file</h3>
-          <Text>
-            The steps and the script are under “Anthropic: export a month and upload it” in the pricing guide.
-          </Text>
-          <div>
-            <Button appearance="primary" icon={<ArrowUploadRegular />} onClick={onUpload}>Import billing file</Button>
-          </div>
-        </div>
-      )}
-      {way === 'connect' && (
-        <form className={styles.form} noValidate onSubmit={(event) => { event.preventDefault(); submit() }}>
-          <ConnectionFields {...form} saved={opened !== null} government={Boolean(notice)} />
-          <ScheduleFields {...form} />
-        </form>
+      {(requestLeave) => (
+        <>
+          {!opened && <Ways way={way} onChange={setWay} />}
+          {notice !== null && (
+            <MessageBar intent="warning" layout="multiline"><MessageBarBody>{notice ?? CLOUD_UNKNOWN}</MessageBarBody></MessageBar>
+          )}
+          {opened ? (
+            <details className={styles.details}>
+              <summary>What this connection can do at Anthropic</summary>
+              <WhatEachWayMeans />
+            </details>
+          ) : (
+            <div className={styles.section}>
+              <h3>What each way means</h3>
+              <WhatEachWayMeans />
+            </div>
+          )}
+          {way === 'upload' && (
+            <div className={styles.section}>
+              <h3>Upload a file</h3>
+              <Text>
+                The steps and the script are under “Anthropic: export a month and upload it” in the pricing guide.
+              </Text>
+              <div>
+                <Button appearance="primary" icon={<ArrowUploadRegular />} onClick={() => requestLeave(onUpload)}>Import billing file</Button>
+              </div>
+            </div>
+          )}
+          {way === 'connect' && (
+            <form className={styles.form} noValidate onSubmit={(event) => { event.preventDefault(); submit() }}>
+              <ConnectionFields {...form} saved={opened !== null} government={notice !== null} />
+              <ScheduleFields {...form} />
+            </form>
+          )}
+        </>
       )}
     </WorkspaceEditorFrame>
   )

@@ -1104,6 +1104,65 @@ describe('PricingPage', { timeout: 15000 }, () => {
     expect(screen.getByRole('combobox', { name: /Target pricing cloud/ })).toHaveValue('anthropic')
   })
 
+  it.each([
+    ['is still loading', () => new Promise<PricingOverview>(() => {})],
+    ['couldn’t be read', () => Promise.reject(new Error('The overview is unavailable'))],
+    ['comes from an API that doesn’t say', () => Promise.resolve({ ...overview, anthropicBillingNotice: undefined })],
+  ])('says it can’t tell about Azure Government when the overview %s', async (_, answer) => {
+    const user = userEvent.setup()
+    api.getPricingOverview.mockImplementation(answer)
+    renderPage('/pricing?tab=billing')
+    await user.click(await screen.findByRole('button', { name: 'New billing connection' }))
+    await user.selectOptions(screen.getByRole('combobox', { name: /Billing provider/ }), 'anthropic')
+    await user.click(await screen.findByRole('radio', { name: 'MOSAIC fetches them' }))
+    expect(screen.getByText(/can’t tell whether its API runs in Azure Government/)).toBeVisible()
+    expect(screen.getByText('https://login.microsoftonline.us/<tenant ID>/v2.0')).toBeInTheDocument()
+    // It's a notice, and refuses nothing.
+    expect(screen.getByRole('button', { name: 'Create connection' })).toBeEnabled()
+  })
+
+  it('says nothing about Azure Government when the API says it isn’t there', async () => {
+    const user = userEvent.setup()
+    api.getPricingOverview.mockResolvedValue({ ...overview, anthropicBillingNotice: null })
+    renderPage('/pricing?tab=billing')
+    await screen.findByText(/deployments priced today/)
+    await user.click(await screen.findByRole('button', { name: 'New billing connection' }))
+    await user.selectOptions(screen.getByRole('combobox', { name: /Billing provider/ }), 'anthropic')
+    await user.click(await screen.findByRole('radio', { name: 'MOSAIC fetches them' }))
+    expect(screen.queryByText(/Azure Government/)).not.toBeInTheDocument()
+  })
+
+  it('keeps the provider as it is while a connection is being created', async () => {
+    const user = userEvent.setup()
+    api.createBillingConnection.mockReturnValue(new Promise(() => {}))
+    renderPage('/pricing?tab=billing')
+    await user.click(await screen.findByRole('button', { name: 'New billing connection' }))
+    await fill(user, screen.getByRole('textbox', { name: /Connection name/ }), 'Contoso costs')
+    await fill(user, screen.getByRole('textbox', { name: /Billing or subscription scope/ }), '/subscriptions/fictional')
+    await user.click(screen.getByRole('checkbox', { name: /I acknowledge that connected billing queries/ }))
+    await user.click(screen.getByRole('button', { name: 'Create connection' }))
+    await waitFor(() => expect(api.createBillingConnection).toHaveBeenCalledOnce())
+    expect(screen.getByRole('combobox', { name: /Billing provider/ })).toBeDisabled()
+  })
+
+  it('asks before Anthropic’s page drops what was filled in for a cloud', async () => {
+    const user = userEvent.setup()
+    renderPage('/pricing?tab=billing')
+    await user.click(await screen.findByRole('button', { name: 'New billing connection' }))
+    await fill(user, screen.getByRole('textbox', { name: /Connection name/ }), 'Contoso costs')
+    await fill(user, screen.getByRole('textbox', { name: /Billing or subscription scope/ }), '/subscriptions/fictional')
+    const provider = screen.getByRole('combobox', { name: /Billing provider/ })
+    await user.selectOptions(provider, 'anthropic')
+    await user.click(within(await screen.findByRole('dialog', { name: 'Discard unsaved changes?' })).getByRole('button', { name: 'Stay' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(provider).toHaveValue('azure')
+    expect(screen.getByRole('textbox', { name: /Billing or subscription scope/ })).toHaveValue('/subscriptions/fictional')
+
+    await user.selectOptions(provider, 'anthropic')
+    await user.click(await screen.findByRole('button', { name: 'Discard changes' }))
+    expect(await screen.findByRole('heading', { name: 'Anthropic billing figures' })).toBeVisible()
+  })
+
   it('checks, fetches and removes an Anthropic connection through its own routes', async () => {
     const user = userEvent.setup()
     api.listAnthropicBillingConnections.mockResolvedValue([claudeConnection])

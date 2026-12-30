@@ -26,7 +26,8 @@ The connection has been tested only against stand-ins for Anthropic and Microsof
 | **You export a file and upload it** | MOSAIC should have no access at Anthropic. Select **Import billing file** and follow [the upload's steps](../pricing.md#anthropic-export-a-month-and-upload-it) instead of the rest of this page. |
 | **MOSAIC fetches them** | You accept that MOSAIC's API can get a short-lived token that can manage your whole Anthropic organization. Anthropic has no token that can only read these reports. |
 
-If MOSAIC runs in Azure Government, the page says that the sign-in and the reports leave it.
+If MOSAIC runs in Azure Government, the page says that the sign-in and the reports leave it. If the page can't tell
+where MOSAIC runs, it says that instead.
 
 ## 2. Let MOSAIC's API sign in
 

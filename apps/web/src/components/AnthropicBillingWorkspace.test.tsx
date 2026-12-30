@@ -47,7 +47,7 @@ function open(props: Partial<Parameters<typeof AnthropicBillingWorkspace>[0]> = 
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter>
-        <AnthropicBillingWorkspace connection={null} onClose={onClose} onUpload={onUpload} {...props} />
+        <AnthropicBillingWorkspace connection={null} notice={null} onClose={onClose} onUpload={onUpload} {...props} />
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -99,6 +99,42 @@ describe('AnthropicBillingWorkspace', { timeout: 15000 }, () => {
     expect(screen.queryByRole('button', { name: 'Create connection' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Import billing file' }))
     expect(onUpload).toHaveBeenCalledOnce()
+  })
+
+  it('asks before the upload drops what was filled in', async () => {
+    const { user, onUpload } = open()
+    await user.click(fetchThem())
+    await fillIds(user)
+    await user.click(screen.getByRole('radio', { name: 'You export a file and upload it' }))
+    await user.click(screen.getByRole('button', { name: 'Import billing file' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Discard unsaved changes?' }))
+    expect(onUpload).not.toHaveBeenCalled()
+    await user.click(dialog.getByRole('button', { name: 'Stay' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(onUpload).not.toHaveBeenCalled()
+    await user.click(fetchThem())
+    expect(box(/Billing rule ID/)).toHaveValue(SIGN_IN.ruleId)
+
+    await user.click(screen.getByRole('radio', { name: 'You export a file and upload it' }))
+    await user.click(screen.getByRole('button', { name: 'Import billing file' }))
+    await user.click(await screen.findByRole('button', { name: 'Discard changes' }))
+    await waitFor(() => expect(onUpload).toHaveBeenCalledOnce())
+  })
+
+  it('doesn’t go to the upload while a connection is being created', async () => {
+    let finish = (_: AnthropicBillingConnectionView) => {}
+    api.createAnthropicBillingConnection.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+    const { user, onClose, onUpload } = open()
+    await user.click(fetchThem())
+    await fillIds(user)
+    await user.click(screen.getByRole('button', { name: 'Create connection' }))
+    await user.click(screen.getByRole('radio', { name: 'You export a file and upload it' }))
+    await user.click(screen.getByRole('button', { name: 'Import billing file' }))
+    expect(await screen.findByRole('dialog', { name: 'Operation in progress' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Discard changes' })).not.toBeInTheDocument()
+    finish(saved)
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(onUpload).not.toHaveBeenCalled()
   })
 
   it('says what each field needs instead of saving something incomplete', async () => {
