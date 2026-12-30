@@ -77,8 +77,8 @@ about one model, send it as `resource`.
 A model is held when either of its prices isn't on the [price list](pricing.md). That includes embedding models,
 which have no output and so no output price. To let a rule add one without asking, give it an output price of 0.
 
-If a setting the cost center already has no longer works, such as access to a model that's gone, every model is
-`blocked` until you fix it. Adding one by hand would be refused too.
+If a setting the cost center already has no longer works, such as access to a model that's gone or a limit on one,
+every model is `blocked` until you fix it. Adding one by hand would be refused too.
 
 | Each model has | Meaning |
 | --- | --- |
@@ -196,8 +196,8 @@ Each save answers with what it saved and the version to send next.
 | `422` | `ruleAccess` | A rule in General has an `access`, or one elsewhere has none |
 | `422` | `unknownClass`, `unknownCostCenter` | It names something that no longer exists |
 
-If someone else is saving classes, bounds or rules, yours waits a moment. If it can't get its turn, you get a `409` and
-nothing changes.
+If someone else is saving classes, bounds or rules, or removing rules, yours waits a moment. If it can't get its turn,
+you get a `409` and nothing changes. A `409` that says it took too long is different: reload to see what was saved.
 
 Every save and removal adds an audit entry under the resource type `modelAdoption`, with the rules, or the bounds that
 changed, but not the names you gave your rules.

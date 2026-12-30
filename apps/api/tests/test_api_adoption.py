@@ -45,7 +45,7 @@ from mosaic_api.governed_apis import GovernedApi, GovernedApiUpdate, governed_ap
 from mosaic_api.observed import AiBackendKind, ObservedApi
 from mosaic_api.repositories import InMemoryGatewayRepository
 from mosaic_api.repositories.cosmos_gateway import CosmosGatewayRepository
-from mosaic_api.services import GatewayService, api_kinds, gateways
+from mosaic_api.services import GatewayService, api_kinds, gateways, model_access
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.governed_apis import GovernedApiService
 from pydantic import ValidationError as PydanticValidationError
@@ -606,7 +606,7 @@ async def test_a_write_gives_up_before_its_lease_can_run_out(
             await asyncio.sleep(5)
             return await super().save_governed_api(governed_api, audit_event)
 
-    monkeypatch.setattr(api_kinds, "LEASED_WRITE_SECONDS", 0.01)
+    monkeypatch.setattr(model_access, "LEASED_WRITE_SECONDS", 0.01)
     repository = Stalled()
     gateway = await _synced(build_gateway_service(FakeApim(), repository))
 
@@ -737,7 +737,7 @@ async def test_a_large_gateway_is_not_held_to_the_time_of_one_write(
             return await super().delete_gateway_records(tenant_id, gateway_id, limit=limit)
 
     monkeypatch.setattr(gateways, "GATEWAY_REMOVAL_BATCH", 2)
-    monkeypatch.setattr(api_kinds, "LEASED_WRITE_SECONDS", 0.5)
+    monkeypatch.setattr(model_access, "LEASED_WRITE_SECONDS", 0.5)
     repository = Slow()
     gateway_service = build_gateway_service(FakeApim(), repository)
     gateway = await _synced(gateway_service)

@@ -7,6 +7,7 @@ preview runs the same decision as the parts still to come, over facts read at th
 import asyncio
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -24,6 +25,7 @@ from mosaic_api.domain import (
     AuditEvent,
     EntitlementResource,
     EntitlementResourceKind,
+    Publication,
     new_id,
     utc_now,
 )
@@ -62,11 +64,11 @@ from mosaic_api.services.adoption_rules import (
     propose,
     rule_limits,
 )
-from mosaic_api.services.cost_centers import load_book
+from mosaic_api.services.cost_centers import load_book, require_limit_target
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.entitlements import EntitlementService, GovernedRecords
 from mosaic_api.services.environments import load_environment_catalog
-from mosaic_api.services.model_access import keep_lease, model_api_offered, scope_lease
+from mosaic_api.services.model_access import leased_write, model_api_offered, scope_lease
 from mosaic_api.services.model_classes import (
     ADOPTION_BUSY,
     ADOPTION_SCOPE,
@@ -81,6 +83,12 @@ logger = structlog.get_logger()
 
 # Each model that a rule matches costs the checks a real add would make.
 MAX_PREVIEWED = 50
+
+
+@dataclass(frozen=True)
+class _Published:
+    facts: ModelFacts
+    publication: Publication
 
 
 class ModelAdoptionService:
@@ -134,11 +142,11 @@ class ModelAdoptionService:
     ) -> R:
         """Save over the version that was read, while the lease still holds."""
 
-        await keep_lease(self._gateways, record.tenant_id, ADOPTION_SCOPE, lease)
-        try:
-            return await self._repository.save(record, audit)
-        except ConflictError as exc:
-            raise ConflictError(CHANGED, details={"reason": reason}) from exc
+        async with leased_write(self._gateways, record.tenant_id, ADOPTION_SCOPE, lease):
+            try:
+                return await self._repository.save(record, audit)
+            except ConflictError as exc:
+                raise ConflictError(CHANGED, details={"reason": reason}) from exc
 
     async def update_settings(
         self, actor: Actor, payload: AdoptionSettingsUpdate
@@ -332,16 +340,17 @@ class ModelAdoptionService:
     async def delete_policy(
         self, actor: Actor, cost_center_id: str, expected_version: str
     ) -> None:
-        policy = await self._policy(actor, cost_center_id)
-        changed = ConflictError(CHANGED, details={"reason": "adoptionPolicyChanged"})
-        if policy.etag != expected_version:
-            raise changed
-        try:
-            await self._repository.delete_policy(
-                policy, _audit(actor, "modelAdoptionPolicy.removed", policy.id, _described(policy))
-            )
-        except ConflictError as exc:
-            raise changed from exc
+        async with self._lease(actor.tenant_id) as lease:
+            policy = await self._policy(actor, cost_center_id)
+            changed = ConflictError(CHANGED, details={"reason": "adoptionPolicyChanged"})
+            if policy.etag != expected_version:
+                raise changed
+            audit = _audit(actor, "modelAdoptionPolicy.removed", policy.id, _described(policy))
+            async with leased_write(self._gateways, actor.tenant_id, ADOPTION_SCOPE, lease):
+                try:
+                    await self._repository.delete_policy(policy, audit)
+                except ConflictError as exc:
+                    raise changed from exc
 
     # -- the preview ----------------------------------------------------------------------------
 
@@ -357,28 +366,29 @@ class ModelAdoptionService:
         center = await self._center(actor, cost_center_id)
         _require_access(payload.rules, center)
         records = self._entitlements.governed_records(actor.tenant_id)
-        settings, models, budget = await asyncio.gather(
+        settings, models, budget, stale = await asyncio.gather(
             self._settings(actor.tenant_id),
             self._models(actor, records),
             self._budgets.get_budget(actor.tenant_id, budget_id(actor.tenant_id, center.id)),
+            self._stale_limits(center),
         )
         if payload.resource is not None:
             asked = exact_resource_key(payload.resource)
-            models = [item for item in models if exact_resource_key(item.resource) == asked]
+            models = [item for item in models if exact_resource_key(item.facts.resource) == asked]
             if not models:
                 raise ValidationError(
                     "MOSAIC doesn't publish that model by itself, so no rule can cover it.",
                     details={"reason": "unknownModel"},
                 )
-        classified = [item for item in models if item.class_key is not None]
+        classified = [item for item in models if item.facts.class_key is not None]
         end = payload.skip + MAX_PREVIEWED
         bounds = effective_bounds(settings.bounds, settings.own(center.id))
         on = settings.model_copy(update={"enabled": True, "automation_enabled": True})
         items: list[AdoptionPreviewItem] = []
-        for model in classified[payload.skip : end]:
+        for model in await self._priced(actor.tenant_id, classified[payload.skip : end]):
             proposal = propose(payload.rules, center, model)
             refused = (
-                await self._refused(actor, center, model.resource, proposal, records)
+                [*stale, *await self._refused(actor, center, model.resource, proposal, records)]
                 if isinstance(proposal, Proposal)
                 else []
             )
@@ -424,8 +434,11 @@ class ModelAdoptionService:
             next_skip=end if len(classified) > end else None,
         )
 
-    async def _models(self, actor: Actor, records: GovernedRecords) -> list[ModelFacts]:
-        """Every model MOSAIC publishes by itself. Pools' models can't be adopted by rule yet."""
+    async def _models(self, actor: Actor, records: GovernedRecords) -> list[_Published]:
+        """Every model MOSAIC publishes by itself, without its price.
+
+        Pools' models can't be adopted by rule yet.
+        """
 
         tenant_id = actor.tenant_id
         apis, published, on, catalog, classes = await asyncio.gather(
@@ -437,41 +450,71 @@ class ModelAdoptionService:
         )
         # The classes were read apart from the models, so each is matched to the exact model.
         keys = classes_by_model(classes.assignments)
-        fronting = [
-            (api, publication)
-            for api in apis.values()
-            if (publication := published.get(api.publication_id or "")) is not None
-            and model_api_offered(api, publication)
-        ]
-        pricer = await self._pricing.pricer(
-            tenant_id, {publication.model_endpoint_id for _, publication in fronting}
-        )
-        today = self._clock().astimezone(UTC).date()
-        facts: list[ModelFacts] = []
-        for api, publication in fronting:
+        found: list[_Published] = []
+        for api in apis.values():
+            publication = published.get(api.publication_id or "")
+            if publication is None or not model_api_offered(api, publication):
+                continue
             resource = EntitlementResource(kind=EntitlementResourceKind.MODEL_API, id=api.id)
             gateway = on.get(api.gateway_id)
             environment = gateway.environment if gateway else None
-            rate = pricer.rate(
-                deployment_key(publication.model_endpoint_id, publication.deployment_name), today
+            facts = ModelFacts(
+                resource=resource,
+                name=api.display_name,
+                provider=publication.provider,
+                class_key=keys.get((resource_place(resource), api.created_at)),
+                published=True,
+                government="government"
+                in {publication.azure_cloud, gateway.azure_cloud if gateway else None},
+                production=is_production(catalog, environment) if environment else None,
             )
+            found.append(_Published(facts, publication))
+        return sorted(
+            found, key=lambda item: (item.facts.name.casefold(), item.facts.resource.id)
+        )
+
+    async def _priced(self, tenant_id: str, models: Sequence[_Published]) -> list[ModelFacts]:
+        """These models with today's price, reading only the endpoints they're deployed on."""
+
+        if not models:
+            return []
+        pricer = await self._pricing.pricer(
+            tenant_id, {item.publication.model_endpoint_id for item in models}
+        )
+        today = self._clock().astimezone(UTC).date()
+        priced: list[ModelFacts] = []
+        for item in models:
+            key = deployment_key(
+                item.publication.model_endpoint_id, item.publication.deployment_name
+            )
+            rate = pricer.rate(key, today)
             # Reserved capacity has no price for a token, so a person decides about it.
             entry = rate.entry if rate.kind == "tokens" else None
-            facts.append(
-                ModelFacts(
-                    resource=resource,
-                    name=api.display_name,
-                    provider=publication.provider,
-                    class_key=keys.get((resource_place(resource), api.created_at)),
-                    published=True,
-                    government="government"
-                    in {publication.azure_cloud, gateway.azure_cloud if gateway else None},
-                    production=is_production(catalog, environment) if environment else None,
+            priced.append(
+                replace(
+                    item.facts,
                     input_price=entry.input_per_million if entry else None,
                     output_price=entry.output_per_million if entry else None,
                 )
             )
-        return sorted(facts, key=lambda item: (item.name.casefold(), item.resource.id))
+        return priced
+
+    async def _stale_limits(self, center: CostCenter) -> list[str]:
+        """What the cost center's own limits would have refused. The same for every model.
+
+        By hand, limits are saved as one list, so one that names something gone stops them all.
+        """
+
+        try:
+            await asyncio.gather(
+                *(
+                    require_limit_target(self._gateways, center.tenant_id, limit.resource)
+                    for limit in center.limits
+                )
+            )
+        except DomainError as error:
+            return [error.message]
+        return []
 
     async def _refused(
         self,
