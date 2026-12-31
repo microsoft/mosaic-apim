@@ -456,6 +456,27 @@ async def keep_lease(
 
 
 @asynccontextmanager
+async def leased_write(
+    repository: GatewayRepository, tenant_id: str, scope: str, owner: str
+) -> AsyncIterator[None]:
+    """Make one write only while a lease is certainly held.
+
+    The lease is renewed first, and the write gives up before the renewed lease can run out. So a
+    holder that stalled can't write over what the next one decided.
+    """
+
+    await keep_lease(repository, tenant_id, scope, owner)
+    try:
+        async with asyncio.timeout(LEASED_WRITE_SECONDS):
+            yield
+    except TimeoutError as error:
+        raise ConflictError(
+            "This took too long, so MOSAIC stopped. Reload to see what was saved, then try again.",
+            details={"scope": scope},
+        ) from error
+
+
+@asynccontextmanager
 async def environment_guard(
     repository: GatewayRepository,
     tenant_id: str,

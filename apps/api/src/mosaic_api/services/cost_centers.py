@@ -37,6 +37,7 @@ from mosaic_api.cost_centers import (
 from mosaic_api.domain import (
     AccessRequestState,
     AuditEvent,
+    EntitlementResource,
     EntitlementResourceKind,
     EntitlementSubjectKind,
     PrincipalKind,
@@ -118,6 +119,33 @@ async def stored_cost_center(
         if stored is not None:
             return stored
     raise NotFoundError("Cost center not found", details={"id": cost_center_id})
+
+
+async def require_limit_target(
+    gateways: GatewayRepository, tenant_id: str, resource: EntitlementResource
+) -> None:
+    """Refuse a limit on something MOSAIC doesn't govern, or no longer does."""
+
+    if resource.kind == EntitlementResourceKind.MODEL_API:
+        found: object = await gateways.get_model_api(tenant_id, resource.id)
+    elif resource.kind == EntitlementResourceKind.POOL_MODEL:
+        model_pool = (
+            await gateways.get_model_pool(tenant_id, resource.scope_id)
+            if resource.scope_id
+            else None
+        )
+        found = (
+            next((item for item in model_pool.models if item.id == resource.id), None)
+            if model_pool is not None
+            else None
+        )
+    else:
+        found = await gateways.get_mcp_server(tenant_id, resource.id)
+    if found is None:
+        raise ValidationError(
+            "MOSAIC doesn't govern the model or MCP server a limit names",
+            details={"resourceKind": str(resource.kind), "resourceId": resource.id},
+        )
 
 
 async def record_recheck(
@@ -600,9 +628,7 @@ class CostCenterService:
             raise NotFoundError("Cost center was not found", details={"id": cost_center_id})
         previous = {exact_resource_key(limit.resource): limit for limit in before.limits}
         for index, limit in enumerate(request.limits):
-            await self._require_resource(
-                actor, limit.resource.kind, limit.resource.id, limit.resource.scope_id
-            )
+            await require_limit_target(self._gateways, actor.tenant_id, limit.resource)
             prefix = f"limits[{index}]"
             after_requirements = person_limit_policies(
                 limit.person, field_prefix=f"{prefix}.person"
@@ -634,32 +660,6 @@ class CostCenterService:
             ),
         )
         return await self.get_cost_center(actor, cost_center_id)
-
-    async def _require_resource(
-        self,
-        actor: Actor,
-        kind: EntitlementResourceKind,
-        resource_id: str,
-        scope_id: str | None = None,
-    ) -> None:
-        if kind == EntitlementResourceKind.MODEL_API:
-            found: object = await self._gateways.get_model_api(actor.tenant_id, resource_id)
-        elif kind == EntitlementResourceKind.POOL_MODEL:
-            model_pool = (
-                await self._gateways.get_model_pool(actor.tenant_id, scope_id) if scope_id else None
-            )
-            found = (
-                next((item for item in model_pool.models if item.id == resource_id), None)
-                if model_pool is not None
-                else None
-            )
-        else:
-            found = await self._gateways.get_mcp_server(actor.tenant_id, resource_id)
-        if found is None:
-            raise ValidationError(
-                "MOSAIC doesn't govern the model or MCP server a limit names",
-                details={"resourceKind": str(kind), "resourceId": resource_id},
-            )
 
     async def add_member(
         self, actor: Actor, cost_center_id: str, principal_id: str
