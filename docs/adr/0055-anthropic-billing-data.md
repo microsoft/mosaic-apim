@@ -177,9 +177,10 @@ as the script, with the same code, and the file they make goes through the same 
     settings. So a schedule that can only fail can be turned off.
   - **None of this stops a gateway that's already published.** It trades its token at Anthropic by itself, without asking
     MOSAIC, and publishing doesn't look for a shared rule. If the rule lets in both identities, the gateway can get a
-    token that manages the organization. MOSAIC can't read or change the rule, so an administrator has to take the
-    gateways' access off it, or archive it, at Anthropic. No gateway MOSAIC has published does this yet, because
-    Apply is still off for models that sign in this way.
+    token that manages the organization. MOSAIC can't read or change the rule, so an administrator has to end that at
+    Anthropic. Either they take only the gateways' object IDs off the rule and leave the API's on it, because a rule that
+    names none lets in the whole tenant. Or they archive it, and give every connection that uses it a new one. No gateway
+    MOSAIC has published does this yet, because Apply is still off for models that sign in this way.
 - What Anthropic answers to a failed sign-in is never repeated, because it could quote the request.
 
 **The identity is the API's system-assigned one**, for a person's fetch and for the schedule, because both use the same

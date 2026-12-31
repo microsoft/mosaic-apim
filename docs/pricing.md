@@ -320,10 +320,14 @@ file. Nothing is published until you publish it.
   that something else uses.
 - **That refusal doesn't stop the gateways.** A published gateway signs in to Anthropic by itself, without asking MOSAIC.
   If the rule lets it in too, it can get a token that manages your whole Anthropic organization. In the Claude Console,
-  take the gateways' object IDs off the rule, or archive it and give the connection a new one. A gateway can use a token
-  it already has until that expires. After that its calls to Claude fail, until you publish the models from
-  [an endpoint with a rule of its own](model-endpoints.md#sign-in-to-anthropic-without-a-key). MOSAIC can't apply models
-  that sign in this way yet, so no gateway it has published is affected today.
+  do one of these:
+  - Take only the gateways' object IDs off the rule. **Make sure that the API's own object ID is still on it.** A rule
+    that names no object ID lets in every identity in your tenant.
+  - Archive the rule, and give every connection that uses it a new one.
+
+  A gateway can use a token it already has until that expires. After that its calls to Claude fail, until you publish the
+  models from [an endpoint with a rule of its own](model-endpoints.md#sign-in-to-anthropic-without-a-key). MOSAIC can't
+  apply models that sign in this way yet, so no gateway it has published is affected today.
 - **A token is used for one check or one fetch.** It stays in memory and is never stored, logged or shown. If it runs
   out during a fetch, MOSAIC signs in once more and starts both reports again, and then gives up. So a month that takes
   longer to read than a token lasts can't be fetched. Give the rule a longer token lifetime if that happens.
