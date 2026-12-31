@@ -57,7 +57,9 @@ Start with the [architecture](docs/architecture.md), [workflow diagrams](docs/wo
   sourced price estimates, cost-center spend, and asynchronous budget alerts or blocking.
 - **Review billing-derived rates:** import supported USD Azure, AWS, or GCP billing extracts or
   retrieve them read-only, inspect evidence and deployment bindings, then explicitly publish dated
-  rates. Opt-in monthly refresh prepares drafts only; see [Pricing](docs/pricing.md).
+  rates. For Anthropic, upload an exported month, or let MOSAIC's API fetch it. That connection isn't
+  read-only: its sign-in can also manage your Anthropic organization. Opt-in monthly refresh
+  prepares drafts only; see [Pricing](docs/pricing.md).
 
 See the [capability inventory](docs/overview.md#what-is-implemented) for supported paths and opt-ins.
 Provider detection alone does not imply support for publishing, token metering, or pricing.
