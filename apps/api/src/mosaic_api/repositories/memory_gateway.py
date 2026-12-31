@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -22,7 +23,7 @@ from mosaic_api.errors import ConflictError
 from mosaic_api.governed_apis import GovernedApi
 from mosaic_api.model_pools import ModelPool
 from mosaic_api.observed import ObservedEntity
-from mosaic_api.repositories.base import PublicationLock
+from mosaic_api.repositories.base import LeaseFence, LeaseLostError, PublicationLock
 from mosaic_api.repositories.observation_writes import (
     GATEWAY_AUTHORED_FIELDS,
     PUBLISHED_CHANGED,
@@ -30,6 +31,24 @@ from mosaic_api.repositories.observation_writes import (
 )
 
 OBSERVATION_WRITE_ATTEMPTS = 3
+
+
+@dataclass(frozen=True)
+class MemoryLeaseFence(LeaseFence):
+    """The lease as its renewal left it. A renewal, release or takeover since then changes it."""
+
+    leases: dict[tuple[str, str], tuple[str, datetime]]
+    key: tuple[str, str]
+    held: tuple[str, datetime]
+
+
+def require_fence(fence: LeaseFence) -> None:
+    """Refuse a write whose lease is gone. Nothing may be awaited between this and the write."""
+
+    if not isinstance(fence, MemoryLeaseFence):
+        raise TypeError("A write in memory needs the fence of a lease that's held in memory")
+    if fence.leases.get(fence.key) != fence.held:
+        raise LeaseLostError
 
 
 class InMemoryGatewayRepository:
@@ -597,7 +616,7 @@ class InMemoryGatewayRepository:
 
     async def renew_scope_lease(
         self, tenant_id: str, scope: str, owner_id: str, *, lease_seconds: float
-    ) -> None:
+    ) -> LeaseFence:
         key = (tenant_id, scope)
         now = utc_now()
         current = self.scope_leases.get(key)
@@ -606,7 +625,9 @@ class InMemoryGatewayRepository:
                 "The scope lease expired or was acquired by another worker.",
                 details={"scope": scope},
             )
-        self.scope_leases[key] = (owner_id, now + timedelta(seconds=lease_seconds))
+        held = (owner_id, now + timedelta(seconds=lease_seconds))
+        self.scope_leases[key] = held
+        return MemoryLeaseFence(self.scope_leases, key, held)
 
     async def release_scope_lease(self, tenant_id: str, scope: str, owner_id: str) -> None:
         key = (tenant_id, scope)

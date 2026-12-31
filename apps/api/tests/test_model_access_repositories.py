@@ -27,6 +27,7 @@ from mosaic_api.repositories import (
     InMemoryEntitlementRepository,
     InMemoryGatewayRepository,
 )
+from mosaic_api.repositories.base import GatewayRepository, LeaseFence
 from mosaic_api.repositories.cosmos_entitlements import CosmosEntitlementRepository
 from mosaic_api.repositories.cosmos_gateway import CosmosGatewayRepository
 from mosaic_api.services.approval_events import grant_event
@@ -169,6 +170,15 @@ class Cosmos:
 
     def get_container_client(self, name: str) -> Container:
         return self.containers[name]
+
+
+async def lease_fence(
+    repository: GatewayRepository, owner: str = "writer", *, tenant: str = "tenant"
+) -> LeaseFence:
+    """The fence of a lease that's taken now, for a test that writes straight to a store."""
+
+    await repository.acquire_scope_lease(tenant, "model-adoption", owner, lease_seconds=60)
+    return await repository.renew_scope_lease(tenant, "model-adoption", owner, lease_seconds=60)
 
 
 def gateway_repository(cosmos: Cosmos) -> CosmosGatewayRepository:

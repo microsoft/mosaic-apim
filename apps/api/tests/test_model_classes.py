@@ -14,7 +14,7 @@ from azure.cosmos.aio import CosmosClient
 from conftest import reviewed_unpublish
 from fastapi.testclient import TestClient
 from mosaic_api.config import Settings
-from mosaic_api.domain import ModelApi, utc_now
+from mosaic_api.domain import ModelApi, deterministic_id, utc_now
 from mosaic_api.errors import ConflictError, ValidationError
 from mosaic_api.main import create_app
 from mosaic_api.model_classes import (
@@ -40,7 +40,7 @@ from pydantic import ValidationError as ModelValidationError
 from test_cost_centers import ok
 from test_governed_lifecycle import ACTOR as PUBLISHER
 from test_governed_lifecycle import Harness
-from test_model_access_repositories import Cosmos, audit
+from test_model_access_repositories import Cosmos, audit, gateway_repository, lease_fence
 
 TENANT = "tenant"
 ACTOR = Actor(tenant_id=TENANT, object_id="admin-1", name="Ada", username="ada@example.test")
@@ -114,6 +114,17 @@ def test_there_is_a_limit_to_classes_and_to_classified_models() -> None:
 # -- the service, over both stores ---------------------------------------------------------------
 
 
+class LeasesInCosmos(InMemoryGatewayRepository):
+    """Models in memory, and leases in the account that holds the records they guard."""
+
+    def __init__(self, cosmos: Cosmos) -> None:
+        super().__init__()
+        leases = gateway_repository(cosmos)
+        self.acquire_scope_lease = leases.acquire_scope_lease  # type: ignore[method-assign]
+        self.renew_scope_lease = leases.renew_scope_lease  # type: ignore[method-assign]
+        self.release_scope_lease = leases.release_scope_lease  # type: ignore[method-assign]
+
+
 class Desk:
     """One tenant with a published model, and one model ID that two pools both offer."""
 
@@ -126,11 +137,31 @@ class Desk:
                 cast(CosmosClient, self.cosmos), "db", "desired", "audit"
             )
         )
-        self.gateways = InMemoryGatewayRepository()
+        self.gateways = (
+            InMemoryGatewayRepository() if backend == "memory" else LeasesInCosmos(self.cosmos)
+        )
         self.adoption = InMemoryModelAdoptionRepository()
         self.service = ModelClassService(
             self.records, gateway_repository=self.gateways, adoption_repository=self.adoption
         )
+
+    async def take_over_lease(self) -> None:
+        """What happens to a holder that stalls until its lease runs out. Nothing, without one."""
+
+        scope = model_classes.ADOPTION_SCOPE
+        if isinstance(self.gateways, LeasesInCosmos):
+            lease = self.cosmos.containers["desired"].items.get(
+                (TENANT, deterministic_id("scopeLease", TENANT, scope))
+            )
+            if lease is None:
+                return
+            lease["expiresAt"] = (utc_now() - timedelta(seconds=1)).isoformat()
+        else:
+            held = self.gateways.scope_leases.get((TENANT, scope))
+            if held is None:
+                return
+            self.gateways.scope_leases[(TENANT, scope)] = (held[0], utc_now())
+        await self.gateways.acquire_scope_lease(TENANT, scope, "another", lease_seconds=60)
 
     async def publish(self, name: str, tenant: str = TENANT) -> ModelApi:
         return await self.gateways.save_model_api(
@@ -272,9 +303,11 @@ async def test_two_saves_that_both_passed_the_revision_check_keep_only_one(
     """The lease ran out, so nothing kept them apart. The store still refuses the second."""
 
     @asynccontextmanager
-    async def ran_out(*_: Any, **__: Any) -> AsyncIterator[str]:
-        yield "nobody"
+    async def ran_out(*_: Any, **__: Any) -> AsyncIterator[Any]:
+        yield fence
 
+    # One fence for both, so only the record's own version is left to tell them apart.
+    fence = await lease_fence(desk.gateways)
     monkeypatch.setattr(model_classes, "scope_lease", ran_out)
     monkeypatch.setattr(model_classes, "leased_write", ran_out)
 
@@ -468,9 +501,9 @@ async def test_saving_what_is_already_there_writes_nothing(desk: Desk) -> None:
 async def test_a_save_answers_with_what_it_saved_and_not_with_what_came_next(desk: Desk) -> None:
     commit = desk.records.save_model_class_settings
 
-    async def then_another(settings: Any, entry: Any) -> Any:
-        saved = await commit(settings, entry)
-        await commit(saved.model_copy(update={"assignments": []}), audit())
+    async def then_another(settings: Any, entry: Any, fence: Any) -> Any:
+        saved = await commit(settings, entry, fence)
+        await commit(saved.model_copy(update={"assignments": []}), audit(), fence)
         return saved
 
     desk.records.save_model_class_settings = then_another  # type: ignore[method-assign]
@@ -492,10 +525,7 @@ async def test_a_save_stops_when_someone_took_over_its_lease(desk: Desk, changes
 
     async def too_slow(tenant_id: str, **values: Any) -> list[ModelApi]:
         found = await read(tenant_id, **values)
-        lease = (TENANT, model_classes.ADOPTION_SCOPE)
-        if lease in desk.gateways.scope_leases:
-            later = utc_now() + timedelta(minutes=1)
-            desk.gateways.scope_leases[lease] = ("another", later)
+        await desk.take_over_lease()
         return found
 
     desk.gateways.list_model_apis = too_slow  # type: ignore[method-assign]
@@ -539,23 +569,27 @@ async def test_classes_are_one_conditional_document_with_its_audit_event(backend
     desk = Desk(backend)
     assert await desk.records.get_model_class_settings(TENANT) is None
     first = default_model_class_settings(TENANT)
-    await desk.records.save_model_class_settings(first, audit())
+    fence = await lease_fence(desk.gateways)
+    await desk.records.save_model_class_settings(first, audit(), fence)
     with pytest.raises(ConflictError):
-        await desk.records.save_model_class_settings(first, audit())
+        await desk.records.save_model_class_settings(first, audit(), fence)
     read = await desk.records.get_model_class_settings(TENANT)
     assert read is not None and read.etag
     changed = read.model_copy(update={"classes": read.classes[:1]})
-    await desk.records.save_model_class_settings(changed, audit())
+    await desk.records.save_model_class_settings(changed, audit(), fence)
     with pytest.raises(ConflictError):
-        await desk.records.save_model_class_settings(changed, audit())
+        await desk.records.save_model_class_settings(changed, audit(), fence)
     stored = await desk.records.get_model_class_settings(TENANT)
     assert stored is not None and stored.classes == changed.classes
     # A document of its own: nothing that an earlier version reads has changed.
     assert await desk.records.get_settings(TENANT) is None
     assert await desk.records.get_tag_settings(TENANT) is None
     if backend == "cosmos":
-        [document] = desk.cosmos.containers["desired"].items.values()
-        assert document["entityType"] == "modelClassSettings"
+        documents = desk.cosmos.containers["desired"].items.values()
+        assert sorted(item["entityType"] for item in documents) == [
+            "modelClassSettings",
+            "scopeLease",
+        ]
 
 
 def _names_a_type(query: ast.expr | None, method: ast.AST) -> bool:

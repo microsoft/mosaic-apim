@@ -14,6 +14,7 @@ from mosaic_api.cost_centers import CostCenter, CostCenterSettings, cost_center_
 from mosaic_api.domain import AuditEvent
 from mosaic_api.errors import ConflictError
 from mosaic_api.model_classes import ModelClassSettings, model_class_settings_id
+from mosaic_api.repositories.base import LeaseFence
 from mosaic_api.repositories.cosmos import BatchOperation, CosmosRepositoryBase
 from mosaic_api.repositories.cost_center_writes import (
     COST_CENTER_CHANGED,
@@ -367,6 +368,6 @@ class CosmosCostCenterRepository(CosmosRepositoryBase):
         return await self._read(ModelClassSettings, tenant_id, model_class_settings_id(tenant_id))
 
     async def save_model_class_settings(
-        self, settings: ModelClassSettings, audit_event: AuditEvent
+        self, settings: ModelClassSettings, audit_event: AuditEvent, fence: LeaseFence
     ) -> ModelClassSettings:
-        return await self._save_version(settings, audit_event, CLASSES_CHANGED)
+        return await self._save_version(settings, audit_event, CLASSES_CHANGED, fence)

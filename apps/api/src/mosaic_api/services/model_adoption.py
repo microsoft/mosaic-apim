@@ -142,9 +142,11 @@ class ModelAdoptionService:
     ) -> R:
         """Save over the version that was read, while the lease still holds."""
 
-        async with leased_write(self._gateways, record.tenant_id, ADOPTION_SCOPE, lease):
+        async with leased_write(
+            self._gateways, record.tenant_id, ADOPTION_SCOPE, lease
+        ) as fence:
             try:
-                return await self._repository.save(record, audit)
+                return await self._repository.save(record, audit, fence)
             except ConflictError as exc:
                 raise ConflictError(CHANGED, details={"reason": reason}) from exc
 
@@ -346,9 +348,11 @@ class ModelAdoptionService:
             if policy.etag != expected_version:
                 raise changed
             audit = _audit(actor, "modelAdoptionPolicy.removed", policy.id, _described(policy))
-            async with leased_write(self._gateways, actor.tenant_id, ADOPTION_SCOPE, lease):
+            async with leased_write(
+                self._gateways, actor.tenant_id, ADOPTION_SCOPE, lease
+            ) as fence:
                 try:
-                    await self._repository.delete_policy(policy, audit)
+                    await self._repository.delete_policy(policy, audit, fence)
                 except ConflictError as exc:
                     raise changed from exc
 

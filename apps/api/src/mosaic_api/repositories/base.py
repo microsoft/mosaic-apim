@@ -184,6 +184,21 @@ class PublicationLock(NamedTuple):
     taken_at: datetime | None
 
 
+class LeaseFence:
+    """Proof that a scope lease was held when it was last renewed.
+
+    A write that carries it is refused by the store once the lease was let go or taken over, even
+    if the write was sent while the lease still held.
+    """
+
+
+class LeaseLostError(Exception):
+    """A write's lease was gone when it reached the store, so the store wrote nothing.
+
+    It isn't a ``ConflictError``: the record itself didn't change, so there's nothing to reload.
+    """
+
+
 class GatewayRepository(Protocol):
     """Persistence for registered gateways and the state MOSAIC observed in them."""
 
@@ -473,8 +488,10 @@ class GatewayRepository(Protocol):
 
     async def renew_scope_lease(
         self, tenant_id: str, scope: str, owner_id: str, *, lease_seconds: float
-    ) -> None:
+    ) -> LeaseFence:
         """Atomically extend an unexpired lease owned by this operation, or raise ConflictError.
+
+        Answers with the fence for the writes this renewal guards. The next renewal replaces it.
 
         Renewal never releases or reacquires the lease. Callers doing long-running reads must
         renew throughout their waits and stop processing when ownership is lost.
@@ -1239,11 +1256,11 @@ class CostCenterRepository(Protocol):
     async def get_model_class_settings(self, tenant_id: str) -> ModelClassSettings | None: ...
 
     async def save_model_class_settings(
-        self, settings: ModelClassSettings, audit_event: AuditEvent
+        self, settings: ModelClassSettings, audit_event: AuditEvent, fence: LeaseFence
     ) -> ModelClassSettings:
         """Create the tenant's model classes, or replace the version that was read.
 
-        Answers with the version it saved.
+        Answers with the version it saved. Raises ``LeaseLostError`` if the fence's lease is gone.
         """
         ...
 

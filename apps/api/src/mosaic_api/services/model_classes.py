@@ -99,7 +99,7 @@ class ModelClassService:
         """Replace every class over the revision that was read, and answer with what was saved.
 
         The lease keeps a class from being removed while a save of rules or bounds names it. The
-        store refuses the write if another save landed after the read, whatever the lease did.
+        store refuses the write if another save landed after the read, or if the lease is gone.
         """
 
         async with scope_lease(
@@ -183,9 +183,13 @@ class ModelClassService:
                 actor_object_id=actor.object_id,
                 details=changes,
             )
-            async with leased_write(self._gateways, actor.tenant_id, ADOPTION_SCOPE, lease):
+            async with leased_write(
+                self._gateways, actor.tenant_id, ADOPTION_SCOPE, lease
+            ) as fence:
                 try:
-                    settings = await self._repository.save_model_class_settings(settings, audit)
+                    settings = await self._repository.save_model_class_settings(
+                        settings, audit, fence
+                    )
                 except ConflictError as exc:
                     raise _changed() from exc
             logger.info(
