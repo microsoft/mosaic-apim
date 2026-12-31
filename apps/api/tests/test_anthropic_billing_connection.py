@@ -324,8 +324,8 @@ async def test_an_unknown_lifetime_is_said_and_not_guessed(world: World, lasts: 
     [
         ("workspace:inference", "gives the scope workspace:inference."),
         # Not all of it is fit to show, and none of it is the one that's needed.
-        ("workspace:inference foo:read-only", "gives the scope workspace:inference."),
-        (f"org:admins {TOKEN}", "gives the scope org:admins."),
+        ("workspace:inference foo:read-only", "gives the scope workspace:inference and 1 more."),
+        (f"org:admins {TOKEN}", "gives the scope org:admins and 1 more."),
         (TOKEN, "doesn't give MOSAIC the scope it needs."),
     ],
 )
@@ -340,11 +340,12 @@ async def test_a_rule_without_the_admin_scope_is_refused_before_the_reports(
     assert world.anthropic.asked == []
 
 
-async def test_only_scopes_fit_to_show_are_shown(world: World) -> None:
+async def test_scopes_not_fit_to_show_are_only_counted(world: World) -> None:
     connection = await world.connect()
     world.anthropic.said["scope"] = f"foo:read-only org:admin {TOKEN}"
     result = await world.billing.check(ACTOR, connection.id)
-    assert (result.status, result.details["scope"], result.warnings) == ("ready", "org:admin", [])
+    assert (result.status, result.warnings) == ("ready", [])
+    assert result.details["scope"] == "org:admin and 2 more"
 
 
 @pytest.mark.parametrize("scope", [[], {}, False, 0, True, 7, ["org:admin"], {"org:admin": True}])

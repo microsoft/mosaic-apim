@@ -320,12 +320,17 @@ def _signed_in(reply: httpx.Response, asked_at: float) -> _SignedIn:
 
 
 def _fit_to_show(scopes: list[str], token: str) -> str | None:
-    """Only what looks like a scope, never the token, and the one that's needed first."""
+    """Only what looks like a scope, never the token, and the one that's needed first.
+
+    Everything else is counted, so nobody takes the list for all of it.
+    """
 
     names = [name for name in scopes if _SCOPE.fullmatch(name) and token not in name]
-    names.sort(key=lambda name: name != ADMIN_SCOPE)
-    more = f" and {len(names) - _SHOWN_SCOPES} more" if len(names) > _SHOWN_SCOPES else ""
-    return " ".join(names[:_SHOWN_SCOPES]) + more or None
+    names = sorted(names, key=lambda name: name != ADMIN_SCOPE)[:_SHOWN_SCOPES]
+    if not names:
+        return None
+    more = len(scopes) - len(names)
+    return " ".join(names) + (f" and {more} more" if more else "")
 
 
 def _took_too_long(seconds: float) -> UpstreamError:
