@@ -29,7 +29,7 @@ from mosaic_api.repositories import CostCenterRepository, GatewayRepository
 from mosaic_api.repositories.model_adoption import ModelAdoptionRepository
 from mosaic_api.services.cost_centers import load_book
 from mosaic_api.services.directory import Actor
-from mosaic_api.services.model_access import keep_lease, scope_lease
+from mosaic_api.services.model_access import keep_lease, leased_write, scope_lease
 from mosaic_api.tags import Place, resource_place
 
 logger = structlog.get_logger()
@@ -183,17 +183,21 @@ class ModelClassService:
                 actor_object_id=actor.object_id,
                 details=changes,
             )
-            await keep_lease(self._gateways, actor.tenant_id, ADOPTION_SCOPE, lease)
-            try:
-                settings = await self._repository.save_model_class_settings(settings, audit)
-            except ConflictError as exc:
-                raise _changed() from exc
+            async with leased_write(self._gateways, actor.tenant_id, ADOPTION_SCOPE, lease):
+                try:
+                    settings = await self._repository.save_model_class_settings(settings, audit)
+                except ConflictError as exc:
+                    raise _changed() from exc
             logger.info(
                 "model_classes_updated",
                 tenant_id=actor.tenant_id,
                 classes=len(settings.classes),
                 classified_models=len(settings.assignments),
             )
+        else:
+            # Nothing to write, but the answer says this is what's saved. That's only certain while
+            # nobody else could have saved since it was read.
+            await keep_lease(self._gateways, actor.tenant_id, ADOPTION_SCOPE, lease)
         return _view(settings, models)
 
     async def _named_by_rules(self, tenant_id: str) -> set[str]:
