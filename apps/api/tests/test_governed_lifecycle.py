@@ -715,7 +715,11 @@ async def _imported_not_linked(harness: Harness) -> ModelApi:
         publication.model_copy(update={"model_api_id": None})
     )
     record = harness.gateways.model_apis[harness.model_id].model_copy(
-        update={"publication_id": None, "created_at": datetime(2026, 1, 1, tzinfo=UTC)}
+        update={
+            "publication_id": None,
+            "imported_from_snapshot_id": "snapshot",
+            "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+        }
     )
     harness.gateways.model_apis[record.id] = record
     return record
@@ -764,10 +768,12 @@ async def test_an_edit_made_while_a_model_is_linked_is_kept(
     before = await _imported_not_linked(harness)
     replace = harness.gateways.replace_model_api
 
-    async def edited_first(_record: ModelApi, _event: AuditEvent) -> ModelApi:
+    async def edited_first(record: ModelApi, event: AuditEvent) -> ModelApi:
         monkeypatch.setattr(harness.gateways, "replace_model_api", replace)
-        harness.gateways.model_apis[before.id] = before.model_copy(update={"summary": "New words"})
-        raise ConflictError("The model API changed; reload it and try again")
+        await harness.gateway_service.update_model_api_catalog(
+            ACTOR, before.id, ModelApiCatalogUpdate(visibility="catalog", summary="New words")
+        )
+        return await replace(record, event)
 
     monkeypatch.setattr(harness.gateways, "replace_model_api", edited_first)
     linked = await harness.service.link_model_api(ACTOR, harness.publication_id)

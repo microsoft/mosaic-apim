@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 from typing import Any
+from uuid import uuid4
 
 from mosaic_api.domain import (
     AuditEvent,
@@ -316,18 +317,26 @@ class InMemoryGatewayRepository:
         return item if item and item.tenant_id == tenant_id else None
 
     async def save_model_api(self, model_api: ModelApi, audit_event: AuditEvent) -> ModelApi:
-        self.model_apis[model_api.id] = model_api
+        # As in Cosmos, every write makes a new version, and only a read says which one it is.
+        self.model_apis[model_api.id] = model_api.model_copy(update={"etag": uuid4().hex})
         self.audit_events[audit_event.id] = audit_event
         return model_api
 
     async def replace_model_api(self, model_api: ModelApi, audit_event: AuditEvent) -> ModelApi:
-        if model_api.id not in self.model_apis:
-            raise ConflictError("The model API changed; reload it and try again")
+        self._require_model_api_version(model_api)
         return await self.save_model_api(model_api, audit_event)
 
     async def delete_model_api(self, model_api: ModelApi, audit_event: AuditEvent) -> None:
-        self.model_apis.pop(model_api.id, None)
+        self._require_model_api_version(model_api)
+        del self.model_apis[model_api.id]
         self.audit_events[audit_event.id] = audit_event
+
+    def _require_model_api_version(self, model_api: ModelApi) -> None:
+        """Refuse a write to a model API that's gone, or that isn't the version that was read."""
+
+        current = self.model_apis.get(model_api.id)
+        if current is None or (model_api.etag is not None and current.etag != model_api.etag):
+            raise ConflictError("The model API changed; reload it and try again")
 
     async def list_mcp_servers(
         self, tenant_id: str, *, gateway_id: str | None = None

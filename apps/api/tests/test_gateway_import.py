@@ -4,11 +4,14 @@ Two rules run through every test here. Importing writes to Cosmos and never to A
 imports only what it actually observed — a name it cannot see is an error rather than a quiet skip.
 """
 
+from datetime import UTC, datetime
+
 import pytest
 from apim_double import RESOURCE_ID, FakeApim
 from conftest import build_gateway_service
 from fastapi.testclient import TestClient
 from mosaic_api.domain import (
+    AuditEvent,
     CapabilitySupport,
     CatalogEntryUpdate,
     CatalogVisibility,
@@ -21,6 +24,8 @@ from mosaic_api.domain import (
     McpTransportType,
     ModelApi,
     ModelApiCatalogUpdate,
+    new_id,
+    utc_now,
 )
 from mosaic_api.errors import ConflictError, NotFoundError, ValidationError
 from mosaic_api.observed import AiBackendKind
@@ -270,29 +275,63 @@ async def test_reimporting_updates_in_place_instead_of_duplicating(
     assert len(await gateway_service.list_model_apis(ACTOR, gateway.id)) == 1
 
 
-async def test_a_model_deleted_while_it_is_imported_again_does_not_come_back() -> None:
-    """Written again, it would have its old creation time, and so the class it had (ADR 0058)."""
+def _imported(model: ModelApi) -> AuditEvent:
+    return AuditEvent(
+        id=new_id("audit"),
+        tenant_id=model.tenant_id,
+        actor_object_id="someone-else",
+        action="modelApi.imported",
+        resource_type="modelApi",
+        resource_id=model.id,
+    )
+
+
+@pytest.mark.parametrize("since", ["deleted", "deleted and imported", "edited"])
+async def test_a_model_changed_while_it_is_imported_again_is_not_written_over(since: str) -> None:
+    """Written over a removal, it would have its old creation time, and so its class (ADR 0058)."""
 
     repository = InMemoryGatewayRepository()
     service = build_gateway_service(FakeApim(), repository)
     gateway = await _registered_and_synced(service)
     request = ImportRequest(api_names=["chat-api"])
     [first] = await service.import_model_apis(ACTOR, gateway.id, request)
+    # Imported long ago, because a coarse clock can give two quick imports the same time.
+    first = first.model_copy(update={"created_at": datetime(2026, 1, 1, tzinfo=UTC)})
+    await repository.save_model_api(first, _imported(first))
     read = repository.get_model_api
 
-    async def then_deleted(tenant_id: str, model_api_id: str) -> ModelApi | None:
+    async def then_changed(tenant_id: str, model_api_id: str) -> ModelApi | None:
         found = await read(tenant_id, model_api_id)
         repository.get_model_api = read  # type: ignore[method-assign]
+        if since == "edited":
+            await service.update_model_api_catalog(
+                ACTOR, first.id, ModelApiCatalogUpdate(visibility="catalog", summary="New words")
+            )
+            return found
         await service.delete_model_api(ACTOR, first.id)
+        if since == "deleted and imported":
+            # The second import, by someone else. Only its record's version tells them apart.
+            await repository.save_model_api(
+                first.model_copy(update={"created_at": utc_now()}), _imported(first)
+            )
         return found
 
-    repository.get_model_api = then_deleted  # type: ignore[method-assign]
+    repository.get_model_api = then_changed  # type: ignore[method-assign]
     with pytest.raises(ConflictError):
         await service.import_model_apis(ACTOR, gateway.id, request)
-    assert await service.list_model_apis(ACTOR, gateway.id) == []
-    # Imported now, it's a new model.
+    left = await service.list_model_apis(ACTOR, gateway.id)
+    # Imported now, it goes by what's there.
     [again] = await service.import_model_apis(ACTOR, gateway.id, request)
-    assert again.id == first.id and again.created_at > first.created_at
+    assert again.id == first.id
+    if since == "edited":
+        assert [item.summary for item in left] == ["New words"]
+        assert again.summary == "New words" and again.created_at == first.created_at
+    elif since == "deleted":
+        assert left == []
+        assert again.created_at > first.created_at
+    else:
+        assert [item.created_at > first.created_at for item in left] == [True]
+        assert again.created_at == left[0].created_at
 
 
 async def test_reimporting_preserves_administrator_authored_catalog_metadata(
