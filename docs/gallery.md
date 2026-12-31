@@ -417,6 +417,13 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td colspan="2" valign="top">
+      <img src="images/screenshots/console-model-classes.png" alt="The Classes section: a list of every model with its gateway or pool, provider and class, suggestions for two that have none, and a list of classes with how many models each has">
+      <p><b>Model classes.</b> Give every model a class, such as Frontier or Small, from one list. Models
+      without one come first, and you can take every suggestion at once and save once.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
       <a id="new-models"></a>
       <img src="images/screenshots/console-new-models.png" alt="The New models section with a list of models and their status, and one model's plan: what will happen, Approve and deploy, the checks behind it, an AI summary and its history">
       <p><b>New models.</b> See what your Azure accounts newly list and what happened to each one. Read
