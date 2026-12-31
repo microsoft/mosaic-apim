@@ -1609,7 +1609,7 @@ SHOTS: list[Shot] = [
         "light",
         "models have no class",
         actions=(wait_for_text("Suggested:"),),
-        height=1240,
+        height=1320,
     ),
     Shot(
         "console-new-models",
