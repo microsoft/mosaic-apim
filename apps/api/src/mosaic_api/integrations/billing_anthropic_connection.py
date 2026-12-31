@@ -60,6 +60,7 @@ _LONG_TOKEN_SECONDS = 3600
 
 _APPLICATION_ID_URI = re.compile(r"api://[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 _SCOPE = re.compile(r"[a-z_]{1,40}:[a-z_]{1,40}")
+_SHOWN_SCOPES = 10
 
 _REFUSED = (
     "Anthropic never says why. The authentication history in the Claude Console does. If it says "
@@ -87,8 +88,10 @@ _REPORT_HINTS = {
 @dataclass(frozen=True)
 class _SignedIn:
     token: str = field(repr=False)
-    # Both None when Anthropic didn't say.
+    # Whether Anthropic said a scope, and what of it is fit to show, which can be nothing.
+    scope_said: bool
     scope: str | None
+    # None when Anthropic didn't say.
     lifetime_seconds: int | None
     asked_at: float
 
@@ -141,7 +144,7 @@ class AnthropicBillingConnector:
             raise _took_too_long(self._check_seconds) from None
         lifetime = signed_in.lifetime_seconds
         warnings = [] if found else [reports_nothing(month)]
-        if signed_in.scope is None:
+        if not signed_in.scope_said:
             warnings.append("Anthropic didn't say which scope the token has.")
         if lifetime is not None and lifetime > _LONG_TOKEN_SECONDS:
             warnings.append(
@@ -295,22 +298,41 @@ def _signed_in(reply: httpx.Response, asked_at: float) -> _SignedIn:
     if not isinstance(said, dict):
         said = {}
     token, kind, scope = said.get("access_token"), said.get("token_type"), said.get("scope")
-    if not (isinstance(token, str) and token) or not (
-        isinstance(kind, str) and kind.casefold() == "bearer"
+    if not (
+        # A token has no spaces, so no two of the scopes shown can spell it between them.
+        isinstance(token, str)
+        and token.split() == [token]
+        and isinstance(kind, str)
+        and kind.casefold() == "bearer"
+        and (scope is None or isinstance(scope, str))
     ):
         raise UpstreamError(
             "Anthropic's answer to the sign-in isn't in the form its documentation describes, so "
             "MOSAIC can't use it."
         )
-    scopes = scope.split() if isinstance(scope, str) else []
-    # Only what looks like a scope is repeated. The one that's needed is looked for in all of it.
-    shown = " ".join([name for name in scopes if _SCOPE.fullmatch(name)][:10]) or None
+    scopes = scope.split() if scope else []
+    # The one that's needed is looked for in all of it, not only in what's fit to show.
+    shown = _fit_to_show(scopes, token)
     if scope and ADMIN_SCOPE not in scopes:
         gives = f"gives the scope {shown}" if shown else "doesn't give MOSAIC the scope it needs"
         raise UpstreamError(f"The rule {gives}. {_REPORT_HINTS[403]}")
     lasts = said.get("expires_in")
     known = isinstance(lasts, int) and not isinstance(lasts, bool) and lasts > 0
-    return _SignedIn(token, shown, lasts if known else None, asked_at)
+    return _SignedIn(token, bool(scope), shown, lasts if known else None, asked_at)
+
+
+def _fit_to_show(scopes: list[str], token: str) -> str | None:
+    """Only what looks like a scope, never the token, and the one that's needed first.
+
+    Everything else is counted, so nobody takes the list for all of it.
+    """
+
+    names = [name for name in scopes if _SCOPE.fullmatch(name) and token not in name]
+    names = sorted(names, key=lambda name: name != ADMIN_SCOPE)[:_SHOWN_SCOPES]
+    if not names:
+        return None
+    more = len(scopes) - len(names)
+    return " ".join(names) + (f" and {more} more" if more else "")
 
 
 def _took_too_long(seconds: float) -> UpstreamError:
