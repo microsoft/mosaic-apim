@@ -1,4 +1,5 @@
 import { resourceKey } from './attribution'
+import { sameName } from './tags'
 import type { EntitlementResource } from './types'
 
 export const MAX_CLASSES = 20
@@ -39,8 +40,10 @@ export interface ClassifiableModel {
   where: string
   state: string | null
   provider: string
-  /** What the provider calls the model, where MOSAIC knows. Suggestions go by it. */
+  /** The most telling name MOSAIC has for the model, or null for an imported API. Name hints read it. */
   model: string | null
+  /** The same for two entries only when they're certainly the same model, or null when MOSAIC can't tell. */
+  sameAs: string | null
 }
 
 /** What an administrator changed and hasn't saved: a class, or null for none, for each model. */
@@ -64,6 +67,12 @@ export function remainingChanges(changes: ClassChanges, settings: ModelClassSett
   const known = new Set(settings.classes.map((item) => item.key))
   return new Map([...changes].filter(([key, value]) =>
     value !== (saved.get(key) ?? null) && (value === null || known.has(value))))
+}
+
+/** The models whose chosen class is gone, so the choice can't be saved. */
+export function choicesOfRemovedClasses(changes: ClassChanges, settings: ModelClassSettings): string[] {
+  const known = new Set(settings.classes.map((item) => item.key))
+  return [...changes].filter(([, value]) => value !== null && !known.has(value)).map(([key]) => key)
 }
 
 /**
@@ -93,11 +102,12 @@ export function assignmentsToSave(
 
 export interface ClassSuggestion { classKey: string; because: string }
 
-// Whole words only: "gemini" isn't "mini". The first that matches is the most specific one.
-const NAME_HINTS: { classKey: string; words: RegExp; because: string }[] = [
-  { classKey: 'embedding', words: /^embed(ding)?s?$/, because: 'its name says embeddings' },
-  { classKey: 'image', words: /^(images?|imagen|dalle)$/, because: 'its name says images' },
-  { classKey: 'small', words: /^(mini|nano|haiku|flash|small)$/, because: 'its name says a small model' },
+// Whole words only: "gemini" isn't "mini". The first that matches is the most specific one. A class
+// keeps its key when it's renamed, so a hint also needs the name MOSAIC started it with.
+const NAME_HINTS: { classKey: string; label: string; words: RegExp; because: string }[] = [
+  { classKey: 'embedding', label: 'Embedding', words: /^embed(ding)?s?$/, because: 'its name says embeddings' },
+  { classKey: 'image', label: 'Image', words: /^(images?|imagen|dalle)$/, because: 'its name says images' },
+  { classKey: 'small', label: 'Small', words: /^(mini|nano|haiku|flash|small)$/, because: 'its name says a small model' },
 ]
 
 /**
@@ -108,18 +118,16 @@ const NAME_HINTS: { classKey: string; words: RegExp; because: string }[] = [
 export function suggestClasses(
   models: readonly ClassifiableModel[], chosen: ReadonlyMap<string, string>, classes: readonly ModelClass[],
 ): Map<string, ClassSuggestion> {
-  const known = new Set(classes.map((item) => item.key))
+  const known = new Map(classes.map((item) => [item.key, item.label]))
   const same = new Map<string, ClassifiableModel[]>()
   for (const model of models) {
-    if (!model.model || !chosen.has(model.key)) continue
-    const name = model.model.toLowerCase()
-    same.set(name, [...(same.get(name) ?? []), model])
+    if (!model.sameAs || !chosen.has(model.key)) continue
+    same.set(model.sameAs, [...(same.get(model.sameAs) ?? []), model])
   }
   const suggestions = new Map<string, ClassSuggestion>()
   for (const model of models) {
-    if (!model.model || chosen.has(model.key)) continue
-    const name = model.model.toLowerCase()
-    const others = same.get(name) ?? []
+    if (chosen.has(model.key)) continue
+    const others = (model.sameAs && same.get(model.sameAs)) || []
     const [other] = others
     if (other) {
       const classKey = chosen.get(other.key)!
@@ -130,8 +138,10 @@ export function suggestClasses(
       }
       continue
     }
-    const words = name.replace('dall-e', 'dalle').split(/[^a-z0-9]+/)
-    const hint = NAME_HINTS.find((item) => known.has(item.classKey) && words.some((word) => item.words.test(word)))
+    if (!model.model) continue
+    const words = model.model.toLowerCase().replace('dall-e', 'dalle').split(/[^a-z0-9]+/)
+    const hint = NAME_HINTS.find((item) => sameName(known.get(item.classKey) ?? '') === sameName(item.label)
+      && words.some((word) => item.words.test(word)))
     if (hint) suggestions.set(model.key, { classKey: hint.classKey, because: hint.because })
   }
   return suggestions
@@ -139,8 +149,6 @@ export function suggestClasses(
 
 /** A class while it's edited. One that was just added has no key yet. */
 export interface ClassDraft { id: string; key: string | null; label: string; description: string }
-
-const sameName = (label: string) => label.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
 
 /** Why these classes can't be saved, in words, or null when they can. */
 export function classesProblem(drafts: readonly ClassDraft[]): string | null {

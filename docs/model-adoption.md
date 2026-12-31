@@ -43,7 +43,9 @@ It includes models you published, model APIs you imported, and the models in you
 
 A suggestion is only that: no model gets a class until you save it. MOSAIC suggests the class the same model has
 somewhere else, or one its name plainly says, such as Small for a "mini". If the same model has different classes in
-different places, it suggests nothing.
+different places, it suggests nothing. A deployment's name is only an alias, so two published models count as the same
+one only when they use the same deployment on the same endpoint. Once you rename a class MOSAIC started with, it's no
+longer suggested by name.
 
 To rename, add or remove classes, or say what one means, choose **Edit** beside the list of classes. That saves on
 its own, and leaves the choices you haven't saved as they are.

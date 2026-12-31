@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createMemoryRouter, Link, RouterProvider } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -25,7 +25,7 @@ const AGAIN = '2026-12-30T10:00:00.654321Z'
 const record = (id: string, publicationId: string | null, createdAt = MADE) =>
   ({ id, displayName: id, gatewayId: 'gw', publicationId, aiKind: 'azureOpenAi', createdAt })
 const publication = (id: string, displayName: string, deploymentName: string) =>
-  ({ id, displayName, deploymentName, provider: 'azureOpenAi', status: 'published', resources: [], lastAppliedAt: MADE })
+  ({ id, displayName, deploymentName, modelEndpointId: `endpoint-${id}`, provider: 'azureOpenAi', status: 'published', resources: [], lastAppliedAt: MADE })
 const given = (id: string, classKey: string) =>
   ({ resource: { kind: 'modelApi' as const, id }, classKey, modelCreatedAt: MADE, setBy: 'someone', setAt: MADE })
 const start: ModelClassSettings = {
@@ -35,12 +35,16 @@ const start: ModelClassSettings = {
 }
 const refused = (reason: string, details = {}) => new ApiError('Refused', 409, { details: { reason, ...details } })
 
+let refresh: (key: string) => Promise<void>
+
 function open() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const router = createMemoryRouter([
     { path: '/', element: <><Link to="/other">Leave</Link><ModelClasses /></> }, { path: '/other', element: <p>Elsewhere</p> },
   ])
   render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>)
+  // What a refresh behind the page does, such as when its window gets focus again.
+  refresh = (key) => act(() => client.refetchQueries({ queryKey: [key] }))
   return userEvent.setup()
 }
 const sent = () => api.updateModelClasses.mock.lastCall![0] as ModelClassSettingsUpdate
@@ -190,6 +194,78 @@ describe('ModelClasses', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Classes' })).not.toBeInTheDocument())
     expect(choice('GPT-4o in Contoso Gateway')).toHaveValue('frontier')
     expect(screen.getByText('1 model changed. Nothing is saved yet.')).toBeVisible()
+  })
+
+  it('saves the editor against what it opened on, never over a save it didn’t show', async () => {
+    const user = open()
+    await screen.findByRole('table')
+    await user.click(screen.getByRole('button', { name: 'Edit classes' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Classes' }))
+    await user.type(dialog.getByRole('textbox', { name: 'Name of class 1' }), ' models')
+    api.getModelClasses.mockResolvedValue({ ...start, revision: 'r9', classes: [...start.classes, { key: 'theirs', label: 'Theirs' }] })
+    await refresh('model-classes')
+    await user.click(dialog.getByRole('button', { name: 'Save classes' }))
+    await waitFor(() => expect(api.updateModelClasses).toHaveBeenCalledOnce())
+    expect(sent().revision).toBe('r1')
+  })
+
+  it('says which choices went because someone removed their class', async () => {
+    api.updateModelClasses.mockRejectedValueOnce(refused('modelClassesChanged'))
+    const user = open()
+    await screen.findByRole('table')
+    await user.selectOptions(choice('Embeddings in Search pool'), 'embedding')
+    await user.selectOptions(choice('GPT-4o in Contoso Gateway'), 'frontier')
+    api.getModelClasses.mockResolvedValue({ ...start, revision: 'r9', classes: start.classes.filter((item) => item.key !== 'embedding') })
+    await save(user)
+    expect(await screen.findByText(/The class you chose for Embeddings was removed, so choose another\. Your other changes are still here/)).toBeVisible()
+    expect(choice('Embeddings in Search pool')).toHaveValue('')
+    expect(choice('GPT-4o in Contoso Gateway')).toHaveValue('frontier')
+  })
+
+  it('doesn’t say the latest has a choice whose class was removed', async () => {
+    api.updateModelClasses.mockRejectedValueOnce(refused('modelClassesChanged'))
+    const user = open()
+    await screen.findByRole('table')
+    await user.selectOptions(choice('Embeddings in Search pool'), 'embedding')
+    api.getModelClasses.mockResolvedValue({ ...start, revision: 'r9', classes: start.classes.filter((item) => item.key !== 'embedding') })
+    await save(user)
+    expect(await screen.findByText(/The class you chose for Embeddings was removed/)).toBeVisible()
+    expect(screen.queryByText(/already has what you chose/)).not.toBeInTheDocument()
+  })
+
+  it('says which choices went when a refresh finds the model replaced or gone', async () => {
+    const user = open()
+    await screen.findByRole('table')
+    await user.selectOptions(choice('GPT-4o in Contoso Gateway'), 'frontier')
+    await user.selectOptions(choice('GPT-4o mini (Government) in Contoso Gateway'), 'small')
+    await user.selectOptions(choice('Embeddings in Search pool'), 'embedding')
+    api.listModelApis.mockResolvedValue([record('mini', 'p1'), record('imported', null), record('big', 'p3', AGAIN)])
+    await refresh('model-apis')
+    expect(await screen.findByText(/Choose a class for GPT-4o again/)).toBeVisible()
+    expect(screen.getByText(/Your choice for GPT-4o mini \(Government\) was dropped/)).toBeVisible()
+    expect(choice('GPT-4o in Contoso Gateway')).toHaveValue('')
+    expect(screen.getByText('1 model changed. Nothing is saved yet.')).toBeVisible()
+  })
+
+  it('keeps focus on the page when a suggestion’s button goes', async () => {
+    const user = open()
+    await user.click(await screen.findByRole('button', { name: /^Use it: Embedding for Embeddings/ }))
+    expect(choice('Embeddings in Search pool')).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Use the suggestion' }))
+    expect(screen.getByRole('button', { name: 'Show only models with no class' })).toHaveFocus()
+  })
+
+  it('asks before a reload throws away what was typed in the editor, until it’s closed', async () => {
+    const reload = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    const user = open()
+    await screen.findByRole('table')
+    await user.click(screen.getByRole('button', { name: 'Edit classes' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Classes' }))
+    expect(reload()).toBe(false)
+    await user.type(dialog.getByRole('textbox', { name: 'Name of class 1' }), '!')
+    expect(reload()).toBe(true)
+    await user.click(dialog.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(reload()).toBe(false))
   })
 
   it('says why a class a rule names can’t be removed, and starts over when the classes changed', async () => {

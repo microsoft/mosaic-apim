@@ -31,6 +31,7 @@ import {
   type ModelClass,
   type ModelClassSettings,
   assignmentsToSave,
+  choicesOfRemovedClasses,
   classesProblem,
   classesToSave,
   modelKey,
@@ -49,6 +50,11 @@ const SHOWN = 50
 const NO_CHANGES: ClassChanges = new Map()
 // What the page read is out of date. Nothing was saved, and it has to read again first.
 const STALE = new Set(['modelClassesChanged', 'modelReplaced', 'unknownModel'])
+
+function listed(names: readonly string[]) {
+  const shown = names.length > 4 ? [...names.slice(0, 3), `${names.length - 3} more`] : names
+  return shown.length < 2 ? shown.join('') : `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}`
+}
 
 function reasonOf(error: unknown): string | null {
   const reason = error instanceof ApiError ? error.body?.details?.reason : null
@@ -77,6 +83,8 @@ function useClassifiableModels() {
         state: publication && isUnpublished(publication) ? 'Unpublished' : null,
         provider: publication ? providerLabel(publication.provider) : AI_KIND_LABELS[record.aiKind] ?? '',
         model: publication?.deploymentName ?? null,
+        // A deployment's name is only an alias, so it says which model this is on its own endpoint and nowhere else.
+        sameAs: publication ? `deployment:${publication.modelEndpointId}|${publication.deploymentName.toLowerCase()}` : null,
       }
     })
     for (const pool of pools.data ?? []) {
@@ -92,6 +100,7 @@ function useClassifiableModels() {
           state: isUnpublished(pool) ? 'Unpublished' : null,
           provider: model.modelFormat ?? pool.vendor ?? '',
           model: model.modelName ?? model.publicName,
+          sameAs: model.modelName ? `model:${model.modelName.toLowerCase()}` : null,
         })
       }
     }
@@ -119,8 +128,9 @@ function ClassCell({ model, classes, value, suggestion, disabled, onChoose }: {
   onChoose: (classKey: string | null) => void
 }) {
   const label = suggestion && labelOf(classes, suggestion.classKey)
+  const select = useRef<HTMLSelectElement>(null)
   return <>
-    <Select aria-label={`Class of ${model.name} in ${model.where}`} value={value ?? ''} disabled={disabled}
+    <Select ref={select} aria-label={`Class of ${model.name} in ${model.where}`} value={value ?? ''} disabled={disabled}
       onChange={(_, data) => onChoose(data.value || null)}>
       <option value="">No class</option>
       {classes.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
@@ -128,17 +138,19 @@ function ClassCell({ model, classes, value, suggestion, disabled, onChoose }: {
     {suggestion && <span className={styles.suggestion}>
       <span>Suggested: <strong>{label}</strong>, {suggestion.because}</span>
       <Button size="small" disabled={disabled} aria-label={`Use it: ${label} for ${model.name} in ${model.where}`}
-        onClick={() => onChoose(suggestion.classKey)}>Use it</Button>
+        onClick={() => { onChoose(suggestion.classKey); select.current?.focus() }}>Use it</Button>
     </span>}
   </>
 }
 
-function ClassEditor({ classes, inUse, pending, error, onSave, onClose }: {
+function ClassEditor({ classes, inUse, pending, error, onDirty, onSave, onClose }: {
   classes: readonly ModelClass[]
   /** Classes a model has, saved or chosen on the page. */
   inUse: ReadonlySet<string>
   pending: boolean
   error: unknown
+  /** Something was typed or removed, so leaving the page has to ask first. */
+  onDirty: () => void
   onSave: (classes: ModelClass[]) => void
   onClose: () => void
 }) {
@@ -153,7 +165,7 @@ function ClassEditor({ classes, inUse, pending, error, onSave, onClose }: {
   const surfaceMotion = useDialogFocusReturn({ open: true, surfaceRef: surface })
   const problem = classesProblem(drafts)
   const stale = STALE.has(reasonOf(error) ?? '')
-  const update = (next: ClassDraft[]) => { setDirty(true); setDrafts(next) }
+  const update = (next: ClassDraft[]) => { setDirty(true); onDirty(); setDrafts(next) }
   const change = (id: string, values: Partial<ClassDraft>) =>
     update(drafts.map((item) => item.id === id ? { ...item, ...values } : item))
   return <Dialog open surfaceMotion={surfaceMotion} onOpenChange={(_, data) => {
@@ -221,9 +233,16 @@ export function ModelClasses({ mutationKey }: { mutationKey?: readonly unknown[]
   const [draft, setDraft] = useState<Draft | null>(null)
   const [onlyMissing, setOnlyMissing] = useState(false)
   const [shown, setShown] = useState(SHOWN)
-  const [editing, setEditing] = useState(false)
+  // What the editor opened on. A refresh behind it mustn't put its list on top of a save it never showed.
+  const [editing, setEditing] = useState<ModelClassSettings | null>(null)
+  const [editorDirty, setEditorDirty] = useState(false)
   const [notice, setNotice] = useState<Notice | null>(null)
   const noticeRef = useRef<HTMLDivElement>(null)
+  const filterRef = useRef<HTMLButtonElement>(null)
+  // Names of models the page has listed, to name one after it's gone.
+  const names = useRef(new Map<string, string>())
+  const nameOf = (key: string) => names.current.get(key) ?? 'a model'
+  const closeEditor = () => { setEditing(null); setEditorDirty(false) }
 
   const save = useMutation({
     mutationKey,
@@ -237,7 +256,7 @@ export function ModelClasses({ mutationKey }: { mutationKey?: readonly unknown[]
       if (request.from === 'list') setDraft(null)
       else {
         setDraft((current) => current && { base: saved, changes: remainingChanges(current.changes, saved) })
-        setEditing(false)
+        closeEditor()
       }
       setNotice({ intent: 'success', title: 'Saved.', text: '' })
     },
@@ -252,8 +271,12 @@ export function ModelClasses({ mutationKey }: { mutationKey?: readonly unknown[]
       const kept = [...(draft?.changes ?? NO_CHANGES)].filter(([key]) => !gone || !key.startsWith(`${resourceKey(gone)}@`))
       const left = fresh ? remainingChanges(new Map(kept), fresh) : NO_CHANGES
       if (fresh) setDraft(left.size > 0 ? { base: fresh, changes: left } : null)
-      if (request.from === 'editor') return
-      const next = !fresh ? 'The latest classes couldn’t be loaded. Reload this page before you try again.'
+      const classless = fresh ? choicesOfRemovedClasses(new Map(kept), fresh).map(nameOf) : []
+      // The editor says for itself that nothing was saved. Only a choice that was lost needs more.
+      if (request.from === 'editor' && classless.length === 0) return
+      const next = classless.length > 0
+        ? `The class you chose for ${listed(classless)} was removed, so choose another.${left.size > 0 ? ' Your other changes are still here. Check them, then save again.' : ''}`
+        : !fresh ? 'The latest classes couldn’t be loaded. Reload this page before you try again.'
         : reason === 'modelReplaced' ? `The new model starts with no class, so choose its class again.${left.size > 0 ? ' Your other changes are still here.' : ''}`
           : reason === 'unknownModel' ? left.size > 0 ? 'Your other changes are still here. Check them, then save again.' : 'This page now shows the latest.'
             : left.size > 0 ? 'This page now shows the latest, with your changes on top. Check them, then save again.'
@@ -267,6 +290,26 @@ export function ModelClasses({ mutationKey }: { mutationKey?: readonly unknown[]
       })
     },
   })
+
+  // A refresh can find that a model someone chose a class for is gone, or was published again.
+  useEffect(() => {
+    if (pending || save.isPending) return
+    const listedNow = new Map(models.map((model) => [model.key, model]))
+    const lost = [...(draft?.changes.keys() ?? [])].filter((key) => !listedNow.has(key))
+    if (draft && lost.length > 0) {
+      const again = lost.filter((key) => models.some((model) => key.startsWith(`${resourceKey(model.resource)}@`)))
+      const gone = lost.filter((key) => !again.includes(key))
+      const text = [
+        again.length > 0 && `Choose a class for ${listed(again.map(nameOf))} again: removed and published again since you chose.`,
+        gone.length > 0 && `Your choice for ${listed(gone.map(nameOf))} was dropped: no longer in MOSAIC.`,
+      ].filter(Boolean).join(' ')
+      const left = new Map([...draft.changes].filter(([key]) => listedNow.has(key)))
+      setDraft(left.size > 0 ? { base: draft.base, changes: left } : null)
+      setNotice((current) => current?.intent === 'warning' ? { ...current, text: `${current.text} ${text}` }
+        : { intent: 'warning', title: 'The models changed while you were choosing.', text })
+    }
+    for (const model of models) names.current.set(model.key, model.name)
+  }, [draft, models, pending, save.isPending])
 
   useEffect(() => {
     if (notice?.intent === 'warning') noticeRef.current?.scrollIntoView?.({ block: 'nearest' })
@@ -306,7 +349,7 @@ export function ModelClasses({ mutationKey }: { mutationKey?: readonly unknown[]
   }
   const listError = save.isError && save.variables.from === 'list' && !STALE.has(reasonOf(save.error) ?? '')
 
-  return <WorkspaceLeaveGuard dirty={changed > 0} pending={save.isPending}>{() => <div className={styles.page}>
+  return <WorkspaceLeaveGuard dirty={changed > 0 || editorDirty} pending={save.isPending}>{() => <div className={styles.page}>
     {notice && <MessageBar ref={noticeRef} className={styles.notice} intent={notice.intent}
       politeness={notice.intent === 'warning' ? 'assertive' : 'polite'} layout="multiline">
       <MessageBarBody><strong>{notice.title}</strong> {notice.text}</MessageBarBody>
@@ -323,10 +366,14 @@ export function ModelClasses({ mutationKey }: { mutationKey?: readonly unknown[]
             </Text>
           </div>
           {models.length > 0 && <div className={styles.actions}>
-            <Button appearance={onlyMissing ? 'primary' : 'secondary'} onClick={() => { setOnlyMissing(!onlyMissing); setShown(SHOWN) }}>
+            <Button ref={filterRef} appearance={onlyMissing ? 'primary' : 'secondary'} onClick={() => { setOnlyMissing(!onlyMissing); setShown(SHOWN) }}>
               {onlyMissing ? 'Show all models' : 'Show only models with no class'}</Button>
             {suggestions.size > 0 && <Button disabled={save.isPending}
-              onClick={() => choose([...suggestions].map(([key, item]) => [key, item.classKey] as const))}>
+              onClick={() => {
+                choose([...suggestions].map(([key, item]) => [key, item.classKey] as const))
+                // This button goes once every suggestion is taken, and focus would go with it.
+                filterRef.current?.focus()
+              }}>
               {suggestions.size === 1 ? 'Use the suggestion' : `Use all ${suggestions.size} suggestions`}</Button>}
           </div>}
         </div>
@@ -352,7 +399,7 @@ export function ModelClasses({ mutationKey }: { mutationKey?: readonly unknown[]
         <div className={styles.head}>
           <Title3 as="h2" id={classesId}>Classes</Title3>
           <Button icon={<EditRegular />} aria-label="Edit classes" disabled={save.isPending}
-            onClick={() => { save.reset(); setNotice(null); setEditing(true) }}>Edit</Button>
+            onClick={() => { save.reset(); setNotice(null); setEditing(base) }}>Edit</Button>
         </div>
         {classes.length === 0 ? <Text className={styles.muted}>No classes. Choose Edit to add one.</Text>
           : <ul className={styles.classes}>{classes.map((item) => <li key={item.key}>
@@ -370,8 +417,9 @@ export function ModelClasses({ mutationKey }: { mutationKey?: readonly unknown[]
           onClick={() => save.mutate({ from: 'list', classes, base, changes })}>{save.isPending ? 'Saving…' : 'Save classes'}</Button>
       </div>
     </div>}
-    {editing && <ClassEditor classes={classes} inUse={new Set([...saved.values(), ...chosen.values()])} pending={save.isPending}
-      error={save.isError && save.variables.from === 'editor' ? save.error : null} onClose={() => { save.reset(); setEditing(false) }}
-      onSave={(next) => save.mutate({ from: 'editor', classes: next, base, changes: NO_CHANGES })} />}
+    {editing && <ClassEditor classes={editing.classes} inUse={new Set([...savedClasses(editing).values(), ...chosen.values()])} pending={save.isPending}
+      error={save.isError && save.variables.from === 'editor' ? save.error : null} onDirty={() => setEditorDirty(true)}
+      onClose={() => { save.reset(); closeEditor() }}
+      onSave={(next) => save.mutate({ from: 'editor', classes: next, base: editing, changes: NO_CHANGES })} />}
   </div>}</WorkspaceLeaveGuard>
 }

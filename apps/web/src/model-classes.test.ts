@@ -5,6 +5,7 @@ import {
   assignmentsToSave,
   classesProblem,
   classesToSave,
+  choicesOfRemovedClasses,
   modelKey,
   remainingChanges,
   suggestClasses,
@@ -17,7 +18,7 @@ const MADE = '2026-12-01T09:30:00.123456Z'
 function model(id: string, name: string | null, over: Partial<ClassifiableModel> = {}): ClassifiableModel {
   const resource = { kind: 'modelApi' as const, id }
   return {
-    key: modelKey(resource, MADE), resource, createdAt: MADE, name: id, detail: '', where: 'Contoso', state: null, provider: '', model: name, ...over,
+    key: modelKey(resource, MADE), resource, createdAt: MADE, name: id, detail: '', where: 'Contoso', state: null, provider: '', model: name, sameAs: name && `model:${name.toLowerCase()}`, ...over,
   }
 }
 const settings = (assignments: ModelClassSettings['assignments']): ModelClassSettings => ({ revision: 'r1', classes, assignments })
@@ -45,6 +46,16 @@ describe('suggestClasses', () => {
   it('offers nothing when the same model has different classes', () => {
     const models = [model('a', 'gpt-4o-mini'), model('b', 'gpt-4o-mini'), model('c', 'gpt-4o-mini')]
     expect(suggestClasses(models, new Map([[models[0].key, 'small'], [models[1].key, 'standard']]), classes).size).toBe(0)
+  })
+
+  it('doesn’t take two deployments with one alias for the same model', () => {
+    const models = [model('a', 'chat', { sameAs: 'deployment:one|chat' }), model('b', 'chat', { sameAs: 'deployment:two|chat' })]
+    expect(suggestClasses(models, new Map([[models[0].key, 'frontier']]), classes).size).toBe(0)
+  })
+
+  it('stops reading names for a class that was renamed', () => {
+    const renamed = classes.map((item) => item.key === 'small' ? { ...item, label: 'Approved for everyone' } : item)
+    expect(suggestClasses([model('a', 'gpt-4o-mini')], new Map(), renamed).size).toBe(0)
   })
 
   it('never offers a class that was removed, or guesses about an imported API', () => {
@@ -78,6 +89,11 @@ it('drops changes that are already saved or name a class that’s gone', () => {
   expect([...left]).toEqual([[c.key, 'small']])
 })
 
+it('names the choices whose class is gone', () => {
+  const [a, b, c] = [model('a', null), model('b', null), model('c', null)]
+  expect(choicesOfRemovedClasses(new Map([[a.key, 'small'], [b.key, 'gone'], [c.key, null]]), settings([]))).toEqual([b.key])
+})
+
 it('doesn’t carry a class over to a model that was published again', () => {
   const changes = new Map([[model('a', null).key, 'small']])
   expect(remainingChanges(changes, settings([given('a', 'small', '2026-12-30T00:00:00.000001Z')])).size).toBe(1)
@@ -97,6 +113,8 @@ describe('classes', () => {
   it('says what’s wrong with the names', () => {
     expect(classesProblem([draft('a', 'Small'), draft(null, ' ')])).toMatch(/Give every class a name/)
     expect(classesProblem([draft('a', 'Small'), draft(null, ' sMALL ')])).toMatch(/named sMALL/)
+    // The API refuses these two as one name.
+    expect(classesProblem([draft('a', 'Straße'), draft(null, 'STRASSE')])).toMatch(/named STRASSE/)
     expect(classesProblem([draft('a', 'Small'), draft(null, 'Tiny')])).toBeNull()
   })
 })
