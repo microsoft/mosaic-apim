@@ -3,6 +3,7 @@
 from collections.abc import Collection, Sequence
 from typing import Protocol
 
+from mosaic_api.cost_centers import CostCenter
 from mosaic_api.domain import AuditEvent
 from mosaic_api.model_adoption import (
     Adoption,
@@ -20,8 +21,8 @@ MAX_LISTED_ADOPTIONS = 500
 
 class ModelAdoptionRepository(Protocol):
     """Every write of settings and rules carries its lease's fence, and raises ``LeaseLostError``
-    once that's gone. Events and adoptions need none: they're proposals, and only ``record`` writes
-    them.
+    once that's gone. So does ``commit_add``, which changes a cost center. Events and adoptions by
+    themselves need none: they're proposals, and ``record`` writes them.
     """
 
     async def ready(self) -> bool: ...
@@ -63,6 +64,25 @@ class ModelAdoptionRepository(Protocol):
 
     async def adoptions_of(self, tenant_id: str, event_id: str) -> list[Adoption]:
         """Every one that was made for one new model."""
+        ...
+
+    async def list_unfinished(self, tenant_id: str) -> list[Adoption]:
+        """Adds that were approved, and whose group's grant hasn't been made yet."""
+        ...
+
+    async def commit_add(
+        self,
+        center: CostCenter,
+        adoption: Adoption,
+        center_audit: AuditEvent,
+        audit: AuditEvent,
+        notification: NotificationEvent,
+        fence: LeaseFence,
+    ) -> None:
+        """Replace the versions of both that were read. All of it is saved, or none.
+
+        The cost center's group must be as it was read. Nothing here looks at who else has it.
+        """
         ...
 
     async def record(

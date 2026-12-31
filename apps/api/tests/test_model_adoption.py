@@ -1,4 +1,4 @@
-"""Saving and previewing cost centers' rules for new models. Nothing runs them. ADR 0058."""
+"""Saving and previewing cost centers' rules for new models, and the switches. See ADR 0058."""
 
 import asyncio
 import json
@@ -212,13 +212,47 @@ async def desk() -> AsyncIterator[Desk]:
 # -- switches and bounds -------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("switch", ["enabled", "automation_enabled", "contacts_may_write"])
-async def test_no_switch_can_be_turned_on_yet(desk: Desk, switch: str) -> None:
+@pytest.mark.parametrize("switch", ["automation_enabled", "contacts_may_write"])
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_the_other_two_switches_cannot_be_turned_on_yet(
+    desk: Desk, switch: str, enabled: bool
+) -> None:
     with pytest.raises(ConflictError) as refused:
-        await desk.bound(**{switch: True})
+        await desk.bound(**{switch: True, "enabled": enabled})
     assert refused.value.details["reason"] == "notBuilt"
     settings = await desk.rules.settings(ACTOR)
     assert settings.revision == 0 and settings.started_at is None
+
+
+async def test_turning_it_on_is_when_new_begins(desk: Desk) -> None:
+    times = iter(NOW + timedelta(hours=hour) for hour in range(9))
+    desk.rules._clock = lambda: next(times)
+    first = await desk.bound(enabled=True)
+    assert first.enabled and first.started_at == NOW
+    # Saving bounds while it's on doesn't move it.
+    kept = await desk.bound(enabled=True)
+    assert kept.started_at == NOW and kept.updated_at != NOW
+    off = await desk.bound(enabled=False)
+    assert not off.enabled and off.started_at == NOW
+    again = await desk.bound(enabled=True)
+    assert again.started_at == NOW + timedelta(hours=3)
+    assert isinstance(desk.adoption, InMemoryModelAdoptionRepository)
+    entries = [item.details for item in desk.adoption.audit_events.values()]
+    assert [item["enabled"] for item in entries] == [True, True, False, True]
+    assert entries[-1]["startedAt"] == again.started_at.isoformat()
+
+
+async def test_a_switch_whose_lease_is_gone_is_not_turned_on(desk: Desk) -> None:
+    save = desk.adoption.save
+
+    async def late(record: Any, entry: Any, fence: Any) -> Any:
+        fence.leases.clear()
+        return await save(record, entry, fence)
+
+    desk.adoption.save = late  # type: ignore[method-assign]
+    with pytest.raises(ConflictError, match="Try again"):
+        await desk.bound(enabled=True)
+    assert (await desk.rules.settings(ACTOR)).started_at is None
 
 
 async def test_own_bounds_that_are_looser_are_refused_when_saved(desk: Desk) -> None:
@@ -1050,7 +1084,7 @@ def test_the_routes_save_preview_and_remove_rules() -> None:
         }
         assert ok(admin.put(f"{ROUTES}/settings", json=update))["revision"] == 1
         assert admin.put(f"{ROUTES}/settings", json=update).status_code == 409
-        turned_on = {**update, "expectedRevision": 1, "enabled": True}
+        turned_on = {**update, "expectedRevision": 1, "automationEnabled": True}
         assert admin.put(f"{ROUTES}/settings", json=turned_on).status_code == 409
 
         policy = f"{ROUTES}/policies/{GENERAL}"

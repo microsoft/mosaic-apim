@@ -1,7 +1,7 @@
 # ADR 0058: Model classes, and cost centers that adopt new models by rule
 
-**Status:** Accepted. **Classes, rules and bounds can be saved and previewed. Nothing runs a rule yet.** See
-[what's built](#whats-built).
+**Status:** Accepted. **MOSAIC can hold a new model for each cost center whose rules match, and an administrator
+approves it. It adds none without asking yet.** See [what's built](#whats-built).
 
 **Builds on:** [ADR 0022](0022-cost-centers.md) and [ADR 0030](0030-entra-backed-cost-centers.md), whose
 access modes and limits a rule fills in; [ADR 0040](0040-cost-center-contacts.md), whose contacts may write
@@ -88,8 +88,8 @@ through whatever the cost centers' say, and the stricter of the two is always th
 
 ### Add, hold or block
 
-One function decides, from facts read at that moment. The preview, the worker, and the check of a held model use it
-now. An approval will use the same one.
+One function decides, from facts read at that moment. The preview, the worker, the check of a held model and its
+approval all use it.
 
 | Outcome | When |
 | --- | --- |
@@ -134,7 +134,7 @@ they were, and says who wrote the rule.
 - **It only makes records, and never replaces one.** Their IDs come from the model and the cost center. So a second
   worker, or a run after one that stopped halfway, finds what's there and makes only what's missing. The event is saved
   last, and says that the model is done.
-- **It writes no cost center, rule, bound, class, grant or gateway.** So it needs no turn at the lease that saves of
+- **It writes no cost center, rule, bound, class or gateway.** So it needs no turn at the lease that saves of
   rules share, and never makes one wait. A held model is a proposal. If a rule or bound changes while it's being made,
   the check before approval finds that.
 - **One model that fails doesn't stop the others.** The run goes on, and then reports that it failed.
@@ -143,9 +143,28 @@ they were, and says who wrote the rule.
   prices, bounds and class. If the model or the cost center is gone, or someone has set the model there by hand, the
   adoption is closed as superseded. Neither changes a cost center.
 - **A run with nothing to do reads little:** the settings, the list of model records, and once a model was published
-  since, the list of events. With the switch off it reads only the settings.
+  since, the list of events. It also looks for approved models whose grant is still to be made, even with the switch
+  off, because a person approved those. If it was never turned on, it reads only the settings.
 
-**Nothing starts the worker yet**, because nobody can approve what it would hold.
+The worker runs every five minutes. Holding a model isn't urgent, and a person gives it a class first.
+
+### Approving
+
+An approval holds the lease that saves of rules share, so no bound, rule or class changes between its checks and its
+write. It decides again from today's facts, then writes one transaction: the cost center, the adoption, an audit entry
+for each, a notice to administrators, and the lease.
+
+- **A person approves exactly what they saw.** They send a digest of the access, limits, prices and checks. If any of
+  those changed, nothing is added and the adoption is saved as it is now, for another look. A blocked one can't be
+  approved.
+- **The rule counts as it was**, because that's what was proposed, and today's bounds still cap it. If the rule was
+  changed or turned off since, the approval goes through and its answer says so. That note isn't part of the digest.
+- **Someone else's edit is never lost.** The cost center and the adoption are each written over the version that was
+  read. If either changed, the approval reads and decides again, three times at most. So an unrelated edit is kept, and
+  one that gave the cost center this model closes the adoption instead.
+- **Only Automatic access makes a grant**, the group's own, through the same code as a save by hand. That happens after
+  the transaction. If it fails the model is still added, and the worker makes the grant later. An administrator still
+  applies it to the gateway.
 
 ### Records
 
@@ -160,7 +179,7 @@ what later slices record. It starts again when a cost center's rules are removed
 which rules a caller means. The version is the store's own and never comes back.
 
 **One save at a time checks what the others hold.** Bounds and rules name classes, and rules are checked against
-bounds. So every save of classes, bounds or rules, and every removal of rules, holds one lease for the tenant. It
+bounds. So every save of classes, bounds or rules, every removal of rules, and every approval holds one lease for the tenant. It
 stops before it writes if the lease ran out, and a write gives up before the lease can. A save with nothing to write
 checks the lease too, before it says what's saved. Each record's version still guards that record. A save answers with
 what it wrote, not with a second read that could show someone else's.
@@ -177,8 +196,7 @@ show](../verification.md#saves-that-share-one-lease).
 and at most 200 cost centers can have bounds of their own. Those limits are on what can be saved, not on the stored
 record: a record that couldn't be read couldn't be corrected either.
 
-**No switch can be turned on yet.** If one could, every model published between then and the version that notices new
-models would be new to it at once.
+**The other two switches can't be turned on yet**, for adding without asking and for rules that contacts write.
 
 ### What the maintainer chose
 
@@ -214,8 +232,8 @@ weren't approved one by one.
 | 1 | Model classes, API only | **Yes** |
 | 2 | Model classes in the console: one list of every model, saved once | **Yes** |
 | 3 | Rules and bounds, with a preview, API only. The switches can't be turned on | **Yes** |
-| 4a | New models are noticed and held, and can be listed, checked again and dismissed. Nothing starts it | **Yes** |
-| 4b | Administrators approve, and noticing new models can be turned on | No |
+| 4a | New models are noticed and held, and can be listed, checked again and dismissed | **Yes** |
+| 4b | Administrators approve, and noticing new models can be turned on, API only | **Yes** |
 | 5 | Rules and held models in the console | No |
 | 6 | Adding without asking | No |
 | 7 | Contacts write rules and approve, API only | No |
@@ -224,8 +242,8 @@ weren't approved one by one.
 
 ## Consequences
 
-- Classes, rules and bounds change nothing today: no access, limit, price, report or gateway.
-- An older version never reads these records, so going back needs no preparation. See
+- Classes, rules and bounds change nothing by themselves. An approved model changes one cost center's access and limits.
+- An older version never reads these records, so going back loses nothing. The switch stays on in the store, though. See
   [upgrades](../upgrades.md#preserve-ownership-and-handle-non-downgradable-state).
 - That holds only while every query of `desired-state` names the type of record it reads. A test checks each one.
 - A later slice that needs a new kind of notification would make going back harder, as onboarding's did. A test

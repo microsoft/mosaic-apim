@@ -1,8 +1,7 @@
 """Model classes: a label an administrator gives a model, such as frontier or small. See ADR 0058.
 
 A class says what kind of model something is, so that a cost center's rule can name the kind and not
-each model. No rule reads one yet, so a class changes nothing about who can call a model or what
-limit applies.
+each model. By itself a class changes nothing about who can call a model or what limit applies.
 
 Classes are a record of their own, not tags: a tag describes a call and decides nothing (ADR 0048).
 """

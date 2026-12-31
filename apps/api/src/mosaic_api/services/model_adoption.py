@@ -137,8 +137,9 @@ class ModelAdoptionService:
         )
         return _shown(settings, book)
 
-    def _lease(self, tenant_id: str) -> AbstractAsyncContextManager[str]:
-        """Held by every save of classes, bounds or rules, because each checks what others hold."""
+    def lease(self, tenant_id: str) -> AbstractAsyncContextManager[str]:
+        """Held by every save of classes, bounds or rules, and by every approval, because each
+        checks what the others hold."""
 
         return scope_lease(self._gateways, tenant_id, ADOPTION_SCOPE, busy_message=ADOPTION_BUSY)
 
@@ -158,14 +159,13 @@ class ModelAdoptionService:
     async def update_settings(
         self, actor: Actor, payload: AdoptionSettingsUpdate
     ) -> AdoptionSettings:
-        if payload.enabled or payload.automation_enabled or payload.contacts_may_write:
-            # Otherwise models published before MOSAIC can notice them would all be new at once.
+        if payload.automation_enabled or payload.contacts_may_write:
             raise ConflictError(
-                "This can't be turned on yet. MOSAIC saves and previews rules, but nothing runs "
-                "them.",
+                "This can't be turned on yet. MOSAIC can hold new models for administrators to "
+                "approve, but it can't add one without asking or let contacts write rules.",
                 details={"reason": "notBuilt"},
             )
-        async with self._lease(actor.tenant_id) as lease:
+        async with self.lease(actor.tenant_id) as lease:
             return await self._update_settings(actor, payload, lease)
 
     async def _update_settings(
@@ -208,13 +208,19 @@ class ModelAdoptionService:
                         "fields": looser,
                     },
                 )
+        now = self._clock()
         updated = current.model_copy(
             update={
+                "enabled": payload.enabled,
+                # Only a model made after this is new. Saving again while it's on doesn't move it.
+                "started_at": (
+                    now if payload.enabled and not current.enabled else current.started_at
+                ),
                 "bounds": payload.bounds,
                 "center_bounds": payload.center_bounds,
                 "revision": current.revision + 1,
                 "updated_by": actor.object_id,
-                "updated_at": self._clock(),
+                "updated_at": now,
             }
         )
         committed = await self._commit(
@@ -226,6 +232,7 @@ class ModelAdoptionService:
                 {
                     "revision": updated.revision,
                     "enabled": updated.enabled,
+                    "startedAt": updated.started_at.isoformat() if updated.started_at else None,
                     "automationEnabled": updated.automation_enabled,
                     "contactsMayWrite": updated.contacts_may_write,
                     **_bounds_changed(current, updated),
@@ -265,7 +272,7 @@ class ModelAdoptionService:
     async def save_policy(
         self, actor: Actor, cost_center_id: str, payload: AdoptionPolicySave
     ) -> AdoptionPolicyView:
-        async with self._lease(actor.tenant_id) as lease:
+        async with self.lease(actor.tenant_id) as lease:
             return await self._save_policy(actor, cost_center_id, payload, lease)
 
     async def _save_policy(
@@ -347,7 +354,7 @@ class ModelAdoptionService:
     async def delete_policy(
         self, actor: Actor, cost_center_id: str, expected_version: str
     ) -> None:
-        async with self._lease(actor.tenant_id) as lease:
+        async with self.lease(actor.tenant_id) as lease:
             policy = await self._policy(actor, cost_center_id)
             changed = ConflictError(CHANGED, details={"reason": "adoptionPolicyChanged"})
             if policy.etag != expected_version:
@@ -461,7 +468,7 @@ class ModelAdoptionService:
             proposal=proposal,
             refused=refused,
             has_budget=has_budget,
-            # Nothing has been added yet.
+            # Nothing is added without asking yet, and what a person approved doesn't count.
             recent_adds=0,
             always_running=self._always_running,
         )

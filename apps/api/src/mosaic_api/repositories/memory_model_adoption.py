@@ -3,6 +3,7 @@
 from collections.abc import Collection, Sequence
 from uuid import uuid4
 
+from mosaic_api.cost_centers import CostCenter
 from mosaic_api.domain import AuditEvent
 from mosaic_api.errors import ConflictError
 from mosaic_api.model_adoption import (
@@ -17,14 +18,19 @@ from mosaic_api.model_adoption import (
 )
 from mosaic_api.notifications import NotificationEvent
 from mosaic_api.repositories.base import LeaseFence
+from mosaic_api.repositories.memory_cost_centers import InMemoryCostCenterRepository
 from mosaic_api.repositories.memory_gateway import require_fence
 from mosaic_api.repositories.model_adoption import CHANGED, MAX_LISTED_ADOPTIONS
 
 
 class InMemoryModelAdoptionRepository:
     def __init__(
-        self, *, notification_events: dict[tuple[str, str], NotificationEvent] | None = None
+        self,
+        *,
+        notification_events: dict[tuple[str, str], NotificationEvent] | None = None,
+        cost_centers: InMemoryCostCenterRepository | None = None,
     ) -> None:
+        self._cost_centers = cost_centers
         self.records: dict[tuple[str, str], AdoptionRecord] = {}
         self.audit_events: dict[str, AuditEvent] = {}
         self.notification_events = notification_events if notification_events is not None else {}
@@ -108,6 +114,45 @@ class InMemoryModelAdoptionRepository:
     async def adoptions_of(self, tenant_id: str, event_id: str) -> list[Adoption]:
         return [item for item in self._adoptions(tenant_id) if item.event_id == event_id]
 
+    async def list_unfinished(self, tenant_id: str) -> list[Adoption]:
+        return [item for item in self._adoptions(tenant_id) if item.access_synced is False]
+
+    async def commit_add(
+        self,
+        center: CostCenter,
+        adoption: Adoption,
+        center_audit: AuditEvent,
+        audit: AuditEvent,
+        notification: NotificationEvent,
+        fence: LeaseFence,
+    ) -> None:
+        if self._cost_centers is None:
+            raise TypeError("Approving an add needs the store of cost centers")
+        # Everything is checked before anything is stored, and nothing is awaited in between.
+        save_center = self._cost_centers.prepare_save(center, center_audit)
+        if adoption.etag is None:
+            raise ConflictError(CHANGED)
+        self._require_read(adoption)
+        if (notification.tenant_id, notification.id) in self.notification_events:
+            raise ConflictError(CHANGED)
+        require_fence(fence)
+        save_center()
+        self._store([adoption], audit, [notification])
+
+    def _store(
+        self,
+        records: Sequence[AvailabilityEvent | Adoption],
+        audit: AuditEvent,
+        notifications: Sequence[NotificationEvent],
+    ) -> None:
+        for record in records:
+            self.records[(record.tenant_id, record.id)] = record.model_copy(
+                update={"etag": uuid4().hex}, deep=True
+            )
+        self.audit_events[audit.id] = audit
+        for item in notifications:
+            self.notification_events[(item.tenant_id, item.id)] = item.model_copy(deep=True)
+
     async def record(
         self,
         records: Sequence[AvailabilityEvent | Adoption],
@@ -118,10 +163,4 @@ class InMemoryModelAdoptionRepository:
             self._require_read(record)
         if any((item.tenant_id, item.id) in self.notification_events for item in notifications):
             raise ConflictError(CHANGED)
-        for record in records:
-            self.records[(record.tenant_id, record.id)] = record.model_copy(
-                update={"etag": uuid4().hex}, deep=True
-            )
-        self.audit_events[audit.id] = audit
-        for item in notifications:
-            self.notification_events[(item.tenant_id, item.id)] = item.model_copy(deep=True)
+        self._store(records, audit, notifications)

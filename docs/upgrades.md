@@ -738,6 +738,16 @@ them, so there's nothing to clear before you go back. What you saved is kept, an
 Nobody can change it in between. If a model was removed and published again meanwhile, it has no class. An API that has
 classes but not rules lets someone remove a class that a rule names. That rule then matches no model of that class.
 
+If you [turned on noticing new models](model-adoption.md#turn-it-on), an API from before that runs nothing, but the
+switch stays on in the store:
+
+- **Models published while you're back on it count as new** after the next upgrade. To avoid that, turn the switch off
+  before you go back.
+- Held models wait unseen, and are there after the upgrade.
+- A cost center keeps each model that was approved for it.
+- An approved model with Automatic access may still have `accessSynced` as `false`. Then its group has no grant yet. Save
+  that cost center's access by hand on the older API, or wait for the next upgrade.
+
 Earlier internal-managed-group cost centers have an explicit
 [old-MVP reconfiguration boundary](development.md#cost-center-development-and-old-mvp-data), not a
 production migration or silent member copy. An old image cannot undo real Entra membership edits

@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import datetime
 from uuid import uuid4
 
@@ -92,6 +93,16 @@ class InMemoryCostCenterRepository:
     async def save_cost_center(
         self, cost_center: CostCenter, audit_event: AuditEvent
     ) -> CostCenter:
+        return self.prepare_save(cost_center, audit_event)()
+
+    def prepare_save(
+        self, cost_center: CostCenter, audit_event: AuditEvent
+    ) -> Callable[[], CostCenter]:
+        """Check a save, and give back what makes it. Nothing may be awaited between the two.
+
+        A store that saves something else with it checks that too before it makes either.
+        """
+
         cost_center = validated_cost_center(cost_center)
         validate_audit_tenant(cost_center, audit_event)
         key = (cost_center.tenant_id, cost_center.id)
@@ -101,11 +112,15 @@ class InMemoryCostCenterRepository:
         reservation = self._binding_reservation(current, cost_center)
         if reservation is not None:
             self._require_new_audit(audit_event)
-        stored = cost_center.model_copy(update={"etag": uuid4().hex}, deep=True)
-        self.cost_centers[key] = stored
-        self._store_reservation(reservation)
-        self.audit_events[audit_event.id] = audit_event.model_copy(deep=True)
-        return stored.model_copy(deep=True)
+
+        def save() -> CostCenter:
+            stored = cost_center.model_copy(update={"etag": uuid4().hex}, deep=True)
+            self.cost_centers[key] = stored
+            self._store_reservation(reservation)
+            self.audit_events[audit_event.id] = audit_event.model_copy(deep=True)
+            return stored.model_copy(deep=True)
+
+        return save
 
     def _require_new_audit(self, audit_event: AuditEvent) -> None:
         if audit_event.id in self.audit_events:

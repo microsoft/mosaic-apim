@@ -166,6 +166,7 @@ from mosaic_api.services import (
     UsageService,
 )
 from mosaic_api.services.adoption_review import AdoptionReviewService
+from mosaic_api.services.adoption_worker import AdoptionWorker
 from mosaic_api.services.analytics import AnalyticsService
 from mosaic_api.services.anthropic_rules import billing_connection_with_rule
 from mosaic_api.services.appearance import AppearanceService
@@ -326,7 +327,8 @@ def create_app(
                 audit_events=repository.audit_events,
             )
             adoption_repository = InMemoryModelAdoptionRepository(
-                notification_events=notification_events
+                notification_events=notification_events,
+                cost_centers=cost_center_repository,
             )
             onboarding_repository = InMemoryModelOnboardingRepository(
                 notification_events=notification_events
@@ -1033,11 +1035,11 @@ def create_app(
             entitlements=entitlement_service,
             always_running=app_settings.scheduled_workers_always_on,
         )
-        # Nothing starts ``AdoptionWorker`` yet, because nobody can approve what it holds.
         app.state.adoption_review_service = AdoptionReviewService(
             adoption_repository,
             adoption=app.state.model_adoption_service,
             centers=cost_center_repository,
+            gateways=gateway_repository,
             budgets=budget_repository,
             entitlements=entitlement_service,
         )
@@ -1451,6 +1453,25 @@ def create_app(
             interval_seconds=60,
             timeout_seconds=600,
         )
+        # Does nothing until an administrator turns on noticing new models. Holding one isn't
+        # urgent, and a person gives it a class first.
+        adoption_worker = ScheduledFeatureWorker(
+            notification_repository,
+            gateway_repository,
+            AdoptionWorker(
+                adoption_repository,
+                adoption=app.state.model_adoption_service,
+                review=app.state.adoption_review_service,
+                centers=cost_center_repository,
+                budgets=budget_repository,
+                entitlements=entitlement_service,
+                tenant_id=app_settings.tenant_id,
+            ).run,
+            tenant_id=app_settings.tenant_id,
+            name="modelAdoption",
+            interval_seconds=300,
+            timeout_seconds=300,
+        )
         # Follows and renews only the Bedrock keys an administrator turned that on for.
         bedrock_key_worker = ScheduledFeatureWorker(
             notification_repository,
@@ -1522,6 +1543,8 @@ def create_app(
             and app_settings.environment is not Environment.TEST
         ):
             onboarding_worker.start()
+        if app_settings.environment is not Environment.TEST:
+            adoption_worker.start()
         if (
             app_settings.bedrock_key_worker_enabled
             and app_settings.environment is not Environment.TEST
@@ -1570,7 +1593,9 @@ def create_app(
                 notification_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await notification_task
-            for worker in (*feature_workers, onboarding_worker, bedrock_key_worker):
+            for worker in (
+                *feature_workers, onboarding_worker, adoption_worker, bedrock_key_worker
+            ):
                 await worker.aclose()
             await model_onboarding_service.aclose()
             if approval_task is not None:

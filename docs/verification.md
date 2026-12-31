@@ -1167,7 +1167,16 @@ conditional replace of the lease as one transaction:
 
 These steps don't show a write that arrives late, because nothing in MOSAIC can hold one back on purpose.
 
-No live result is recorded for this yet.
+[Approving a held model](model-adoption.md#approve-a-held-model) writes more in one transaction: the cost center, the held
+model, two audit entries, a notice, and the lease. To show that Cosmos DB takes all six together:
+
+1. Turn on noticing new models, with a rule that holds small models for a test cost center. Publish a test model, give
+   it that class, and wait five minutes. It's listed as `held`.
+2. Approve it. The cost center has the model and its limits, the held model says `added`, and administrators have a
+   notice.
+3. Approve it again. The answer is `409` with `notHeld`, and the cost center still has the model once.
+
+No live result is recorded for either yet.
 
 ## Entra-backed center evidence
 

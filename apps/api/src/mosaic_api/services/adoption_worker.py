@@ -1,11 +1,13 @@
 """Looks once at each new model, and holds what cost centers' rules would add. See ADR 0058.
 
 It writes model availability events and adoptions, with their audit entries and one notice. It never
-writes a cost center, a grant, a rule, a bound, a class, a publication, a model or a gateway.
+writes a cost center, a rule, a bound, a class, a publication, a model or a gateway. The one grant
+it can cause is a group's, for an add with Automatic access that a person already approved and
+whose grant couldn't be made then.
 
-Everything it writes is created, never replaced, under IDs that come from the model and the cost
-center. So it needs no lease of its own: a second run, or a second worker, finds what's there and
-makes only what's missing. A held add is a proposal, checked again before anything comes of it.
+What it finds is created, never replaced, under IDs that come from the model and the cost center. So
+it needs no lease of its own: a second run, or a second worker, finds what's there and makes only
+what's missing. A held add is a proposal, checked again before anything comes of it.
 """
 
 import asyncio
@@ -39,6 +41,7 @@ from mosaic_api.notifications import (
 )
 from mosaic_api.repositories import BudgetRepository, CostCenterRepository
 from mosaic_api.repositories.model_adoption import ModelAdoptionRepository
+from mosaic_api.services.adoption_review import AdoptionReviewService
 from mosaic_api.services.adoption_rules import (
     ModelFacts,
     Proposal,
@@ -62,6 +65,7 @@ ADOPTION_ACTOR = "system:model-adoption"
 # How long a new model may wait for a class. Rules never look at one that got none in that time.
 CLASS_WITHIN = timedelta(days=30)
 MODELS_A_RUN = 5
+GRANTS_A_RUN = 20
 # With the audit entry, well inside the 100 operations and 2 MB of one Cosmos DB transaction.
 ADDS_A_SAVE = 40
 
@@ -87,6 +91,7 @@ class AdoptionWorker:
         repository: ModelAdoptionRepository,
         *,
         adoption: ModelAdoptionService,
+        review: AdoptionReviewService,
         centers: CostCenterRepository,
         budgets: BudgetRepository,
         entitlements: EntitlementService,
@@ -95,6 +100,7 @@ class AdoptionWorker:
     ) -> None:
         self._repository = repository
         self._adoption = adoption
+        self._review = review
         self._centers = centers
         self._budgets = budgets
         self._entitlements = entitlements
@@ -103,15 +109,52 @@ class AdoptionWorker:
         self._clock = clock
 
     async def run(self) -> None:
-        """Look at the oldest new models. One that fails doesn't stop the others."""
+        """Finish what was approved, then look at new models. One failure doesn't stop the rest."""
 
         settings = await self._adoption.current_settings(self._tenant)
-        if not settings.enabled or settings.started_at is None:
+        if settings.started_at is None:
             return
+        # A person approved these, so they're finished even after the switch is turned off.
+        unfinished = await self._finish_access()
+        unchecked = (
+            await self._look_at_new(settings, settings.started_at) if settings.enabled else 0
+        )
+        if unfinished or unchecked:
+            # The worker's state shows an administrator that a run failed.
+            raise RuntimeError(
+                f"{unchecked} new models could not be checked against the rules, and "
+                f"{unfinished} cost centers with an approved model still need their grant"
+            )
+
+    async def _finish_access(self) -> int:
+        """Make the grants that couldn't be made when an add was approved. Counts failures."""
+
+        done, failed = 0, set[str]()
+        for add in await self._repository.list_unfinished(self._tenant):
+            if done == GRANTS_A_RUN:
+                break
+            if add.cost_center_id in failed:
+                continue
+            try:
+                await self._review.finish_access(self._actor, add)
+                done += 1
+            except Exception as error:
+                failed.add(add.cost_center_id)
+                logger.warning(
+                    "model_adoption_access_not_finished",
+                    adoption_id=add.id,
+                    error_type=type(error).__name__,
+                    exc_info=True,
+                )
+        return len(failed)
+
+    async def _look_at_new(self, settings: AdoptionSettings, started_at: datetime) -> int:
+        """Look at the oldest new models. Counts failures."""
+
         records = self._entitlements.governed_records(self._tenant)
-        ready = await self._ready(settings.started_at, records)
+        ready = await self._ready(started_at, records)
         if not ready:
-            return
+            return 0
         policies, book, budgets = await asyncio.gather(
             self._repository.list_policies(self._tenant),
             load_book(self._centers, self._tenant),
@@ -142,9 +185,7 @@ class AdoptionWorker:
                     error_type=type(error).__name__,
                     exc_info=True,
                 )
-        if failed:
-            # The worker's state shows an administrator that a run failed.
-            raise RuntimeError(f"{failed} new models could not be checked against the rules")
+        return failed
 
     async def _ready(
         self, started_at: datetime, records: GovernedRecords

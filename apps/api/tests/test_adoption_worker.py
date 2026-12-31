@@ -10,7 +10,7 @@ from typing import Any, cast
 import pytest
 from azure.cosmos.aio import CosmosClient
 from mosaic_api import main
-from mosaic_api.cost_centers import CostCenterLimit, PersonLimits, PooledQuota
+from mosaic_api.cost_centers import CostCenter, CostCenterLimit, PersonLimits, PooledQuota
 from mosaic_api.domain import EntitlementResource
 from mosaic_api.errors import ConflictError, NotFoundError
 from mosaic_api.model_adoption import (
@@ -23,7 +23,7 @@ from mosaic_api.model_adoption import (
     adoption_policy_id,
     adoption_settings_id,
 )
-from mosaic_api.repositories import InMemoryGatewayRepository
+from mosaic_api.repositories.cosmos_cost_centers import CosmosCostCenterRepository
 from mosaic_api.repositories.cosmos_model_adoption import CosmosModelAdoptionRepository
 from mosaic_api.repositories.memory_model_adoption import InMemoryModelAdoptionRepository
 from mosaic_api.services import adoption_worker
@@ -49,31 +49,70 @@ class Bench(Desk):
         self.cosmos = Cosmos()
         store: InMemoryModelAdoptionRepository | CosmosModelAdoptionRepository
         if backend == "memory":
-            store = InMemoryModelAdoptionRepository()
-            self.leases: Any = InMemoryGatewayRepository()
+            store = InMemoryModelAdoptionRepository(cost_centers=self.cost_center_records)
         else:
             store = CosmosModelAdoptionRepository(
                 cast(CosmosClient, self.cosmos), "db", "desired", "audit"
             )
-            self.leases = gateway_repository(self.cosmos)
+            self.keep_in_cosmos()
         self.open(store)
         self.store = store
-        self.worker = self.another_worker()
         self.review = AdoptionReviewService(
             store,
             adoption=self.rules,
             centers=self.cost_center_records,
+            gateways=self.gateways,
             budgets=self.budgets,
             entitlements=self.grants,
             clock=lambda: self.now,
         )
+        self.worker = self.another_worker()
+        self.rules._clock = lambda: self.now
         await self.made(self.model_id, NOW - DAY)
         await self.switch(True)
+
+    def keep_in_cosmos(self) -> None:
+        """Keep cost centers and leases with the adoptions, as a deployment does. An approval
+        writes all three in one transaction."""
+
+        centers = CosmosCostCenterRepository(
+            cast(CosmosClient, self.cosmos), "db", "desired", "audit"
+        )
+        desired = self.cosmos.containers["desired"]
+        for kept in (
+            *self.cost_center_records.cost_centers.values(),
+            *self.cost_center_records.group_reservations.values(),
+        ):
+            desired.generation += 1
+            desired.items[(kept.tenant_id, kept.id)] = {
+                **centers._document(kept), "_etag": f"etag-{desired.generation}",
+            }
+        for name in dir(CosmosCostCenterRepository):
+            method = getattr(centers, name)
+            if not name.startswith("_") and asyncio.iscoroutinefunction(method):
+                setattr(self.cost_center_records, name, method)
+        leases = gateway_repository(self.cosmos)
+        for name in ("acquire_scope_lease", "renew_scope_lease", "release_scope_lease"):
+            setattr(self.gateways, name, getattr(leases, name))
+
+    def put_center(self, center: CostCenter) -> None:
+        """Another cost center with the same group, which no real save would allow."""
+
+        self.cost_center_records.cost_centers[(TENANT, center.id)] = center
+        if isinstance(self.store, CosmosModelAdoptionRepository):
+            self.cosmos.containers["desired"].items[(TENANT, center.id)] = {
+                **self.store._document(center), "_etag": "etag-put",
+            }
+
+    def drop_center(self, center: str) -> None:
+        del self.cost_center_records.cost_centers[(TENANT, center)]
+        self.cosmos.containers["desired"].items.pop((TENANT, center), None)
 
     def another_worker(self) -> AdoptionWorker:
         return AdoptionWorker(
             self.store,
             adoption=self.rules,
+            review=self.review,
             centers=self.cost_center_records,
             budgets=self.budgets,
             entitlements=self.grants,
@@ -94,12 +133,17 @@ class Bench(Desk):
         return f"model-{number}"
 
     async def write(self, record: AdoptionSettings | AdoptionPolicy) -> None:
-        fence = await lease_fence(self.leases, tenant=TENANT)
+        fence = await lease_fence(self.gateways, tenant=TENANT)
         await self.store.save(record, audit(), fence)
-        await self.leases.release_scope_lease(TENANT, "model-adoption", "writer")
+        await self.gateways.release_scope_lease(TENANT, "model-adoption", "writer")
+
+    async def remove(self, policy: AdoptionPolicy) -> None:
+        fence = await lease_fence(self.gateways, tenant=TENANT)
+        await self.store.delete_policy(policy, audit(), fence)
+        await self.gateways.release_scope_lease(TENANT, "model-adoption", "writer")
 
     async def switch(self, on: bool, **bounds: Any) -> None:
-        """What turning it on or off will save, once that's built."""
+        """What turning it on or off saves, with these bounds."""
 
         found = await self.store.get_settings(TENANT)
         current = found or AdoptionSettings(id=adoption_settings_id(TENANT), tenant_id=TENANT)
@@ -138,7 +182,7 @@ class Bench(Desk):
         assert center is not None
         for number in range(count):
             copy = center.model_copy(update={"id": f"center-{number}", "name": f"C{number}"})
-            self.cost_center_records.cost_centers[(TENANT, copy.id)] = copy
+            self.put_center(copy)
             await self.rules_for(copy.id)
 
     async def adds(self) -> list[Adoption]:
@@ -157,7 +201,20 @@ class Bench(Desk):
             ]
         else:
             found = list(self.cosmos.containers["audit"].items.values())
-        return [item for item in found if item["resourceType"] == "modelAdoption"]
+        return [item for item in found if item["action"].startswith("modelAdoption.")]
+
+    def center_audits(self) -> list[Any]:
+        if isinstance(self.store, InMemoryModelAdoptionRepository):
+            found = [
+                item.model_dump(mode="json", by_alias=True)
+                for item in self.cost_center_records.audit_events.values()
+            ]
+        else:
+            found = list(self.cosmos.containers["audit"].items.values())
+        return [item for item in found if item["action"] == "costCenter.modelAdded"]
+
+    def documents(self) -> list[dict[str, Any]]:
+        return deepcopy(list(self.cosmos.containers["desired"].items.values()))
 
     def notices(self) -> list[dict[str, Any]]:
         if isinstance(self.store, InMemoryModelAdoptionRepository):
@@ -165,8 +222,7 @@ class Bench(Desk):
                 item.model_dump(mode="json", by_alias=True)
                 for item in self.store.notification_events.values()
             ]
-        documents = self.cosmos.containers["desired"].items.values()
-        return [item for item in documents if item["entityType"] == "notificationEvent"]
+        return [item for item in self.documents() if item["entityType"] == "notificationEvent"]
 
 
 @pytest.fixture(params=["memory", "cosmos"])
@@ -225,18 +281,24 @@ async def test_a_run_reads_little_when_there_is_nothing_to_do(bench: Bench) -> N
         return dict(log)
 
     # On, and nothing published since. Its own model is older than the switch.
-    assert await reads() == {"get_settings": 1, "list_model_apis": 1}
+    on = {"get_settings": 1, "list_unfinished": 1, "list_model_apis": 1}
+    assert await reads() == on
     await bench.publish(1)
     await bench.classify("small")
     await bench.worker.run()
     # On, and every new model has been looked at.
-    assert await reads() == {"get_settings": 1, "list_model_apis": 1, "list_events": 1}
+    assert await reads() == {**on, "list_events": 1}
     await bench.publish(2)
     await bench.switch(False)
     before = len(bench.audits())
-    # Off, with a new model waiting.
-    assert await reads() == {"get_settings": 1}
+    # Off, with a new model waiting. What was approved before is still finished.
+    assert await reads() == {"get_settings": 1, "list_unfinished": 1}
     assert len(bench.audits()) == before
+    found = await bench.store.get_settings(TENANT)
+    assert found is not None
+    await bench.write(found.model_copy(update={"started_at": None}))
+    # Never turned on, as in most deployments.
+    assert await reads() == {"get_settings": 1}
 
 
 async def test_only_a_model_made_after_the_switch_is_new(bench: Bench) -> None:
@@ -511,10 +573,13 @@ async def test_runs_leave_every_cost_center_and_gateway_as_it_was(bench: Bench) 
         *(bench.directory, bench.budgets, bench.endpoints),
     )
 
-    def everything() -> list[dict[str, Any]]:
+    def everything() -> list[Any]:
         return [
-            deepcopy({name: item for name, item in vars(store).items() if isinstance(item, dict)})
-            for store in stores
+            *(
+                deepcopy({name: it for name, it in vars(store).items() if isinstance(it, dict)})
+                for store in stores
+            ),
+            [item for item in bench.documents() if item["entityType"] == "costCenter"],
         ]
 
     before = everything()
@@ -791,7 +856,7 @@ async def test_a_check_uses_the_rule_as_it_was_when_the_model_was_new(bench: Ben
         CENTER, rule(limits={"kind": "explicit", "pool": {"monthly_tokens": 1}}), enabled=False
     )
     checked = await bench.review.check(ACTOR, add.id)
-    assert (checked.pool, checked.rule, checked.digest) == (add.pool, add.rule, add.digest)
+    assert (checked.pool, checked.rule, checked.status) == (add.pool, add.rule, "held")
 
 
 async def test_a_model_whose_class_the_rule_no_longer_covers_is_blocked(bench: Bench) -> None:
@@ -812,7 +877,7 @@ async def test_an_add_that_has_lost_its_point_is_superseded(bench: Bench, why: s
     elif why == "modelGone":
         del bench.gateways.model_apis[add.resource.id]
     elif why == "centerGone":
-        del bench.cost_center_records.cost_centers[(TENANT, CENTER)]
+        bench.drop_center(CENTER)
     else:
         await bench.change_center(
             limits=[CostCenterLimit(resource=add.resource, pool=PooledQuota(monthly_calls=5))]
@@ -897,32 +962,28 @@ async def test_an_add_nobody_has_is_not_found(bench: Bench) -> None:
 # -- a deployment, for now -----------------------------------------------------------------------
 
 
-def test_in_a_deployment_nothing_looks_for_new_models_yet(
+def test_a_deployment_looks_for_new_models_every_five_minutes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The switch can't be turned on, and the worker that would read it is never made."""
+    """The worker waits for the switch, which starts off."""
 
-    named: list[str] = []
+    named: dict[str, dict[str, Any]] = {}
     schedule = main.ScheduledFeatureWorker.__init__
 
     def noted(self: Any, *args: Any, **values: Any) -> None:
-        named.append(values["name"])
+        named[values["name"]] = {**values, "action": args[2]}
         schedule(self, *args, **values)
 
-    def never(*_: Any, **__: Any) -> None:
-        raise AssertionError("Something made an adoption worker")
-
     monkeypatch.setattr(main.ScheduledFeatureWorker, "__init__", noted)
-    monkeypatch.setattr(AdoptionWorker, "__init__", never)
     with client("Admin", "User") as admin:
-        update = {"expectedRevision": 0, "bounds": {}, "enabled": True}
-        refused = admin.put(f"{ROUTES}/settings", json=update)
-        assert refused.status_code == 409
-        assert refused.json()["details"]["reason"] == "notBuilt"
+        worker = named["modelAdoption"]
+        assert (worker["interval_seconds"], worker["timeout_seconds"]) == (300, 300)
+        assert worker["action"].__self__.__class__ is AdoptionWorker
         assert ok(admin.get(f"{ROUTES}/settings"))["enabled"] is False
+        update = {"expectedRevision": 0, "bounds": {}, "enabled": True}
+        on = ok(admin.put(f"{ROUTES}/settings", json=update))
+        assert on["enabled"] is True and on["startedAt"]
         assert ok(admin.get(f"{ROUTES}/adoptions")) == []
-    assert {"modelOnboarding", "bedrockKeys", "notificationSources"} <= set(named)
-    assert not [name for name in named if "adoption" in name.lower()]
 
 
 # -- the routes ----------------------------------------------------------------------------------
@@ -945,8 +1006,11 @@ def test_the_routes_list_show_and_dismiss_what_is_held() -> None:
         assert off.status_code == 409
         done = ok(admin.post(f"{ROUTES}/adoptions/add-001/dismiss", json={"note": "No"}))
         assert done["status"] == "dismissed" and done["history"][-1]["note"] == "No"
-        for method, path in (("GET", ""), ("POST", "/check"), ("POST", "/dismiss")):
-            missing = admin.request(method, f"{ROUTES}/adoptions/nothing{path}", json={})
+        for method, path in (
+            *(("GET", ""), ("POST", "/check"), ("POST", "/dismiss"), ("POST", "/approve")),
+        ):
+            body = {"expectedDigest": "digest"} if path == "/approve" else {}
+            missing = admin.request(method, f"{ROUTES}/adoptions/nothing{path}", json=body)
             assert missing.status_code == 404, path
 
 
@@ -956,6 +1020,7 @@ def test_only_an_administrator_reaches_them() -> None:
             ("GET", ""),
             ("GET", "/add-001"),
             ("POST", "/add-001/check"),
+            ("POST", "/add-001/approve"),
             ("POST", "/add-001/dismiss"),
         ):
             answer = person.request(method, f"{ROUTES}/adoptions{path}", json={})
