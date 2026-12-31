@@ -170,11 +170,16 @@ as the script, with the same code, and the file they make goes through the same 
   connection is saved and again before Entra is asked. A token for Azure's own services would work there, for whoever
   received it.
 - A rule is for billing or for gateways, because a gateway with the billing rule could manage the organization. What
-  enforces that is a check before each sign-in, also the second one of a fetch.
+  enforces that for billing is a check before each sign-in, also the second one of a fetch.
   - Each side also refuses the other's rule when it's set up. Both hold one lease, and renew it right before the save. If
     the look took longer than the lease, nothing is saved.
   - Later changes are refused only where they touch those settings: how a connection signs in, or an endpoint's Anthropic
     settings. So a schedule that can only fail can be turned off.
+  - **None of this stops a gateway that's already published.** It trades its token at Anthropic by itself, without asking
+    MOSAIC, and publishing doesn't look for a shared rule. If the rule lets in both identities, the gateway can get a
+    token that manages the organization. MOSAIC can't read or change the rule, so an administrator has to take the
+    gateways' access off it, or archive it, at Anthropic. No gateway MOSAIC has published does this yet, because
+    Apply is still off for models that sign in this way.
 - What Anthropic answers to a failed sign-in is never repeated, because it could quote the request.
 
 **The identity is the API's system-assigned one**, for a person's fetch and for the schedule, because both use the same
