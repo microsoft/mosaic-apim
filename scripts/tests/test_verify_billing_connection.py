@@ -234,6 +234,22 @@ class VerifyBillingConnectionTests(unittest.TestCase):
                         report["stopped"]["draftMonths"], [drafts[0]["sourceMonth"]]
                     )
 
+    def test_a_blank_or_padded_month_is_read_as_mosaic_reads_it(self) -> None:
+        for given, waiting, body in (
+            ("", "2026-10", {}), (" 2026-11 ", "2026-11", {"sourceMonth": "2026-11"}),
+        ):
+            with self.subTest(given=given):
+                self.setUp()
+                self.drafts = [{"status": "readyForReview", "sourceMonth": waiting}]
+                code, report = self.run_script("--run", "month", "--source-month", given)
+                self.assertEqual((code, report["stopped"]["draftMonths"]), (1, [waiting]))
+                self.assertEqual([item for item in self.asked if item[0] == "POST"], [])
+                self.setUp()
+                code, _ = self.run_script("--run", "month", "--source-month", given)
+                self.assertEqual((code, self.asked[-1]), (
+                    0, ("POST", "/connections/billconn_1/runs", body),
+                ))
+
     def test_a_refused_fetch_gives_only_codes(self) -> None:
         self.runs = [httpx.Response(403, json={
             "code": "upstream_authorization_error", "message": "contoso-finops denied",

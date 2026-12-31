@@ -290,7 +290,9 @@ def main(
     )
     parser.add_argument("--report", type=Path, required=True, help="Where to write the report")
     args = parser.parse_args(argv)
-    if args.source_month and args.run != "month":
+    # As MOSAIC reads it, so that the look for a waiting draft and the fetch are for the same month.
+    month = (args.source_month or "").strip() or None
+    if month and args.run != "month":
         parser.error("--source-month needs --run month")
     if args.replace_draft and args.run != "month":
         parser.error("--replace-draft needs --run month")
@@ -310,7 +312,7 @@ def main(
     with client or httpx.Client(timeout=120, follow_redirects=False) as http:
         try:
             verify(
-                Mosaic(http, origin, token), args.connection_id, args.run, args.source_month,
+                Mosaic(http, origin, token), args.connection_id, args.run, month,
                 report, replace_draft=args.replace_draft, wait=wait,
             )
             report["shown"] = args.run is not None
