@@ -66,9 +66,11 @@ def application_audience(
     return audience
 
 
+# Changing a registration changes its tokens for every provider that trusts them, so this says to
+# keep one that another provider uses.
 AWS_TOKEN_VERSION_REMEDY = (
-    "In the app registration's manifest, set requestedAccessTokenVersion to null or 1, or use "
-    "another registration."
+    "Use an app registration for AWS whose manifest has requestedAccessTokenVersion set to null or "
+    "1. If Google or another provider uses this one, don't change it: make a separate one for AWS."
 )
 
 

@@ -212,7 +212,7 @@ async def test_sts_assume_role_with_web_identity_and_sigv4_headers() -> None:
     s3_req = s3_requests[0]
     assert s3_req.url.host == "contoso-cur-exports.s3.us-east-1.amazonaws.com"
     assert s3_req.url.params["list-type"] == "2"
-    assert s3_req.url.params["prefix"] == "cur/bedrock-exports"
+    assert s3_req.url.params["prefix"] == "cur/bedrock-exports/"
 
     auth_header = s3_req.headers["Authorization"]
     assert auth_header.startswith(

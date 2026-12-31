@@ -755,6 +755,8 @@ class TestTheAudience:
         with pytest.raises(UpstreamError, match="version 2 token") as refused:
             await world.service.role_setup(ACTOR, "endpoint-east", ROLE)
         assert "requestedAccessTokenVersion" in refused.value.message
+        # Changing a registration that Google trusts would stop MOSAIC from reading Google's bill.
+        assert "make a separate one for AWS" in refused.value.message
         assert "identity-client-id" not in refused.value.message
 
         again = await world.service.renew_now(ACTOR, "endpoint-east")

@@ -145,6 +145,29 @@ describe('BedrockKeyCard', () => {
     expect(screen.getByRole('switch', { name: 'Renew automatically' })).toBeChecked()
   })
 
+  it('takes the policies away when they can no longer be written', async () => {
+    const user = userEvent.setup()
+    api.listBedrockKeys.mockResolvedValue([bedrockKey({ renewal: 'off', roleArn: null })])
+    api.getBedrockKeyRoleSetup.mockResolvedValueOnce({
+      issuer: 'https://sts.windows.net/tenant/', audience: 'aud', subject: 'sub',
+      trustPolicy: '{"trust":1}', permissionsPolicy: '{"permissions":1}',
+    })
+    api.getBedrockKeyRoleSetup.mockRejectedValue(new Error('MOSAIC_AWS_FEDERATION_AUDIENCE is not set.'))
+    show()
+    await user.click(await screen.findByRole('switch', { name: 'Renew automatically' }))
+    const dialog = await screen.findByRole('dialog')
+    const policies = within(dialog).getByRole('button', { name: 'Policies to paste in AWS' })
+    await user.click(policies)
+    expect(await within(dialog).findByText('{"trust":1}')).toBeVisible()
+
+    await user.click(policies)
+    await user.click(policies)
+    expect(await within(dialog).findByText('MOSAIC_AWS_FEDERATION_AUDIENCE is not set.')).toBeVisible()
+    expect(within(dialog).queryByText('{"trust":1}')).not.toBeInTheDocument()
+    expect(within(dialog).queryByText('{"permissions":1}')).not.toBeInTheDocument()
+    expect(within(dialog).queryByText(/First add an identity provider/)).not.toBeInTheDocument()
+  })
+
   it('keeps the dialog open and says why when the role does not work', async () => {
     const user = userEvent.setup()
     api.listBedrockKeys.mockResolvedValue([bedrockKey({ renewal: 'off', roleArn: null })])
