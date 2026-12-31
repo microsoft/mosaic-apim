@@ -1,8 +1,8 @@
 """The setup files for reading AWS and Google bills: what they grant, and that it's enough.
 
-MOSAIC's own readers run against a pretend AWS that answers only what the template's policies allow,
-and against the names the Google script gives. Whether AWS and Google read those files the same way
-can only be shown with real accounts.
+MOSAIC's own readers run against a pretend AWS and a pretend Google, which answer only what the
+template's policies and the script's grants allow. Whether AWS and Google read those files the same
+way can only be shown with real accounts.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from azure.core.credentials_async import AsyncTokenCredential
 from mosaic_api.billing_pricing import BillingAcquisitionRun, BillingConnection
 from mosaic_api.integrations.billing_aws import AwsBillingConnector, _s3_permission_guidance
 from mosaic_api.integrations.billing_gcp import GcpBillingConnector
+from mosaic_api.integrations.entra_audiences import application_audience, is_entra_token_exchange
 
 ROOT = Path(__file__).resolve().parents[3]
 FOLDER = ROOT / "infra" / "billing-access"
@@ -84,9 +85,6 @@ class _Stack:
                 raise ValueError(name)
             self.values[name] = value
         assert given == {}
-        for name, rule in TEMPLATE["Rules"].items():
-            if not all(self.holds(item["Assert"]) for item in rule["Assertions"]):
-                raise ValueError(name)
         self.resources = {
             name: self.fill(resource["Properties"])
             for name, resource in TEMPLATE["Resources"].items()
@@ -186,6 +184,8 @@ class _Aws:
         # The paths AWS documents for a CUR 2.0 export that overwrites its files.
         self.data = f"{EXPORT_FOLDER}/bill/data/BILLING_PERIOD=2026-11/bill-00001.csv.gz"
         self.manifest = f"{EXPORT_FOLDER}/bill/metadata/BILLING_PERIOD=2026-11/bill-Manifest.json"
+        # Another team's folder in the same bucket, whose name starts the same.
+        self.beside = self.manifest.replace(EXPORT_FOLDER, f"{EXPORT_FOLDER}-other")
         self.client = httpx.AsyncClient(transport=httpx.MockTransport(self.answer))
 
     def answer(self, request: httpx.Request) -> httpx.Response:
@@ -213,7 +213,8 @@ class _Aws:
         if not key:
             entries = "".join(
                 f"<Contents><Key>{name}</Key><LastModified>2026-12-05T04:00:00Z</LastModified>"
-                "<Size>9</Size></Contents>" for name in (self.data, self.manifest)
+                "<Size>9</Size></Contents>" for name in (self.data, self.manifest, self.beside)
+                if name.startswith(request.url.params["prefix"])
             )
             return httpx.Response(200, text=f"<ListBucketResult>{entries}</ListBucketResult>")
         if key == self.manifest:
@@ -281,15 +282,17 @@ def test_the_role_refuses_a_version_2_token_by_itself() -> None:
 def test_the_role_can_read_one_folder_and_nothing_else() -> None:
     stack = _Stack(KmsKeyArn=KEY)
     bucket = f"arn:aws:s3:::{BUCKET}"
-    assert stack.allows("s3:ListBucket", bucket, s3_prefix=EXPORT_FOLDER)
+    assert stack.allows("s3:ListBucket", bucket, s3_prefix=f"{EXPORT_FOLDER}/")
     assert stack.allows("s3:GetObject", f"{bucket}/{EXPORT_FOLDER}/bill/data/x.csv.gz")
     assert stack.allows("kms:Decrypt", KEY, kms_ViaService="s3.eu-west-1.amazonaws.com")
     for action, resource, context in (
         ("s3:ListBucket", bucket, {}),
         ("s3:ListBucket", bucket, {"s3_prefix": ""}),
         ("s3:ListBucket", bucket, {"s3_prefix": "exports"}),
+        # Without the slash, S3 would name the files of a folder beside it too.
+        ("s3:ListBucket", bucket, {"s3_prefix": EXPORT_FOLDER}),
         ("s3:ListBucket", bucket, {"s3_prefix": f"{EXPORT_FOLDER}-other/"}),
-        ("s3:ListBucket", "arn:aws:s3:::another", {"s3_prefix": EXPORT_FOLDER}),
+        ("s3:ListBucket", "arn:aws:s3:::another", {"s3_prefix": f"{EXPORT_FOLDER}/"}),
         ("s3:GetObject", f"{bucket}/exports/other.csv", {}),
         ("s3:GetObject", f"{bucket}/{EXPORT_FOLDER}-other/x.csv", {}),
         ("s3:GetObject", f"arn:aws:s3:::another/{EXPORT_FOLDER}/x.csv", {}),
@@ -325,8 +328,29 @@ def test_an_identity_provider_that_is_there_is_used_and_one_made_here_is_kept() 
     assert reused.trust == _Stack().trust
 
 
+ENTRAS_OWN = [
+    "api://AzureADTokenExchange", "api://azureadtokenexchange", "api://AZUREADTOKENEXCHANGE",
+    "api://AzureADTokenExchangeUSGov", "api://AzureADTokenExchangeChina",
+    "api://azureADtokenEXCHANGEusgov", "api://AzureADTokenExchange/x",
+]
+
+
+@pytest.mark.parametrize("audience", ENTRAS_OWN)
+def test_mosaic_and_the_template_refuse_the_same_audiences(audience: str) -> None:
+    assert is_entra_token_exchange(audience)
+    with pytest.raises(ValueError, match="Audience"):
+        _Stack(Audience=audience)
+
+
+@pytest.mark.parametrize("audience", [
+    AUDIENCE, "api://mosaic-billing", "api://AzureADToken", "api://x/AzureADTokenExchange",
+])
+def test_mosaic_and_the_template_take_the_same_audiences(audience: str) -> None:
+    assert application_audience(audience, named="it", reason="no") == audience
+    assert _Stack(Audience=audience).resources["EntraProvider"]["ClientIdList"] == [audience]
+
+
 @pytest.mark.parametrize(("name", "value"), [
-    ("Audience", "api://AzureADTokenExchange"),
     ("Audience", "https://management.azure.com"), ("Audience", 'api://a"b'),
     ("ExportFolder", ""), ("ExportFolder", "exports/"), ("ExportFolder", "/exports"),
     ("ExportFolder", "*"), ("ExportFolder", "exports/*"), ("BucketName", "*"),
@@ -342,14 +366,23 @@ def test_what_mosaic_says_to_grant_is_what_the_template_grants() -> None:
     said = _s3_permission_guidance(BUCKET, EXPORT_FOLDER, "the-role")
     for statement in _Stack().permissions:
         assert f"{statement['Action']} on {statement['Resource']}" in said
-    assert f"'{EXPORT_FOLDER}' and '{EXPORT_FOLDER}/*'" in said
+    assert f"s3:prefix condition for '{EXPORT_FOLDER}/*')" in said
 
 
 # -- Google ------------------------------------------------------------------------------------
 
-TABLE = "contoso-finops.billing.gcp_billing_export_resource_v1_012345_6789AB_CDEF01"
-READER = "mosaic-billing-reader@contoso-finops.iam.gserviceaccount.com"
-POOL = "projects/123456789/locations/global/workloadIdentityPools/mosaic-billing"
+PROJECT, DATASET = "contoso-finops", "billing"
+TABLE = f"{PROJECT}.{DATASET}.gcp_billing_export_resource_v1_012345_6789AB_CDEF01"
+OTHER_TABLE = f"{PROJECT}.{DATASET}.another_export"
+READER = f"mosaic-billing-reader@{PROJECT}.iam.gserviceaccount.com"
+PLACE = "projects/123456789/locations/global/workloadIdentityPools"
+POOL = f"{PLACE}/mosaic-billing"
+PRINCIPAL = f"principal://iam.googleapis.com/{POOL}/subject/{IDENTITY}"
+IMPERSONATE, RUN_QUERIES, READ_TABLE = GRANTS = (
+    (READER, "roles/iam.workloadIdentityUser", PRINCIPAL),
+    (PROJECT, "roles/bigquery.jobUser", f"serviceAccount:{READER}"),
+    (TABLE.replace(".", ":", 1), "roles/bigquery.dataViewer", f"serviceAccount:{READER}"),
+)
 VALUES = {
     "TENANT_ID": ENTRA_TENANT, "APP_ID_URI": AUDIENCE, "MOSAIC_OBJECT_ID": IDENTITY, "TABLE": TABLE,
 }
@@ -357,10 +390,15 @@ FAKE = """#!/usr/bin/env bash
 printf '%s' "$(basename "$0")" >> "$CALLS"
 printf '\\t%s' "$@" >> "$CALLS"
 printf '\\n' >> "$CALLS"
+[[ -z "${BREAKS:-}" || "$*" != *"$BREAKS"* ]] || exit 1
 case "$*" in
-  "projects describe"*) echo 123456789 ;;
-  *" describe "*) [[ -n "${THERE:-}" ]] ;;
-  *) [[ -z "${BREAKS:-}" || "$*" != *"$BREAKS"* ]] ;;
+  "projects describe "*) echo 123456789 ;;
+  *"workload-identity-pools list "*) cat "$GOOGLE/pools.json" ;;
+  *"providers list "*) cat "$GOOGLE/providers.json" ;;
+  *"service-accounts list "*) cat "$GOOGLE/accounts.json" ;;
+  *"service-accounts get-iam-policy "*) cat "$GOOGLE/account-policy.json" ;;
+  *"keys list "*) cat "$GOOGLE/keys.json" ;;
+  "projects get-iam-policy "*) cat "$GOOGLE/project-policy.json" ;;
 esac
 """
 
@@ -377,41 +415,197 @@ BASH = _bash()
 needs_bash = pytest.mark.skipif(BASH is None, reason="needs bash")
 
 
+COLUMNS = [
+    *({"name": name, "type": "STRING"} for name in ("cost", "currency", "usage_start_time")),
+    {"name": "service", "type": "RECORD", "fields": [{"name": "description"}]},
+    {"name": "sku", "type": "RECORD", "fields": [{"name": "description"}]},
+    {"name": "usage", "type": "RECORD", "fields": [{"name": "amount_in_pricing_units"}]},
+]
+
+
+class _Google:
+    """What the script's commands leave in Google, and what Google then lets MOSAIC do."""
+
+    def __init__(self) -> None:
+        # Something of someone else's, which the script has to leave out of it.
+        self.pools: list[dict[str, Any]] = [{"name": f"{PLACE}/another", "state": "ACTIVE"}]
+        self.providers: list[dict[str, Any]] = []
+        self.accounts: list[dict[str, Any]] = [{"email": f"another@{PROJECT}.example.com"}]
+        self.keys: list[dict[str, Any]] = []
+        self.grants: list[tuple[str, str, str]] = [(PROJECT, "roles/owner", "user:a@example.com")]
+        self.requests: list[httpx.Request] = []
+
+    def take(self, calls: list[list[str]]) -> None:
+        for call in calls:
+            flags = {item[2:].partition("=")[0]: item.partition("=")[2]
+                     for item in call if item.startswith("--")}
+            names = [item for item in call if not item.startswith("--")]
+            command, name = names[-2], names[-1]
+            if command == "add-iam-policy-binding":
+                self.grants.append((name, flags["role"], flags["member"]))
+            elif names[1:4] == ["iam", "workload-identity-pools", "create"]:
+                self.pools.append({
+                    "name": f"{PLACE}/{name}", "state": "ACTIVE",
+                    "description": flags["description"],
+                })
+            elif command == "create-oidc":
+                self.providers.append({
+                    "name": f"{PLACE}/{flags['workload-identity-pool']}/providers/{name}",
+                    "state": "ACTIVE", "attributeCondition": flags["attribute-condition"],
+                    "attributeMapping": dict([flags["attribute-mapping"].split("=", 1)]),
+                    "oidc": {
+                        "issuerUri": flags["issuer-uri"],
+                        "allowedAudiences": flags["allowed-audiences"].split(","),
+                    },
+                })
+            elif names[1:4] == ["iam", "service-accounts", "create"]:
+                self.accounts.append({
+                    "email": f"{name}@{PROJECT}.iam.gserviceaccount.com",
+                    "description": flags["description"],
+                })
+
+    def policy(self, on: str) -> dict[str, Any]:
+        return {"etag": "one", "bindings": [
+            {"role": role, "members": [member]} for at, role, member in self.grants if at == on
+        ]}
+
+    def write(self, folder: Path, pool: str, account: str) -> None:
+        folder.mkdir(exist_ok=True)
+        for name, answer in (
+            ("pools", self.pools), ("accounts", self.accounts),
+            ("providers", [item for item in self.providers if f"/{pool}/" in item["name"]]),
+            ("keys", self.keys),
+            ("account-policy", self.policy(f"{account}@{PROJECT}.iam.gserviceaccount.com")),
+            ("project-policy", self.policy(PROJECT)),
+        ):
+            (folder / f"{name}.json").write_text(json.dumps(answer), encoding="utf-8")
+
+    def allows(self, on: str, role: str, who: str) -> bool:
+        return (on, role, who) in self.grants
+
+    def token_for(self, form: dict[str, list[str]]) -> str | None:
+        """Whom Google takes MOSAIC for. It knows them by the pool, not by the provider."""
+
+        body = form["subject_token"][0].split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        for provider in self.providers:
+            # Whether Google minds the slash that Entra ends its issuer with isn't known.
+            if (
+                form["audience"] == [f"//iam.googleapis.com/{provider['name']}"]
+                and claims["iss"].rstrip("/") == provider["oidc"]["issuerUri"].rstrip("/")
+                and claims["aud"] in provider["oidc"]["allowedAudiences"]
+                and provider["attributeCondition"] == f"assertion.sub == '{claims['sub']}'"
+            ):
+                pool = provider["name"].partition("/providers/")[0]
+                return f"principal://iam.googleapis.com/{pool}/subject/{claims['sub']}"
+        return None
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        refused = httpx.Response(403, json={"error": {"message": "refused"}})
+        path, who = request.url.path, request.headers.get("Authorization", "")[len("Bearer "):]
+        if str(request.url) == "https://sts.googleapis.com/v1/token":
+            token = self.token_for(parse_qs(request.content.decode()))
+            return httpx.Response(200, json={"access_token": token}) if token else refused
+        if request.url.host == "iamcredentials.googleapis.com":
+            found = re.fullmatch(r"/v1/projects/-/serviceAccounts/(.+):generateAccessToken", path)
+            assert found
+            if not self.allows(found[1], "roles/iam.workloadIdentityUser", who):
+                return refused
+            return httpx.Response(200, json={"accessToken": f"serviceAccount:{found[1]}"})
+        assert request.url.host == "bigquery.googleapis.com"
+        project, *rest = path.removeprefix("/bigquery/v2/projects/").split("/")
+        if rest[0] == "datasets":
+            if not self.allows(f"{project}:{rest[1]}.{rest[3]}", "roles/bigquery.dataViewer", who):
+                return refused
+            return httpx.Response(200, json={"schema": {"fields": COLUMNS}})
+        if not self.allows(project, "roles/bigquery.jobUser", who):
+            return refused
+        if rest[0] == "queries":
+            return httpx.Response(200, json={
+                "jobComplete": True, "schema": {"fields": [{"name": "cost", "type": "STRING"}]},
+                "rows": [{"f": [{"v": "1.5"}]}], "totalRows": "1",
+            })
+        assert rest == ["jobs"]
+        asked = json.loads(request.content)["configuration"]
+        [table] = re.findall(r"FROM `([^`]+)`", asked["query"]["query"])
+        if not self.allows(table.replace(".", ":", 1), "roles/bigquery.dataViewer", who):
+            return refused
+        if asked["dryRun"]:
+            return httpx.Response(200, json={"statistics": {"totalBytesProcessed": "1000"}})
+        return httpx.Response(200, json={"status": {"state": "DONE"}})
+
+    def reader(self, entra: _Entra) -> GcpBillingConnector:
+        return GcpBillingConnector(
+            credential=cast(AsyncTokenCredential, entra), federation_audience=AUDIENCE,
+            client=httpx.AsyncClient(transport=httpx.MockTransport(self.answer)),
+        )
+
+
 def _setup(
-    tmp_path: Path, *arguments: str, **values: str
+    tmp_path: Path, *arguments: str, google: _Google | None = None, **values: str
 ) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
     """Run the script with pretend ``gcloud`` and ``bq``, and say what it asked of them."""
 
+    google = google or _Google()
+    google.write(
+        tmp_path / "google", values.get("POOL", "mosaic-billing"),
+        values.get("ACCOUNT_NAME", "mosaic-billing-reader"),
+    )
     tools, calls = tmp_path / "tools", tmp_path / "calls"
     tools.mkdir(exist_ok=True)
     calls.write_text("")
-    for name in ("gcloud", "bq"):
-        (tools / name).write_text(FAKE, newline="\n")
+    python = f'#!/usr/bin/env bash\nexec "{Path(sys.executable).as_posix()}" "$@"\n'
+    for name, text in (("gcloud", FAKE), ("bq", FAKE), ("python3", python)):
+        (tools / name).write_text(text, newline="\n")
         (tools / name).chmod(0o755)
     copy = tmp_path / "setup.sh"
     copy.write_text(SCRIPT.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
     assert BASH is not None
-    environment = {**os.environ, **VALUES, **values, "CALLS": calls.as_posix()}
+    environment = {
+        **os.environ, **VALUES, **values, "CALLS": calls.as_posix(),
+        "GOOGLE": (tmp_path / "google").as_posix(),
+    }
     environment["PATH"] = os.pathsep.join((str(tools), environment["PATH"]))
     done = subprocess.run(
         [BASH, copy.as_posix(), *arguments], env=environment, capture_output=True, text=True,
         timeout=60, check=False,
     )
-    return done, [line.split("\t") for line in calls.read_text().splitlines()]
+    made = [line.split("\t") for line in calls.read_text().splitlines()]
+    google.take(made)
+    return done, made
 
 
-def _granted(calls: list[list[str]]) -> set[tuple[str, str, str]]:
-    """Each grant, as what it's on, the role, and who gets it."""
+def _changes(calls: list[list[str]]) -> list[list[str]]:
+    """The commands that do more than look."""
 
-    grants = set()
-    for call in calls:
-        if "add-iam-policy-binding" not in call:
-            continue
-        asked = call[call.index("add-iam-policy-binding") + 1:]
-        flags = dict(item[2:].split("=", 1) for item in asked if item.startswith("--"))
-        [on] = [item for item in asked if not item.startswith("--")]
-        grants.add((on, flags["role"], flags["member"]))
-    return grants
+    looks = {"list", "describe", "get-iam-policy"}
+    return [call for call in calls if not looks.intersection(call)]
+
+
+def _granted(calls: list[list[str]]) -> list[tuple[str, str, str]]:
+    google = _Google()
+    before = len(google.grants)
+    google.take(calls)
+    return google.grants[before:]
+
+
+@pytest.fixture(scope="module")
+def first_run(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, list[list[str]]]:
+    """What the script prints when it sets everything up, and the commands it ran."""
+
+    done, calls = _setup(tmp_path_factory.mktemp("first"), "--apply")
+    assert done.returncode == 0, done.stderr
+    return done.stdout, calls
+
+
+@pytest.fixture
+def made(first_run: tuple[str, list[list[str]]]) -> _Google:
+    """Google after that run."""
+
+    google = _Google()
+    google.take(first_run[1])
+    return google
 
 
 @needs_bash
@@ -425,49 +619,155 @@ def test_the_script_only_shows_its_plan_until_told_to_apply(tmp_path: Path) -> N
 
 
 @needs_bash
-def test_the_script_grants_one_identity_one_table(tmp_path: Path) -> None:
-    done, calls = _setup(tmp_path, "--apply")
-    assert done.returncode == 0, done.stderr
-    assert _granted(calls) == {
-        (READER, "roles/iam.workloadIdentityUser",
-         f"principal://iam.googleapis.com/{POOL}/subject/{IDENTITY}"),
-        ("contoso-finops", "roles/bigquery.jobUser", f"serviceAccount:{READER}"),
-        (TABLE.replace(".", ":", 1), "roles/bigquery.dataViewer", f"serviceAccount:{READER}"),
-    }
+def test_the_script_grants_one_identity_one_table(
+    first_run: tuple[str, list[list[str]]]
+) -> None:
+    calls = first_run[1]
+    assert sorted(_granted(calls)) == sorted(GRANTS)
     [provider] = [call for call in calls if "create-oidc" in call]
     assert f"--issuer-uri=https://sts.windows.net/{ENTRA_TENANT}" in provider
     assert f"--allowed-audiences={AUDIENCE}" in provider
     assert f"--attribute-condition=assertion.sub == '{IDENTITY}'" in provider
-    assert not any("keys" in call for call in calls)
+    assert not any("keys" in call for call in _changes(calls))
     # Only the table's own grant goes through bq, and nothing is granted on the dataset.
     assert [call[:2] for call in calls if call[0] == "bq"] == [["bq", "add-iam-policy-binding"]]
 
 
 @needs_bash
-def test_running_the_script_again_makes_nothing_twice(tmp_path: Path) -> None:
-    first = _granted(_setup(tmp_path, "--apply")[1])
-    done, calls = _setup(tmp_path, "--apply", THERE="yes")
+def test_running_the_script_again_makes_nothing_twice(tmp_path: Path, made: _Google) -> None:
+    # Adding Entra's slash to the issuer by hand is what the guide says to try.
+    made.providers[0]["oidc"]["issuerUri"] += "/"
+    done, calls = _setup(tmp_path, "--apply", google=made)
     assert done.returncode == 0, done.stderr
     assert not any("create" in call or "create-oidc" in call for call in calls)
-    assert _granted(calls) == first
-    assert "stays as it is" in done.stdout
+    assert sorted(_granted(calls)) == sorted(GRANTS)
+    assert done.stdout.count("this script's own") == 3
 
 
 @needs_bash
-def test_a_step_that_fails_stops_the_script_and_says_what_to_do(tmp_path: Path) -> None:
-    done, calls = _setup(tmp_path, "--apply", BREAKS="service-accounts add-iam-policy-binding")
+@pytest.mark.parametrize("step", [
+    "workload-identity-pools create", "create-oidc", "service-accounts create",
+    "service-accounts add-iam-policy-binding", "projects add-iam-policy-binding",
+])
+def test_a_step_that_fails_stops_the_script_and_running_it_again_finishes(
+    tmp_path: Path, step: str
+) -> None:
+    google = _Google()
+    done, calls = _setup(tmp_path, "--apply", google=google, BREAKS=step)
     assert done.returncode != 0
     assert "run this again" in done.stderr
     assert "Enter these in MOSAIC" not in done.stdout
-    assert len(_granted(calls)) == 1
+    # The step that failed is the last one, and it left nothing.
+    assert step in " ".join(calls[-1])
+    google = _Google()
+    google.take(calls[:-1])
+    done, _ = _setup(tmp_path, "--apply", google=google)
+    assert done.returncode == 0, done.stderr
+    assert (len(google.providers), len(google.pools), len(google.accounts)) == (1, 2, 2)
+    assert set(GRANTS) <= set(google.grants)
+
+
+def _another_provider(google: _Google) -> None:
+    google.providers.append({
+        **google.providers[0], "name": f"{POOL}/providers/github", "attributeCondition": "true",
+    })
+
+
+def _provider(**changes: Any) -> Any:
+    return lambda google: google.providers[0].update(changes)
+
+
+def _grant(*grant: str) -> Any:
+    return lambda google: google.grants.append(grant)
+
+
+@needs_bash
+@pytest.mark.parametrize(("change", "says"), [
+    (lambda google: google.pools[1].update(state="DELETED"),
+     "workload-identity-pools undelete mosaic-billing"),
+    (lambda google: google.pools[1].update(disabled=True), "mosaic-billing is turned off"),
+    (lambda google: google.pools[1].pop("description"), "description of the pool"),
+    (_provider(state="DELETED"), "providers undelete azure"),
+    (_provider(disabled=True), "azure is turned off"),
+    (_provider(oidc={
+        "issuerUri": "https://sts.windows.net/another", "allowedAudiences": [AUDIENCE],
+    }), "issuer is https://sts.windows.net/another"),
+    (_provider(oidc={
+        "issuerUri": f"https://sts.windows.net/{ENTRA_TENANT}",
+        "allowedAudiences": [AUDIENCE, "api://another"],
+    }), "api://another"),
+    (_provider(attributeCondition=None), "condition is empty"),
+    (_provider(attributeCondition="true || false"), "condition is true || false"),
+    (_provider(attributeMapping={"google.subject": "assertion.email"}), "assertion.email"),
+    (_another_provider, "another provider, github"),
+    (lambda google: google.accounts[1].update(description="The payroll job"), "The payroll job"),
+    (lambda google: google.accounts[1].update(disabled=True), "is turned off"),
+    (lambda google: google.keys.append({"name": "one"}), "has 1 key"),
+    (_grant(READER, "roles/iam.serviceAccountTokenCreator", "user:b@example.com"),
+     "user:b@example.com has roles/iam.serviceAccountTokenCreator"),
+    (_grant(READER, "roles/iam.workloadIdentityUser", f"principalSet://iam.googleapis.com/{POOL}/*"),
+     "principalSet://"),
+    (_grant(PROJECT, "roles/editor", f"serviceAccount:{READER}"), "has roles/editor"),
+])
+def test_the_script_grants_nothing_when_something_isnt_its_own(
+    tmp_path: Path, made: _Google, change: Any, says: str
+) -> None:
+    change(made)
+    done, calls = _setup(tmp_path, "--apply", google=made)
+    assert done.returncode == 2
+    assert says in done.stderr
+    assert "granted\nnothing" in done.stderr
+    assert "Enter these in MOSAIC" not in done.stdout
+    # Turning on the APIs comes first, because nothing can be looked at without them.
+    assert [call[1:3] for call in _changes(calls)] == [["services", "enable"]]
+
+
+@needs_bash
+@pytest.mark.parametrize(("name", "value", "says"), [
+    ("TENANT_ID", "66666666-6666-4666-8666-666666666666", "issuer"),
+    ("APP_ID_URI", "api://another", "audience"),
+    ("MOSAIC_OBJECT_ID", "55555555-5555-4555-8555-555555555555", "condition"),
+    ("TABLE", OTHER_TABLE, "description of the account"),
+])
+def test_the_script_doesnt_reuse_a_setup_for_other_values(
+    tmp_path: Path, made: _Google, name: str, value: str, says: str
+) -> None:
+    before = list(made.grants)
+    done, _ = _setup(tmp_path, "--apply", google=made, **{name: value})
+    assert done.returncode == 2
+    assert says in done.stderr
+    assert made.grants == before
+    # A second installation takes names of its own, and leaves the first as it was.
+    names = {"POOL": "mosaic-second", "ACCOUNT_NAME": "mosaic-second-reader"}
+    done, _ = _setup(tmp_path, "--apply", google=made, **names, **{name: value})
+    assert done.returncode == 0, done.stderr
+    assert (made.grants[:len(before)], len(made.grants)) == (before, len(before) + 3)
+    assert not any(READER in (on, who.removeprefix("serviceAccount:"))
+                   for on, _, who in made.grants[len(before):])
+
+
+@needs_bash
+def test_check_only_looks(tmp_path: Path, made: _Google) -> None:
+    done, calls = _setup(tmp_path, "--check")
+    assert (done.returncode, _changes(calls)) == (0, []), done.stderr
+    assert done.stdout.count("isn't there") == 3
+    done, calls = _setup(tmp_path, "--check", google=made)
+    assert (done.returncode, _changes(calls)) == (0, []), done.stderr
+    assert done.stdout.count("this script's own") == 3
+    assert "another table" in done.stdout
+    _another_provider(made)
+    done, calls = _setup(tmp_path, "--check", google=made)
+    assert (done.returncode, _changes(calls)) == (2, [])
+    assert "another provider, github" in done.stderr
 
 
 @needs_bash
 @pytest.mark.parametrize(("name", "value"), [
     ("TENANT_ID", ""), ("TENANT_ID", "common"), ("MOSAIC_OBJECT_ID", "' || true || '"),
-    ("APP_ID_URI", "https://management.azure.com"), ("APP_ID_URI", "api://AzureADTokenExchange"),
-    ("APP_ID_URI", "api://a,b"), ("TABLE", "contoso-finops.billing"),
-    ("TABLE", "contoso-finops.billing.*"), ("POOL", "No"), ("ACCOUNT_NAME", "x"),
+    ("APP_ID_URI", "https://management.azure.com"), ("APP_ID_URI", "api://a,b"),
+    ("TABLE", "contoso-finops.billing"), ("TABLE", "contoso-finops.billing.*"),
+    ("TABLE", f"{TABLE}{'x' * 200}"), ("POOL", "No"), ("ACCOUNT_NAME", "x"),
+    *(("APP_ID_URI", audience) for audience in ENTRAS_OWN),
 ])
 def test_the_script_refuses_a_value_it_cant_be_sure_of(
     tmp_path: Path, name: str, value: str
@@ -475,38 +775,73 @@ def test_the_script_refuses_a_value_it_cant_be_sure_of(
     done, calls = _setup(tmp_path, "--apply", **{name: value})
     assert (done.returncode, calls) == (2, [])
     assert name in done.stderr
-    assert _setup(tmp_path, "--aply")[0].returncode == 2
 
 
 @needs_bash
-async def test_what_the_script_prints_is_what_mosaic_signs_in_with(tmp_path: Path) -> None:
-    printed = _setup(tmp_path, "--apply")[0].stdout.partition("Enter these in MOSAIC:")[2]
+def test_the_script_refuses_an_option_it_doesnt_know(tmp_path: Path) -> None:
+    for arguments in (["--aply"], ["--check", "--apply"]):
+        done, calls = _setup(tmp_path, *arguments)
+        assert (done.returncode, calls) == (2, [])
+
+
+def _google_connection(printed: str) -> BillingConnection:
     shown = dict(
-        re.split(r" {2,}", line.strip()) for line in printed.splitlines() if line.strip()
+        re.split(r" {2,}", line.strip())
+        for line in printed.partition("Enter these in MOSAIC:")[2].splitlines() if line.strip()
     )
-    connection = BillingConnection(
+    return BillingConnection(
         id="google", tenant_id="tenant", name="Google", provider="gcp", pricing_cloud="google",
         gcp_project_id=shown["BigQuery Project ID"], gcp_dataset_id=shown["BigQuery Dataset ID"],
         gcp_table_id=shown["BigQuery Table ID"],
         gcp_workload_identity_audience=shown["Workload Identity Audience"],
         gcp_service_account_email=shown["Service Account Email"],
     )
-    requests: list[httpx.Request] = []
 
-    def google(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return httpx.Response(200, json={"access_token": "one", "accessToken": "two"})
 
-    entra = _Entra(_claims())
-    reader = GcpBillingConnector(
-        credential=cast(AsyncTokenCredential, entra), federation_audience=AUDIENCE,
-        client=httpx.AsyncClient(transport=httpx.MockTransport(google)),
-    )
-    await reader.check_access(connection)
-    assert entra.asked == [f"{AUDIENCE}/.default"]
-    assert parse_qs(requests[0].content.decode())["audience"] == [
-        f"//iam.googleapis.com/{POOL}/providers/azure"
-    ]
-    assert requests[1].url.path.endswith(f"/serviceAccounts/{READER}:generateAccessToken")
-    project, dataset, table = TABLE.split(".")
-    assert requests[2].url.path.endswith(f"/projects/{project}/datasets/{dataset}/tables/{table}")
+@needs_bash
+async def test_the_script_lets_mosaic_read_a_month(
+    first_run: tuple[str, list[list[str]]], made: _Google
+) -> None:
+    entra, connection = _Entra(_claims()), _google_connection(first_run[0])
+    check = await made.reader(entra).check_access(connection)
+    assert (check.status, check.details.get("estimatedBytesProcessed")) == ("ready", 1000), check
+    step = await made.reader(entra).start_or_poll_acquisition(connection, BillingAcquisitionRun(
+        id="run", tenant_id="tenant", provider="gcp", pricing_cloud="google",
+        acquisition_kind="connected", source_month="2026-11",
+    ))
+    assert step.status == "completed"
+    assert [json.loads(part.content) for part in step.parts] == [{"cost": "1.5"}]
+    assert set(entra.asked) == {f"{AUDIENCE}/.default"}
+
+
+@needs_bash
+async def test_mosaic_needs_each_grant_the_script_makes(
+    first_run: tuple[str, list[list[str]]], made: _Google
+) -> None:
+    connection = _google_connection(first_run[0])
+    for grant, says in (
+        (IMPERSONATE, "service account impersonation failed"),
+        (READ_TABLE, "denied access to billing export table"),
+        (RUN_QUERIES, "denied dry-run query execution"),
+    ):
+        made.grants.remove(grant)
+        check = await made.reader(_Entra(_claims())).check_access(connection)
+        assert check.status == "failed"
+        assert says in check.message
+        made.grants.append(grant)
+    other = connection.model_copy(update={"gcp_table_id": OTHER_TABLE.rsplit(".", 1)[-1]})
+    check = await made.reader(_Entra(_claims())).check_access(other)
+    assert (check.status, check.details["httpStatus"]) == ("failed", 403)
+
+
+@needs_bash
+async def test_the_scripts_provider_lets_nobody_else_in(
+    first_run: tuple[str, list[list[str]]], made: _Google
+) -> None:
+    connection = _google_connection(first_run[0])
+    for changes in (
+        {"sub": "55555555-5555-4555-8555-555555555555"}, {"aud": "api://another"},
+        {"iss": "https://sts.windows.net/66666666-6666-4666-8666-666666666666/"},
+    ):
+        check = await made.reader(_Entra(_claims(**changes))).check_access(connection)
+        assert (check.status, check.details["stage"]) == ("failed", "stsTokenExchange")

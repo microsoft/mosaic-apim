@@ -410,8 +410,8 @@ Government and commercial AWS or Google. Check that your rules allow it. It hasn
   AWS says its Cost and Usage Report covers both. So connect a report from the standard account, or
   import one from it, for a Bedrock endpoint in GovCloud. A connection to the GovCloud account isn't
   tested.
-- Restrict the role to `s3:ListBucket` on the one bucket, for the prefix itself and what's under it
-  (`s3:prefix` of `<prefix>` and `<prefix>/*`),
+- Restrict the role to `s3:ListBucket` on the one bucket, for what's under the prefix
+  (`StringLike` with `s3:prefix` of `<prefix>/*`; MOSAIC lists `<prefix>/`),
   and `s3:GetObject` on that prefix's manifest/report objects. Add only the necessary
   `kms:Decrypt` permission if the export is KMS-encrypted. No Bedrock invocation, Cost Explorer,
   export creation, or S3 write permission is needed.

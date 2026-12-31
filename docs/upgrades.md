@@ -440,6 +440,7 @@ uploads and Azure connections aren't affected.
 | AWS, without a stored credential, and with **OIDC Audience** empty or set to `api://AzureADTokenExchange` | Stops fetching |
 | AWS, without a stored credential, and with an **OIDC Audience** that doesn't start with `api://`, such as an application ID alone or an `https://` address | Stops fetching. It has to be an application ID URI now, like the setting |
 | AWS, without a stored credential, with an app registration that gives version 2 tokens | Stops fetching. AWS doesn't compare their audience. If Google uses the same registration, [make a separate one for AWS](billing-access-setup.md#1-register-an-application-in-microsoft-entra-id) |
+| AWS, with a role that may list the prefix alone, `<prefix>`, and not what's under it, `<prefix>/*` | Stops fetching. MOSAIC now lists `<prefix>/`, so that a folder whose name only starts the same is left out. Allow `<prefix>/*` in the role's `s3:prefix` condition |
 | Google, without a stored credential, or with a stored `external_account` file that has no `subject_token` in it | Stops with a new message. This sign-in couldn't work before either |
 | Google, with a stored file that names a sign-in address other than Google's standard one, or another service account than the connection | Refused |
 | Any other | Works as before |
@@ -471,8 +472,8 @@ A connection with an old value still loads, and you can still rename it or turn 
 refuses the value only when it signs in, and when someone saves a new one of that kind.
 
 MOSAIC stores nothing new for this, so going back to an earlier version needs no cleanup. An earlier version
-asks for `api://AzureADTokenExchange` again wherever **OIDC Audience** is empty, so keep that one in AWS for
-as long as you may go back.
+asks for `api://AzureADTokenExchange` again wherever **OIDC Audience** is empty, and lists `<prefix>` without the slash.
+So keep both in AWS for as long as you may go back.
 
 ### Name the audience for renewing Bedrock keys
 

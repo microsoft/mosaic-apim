@@ -567,7 +567,7 @@ def _is_expired_token_response(status_code: int, error_code: str, error_message:
 
 def _s3_permission_guidance(bucket: str, prefix: str, role_arn: str) -> str:
     object_arn = f"arn:aws:s3:::{bucket}/{prefix}/*" if prefix else f"arn:aws:s3:::{bucket}/*"
-    prefix_cond = f" (with s3:prefix condition for '{prefix}' and '{prefix}/*')" if prefix else ""
+    prefix_cond = f" (with s3:prefix condition for '{prefix}/*')" if prefix else ""
     return (
         f"Verify that IAM role {role_arn} trusts MOSAIC's OIDC identity for "
         f"sts:AssumeRoleWithWebIdentity and grants read-only S3 permissions: "
@@ -1058,7 +1058,8 @@ class AwsBillingConnector(BillingConnector):
                 "max-keys": str(max_keys),
             }
             if prefix:
-                params["prefix"] = prefix
+                # With the slash, S3 leaves out a folder whose name only starts the same.
+                params["prefix"] = f"{prefix}/"
             if continuation_token:
                 params["continuation-token"] = continuation_token
 

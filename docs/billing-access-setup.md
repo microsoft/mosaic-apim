@@ -48,15 +48,20 @@ or OpenAI doesn't, because those need version 2 tokens.
 issuer and the audience of its tokens, so every provider that trusts them now would refuse the next sign-in. If that's
 Google, MOSAIC's next fetch fails. Instead:
 
-- make a separate version 1 registration for AWS, and enter its application ID URI as **OIDC Audience** on the AWS
-  connection. It wins over the setting, which Google goes on using; or
-- first let Google's provider accept the version 1 issuer and audience too. A provider has one issuer, so add a second
-  provider to the pool, and point the Google connection at it. Then change the registration. Azure can go on giving the
-  old kind of token for up to a day, so fetch nothing until **Check access** passes.
+- **Make a separate version 1 registration for AWS** (easiest). **Leave `MOSAIC_BILLING_FEDERATION_AUDIENCE` as it is,**
+  because Google goes on using it. Use the new application ID URI in two places only: as `Audience` in the
+  [AWS stack](#give-mosaic-access), and as **OIDC Audience** on the AWS connection, where it wins over the setting.
+- **Or move Google to version 1 first.** Run [the Google script](#give-mosaic-access-1) with a `POOL` and an
+  `ACCOUNT_NAME` of its own, change the registration to version 1, and enter what the script printed on the Google
+  connection. Azure can go on giving the old kind of token for up to a day, so fetch nothing until **Check access**
+  passes. Then undo the old setup.
 
 ## 2. Tell MOSAIC about it
 
-Set `MOSAIC_BILLING_FEDERATION_AUDIENCE` on MOSAIC's API to the application ID URI:
+**Skip the setting if you just made a separate registration for AWS and Google already works.** Changing it would break
+Google's next fetch. You still need the two IDs at the end of this step.
+
+Otherwise, set `MOSAIC_BILLING_FEDERATION_AUDIENCE` on MOSAIC's API to the application ID URI:
 
 - **azd:** run `azd env set MOSAIC_BILLING_FEDERATION_AUDIENCE api://<application ID>`, then provision.
 - **Terraform:** set `billing_federation_audience`, then plan and apply.
@@ -87,7 +92,7 @@ In the AWS account that pays the bill, open **Billing and Cost Management** > **
 | Time granularity | **Daily**, or **Monthly** for a large account |
 | Compression and format | **gzip – text/csv**, or **Parquet**. MOSAIC can't read zip |
 | File versioning | **Overwrite existing data export file** |
-| S3 bucket and prefix | A folder used for nothing else, such as `billing/mosaic`. Don't pick one whose name starts another folder's name: MOSAIC could then see the names of the files in both |
+| S3 bucket and prefix | A folder used for nothing else, such as `billing/mosaic` |
 | Export name | Any name. You enter it in MOSAIC too |
 
 AWS refreshes the export at least once a day. Its guide doesn't say whether a new export has earlier months, so
@@ -123,6 +128,8 @@ aws cloudformation deploy \
 
 That only prepares the change, so you can read it. To make it, run the same without `--no-execute-changeset`.
 
+- **`Audience`** is what MOSAIC signs in to AWS with: the value of `MOSAIC_BILLING_FEDERATION_AUDIENCE`, or the separate
+  registration's URI if you made one for AWS.
 - **If the export is encrypted with a KMS key of your own,** add `KmsKeyArn=<key ARN>`. MOSAIC may then use the key to
   read files from S3, and for nothing else.
 - **If the account already has an identity provider for your tenant,** AWS refuses a second one. That's so if MOSAIC
@@ -149,7 +156,8 @@ Go to **Pricing** > **Billing data** > **New billing connection** and choose AWS
 | S3 Prefix | The folder, as you gave it to the template |
 | Export name | The export's name |
 | AWS Region | The bucket's region |
-| OIDC Audience, External ID and the credential | Leave empty |
+| OIDC Audience | Leave empty. If you made a separate registration for AWS, enter its application ID URI, the same as the stack's `Audience` |
+| External ID and the credential | Leave empty |
 
 Then go to [Check it](#check-it-and-choose-a-day).
 
@@ -181,10 +189,21 @@ TABLE=<project>.<dataset>.<table> \
 bash setup.sh
 ```
 
-That only shows what it would do. To do it, run the same with `bash setup.sh --apply`. If a step fails, run it again:
-it keeps what's there. At the end it prints what to enter in MOSAIC.
+That only shows what it would do. To do it, run the same with `bash setup.sh --apply`. At the end it prints what to enter
+in MOSAIC. If a step fails, run it again: it goes on from what it made.
 
-For a second MOSAIC installation in the same project, add `POOL=<another name>` and `ACCOUNT_NAME=<another name>`.
+**What it makes is for one table and one MOSAIC installation.** Before it grants anything, it looks at the pool, the
+provider and the service account. If one is deleted or turned off, is for another tenant, audience, identity or table,
+or has been given anything the script didn't give it, the script says what it found and grants nothing. Then:
+
+- **For a second installation or another table,** add `POOL=<another name>` and `ACCOUNT_NAME=<another name>`.
+- **For a pool or a provider you deleted,** use another name, or bring it back with the command it prints. Google keeps
+  the name for about 30 days.
+
+Don't add another provider to the pool, or give the account anything else. Google knows an identity by the pool and not
+by the provider, so [it advises one provider in each
+pool](https://docs.cloud.google.com/iam/docs/best-practices-for-using-workload-identity-federation). To look at any time
+without changing anything, run `bash setup.sh --check` with the same values.
 
 ### Connect it in MOSAIC
 
@@ -221,9 +240,10 @@ you. Check that your rules allow it. It hasn't been tested from there.
 | Microsoft Entra gave MOSAIC no token | The application is listed under **Enterprise applications** |
 | Microsoft Entra gave MOSAIC a version 2 token | The manifest, in [step 1](#1-register-an-application-in-microsoft-entra-id) |
 | AWS `InvalidIdentityToken` | The account has an identity provider for your tenant, with the `/` at the end, and it lists your audience |
-| AWS `AccessDenied` at sign-in | The object ID and the audience in the stack's parameters |
+| AWS `AccessDenied` at sign-in | The object ID and the audience in the stack's parameters. The audience is the connection's **OIDC Audience** if it has one, and otherwise the setting |
 | AWS `AccessDenied` for S3 | The bucket and the folder match in the export, the stack and MOSAIC. With a KMS key, the key's own policy allows the role |
 | Google's token exchange failed | The tenant ID, the audience and the object ID that you gave the script. Google needs the issuer to match the token exactly, and Entra can write it with a `/` at the end. If so, add the `/` to the provider's issuer |
+| `setup.sh` granted nothing | What it lists. [Give MOSAIC access](#give-mosaic-access-1) says what to do about each |
 | Google service account impersonation failed | The script finished, and a minute has passed |
 | BigQuery denied access | The table's name, and the project in **BigQuery Project ID** |
 | BigQuery's query exceeds `maximumBytesBilled` | The connection's own limit, which you can raise. Google charges by what a query reads |
@@ -237,7 +257,27 @@ First delete the connection in MOSAIC. Then:
 because another role may use it, such as one that renews a Bedrock key. If none does, delete it in IAM. The export and
 its files stay until you delete them.
 
-**Google.** Run these in Cloud Shell, with the names that the script used:
+**Google.** First check that nothing else uses what you're about to delete. In Cloud Shell, run the script with `--check`
+and the values you set it up with, including `POOL` and `ACCOUNT_NAME` if you gave them:
+
+```bash
+TENANT_ID=<tenant ID> APP_ID_URI=api://<application ID> MOSAIC_OBJECT_ID=<object ID of MOSAIC's API> \
+TABLE=<project>.<dataset>.<table> bash setup.sh --check
+```
+
+It has to say of the pool, the provider and the account that each is **this script's own, with nothing added**. It can't
+see what the account was given on another table or in another project, so ask whoever manages those.
+
+Then stop MOSAIC. This removes one permission, MOSAIC's own, so it's safe even if something else uses the account:
+
+```bash
+gcloud iam service-accounts remove-iam-policy-binding mosaic-billing-reader@<project>.iam.gserviceaccount.com \
+  --project=<project> --condition=None --role=roles/iam.workloadIdentityUser \
+  --member="principal://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/mosaic-billing/subject/<object ID of MOSAIC's API>"
+```
+
+**Go on only if the check passed and nobody else uses the account or the pool.** Otherwise leave the rest, because removing
+it would stop them too:
 
 ```bash
 bq remove-iam-policy-binding --table=true \
@@ -245,23 +285,26 @@ bq remove-iam-policy-binding --table=true \
   --role=roles/bigquery.dataViewer <project>:<dataset>.<table>
 gcloud projects remove-iam-policy-binding <project> --condition=None --role=roles/bigquery.jobUser \
   --member="serviceAccount:mosaic-billing-reader@<project>.iam.gserviceaccount.com"
-gcloud iam service-accounts delete mosaic-billing-reader@<project>.iam.gserviceaccount.com
+gcloud iam service-accounts delete mosaic-billing-reader@<project>.iam.gserviceaccount.com --project=<project>
 gcloud iam workload-identity-pools delete mosaic-billing --project=<project> --location=global
 ```
 
-**Microsoft Entra ID.** Delete the application if nothing else uses it, and clear
-`MOSAIC_BILLING_FEDERATION_AUDIENCE`. Renewing Bedrock keys may use the same application.
+**Microsoft Entra ID.** Clear `MOSAIC_BILLING_FEDERATION_AUDIENCE` unless the other cloud's connection still uses it.
+Delete the application if nothing else uses it. Renewing Bedrock keys may.
 
 ## Where this comes from
 
-Read on 29 December 2026:
+Read on 29 and 31 December 2026:
 
 - AWS: [creating an export](https://docs.aws.amazon.com/cur/latest/userguide/dataexports-create-standard.html),
   [where it's delivered](https://docs.aws.amazon.com/cur/latest/userguide/dataexports-export-delivery.html),
   [its query](https://docs.aws.amazon.com/cur/latest/userguide/dataexports-data-query.html), and the
   [identity provider](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-iam-oidcprovider.html)
   and [role](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-iam-role.html) in
-  CloudFormation.
+  CloudFormation, [its patterns](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-regexes.html), and
+  [access to one folder](https://docs.aws.amazon.com/AmazonS3/latest/userguide/walkthrough1.html).
 - Google: [signing in from Azure](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-other-clouds),
+  [pools](https://docs.cloud.google.com/iam/docs/reference/rest/v1/projects.locations.workloadIdentityPools) and
+  [one provider in each](https://docs.cloud.google.com/iam/docs/best-practices-for-using-workload-identity-federation),
   [exporting the bill](https://docs.cloud.google.com/billing/docs/how-to/export-data-bigquery) and
   [access to one table](https://docs.cloud.google.com/bigquery/docs/control-access-to-resources-iam).

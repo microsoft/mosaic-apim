@@ -17,9 +17,14 @@ Parameters:
     ConstraintDescription: Enter the object ID in lowercase. It isn't the application ID.
   Audience:
     Type: String
-    Description: The application ID URI in MOSAIC's MOSAIC_BILLING_FEDERATION_AUDIENCE setting, such as api://<application ID>.
-    AllowedPattern: "^api://[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$"
-    ConstraintDescription: Enter the application ID URI of an app registration made for this.
+    Description: >-
+      The application ID URI that MOSAIC signs in to AWS with, such as api://<application ID>. That's OIDC Audience on
+      the AWS connection if you enter one there, and otherwise MOSAIC_BILLING_FEDERATION_AUDIENCE.
+    # Entra's own token-exchange audience is refused here as in MOSAIC: in any case, with any suffix.
+    AllowedPattern: "^api://(?!(?i:AzureADTokenExchange))[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$"
+    ConstraintDescription: >-
+      Enter the application ID URI of an app registration made for this. MOSAIC refuses Entra's own token-exchange
+      audience.
   BucketName:
     Type: String
     Description: The S3 bucket the export is delivered to. Create the stack in the account that owns it.
@@ -44,12 +49,6 @@ Parameters:
     Default: mosaic-billing-reader
     Description: The name of the role. Never use the role that renews a Bedrock key.
     AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,64}$"
-
-Rules:
-  AudienceIsNotEntrasOwn:
-    Assertions:
-      - Assert: !Not [!Equals [!Ref Audience, "api://AzureADTokenExchange"]]
-        AssertDescription: This is Entra's own token-exchange audience, which MOSAIC refuses. Use an app registration's.
 
 Conditions:
   MakesProvider: !Equals [!Ref ExistingProviderArn, ""]
@@ -106,9 +105,7 @@ Resources:
                 Resource: !Sub "arn:${AWS::Partition}:s3:::${BucketName}"
                 Condition:
                   StringLike:
-                    s3:prefix:
-                      - !Ref ExportFolder
-                      - !Sub "${ExportFolder}/*"
+                    s3:prefix: !Sub "${ExportFolder}/*"
               - Sid: ReadItsFiles
                 Effect: Allow
                 Action: s3:GetObject
