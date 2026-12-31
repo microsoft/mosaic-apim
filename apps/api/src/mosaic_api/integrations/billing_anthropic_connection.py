@@ -88,8 +88,10 @@ _REPORT_HINTS = {
 @dataclass(frozen=True)
 class _SignedIn:
     token: str = field(repr=False)
-    # Both None when Anthropic didn't say.
+    # Whether Anthropic said a scope, and what of it is fit to show, which can be nothing.
+    scope_said: bool
     scope: str | None
+    # None when Anthropic didn't say.
     lifetime_seconds: int | None
     asked_at: float
 
@@ -142,7 +144,7 @@ class AnthropicBillingConnector:
             raise _took_too_long(self._check_seconds) from None
         lifetime = signed_in.lifetime_seconds
         warnings = [] if found else [reports_nothing(month)]
-        if signed_in.scope is None:
+        if not signed_in.scope_said:
             warnings.append("Anthropic didn't say which scope the token has.")
         if lifetime is not None and lifetime > _LONG_TOKEN_SECONDS:
             warnings.append(
@@ -316,7 +318,7 @@ def _signed_in(reply: httpx.Response, asked_at: float) -> _SignedIn:
         raise UpstreamError(f"The rule {gives}. {_REPORT_HINTS[403]}")
     lasts = said.get("expires_in")
     known = isinstance(lasts, int) and not isinstance(lasts, bool) and lasts > 0
-    return _SignedIn(token, shown, lasts if known else None, asked_at)
+    return _SignedIn(token, bool(scope), shown, lasts if known else None, asked_at)
 
 
 def _fit_to_show(scopes: list[str], token: str) -> str | None:

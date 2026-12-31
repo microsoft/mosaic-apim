@@ -368,6 +368,17 @@ async def test_a_scope_anthropic_leaves_out_is_a_warning(
     assert result.warnings == ["Anthropic didn't say which scope the token has."]
 
 
+@pytest.mark.parametrize("token", ["admin", "org:admin"])
+async def test_a_scope_that_cannot_be_shown_was_still_said(
+    world: World, monkeypatch: pytest.MonkeyPatch, token: str
+) -> None:
+    # The one the reports take.
+    monkeypatch.setattr("test_anthropic_billing.TOKEN", token)
+    world.anthropic.said["access_token"] = token
+    result = await world.connector.check(SIGN_IN)
+    assert (result.status, result.details["scope"], result.warnings) == ("ready", None, [])
+
+
 @pytest.mark.parametrize("others", [9, 10, 12])
 async def test_a_long_list_of_scopes_keeps_the_one_that_counts(world: World, others: int) -> None:
     names = [f"scope_{letter}:read" for letter in "abcdefghijkl"[:others]]
@@ -621,7 +632,7 @@ async def test_neither_token_is_stored_logged_or_shown(
         vars(world.connector),
         logs,
         caplog.text,
-        billing_anthropic_connection._SignedIn(TOKEN, "org:admin", 600, 0.0),
+        billing_anthropic_connection._SignedIn(TOKEN, True, "org:admin", 600, 0.0),
         billing_anthropic._caller(world.http, TOKEN, 1, None),
     ]
     everything = "\n".join(f"{item!r} {item}" for item in seen)
