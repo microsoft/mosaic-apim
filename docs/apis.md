@@ -34,7 +34,8 @@ never changes, deletes or reads the value of one. A key counts when its scope is
 - every API on the gateway, which includes API Management's built-in all-access key.
 
 A key that's suspended, expired, cancelled, rejected or waiting for approval opens nothing now. The page still lists it,
-last, and says which it is.
+last, and says which it is. It does the same for a key whose holder is blocked in API Management, because
+[a blocked user can't call any API](https://learn.microsoft.com/azure/api-management/api-management-howto-create-or-invite-developers).
 
 ### When no key is needed
 
@@ -47,7 +48,8 @@ The API's policy can still check callers another way, such as with a token. MOSA
 Everything on the page comes from the gateway's last sync, so sync the gateway to see a recent change. The page warns
 you when that sync couldn't read everything, or no longer found the API.
 
-If MOSAIC can't load what the sync saved, the page says it can't tell whether callers need a key. It doesn't fall back
+If MOSAIC can't load everything that decides which keys work, the page says so and lists none. If it can't load what the
+sync saved about the API or its products, the page says it can't tell whether callers need a key. It doesn't fall back
 to the setting it saw when the API was imported, which may have changed.
 
 ## What adopting an API does

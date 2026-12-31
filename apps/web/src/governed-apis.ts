@@ -20,7 +20,7 @@ export interface ExistingKey {
   id: string
   label: string
   issuedTo: string | null
-  /** False when API Management has the key suspended, cancelled or not approved, so it opens nothing. */
+  /** False when the key opens nothing: it's suspended, cancelled or not approved, or its holder is blocked. */
   active: boolean
   state: string | null
   opens: string
@@ -51,10 +51,10 @@ export function plural(count: number, noun: string): string {
  * Whether a key opens every API on the gateway. API Management's built-in all-access key is scoped to
  * the service itself, which the sync records as an unknown scope.
  */
-function opensEveryApi(subscription: ObservedSubscription, gateway: Gateway | undefined): boolean {
+function opensEveryApi(subscription: ObservedSubscription, gateway: Gateway): boolean {
   if (subscription.scopeKind === 'allApis') return true
   return subscription.scopeKind === 'unknown'
-    && same(subscription.scope.replace(/\/+$/, ''), gateway?.azureResourceId.replace(/\/+$/, ''))
+    && same(subscription.scope.replace(/\/+$/, ''), gateway.azureResourceId.replace(/\/+$/, ''))
 }
 
 /** What a key opens, in words, or null when it doesn't cover this API. */
@@ -62,7 +62,7 @@ function opens(
   subscription: ObservedSubscription,
   apiName: string,
   products: readonly ObservedProduct[],
-  gateway: Gateway | undefined,
+  gateway: Gateway,
 ): string | null {
   if (opensEveryApi(subscription, gateway)) return 'Every API on the gateway'
   if (subscription.scopeKind === 'api') return same(subscription.scopeName, apiName) ? 'This API only' : null
@@ -76,27 +76,30 @@ function opens(
 }
 
 /**
- * The keys that cover an API, those that work now first. Undefined until both the keys and the
- * products are known: a key for a product covers this API only if the product includes it.
+ * The keys that cover an API, those that work now first. Undefined until everything that decides it is
+ * known: a key for a product covers this API only if the product includes it, the built-in key is told
+ * apart by the gateway's own ID, and API Management refuses calls from a blocked holder.
+ * https://learn.microsoft.com/azure/api-management/api-management-howto-create-or-invite-developers
  */
 export function existingKeys(
   api: GovernedApi, sightings: GatewaySightings, gateway: Gateway | undefined,
 ): ExistingKey[] | undefined {
-  const { subscriptions, products, users = [] } = sightings
-  if (!subscriptions || !products) return undefined
+  const { subscriptions, products, users } = sightings
+  if (!subscriptions || !products || !users || !gateway) return undefined
   const keys: ExistingKey[] = []
   for (const subscription of subscriptions) {
     const reach = opens(subscription, api.apiName, products, gateway)
     if (reach === null) continue
     const owner = users.find((user) => same(user.name, subscription.ownerLabel))
     const state = subscription.state?.toLowerCase()
-    const active = !state || state === 'active'
+    const usable = !state || state === 'active'
+    const blocked = owner?.state?.toLowerCase() === 'blocked'
     keys.push({
       id: subscription.id,
       label: subscription.displayName || subscription.name,
       issuedTo: owner?.displayName || owner?.email || subscription.ownerLabel || null,
-      active,
-      state: active ? null : KEY_STATES[state] ?? subscription.state ?? null,
+      active: usable && !blocked,
+      state: !usable ? KEY_STATES[state] ?? subscription.state ?? null : blocked ? 'Holder blocked' : null,
       opens: reach,
     })
   }

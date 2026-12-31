@@ -58,7 +58,9 @@ interface GatewayView {
 }
 
 /** What the last sync of each gateway saved. MOSAIC answers these from its own records, not from Azure. */
-function useGatewayViews(apis: readonly GovernedApi[] | undefined, gateways: readonly Gateway[] | undefined) {
+function useGatewayViews(
+  apis: readonly GovernedApi[] | undefined, gateways: UseQueryResult<Gateway[]>,
+) {
   const client = useMosaicApi()
   const ids = useMemo(() => [...new Set((apis ?? []).map((item) => item.gatewayId))].sort(), [apis])
   const observed = useQueries({
@@ -76,18 +78,24 @@ function useGatewayViews(apis: readonly GovernedApi[] | undefined, gateways: rea
     queries: ids.map((id) => ({ queryKey: ['gateway-users', id], queryFn: () => client.listGatewayUsers(id) })),
   })
   const views = new Map<string, GatewayView>()
-  ids.forEach((id, index) => views.set(id, {
-    gateway: gateways?.find((item) => item.id === id),
-    sightings: {
-      apis: observed[index]?.data,
-      products: products[index]?.data,
-      subscriptions: subscriptions[index]?.data,
-      users: users[index]?.data,
-    },
-    keysError: subscriptions[index]?.error ?? products[index]?.error ?? null,
-    ruleError: observed[index]?.error ?? products[index]?.error ?? null,
-    apisError: observed[index]?.error ?? null,
-  }))
+  ids.forEach((id, index) => {
+    const gateway = gateways.data?.find((item) => item.id === id)
+    const gatewayError = gateways.data
+      ? gateway ? null : new Error("This API's gateway isn't in MOSAIC, so its keys can't be matched.")
+      : gateways.error
+    views.set(id, {
+      gateway,
+      sightings: {
+        apis: observed[index]?.data,
+        products: products[index]?.data,
+        subscriptions: subscriptions[index]?.data,
+        users: users[index]?.data,
+      },
+      keysError: subscriptions[index]?.error ?? products[index]?.error ?? users[index]?.error ?? gatewayError,
+      ruleError: observed[index]?.error ?? products[index]?.error ?? null,
+      apisError: observed[index]?.error ?? null,
+    })
+  })
   return views
 }
 
@@ -283,15 +291,15 @@ function DescribeForm({ api, onClose, onBusy }: {
             <ErrorState context="action" title="Unable to save" error={save.error} announcementKey={save.submittedAt} />
           </div>}
           <Field label="What this API is for">
-            <Textarea value={draft.summary} rows={3} maxLength={2000}
+            <Textarea value={draft.summary} rows={3} maxLength={2000} disabled={save.isPending}
               onChange={(_, data) => setDraft({ ...draft, summary: data.value })} />
           </Field>
           <Field label="Owning team">
-            <Input value={draft.owningTeam} maxLength={200}
+            <Input value={draft.owningTeam} maxLength={200} disabled={save.isPending}
               onChange={(_, data) => setDraft({ ...draft, owningTeam: data.value })} />
           </Field>
           <Field label="How to reach the team" hint="A web link, or mailto: followed by an address.">
-            <Input value={draft.contactUrl} maxLength={2000}
+            <Input value={draft.contactUrl} maxLength={2000} disabled={save.isPending}
               onChange={(_, data) => setDraft({ ...draft, contactUrl: data.value })} />
           </Field>
         </div>
@@ -400,7 +408,7 @@ function ApiRow({ api, view, catalog }: { api: GovernedApi; view: GatewayView; c
   const facts = [
     api.owningTeam ?? 'No owning team recorded',
     ...(rule ? [rule.required ? 'Key required' : 'No key required'] : view.ruleError ? ['Key setting unavailable'] : []),
-    ...(working === undefined ? [] : [plural(working, 'existing key')]),
+    ...(working !== undefined ? [plural(working, 'existing key')] : view.keysError ? ['Existing keys unavailable'] : []),
   ]
   return (
     <div className={styles.row}>
@@ -426,7 +434,7 @@ export function ApisPage() {
   const apis = useQuery({ queryKey: ['governed-apis'], queryFn: () => client.listGovernedApis() })
   const gateways = useQuery({ queryKey: ['gateways'], queryFn: () => client.listGateways() })
   const catalog = useEnvironmentCatalog()
-  const views = useGatewayViews(apis.data, gateways.data)
+  const views = useGatewayViews(apis.data, gateways)
   const viewOf = (api: GovernedApi) => views.get(api.gatewayId) ?? NO_VIEW
 
   const go = useCallback((next: URLSearchParams) => navigate(

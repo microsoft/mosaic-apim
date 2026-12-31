@@ -173,13 +173,53 @@ describe('ApisPage', () => {
     expect(await within(region).findByText(/These are the details from when the API was imported/)).toBeVisible()
   })
 
-  it('reports keys it could not load instead of saying there are none', async () => {
-    api.listGatewaySubscriptions.mockRejectedValue(new Error('The key list is unavailable.'))
+  it.each([
+    ['keys', api.listGatewaySubscriptions],
+    ['products', api.listGatewayProducts],
+    ['key holders', api.listGatewayUsers],
+    ['gateways', api.listGateways],
+  ])('reports that the %s could not be loaded instead of saying there are no keys', async (_, request) => {
+    request.mockRejectedValue(new Error('The key list is unavailable.'))
     renderPage('/apis?selected=api_orders')
     const region = await details()
-    expect(await within(region).findByText('The key list is unavailable.')).toBeVisible()
+    const keys = within(region).getByRole('region', { name: 'Keys that already reach this API' })
+    expect(await within(keys).findByText('The key list is unavailable.')).toBeVisible()
+    expect(within(keys).queryByText(/seen no key/)).not.toBeInTheDocument()
+    expect(within(keys).queryByRole('table')).not.toBeInTheDocument()
+    const row = screen.getByRole('button', { name: /Orders API/ })
+    expect(row).toHaveTextContent('Existing keys unavailable')
+    expect(row).not.toHaveTextContent(/\d existing key/)
+  })
+
+  it('waits for the gateway before counting its built-in all-access key', async () => {
+    let answer: (gateways: unknown) => void = () => {}
+    api.listGateways.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    api.listGatewaySubscriptions.mockResolvedValue([buildSubscription({
+      displayName: 'Built-in all-access', scopeKind: 'unknown', scope: `${buildGateway().azureResourceId}/`,
+    })])
+    renderPage('/apis?selected=api_orders')
+    const region = await details()
+    await within(region).findByText('Key required')
     expect(within(region).queryByText(/seen no key/)).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Orders API/ })).not.toHaveTextContent('existing key')
+
+    answer([buildGateway()])
+    expect(await within(region).findByRole('row', { name: /Built-in all-access.*Every API on the gateway/ })).toBeVisible()
+    expect(screen.getByRole('button', { name: /Orders API/ })).toHaveTextContent('1 existing key')
+  })
+
+  it("says when an API's gateway is not in MOSAIC instead of loading forever", async () => {
+    api.listGateways.mockResolvedValue([buildGateway({ id: 'gateway_other' })])
+    renderPage('/apis?selected=api_orders')
+    expect(await within(await details()).findByText(/gateway isn.t in MOSAIC/)).toBeVisible()
+  })
+
+  it('does not count a key whose holder is blocked', async () => {
+    api.listGatewayUsers.mockResolvedValue([buildUser({ state: 'blocked' })])
+    renderPage('/apis?selected=api_orders')
+    const region = await details()
+    expect(await within(region).findByRole('row', { name: /Fulfilment partner.*Nothing now: Holder blocked/ })).toBeVisible()
+    expect(screen.getByRole('button', { name: /Orders API/ })).toHaveTextContent('0 existing keys')
   })
 
   it.each([
@@ -218,6 +258,23 @@ describe('ApisPage', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
   })
 
+  it('locks the fields while it saves, so nothing typed after Save is lost', async () => {
+    const user = userEvent.setup()
+    let finish: (record: GovernedApi) => void = () => {}
+    api.updateGovernedApi.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+    renderPage('/apis?selected=api_orders')
+    await user.click(within(await details()).getByRole('button', { name: 'Describe' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Describe Orders API' })
+    const fields = within(dialog).getAllByRole('textbox')
+    expect(fields).toHaveLength(3)
+    for (const field of fields) expect(field).toBeEnabled()
+    await user.type(fields[0], ' More.')
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() => { for (const field of fields) expect(field).toBeDisabled() })
+    finish(orders)
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+  })
+
   it('keeps the draft and shows the reason when saving is refused', async () => {
     const user = userEvent.setup()
     api.updateGovernedApi.mockRejectedValue(new Error('Enter a link that starts with https://, http:// or mailto:'))
@@ -231,6 +288,7 @@ describe('ApisPage', () => {
 
     expect(await within(dialog).findByText(/Enter a link that starts with/)).toBeVisible()
     expect(contact).toHaveValue('orders channel')
+    expect(contact).toBeEnabled()
   })
 
   it('removes a record only after it is confirmed', async () => {

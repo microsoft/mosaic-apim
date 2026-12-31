@@ -9,6 +9,7 @@ const gateway = buildGateway()
 describe('existingKeys', () => {
   it('lists keys for the API, a product that includes it and every API, and leaves out the rest', () => {
     const keys = existingKeys(buildApi(), {
+      users: [],
       products: [
         buildProduct({ name: 'partners', displayName: 'Partner APIs', apiNames: ['orders-api', 'returns-api'] }),
         buildProduct({ name: 'internal', displayName: 'Internal', apiNames: ['hr-directory'] }),
@@ -32,7 +33,7 @@ describe('existingKeys', () => {
 
   it('counts the built-in all-access key, whose scope is the service itself', () => {
     const scoped = (scope: string) => existingKeys(buildApi(), {
-      products: [], subscriptions: [buildSubscription({ scopeKind: 'unknown', scope })],
+      users: [], products: [], subscriptions: [buildSubscription({ scopeKind: 'unknown', scope })],
     }, gateway)
 
     expect(scoped(`${gateway.azureResourceId}/`)).toMatchObject([{ opens: 'Every API on the gateway' }])
@@ -43,6 +44,7 @@ describe('existingKeys', () => {
 
   it('matches names whatever their case, as API Management does', () => {
     const keys = existingKeys(buildApi(), {
+      users: [],
       products: [buildProduct({ name: 'Partners', apiNames: ['Orders-API'] })],
       subscriptions: [
         buildSubscription({ id: 'one', scopeKind: 'api', scopeName: 'ORDERS-api' }),
@@ -54,6 +56,7 @@ describe('existingKeys', () => {
 
   it('puts keys that open nothing last and says why', () => {
     const keys = existingKeys(buildApi(), {
+      users: [],
       products: [],
       subscriptions: [
         buildSubscription({ id: 'one', displayName: 'Old', scopeKind: 'allApis', state: 'suspended' }),
@@ -81,10 +84,38 @@ describe('existingKeys', () => {
     expect(keys?.map((key) => key.issuedTo)).toEqual(['Diego Siciliani', 'unknown-user', null])
   })
 
-  it('answers nothing until both the keys and the products are known', () => {
-    expect(existingKeys(buildApi(), { subscriptions: [] }, gateway)).toBeUndefined()
-    expect(existingKeys(buildApi(), { products: [] }, gateway)).toBeUndefined()
-    expect(existingKeys(buildApi(), { products: [], subscriptions: [] }, gateway)).toEqual([])
+  it('lists a key whose holder is blocked with those that open nothing, and says why', () => {
+    const held = (state: string | null) => existingKeys(buildApi(), {
+      products: [],
+      users: [buildUser({ name: 'diego', state })],
+      subscriptions: [
+        buildSubscription({ id: 'one', displayName: 'Held', scopeKind: 'allApis', ownerLabel: 'Diego' }),
+        buildSubscription({ id: 'two', displayName: 'Unheld', scopeKind: 'allApis' }),
+      ],
+    }, gateway)?.map((key) => [key.label, key.active, key.state])
+    expect(held('blocked')).toEqual([['Unheld', true, null], ['Held', false, 'Holder blocked']])
+    expect(held('Blocked')).toEqual(held('blocked'))
+    // API Management says only that a blocked user can't call.
+    for (const state of ['active', 'pending', null]) {
+      expect(held(state)).toEqual([['Held', true, null], ['Unheld', true, null]])
+    }
+  })
+
+  it("keeps a key's own state when its holder is blocked too", () => {
+    const keys = existingKeys(buildApi(), {
+      products: [], users: [buildUser({ state: 'blocked' })],
+      subscriptions: [buildSubscription({ ownerLabel: 'diego', state: 'suspended' })],
+    }, gateway)
+    expect(keys).toMatchObject([{ active: false, state: 'Suspended' }])
+  })
+
+  it('answers nothing until the keys, products, holders and gateway are all known', () => {
+    const known = { products: [], subscriptions: [], users: [] }
+    expect(existingKeys(buildApi(), known, gateway)).toEqual([])
+    expect(existingKeys(buildApi(), { ...known, products: undefined }, gateway)).toBeUndefined()
+    expect(existingKeys(buildApi(), { ...known, subscriptions: undefined }, gateway)).toBeUndefined()
+    expect(existingKeys(buildApi(), { ...known, users: undefined }, gateway)).toBeUndefined()
+    expect(existingKeys(buildApi(), known, undefined)).toBeUndefined()
   })
 })
 
