@@ -1,6 +1,6 @@
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from mosaic_api.appearance import AppearanceSettings
 from mosaic_api.bedrock_key_lifecycle import BedrockKeyRecord
@@ -175,6 +175,13 @@ class EnvironmentRepository(Protocol):
         resources: Sequence[Gateway | ModelEndpoint | McpEndpoint],
         audit_event: AuditEvent,
     ) -> list[Gateway | ModelEndpoint | McpEndpoint]: ...
+
+
+class PublicationLock(NamedTuple):
+    """Who holds a publication's lock. A run's own ID, or that of a change that isn't a run."""
+
+    owner_id: str
+    taken_at: datetime | None
 
 
 class GatewayRepository(Protocol):
@@ -429,6 +436,12 @@ class GatewayRepository(Protocol):
     async def get_publication_lock(
         self, tenant_id: str, publication_id: str
     ) -> str | None: ...
+
+    async def read_publication_lock(
+        self, tenant_id: str, publication_id: str
+    ) -> PublicationLock | None:
+        """The lock's owner and when it was taken, from one read."""
+        ...
 
     async def release_publication_lock(
         self, tenant_id: str, publication_id: str, owner_id: str
@@ -1224,7 +1237,10 @@ class CostCenterRepository(Protocol):
     async def save_model_class_settings(
         self, settings: ModelClassSettings, audit_event: AuditEvent
     ) -> ModelClassSettings:
-        """Create the tenant's model classes, or replace the version that was read."""
+        """Create the tenant's model classes, or replace the version that was read.
+
+        Answers with the version it saved.
+        """
         ...
 
 

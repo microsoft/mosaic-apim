@@ -102,6 +102,8 @@ class ModelFacts:
     # None when its gateway has no environment, so MOSAIC can't tell.
     production: bool | None = None
     # US dollars per million tokens. None when the price list doesn't say.
+    # A model that has no output, such as an embedding model, has a known one only if someone has
+    # priced it at zero. The price list can't otherwise say that it isn't just missing.
     input_price: float | None = None
     output_price: float | None = None
 
@@ -196,6 +198,14 @@ def bound_checks(
         checks.append(
             _block("pooledQuotaMissing", "The bounds require a pooled monthly quota.")
         )
+    if bounds.max_monthly_cost is not None and (pool is None or pool.monthly_tokens is None):
+        checks.append(
+            _block(
+                "costUnlimited",
+                "The bounds limit what a model may cost in a month, so it needs a pooled quota of "
+                "tokens. A quota of calls doesn't limit the cost.",
+            )
+        )
     for label, value, ceiling in (
         (
             "tokens a minute for each person",
@@ -245,11 +255,14 @@ def _price_checks(
     model: ModelFacts, pool: PooledQuota | None, bounds: AdoptionBounds
 ) -> list[AdoptionCheck]:
     checks: list[AdoptionCheck] = []
-    needed = [model.input_price]
-    if bounds.max_output_price is not None or bounds.max_monthly_cost is not None:
-        needed.append(model.output_price)
-    if None in needed:
-        checks.append(_hold("priceUnknown", "The price list has no full price for it."))
+    if missing := [
+        label
+        for label, price in (("input", model.input_price), ("output", model.output_price))
+        if price is None
+    ]:
+        checks.append(
+            _hold("priceUnknown", f"The price list has no {' or '.join(missing)} price for it.")
+        )
     for label, price, ceiling in (
         ("input", model.input_price, bounds.max_input_price),
         ("output", model.output_price, bounds.max_output_price),
@@ -262,17 +275,11 @@ def _price_checks(
                     f"${ceiling:,.2f}.",
                 )
             )
-    if bounds.max_monthly_cost is not None:
-        tokens = pool.monthly_tokens if pool else None
+    # Without a pooled quota of tokens the bounds have already refused it.
+    if bounds.max_monthly_cost is not None and pool is not None and pool.monthly_tokens is not None:
         prices = [item for item in (model.input_price, model.output_price) if item is not None]
-        if tokens is None:
-            checks.append(
-                _block(
-                    "costUnlimited",
-                    "The bounds limit its monthly cost, so it needs a pooled quota of tokens.",
-                )
-            )
-        elif prices and (cost := tokens * max(prices) / 1_000_000) > bounds.max_monthly_cost:
+        cost = pool.monthly_tokens * max(prices, default=0) / 1_000_000
+        if cost > bounds.max_monthly_cost:
             checks.append(
                 _block(
                     "costTooHigh",

@@ -17,6 +17,7 @@ from mosaic_api.domain import (
     EntitlementSubject,
     deterministic_id,
     new_id,
+    utc_now,
 )
 from mosaic_api.errors import ConflictError
 from mosaic_api.notifications import NotificationEventType
@@ -60,6 +61,7 @@ class Container:
             raise self.failure
         staged = deepcopy(self.items)
         generation = self.generation
+        saved: list[dict[str, Any]] = []
         for index, operation in enumerate(batch_operations):
             kind, arguments = operation[0], operation[1]
             options: dict[str, Any] = operation[2] if len(operation) > 2 else {}
@@ -98,10 +100,12 @@ class Container:
             generation += 1
             if kind == "delete":
                 del staged[(partition_key, item_id)]
+                saved.append({"statusCode": 204})
             else:
                 staged[(partition_key, item_id)] = {**deepcopy(body), "_etag": f"etag-{generation}"}
+                saved.append({"statusCode": status, "eTag": f"etag-{generation}"})
         self.items, self.generation = staged, generation
-        return [{"statusCode": 200} for _ in batch_operations]
+        return saved
 
     async def read_item(self, *, item: str, partition_key: str) -> dict[str, Any]:
         key = (partition_key, item)
@@ -211,6 +215,36 @@ async def test_cosmos_locks_never_expire_and_cannot_be_stolen() -> None:
     assert cosmos.containers["desired"].deletes[-1]["match_condition"] == (
         MatchConditions.IfNotModified
     )
+
+
+@pytest.mark.parametrize("store", ["memory", "cosmos"])
+async def test_a_lock_says_who_took_it_and_when(store: str) -> None:
+    repository = (
+        InMemoryGatewayRepository() if store == "memory" else gateway_repository(Cosmos())
+    )
+    assert await repository.read_publication_lock("tenant", "publication") is None
+    taken = []
+    for owner in ("first", "second"):
+        earliest = utc_now()
+        await repository.acquire_publication_lock("tenant", "publication", owner)
+        lock = await repository.read_publication_lock("tenant", "publication")
+        assert lock and lock.owner_id == owner
+        assert lock.taken_at and earliest <= lock.taken_at <= utc_now()
+        assert await repository.read_publication_lock("other-tenant", "publication") is None
+        taken.append(lock.taken_at)
+        await repository.release_publication_lock("tenant", "publication", owner)
+        assert await repository.read_publication_lock("tenant", "publication") is None
+    assert taken == sorted(taken)
+
+
+async def test_a_cosmos_lock_without_a_time_still_says_who_holds_it() -> None:
+    cosmos = Cosmos()
+    repository = gateway_repository(cosmos)
+    await repository.acquire_publication_lock("tenant", "publication", "first")
+    [item] = cosmos.containers["desired"].items.values()
+    del item["createdAt"]
+    assert await repository.read_publication_lock("tenant", "publication") == ("first", None)
+    assert await repository.get_publication_lock("tenant", "publication") == "first"
 
 
 async def test_cosmos_release_checks_etag_after_reading_owner() -> None:

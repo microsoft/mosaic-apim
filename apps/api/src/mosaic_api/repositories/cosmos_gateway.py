@@ -27,6 +27,7 @@ from mosaic_api.errors import ConflictError
 from mosaic_api.governed_apis import GovernedApi
 from mosaic_api.model_pools import MODEL_POOL_ENTITY, ModelPool
 from mosaic_api.observed import ObservedEntity
+from mosaic_api.repositories.base import PublicationLock
 from mosaic_api.repositories.cosmos import CosmosRepositoryBase
 from mosaic_api.repositories.observation_writes import GATEWAY_AUTHORED_FIELDS, PUBLISHED_CHANGED
 
@@ -691,6 +692,12 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
             ) from error
 
     async def get_publication_lock(self, tenant_id: str, publication_id: str) -> str | None:
+        lock = await self.read_publication_lock(tenant_id, publication_id)
+        return lock.owner_id if lock else None
+
+    async def read_publication_lock(
+        self, tenant_id: str, publication_id: str
+    ) -> PublicationLock | None:
         try:
             item = await self._desired.read_item(
                 item=deterministic_id("publicationLock", tenant_id, publication_id),
@@ -701,7 +708,10 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
         owner = item.get("ownerId")
         if item.get("tenantId") != tenant_id or not isinstance(owner, str):
             raise ConflictError("The publication lock is invalid; operator recovery is required")
-        return owner
+        taken = item.get("createdAt")
+        return PublicationLock(
+            owner, datetime.fromisoformat(taken) if isinstance(taken, str) else None
+        )
 
     async def release_publication_lock(
         self, tenant_id: str, publication_id: str, owner_id: str

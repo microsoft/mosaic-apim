@@ -2,7 +2,8 @@
 
 import ast
 import asyncio
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -32,6 +33,7 @@ from mosaic_api.repositories import (
 )
 from mosaic_api.repositories.cosmos_cost_centers import CosmosCostCenterRepository
 from mosaic_api.repositories.memory_model_adoption import InMemoryModelAdoptionRepository
+from mosaic_api.services import model_classes
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.model_classes import ModelClassService
 from pydantic import ValidationError as ModelValidationError
@@ -265,9 +267,19 @@ async def test_the_second_of_two_saves_from_one_revision_is_refused(desk: Desk) 
 
 @pytest.mark.parametrize("saved_before", [False, True])
 async def test_two_saves_that_both_passed_the_revision_check_keep_only_one(
-    desk: Desk, saved_before: bool
+    desk: Desk, saved_before: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The store refuses the second, because both read the same version before either wrote."""
+    """The lease ran out, so nothing kept them apart. The store still refuses the second."""
+
+    @asynccontextmanager
+    async def ran_out(*_: Any, **__: Any) -> AsyncIterator[str]:
+        yield "nobody"
+
+    async def unnoticed(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(model_classes, "scope_lease", ran_out)
+    monkeypatch.setattr(model_classes, "keep_lease", unnoticed)
 
     if saved_before:
         await desk.save()
@@ -385,7 +397,9 @@ async def test_a_model_replaced_while_its_class_is_saved_does_not_get_it(desk: D
     desk.gateways.list_model_apis = then_replaced  # type: ignore[method-assign]
     view = await desk.service.save(ACTOR, update)
     assert replaced and len(desk.audits()) == 1
-    assert view.assignments == [] and (await desk.service.get(ACTOR)).assignments == []
+    # The answer says which model it saved the class for, and that isn't the one there now.
+    assert [item.model_created_at for item in view.assignments] == [MADE]
+    assert (await desk.service.get(ACTOR)).assignments == []
 
 
 async def test_unpublishing_keeps_a_class_and_removing_the_model_ends_it() -> None:
@@ -423,8 +437,11 @@ async def test_each_save_has_one_audit_entry_with_only_keys_and_models(desk: Des
     pooled = {"kind": "poolModel", "id": "shared", "scopeId": "pool-a"}
     entries = desk.audits()
     assert [item["details"] for item in entries] == [
+        # The first save is compared with the classes everyone saw before it.
         {
-            "classesAdded": ["frontier", "small"],
+            "firstSave": True,
+            "classesRemoved": ["standard", "reasoning", "embedding", "image"],
+            "classesEdited": ["small"],
             "models": [{"resource": gpt, "from": None, "to": "small"}],
         },
         {
@@ -451,26 +468,34 @@ async def test_saving_what_is_already_there_writes_nothing(desk: Desk) -> None:
     assert len(desk.audits()) == 1
 
 
-async def test_a_save_that_changes_nothing_is_refused_if_another_landed_meanwhile(
-    desk: Desk,
+async def test_a_save_answers_with_what_it_saved_and_not_with_what_came_next(desk: Desk) -> None:
+    commit = desk.records.save_model_class_settings
+
+    async def then_another(settings: Any, entry: Any) -> Any:
+        saved = await commit(settings, entry)
+        await commit(saved.model_copy(update={"assignments": []}), audit())
+        return saved
+
+    desk.records.save_model_class_settings = then_another  # type: ignore[method-assign]
+    view = await desk.save(choice(MODEL, "small"))
+    latest = await desk.service.get(ACTOR)
+    assert held(view) == {("gpt", None): "small"} and latest.assignments == []
+    # Its version is the one it saved, so the next save over it is refused.
+    assert view.revision and view.revision != latest.revision
+    with pytest.raises(ConflictError):
+        await desk.save(choice(MODEL, "frontier"), revision=view.revision)
+
+
+async def test_a_save_stops_when_its_lease_ran_out(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Its answer would show the other save's classes as if they were what was sent."""
+    async def expired(*_: Any) -> None:
+        raise ConflictError("This took too long")
 
-    revision = (await desk.save(choice(MODEL, "small"))).revision
-    read = desk.gateways.list_model_apis
-    landed: list[bool] = []
-
-    async def another_lands(tenant_id: str, **values: Any) -> list[ModelApi]:
-        if not landed:
-            landed.append(True)
-            await desk.save(choice(MODEL, "frontier"))
-        return await read(tenant_id, **values)
-
-    same = ModelClassSettingsUpdate.model_validate(rules(choice(MODEL, "small"), revision=revision))
-    desk.gateways.list_model_apis = another_lands  # type: ignore[method-assign]
-    with pytest.raises(ConflictError) as refused:
-        await desk.service.save(ACTOR, same)
-    assert refused.value.details["reason"] == "modelClassesChanged"
+    monkeypatch.setattr(model_classes, "keep_lease", expired)
+    with pytest.raises(ConflictError):
+        await desk.save(choice(MODEL, "small"))
+    assert desk.audits() == []
 
 
 async def test_who_set_a_class_stays_until_the_class_changes(desk: Desk) -> None:

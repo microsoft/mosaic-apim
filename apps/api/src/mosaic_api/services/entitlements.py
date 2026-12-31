@@ -453,8 +453,17 @@ class EntitlementService:
                 details={"reason": "costCenterAuthenticationUnavailable"},
             )
 
-    async def validate_cost_center_access(self, actor: Actor, proposed_center: CostCenter) -> None:
-        """Read-only pre-save validation; no grants, Graph writes, or gateway writes."""
+    async def validate_cost_center_access(
+        self,
+        actor: Actor,
+        proposed_center: CostCenter,
+        *,
+        records: GovernedRecords | None = None,
+    ) -> None:
+        """Read-only pre-save validation; no grants, Graph writes, or gateway writes.
+
+        ``records`` shares one set of reads between several checks for one response.
+        """
 
         if proposed_center.tenant_id != actor.tenant_id:
             raise ValidationError("The cost center belongs to another tenant.")
@@ -464,7 +473,7 @@ class EntitlementService:
             await self._cost_centers.get_cost_center(actor.tenant_id, proposed_center.id)
             if self._cost_centers is not None else None
         )
-        records = self.governed_records(actor.tenant_id)
+        records = records or self.governed_records(actor.tenant_id)
         for definition in proposed_center.resource_access:
             if definition.mode == CostCenterResourceAccessMode.NOT_AVAILABLE:
                 continue

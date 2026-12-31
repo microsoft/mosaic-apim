@@ -1,12 +1,8 @@
 """Adoption settings and policies in ``desired-state``, each write with its audit entry."""
 
-from azure.cosmos import exceptions
-
 from mosaic_api.domain import AuditEvent
-from mosaic_api.errors import ConflictError
 from mosaic_api.model_adoption import (
     AdoptionPolicy,
-    AdoptionRecord,
     AdoptionSettings,
     adoption_policy_id,
     adoption_settings_id,
@@ -27,17 +23,8 @@ class CosmosModelAdoptionRepository(CosmosRepositoryBase):
             AdoptionPolicy, tenant_id, adoption_policy_id(tenant_id, cost_center_id)
         )
 
-    async def save(self, record: AdoptionRecord, audit: AuditEvent) -> None:
-        try:
-            await self._mutate(
-                record,
-                None,
-                audit,
-                "replace" if record.etag else "create",
-                conflict_message=CHANGED,
-            )
-        except exceptions.CosmosResourceExistsError as exc:
-            raise ConflictError(CHANGED) from exc
+    async def save[R: (AdoptionSettings, AdoptionPolicy)](self, record: R, audit: AuditEvent) -> R:
+        return await self._save_version(record, audit, CHANGED)
 
     async def delete_policy(self, policy: AdoptionPolicy, audit: AuditEvent) -> None:
         await self._mutate(policy, policy.id, audit, "delete", conflict_message=CHANGED)
