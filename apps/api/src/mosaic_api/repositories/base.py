@@ -1237,7 +1237,10 @@ class CostCenterRepository(Protocol):
     async def save_model_class_settings(
         self, settings: ModelClassSettings, audit_event: AuditEvent
     ) -> ModelClassSettings:
-        """Create the tenant's model classes, or replace the version that was read."""
+        """Create the tenant's model classes, or replace the version that was read.
+
+        Answers with the version it saved.
+        """
         ...
 
 

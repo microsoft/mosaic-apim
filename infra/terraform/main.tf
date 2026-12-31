@@ -218,12 +218,13 @@ locals {
     MOSAIC_ENTRA_API_SCOPE                       = var.api_scope
     MOSAIC_APPLICATIONINSIGHTS_CONNECTION_STRING = azurerm_application_insights.apps.connection_string
   }
-  # Added only when it's set, so a deployment that doesn't use it keeps the settings it has.
-  billing_settings = var.billing_federation_audience == "" ? {} : {
+  # Added only when they're set, so a deployment that doesn't use them keeps the settings it has.
+  optional_api_settings = { for name, value in {
     MOSAIC_BILLING_FEDERATION_AUDIENCE = var.billing_federation_audience
-  }
+    MOSAIC_AWS_FEDERATION_AUDIENCE     = var.aws_federation_audience
+  } : name => value if value != "" }
   settings = {
-    api = merge(local.api_settings, local.billing_settings)
+    api = merge(local.api_settings, local.optional_api_settings)
     web = merge(local.frontend_settings, {
       MOSAIC_ENTRA_CLIENT_ID = var.spa_client_id
       MOSAIC_PORTAL_URL      = local.urls.portal

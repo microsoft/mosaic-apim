@@ -89,6 +89,9 @@ to issue #165's actual-cost direction but does **not** close its additional mark
   same rule, because any other address could belong to one of Azure's own services, and a token for one of
   those mustn't leave Azure. It's checked when it's used and when someone saves a new one. A connection
   stored with another value still loads, so the list of connections keeps working.
+- **AWS gets only version 1 tokens.** It doesn't compare the audience of the other kind.
+  [ADR 0050](0050-bedrock-key-renewal.md#amendment-29-december-2026-the-audience-has-to-be-named) has the sources.
+  Google compares it for both kinds.
 - **The addresses are in the code.** A token or a signed request goes to `sts.googleapis.com`,
   `iamcredentials.googleapis.com` or `oauth2.googleapis.com`, each with one exact path, or to AWS STS in the
   connection's region. MOSAIC doesn't use an address from a stored file. A file that names any other is

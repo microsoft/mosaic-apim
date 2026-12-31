@@ -61,6 +61,7 @@ class Container:
             raise self.failure
         staged = deepcopy(self.items)
         generation = self.generation
+        saved: list[dict[str, Any]] = []
         for index, operation in enumerate(batch_operations):
             kind, arguments = operation[0], operation[1]
             options: dict[str, Any] = operation[2] if len(operation) > 2 else {}
@@ -99,10 +100,12 @@ class Container:
             generation += 1
             if kind == "delete":
                 del staged[(partition_key, item_id)]
+                saved.append({"statusCode": 204})
             else:
                 staged[(partition_key, item_id)] = {**deepcopy(body), "_etag": f"etag-{generation}"}
+                saved.append({"statusCode": status, "eTag": f"etag-{generation}"})
         self.items, self.generation = staged, generation
-        return [{"statusCode": 200} for _ in batch_operations]
+        return saved
 
     async def read_item(self, *, item: str, partition_key: str) -> dict[str, Any]:
         key = (partition_key, item)
