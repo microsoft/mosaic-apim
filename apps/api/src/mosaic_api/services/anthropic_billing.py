@@ -6,7 +6,7 @@ schedule, asks ``every_billing_connection`` or ``find_billing_connection`` here.
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 from datetime import datetime
 from functools import partial
 from typing import Any
@@ -32,7 +32,7 @@ from mosaic_api.integrations.billing_anthropic_connection import (
     AnthropicBillingConnector,
 )
 from mosaic_api.repositories import GatewayRepository, ModelEndpointRepository, PricingRepository
-from mosaic_api.services.anthropic_rules import endpoint_with_rule, rule_lease
+from mosaic_api.services.anthropic_rules import bounded_save, endpoint_with_rule, rule_lease
 from mosaic_api.services.billing_leases import (
     DEFAULT_BILLING_LEASE_SECONDS,
     LeaseRenewer,
@@ -159,7 +159,7 @@ class AnthropicBillingService:
         updated = current.model_copy(update=changes)
         # A rule that gateways came to share doesn't stop anyone from turning the schedule off. Each
         # sign-in still looks for that.
-        async with nullcontext() if same_sign_in else self._own_rule(actor.tenant_id, sign_in):
+        async with bounded_save() if same_sign_in else self._own_rule(actor.tenant_id, sign_in):
             saved = await self._repository.save_billing_connection(
                 updated, self._audit(actor, updated, "Updated")
             )
