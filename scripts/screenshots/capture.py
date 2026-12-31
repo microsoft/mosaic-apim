@@ -920,6 +920,29 @@ def wait_for_text(text: str) -> Action:
     return act
 
 
+def open_disclosure(summary: str) -> Action:
+    def act(page: Page) -> None:
+        page.locator("summary").filter(has_text=summary).filter(visible=True).first.click()
+
+    return act
+
+
+def choose_import_gateway(name: str) -> Action:
+    def act(page: Page) -> None:
+        gateways = page.get_by_role("combobox", name="Gateway to import from", exact=True)
+        option = gateways.locator("option").filter(has_text=name)
+        gateways.select_option(value=option.first.get_attribute("value"))
+
+    return act
+
+
+def check_box(name: str) -> Action:
+    def act(page: Page) -> None:
+        page.get_by_role("checkbox", name=name, exact=True).check()
+
+    return act
+
+
 def wait_for_list(name: str) -> Action:
     def act(page: Page) -> None:
         page.get_by_role("list", name=name, exact=True).wait_for()
@@ -1774,6 +1797,43 @@ SHOTS: list[Shot] = [
         "Contoso Docs Search",
         actions=(click_button("Contoso Docs Search"),),
         height=1500,
+    ),
+    Shot(
+        "console-apis",
+        "console",
+        "/apis",
+        "light",
+        "Orders API",
+        actions=(click_button("Orders API"), wait_for_text("Fulfilment partner")),
+        height=1000,
+    ),
+    Shot(
+        "console-api-detail",
+        "console",
+        "/apis",
+        "dark",
+        "Service status",
+        actions=(
+            click_button("Service status"),
+            wait_for_text("Nightly monitoring"),
+            open_disclosure("1 operation"),
+            open_disclosure("Technical details"),
+        ),
+        height=1240,
+    ),
+    Shot(
+        "console-api-adopt",
+        "console",
+        "/apis?mode=import",
+        "light",
+        "Shipping rates",
+        actions=(
+            choose_import_gateway("Contoso AI Gateway"),
+            wait_for_text("Already imported"),
+            check_box("Import Shipping rates"),
+            wait_for_text("1 selected"),
+        ),
+        height=1080,
     ),
     Shot(
         "console-identity",

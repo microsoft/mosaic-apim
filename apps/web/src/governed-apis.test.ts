@@ -1,0 +1,108 @@
+import { describe, expect, it } from 'vitest'
+import { existingKeys, keyRule } from './governed-apis'
+import {
+  buildApi, buildGateway, buildProduct, buildSighting, buildSubscription, buildUser,
+} from './test/governed-apis'
+
+const gateway = buildGateway()
+
+describe('existingKeys', () => {
+  it('lists keys for the API, a product that includes it and every API, and leaves out the rest', () => {
+    const keys = existingKeys(buildApi(), {
+      products: [
+        buildProduct({ name: 'partners', displayName: 'Partner APIs', apiNames: ['orders-api', 'returns-api'] }),
+        buildProduct({ name: 'internal', displayName: 'Internal', apiNames: ['hr-directory'] }),
+      ],
+      subscriptions: [
+        buildSubscription({ id: 'one', displayName: 'Shop', scopeKind: 'api', scopeName: 'orders-api' }),
+        buildSubscription({ id: 'two', displayName: 'Partner', scopeKind: 'product', scopeName: 'partners' }),
+        buildSubscription({ id: 'three', displayName: 'Operations', scopeKind: 'allApis' }),
+        buildSubscription({ id: 'four', displayName: 'HR portal', scopeKind: 'api', scopeName: 'hr-directory' }),
+        buildSubscription({ id: 'five', displayName: 'Internal', scopeKind: 'product', scopeName: 'internal' }),
+        buildSubscription({ id: 'six', displayName: 'Longer name', scopeKind: 'api', scopeName: 'orders-api-v2' }),
+      ],
+    }, gateway)
+
+    expect(keys?.map((key) => [key.label, key.opens])).toEqual([
+      ['Shop', 'This API only'],
+      ['Partner', 'This API and 1 other, through the Partner APIs product'],
+      ['Operations', 'Every API on the gateway'],
+    ])
+  })
+
+  it('counts the built-in all-access key, whose scope is the service itself', () => {
+    const scoped = (scope: string) => existingKeys(buildApi(), {
+      products: [], subscriptions: [buildSubscription({ scopeKind: 'unknown', scope })],
+    }, gateway)
+
+    expect(scoped(`${gateway.azureResourceId}/`)).toMatchObject([{ opens: 'Every API on the gateway' }])
+    expect(scoped(gateway.azureResourceId.toUpperCase())).toHaveLength(1)
+    expect(scoped(`${gateway.azureResourceId}/workspaces/other`)).toEqual([])
+    expect(scoped('')).toEqual([])
+  })
+
+  it('matches names whatever their case, as API Management does', () => {
+    const keys = existingKeys(buildApi(), {
+      products: [buildProduct({ name: 'Partners', apiNames: ['Orders-API'] })],
+      subscriptions: [
+        buildSubscription({ id: 'one', scopeKind: 'api', scopeName: 'ORDERS-api' }),
+        buildSubscription({ id: 'two', scopeKind: 'product', scopeName: 'partners' }),
+      ],
+    }, gateway)
+    expect(keys).toHaveLength(2)
+  })
+
+  it('puts keys that open nothing last and says why', () => {
+    const keys = existingKeys(buildApi(), {
+      products: [],
+      subscriptions: [
+        buildSubscription({ id: 'one', displayName: 'Old', scopeKind: 'allApis', state: 'suspended' }),
+        buildSubscription({ id: 'two', displayName: 'Current', scopeKind: 'allApis', state: 'active' }),
+        buildSubscription({ id: 'three', displayName: 'Asked', scopeKind: 'allApis', state: 'submitted' }),
+      ],
+    }, gateway)
+    expect(keys?.map((key) => [key.label, key.active, key.state])).toEqual([
+      ['Current', true, null],
+      ['Old', false, 'Suspended'],
+      ['Asked', false, 'Waiting for approval'],
+    ])
+  })
+
+  it('names the holder, falls back to what the gateway calls them, and says when there is none', () => {
+    const keys = existingKeys(buildApi(), {
+      products: [],
+      users: [buildUser({ name: 'diego', displayName: 'Diego Siciliani' })],
+      subscriptions: [
+        buildSubscription({ id: 'one', scopeKind: 'allApis', ownerLabel: 'diego' }),
+        buildSubscription({ id: 'two', scopeKind: 'allApis', ownerLabel: 'unknown-user' }),
+        buildSubscription({ id: 'three', scopeKind: 'allApis', ownerLabel: null }),
+      ],
+    }, gateway)
+    expect(keys?.map((key) => key.issuedTo)).toEqual(['Diego Siciliani', 'unknown-user', null])
+  })
+
+  it('answers nothing until both the keys and the products are known', () => {
+    expect(existingKeys(buildApi(), { subscriptions: [] }, gateway)).toBeUndefined()
+    expect(existingKeys(buildApi(), { products: [] }, gateway)).toBeUndefined()
+    expect(existingKeys(buildApi(), { products: [], subscriptions: [] }, gateway)).toEqual([])
+  })
+})
+
+describe('keyRule', () => {
+  it('goes by the last sync, not by what was true when the API was imported', () => {
+    const api = buildApi({ subscriptionRequired: true })
+    expect(keyRule(api, {})).toEqual({ required: true })
+    expect(keyRule(api, { apis: [buildSighting({ subscriptionRequired: false })] }))
+      .toEqual({ required: false, openProduct: null })
+    expect(keyRule(buildApi({ subscriptionRequired: false }), { apis: [buildSighting()] })).toEqual({ required: true })
+  })
+
+  it('says no key is needed when a product that includes the API asks for none, published or not', () => {
+    const rule = (state: string, apiNames: string[]) => keyRule(buildApi(), {
+      products: [buildProduct({ displayName: 'Open data', subscriptionRequired: false, state, apiNames })],
+    })
+    expect(rule('published', ['orders-api'])).toEqual({ required: false, openProduct: 'Open data' })
+    expect(rule('notPublished', ['orders-api'])).toEqual({ required: false, openProduct: 'Open data' })
+    expect(rule('published', ['hr-directory'])).toEqual({ required: true })
+  })
+})

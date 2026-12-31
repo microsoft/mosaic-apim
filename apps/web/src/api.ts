@@ -112,6 +112,10 @@ import type {
   RuntimeUsageChecks,
   RuntimeUsageResources,
   GatewayPolicyView,
+  GovernedApi,
+  GovernedApiCandidateList,
+  GovernedApiDetail,
+  GovernedApiUpdate,
   GatewayRuntimeAccess,
   GatewaySuggestion,
   GatewaySyncRun,
@@ -565,6 +569,12 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
     mcpServerId: string,
     payload: { visibility?: CatalogVisibility; summary?: string | null },
   ): Promise<McpServer>
+  listGovernedApis(gatewayId?: string): Promise<GovernedApi[]>
+  getGovernedApi(governedApiId: string): Promise<GovernedApiDetail>
+  listGovernedApiCandidates(gatewayId: string): Promise<GovernedApiCandidateList>
+  importGovernedApis(gatewayId: string, apiNames: string[]): Promise<GovernedApi[]>
+  updateGovernedApi(governedApiId: string, payload: GovernedApiUpdate): Promise<GovernedApi>
+  deleteGovernedApi(governedApiId: string): Promise<void>
   listEntitlements(filters?: { subject?: string; resource?: string; costCenter?: string }): Promise<Entitlement[]>
   createEntitlement(payload: {
     subject: EntitlementSubject
@@ -1504,6 +1514,17 @@ export function useMosaicApi(): MosaicApi {
           method: 'PATCH',
           body: payload,
         }),
+      listGovernedApis: (gatewayId) =>
+        request<GovernedApi[]>(`/api/v1/apis${gatewayId ? `?gateway=${encodeURIComponent(gatewayId)}` : ''}`),
+      getGovernedApi: (id) => request<GovernedApiDetail>(`/api/v1/apis/${encodeURIComponent(id)}`),
+      listGovernedApiCandidates: (id) =>
+        request<GovernedApiCandidateList>(`/api/v1/gateways/${id}/api-candidates`),
+      importGovernedApis: (id, apiNames) =>
+        request<GovernedApi[]>(`/api/v1/gateways/${id}/adopt-apis`, { method: 'POST', body: { apiNames } }),
+      updateGovernedApi: (id, payload) =>
+        request<GovernedApi>(`/api/v1/apis/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload }),
+      deleteGovernedApi: (id) =>
+        request<void>(`/api/v1/apis/${encodeURIComponent(id)}`, { method: 'DELETE' }),
       listEntitlements: (filters) => {
         const params = new URLSearchParams()
         if (filters?.subject) {

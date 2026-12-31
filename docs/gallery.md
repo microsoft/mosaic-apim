@@ -516,6 +516,26 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
       servers. MOSAIC reads what a server offers and never calls a tool.</p>
     </td>
     <td width="50%" valign="top">
+      <img src="images/screenshots/console-apis.png" alt="An ordinary API selected beside a compact list, with its description, owning team, key requirement, and the keys that already reach it">
+      <p><b>APIs.</b> The ordinary APIs an administrator put on record, next to models and MCP servers.
+      Each shows what it's for, who owns it, whether callers need a key, and the keys issued in API
+      Management that already reach it.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-api-detail.png" alt="An API marked No key required, with a sentence about who can call it and its operations and technical details opened">
+      <p><b>An API without a key.</b> When an API asks for no key, its page says so and what that
+      means. Its operations and API Management details open when they're needed.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-api-adopt.png" alt="The import workspace with one ordinary API ticked, three already imported, and two marked Managed under Models">
+      <p><b>Import ordinary APIs.</b> An administrator picks the APIs to put on record. One that's already
+      managed as a model or an MCP server can't be picked, and importing changes nothing in Azure.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
       <img src="images/screenshots/console-identity.png" alt="An Agents workbench with a compact selectable identity list and selected identity details">
       <p><b>Identity.</b> The people, agents, applications, and security groups MOSAIC references
       by Entra object ID, each in its own section, separately from MOSAIC-local groups. A compact

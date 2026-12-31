@@ -457,7 +457,7 @@ describe('ModelsPage', () => {
   it('opens the import dialog from the gateway query and preselects detected APIs', async () => {
     renderPage('/models?import=gateway_1')
 
-    expect(await screen.findByRole('region', { name: 'Import APIs from a gateway' })).toBeVisible()
+    expect(await screen.findByRole('region', { name: 'Import model APIs from a gateway' })).toBeVisible()
     const recommended = await screen.findByRole('checkbox', {
       name: 'Import Chat completions',
     })
@@ -484,7 +484,7 @@ describe('ModelsPage', () => {
     const user = userEvent.setup()
     renderPage('/models?import=gateway_1')
 
-    await screen.findByRole('region', { name: 'Import APIs from a gateway' })
+    await screen.findByRole('region', { name: 'Import model APIs from a gateway' })
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
 
     await waitFor(() => {
