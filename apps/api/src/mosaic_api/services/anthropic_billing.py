@@ -81,6 +81,12 @@ class AnthropicBillingService:
         self._clock = clock
         self._connector = connector
 
+    @property
+    def notice(self) -> str | None:
+        """What to say wherever a connection is set up or checked, or None. It refuses nothing."""
+
+        return GOVERNMENT_NOTICE if self._connector and self._connector.in_government else None
+
     async def list_connections(self, actor: Actor) -> list[AnthropicBillingConnectionView]:
         return [
             anthropic_billing_connection_view(item)
@@ -177,7 +183,7 @@ class AnthropicBillingService:
                 status="failed", message=error.summary, details=error.details
             )
         checked_at = self._clock()
-        notices = [GOVERNMENT_NOTICE] if self._connector and self._connector.in_government else []
+        notices = [self.notice] if self.notice else []
         result = result.model_copy(
             update={
                 "warnings": [*notices, *result.warnings],

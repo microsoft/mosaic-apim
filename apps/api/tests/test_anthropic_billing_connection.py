@@ -652,6 +652,9 @@ def test_the_api_knows_its_cloud_from_its_own_database(
     with _app(["Admin"], cosmos_endpoint=database) as client:
         connector = client.app.state.pricing_service.anthropic_billing._connector
         assert connector.in_government is government
+        # The console shows it before a connection exists.
+        overview = client.get("/api/v1/pricing").json()
+        assert overview["anthropicBillingNotice"] == (GOVERNMENT_NOTICE if government else None)
 
 
 async def test_a_workspace_without_figures_passes_with_a_warning(world: World) -> None:
