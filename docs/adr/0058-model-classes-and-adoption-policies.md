@@ -47,7 +47,8 @@ describes a call and decides nothing. A class will decide something.
   record was removed after the import read it, the import is refused, because writing it back would restore its class.
 - **Neither can linking it to its publication.** An Apply does that last, when the gateway has already changed, so it
   can't be refused. It reads the record once more instead. A removed one is made new and has no class, an edited one
-  keeps the edit, and one that an import just added keeps its creation time and its class. If the record changes again, the Apply still succeeds, and the model can be linked by hand.
+  keeps the edit, and one that an import just added keeps its creation time and its class. If the record changes
+  again, the Apply still succeeds, and the model can be linked by hand.
 - **Pool models aren't covered.** A pool keeps no creation time for its models, so one that's taken out of a pool and
   put back under the same name gets its class back, unless classes were saved in between. Pools have to settle this
   before a rule can act on their models.
@@ -165,7 +166,7 @@ weren't approved one by one.
 | Slice | | Built |
 | --- | --- | --- |
 | 1 | Model classes, API only | **Yes** |
-| 2 | Model classes in the console | No |
+| 2 | Model classes in the console: one list of every model, saved once | **Yes** |
 | 3 | Rules and bounds, with a preview, API only. The switches can't be turned on | **Yes** |
 | 4 | New models are noticed and held, and administrators approve | No |
 | 5 | Rules and held models in the console | No |

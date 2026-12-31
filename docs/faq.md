@@ -225,8 +225,8 @@ See [usage analytics](usage-analytics.md) and [analytics views](analytics-refere
 
 No. MOSAIC prices measured tokens using sourced, effective-dated public, manual, or approved
 billing-derived prices. That supports estimates, chargeback, and forecasts; it is not invoice
-reconciliation. Supported USD billing extracts or read-only Azure/AWS/GCP connections can derive
-contract-discounted, amortized rates from a completed month, excluding tax and one-off credits.
+reconciliation. Supported USD billing extracts, read-only Azure/AWS/GCP connections or a connection to
+Anthropic can derive contract-discounted, amortized rates from a completed month, excluding tax and one-off credits.
 Unpriced usage is shown as **No price**, not zero. Cached prompt tokens currently use the ordinary input rate; provisioned
 throughput is allocated by token share, with idle capacity reported separately.
 

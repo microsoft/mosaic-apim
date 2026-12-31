@@ -8,6 +8,7 @@ import type { CapabilityCheck } from './admin-types'
 import { isGatewayPolicyCapabilities } from './policy-capabilities'
 import type { OrganizationScheme } from './appearance'
 import type { AwsRoleSetup, BedrockKey, RenewedBedrockKey } from './bedrock-keys'
+import type { ModelClassSettings, ModelClassSettingsUpdate } from './model-classes'
 import type {
   AccessRequest,
   AccessRequestApproval,
@@ -29,6 +30,9 @@ import type {
   AnalyticsStatus,
   AnalyticsTags,
   AnalyticsUnattributed,
+  AnthropicBillingConnectionCreate,
+  AnthropicBillingConnectionUpdate,
+  AnthropicBillingConnectionView,
   ApiErrorBody,
   BillingConnectionCheckResult,
   BillingConnectionCreate,
@@ -194,6 +198,8 @@ import type {
   UnpricedReport,
 } from './types'
 
+const ANTHROPIC_BILLING = '/api/v1/pricing/billing/anthropic-connections'
+
 export class ApiError extends Error {
   readonly status: number
   readonly body?: ApiErrorBody
@@ -315,6 +321,13 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
   deleteBillingConnection(connectionId: string, version?: string | null): Promise<void>
   checkBillingConnection(connectionId: string): Promise<BillingConnectionCheckResult>
   startBillingConnectionRun(connectionId: string, payload?: BillingRunTriggerRequest): Promise<BillingRunDetailView>
+  listAnthropicBillingConnections(): Promise<AnthropicBillingConnectionView[]>
+  getAnthropicBillingConnection(connectionId: string): Promise<AnthropicBillingConnectionView>
+  createAnthropicBillingConnection(payload: AnthropicBillingConnectionCreate): Promise<AnthropicBillingConnectionView>
+  updateAnthropicBillingConnection(connectionId: string, payload: AnthropicBillingConnectionUpdate): Promise<AnthropicBillingConnectionView>
+  deleteAnthropicBillingConnection(connectionId: string, version?: string | null): Promise<void>
+  checkAnthropicBillingConnection(connectionId: string): Promise<BillingConnectionCheckResult>
+  startAnthropicBillingRun(connectionId: string, payload?: BillingRunTriggerRequest): Promise<BillingRunDetailView>
   getEnvironmentCatalog(): Promise<EnvironmentCatalogView>
   createEnvironment(payload: EnvironmentCreate): Promise<EnvironmentCatalogView>
   updateEnvironment(key: string, payload: EnvironmentUpdate): Promise<EnvironmentCatalogView>
@@ -359,6 +372,9 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
   getAttributionPolicy(): Promise<AttributionPolicy>
   updateAttributionPolicy(payload: AttributionPolicyUpdate): Promise<AttributionPolicy>
   checkAttribution(payload: { principalId: string; resource: EntitlementResource }): Promise<AttributionCheckResult>
+  getModelClasses(): Promise<ModelClassSettings>
+  /** Replaces every class and every model's class. */
+  updateModelClasses(payload: ModelClassSettingsUpdate): Promise<ModelClassSettings>
   getTags(): Promise<TagSettings>
   updateTags(payload: TagSettingsUpdate): Promise<TagSettings>
   /** What a claim's text would be recorded as. Nothing is stored. */
@@ -940,6 +956,31 @@ export function useMosaicApi(): MosaicApi {
         ),
       listBillingPublications: () =>
         request<BillingPublicationView[]>('/api/v1/pricing/billing/publications'),
+      listAnthropicBillingConnections: () =>
+        request<AnthropicBillingConnectionView[]>(ANTHROPIC_BILLING),
+      getAnthropicBillingConnection: (connectionId) =>
+        request<AnthropicBillingConnectionView>(`${ANTHROPIC_BILLING}/${encodeURIComponent(connectionId)}`),
+      createAnthropicBillingConnection: (payload) =>
+        request<AnthropicBillingConnectionView>(ANTHROPIC_BILLING, { method: 'POST', body: payload }),
+      updateAnthropicBillingConnection: (connectionId, payload) =>
+        request<AnthropicBillingConnectionView>(
+          `${ANTHROPIC_BILLING}/${encodeURIComponent(connectionId)}`,
+          { method: 'PATCH', body: payload },
+        ),
+      deleteAnthropicBillingConnection: (connectionId, version) =>
+        request<void>(
+          `${ANTHROPIC_BILLING}/${encodeURIComponent(connectionId)}${version ? `?version=${encodeURIComponent(version)}` : ''}`,
+          { method: 'DELETE' },
+        ),
+      checkAnthropicBillingConnection: (connectionId) =>
+        request<BillingConnectionCheckResult>(
+          `${ANTHROPIC_BILLING}/${encodeURIComponent(connectionId)}/check`, { method: 'POST' },
+        ),
+      startAnthropicBillingRun: (connectionId, payload) =>
+        request<BillingRunDetailView>(
+          `${ANTHROPIC_BILLING}/${encodeURIComponent(connectionId)}/runs`,
+          { method: 'POST', body: payload ?? {} },
+        ),
       listBillingConnections: () =>
         request<BillingConnectionView[]>('/api/v1/pricing/billing/connections'),
       getBillingConnection: (connectionId) =>
@@ -1099,6 +1140,8 @@ export function useMosaicApi(): MosaicApi {
         request<AttributionPolicy>('/api/v1/cost-center-attribution', { method: 'PUT', body: payload }),
       checkAttribution: (payload) =>
         request<AttributionCheckResult>('/api/v1/cost-center-attribution/check', { method: 'POST', body: payload }),
+      getModelClasses: () => request<ModelClassSettings>('/api/v1/model-classes'),
+      updateModelClasses: (payload) => request<ModelClassSettings>('/api/v1/model-classes', { method: 'PUT', body: payload }),
       getTags: () => request<TagSettings>('/api/v1/tags'),
       updateTags: (payload) => request<TagSettings>('/api/v1/tags', { method: 'PUT', body: payload }),
       previewTag: (payload) => request<TagPreview>('/api/v1/tags/preview', { method: 'POST', body: payload }),

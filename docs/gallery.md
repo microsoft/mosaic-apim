@@ -417,6 +417,13 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td colspan="2" valign="top">
+      <img src="images/screenshots/console-model-classes.png" alt="The Classes section: a list of every model with its gateway or pool, provider and class, suggestions for two that have none, and a list of classes with how many models each has">
+      <p><b>Model classes.</b> Give every model a class, such as Frontier or Small, from one list. Models
+      without one come first, and you can take every suggestion at once and save once.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
       <a id="new-models"></a>
       <img src="images/screenshots/console-new-models.png" alt="The New models section with a list of models and their status, and one model's plan: what will happen, Approve and deploy, the checks behind it, an AI summary and its history">
       <p><b>New models.</b> See what your Azure accounts newly list and what happened to each one. Read
@@ -873,8 +880,8 @@ of the main review.</p>
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="images/screenshots/console-billing-data.png" alt="Pricing Billing data with fictional Azure, AWS and GCP source configurations and draft or published billing runs">
-      <p><b>Billing data.</b> Configure read-only billing sources or import a completed month's
+      <img src="images/screenshots/console-billing-data.png" alt="Pricing Billing data with fictional Azure, AWS, GCP and Anthropic source configurations and draft or published billing runs">
+      <p><b>Billing data.</b> Connect billing sources or import a completed month's
       USD extraction, then track acquisitions and reviews. Monthly refresh is opt-in and
       prepares drafts only; the fictional connections shown are untested.</p>
     </td>
@@ -883,6 +890,18 @@ of the main review.</p>
       <p><b>Billing rate review.</b> Compare quantity-weighted effective rates and evidence,
       confirm deployment bindings, and review exclusions before publishing. The effective date
       controls when estimates change; backdating can also change historical reports and budgets.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-anthropic-billing.png" alt="The Anthropic billing page with its two ways compared, MOSAIC fetches them chosen, blurred IDs, the setup steps and a monthly schedule">
+      <p><b>Anthropic billing figures.</b> Choose between uploading a file and letting MOSAIC fetch the month,
+      with what each way lets MOSAIC do at Anthropic. The setup steps and the ID they need are on the page.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-anthropic-billing-edit.png" alt="A saved fictional Anthropic connection being edited, with its organization and workspace fixed and the monthly schedule off">
+      <p><b>A saved Anthropic connection.</b> Rename it, change its sign-in rule or turn the monthly fetch on
+      or off. Its organization and workspace stay as they were created.</p>
     </td>
   </tr>
   <tr>

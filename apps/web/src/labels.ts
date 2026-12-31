@@ -47,6 +47,20 @@ export const AI_KIND_LABELS: Record<AiBackendKind, string> = {
   none: '',
 }
 
+export const providerLabels: Record<ModelProvider, string> = {
+  azureOpenAi: 'Azure OpenAI',
+  azureAiFoundry: 'Azure AI Foundry',
+  openAiCompatible: 'OpenAI compatible',
+  awsBedrock: 'AWS Bedrock',
+  googleVertex: 'Google Vertex AI',
+  anthropic: 'Anthropic API',
+  openAi: 'OpenAI API',
+}
+
+export function providerLabel(provider: string): string {
+  return Object.hasOwn(providerLabels, provider) ? providerLabels[provider as ModelProvider] : provider
+}
+
 export const PRINCIPAL_KIND_LABELS: Record<PrincipalKind, string> = {
   user: 'Person',
   agentIdentity: 'Agent',

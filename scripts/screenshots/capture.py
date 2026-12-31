@@ -163,8 +163,8 @@ REDACTION_PATTERNS = [
     r"\b(?:graph\.microsoft\.(?:com|us)|dod-graph\.microsoft\.us|"
     r"microsoftgraph\.chinacloudapi\.cn)\b",
     r"\bapi\.anthropic\.com\b",
-    # Rule and workspace IDs from the Claude Console.
-    r"\b(?:fdrl|wrkspc)_[a-z0-9]+\b",
+    # Rule, workspace and service account IDs from the Claude Console.
+    r"\b(?:fdrl|wrkspc|svac)_[a-z0-9]+\b",
     # Identity provider and service account IDs from OpenAI.
     r"\b(?:wip|svc_acct)_[a-z0-9]+\b",
     r"\b(?:[a-z]{2}\.)?api\.openai\.com\b",
@@ -469,6 +469,34 @@ def open_claude_month(page: Page) -> None:
     page.get_by_role("list", name=re.compile("figures beside MOSAIC")).wait_for()
     # The figures of the model whose cached tokens explain its difference, as someone would open.
     page.get_by_label("Figures for claude-sonnet-5-5", exact=True).click()
+
+
+def fill_anthropic_billing(page: Page) -> None:
+    """Fill Anthropic's billing page with fictional settings, and never create the connection."""
+
+    click_button("New billing connection")(page)
+    page.get_by_label(re.compile(r"^Billing provider")).select_option("anthropic")
+    check_option("radio", "MOSAIC fetches them")(page)
+    for label, text in (
+        ("Connection name", "Claude, production workspace"),
+        ("Anthropic organization ID", "00000000-1111-2222-3333-444444444444"),
+        ("Workspace ID", "wrkspc_01FictionalDemo"),
+        ("Billing rule ID", "fdrl_01FictionalBilling"),
+        ("Microsoft Entra application ID URI", "api://fictional-anthropic"),
+    ):
+        fill_labelled(f"^{label}", text)(page)
+    page.get_by_text("How to set this up in the Claude Console", exact=True).click()
+    page.get_by_role("button", name="Copy object ID", exact=True).wait_for()
+    check_option("checkbox", "Fetch last month\u2019s figures every month")(page)
+
+
+def edit_anthropic_billing(page: Page) -> None:
+    """Open the fictional saved connection, and save nothing."""
+
+    sources = page.get_by_role("table", name="Connected billing sources", exact=True)
+    row = sources.get_by_role("row").filter(has_text="Anthropic (Claude API)")
+    row.get_by_role("button", name="Edit", exact=True).click()
+    page.get_by_role("button", name="Save connection", exact=True).wait_for()
 
 
 def open_contact_center(path: str) -> Action:
@@ -1575,6 +1603,15 @@ SHOTS: list[Shot] = [
         height=1240,
     ),
     Shot(
+        "console-model-classes",
+        "console",
+        "/models?tab=classes",
+        "light",
+        "models have no class",
+        actions=(wait_for_text("Suggested:"),),
+        height=1320,
+    ),
+    Shot(
         "console-new-models",
         "console",
         "/models?tab=newModels",
@@ -2241,8 +2278,27 @@ SHOTS: list[Shot] = [
         "/pricing?tab=billing",
         "light",
         "fictional-amortized-draft.csv",
+        actions=(wait_for_text("Claude, production workspace"),),
         width=1800,
         height=1600,
+    ),
+    Shot(
+        "console-anthropic-billing",
+        "console",
+        "/pricing?tab=billing",
+        "light",
+        "Connected billing sources",
+        actions=(fill_anthropic_billing,),
+        height=1940,
+    ),
+    Shot(
+        "console-anthropic-billing-edit",
+        "console",
+        "/pricing?tab=billing",
+        "dark",
+        "Claude, production workspace",
+        actions=(edit_anthropic_billing,),
+        height=1000,
     ),
     Shot(
         "console-pricing-catalog",
