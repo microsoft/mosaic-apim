@@ -410,7 +410,7 @@ _WAYS_OUT = (
     "billing connection that uses this rule another one or delete it, take the org:admin scope off "
     "this rule in the Claude Console, then apply again. The gateway can use a token it already has "
     f"until that expires, up to {anthropic_federation.LONGEST_TOKEN_SECONDS // 3600} hours later. "
-    "Applying doesn't change that, so don't wait for it."
+    "Applying doesn't change that, so there's no reason to wait before you apply."
 )
 
 

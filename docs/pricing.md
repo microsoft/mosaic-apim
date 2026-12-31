@@ -324,8 +324,8 @@ file. Nothing is published until you publish it.
   1. Give every connection that uses the rule another one, or delete it. MOSAIC names them all.
   2. In the Claude Console, change the old rule's scope from `org:admin` to `workspace:inference`. MOSAIC can't see
      whether you did. If you don't, the gateway can still get a token that manages your organization.
-  3. Apply again. You don't have to wait for the token that the gateway already has. Applying neither ends that token
-     nor makes it last longer.
+  3. Apply again. There's no reason to wait until the gateway's current token runs out, because applying neither ends
+     that token nor makes it last longer.
 - **Those refusals don't stop the gateways.** A published gateway signs in to Anthropic by itself, without asking MOSAIC.
   If the rule lets it in too, it can get a token that manages your whole Anthropic organization. In the Claude Console,
   do one of these:

@@ -190,8 +190,9 @@ as the script, with the same code, and the file they make goes through the same 
   - A token that a gateway already has can outlive all of this, for 24 hours at most.
     [Anthropic's reference](https://platform.claude.com/docs/en/api/organization/federation/rules/archive) says that
     archiving a rule doesn't end its tokens. It doesn't say what changing one does, so MOSAIC expects the same. The
-    refusal says so, and that nobody has to wait: an Apply keeps the key the token is cached under, so it neither ends
-    the token nor renews it. Waiting would only hold back a change that takes someone's access away.
+    refusal says so, and that there's no reason to wait before applying: an Apply keeps the key the token is cached
+    under, so it neither ends the token nor renews it. Waiting would only hold back a change that takes someone's access
+    away.
   - **None of this stops a gateway that's already published.** It trades its token at Anthropic by itself, without asking
     MOSAIC. If the rule lets in both identities, the gateway can get a token that manages the organization. MOSAIC can't
     read or change the rule, so an administrator has to end that at Anthropic. Either they take only the gateways' object

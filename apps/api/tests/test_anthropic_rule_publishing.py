@@ -39,7 +39,8 @@ WAYS_OUT = (
     "someone's access away. To cut all access at once, unpublish the model. To keep it, give every "
     "billing connection that uses this rule another one or delete it, take the org:admin scope off "
     "this rule in the Claude Console, then apply again. The gateway can use a token it already has "
-    "until that expires, up to 24 hours later. Applying doesn't change that, so don't wait for it."
+    "until that expires, up to 24 hours later. Applying doesn't change that, so there's no reason "
+    "to wait before you apply."
 )
 
 
@@ -193,7 +194,7 @@ async def test_a_published_model_that_came_to_share_the_rule_has_its_ways_out(
     else:
         _move(world, connection_id, SIGN_IN)
     assert (await harness.apply(publication_id)).status == PublishRunStatus.SUCCEEDED
-    # Why nobody has to wait for the old token before they apply: it's found as before.
+    # Why there's no reason to wait before applying: the old token is found as before.
     assert _token_keys(harness) == kept_under and len(kept_under) == 1
 
 
