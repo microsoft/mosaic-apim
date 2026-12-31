@@ -397,7 +397,7 @@ def rule_since(
 ) -> list[AdoptionCheck]:
     """What the cost center's rules say now, if that isn't the rule the add was made from.
 
-    It never stops a person. The add is the rule as it was, and they should know it has changed.
+    It never blocks a person. The add is the rule as it was, and they have to see that it changed.
     """
 
     if policy is None or not policy.enabled:

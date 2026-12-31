@@ -412,14 +412,11 @@ def adoption_id(event_id: str, cost_center_id: str) -> str:
     return deterministic_id("modelAdoption", event_id, cost_center_id)
 
 
-# What the cost center's rules say now. The add uses the rule as it was, so this is only news.
-RULE_NEWS = frozenset({"ruleOff", "ruleChanged"})
-
-
 def adoption_digest(adoption: Adoption) -> str:
     """Everything a person approves. If any of it changes, they have to look again.
 
-    A rule that was changed or turned off since doesn't change what they approve, so it's left out.
+    That includes a rule that was changed or turned off since. The add still uses the rule as it
+    was, but they have to see that first.
     """
 
     seen = adoption.model_dump(
@@ -429,7 +426,6 @@ def adoption_digest(adoption: Adoption) -> str:
             *("access", "person", "pool", "input_price", "output_price", "checks"),
         },
     )
-    seen["checks"] = [item for item in seen["checks"] if item["code"] not in RULE_NEWS]
     return hashlib.sha256(json.dumps(seen, sort_keys=True).encode()).hexdigest()
 
 

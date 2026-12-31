@@ -158,7 +158,8 @@ for each, a notice to administrators, and the lease.
   those changed, nothing is added and the adoption is saved as it is now, for another look. A blocked one can't be
   approved.
 - **The rule counts as it was**, because that's what was proposed, and today's bounds still cap it. If the rule was
-  changed or turned off since, the approval goes through and its answer says so. That note isn't part of the digest.
+  changed or turned off since, that's a check like the others, so the person has to see it before they approve. It never
+  blocks them.
 - **Someone else's edit is never lost.** The cost center and the adoption are each written over the version that was
   read. If either changed, the approval reads and decides again, three times at most. So an unrelated edit is kept, and
   one that gave the cost center this model closes the adoption instead.

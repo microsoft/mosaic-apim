@@ -146,9 +146,11 @@ limits.
    until you do. If members ask for it instead, there's nothing to apply until someone asks.
 
 MOSAIC checks everything again before it writes. If a price, the model's class or the result of a check changed since you
-looked, it adds nothing and tells you to look again. It adds the model with the rule as it was when the model was new. **If the rule
-was changed or turned off since, it still adds it**, and the answer's `checks` say so, as `ruleChanged` or `ruleOff`.
-Send `/check` first to know before you approve.
+looked, it adds nothing and answers `409` with `adoptionChanged`. Read the held model again, and approve it with its new
+`digest` if you still want it.
+
+**That includes the cost center's rule.** If it was changed, turned off or removed since, `checks` says so, as
+`ruleChanged` or `ruleOff`. You can still approve the model. It's added with the rule as it was when the model was new.
 
 To take a model back, remove it from the cost center as you would any other.
 

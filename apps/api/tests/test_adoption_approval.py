@@ -214,7 +214,7 @@ async def test_a_tightened_bound_stops_an_approval_until_it_is_loosened(bench: B
 
 @pytest.mark.parametrize("why", ["changed", "off", "removed", "another"])
 @pytest.mark.parametrize("checked", [False, True])
-async def test_a_rule_that_changed_since_is_said_and_stops_nothing(
+async def test_a_rule_that_changed_since_has_to_be_seen_and_then_blocks_nothing(
     bench: Bench, why: str, checked: bool
 ) -> None:
     add = await held(bench)
@@ -230,17 +230,20 @@ async def test_a_rule_that_changed_since_is_said_and_stops_nothing(
             rule() if why == "off" else rule(mode="add"),
             enabled=why != "off",
         )
+    before = await center(bench)
     if checked:
-        # Someone who checks again is told before they approve.
-        now = await bench.review.check(ACTOR, add.id)
-        assert (now.status, now.digest) == ("held", add.digest)
-        assert {item.code for item in now.checks} & {"ruleChanged", "ruleOff"}
-    # What they saw is still what they approve, and the answer says what has changed.
-    done = await approve(bench, add)
-    [note] = [item for item in done.checks if item.code in {"ruleChanged", "ruleOff"}]
+        await bench.review.check(ACTOR, add.id)
+    # What they saw is from before the change, so nothing is added yet.
+    details = await refused(bench, add)
+    now = await bench.review.get(ACTOR, add.id)
+    assert details == {"reason": "adoptionChanged", "digest": now.digest}
+    assert now.digest != add.digest
+    await nothing_changed(bench, add, before)
+    [note] = [item for item in now.checks if item.code in {"ruleChanged", "ruleOff"}]
     assert note.code == ("ruleOff" if why in {"off", "removed"} else "ruleChanged")
     assert note.result == "hold" and "after this was proposed" in note.message
-    assert (await bench.review.get(ACTOR, add.id)).checks == done.checks
+    # Once they've seen it, it stops nothing.
+    done = await approve(bench, now)
     # The rule as it was.
     assert done.status == "added" and done.rule == add.rule
     assert (await center(bench)).access_mode_for(add.resource) == "requestOnly"
