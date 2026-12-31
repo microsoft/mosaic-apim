@@ -4406,6 +4406,8 @@ export interface PricingOverview {
   lastBillingPublishedAt?: string | null
   lastBillingSourceMonth?: string | null
   billingSchedulerAlwaysOn?: boolean
+  /** Set when MOSAIC's API runs in Azure Government, which a sign-in to Anthropic leaves. */
+  anthropicBillingNotice?: string | null
 }
 
 export interface PublicCatalogRate {
@@ -4769,6 +4771,50 @@ export interface BillingConnectionUpdate {
   clearStoredSecret?: boolean
   schedule?: BillingSchedule | null
   costNoticeAcknowledged?: boolean | null
+  version?: string | null
+}
+
+/** How MOSAIC's API signs in to Anthropic to read one workspace's figures. None of it is secret. */
+export interface AnthropicBillingSignIn {
+  organizationId: string
+  ruleId: string
+  workspaceId: string
+  entraAudience: string
+}
+
+export type AnthropicBillingScheduleSettings = Pick<
+  BillingSchedule, 'enabled' | 'dayOfMonth' | 'timeUtc' | 'timeZone'
+>
+
+export interface AnthropicBillingConnectionView {
+  id: string
+  name: string
+  pricingCloud: string
+  pricingCloudLabel: string
+  signIn: AnthropicBillingSignIn
+  schedule: BillingSchedule
+  status: BillingConnectionStatus
+  statusMessage?: string | null
+  checkedAt?: string | null
+  revision: number
+  createdAt: string
+  updatedAt: string
+  updatedBy?: string | null
+  version?: string | null
+}
+
+export type AnyBillingConnection = BillingConnectionView | AnthropicBillingConnectionView
+
+export interface AnthropicBillingConnectionCreate {
+  name: string
+  signIn: AnthropicBillingSignIn
+  schedule?: AnthropicBillingScheduleSettings
+}
+
+export interface AnthropicBillingConnectionUpdate {
+  name?: string
+  signIn?: AnthropicBillingSignIn
+  schedule?: AnthropicBillingScheduleSettings
   version?: string | null
 }
 

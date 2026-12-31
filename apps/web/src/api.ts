@@ -30,6 +30,9 @@ import type {
   AnalyticsStatus,
   AnalyticsTags,
   AnalyticsUnattributed,
+  AnthropicBillingConnectionCreate,
+  AnthropicBillingConnectionUpdate,
+  AnthropicBillingConnectionView,
   ApiErrorBody,
   BillingConnectionCheckResult,
   BillingConnectionCreate,
@@ -195,6 +198,8 @@ import type {
   UnpricedReport,
 } from './types'
 
+const ANTHROPIC_BILLING = '/api/v1/pricing/billing/anthropic-connections'
+
 export class ApiError extends Error {
   readonly status: number
   readonly body?: ApiErrorBody
@@ -316,6 +321,13 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
   deleteBillingConnection(connectionId: string, version?: string | null): Promise<void>
   checkBillingConnection(connectionId: string): Promise<BillingConnectionCheckResult>
   startBillingConnectionRun(connectionId: string, payload?: BillingRunTriggerRequest): Promise<BillingRunDetailView>
+  listAnthropicBillingConnections(): Promise<AnthropicBillingConnectionView[]>
+  getAnthropicBillingConnection(connectionId: string): Promise<AnthropicBillingConnectionView>
+  createAnthropicBillingConnection(payload: AnthropicBillingConnectionCreate): Promise<AnthropicBillingConnectionView>
+  updateAnthropicBillingConnection(connectionId: string, payload: AnthropicBillingConnectionUpdate): Promise<AnthropicBillingConnectionView>
+  deleteAnthropicBillingConnection(connectionId: string, version?: string | null): Promise<void>
+  checkAnthropicBillingConnection(connectionId: string): Promise<BillingConnectionCheckResult>
+  startAnthropicBillingRun(connectionId: string, payload?: BillingRunTriggerRequest): Promise<BillingRunDetailView>
   getEnvironmentCatalog(): Promise<EnvironmentCatalogView>
   createEnvironment(payload: EnvironmentCreate): Promise<EnvironmentCatalogView>
   updateEnvironment(key: string, payload: EnvironmentUpdate): Promise<EnvironmentCatalogView>
@@ -944,6 +956,31 @@ export function useMosaicApi(): MosaicApi {
         ),
       listBillingPublications: () =>
         request<BillingPublicationView[]>('/api/v1/pricing/billing/publications'),
+      listAnthropicBillingConnections: () =>
+        request<AnthropicBillingConnectionView[]>(ANTHROPIC_BILLING),
+      getAnthropicBillingConnection: (connectionId) =>
+        request<AnthropicBillingConnectionView>(`${ANTHROPIC_BILLING}/${encodeURIComponent(connectionId)}`),
+      createAnthropicBillingConnection: (payload) =>
+        request<AnthropicBillingConnectionView>(ANTHROPIC_BILLING, { method: 'POST', body: payload }),
+      updateAnthropicBillingConnection: (connectionId, payload) =>
+        request<AnthropicBillingConnectionView>(
+          `${ANTHROPIC_BILLING}/${encodeURIComponent(connectionId)}`,
+          { method: 'PATCH', body: payload },
+        ),
+      deleteAnthropicBillingConnection: (connectionId, version) =>
+        request<void>(
+          `${ANTHROPIC_BILLING}/${encodeURIComponent(connectionId)}${version ? `?version=${encodeURIComponent(version)}` : ''}`,
+          { method: 'DELETE' },
+        ),
+      checkAnthropicBillingConnection: (connectionId) =>
+        request<BillingConnectionCheckResult>(
+          `${ANTHROPIC_BILLING}/${encodeURIComponent(connectionId)}/check`, { method: 'POST' },
+        ),
+      startAnthropicBillingRun: (connectionId, payload) =>
+        request<BillingRunDetailView>(
+          `${ANTHROPIC_BILLING}/${encodeURIComponent(connectionId)}/runs`,
+          { method: 'POST', body: payload ?? {} },
+        ),
       listBillingConnections: () =>
         request<BillingConnectionView[]>('/api/v1/pricing/billing/connections'),
       getBillingConnection: (connectionId) =>

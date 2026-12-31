@@ -2,8 +2,8 @@
 
 **Status:** Accepted. The upload is built and tested offline, against a stand-in written from Anthropic's
 documentation. So is the comparison with MOSAIC's own figures, with invented months. No figures have been read from
-Anthropic. [Federation](#amendment-2026-12-29-mosaics-api-signs-in-itself) is built the same way, in the API only: the
-console has no page for it yet.
+Anthropic. [Federation](#amendment-2026-12-29-mosaics-api-signs-in-itself) is built the same way, in the API and the
+console.
 
 **Extends:** [ADR 0031](0031-billing-derived-pricing.md), whose import, review and publication it uses
 unchanged. **Changes:** [ADR 0039](0039-anthropic-api.md), which left these figures out.
@@ -169,10 +169,12 @@ as the script, with the same code, and the file they make goes through the same 
 - Entra is asked only for an application ID URI, and never for its own token-exchange audience. Both are checked when a
   connection is saved and again before Entra is asked. A token for Azure's own services would work there, for whoever
   received it.
-- A rule is for billing or for gateways. Each side refuses the other's when it's saved, and a connection checks again
-  before each sign-in, also the second one of a fetch. A gateway with the billing rule could manage the organization.
-  Both sides hold one lease, and renew it right before the save. If the look took longer than the lease, nothing is
-  saved.
+- A rule is for billing or for gateways, because a gateway with the billing rule could manage the organization. What
+  enforces that is a check before each sign-in, also the second one of a fetch.
+  - Each side also refuses the other's rule when it's set up. Both hold one lease, and renew it right before the save. If
+    the look took longer than the lease, nothing is saved.
+  - Later changes are refused only where they touch those settings: how a connection signs in, or an endpoint's Anthropic
+    settings. So a schedule that can only fail can be turned off.
 - What Anthropic answers to a failed sign-in is never repeated, because it could quote the request.
 
 **The identity is the API's system-assigned one**, for a person's fetch and for the schedule, because both use the same
@@ -191,7 +193,7 @@ nothing saved. A scheduled fetch gets 15 minutes, and waits as long as the scrip
 fetch is replaced once.
 
 **Azure Government gets a notice, not a refusal.** The API knows that it runs there from the address of its own database,
-and **Check access** then says that the sign-in and the reports go outside it.
+and the console's page and **Check access** then say that the sign-in and the reports go outside it.
 
 **Day 8 by default.** Anthropic can correct a month for about seven days after it ends. The cloud connections keep day 3.
 

@@ -92,7 +92,8 @@ at the same rate as the public seed, so provenance changes without changing its 
 a second draft proposes discounted input/output rates and excludes tax. Azure/AWS/GCP source
 configurations have no credentials, remain **Untested**, and make no provider calls. The billing
 worker and all source schedules stay disabled. This demonstrates review and evidence, not live
-provider connectivity, automatic activation, or a markup feature.
+provider connectivity, automatic activation, or a markup feature. The same goes for the Anthropic
+connection in that list. The page for a new one is filled in and never submitted.
 
 The Anthropic API and OpenAI API registration shots are filled in and never submitted. One shot of each
 shows signing in without a key, with fictional IDs. The endpoint shot saves one
@@ -394,7 +395,8 @@ blurring that area again would only smear the bar.
   APIM names derived from them, and the demo's placeholder keys.
 - Billing redaction also includes `mosaic://`/`s3://` evidence/storage URIs, AWS role ARNs,
   12-digit account numbers, GCP billing-account shapes, truncated fingerprints, and the fictional
-  billing project/dataset/table/bucket/role names in `SENSITIVE_LITERALS`.
+  billing project/dataset/table/bucket/role names in `SENSITIVE_LITERALS`. Anthropic's rule, workspace
+  and service account IDs have a pattern of their own. Its organization IDs are GUIDs.
 
 Fictional people, workload identities, directory results, and gateway/account display names are
 also blurred. Public model names, API paths, deployment names, limits, and dates stay readable
@@ -578,7 +580,9 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-pricing` | Console | `/pricing`, **Prices** section filtered to `2024-11-20` | Dark | Pricing |
 | `console-pricing-catalog` | Console | `/pricing?tab=catalog`, with online checks on and a fictional new version ready to review. The demo signs it with a key it makes at start-up, and reaches no network | Light | Public catalog |
 | `console-pricing-catalog-review` | Console | **Review** on the same page: the **What changes** step of that fictional version, never activated by capture | Dark | Review new prices |
-| `console-billing-data` | Console | `/pricing?tab=billing`, untested fictional Azure/AWS/GCP source configurations and published/draft upload history; no provider calls | Light | Billing data |
+| `console-billing-data` | Console | `/pricing?tab=billing`, untested fictional Azure/AWS/GCP/Anthropic source configurations and published/draft upload history; no provider calls | Light | Billing data |
+| `console-anthropic-billing` | Console | `/pricing?tab=billing`, **New billing connection** with **Anthropic (Claude API)** and **MOSAIC fetches them** chosen, fictional IDs and the setup steps open; never created | Light | Anthropic billing figures |
+| `console-anthropic-billing-edit` | Console | **Edit** on the fictional Anthropic connection in the same list, never saved | Dark | A saved Anthropic connection |
 | `console-billing-review` | Console | `/pricing?tab=billing`, latest fictional Azure draft opened in **Review billing run**, quantities/rates, exclusions, bindings and effective date; never published by capture actions | Dark | Billing rate review |
 | `console-billing-comparison` | Console | `/pricing?tab=billing`, a fictional month of Anthropic's figures opened in **Review billing run**, scrolled to the comparison with **Figures** open for one model. Added on demand, near the end, because it adds an endpoint, prices and usage; never published by capture actions | Light | Anthropic's figures beside MOSAIC's |
 | `console-analytics-consumers` | Console | `/analytics?tab=consumers` | Light | Consumers |

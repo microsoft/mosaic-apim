@@ -6,7 +6,7 @@ schedule, asks ``every_billing_connection`` or ``find_billing_connection`` here.
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime
 from functools import partial
 from typing import Any
@@ -81,6 +81,12 @@ class AnthropicBillingService:
         self._clock = clock
         self._connector = connector
 
+    @property
+    def notice(self) -> str | None:
+        """What to say wherever a connection is set up or checked, or None. It refuses nothing."""
+
+        return GOVERNMENT_NOTICE if self._connector and self._connector.in_government else None
+
     async def list_connections(self, actor: Actor) -> list[AnthropicBillingConnectionView]:
         return [
             anthropic_billing_connection_view(item)
@@ -144,13 +150,16 @@ class AnthropicBillingService:
                 "fetched are that workspace's. Add a new connection for another one.",
                 details={"field": "signIn.workspaceId"},
             )
-        if sign_in != current.sign_in:
+        same_sign_in = sign_in == current.sign_in
+        if not same_sign_in:
             # The last check was of other settings.
             changes |= {
                 "sign_in": sign_in, "status": "untested", "status_message": None, "checked_at": None
             }
         updated = current.model_copy(update=changes)
-        async with self._own_rule(actor.tenant_id, sign_in):
+        # A rule that gateways came to share doesn't stop anyone from turning the schedule off. Each
+        # sign-in still looks for that.
+        async with nullcontext() if same_sign_in else self._own_rule(actor.tenant_id, sign_in):
             saved = await self._repository.save_billing_connection(
                 updated, self._audit(actor, updated, "Updated")
             )
@@ -174,7 +183,7 @@ class AnthropicBillingService:
                 status="failed", message=error.summary, details=error.details
             )
         checked_at = self._clock()
-        notices = [GOVERNMENT_NOTICE] if self._connector and self._connector.in_government else []
+        notices = [self.notice] if self.notice else []
         result = result.model_copy(
             update={
                 "warnings": [*notices, *result.warnings],

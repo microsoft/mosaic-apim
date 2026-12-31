@@ -50,6 +50,8 @@ from mosaic_api.azure_connections import (
     AzureConnectionService,
 )
 from mosaic_api.billing_pricing import (
+    AnthropicBillingConnectionCreate,
+    AnthropicBillingSignIn,
     BillingCandidateMapping,
     BillingConnectionCreate,
     BillingMappingsUpdateRequest,
@@ -4012,6 +4014,18 @@ async def seed_billing(services: DemoServices, estate: Estate, tenant_id: str) -
     ):
         # Configurations only: no credentials, checks, scheduled work, or provider requests.
         await pricing.create_billing_connection(admin, connection)
+    await pricing.anthropic_billing.create(
+        admin,
+        AnthropicBillingConnectionCreate(
+            name="Claude, production workspace",
+            sign_in=AnthropicBillingSignIn(
+                organization_id="00000000-1111-2222-3333-444444444444",
+                rule_id="fdrl_01FictionalBilling",
+                workspace_id=CLAUDE_WORKSPACE,
+                entra_audience="api://fictional-anthropic",
+            ),
+        ),
+    )
 
     month = previous_complete_month(utc_now().date())
     target = next(
