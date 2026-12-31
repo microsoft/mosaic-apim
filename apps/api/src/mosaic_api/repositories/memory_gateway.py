@@ -567,6 +567,7 @@ class InMemoryGatewayRepository:
         if self.publication_locks.get(key) != owner_id:
             raise ConflictError("The publication lock is no longer owned by this operation")
         del self.publication_locks[key]
+        self.publication_locks_taken_at.pop(key, None)
 
     async def acquire_scope_lease(
         self, tenant_id: str, scope: str, owner_id: str, *, lease_seconds: float
