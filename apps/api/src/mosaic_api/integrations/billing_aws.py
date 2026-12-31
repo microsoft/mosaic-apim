@@ -1058,7 +1058,8 @@ class AwsBillingConnector(BillingConnector):
                 "max-keys": str(max_keys),
             }
             if prefix:
-                params["prefix"] = prefix
+                # With the slash, S3 leaves out a folder whose name only starts the same.
+                params["prefix"] = f"{prefix}/"
             if continuation_token:
                 params["continuation-token"] = continuation_token
 
